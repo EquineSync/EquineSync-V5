@@ -1,0 +1,37 @@
+........................................................................ [ 17%]
+........................................................................ [ 34%]
+........................................................................ [ 51%]
+........................................................................ [ 68%]
+........................................................................ [ 85%]
+...........................................................              [100%]
+=============================== warnings summary ===============================
+backend/tests/test_admin_audit_durability_p01e.py::test_ad1_assist_account_read_is_refused_when_the_row_is_not_acknowledged
+  /private/tmp/equinesync-pr420-8e12688/source/backend/core/lifespan.py:162: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+backend/tests/test_admin_audit_durability_p01e.py::test_ad1_assist_account_read_is_refused_when_the_row_is_not_acknowledged
+backend/tests/test_admin_audit_durability_p01e.py::test_ad1_assist_account_read_is_refused_when_the_row_is_not_acknowledged
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/applications.py:4495: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    return self.router.on_event(event_type)
+
+backend/tests/test_admin_audit_durability_p01e.py::test_ad1_assist_account_read_is_refused_when_the_row_is_not_acknowledged
+  /private/tmp/equinesync-pr420-8e12688/source/backend/core/lifespan.py:832: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("shutdown")
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+419 passed, 4 warnings in 70.18s (0:01:10)

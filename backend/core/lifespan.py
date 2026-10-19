@@ -31,6 +31,7 @@ from notifications import (
     ensure_indexes as ensure_notification_indexes,
 )
 from core.auth_tokens import ensure_auth_token_indexes
+from core import audit
 from core.audit import ensure_audit_indexes
 from core.provider_documents import ensure_provider_document_indexes
 from core.horse_documents import ensure_horse_document_indexes
@@ -696,7 +697,8 @@ def register_lifecycle(app, *, send_nudges):
                     "SUBSCRIPTION_EMAIL_INTERVAL_SECONDS", "900"))  # 15 minutes
                 while True:
                     try:
-                        stats = await run_subscription_email_pass(db, mailer)
+                        # P01-E (D-08, F-06-1): each automatic pass leaves a job row (fail-open).
+                        stats = await audit.job_pass("subscription_email_pass", run_subscription_email_pass(db, mailer))
                         if any(stats.get(k) for k in ("sent", "failed", "permanent_failures", "unknown_pulled")):
                             logger.info("Subscription email pass: %s", stats)
                     except Exception:
@@ -726,7 +728,8 @@ def register_lifecycle(app, *, send_nudges):
                     "DUNNING_TICK_INTERVAL_SECONDS", "3600"))  # hourly default
                 while True:
                     try:
-                        result = await run_dunning_tick(db)
+                        # P01-E (D-08, F-06-1): each automatic tick leaves a job row (fail-open).
+                        result = await audit.job_pass("dunning_tick", run_dunning_tick(db))
                         if result["stats"].get("advanced"):
                             logger.info("Dunning tick: %s", result["stats"])
                     except Exception:

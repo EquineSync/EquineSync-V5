@@ -13,7 +13,11 @@ composition live in core/platform_assist.py.
 * ``GET /admin/portal/assist/naming``                         every platform role; the naming rule
 
 Every read writes ``admin.assist.read.<scope>`` with the operator, the
-reason, the target, and whether the record holds a minor's data.
+reason, the target, and whether the record holds a minor's data. The four
+customer-data reads (search, account, horse, facility) are **fail-closed**
+(P01-E, decision D-08): the row must be acknowledged before the view is
+returned, otherwise 503 ``audit_unavailable`` and nothing is disclosed.
+``features`` and ``naming`` carry no customer records and stay routine.
 """
 from __future__ import annotations
 
@@ -37,7 +41,7 @@ def register(router, ctx) -> None:
         _require_assist(user)
         rows = await assist.search_accounts(db, q)
         await assist.record_access(db, user, scope="search", target_kind="user", target_id=None,
-                                   reason="account search", request=request,
+                                   reason="account search", request=request, required=True,
                                    extra={"query_length": len((q or "").strip()), "results": len(rows)})
         return {"decision": assist.DECISION, "items": rows, "count": len(rows), "limit": assist.SEARCH_LIMIT}
 
@@ -50,7 +54,7 @@ def register(router, ctx) -> None:
         if view is None:
             raise HTTPException(404, "Account not found.")
         await assist.record_access(db, user, scope="account", target_kind="user", target_id=user_id, reason=why,
-                                   request=request, includes_minor_data=view["includes_minor_data"])
+                                   request=request, includes_minor_data=view["includes_minor_data"], required=True)
         return view
 
     @router.get("/admin/portal/assist/horses/{horse_id}")
@@ -62,7 +66,7 @@ def register(router, ctx) -> None:
         if view is None:
             raise HTTPException(404, "Horse not found.")
         await assist.record_access(db, user, scope="horse", target_kind="horse", target_id=horse_id, reason=why,
-                                   request=request, includes_minor_data=view["includes_minor_data"],
+                                   request=request, includes_minor_data=view["includes_minor_data"], required=True,
                                    extra={"barn_id": (view.get("horse") or {}).get("barn_id")})
         return view
 
@@ -75,7 +79,7 @@ def register(router, ctx) -> None:
         if view is None:
             raise HTTPException(404, "Facility not found.")
         await assist.record_access(db, user, scope="facility", target_kind="barn", target_id=barn_id, reason=why,
-                                   request=request, includes_minor_data=view["includes_minor_data"],
+                                   request=request, includes_minor_data=view["includes_minor_data"], required=True,
                                    extra={"member_count": view["member_count"], "horse_count": view["horse_count"]})
         return view
 

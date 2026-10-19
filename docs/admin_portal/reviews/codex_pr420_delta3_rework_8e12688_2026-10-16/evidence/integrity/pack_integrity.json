@@ -1,0 +1,349 @@
+{
+  "checksums": [
+    {
+      "file": "CLAUDE_FOLLOWUP.md",
+      "ok": true
+    },
+    {
+      "file": "README.md",
+      "ok": true
+    },
+    {
+      "file": "REVIEW.md",
+      "ok": true
+    },
+    {
+      "file": "evidence/actions/ACTION_REVIEW.md",
+      "ok": true
+    },
+    {
+      "file": "evidence/actions/FINDINGS.md",
+      "ok": true
+    },
+    {
+      "file": "evidence/actions/action_probe_summary.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/actions/followup_actions_pytest.txt",
+      "ok": true
+    },
+    {
+      "file": "evidence/actions/initial_real_mongo_probe.txt",
+      "ok": true
+    },
+    {
+      "file": "evidence/actions/normal_receipt_pytest.txt",
+      "ok": true
+    },
+    {
+      "file": "evidence/actions/test_followup_actions.py",
+      "ok": true
+    },
+    {
+      "file": "evidence/authored_delta.patch",
+      "ok": true
+    },
+    {
+      "file": "evidence/authored_whitespace.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/backend_focused.log",
+      "ok": true
+    },
+    {
+      "file": "evidence/backend_focused.xml",
+      "ok": true
+    },
+    {
+      "file": "evidence/backend_focused_metadata.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/github_state.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/lease_probes.log",
+      "ok": true
+    },
+    {
+      "file": "evidence/lease_probes.xml",
+      "ok": true
+    },
+    {
+      "file": "evidence/lease_probes_metadata.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/module_list.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/pack_content_guard.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/primitives/REVIEW_NOTES.md",
+      "ok": true
+    },
+    {
+      "file": "evidence/primitives/audit_collection.txt",
+      "ok": true
+    },
+    {
+      "file": "evidence/primitives/audit_collection_metadata.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/primitives/delta_primitives.txt",
+      "ok": true
+    },
+    {
+      "file": "evidence/primitives/pack_integrity.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/primitives/rebase_proof.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/primitives/test_delta_primitives.py",
+      "ok": true
+    },
+    {
+      "file": "evidence/provider_documentation.md",
+      "ok": true
+    },
+    {
+      "file": "evidence/run_backend_checks.py",
+      "ok": true
+    },
+    {
+      "file": "evidence/source_identity.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/test_lease_review.py",
+      "ok": true
+    },
+    {
+      "file": "evidence/ui/AdminAuditConsumer.review.test.jsx",
+      "ok": true
+    },
+    {
+      "file": "evidence/ui/UI_DELTA_REVIEW.md",
+      "ok": true
+    },
+    {
+      "file": "evidence/ui/jest.log",
+      "ok": true
+    },
+    {
+      "file": "evidence/ui/repro_money_reconcile_audit.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/ui/repro_money_reconcile_audit.py",
+      "ok": true
+    },
+    {
+      "file": "evidence/ui/repro_money_reconcile_audit.stderr",
+      "ok": true
+    },
+    {
+      "file": "evidence/ui/repro_money_reconcile_audit_summary.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/ui/repro_unknown_audit_receipt.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/ui/repro_unknown_audit_receipt.py",
+      "ok": true
+    },
+    {
+      "file": "evidence/ui/repro_unknown_audit_receipt.stderr",
+      "ok": true
+    }
+  ],
+  "original_pack_folder": "/tmp/equinesync-pr420-b7d1026/review_pack",
+  "original_pack_comparisons": [
+    {
+      "file": "CLAUDE_FOLLOWUP.md",
+      "equal": true
+    },
+    {
+      "file": "README.md",
+      "equal": true
+    },
+    {
+      "file": "REVIEW.md",
+      "equal": true
+    },
+    {
+      "file": "SHA256SUMS",
+      "equal": true
+    },
+    {
+      "file": "evidence/actions/ACTION_REVIEW.md",
+      "equal": true
+    },
+    {
+      "file": "evidence/actions/FINDINGS.md",
+      "equal": true
+    },
+    {
+      "file": "evidence/actions/action_probe_summary.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/actions/followup_actions_pytest.txt",
+      "equal": true
+    },
+    {
+      "file": "evidence/actions/initial_real_mongo_probe.txt",
+      "equal": true
+    },
+    {
+      "file": "evidence/actions/normal_receipt_pytest.txt",
+      "equal": true
+    },
+    {
+      "file": "evidence/actions/test_followup_actions.py",
+      "equal": true
+    },
+    {
+      "file": "evidence/authored_delta.patch",
+      "equal": true
+    },
+    {
+      "file": "evidence/authored_whitespace.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/backend_focused.log",
+      "equal": true
+    },
+    {
+      "file": "evidence/backend_focused.xml",
+      "equal": true
+    },
+    {
+      "file": "evidence/backend_focused_metadata.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/github_state.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/lease_probes.log",
+      "equal": true
+    },
+    {
+      "file": "evidence/lease_probes.xml",
+      "equal": true
+    },
+    {
+      "file": "evidence/lease_probes_metadata.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/module_list.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/pack_content_guard.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/primitives/REVIEW_NOTES.md",
+      "equal": true
+    },
+    {
+      "file": "evidence/primitives/audit_collection.txt",
+      "equal": true
+    },
+    {
+      "file": "evidence/primitives/audit_collection_metadata.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/primitives/delta_primitives.txt",
+      "equal": true
+    },
+    {
+      "file": "evidence/primitives/pack_integrity.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/primitives/rebase_proof.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/primitives/test_delta_primitives.py",
+      "equal": true
+    },
+    {
+      "file": "evidence/provider_documentation.md",
+      "equal": true
+    },
+    {
+      "file": "evidence/run_backend_checks.py",
+      "equal": true
+    },
+    {
+      "file": "evidence/source_identity.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/test_lease_review.py",
+      "equal": true
+    },
+    {
+      "file": "evidence/ui/AdminAuditConsumer.review.test.jsx",
+      "equal": true
+    },
+    {
+      "file": "evidence/ui/UI_DELTA_REVIEW.md",
+      "equal": true
+    },
+    {
+      "file": "evidence/ui/jest.log",
+      "equal": true
+    },
+    {
+      "file": "evidence/ui/repro_money_reconcile_audit.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/ui/repro_money_reconcile_audit.py",
+      "equal": true
+    },
+    {
+      "file": "evidence/ui/repro_money_reconcile_audit.stderr",
+      "equal": true
+    },
+    {
+      "file": "evidence/ui/repro_money_reconcile_audit_summary.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/ui/repro_unknown_audit_receipt.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/ui/repro_unknown_audit_receipt.py",
+      "equal": true
+    },
+    {
+      "file": "evidence/ui/repro_unknown_audit_receipt.stderr",
+      "equal": true
+    }
+  ],
+  "review_byte_equal": true,
+  "zip_comparison": "Not rehydrated: delivered ZIP and MD in Documents are compressed,dataless; used preserved original review_pack folder and standalone REVIEW.md under /tmp instead."
+}

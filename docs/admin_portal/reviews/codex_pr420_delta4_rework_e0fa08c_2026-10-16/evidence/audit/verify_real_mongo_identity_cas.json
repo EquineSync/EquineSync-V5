@@ -1,0 +1,21 @@
+{
+  "local_server_version": "8.3.4",
+  "claim_archives_prior_identity": true,
+  "declare_readback_succeeded": true,
+  "stale_repair_matched": 0,
+  "exact_repair_matched": 1,
+  "wrong_owner_summary_accepted": false,
+  "wrong_action_summary_accepted": false,
+  "final_summary": {
+    "audit_action_id": "current-audit-id",
+    "audit_outcome_recorded": false
+  },
+  "history": [
+    {
+      "audit_action_id": "old-audit-id",
+      "audit_outcome_recorded": null,
+      "lease_version": 1
+    }
+  ],
+  "cleanup": "unique temporary database dropped in finally"
+}

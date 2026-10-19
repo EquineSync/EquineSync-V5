@@ -1,0 +1,19 @@
+TRUNCATED_NEGATIVE={"effect_on_page_2": "cbtxn_1", "provider_reads": [{"limit": 100}], "retry": "allowed with the same operation_id", "state": "not_effected", "status": 200}
+.CHANGED_PROVIDER_PARAMS={"audit_ids": ["01387710108142afb4a6cae0211cc271", "bc274b2ec0444a7c8ba743120b217539"], "keys": [{"idempotency_key": "equinesync:admin.billing.credit:same-key-different-payload"}, {"idempotency_key": "equinesync:admin.billing.credit:same-key-different-payload"}]}
+.REFUND_TOTAL_REWIND={"after_reconcile": 1000, "before_reconcile": 2000, "first": 502, "provider_refund_calls": 2, "reconcile": 200, "second": 200}
+.PROVIDER_REPLAY={"first": 200, "provider_calls": 1, "second": 422, "second_body": {"detail": "Refund amount must be between 1 and the remaining refundable balance (0 cents)."}}
+.PROVIDER_LEDGER_DUPLICATE={"first": 502, "ledger_rows": 2, "operation_ids": ["provider-landed-ledger", "provider-landed-ledger"], "provider_calls": 1, "reconcile": 200}
+.MISSING_CONTEXT_NEGATIVE={"committed_effects": 1, "first": 502, "provider_lookup_calls": 0, "reconcile": 200, "state": "not_effected"}
+.FAILED_PROVIDER_REFUND={"first": 502, "local_refunded_amount_cents": 1000, "operation_state": "succeeded", "provider_status": "failed", "reconcile": 200}
+.
+=============================== warnings summary ===============================
+../../../../../Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12: PendingDeprecationWarning: Please use `import python_multipart` instead.
+    import multipart
+
+../../../../../tmp/equinesync-pr420-1a48bc3/source/backend/tests/test_admin_audit_durability_p01e.py:787
+  /tmp/equinesync-pr420-1a48bc3/source/backend/tests/test_admin_audit_durability_p01e.py:787: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+7 passed, 2 warnings in 1.87s

@@ -1,0 +1,1 @@
+JWT_SECRET is missing or insecure in development; using an EPHEMERAL secret generated for this process only. Sessions will be invalidated on restart. Set JWT_SECRET in backend/.env for stable dev sessions.

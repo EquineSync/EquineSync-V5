@@ -1,0 +1,52 @@
+{
+  "files_unchanged_from_review_base": {
+    "backend/tests/test_barn_platform_fee.py": true,
+    "backend/tests/conftest.py": true,
+    "backend/core/retention.py": true
+  },
+  "source_evidence": [
+    {
+      "path": "backend/tests/test_barn_platform_fee.py",
+      "lines": [
+        80,
+        87,
+        450,
+        482,
+        499
+      ],
+      "meaning": "Global core.audit.record monkeypatch appends every event to one list; asserts exactly one then two captured events."
+    },
+    {
+      "path": "backend/tests/conftest.py",
+      "lines": [
+        409,
+        420,
+        424,
+        435
+      ],
+      "meaning": "Session-wide real app TestClient autouse starts lifespan and stays running during direct fake-client tests."
+    },
+    {
+      "path": "backend/core/lifespan.py",
+      "lines": [
+        764,
+        776,
+        777,
+        782,
+        788
+      ],
+      "meaning": "Retention loop enabled unless DISABLE_RETENTION_JOB; waits 300 seconds then invokes run_retention_job(trigger=loop)."
+    },
+    {
+      "path": "backend/core/retention.py",
+      "lines": [
+        488,
+        489,
+        490,
+        494
+      ],
+      "meaning": "Dry-run retention calls shared audit.record with retention.dry_run_completed."
+    }
+  ],
+  "conclusion": "Source supports the reported timing-interference mechanism. Builder full-suite failure output was not supplied in the review archive, and no full-suite rerun was performed by this worker; the exact observed failing run is builder-reported, not independently reproduced."
+}

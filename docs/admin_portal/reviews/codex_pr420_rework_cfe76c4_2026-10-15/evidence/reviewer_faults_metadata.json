@@ -1,0 +1,27 @@
+{
+  "head": "cfe76c441df75365e88e5f2e2cc3fda907ff000c",
+  "base": "7bbcf8bac5a0914dd521a1d46f39b7a5984f602a",
+  "command": [
+    "/Users/rianray/EquineSync-V5/.venv/bin/python",
+    "-m",
+    "pytest",
+    "/tmp/equinesync-pr420-cfe76c4/evidence/actions/test_action_faults.py",
+    "/tmp/equinesync-pr420-cfe76c4/evidence/primitives/test_alert_classification.py",
+    "-m",
+    "not live",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "--basetemp",
+    "/tmp/equinesync-pr420-cfe76c4/reviewer_faults_tmp",
+    "--junitxml",
+    "/tmp/equinesync-pr420-cfe76c4/evidence/reviewer_faults.xml"
+  ],
+  "source": "/tmp/equinesync-pr420-cfe76c4/source",
+  "started_utc": "2026-10-16T04:45:55.015953+00:00",
+  "scope": "Local isolated test database, external provider credentials empty, background loops disabled",
+  "exit_code": 0,
+  "primary_database_removed": true,
+  "mongo_version": "8.3.4",
+  "finished_utc": "2026-10-16T04:45:56.601478+00:00"
+}

@@ -1,0 +1,11 @@
+CREDIT_RETRY={"first_body": "Internal Server Error", "first_status": 500, "intent_ids": ["98fb56cc0fa0450ab63b4c71a29d9a74", "c0d2e95d97d04afc93beabf26513fb9d"], "ledger_rows": 1, "outcomes": ["uncertain", "success"], "provider_calls": [{"customer": "cus_x", "options": {}, "params": {"amount": -1000, "currency": "usd", "description": "requested credit"}}, {"customer": "cus_x", "options": {}, "params": {"amount": -1000, "currency": "usd", "description": "requested credit"}}], "second_status": 200}
+.SUSPEND_LANDED={"audit_metadata": {"action_id": "4c5093d6e78543658ec266c4bb9b2394", "external_started_at": null, "phase": "outcome"}, "audit_outcome": "failed", "status": 500, "target_account_status": "suspended"}
+.FACILITY_LANDED={"body": "Internal Server Error", "outcomes": [{"action": "admin.facility.disabled", "actor_email": "sa@equinesync.test", "actor_role": "horse_owner", "actor_user_id": "es-sa", "barn_id": "hq", "id": "687d69c5-cc81-43a5-bc74-bd38e87aa083", "ip": "testclient", "metadata": {"action_id": "3938af703973460f91970a5699253c30", "external_started_at": null, "phase": "outcome"}, "outcome": "failed", "resource_id": "b1", "resource_type": "facility", "status_code": null, "ts": "2026-10-16T04:41:05.870873+00:00", "user_agent": "testclient"}], "status": 500, "target_status": "disabled"}
+.
+=============================== warnings summary ===============================
+../../../../../Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12: PendingDeprecationWarning: Please use `import python_multipart` instead.
+    import multipart
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+3 passed, 1 warning in 0.74s

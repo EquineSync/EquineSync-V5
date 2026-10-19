@@ -1,0 +1,1 @@
+const heading = "equinesync:your barn is ready"; export const X = () => <h1>{heading}</h1>;

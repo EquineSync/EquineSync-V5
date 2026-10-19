@@ -31,6 +31,8 @@ from typing import Dict, List, Optional
 
 from fastapi import APIRouter
 
+from core.audit_route import AuditedRoute, remember_user
+
 # Per-surface modules.
 from . import alerts as _alerts_surface
 from . import audit_logs as _audit_logs_surface
@@ -78,7 +80,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
     """Compose the Admin Portal router by registering every surface
     module against a shared `ctx`. server.py calls this once at
     startup."""
-    router = APIRouter(tags=["admin-portal"])
+    # P01-E (D-08, F-06-4): every 403 this router raises leaves an awaited
+    # permission.denied row; the resolved user rides on request.state for it.
+    get_current_user = remember_user(get_current_user)
+    router = APIRouter(tags=["admin-portal"], route_class=AuditedRoute)
 
     # The one true cross-surface helper. Lives here (not in a surface
     # module) because it is consumed by subscriptions, billing, and

@@ -177,10 +177,17 @@ def register(router, ctx) -> None:
                                    set_doc: Dict[str, Any],
                                    note: Optional[str] = None,
                                    noop_when: Optional[Dict[str, Any]] = None,
+                                   required: bool = False,
                                   ) -> Dict[str, Any]:
         """Shared mutation pipeline: fetch + permission + idempotent
         early-return + update + audit + safe-return. Every mutation
-        endpoint funnels through here so the audit shape stays uniform."""
+        endpoint funnels through here so the audit shape stays uniform.
+
+        ``required`` (P01-E, D-08: the critical ``suspend``) makes the write
+        fail-closed: an ``admin.user.<action>.intent`` row must be acknowledged
+        before the update, and the ``admin.user.<action>`` row becomes the
+        linked outcome; the result carries ``audit_action_id`` and whether
+        that outcome row was confirmed."""
         before = await _fetch_target_user(user_id)
         _check_user_mutation_allowed(actor, before, action)
 
@@ -191,18 +198,35 @@ def register(router, ctx) -> None:
 
         if note is not None:
             set_doc["review_note"] = note
+        action_name = f"admin.user.{action.replace('-', '_')}"
+        common = {
+            "note_present": bool(note),
+            "target_email_masked": (before.get("email") or "").split("@")[0][:3] + "…",
+        }
+        if required:
+            async with audit.required_action(
+                action=action_name, user=actor, request=request, resource_type="user", resource_id=user_id,
+                metadata={"before": _user_status_snapshot(before), **common},
+            ) as act:
+                # R-420-02: the update can commit even if its acknowledgement is lost,
+                # so the effect boundary is before the write; the read-back after it is
+                # the proof. An exception past this point is recorded "uncertain".
+                act.effect_started()
+                await db.users.update_one({"id": user_id}, {"$set": set_doc})
+                after = await db.users.find_one({"id": user_id}, _USER_SAFE_FIELDS)
+                act.note(before=_user_status_snapshot(before), after=_user_status_snapshot(after or {}), **common)
+            return {**(after or before), **act.summary()}
         await db.users.update_one({"id": user_id}, {"$set": set_doc})
         after = await db.users.find_one({"id": user_id}, _USER_SAFE_FIELDS)
         await audit.record(
-            action=f"admin.user.{action.replace('-', '_')}",
+            action=action_name,
             user=actor, request=request,
             resource_type="user", resource_id=user_id,
             outcome="success", status_code=200,
             metadata={
                 "before": _user_status_snapshot(before),
                 "after": _user_status_snapshot(after or {}),
-                "note_present": bool(note),
-                "target_email_masked": (before.get("email") or "").split("@")[0][:3] + "…",
+                **common,
             },
         )
         return after or before
@@ -436,6 +460,7 @@ def register(router, ctx) -> None:
             user_id=user_id, action="suspend", actor=user, request=request,
             set_doc=set_doc,
             noop_when={"account_status": "suspended"},
+            required=True,  # P01-E (D-08): critical user-state action, fail-closed
         )
         # Admin-3 (round-2 Codex blocker): suspension MUST be real, not
         # cosmetic. Revoke every outstanding refresh token for the target

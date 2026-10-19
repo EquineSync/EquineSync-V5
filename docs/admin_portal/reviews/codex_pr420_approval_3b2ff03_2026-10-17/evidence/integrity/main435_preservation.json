@@ -1,0 +1,9 @@
+{
+  "manual_payment_exception": true,
+  "receipt_view": true,
+  "no_effect_handler": true,
+  "authority_fake_file_unchanged": true,
+  "hook_no_effect": true,
+  "hook_execute_guard": true,
+  "hook_disabled_review_required": true
+}

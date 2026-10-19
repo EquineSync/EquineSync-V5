@@ -1,0 +1,320 @@
+[
+  {
+    "fail_reconciliation_outcome": false,
+    "first_status": 502,
+    "reconcile_status": 200,
+    "reconcile_body": {
+      "ok": true,
+      "reconciled": "succeeded",
+      "provider_ref": {
+        "kind": "customer_balance_transaction",
+        "id": "cbtxn_1",
+        "amount": -1000,
+        "attributed_by": "metadata"
+      },
+      "action": "admin.billing.credit",
+      "operation_id": "reconcile-audit-ok",
+      "state": "succeeded",
+      "attempt": 1,
+      "attempts": [
+        {
+          "attempt": 1,
+          "started_at": "2026-10-16T17:34:09.932467+00:00",
+          "audit_action_id": "464624a43dc64641a9660cd02476e051",
+          "outcome": "uncertain",
+          "finished_at": "2026-10-16T17:34:09.932902+00:00"
+        }
+      ],
+      "resource_type": "subscription",
+      "resource_id": "sub_x",
+      "audit_action_id": "7f003af68da844ea9f3bd5cf3705dd14",
+      "created_at": "2026-10-16T17:34:09.932453+00:00",
+      "completed_at": "2026-10-16T17:34:09.935576+00:00",
+      "reconciled_at": "2026-10-16T17:34:09.935579+00:00",
+      "receipt": {
+        "ok": true,
+        "reconciled": true,
+        "provider_ref": {
+          "kind": "customer_balance_transaction",
+          "id": "cbtxn_1",
+          "amount": -1000,
+          "attributed_by": "metadata"
+        },
+        "action": {
+          "id": "billing_action_e1d2f0c27874",
+          "action": "credit",
+          "tier": "platform",
+          "subscription_id": "sub_x",
+          "performed_by": "es-pa",
+          "performed_by_platform_role": "platform_admin",
+          "created_at": "2026-10-16T17:34:09.935545+00:00",
+          "amount_cents": 1000,
+          "reconciled": true,
+          "stripe_refund_id": null,
+          "stripe_customer_balance_transaction_id": "cbtxn_1",
+          "audit_action_id": "7f003af68da844ea9f3bd5cf3705dd14",
+          "operation_id": "reconcile-audit-ok"
+        },
+        "operation_id": "reconcile-audit-ok"
+      },
+      "replayed": false,
+      "audit_intent_recorded": true,
+      "audit_outcome": null,
+      "audit_outcome_recorded": null
+    },
+    "stored_get_status": 200,
+    "stored_get_body": {
+      "operation_id": "reconcile-audit-ok",
+      "action": "admin.billing.credit",
+      "state": "succeeded",
+      "attempt": 1,
+      "attempts": [
+        {
+          "attempt": 1,
+          "started_at": "2026-10-16T17:34:09.932467+00:00",
+          "audit_action_id": "464624a43dc64641a9660cd02476e051",
+          "outcome": "uncertain",
+          "finished_at": "2026-10-16T17:34:09.932902+00:00"
+        }
+      ],
+      "resource_type": "subscription",
+      "resource_id": "sub_x",
+      "provider_ref": {
+        "kind": "customer_balance_transaction",
+        "id": "cbtxn_1",
+        "amount": -1000,
+        "attributed_by": "metadata"
+      },
+      "audit_action_id": "464624a43dc64641a9660cd02476e051",
+      "created_at": "2026-10-16T17:34:09.932453+00:00",
+      "completed_at": "2026-10-16T17:34:09.935576+00:00",
+      "reconciled_at": "2026-10-16T17:34:09.935579+00:00",
+      "receipt": {
+        "ok": true,
+        "reconciled": true,
+        "provider_ref": {
+          "kind": "customer_balance_transaction",
+          "id": "cbtxn_1",
+          "amount": -1000,
+          "attributed_by": "metadata"
+        },
+        "action": {
+          "id": "billing_action_e1d2f0c27874",
+          "action": "credit",
+          "tier": "platform",
+          "subscription_id": "sub_x",
+          "performed_by": "es-pa",
+          "performed_by_platform_role": "platform_admin",
+          "created_at": "2026-10-16T17:34:09.935545+00:00",
+          "amount_cents": 1000,
+          "reconciled": true,
+          "stripe_refund_id": null,
+          "stripe_customer_balance_transaction_id": "cbtxn_1",
+          "audit_action_id": "7f003af68da844ea9f3bd5cf3705dd14",
+          "operation_id": "reconcile-audit-ok"
+        },
+        "operation_id": "reconcile-audit-ok"
+      },
+      "replayed": false
+    },
+    "replay_status": 200,
+    "replay_body": {
+      "ok": true,
+      "reconciled": true,
+      "provider_ref": {
+        "kind": "customer_balance_transaction",
+        "id": "cbtxn_1",
+        "amount": -1000,
+        "attributed_by": "metadata"
+      },
+      "action": {
+        "id": "billing_action_e1d2f0c27874",
+        "action": "credit",
+        "tier": "platform",
+        "subscription_id": "sub_x",
+        "performed_by": "es-pa",
+        "performed_by_platform_role": "platform_admin",
+        "created_at": "2026-10-16T17:34:09.935545+00:00",
+        "amount_cents": 1000,
+        "reconciled": true,
+        "stripe_refund_id": null,
+        "stripe_customer_balance_transaction_id": "cbtxn_1",
+        "audit_action_id": "7f003af68da844ea9f3bd5cf3705dd14",
+        "operation_id": "reconcile-audit-ok"
+      },
+      "operation_id": "reconcile-audit-ok",
+      "replayed": true
+    },
+    "provider_calls": 1,
+    "reconciliation_outcome_rows": 1,
+    "audit_health": {
+      "degraded": false,
+      "failures_in_window": 0,
+      "window_seconds": 600,
+      "failures_total": 0,
+      "successes_total": 4,
+      "last_failure_at": null,
+      "last_success_at": "2026-10-16T17:34:09.935718+00:00",
+      "scope": "process"
+    }
+  },
+  {
+    "fail_reconciliation_outcome": true,
+    "first_status": 502,
+    "reconcile_status": 200,
+    "reconcile_body": {
+      "ok": true,
+      "reconciled": "succeeded",
+      "provider_ref": {
+        "kind": "customer_balance_transaction",
+        "id": "cbtxn_1",
+        "amount": -1000,
+        "attributed_by": "metadata"
+      },
+      "action": "admin.billing.credit",
+      "operation_id": "reconcile-audit-fail",
+      "state": "succeeded",
+      "attempt": 1,
+      "attempts": [
+        {
+          "attempt": 1,
+          "started_at": "2026-10-16T17:34:10.023229+00:00",
+          "audit_action_id": "725e1446db0d4c5eba22732645f058c1",
+          "outcome": "uncertain",
+          "finished_at": "2026-10-16T17:34:10.023577+00:00"
+        }
+      ],
+      "resource_type": "subscription",
+      "resource_id": "sub_x",
+      "audit_action_id": "dbfe57f691f043cfabd23da79d95f77c",
+      "created_at": "2026-10-16T17:34:10.023218+00:00",
+      "completed_at": "2026-10-16T17:34:10.025447+00:00",
+      "reconciled_at": "2026-10-16T17:34:10.025450+00:00",
+      "receipt": {
+        "ok": true,
+        "reconciled": true,
+        "provider_ref": {
+          "kind": "customer_balance_transaction",
+          "id": "cbtxn_1",
+          "amount": -1000,
+          "attributed_by": "metadata"
+        },
+        "action": {
+          "id": "billing_action_d4abaaf2b93d",
+          "action": "credit",
+          "tier": "platform",
+          "subscription_id": "sub_x",
+          "performed_by": "es-pa",
+          "performed_by_platform_role": "platform_admin",
+          "created_at": "2026-10-16T17:34:10.025421+00:00",
+          "amount_cents": 1000,
+          "reconciled": true,
+          "stripe_refund_id": null,
+          "stripe_customer_balance_transaction_id": "cbtxn_1",
+          "audit_action_id": "dbfe57f691f043cfabd23da79d95f77c",
+          "operation_id": "reconcile-audit-fail"
+        },
+        "operation_id": "reconcile-audit-fail"
+      },
+      "replayed": false,
+      "audit_intent_recorded": true,
+      "audit_outcome": null,
+      "audit_outcome_recorded": null
+    },
+    "stored_get_status": 200,
+    "stored_get_body": {
+      "operation_id": "reconcile-audit-fail",
+      "action": "admin.billing.credit",
+      "state": "succeeded",
+      "attempt": 1,
+      "attempts": [
+        {
+          "attempt": 1,
+          "started_at": "2026-10-16T17:34:10.023229+00:00",
+          "audit_action_id": "725e1446db0d4c5eba22732645f058c1",
+          "outcome": "uncertain",
+          "finished_at": "2026-10-16T17:34:10.023577+00:00"
+        }
+      ],
+      "resource_type": "subscription",
+      "resource_id": "sub_x",
+      "provider_ref": {
+        "kind": "customer_balance_transaction",
+        "id": "cbtxn_1",
+        "amount": -1000,
+        "attributed_by": "metadata"
+      },
+      "audit_action_id": "725e1446db0d4c5eba22732645f058c1",
+      "created_at": "2026-10-16T17:34:10.023218+00:00",
+      "completed_at": "2026-10-16T17:34:10.025447+00:00",
+      "reconciled_at": "2026-10-16T17:34:10.025450+00:00",
+      "receipt": {
+        "ok": true,
+        "reconciled": true,
+        "provider_ref": {
+          "kind": "customer_balance_transaction",
+          "id": "cbtxn_1",
+          "amount": -1000,
+          "attributed_by": "metadata"
+        },
+        "action": {
+          "id": "billing_action_d4abaaf2b93d",
+          "action": "credit",
+          "tier": "platform",
+          "subscription_id": "sub_x",
+          "performed_by": "es-pa",
+          "performed_by_platform_role": "platform_admin",
+          "created_at": "2026-10-16T17:34:10.025421+00:00",
+          "amount_cents": 1000,
+          "reconciled": true,
+          "stripe_refund_id": null,
+          "stripe_customer_balance_transaction_id": "cbtxn_1",
+          "audit_action_id": "dbfe57f691f043cfabd23da79d95f77c",
+          "operation_id": "reconcile-audit-fail"
+        },
+        "operation_id": "reconcile-audit-fail"
+      },
+      "replayed": false
+    },
+    "replay_status": 200,
+    "replay_body": {
+      "ok": true,
+      "reconciled": true,
+      "provider_ref": {
+        "kind": "customer_balance_transaction",
+        "id": "cbtxn_1",
+        "amount": -1000,
+        "attributed_by": "metadata"
+      },
+      "action": {
+        "id": "billing_action_d4abaaf2b93d",
+        "action": "credit",
+        "tier": "platform",
+        "subscription_id": "sub_x",
+        "performed_by": "es-pa",
+        "performed_by_platform_role": "platform_admin",
+        "created_at": "2026-10-16T17:34:10.025421+00:00",
+        "amount_cents": 1000,
+        "reconciled": true,
+        "stripe_refund_id": null,
+        "stripe_customer_balance_transaction_id": "cbtxn_1",
+        "audit_action_id": "dbfe57f691f043cfabd23da79d95f77c",
+        "operation_id": "reconcile-audit-fail"
+      },
+      "operation_id": "reconcile-audit-fail",
+      "replayed": true
+    },
+    "provider_calls": 1,
+    "reconciliation_outcome_rows": 0,
+    "audit_health": {
+      "degraded": true,
+      "failures_in_window": 1,
+      "window_seconds": 600,
+      "failures_total": 1,
+      "successes_total": 3,
+      "last_failure_at": "2026-10-16T17:34:10.025594+00:00",
+      "last_success_at": "2026-10-16T17:34:10.025380+00:00",
+      "scope": "process"
+    }
+  }
+]

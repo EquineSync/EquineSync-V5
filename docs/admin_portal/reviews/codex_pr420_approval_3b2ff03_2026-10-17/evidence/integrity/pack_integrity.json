@@ -1,0 +1,306 @@
+{
+  "original_resident_path": "/tmp/equinesync-pr420-f906789/review_pack",
+  "stored_path": "/tmp/equinesync-pr420-3b2ff03/source/docs/admin_portal/reviews/codex_pr420_delta5_rework_f906789_2026-10-17",
+  "comparison_limit": "Compared resident original review_pack and delivery_verification.json; no cloud ZIP rehydration.",
+  "delivery_verification": {
+    "zip": "/Users/rianray/Documents/Codex/2026-10-13/hel/outputs/EquineSync_PR420_Codex_Delta5_REWORK_f906789_2026-10-17.zip",
+    "review": "/Users/rianray/Documents/Codex/2026-10-13/hel/outputs/EquineSync_PR420_Codex_Delta5_REWORK_f906789_2026-10-17.md",
+    "followup": "/Users/rianray/Documents/Codex/2026-10-13/hel/outputs/Claude_Code_PR420_Delta5_REWORK_f906789_Next_Steps_2026-10-17.md",
+    "checksums_verified": 63,
+    "zip_members": 64,
+    "zip_bytes": 107125,
+    "zip_sha256": "083e74c56e81240d63ce95845db5a1f126d647d4a1864cd1517b67fe516cf656",
+    "markdown_matches_pack": true,
+    "head": "f90678981fa43d7e9f7bde7a743207aa8a21e813",
+    "github_snapshot_utc": "2026-10-17T06:19:48.486537+00:00",
+    "checks": [
+      {
+        "name": "Backend suite is collectable",
+        "state": "SUCCESS"
+      },
+      {
+        "name": "Backend known-failure non-regression gate",
+        "state": "SUCCESS"
+      },
+      {
+        "name": "Frontend component tests",
+        "state": "SUCCESS"
+      },
+      {
+        "name": "Frontend build",
+        "state": "SUCCESS"
+      },
+      {
+        "name": "Vercel",
+        "state": "SUCCESS"
+      },
+      {
+        "name": "Vercel Preview Comments",
+        "state": "SUCCESS"
+      }
+    ]
+  },
+  "manifest_count": 63,
+  "stored_files_count": 64,
+  "resident_original_files_count": 64,
+  "manifest_results": [
+    {
+      "path": "CLAUDE_FOLLOWUP.md",
+      "matches": true
+    },
+    {
+      "path": "README.md",
+      "matches": true
+    },
+    {
+      "path": "REVIEW.md",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/AUDIT_DELTA_REVIEW.md",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/verify_confirmed_loss_false.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/verify_confirmed_loss_false.py",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/verify_confirmed_loss_false.stderr",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/verify_delayed_get_fenced.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/verify_delayed_get_fenced.py",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/verify_delayed_get_fenced.stderr",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/verify_delayed_get_repair_exception.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/verify_delayed_get_repair_exception.py",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/verify_delayed_get_repair_exception.stderr",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/verify_get_repair_exception.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/verify_get_repair_exception.py",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/verify_get_repair_exception.stderr",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/verify_inflight_get_stays_unknown.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/verify_inflight_get_stays_unknown.py",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/verify_inflight_get_stays_unknown.stderr",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/verify_repeated_reconciliation.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/verify_repeated_reconciliation.py",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/verify_repeated_reconciliation.stderr",
+      "matches": true
+    },
+    {
+      "path": "evidence/authored_delta.patch",
+      "matches": true
+    },
+    {
+      "path": "evidence/authored_whitespace.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/backend_focused.log",
+      "matches": true
+    },
+    {
+      "path": "evidence/backend_focused.xml",
+      "matches": true
+    },
+    {
+      "path": "evidence/backend_focused_metadata.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/builder_handoff.txt",
+      "matches": true
+    },
+    {
+      "path": "evidence/builder_handoff_identity.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/editor/EDITOR_REVIEW.md",
+      "matches": true
+    },
+    {
+      "path": "evidence/editor/editor_probe_pytest.txt",
+      "matches": true
+    },
+    {
+      "path": "evidence/editor/editor_probe_results.jsonl",
+      "matches": true
+    },
+    {
+      "path": "evidence/editor/editor_probe_summary.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/editor/editor_vs_base.patch",
+      "matches": true
+    },
+    {
+      "path": "evidence/editor/no_effect_rebase_comparison.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/editor/test_editor_inflight_outcome.py",
+      "matches": true
+    },
+    {
+      "path": "evidence/frontend_focused.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/frontend_focused.log",
+      "matches": true
+    },
+    {
+      "path": "evidence/frontend_focused_metadata.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/github_state.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/integrity/REVIEW_NOTES.md",
+      "matches": true
+    },
+    {
+      "path": "evidence/integrity/backlog_cell_diff.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/integrity/brand_scan.txt",
+      "matches": true
+    },
+    {
+      "path": "evidence/integrity/brand_suite.txt",
+      "matches": true
+    },
+    {
+      "path": "evidence/integrity/check_integrity.py",
+      "matches": true
+    },
+    {
+      "path": "evidence/integrity/first_rebase_patch_comparison.txt",
+      "matches": true
+    },
+    {
+      "path": "evidence/integrity/overlap_preservation.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/integrity/pack_integrity.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/integrity/rebase_proofs.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/integrity/source_test_inventory.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/module_list.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/pack_content_guard.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/preservation.log",
+      "matches": true
+    },
+    {
+      "path": "evidence/preservation.xml",
+      "matches": true
+    },
+    {
+      "path": "evidence/preservation_metadata.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/remaining_input_mongo.log",
+      "matches": true
+    },
+    {
+      "path": "evidence/remaining_input_mongo.xml",
+      "matches": true
+    },
+    {
+      "path": "evidence/remaining_input_mongo_metadata.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/run_backend_checks.py",
+      "matches": true
+    },
+    {
+      "path": "evidence/run_remaining_mongo.py",
+      "matches": true
+    },
+    {
+      "path": "evidence/source_identity.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/test_owner_fencing_review.py",
+      "matches": true
+    },
+    {
+      "path": "evidence/test_preservation_review.py",
+      "matches": true
+    }
+  ],
+  "manifest_bytes_identical": true,
+  "stored_extras_outside_manifest_and_manifest_file": [],
+  "extra_vs_resident_original": [],
+  "missing_vs_resident_original": [],
+  "different_bytes": [],
+  "review_matches_resident_sent_markdown": true
+}

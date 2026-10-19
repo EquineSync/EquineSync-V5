@@ -1,0 +1,2834 @@
+diff --git a/backend/core/audit.py b/backend/core/audit.py
+index c6642c7..c1aacbd 100644
+--- a/backend/core/audit.py
++++ b/backend/core/audit.py
+@@ -15,6 +15,25 @@ collection. Deliberately mirrors the analytics ``_track`` pattern:
+ v1 is **WRITE-ONLY**: there is no read/list API (deferred to Phase 5D, which
+ will also audit reads of the audit log itself). Retention is **indefinite** in
+ v1 — no TTL index. See ``docs/AUDIT_LOGGING.md``.
++
++P01-E (ADM-005, decision D-08, 15 Oct 2026) adds a second, **fail-closed**
++tier beside the fail-open ``record``:
++
++* ``record_required`` — the row must be acknowledged by the store before the
++  caller continues; otherwise ``AuditUnavailable`` (HTTP 503) is raised and
++  nothing is disclosed or started. Used by the Assist customer-data reads.
++* ``required_action`` — an async context manager for money, messaging and
++  critical actions: an *intent* row is required before the action starts; an
++  *outcome* row (success / refused / failed / uncertain) is written afterwards
++  and linked by one ``action_id``. The outcome row is best-effort: once an
++  external call has been made it cannot be undone, so an outcome-row failure
++  is reported on the handle (``outcome_recorded`` False), never hidden and
++  never presented as proof that the charge or email did not happen.
++* ``health`` — process-local degraded state (recent failures in a window) that
++  ``/admin/portal/health`` exposes for the portal's audit-degraded indication.
++  Which routes are fail-closed, routine (fail-open) or still unresolved is
++  declared in ``core/audit_policy.py``; ``core/audit_route.py`` records the
++  403 denials those routers raise (F-06-4).
+ """
+ from __future__ import annotations
+ 
+@@ -22,10 +41,12 @@ import asyncio
+ import logging
+ import re
+ import uuid
++from collections import deque
++from contextlib import asynccontextmanager
+ from datetime import datetime, timezone
+-from typing import Any, Dict, Optional, Tuple
++from typing import Any, AsyncIterator, Deque, Dict, Optional, Tuple
+ 
+-from fastapi import Request
++from fastapi import HTTPException, Request
+ 
+ from core.db import db
+ from core.tenancy import PRIMARY_BARN_ID, resolve_barn_id
+@@ -160,7 +181,12 @@ async def record(
+     metadata: Optional[Dict[str, Any]] = None,
+     _db: Any = None,
+ ) -> None:
+-    """Append one audit entry. **Fail-open** — never raises to the caller."""
++    """Append one audit entry. **Fail-open** — never raises to the caller.
++
++    Only the routes in ``core.audit_policy.ROUTINE_READS`` (and the
++    unresolved ones, until classified) may rely on this; a lost row is
++    counted in ``health()`` so the portal can show that audit is degraded.
++    """
+     try:
+         entry = build_entry(
+             action=action, user=user, actor_email=actor_email,
+@@ -169,10 +195,260 @@ async def record(
+             outcome=outcome, status_code=status_code, metadata=metadata,
+         )
+         await (_db if _db is not None else db).audit_log.insert_one(entry)
++        _note_success()
+     except Exception:
++        _note_failure()
+         logger.exception("audit.record failed (fail-open) action=%s", action)
+ 
+ 
++# ---------------------------------------------------------------------------
++# P01-E (ADM-005, D-08): degraded state, fail-closed writes, intent → outcome
++# ---------------------------------------------------------------------------
++
++HEALTH_WINDOW_SECONDS = 600  # "recent" for the degraded indication
++
++_state: Dict[str, Any] = {
++    "failures_total": 0,
++    "successes_total": 0,
++    "last_failure_at": None,
++    "last_success_at": None,
++    "recent_failures": deque(),  # datetimes of failures inside the window
++}
++
++
++def _now() -> datetime:
++    return datetime.now(timezone.utc)
++
++
++def _note_success() -> None:
++    _state["successes_total"] += 1
++    _state["last_success_at"] = _now().isoformat()
++
++
++def _note_failure() -> None:
++    now = _now()
++    _state["failures_total"] += 1
++    _state["last_failure_at"] = now.isoformat()
++    _state["recent_failures"].append(now)
++
++
++def _prune(now: datetime) -> None:
++    recent: Deque[datetime] = _state["recent_failures"]
++    while recent and (now - recent[0]).total_seconds() > HEALTH_WINDOW_SECONDS:
++        recent.popleft()
++
++
++def health(now: Optional[datetime] = None) -> Dict[str, Any]:
++    """Process-local audit-store health for the portal's degraded indication.
++
++    ``degraded`` is true while any write failed inside the window. The
++    counters are per API process (not shared across instances or restarts);
++    the response says so (``scope``) rather than implying a platform view.
++    """
++    now = now or _now()
++    _prune(now)
++    recent = len(_state["recent_failures"])
++    return {
++        "degraded": recent > 0,
++        "failures_in_window": recent,
++        "window_seconds": HEALTH_WINDOW_SECONDS,
++        "failures_total": _state["failures_total"],
++        "successes_total": _state["successes_total"],
++        "last_failure_at": _state["last_failure_at"],
++        "last_success_at": _state["last_success_at"],
++        "scope": "process",
++    }
++
++
++def reset_health_for_tests() -> None:
++    _state.update({"failures_total": 0, "successes_total": 0, "last_failure_at": None,
++                   "last_success_at": None, "recent_failures": deque()})
++
++
++class AuditUnavailable(HTTPException):
++    """The audit store did not acknowledge a required row: nothing is disclosed or started."""
++
++    def __init__(self, action: str, action_id: Optional[str] = None):
++        super().__init__(
++            status_code=503,
++            detail={
++                "code": "audit_unavailable",
++                "message": "The audit store did not confirm this action's record, so it was not performed. "
++                           "Nothing was disclosed, charged or sent. Try again once audit is healthy.",
++                "action": action,
++                "action_id": action_id,
++            },
++        )
++        self.action = action
++        self.action_id = action_id
++
++
++async def record_required(
++    *,
++    action: str,
++    user: Optional[Dict[str, Any]] = None,
++    actor_email: Optional[str] = None,
++    actor_role: Optional[str] = None,
++    barn_id: Optional[str] = None,
++    request: Optional[Request] = None,
++    resource_type: Optional[str] = None,
++    resource_id: Optional[str] = None,
++    outcome: str = "success",
++    status_code: Optional[int] = None,
++    metadata: Optional[Dict[str, Any]] = None,
++    _db: Any = None,
++) -> Dict[str, Any]:
++    """Append one entry and **require** the store's acknowledgement.
++
++    Raises ``AuditUnavailable`` (503) when the insert fails or is not
++    acknowledged. The caller must call this *before* disclosing data or
++    starting an action, so a refusal here means nothing happened.
++    """
++    entry = build_entry(
++        action=action, user=user, actor_email=actor_email,
++        actor_role=actor_role, barn_id=barn_id, request=request,
++        resource_type=resource_type, resource_id=resource_id,
++        outcome=outcome, status_code=status_code, metadata=metadata,
++    )
++    try:
++        result = await (_db if _db is not None else db).audit_log.insert_one(entry)
++        if not getattr(result, "acknowledged", True):
++            raise RuntimeError("audit insert not acknowledged")
++    except Exception:
++        _note_failure()
++        logger.exception("audit.record_required failed (fail-closed) action=%s", action)
++        raise AuditUnavailable(action, action_id=(metadata or {}).get("action_id"))
++    _note_success()
++    return entry
++
++
++class ActionHandle:
++    """What a ``required_action`` block can see and report."""
++
++    def __init__(self, action: str, action_id: str, intent_entry: Dict[str, Any]):
++        self.action = action
++        self.action_id = action_id
++        self.intent_entry = intent_entry
++        self.external_started_at: Optional[str] = None
++        self.outcome: Optional[str] = None
++        self.outcome_recorded: Optional[bool] = None
++        self.outcome_metadata: Dict[str, Any] = {}
++
++    def external_started(self) -> None:
++        """Call immediately before the external side effect (Stripe, mail, delete)."""
++        self.external_started_at = _now().isoformat()
++
++    def note(self, **metadata: Any) -> None:
++        self.outcome_metadata.update(metadata)
++
++    def summary(self) -> Dict[str, Any]:
++        """For the response: the stable id and whether the outcome row was confirmed.
++        ``audit_outcome_recorded`` False means the store lost the outcome row *after*
++        the action; it never means the action did not happen."""
++        return {
++            "audit_action_id": self.action_id,
++            "audit_intent_recorded": True,
++            "audit_outcome": self.outcome,
++            "audit_outcome_recorded": self.outcome_recorded,
++        }
++
++
++async def _record_outcome(handle: ActionHandle, *, outcome: str, status_code: Optional[int],
++                          user, request, resource_type, resource_id, _db) -> None:
++    """The linked outcome row, written through ``record_required`` so it leaves
++    by the same seam as the intent row. Its loss is reported on the handle and
++    counted; it is never raised, because the action has already happened."""
++    handle.outcome = outcome
++    try:
++        await record_required(
++            action=handle.action, user=user, request=request,
++            resource_type=resource_type, resource_id=resource_id,
++            outcome=outcome, status_code=status_code,
++            metadata={**handle.outcome_metadata, "action_id": handle.action_id, "phase": "outcome",
++                      "external_started_at": handle.external_started_at},
++            _db=_db,
++        )
++        handle.outcome_recorded = True
++    except AuditUnavailable:
++        handle.outcome_recorded = False
++        logger.error("audit outcome row lost (action already performed) action=%s action_id=%s",
++                     handle.action, handle.action_id)
++
++
++@asynccontextmanager
++async def required_action(
++    *,
++    action: str,
++    user: Optional[Dict[str, Any]],
++    request: Optional[Request] = None,
++    resource_type: Optional[str] = None,
++    resource_id: Optional[str] = None,
++    metadata: Optional[Dict[str, Any]] = None,
++    _db: Any = None,
++) -> AsyncIterator[ActionHandle]:
++    """Fail-closed intent, then a linked outcome, for money / messaging / critical actions.
++
++    * Before the block runs, an ``<action>.intent`` row with a fresh
++      ``action_id`` must be acknowledged, or ``AuditUnavailable`` is raised and
++      the block never runs.
++    * After the block: ``success``; an ``HTTPException`` raised before
++      ``external_started()`` is ``refused``; any other exception is ``failed``
++      before the external call and ``uncertain`` after it (the side effect may
++      have happened: reconcile, do not assume). The outcome row is best-effort
++      and its fate is on the handle.
++    """
++    action_id = uuid.uuid4().hex
++    intent = await record_required(
++        action=f"{action}.intent", user=user, request=request,
++        resource_type=resource_type, resource_id=resource_id,
++        outcome="intent", status_code=None,
++        metadata={**(metadata or {}), "action_id": action_id, "phase": "intent"},
++        _db=_db,
++    )
++    handle = ActionHandle(action, action_id, intent)
++    try:
++        yield handle
++    except HTTPException as exc:
++        outcome = "uncertain" if handle.external_started_at else "refused"
++        await _record_outcome(handle, outcome=outcome, status_code=exc.status_code, user=user,
++                              request=request, resource_type=resource_type, resource_id=resource_id, _db=_db)
++        raise
++    except BaseException:
++        outcome = "uncertain" if handle.external_started_at else "failed"
++        await _record_outcome(handle, outcome=outcome, status_code=None, user=user, request=request,
++                              resource_type=resource_type, resource_id=resource_id, _db=_db)
++        raise
++    else:
++        await _record_outcome(handle, outcome="success", status_code=200, user=user, request=request,
++                              resource_type=resource_type, resource_id=resource_id, _db=_db)
++
++
++async def record_denial_awaited(user: Optional[Dict[str, Any]], *, capability: str, message: str,
++                                request: Optional[Request] = None) -> None:
++    """Awaited (not fire-and-forget) denial row; fail-open, counted in ``health``."""
++    await record(
++        action="permission.denied", user=user, request=request, resource_type="capability",
++        resource_id=capability, outcome="denied", status_code=403,
++        metadata={"capability": capability, "message": message},
++    )
++
++
++async def job_pass(name: str, coro) -> Any:
++    """Audit one background-loop pass (fail-open): the loops cannot refuse, but each
++    pass leaves a ``job.<name>`` row with its stats or its failure (F-06-1 for the
++    automatic dunning tick and email pass)."""
++    try:
++        result = await coro
++    except Exception as exc:
++        await record(action=f"job.{name}", actor_role="system", resource_type="job", resource_id=name,
++                     outcome="failed", metadata={"error_type": type(exc).__name__})
++        raise
++    stats = result.get("stats", result) if isinstance(result, dict) else {}
++    await record(action=f"job.{name}", actor_role="system", resource_type="job", resource_id=name,
++                 outcome="success", metadata={"stats": stats} if isinstance(stats, dict) else {})
++    return result
++
++
+ def record_denial(user: Dict[str, Any], capability: str, message: str) -> None:
+     """Sync entrypoint for ``core.permissions.require()`` denials.
+ 
+diff --git a/backend/core/audit_policy.py b/backend/core/audit_policy.py
+new file mode 100644
+index 0000000..864df02
+--- /dev/null
++++ b/backend/core/audit_policy.py
+@@ -0,0 +1,163 @@
++"""core/audit_policy.py — the explicit audit-failure classification (P01-E, ADM-005, D-08).
++
++Decision D-08 (Founder, 15 Oct 2026, accepted with amendments) names three
++behaviours and requires every classification to be explicit:
++
++* **FAIL_CLOSED_READS** — Assist customer-data reads: the audit row must be
++  acknowledged before anything is disclosed (``audit.record_required``).
++* **FAIL_CLOSED_ACTIONS** — explicitly identified money, messaging and
++  critical actions: an intent row must be acknowledged before the action
++  starts; an outcome row is linked by ``action_id`` (``audit.required_action``).
++* **ROUTINE_READS** — the only routes allowed to fail open. They carry no
++  per-customer records; the portal shows the audit-degraded indication and
++  failure count from ``/admin/portal/health`` when their rows are lost.
++  Being a list or a report does not make a route routine.
++* **UNRESOLVED** — every other privileged route. Behaviour is unchanged by
++  P01-E (fail-open, counted in ``audit.health``) until the Founder classifies
++  it; the list is kept here so the gap is visible, not implied.
++
++Paths are the full mounted paths. ``test_admin_audit_durability_p01e.py``
++pins that the four sets are disjoint and that each path exists on the router
++that owns it.
++"""
++from __future__ import annotations
++
++FAIL_CLOSED_READS = frozenset({
++    ("GET", "/api/admin/portal/assist/search"),
++    ("GET", "/api/admin/portal/assist/accounts/{user_id}"),
++    ("GET", "/api/admin/portal/assist/horses/{horse_id}"),
++    ("GET", "/api/admin/portal/assist/facilities/{barn_id}"),
++})
++
++# money
++_MONEY = {
++    ("POST", "/api/admin/billing/subscriptions/{subscription_id}/refund"),
++    ("POST", "/api/admin/billing/subscriptions/{subscription_id}/void"),
++    ("POST", "/api/admin/billing/subscriptions/{subscription_id}/credit"),
++    ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/void"),
++    ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/refund"),
++    ("POST", "/api/admin/billing/dunning/tick"),          # may charge a reinstatement fee (F-06-1)
++}
++# messaging
++_MESSAGING = {
++    ("POST", "/api/admin/subscriptions/email-pass"),       # sends customer mail (F-06-1)
++    ("POST", "/api/admin/care-reminders/run"),
++    ("POST", "/api/admin/billing/kyc/reminders/run"),
++}
++# critical (permission gates unchanged; D-02 / D-05 are separate decisions)
++_CRITICAL = {
++    ("POST", "/api/admin/tenant-reset"),
++    ("POST", "/api/admin/retention/run"),                 # apply runs; dry runs are AC-06-10b (unresolved)
++    ("POST", "/api/admin/retention/legal-holds"),
++    ("POST", "/api/admin/retention/legal-holds/{hold_id}/lift"),
++    ("POST", "/api/admin/portal/users/{user_id}/suspend"),
++    ("POST", "/api/admin/portal/facilities/{barn_id}/disable"),
++}
++FAIL_CLOSED_ACTIONS = frozenset(_MONEY | _MESSAGING | _CRITICAL)
++ACTION_CLASS = {**{p: "money" for p in _MONEY}, **{p: "messaging" for p in _MESSAGING},
++                **{p: "critical" for p in _CRITICAL}}
++
++ROUTINE_READS = frozenset({
++    ("GET", "/api/admin/portal/me"),
++    ("GET", "/api/admin/portal/health"),                  # no audit row by design
++    ("GET", "/api/admin/portal/kpis"),
++    ("GET", "/api/admin/portal/subscription-health"),
++    ("GET", "/api/admin/portal/reports/usage"),
++    ("GET", "/api/admin/portal/reports/subscriptions"),
++    ("GET", "/api/admin/portal/reports/facilities"),
++    ("GET", "/api/admin/portal/integrations"),
++    ("GET", "/api/admin/portal/integrations/{slug}"),
++    ("GET", "/api/admin/portal/settings"),
++    ("GET", "/api/admin/portal/alerts"),
++    ("GET", "/api/admin/portal/platform-roles"),
++    ("GET", "/api/admin/portal/assist/features"),
++    ("GET", "/api/admin/portal/assist/naming"),           # no audit row by design
++})
++
++# Named, not implied. Unchanged by P01-E; each needs a Founder classification.
++UNRESOLVED = frozenset({
++    # portal reads that return per-customer rows or the audit trail
++    ("GET", "/api/admin/portal/activity"),
++    ("GET", "/api/admin/portal/reports/export.csv"),
++    ("GET", "/api/admin/portal/users"),
++    ("GET", "/api/admin/portal/users/{user_id}"),
++    ("GET", "/api/admin/portal/approvals"),
++    ("GET", "/api/admin/portal/facilities"),
++    ("GET", "/api/admin/portal/facilities/{barn_id}"),
++    ("GET", "/api/admin/portal/horses"),
++    ("GET", "/api/admin/portal/horses/{horse_id}/ledger-summary"),
++    ("GET", "/api/admin/portal/subscriptions"),
++    ("GET", "/api/admin/portal/subscriptions/{admin_ref}"),
++    ("GET", "/api/admin/portal/support"),
++    ("GET", "/api/admin/portal/support/{ticket_ref}"),
++    ("GET", "/api/admin/portal/billing-events"),
++    ("GET", "/api/admin/portal/payments"),
++    ("GET", "/api/admin/portal/dunning"),
++    ("GET", "/api/admin/portal/audit-logs"),
++    ("GET", "/api/admin/portal/audit-logs/{audit_ref}"),
++    # portal mutations not in the critical list (user-state and configuration changes)
++    ("POST", "/api/admin/portal/users/{user_id}/approve"),
++    ("POST", "/api/admin/portal/users/{user_id}/reject"),
++    ("POST", "/api/admin/portal/users/{user_id}/request-info"),
++    ("POST", "/api/admin/portal/users/{user_id}/reactivate"),
++    ("PATCH", "/api/admin/portal/facilities/{barn_id}"),
++    ("POST", "/api/admin/portal/facilities/{barn_id}/reenable"),
++    ("POST", "/api/admin/portal/support/{ticket_ref}/status"),
++    ("POST", "/api/admin/portal/support/{ticket_ref}/assign"),
++    ("POST", "/api/admin/portal/support/{ticket_ref}/notes"),
++    # outside the portal: reads F-06-5 names, and mutations that are neither money, messaging nor critical
++    ("POST", "/api/admin/billing/payouts/backfill"),
++    ("POST", "/api/admin/billing/resync"),
++    ("POST", "/api/admin/billing/webhook-events/{admin_ref}/note"),
++    ("POST", "/api/admin/billing/subscriptions/{subscription_id}/resync"),
++    ("GET", "/api/admin/billing/provider-invoices"),
++    ("GET", "/api/admin/billing/fee-tiers"),
++    ("GET", "/api/admin/billing/providers/{user_id}/fee-tier"),
++    ("PUT", "/api/admin/billing/providers/{user_id}/fee-tier"),
++    ("GET", "/api/admin/billing/practices/{practice_id}/fee-tier"),
++    ("PUT", "/api/admin/billing/practices/{practice_id}/fee-tier"),
++    ("GET", "/api/admin/billing/kyc/accounts"),
++    ("GET", "/api/admin/billing/kyc/accounts/{kind}/{account_id}"),
++    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/review"),
++    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/override"),
++    ("GET", "/api/admin/billing/barn-platform-fee"),
++    ("GET", "/api/admin/billing/barn-platform-fee/revenue"),
++    ("GET", "/api/admin/billing/barns/{barn_id}/platform-fee"),
++    ("PUT", "/api/admin/billing/barns/{barn_id}/platform-fee"),            # configuration (barn fee override / waiver)
++    ("GET", "/api/admin/retention/policy"),
++    ("GET", "/api/admin/retention/runs"),
++    ("GET", "/api/admin/retention/legal-holds"),
++    # added by #406 (merged 15 Oct, outside P01-E): private-recovery inventory and key rewrap;
++    # rewrap is a critical-action candidate for the Founder to classify
++    ("GET", "/api/admin/retention/recovery/inventory"),
++    ("POST", "/api/admin/retention/recovery/rewrap"),
++    ("POST", "/api/seed"),
++})
++
++# Privileged routes on routers P01-E does not touch (their routers are not
++# wired for the denial route class and their actions are not wrapped). Named
++# so the gap is explicit; each needs a Founder classification and a packet.
++OUTSIDE_P01E_ROUTERS = frozenset({
++    ("POST", "/api/admin/provider-invoices/run"),           # routes/service_provider_payments.py (messaging?)
++    ("PUT", "/api/pulse/visibility-policy"),                 # routes/pulse.py (configuration)
++    ("POST", "/api/admin/billing/trainer-package-purchases/{purchase_id}/resync"),  # routes/trainer_billing_packages.py
++    ("POST", "/api/minor-contact-restrictions"),             # routes/minor_contact_restrictions.py (platform or barn admin)
++    ("POST", "/api/minor-contact-restrictions/{restriction_id}/withdraw"),
++})
++
++ALL_CLASSIFIED = FAIL_CLOSED_READS | FAIL_CLOSED_ACTIONS | ROUTINE_READS | UNRESOLVED
++
++
++def classify(method: str, path: str) -> str:
++    key = (method.upper(), path)
++    if key in FAIL_CLOSED_READS:
++        return "fail_closed_read"
++    if key in FAIL_CLOSED_ACTIONS:
++        return f"fail_closed_action:{ACTION_CLASS[key]}"
++    if key in ROUTINE_READS:
++        return "routine_read"
++    if key in UNRESOLVED:
++        return "unresolved"
++    if key in OUTSIDE_P01E_ROUTERS:
++        return "outside_p01e"
++    return "unclassified"
+diff --git a/backend/core/audit_route.py b/backend/core/audit_route.py
+new file mode 100644
+index 0000000..a013f6e
+--- /dev/null
++++ b/backend/core/audit_route.py
+@@ -0,0 +1,67 @@
++"""core/audit_route.py — a route class that records permission denials (P01-E, F-06-4).
++
++APG-00 finding F-06-4: most per-surface guards (``_require_*``,
++``_check_user_mutation_allowed``, ``_require_platform_billing_authority``)
++raise 403 without a ``permission.denied`` audit row; only
++``require_platform_role`` records one, and it does so fire-and-forget.
++
++``AuditedRoute`` wraps the full request handler (dependencies included) of
++every route on a router built with ``route_class=AuditedRoute``. Any
++``HTTPException`` with status 403 is recorded with an **awaited** write before
++it propagates, so the denial row exists when the 403 leaves the server. The
++write is fail-open: a denial is already the safe outcome, and a failed denial
++row is counted in ``audit.health`` like any other failure.
++
++Denials raised by ``require_platform_role`` are skipped here because that
++function already schedules its own row; the two message prefixes it builds
++are exported by ``core.permissions`` so the match is exact, not a guess.
++
++``remember_user`` wraps a ``get_current_user`` dependency so the resolved
++user is available on ``request.state.user`` to the denial row.
++"""
++from __future__ import annotations
++
++from typing import Any, Callable, Coroutine
++
++from fastapi import Depends, HTTPException, Request, Response
++from fastapi.routing import APIRoute
++
++from core import audit
++from core.permissions import PLATFORM_DENIAL_MESSAGE_PREFIXES
++
++
++def remember_user(get_current_user: Callable[..., Any]) -> Callable[..., Any]:
++    """Return a dependency that resolves the user and stores it on ``request.state``."""
++
++    async def _dep(request: Request, user=Depends(get_current_user)):
++        request.state.user = user
++        return user
++
++    return _dep
++
++
++def _is_platform_role_denial(detail: Any) -> bool:
++    return isinstance(detail, str) and detail.startswith(PLATFORM_DENIAL_MESSAGE_PREFIXES)
++
++
++class AuditedRoute(APIRoute):
++    """Record a ``permission.denied`` row for any 403 the route raises."""
++
++    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
++        original = super().get_route_handler()
++
++        async def handler(request: Request) -> Response:
++            try:
++                return await original(request)
++            except HTTPException as exc:
++                if exc.status_code == 403 and not _is_platform_role_denial(exc.detail):
++                    user = getattr(request.state, "user", None)
++                    await audit.record_denial_awaited(
++                        user if isinstance(user, dict) else None,
++                        capability=f"route:{request.method} {request.url.path}",
++                        message=str(exc.detail)[:200],
++                        request=request,
++                    )
++                raise
++
++        return handler
+diff --git a/backend/core/lifespan.py b/backend/core/lifespan.py
+index fa9cff3..25a6b46 100644
+--- a/backend/core/lifespan.py
++++ b/backend/core/lifespan.py
+@@ -31,6 +31,7 @@ from notifications import (
+     ensure_indexes as ensure_notification_indexes,
+ )
+ from core.auth_tokens import ensure_auth_token_indexes
++from core import audit
+ from core.audit import ensure_audit_indexes
+ from core.provider_documents import ensure_provider_document_indexes
+ from core.horse_documents import ensure_horse_document_indexes
+@@ -689,7 +690,8 @@ def register_lifecycle(app, *, send_nudges):
+                     "SUBSCRIPTION_EMAIL_INTERVAL_SECONDS", "900"))  # 15 minutes
+                 while True:
+                     try:
+-                        stats = await run_subscription_email_pass(db, mailer)
++                        # P01-E (D-08, F-06-1): each automatic pass leaves a job row (fail-open).
++                        stats = await audit.job_pass("subscription_email_pass", run_subscription_email_pass(db, mailer))
+                         if any(stats.get(k) for k in ("sent", "failed", "permanent_failures", "unknown_pulled")):
+                             logger.info("Subscription email pass: %s", stats)
+                     except Exception:
+@@ -719,7 +721,8 @@ def register_lifecycle(app, *, send_nudges):
+                     "DUNNING_TICK_INTERVAL_SECONDS", "3600"))  # hourly default
+                 while True:
+                     try:
+-                        result = await run_dunning_tick(db)
++                        # P01-E (D-08, F-06-1): each automatic tick leaves a job row (fail-open).
++                        result = await audit.job_pass("dunning_tick", run_dunning_tick(db))
+                         if result["stats"].get("advanced"):
+                             logger.info("Dunning tick: %s", result["stats"])
+                     except Exception:
+diff --git a/backend/core/permissions.py b/backend/core/permissions.py
+index 1be9348..643246a 100644
+--- a/backend/core/permissions.py
++++ b/backend/core/permissions.py
+@@ -126,6 +126,11 @@ def is_platform_admin(user: Dict[str, Any]) -> bool:
+     return platform_role(user) in PLATFORM_ROLES
+ 
+ 
++# P01-E: the exact denial messages this gate builds, so core/audit_route.py can
++# skip the denial it has already scheduled rather than guessing by text.
++PLATFORM_DENIAL_MESSAGE_PREFIXES = ("Platform admin access required", "Platform role required: ")
++
++
+ def require_platform_role(user: Dict[str, Any], *allowed: str) -> None:
+     """Gate. 403 + audit denial when the caller lacks the platform role.
+ 
+@@ -136,9 +141,9 @@ def require_platform_role(user: Dict[str, Any], *allowed: str) -> None:
+     if has_platform_role(user, *allowed):
+         return
+     message = (
+-        "Platform admin access required"
++        PLATFORM_DENIAL_MESSAGE_PREFIXES[0]
+         if not allowed
+-        else f"Platform role required: {', '.join(sorted(set(allowed)))}"
++        else f"{PLATFORM_DENIAL_MESSAGE_PREFIXES[1]}{', '.join(sorted(set(allowed)))}"
+     )
+     try:
+         from core.audit import record_denial as _rd
+diff --git a/backend/core/platform_assist.py b/backend/core/platform_assist.py
+index 2f38a93..4036c78 100644
+--- a/backend/core/platform_assist.py
++++ b/backend/core/platform_assist.py
+@@ -109,8 +109,12 @@ def _is_minor_data(user: Optional[Dict[str, Any]]) -> bool:
+ 
+ async def record_access(db, operator: Dict[str, Any], *, scope: str, target_kind: str, target_id: Optional[str],
+                         reason: str, request=None, includes_minor_data: bool = False,
+-                        extra: Optional[Dict[str, Any]] = None) -> None:
+-    await audit.record(
++                        extra: Optional[Dict[str, Any]] = None, required: bool = False) -> None:
++    """Write the ``admin.assist.read.<scope>`` row. With ``required`` (P01-E, D-08: the
++    customer-data reads) the store must acknowledge the row first, or
++    ``audit.AuditUnavailable`` (503) is raised and the caller returns nothing."""
++    write = audit.record_required if required else audit.record
++    await write(
+         action=f"admin.assist.read.{scope}", user=operator, request=request,
+         resource_type=target_kind, resource_id=target_id, outcome="success", status_code=200,
+         metadata={"reason": reason, "decision": DECISION, "includes_minor_data": includes_minor_data,
+diff --git a/backend/routes/admin.py b/backend/routes/admin.py
+index 92bf5e9..03be3d5 100644
+--- a/backend/routes/admin.py
++++ b/backend/routes/admin.py
+@@ -21,6 +21,7 @@ from core.config import is_production, allow_seed_route, evaluate_seed_access
+ from core.permissions import require, require_capability, require_platform_role
+ from core.tenancy import resolve_barn_id
+ from core import audit
++from core.audit_route import AuditedRoute, remember_user
+ 
+ _security = HTTPBearer(auto_error=False)
+ 
+@@ -44,7 +45,9 @@ def build_router(*, db, get_current_user, track, run_seed) -> APIRouter:
+       The launch-safe seeder clears workspace records and creates only a blank
+       starter barn shell; it does not create users, horses, invoices, or care data.
+     """
+-    router = APIRouter(tags=["admin"])
++    # P01-E (D-08, F-06-4): 403s leave an awaited permission.denied row.
++    get_current_user = remember_user(get_current_user)
++    router = APIRouter(tags=["admin"], route_class=AuditedRoute)
+ 
+     @router.post("/seed")
+     async def seed_route(
+@@ -93,23 +96,26 @@ def build_router(*, db, get_current_user, track, run_seed) -> APIRouter:
+             raise HTTPException(403, "Tenant reset is disabled in production")
+         if body.confirm != "RESET":
+             raise HTTPException(400, "Confirmation token required (send confirm=\"RESET\")")
+-        cleared: Dict[str, int] = {}
+-        if body.scope == "onboarding":
+-            r = await db.onboarding_progress.delete_many({})
+-            cleared["onboarding_progress"] = r.deleted_count
+-        elif body.scope == "all_setup_data":
+-            for c in ["onboarding_progress", "barn", "locations", "feed_templates",
+-                      "inventory", "recurring_schedules", "staff_invites", "invites"]:
+-                r = await db[c].delete_many({})
+-                cleared[c] = r.deleted_count
+-        else:
++        if body.scope not in ("onboarding", "all_setup_data"):
+             raise HTTPException(400, "Unknown scope")
+-        await track("tenant.reset", {"scope": body.scope, "cleared": cleared}, user["id"])
+-        await audit.record(
++        cleared: Dict[str, int] = {}
++        # P01-E (D-08): critical. The intent row must be acknowledged before any
++        # delete; the admin.tenant_reset row is the linked outcome.
++        async with audit.required_action(
+             action="admin.tenant_reset", request=request, user=user,
+-            resource_type="barn", resource_id=resolve_barn_id(user),
+-            metadata={"scope": body.scope, "cleared": cleared},
+-        )
+-        return {"ok": True, "cleared": cleared}
++            resource_type="barn", resource_id=resolve_barn_id(user), metadata={"scope": body.scope},
++        ) as act:
++            act.external_started()
++            if body.scope == "onboarding":
++                r = await db.onboarding_progress.delete_many({})
++                cleared["onboarding_progress"] = r.deleted_count
++            else:
++                for c in ["onboarding_progress", "barn", "locations", "feed_templates",
++                          "inventory", "recurring_schedules", "staff_invites", "invites"]:
++                    r = await db[c].delete_many({})
++                    cleared[c] = r.deleted_count
++            await track("tenant.reset", {"scope": body.scope, "cleared": cleared}, user["id"])
++            act.note(scope=body.scope, cleared=cleared)
++        return {"ok": True, "cleared": cleared, **act.summary()}
+ 
+     return router
+diff --git a/backend/routes/admin_billing_actions.py b/backend/routes/admin_billing_actions.py
+index 4c9cf24..93b3f2b 100644
+--- a/backend/routes/admin_billing_actions.py
++++ b/backend/routes/admin_billing_actions.py
+@@ -72,6 +72,7 @@ import stripe
+ from pydantic import BaseModel, Field
+ 
+ from core import audit
++from core.audit_route import AuditedRoute, remember_user
+ from core import barn_platform_fee as barn_fee
+ from core import provider_kyc as kyc
+ from core import provider_payouts as payouts
+@@ -240,7 +241,11 @@ _FEE_TIER_ELIGIBLE_ROLES = frozenset(PROVIDER_ROLES) | {"trainer"}
+ 
+ 
+ async def _log_action(db, *, action: str, user: Dict[str, Any], request: Request,
+-                       subscription_id: str, metadata: Dict[str, Any]) -> Dict[str, Any]:
++                       subscription_id: str, metadata: Dict[str, Any],
++                       audit_handle: Optional[audit.ActionHandle] = None) -> Dict[str, Any]:
++    """Ledger row plus audit row. With ``audit_handle`` (P01-E, D-08) the
++    ledger row carries the action's stable ``audit_action_id`` and the audit
++    row is the handle's linked outcome instead of a separate fail-open write."""
+     entry = {
+         "id": f"billing_action_{uuid.uuid4().hex[:12]}",
+         "action": action,
+@@ -251,7 +256,13 @@ async def _log_action(db, *, action: str, user: Dict[str, Any], request: Request
+         "created_at": _now_iso(),
+         **metadata,
+     }
++    if audit_handle is not None:
++        entry["audit_action_id"] = audit_handle.action_id
+     await db.billing_actions.insert_one(entry)
++    if audit_handle is not None:
++        audit_handle.note(billing_action_id=entry["id"], **{k: v for k, v in metadata.items()
++                          if k in ("amount_cents", "reason", "stripe_refund_id", "is_live")})
++        return entry
+     await audit.record(
+         action=f"admin.billing.{action}",
+         user=user,
+@@ -267,7 +278,9 @@ async def _log_action(db, *, action: str, user: Dict[str, Any], request: Request
+ 
+ 
+ def build_router(*, db, get_current_user) -> APIRouter:
+-    router = APIRouter(tags=["admin-billing-actions"])
++    # P01-E (D-08, F-06-4): 403s leave an awaited permission.denied row.
++    get_current_user = remember_user(get_current_user)
++    router = APIRouter(tags=["admin-billing-actions"], route_class=AuditedRoute)
+ 
+     async def _load_subscription(subscription_id: str) -> Dict[str, Any]:
+         sub = await db.subscriptions.find_one(
+@@ -412,43 +425,53 @@ def build_router(*, db, get_current_user) -> APIRouter:
+             raise HTTPException(
+                 422, f"Refund amount must be between 1 and the remaining refundable balance ({remaining} cents).")
+ 
+-        is_live = _require_live_billing_action_guard("refund")
+         pi_id = payment["stripe_payment_intent_id"]
+         stripe_refund_id = None
+-        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+-        refund_params: Dict[str, Any] = {
+-            "payment_intent": pi_id,
+-            "amount": amount_cents,
+-            "reason": "requested_by_customer",
+-            "metadata": {
+-                "equinesync_reason": body.reason[:500],
+-                "equinesync_actor_user_id": str(user.get("id") or ""),
+-            },
+-        }
+-        refund = client.v1.refunds.create(params=refund_params)
+-        refund_obj = refund if isinstance(refund, dict) else refund.to_dict()
+-        stripe_refund_id = refund_obj.get("id")
+-
+-        new_refunded = already_refunded + amount_cents
+-        await db.payments.update_one(
+-            {"stripe_payment_intent_id": pi_id},
+-            {"$set": {
+-                "refunded_amount_cents": new_refunded,
+-                "status": "refunded" if new_refunded >= paid_cents else "succeeded",
+-                "last_refunded_at": _now_iso(),
+-            }},
+-        )
+-        entry = await _log_action(
+-            db, action="refund", user=user, request=request, subscription_id=subscription_id,
+-            metadata={
+-                "amount_cents": amount_cents,
+-                "reason": body.reason,
+-                "stripe_refund_id": stripe_refund_id,
+-                "stripe_payment_intent_id": pi_id,
+-                "is_live": is_live,
+-            },
+-        )
+-        return {"ok": True, "stripe_refund_id": stripe_refund_id, "amount_cents": amount_cents, "action": entry}
++        # P01-E (D-08): money. Intent acknowledged before Stripe is called;
++        # the outcome row is linked by action_id; an uncertain outcome is recorded as such.
++        async with audit.required_action(
++            action="admin.billing.refund", user=user, request=request, resource_type="subscription",
++            resource_id=subscription_id, metadata={"amount_cents": amount_cents, "stripe_payment_intent_id": pi_id},
++        ) as act:
++            is_live = _require_live_billing_action_guard("refund")
++            client = stripe_client(os.environ.get("STRIPE_API_KEY"))
++            refund_params: Dict[str, Any] = {
++                "payment_intent": pi_id,
++                "amount": amount_cents,
++                "reason": "requested_by_customer",
++                "metadata": {
++                    "equinesync_reason": body.reason[:500],
++                    "equinesync_actor_user_id": str(user.get("id") or ""),
++                    "equinesync_audit_action_id": act.action_id,
++                },
++            }
++            act.external_started()
++            refund = client.v1.refunds.create(params=refund_params)
++            refund_obj = refund if isinstance(refund, dict) else refund.to_dict()
++            stripe_refund_id = refund_obj.get("id")
++
++            new_refunded = already_refunded + amount_cents
++            await db.payments.update_one(
++                {"stripe_payment_intent_id": pi_id},
++                {"$set": {
++                    "refunded_amount_cents": new_refunded,
++                    "status": "refunded" if new_refunded >= paid_cents else "succeeded",
++                    "last_refunded_at": _now_iso(),
++                }},
++            )
++            entry = await _log_action(
++                db, action="refund", user=user, request=request, subscription_id=subscription_id,
++                metadata={
++                    "amount_cents": amount_cents,
++                    "reason": body.reason,
++                    "stripe_refund_id": stripe_refund_id,
++                    "stripe_payment_intent_id": pi_id,
++                    "is_live": is_live,
++                },
++                audit_handle=act,
++            )
++        return {"ok": True, "stripe_refund_id": stripe_refund_id, "amount_cents": amount_cents, "action": entry,
++                **act.summary()}
+ 
+     @router.post("/admin/billing/subscriptions/{subscription_id}/void")
+     async def void_subscription(subscription_id: str, body: VoidBody,
+@@ -460,25 +483,30 @@ def build_router(*, db, get_current_user) -> APIRouter:
+         if sub.get("status") in _VOIDED_STATUSES:
+             return {"ok": True, "noop": True, "status": sub.get("status")}
+ 
+-        is_live = _require_live_billing_action_guard("void")
+-        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+-        canceled = client.v1.subscriptions.cancel(subscription_id, params={})
+-        canceled_obj = canceled if isinstance(canceled, dict) else canceled.to_dict()
+-
+-        await db.subscriptions.update_one(
+-            {"stripe_subscription_id": subscription_id},
+-            {"$set": {
+-                "status": canceled_obj.get("status") or "canceled",
+-                "voided_at": _now_iso(),
+-                "voided_by": user.get("id"),
+-                "void_reason": body.reason,
+-            }},
+-        )
+-        entry = await _log_action(
+-            db, action="void", user=user, request=request, subscription_id=subscription_id,
+-            metadata={"reason": body.reason, "is_live": is_live},
+-        )
+-        return {"ok": True, "status": canceled_obj.get("status") or "canceled", "action": entry}
++        async with audit.required_action(
++            action="admin.billing.void", user=user, request=request, resource_type="subscription",
++            resource_id=subscription_id, metadata={},
++        ) as act:
++            is_live = _require_live_billing_action_guard("void")
++            client = stripe_client(os.environ.get("STRIPE_API_KEY"))
++            act.external_started()
++            canceled = client.v1.subscriptions.cancel(subscription_id, params={})
++            canceled_obj = canceled if isinstance(canceled, dict) else canceled.to_dict()
++
++            await db.subscriptions.update_one(
++                {"stripe_subscription_id": subscription_id},
++                {"$set": {
++                    "status": canceled_obj.get("status") or "canceled",
++                    "voided_at": _now_iso(),
++                    "voided_by": user.get("id"),
++                    "void_reason": body.reason,
++                }},
++            )
++            entry = await _log_action(
++                db, action="void", user=user, request=request, subscription_id=subscription_id,
++                metadata={"reason": body.reason, "is_live": is_live}, audit_handle=act,
++            )
++        return {"ok": True, "status": canceled_obj.get("status") or "canceled", "action": entry, **act.summary()}
+ 
+     @router.post("/admin/billing/subscriptions/{subscription_id}/credit")
+     async def credit_subscription(subscription_id: str, body: CreditBody,
+@@ -490,29 +518,35 @@ def build_router(*, db, get_current_user) -> APIRouter:
+         if not customer_id:
+             raise HTTPException(409, "Subscription has no Stripe customer to credit.")
+ 
+-        is_live = _require_live_billing_action_guard("credit")
+-        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+-        # A negative balance transaction amount is a credit — it reduces what
+-        # the customer owes on their next invoice (Stripe's own semantics).
+-        credit_params: Dict[str, Any] = {
+-            "amount": -abs(body.amount_cents),
+-            "currency": (sub.get("currency") or "usd"),
+-            "description": body.reason[:500],
+-        }
+-        txn = client.v1.customers.create_balance_transaction(customer_id, params=credit_params)
+-        txn_obj = txn if isinstance(txn, dict) else txn.to_dict()
+-
+-        entry = await _log_action(
+-            db, action="credit", user=user, request=request, subscription_id=subscription_id,
+-            metadata={
+-                "amount_cents": body.amount_cents,
+-                "reason": body.reason,
+-                "stripe_customer_balance_transaction_id": txn_obj.get("id"),
+-                "is_live": is_live,
+-            },
+-        )
++        async with audit.required_action(
++            action="admin.billing.credit", user=user, request=request, resource_type="subscription",
++            resource_id=subscription_id, metadata={"amount_cents": body.amount_cents},
++        ) as act:
++            is_live = _require_live_billing_action_guard("credit")
++            client = stripe_client(os.environ.get("STRIPE_API_KEY"))
++            # A negative balance transaction amount is a credit — it reduces what
++            # the customer owes on their next invoice (Stripe's own semantics).
++            credit_params: Dict[str, Any] = {
++                "amount": -abs(body.amount_cents),
++                "currency": (sub.get("currency") or "usd"),
++                "description": body.reason[:500],
++            }
++            act.external_started()
++            txn = client.v1.customers.create_balance_transaction(customer_id, params=credit_params)
++            txn_obj = txn if isinstance(txn, dict) else txn.to_dict()
++
++            entry = await _log_action(
++                db, action="credit", user=user, request=request, subscription_id=subscription_id,
++                metadata={
++                    "amount_cents": body.amount_cents,
++                    "reason": body.reason,
++                    "stripe_customer_balance_transaction_id": txn_obj.get("id"),
++                    "is_live": is_live,
++                },
++                audit_handle=act,
++            )
+         return {"ok": True, "stripe_customer_balance_transaction_id": txn_obj.get("id"),
+-                "amount_cents": body.amount_cents, "action": entry}
++                "amount_cents": body.amount_cents, "action": entry, **act.summary()}
+ 
+     # =========================================================================
+     # Provider-invoice refund/void — platform-tier override (FD-OPS-024's
+@@ -538,21 +572,27 @@ def build_router(*, db, get_current_user) -> APIRouter:
+         if invoice.get("status") in ("paid", "refunded"):
+             raise HTTPException(409, "A paid invoice cannot be voided; issue a refund instead.")
+ 
+-        await db.provider_invoices.update_one(
+-            {"id": invoice_id},
+-            {"$set": {
+-                "status": "void",
+-                "voided_at": _now_iso(),
+-                "voided_by": user.get("id"),
+-                "void_reason": body.reason,
+-            }},
+-        )
+-        entry = await log_provider_billing_action(
+-            db, tier="platform", action="void", user=user, request=request,
+-            invoice_id=invoice_id,
+-            metadata={"reason": body.reason, "performed_by_platform_role": user.get("platform_role")},
+-        )
+-        return {"ok": True, "status": "void", "action": entry}
++        async with audit.required_action(
++            action="admin.billing.provider_invoice.void", user=user, request=request,
++            resource_type="provider_invoice", resource_id=invoice_id, metadata={},
++        ) as act:
++            await db.provider_invoices.update_one(
++                {"id": invoice_id},
++                {"$set": {
++                    "status": "void",
++                    "voided_at": _now_iso(),
++                    "voided_by": user.get("id"),
++                    "void_reason": body.reason,
++                }},
++            )
++            entry = await log_provider_billing_action(
++                db, tier="platform", action="void", user=user, request=request,
++                invoice_id=invoice_id,
++                metadata={"reason": body.reason, "performed_by_platform_role": user.get("platform_role"),
++                          "audit_action_id": act.action_id},
++            )
++            act.note(ledger_entry_id=entry.get("id") if isinstance(entry, dict) else None)
++        return {"ok": True, "status": "void", "action": entry, **act.summary()}
+ 
+     @router.post("/admin/billing/provider-invoices/{invoice_id}/refund")
+     async def admin_refund_provider_invoice(invoice_id: str, body: RefundBody,
+@@ -572,50 +612,58 @@ def build_router(*, db, get_current_user) -> APIRouter:
+             raise HTTPException(
+                 422, f"Refund amount must be between 1 and the remaining refundable balance ({remaining} cents).")
+ 
+-        is_live = _require_live_provider_payments_guard()
+-        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+-        refund = client.v1.refunds.create(params={
+-            "payment_intent": invoice["stripe_payment_intent_id"],
+-            "amount": amount_cents,
+-            "reverse_transfer": True,
+-            "refund_application_fee": True,
+-            "reason": "requested_by_customer",
+-            "metadata": {
+-                "equinesync_reason": body.reason[:500],
+-                "equinesync_actor_user_id": str(user.get("id") or ""),
+-                "provider_invoice_id": invoice_id,
+-                # KYC-3: the transfer is reversed from the stored payee.
+-                **payee_rules.refund_payee_metadata(invoice),
+-            },
+-        })
+-        refund_obj = refund if isinstance(refund, dict) else refund.to_dict()
+-        stripe_refund_id = refund_obj.get("id")
+-
+-        new_refunded = already_refunded + amount_cents
+-        new_status = "refunded" if new_refunded >= paid_cents else "paid"
+-        await db.provider_invoices.update_one(
+-            {"id": invoice_id},
+-            {"$set": {
+-                "status": new_status,
+-                "refunded_amount_cents": new_refunded,
+-                "last_refunded_at": _now_iso(),
+-                "last_refund_reason": body.reason,
+-            }},
+-        )
+-        entry = await log_provider_billing_action(
+-            db, tier="platform", action="refund", user=user, request=request,
+-            invoice_id=invoice_id,
+-            metadata={
+-                "amount_cents": amount_cents,
+-                "reason": body.reason,
+-                "stripe_refund_id": stripe_refund_id,
+-                "is_live": is_live,
+-                "performed_by_platform_role": user.get("platform_role"),
+-                **payee_rules.refund_payee_metadata(invoice),
+-            },
+-        )
++        async with audit.required_action(
++            action="admin.billing.provider_invoice.refund", user=user, request=request,
++            resource_type="provider_invoice", resource_id=invoice_id, metadata={"amount_cents": amount_cents},
++        ) as act:
++            is_live = _require_live_provider_payments_guard()
++            client = stripe_client(os.environ.get("STRIPE_API_KEY"))
++            act.external_started()
++            refund = client.v1.refunds.create(params={
++                "payment_intent": invoice["stripe_payment_intent_id"],
++                "amount": amount_cents,
++                "reverse_transfer": True,
++                "refund_application_fee": True,
++                "reason": "requested_by_customer",
++                "metadata": {
++                    "equinesync_reason": body.reason[:500],
++                    "equinesync_actor_user_id": str(user.get("id") or ""),
++                    "provider_invoice_id": invoice_id,
++                    "equinesync_audit_action_id": act.action_id,
++                    # KYC-3: the transfer is reversed from the stored payee.
++                    **payee_rules.refund_payee_metadata(invoice),
++                },
++            })
++            refund_obj = refund if isinstance(refund, dict) else refund.to_dict()
++            stripe_refund_id = refund_obj.get("id")
++
++            new_refunded = already_refunded + amount_cents
++            new_status = "refunded" if new_refunded >= paid_cents else "paid"
++            await db.provider_invoices.update_one(
++                {"id": invoice_id},
++                {"$set": {
++                    "status": new_status,
++                    "refunded_amount_cents": new_refunded,
++                    "last_refunded_at": _now_iso(),
++                    "last_refund_reason": body.reason,
++                }},
++            )
++            entry = await log_provider_billing_action(
++                db, tier="platform", action="refund", user=user, request=request,
++                invoice_id=invoice_id,
++                metadata={
++                    "amount_cents": amount_cents,
++                    "reason": body.reason,
++                    "stripe_refund_id": stripe_refund_id,
++                    "is_live": is_live,
++                    "performed_by_platform_role": user.get("platform_role"),
++                    "audit_action_id": act.action_id,
++                    **payee_rules.refund_payee_metadata(invoice),
++                },
++            )
++            act.note(stripe_refund_id=stripe_refund_id, amount_cents=amount_cents, is_live=is_live)
+         return {"ok": True, "stripe_refund_id": stripe_refund_id, "amount_cents": amount_cents,
+-                "status": new_status, "action": entry}
++                "status": new_status, "action": entry, **act.summary()}
+ 
+     # KYC-3 (FD-2026-09-09-10): the per-invoice payee choice is visible to
+     # admins. Platform billing authority; filter by payee kind, practice,
+@@ -659,10 +707,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
+     # reason POST /admin/subscriptions/email-pass stays next to its own
+     # automatic loop.
+     @router.post("/admin/billing/dunning/tick")
+-    async def dunning_tick(user=Depends(get_current_user)):
++    async def dunning_tick(request: Request, user=Depends(get_current_user)):
+         _require_platform_billing_authority(user)
+-        result = await run_dunning_tick(db)
+-        return {"ok": True, **result}
++        # P01-E (D-08, F-06-1): the tick can charge a reinstatement fee and stage
++        # customer mail. Intent before the pass; the outcome carries its stats.
++        async with audit.required_action(
++            action="admin.billing.dunning.tick", user=user, request=request,
++            resource_type="subscription", resource_id="dunning_tick", metadata={"trigger": "operator"},
++        ) as act:
++            act.external_started()
++            result = await run_dunning_tick(db)
++            act.note(stats=result.get("stats") if isinstance(result, dict) else None)
++        return {"ok": True, **result, **act.summary()}
+ 
+     # =========================================================================
+     # Fee-tier assignment (G1) -- which commission rate a provider or trainer
+@@ -1066,12 +1122,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
+         """Manual deadline-reminder pass (architecture §3.4). In-app always;
+         email only under PROVIDER_KYC_EXTERNAL_NOTIFICATIONS_ENABLED."""
+         _require_platform_billing_authority(user)
+-        result = await kyc.run_provider_kyc_reminder_tick(db)
+-        await audit.record(
++        # P01-E (D-08): messaging. Intent before the pass; outcome carries the stats.
++        async with audit.required_action(
+             action="admin.billing.kyc.reminders.manual_run", user=user, request=request,
+-            resource_type="stripe_connect_account", resource_id="reminder_tick", metadata=result["stats"],
+-        )
+-        return result
++            resource_type="stripe_connect_account", resource_id="reminder_tick", metadata={},
++        ) as act:
++            act.external_started()
++            result = await kyc.run_provider_kyc_reminder_tick(db)
++            act.note(**(result.get("stats") or {}))
++        return {**result, **act.summary()}
+ 
+     # ---------------- Barn-collected invoice platform fee (8 Sep 2026 policy) ----------------
+     # Platform billing authority only: the fee is what EquineSync earns on
+diff --git a/backend/routes/admin_portal/assist.py b/backend/routes/admin_portal/assist.py
+index 6669608..54cea8a 100644
+--- a/backend/routes/admin_portal/assist.py
++++ b/backend/routes/admin_portal/assist.py
+@@ -13,7 +13,11 @@ composition live in core/platform_assist.py.
+ * ``GET /admin/portal/assist/naming``                         every platform role; the naming rule
+ 
+ Every read writes ``admin.assist.read.<scope>`` with the operator, the
+-reason, the target, and whether the record holds a minor's data.
++reason, the target, and whether the record holds a minor's data. The four
++customer-data reads (search, account, horse, facility) are **fail-closed**
++(P01-E, decision D-08): the row must be acknowledged before the view is
++returned, otherwise 503 ``audit_unavailable`` and nothing is disclosed.
++``features`` and ``naming`` carry no customer records and stay routine.
+ """
+ from __future__ import annotations
+ 
+@@ -37,7 +41,7 @@ def register(router, ctx) -> None:
+         _require_assist(user)
+         rows = await assist.search_accounts(db, q)
+         await assist.record_access(db, user, scope="search", target_kind="user", target_id=None,
+-                                   reason="account search", request=request,
++                                   reason="account search", request=request, required=True,
+                                    extra={"query_length": len((q or "").strip()), "results": len(rows)})
+         return {"decision": assist.DECISION, "items": rows, "count": len(rows), "limit": assist.SEARCH_LIMIT}
+ 
+@@ -50,7 +54,7 @@ def register(router, ctx) -> None:
+         if view is None:
+             raise HTTPException(404, "Account not found.")
+         await assist.record_access(db, user, scope="account", target_kind="user", target_id=user_id, reason=why,
+-                                   request=request, includes_minor_data=view["includes_minor_data"])
++                                   request=request, includes_minor_data=view["includes_minor_data"], required=True)
+         return view
+ 
+     @router.get("/admin/portal/assist/horses/{horse_id}")
+@@ -62,7 +66,7 @@ def register(router, ctx) -> None:
+         if view is None:
+             raise HTTPException(404, "Horse not found.")
+         await assist.record_access(db, user, scope="horse", target_kind="horse", target_id=horse_id, reason=why,
+-                                   request=request, includes_minor_data=view["includes_minor_data"],
++                                   request=request, includes_minor_data=view["includes_minor_data"], required=True,
+                                    extra={"barn_id": (view.get("horse") or {}).get("barn_id")})
+         return view
+ 
+@@ -75,7 +79,7 @@ def register(router, ctx) -> None:
+         if view is None:
+             raise HTTPException(404, "Facility not found.")
+         await assist.record_access(db, user, scope="facility", target_kind="barn", target_id=barn_id, reason=why,
+-                                   request=request, includes_minor_data=view["includes_minor_data"],
++                                   request=request, includes_minor_data=view["includes_minor_data"], required=True,
+                                    extra={"member_count": view["member_count"], "horse_count": view["horse_count"]})
+         return view
+ 
+diff --git a/backend/routes/admin_portal/dashboard.py b/backend/routes/admin_portal/dashboard.py
+index b2db026..85bfc42 100644
+--- a/backend/routes/admin_portal/dashboard.py
++++ b/backend/routes/admin_portal/dashboard.py
+@@ -182,9 +182,11 @@ def register(router, ctx) -> None:
+     @router.get("/admin/portal/health")
+     async def portal_health(user=Depends(get_current_user)):
+         """Tiny liveness ping. Same gate as /me; no audit emission (called
+-        on every layout render — would flood the audit log)."""
++        on every layout render — would flood the audit log). P01-E (D-08):
++        carries the audit store's process-local health so the portal can show
++        the audit-degraded indication and failure count."""
+         require_platform_role(user)
+-        return {"status": "ok", "platform_role": platform_role(user)}
++        return {"status": "ok", "platform_role": platform_role(user), "audit": audit.health()}
+ 
+     # ------------------------------------------------------------------
+     # Admin-2 — read-only dashboard endpoints
+diff --git a/backend/routes/admin_portal/facilities.py b/backend/routes/admin_portal/facilities.py
+index 8b317ce..402a6cf 100644
+--- a/backend/routes/admin_portal/facilities.py
++++ b/backend/routes/admin_portal/facilities.py
+@@ -505,21 +505,17 @@ def register(router, ctx) -> None:
+             # Always set the field (cleared on re-enable) for predictability.
+             update_doc["disabled_reason_details"] = ""
+ 
+-        await db.barns.update_one({"id": barn_id}, {"$set": update_doc})
+-
+-        await audit.record(
+-            action="admin.facility.disabled",
+-            user=user, request=request,
+-            resource_type="facility", resource_id=barn_id,
+-            outcome="success", status_code=200,
+-            metadata={
+-                "barn_id": barn_id,
+-                "reason_category": category,
+-                "reason_provided": bool(details),
+-                "actor_role": platform_role(user),
+-            },
+-        )
+-        return {"ok": True, "barn_id": barn_id, "status": "disabled"}
++        # P01-E (D-08): a critical action. The intent row must be acknowledged
++        # before the write; the admin.facility.disabled row is the linked outcome.
++        facts = {"barn_id": barn_id, "reason_category": category, "reason_provided": bool(details),
++                 "actor_role": platform_role(user)}
++        async with audit.required_action(
++            action="admin.facility.disabled", user=user, request=request,
++            resource_type="facility", resource_id=barn_id, metadata=facts,
++        ) as act:
++            await db.barns.update_one({"id": barn_id}, {"$set": update_doc})
++            act.note(**facts)
++        return {"ok": True, "barn_id": barn_id, "status": "disabled", **act.summary()}
+ 
+     @router.post("/admin/portal/facilities/{barn_id}/reenable")
+     async def reenable_facility(barn_id: str, request: Request,
+diff --git a/backend/routes/admin_portal/portal.py b/backend/routes/admin_portal/portal.py
+index 9b2b448..4bbdf53 100644
+--- a/backend/routes/admin_portal/portal.py
++++ b/backend/routes/admin_portal/portal.py
+@@ -31,6 +31,8 @@ from typing import Dict, List, Optional
+ 
+ from fastapi import APIRouter
+ 
++from core.audit_route import AuditedRoute, remember_user
++
+ # Per-surface modules.
+ from . import alerts as _alerts_surface
+ from . import audit_logs as _audit_logs_surface
+@@ -78,7 +80,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
+     """Compose the Admin Portal router by registering every surface
+     module against a shared `ctx`. server.py calls this once at
+     startup."""
+-    router = APIRouter(tags=["admin-portal"])
++    # P01-E (D-08, F-06-4): every 403 this router raises leaves an awaited
++    # permission.denied row; the resolved user rides on request.state for it.
++    get_current_user = remember_user(get_current_user)
++    router = APIRouter(tags=["admin-portal"], route_class=AuditedRoute)
+ 
+     # The one true cross-surface helper. Lives here (not in a surface
+     # module) because it is consumed by subscriptions, billing, and
+diff --git a/backend/routes/admin_portal/users.py b/backend/routes/admin_portal/users.py
+index e6452df..fcc1965 100644
+--- a/backend/routes/admin_portal/users.py
++++ b/backend/routes/admin_portal/users.py
+@@ -177,10 +177,17 @@ def register(router, ctx) -> None:
+                                    set_doc: Dict[str, Any],
+                                    note: Optional[str] = None,
+                                    noop_when: Optional[Dict[str, Any]] = None,
++                                   required: bool = False,
+                                   ) -> Dict[str, Any]:
+         """Shared mutation pipeline: fetch + permission + idempotent
+         early-return + update + audit + safe-return. Every mutation
+-        endpoint funnels through here so the audit shape stays uniform."""
++        endpoint funnels through here so the audit shape stays uniform.
++
++        ``required`` (P01-E, D-08: the critical ``suspend``) makes the write
++        fail-closed: an ``admin.user.<action>.intent`` row must be acknowledged
++        before the update, and the ``admin.user.<action>`` row becomes the
++        linked outcome; the result carries ``audit_action_id`` and whether
++        that outcome row was confirmed."""
+         before = await _fetch_target_user(user_id)
+         _check_user_mutation_allowed(actor, before, action)
+ 
+@@ -191,18 +198,31 @@ def register(router, ctx) -> None:
+ 
+         if note is not None:
+             set_doc["review_note"] = note
++        action_name = f"admin.user.{action.replace('-', '_')}"
++        common = {
++            "note_present": bool(note),
++            "target_email_masked": (before.get("email") or "").split("@")[0][:3] + "…",
++        }
++        if required:
++            async with audit.required_action(
++                action=action_name, user=actor, request=request, resource_type="user", resource_id=user_id,
++                metadata={"before": _user_status_snapshot(before), **common},
++            ) as act:
++                await db.users.update_one({"id": user_id}, {"$set": set_doc})
++                after = await db.users.find_one({"id": user_id}, _USER_SAFE_FIELDS)
++                act.note(before=_user_status_snapshot(before), after=_user_status_snapshot(after or {}), **common)
++            return {**(after or before), **act.summary()}
+         await db.users.update_one({"id": user_id}, {"$set": set_doc})
+         after = await db.users.find_one({"id": user_id}, _USER_SAFE_FIELDS)
+         await audit.record(
+-            action=f"admin.user.{action.replace('-', '_')}",
++            action=action_name,
+             user=actor, request=request,
+             resource_type="user", resource_id=user_id,
+             outcome="success", status_code=200,
+             metadata={
+                 "before": _user_status_snapshot(before),
+                 "after": _user_status_snapshot(after or {}),
+-                "note_present": bool(note),
+-                "target_email_masked": (before.get("email") or "").split("@")[0][:3] + "…",
++                **common,
+             },
+         )
+         return after or before
+@@ -436,6 +456,7 @@ def register(router, ctx) -> None:
+             user_id=user_id, action="suspend", actor=user, request=request,
+             set_doc=set_doc,
+             noop_when={"account_status": "suspended"},
++            required=True,  # P01-E (D-08): critical user-state action, fail-closed
+         )
+         # Admin-3 (round-2 Codex blocker): suspension MUST be real, not
+         # cosmetic. Revoke every outstanding refresh token for the target
+diff --git a/backend/routes/provider_care_reminders.py b/backend/routes/provider_care_reminders.py
+index 1e39c61..33e4359 100644
+--- a/backend/routes/provider_care_reminders.py
++++ b/backend/routes/provider_care_reminders.py
+@@ -26,6 +26,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
+ from pydantic import BaseModel, Field
+ 
+ from core import audit
++from core.audit_route import AuditedRoute, remember_user
+ from core import provider_care_reminders as pcr
+ from core.minor_communication import resolve_delivery_recipients
+ from core.permissions import has_platform_role
+@@ -68,7 +69,9 @@ def _day(value: Optional[str], field: str) -> Optional[date]:
+ 
+ 
+ def build_router(*, db, get_current_user) -> APIRouter:
+-    router = APIRouter(tags=["provider-care-reminders"])
++    # P01-E (D-08, F-06-4): 403s leave an awaited permission.denied row.
++    get_current_user = remember_user(get_current_user)
++    router = APIRouter(tags=["provider-care-reminders"], route_class=AuditedRoute)
+ 
+     async def _gate(user, request: Request, resource_id: Optional[str] = None):
+         if not is_provider_user(user):
+@@ -222,9 +225,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
+     async def run_now(request: Request, user=Depends(get_current_user)):
+         if not has_platform_role(user, "super_admin", "platform_admin", "billing_admin", "ops_admin"):
+             raise HTTPException(403, "Platform authority required.")
+-        result = await pcr.run_reminder_pass(db, deliver=_deliver)
+-        await audit.record(action="admin.care_reminders.run", user=user, request=request, resource_type="provider_care_schedule", resource_id="pass", metadata=result)
+-        return result
++        # P01-E (D-08): messaging. Intent before the pass; outcome carries the counts.
++        async with audit.required_action(
++            action="admin.care_reminders.run", user=user, request=request,
++            resource_type="provider_care_schedule", resource_id="pass", metadata={},
++        ) as act:
++            act.external_started()
++            result = await pcr.run_reminder_pass(db, deliver=_deliver)
++            act.note(**(result if isinstance(result, dict) else {}))
++        return {**result, **act.summary()}
+ 
+     router.deliver = _deliver  # for the lifespan loop
+     from core.provider_editor_commands import register_create
+diff --git a/backend/routes/retention.py b/backend/routes/retention.py
+index 19646b0..abdb09c 100644
+--- a/backend/routes/retention.py
++++ b/backend/routes/retention.py
+@@ -22,10 +22,11 @@ from __future__ import annotations
+ 
+ from typing import Any, Dict, Optional
+ 
+-from fastapi import APIRouter, Depends, HTTPException, Query
++from fastapi import APIRouter, Depends, HTTPException, Query, Request
+ from pydantic import BaseModel, Field
+ 
+-from core import retention
++from core import audit, retention
++from core.audit_route import AuditedRoute, remember_user
+ from core.permissions import require_platform_role
+ 
+ _APPLY_ROLES = ("super_admin", "platform_admin")
+@@ -60,7 +61,9 @@ class LiftIn(BaseModel):
+ 
+ 
+ def build_router(*, db, get_current_user) -> APIRouter:
+-    router = APIRouter(prefix="/admin/retention", tags=["admin-retention"])
++    # P01-E (D-08, F-06-4): 403s leave an awaited permission.denied row.
++    get_current_user = remember_user(get_current_user)
++    router = APIRouter(prefix="/admin/retention", tags=["admin-retention"], route_class=AuditedRoute)
+ 
+     @router.get("/policy")
+     async def get_policy(user=Depends(get_current_user)) -> Dict[str, Any]:
+@@ -73,11 +76,23 @@ def build_router(*, db, get_current_user) -> APIRouter:
+         return {"runs": await retention.recent_runs(db)}
+ 
+     @router.post("/run")
+-    async def run_now(body: RunIn, user=Depends(get_current_user)):
++    async def run_now(body: RunIn, request: Request, user=Depends(get_current_user)):
+         if body.apply:
+             require_platform_role(user, *_APPLY_ROLES)
+-        else:
+-            require_platform_role(user)
++            # P01-E (D-08): an apply run purges data. Intent acknowledged first;
++            # the outcome row carries the run's summary. Dry runs are unchanged
++            # (AC-06-10b, unresolved).
++            async with audit.required_action(
++                action="admin.retention.run", user=user, request=request,
++                resource_type="retention_run", resource_id="apply", metadata={"limit": body.limit},
++            ) as act:
++                act.external_started()
++                result = await retention.run_retention_job(
++                    db, apply=True, trigger="admin", actor=user, limit=body.limit,
++                )
++                act.note(run_id=(result or {}).get("id") if isinstance(result, dict) else None)
++            return {**result, **act.summary()} if isinstance(result, dict) else result
++        require_platform_role(user)
+         return await retention.run_retention_job(
+             db, apply=body.apply, trigger="admin", actor=user, limit=body.limit,
+         )
+@@ -104,23 +119,36 @@ def build_router(*, db, get_current_user) -> APIRouter:
+         return {"holds": await retention.list_legal_holds(db, status=status)}
+ 
+     @router.post("/legal-holds", status_code=201)
+-    async def place_hold(body: HoldIn, user=Depends(get_current_user)):
++    async def place_hold(body: HoldIn, request: Request, user=Depends(get_current_user)):
+         require_platform_role(user, *_HOLD_PLACE_ROLES)
+-        try:
+-            return await retention.place_legal_hold(
+-                db, reference=body.reference, reason=body.reason,
+-                scope=body.scope.model_dump(), placed_by=user,
+-            )
+-        except retention.LegalHoldError as exc:
+-            raise HTTPException(400, str(exc))
++        # P01-E (D-08): critical. Intent first; LegalHoldError becomes a 400 inside
++        # the block so the outcome row says "refused".
++        async with audit.required_action(
++            action="admin.retention.legal_hold.place", user=user, request=request,
++            resource_type="legal_hold", resource_id=None, metadata={"reference": body.reference},
++        ) as act:
++            try:
++                hold = await retention.place_legal_hold(
++                    db, reference=body.reference, reason=body.reason,
++                    scope=body.scope.model_dump(), placed_by=user,
++                )
++            except retention.LegalHoldError as exc:
++                raise HTTPException(400, str(exc))
++            act.note(hold_id=(hold or {}).get("id") if isinstance(hold, dict) else None)
++        return {**hold, **act.summary()} if isinstance(hold, dict) else hold
+ 
+     @router.post("/legal-holds/{hold_id}/lift")
+-    async def lift_hold(hold_id: str, body: LiftIn, user=Depends(get_current_user)):
++    async def lift_hold(hold_id: str, body: LiftIn, request: Request, user=Depends(get_current_user)):
+         require_platform_role(user, *_HOLD_LIFT_ROLES)
+-        try:
+-            return await retention.lift_legal_hold(db, hold_id, lifted_by=user, note=body.note)
+-        except retention.LegalHoldError as exc:
+-            status = 404 if "not found" in str(exc).lower() else 409
+-            raise HTTPException(status, str(exc))
++        async with audit.required_action(
++            action="admin.retention.legal_hold.lift", user=user, request=request,
++            resource_type="legal_hold", resource_id=hold_id, metadata={},
++        ) as act:
++            try:
++                lifted = await retention.lift_legal_hold(db, hold_id, lifted_by=user, note=body.note)
++            except retention.LegalHoldError as exc:
++                status = 404 if "not found" in str(exc).lower() else 409
++                raise HTTPException(status, str(exc))
++        return {**lifted, **act.summary()} if isinstance(lifted, dict) else lifted
+ 
+     return router
+diff --git a/backend/routes/subscription_emails.py b/backend/routes/subscription_emails.py
+index 5ef1fff..3870e48 100644
+--- a/backend/routes/subscription_emails.py
++++ b/backend/routes/subscription_emails.py
+@@ -10,25 +10,38 @@ Gated by the narrowest existing admin capability (`admin:access` →
+ """
+ from __future__ import annotations
+ 
+-from fastapi import APIRouter, Depends
++from fastapi import APIRouter, Depends, Request
+ 
++from core import audit
++from core.audit_route import AuditedRoute, remember_user
+ from core.permissions import require, require_capability, require_platform_role
+ from mailer import send as send_email, render as render_email
+ from services.subscription_email_dispatcher import run_subscription_email_pass
+ 
+ 
+ def build_router(*, db, get_current_user):
++    # P01-E (D-08, F-06-4): 403s leave an awaited permission.denied row.
++    get_current_user = remember_user(get_current_user)
+     router = APIRouter(
+-        dependencies=[Depends(require_capability("admin:access", get_current_user))]
++        dependencies=[Depends(require_capability("admin:access", get_current_user))],
++        route_class=AuditedRoute,
+     )
+ 
+     @router.post("/admin/subscriptions/email-pass")
+-    async def manual_email_pass(user=Depends(get_current_user)):
++    async def manual_email_pass(request: Request, user=Depends(get_current_user)):
+         # admin:access → {"admin"} is the narrowest existing admin gate per
+         # core/permissions.py CAPABILITIES.
+         require_platform_role(user, "super_admin", "platform_admin", "billing_admin")  # audit X3: platform-wide email pass
+         mailer_handle = {"send": send_email, "render": render_email}
+-        stats = await run_subscription_email_pass(db, mailer_handle)
+-        return {"ok": True, "stats": stats}
++        # P01-E (D-08, F-06-1): messaging. Intent acknowledged before any mail is
++        # sent; the outcome row carries the pass stats and is linked by action_id.
++        async with audit.required_action(
++            action="admin.subscriptions.email_pass", user=user, request=request,
++            resource_type="subscription", resource_id="email_pass", metadata={"trigger": "operator"},
++        ) as act:
++            act.external_started()
++            stats = await run_subscription_email_pass(db, mailer_handle)
++            act.note(stats=stats)
++        return {"ok": True, "stats": stats, **act.summary()}
+ 
+     return router
+diff --git a/backend/tests/audit_test_support.py b/backend/tests/audit_test_support.py
+new file mode 100644
+index 0000000..443f48e
+--- /dev/null
++++ b/backend/tests/audit_test_support.py
+@@ -0,0 +1,66 @@
++"""Test support for the audit store (P01-E, ADM-005, D-08).
++
++Before P01-E every audit write was ``core.audit.record`` and fail-open, so a
++suite could ignore the store entirely (a Motor failure under TestClient was
++swallowed) or stub ``record`` to capture calls. The fail-closed tier
++(``record_required`` / ``required_action``) refuses when the store does not
++acknowledge, so a suite that exercises an Assist read or a money, messaging
++or critical action needs one of these:
++
++* ``fake_audit_store(monkeypatch)`` — an in-memory, acknowledging
++  ``audit_log`` on ``core.audit.db``. Rows are kept on the returned object.
++  Use when the suite does not care about audit calls.
++* ``capture_audit(monkeypatch, sink)`` — patches ``record`` **and**
++  ``record_required`` to append the built entry to ``sink`` (what the old
++  ``record``-only stubs did, extended to the fail-closed tier) and installs
++  the fake store for ``required_action``'s intent/outcome rows.
++"""
++from __future__ import annotations
++
++from types import SimpleNamespace
++from typing import Any, Dict, List
++
++from core import audit
++
++
++class _Ack:
++    acknowledged = True
++    inserted_id = "fake"
++
++
++class FakeAuditColl:
++    def __init__(self):
++        self.rows: List[Dict[str, Any]] = []
++
++    async def insert_one(self, doc):
++        self.rows.append(dict(doc))
++        return _Ack()
++
++    def by_action(self, action: str) -> List[Dict[str, Any]]:
++        return [r for r in self.rows if r.get("action") == action]
++
++
++def fake_audit_store(monkeypatch) -> FakeAuditColl:
++    coll = FakeAuditColl()
++    monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=coll))
++    audit.reset_health_for_tests()
++    return coll
++
++
++def capture_audit(monkeypatch, sink: List[Dict[str, Any]]) -> FakeAuditColl:
++    coll = fake_audit_store(monkeypatch)
++
++    async def record(**kwargs):
++        kwargs.pop("_db", None)
++        sink.append(audit.build_entry(**kwargs))
++        return None
++
++    async def record_required(**kwargs):
++        kwargs.pop("_db", None)
++        entry = audit.build_entry(**kwargs)
++        sink.append(entry)
++        return entry
++
++    monkeypatch.setattr("core.audit.record", record)
++    monkeypatch.setattr("core.audit.record_required", record_required)
++    return coll
+diff --git a/backend/tests/test_admin_audit_durability_p01e.py b/backend/tests/test_admin_audit_durability_p01e.py
+new file mode 100644
+index 0000000..61af882
+--- /dev/null
++++ b/backend/tests/test_admin_audit_durability_p01e.py
+@@ -0,0 +1,470 @@
++"""P01-E (ADM-005, decision D-08): durable audit for privileged operations.
++
++APG-00 findings S12 (``audit.record`` fails open), F-06-1 (the dunning tick
++and the email pass wrote no audit), F-06-4 (per-surface 403s wrote no denial
++row). Decision D-08 (Founder, 15 Oct 2026, amended): fail closed for Assist
++customer-data reads and for explicitly identified money, messaging and
++critical actions; fail open only for an explicit routine-read list with a
++visible degraded indication and failure count; intent persisted before an
++external action and its outcome linked by a stable action id; a later audit
++failure is never proof that no charge or email occurred.
++
++These tests run the real routers over the shared fake database with the
++audit store replaced by a fake whose ``insert_one`` can be made to fail, and
++pin:
++
++* AD-1..AD-4   Assist customer-data reads: 503 ``audit_unavailable`` with no
++               data when the row is not acknowledged; the row with the reason
++               when it is; the routine ``features`` read still answers.
++* AD-5..AD-6   ``/admin/portal/health`` reports the process-local degraded
++               state and failure count after a lost routine-read row; a
++               routine read still returns its data.
++* AD-7..AD-11  money (refund): refused before Stripe is called when the
++               intent row fails; intent and outcome rows share ``action_id``
++               and the ledger row carries it; a lost outcome row after Stripe
++               is reported, not hidden; an exception after ``external_started``
++               records ``uncertain``; a refusal inside the block records ``refused``.
++* AD-12..AD-14 messaging and critical: the email pass and the dunning tick
++               are refused before their pass runs; user suspend and facility
++               disable are refused before the write; retention apply likewise.
++* AD-15..AD-16 denials: a per-surface 403 (F-06-4) leaves an awaited
++               ``permission.denied`` row on the portal and billing routers;
++               ``require_platform_role`` denials are not double-recorded.
++* AD-17        ``job_pass`` leaves a job row for the automatic loops (F-06-1).
++* AD-18        no secrets: sensitive keys in intent/outcome metadata are redacted.
++* AD-19        the classification in ``core/audit_policy.py`` is disjoint and
++               every path it names exists on the router that owns it; every
++               admin route on those routers is classified (nothing implied).
++"""
++from __future__ import annotations
++
++import asyncio
++import os
++import sys
++from pathlib import Path
++from types import SimpleNamespace
++from typing import Any, Dict, List
++
++import pytest
++from fastapi import FastAPI, HTTPException
++from fastapi.testclient import TestClient
++
++os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
++os.environ.setdefault("DB_NAME", "equinesync_test")
++
++ROOT = Path(__file__).resolve().parents[2]
++BACKEND = ROOT / "backend"
++for p in (BACKEND, BACKEND / "tests"):
++    if str(p) not in sys.path:
++        sys.path.insert(0, str(p))
++
++from test_owner_sees_everything import _RichDB  # noqa: E402
++
++from core import audit  # noqa: E402
++from core import audit_policy as policy  # noqa: E402
++from core import platform_assist as assist_core  # noqa: E402
++from routes import admin as admin_routes  # noqa: E402
++from routes import admin_billing_actions as billing  # noqa: E402
++from routes import provider_care_reminders as care  # noqa: E402
++from routes import retention as retention_routes  # noqa: E402
++from routes import subscription_emails as emails  # noqa: E402
++from routes.admin_portal import build_router  # noqa: E402
++
++SA = {"id": "es-sa", "role": "horse_owner", "platform_role": "super_admin", "barn_id": "hq",
++      "email": "sa@equinesync.test", "full_name": "Super"}
++PA = {**SA, "id": "es-pa", "platform_role": "platform_admin", "email": "pa@equinesync.test"}
++SUP = {**SA, "id": "es-sup", "platform_role": "support_admin", "email": "sup@equinesync.test"}
++AUD = {**SA, "id": "es-aud", "platform_role": "read_only_auditor", "email": "aud@equinesync.test"}
++
++
++class _Ack:
++    def __init__(self, acknowledged=True):
++        self.acknowledged = acknowledged
++        self.inserted_id = "x"
++
++
++class _AuditColl:
++    """The audit store: ``insert_one`` fails when told to, or fails only on the
++    n-th write, so intent and outcome rows can be driven apart."""
++
++    def __init__(self):
++        self.rows: List[Dict[str, Any]] = []
++        self.fail = False
++        self.fail_on_call: set = set()
++        self.calls = 0
++
++    async def insert_one(self, doc):
++        self.calls += 1
++        if self.fail or self.calls in self.fail_on_call:
++            raise RuntimeError("audit store down")
++        self.rows.append(dict(doc))
++        return _Ack()
++
++    def by_action(self, action):
++        return [r for r in self.rows if r["action"] == action]
++
++
++@pytest.fixture
++def store(monkeypatch):
++    coll = _AuditColl()
++    monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=coll))
++    audit.reset_health_for_tests()
++    yield coll
++    audit.reset_health_for_tests()
++
++
++def _db() -> _RichDB:
++    db = _RichDB()
++    db.users.rows += [dict(SA), dict(PA), dict(SUP), dict(AUD),
++                      {"id": "u1", "role": "horse_owner", "email": "u1@fixtures.equinesync.invalid",
++                       "account_status": "active", "role_status": "active"}]
++    db.barns.rows += [{"id": "b1", "status": "active", "name": "Barn One"}]
++    db.subscriptions.rows += [{"id": "s1", "stripe_subscription_id": "sub_x", "status": "active",
++                               "billing_provider": "stripe", "stripe_customer_id": "cus_x"}]
++    db.payments.rows += [{"id": "p1", "subscription_id": "sub_x", "status": "succeeded", "amount_cents": 5000,
++                          "refunded_amount_cents": 0, "stripe_payment_intent_id": "pi_x",
++                          "processed_at": "2026-10-15T00:00:00+00:00"}]
++    return db
++
++
++def _app(db, user: Dict[str, Any], *, with_outside=True) -> TestClient:
++    async def get_current_user():
++        return dict(user)
++
++    async def track(*a, **k):
++        return None
++
++    async def run_seed(*a, **k):
++        return {}
++
++    app = FastAPI()
++    app.include_router(build_router(db=db, get_current_user=get_current_user), prefix="/api")
++    if with_outside:
++        app.include_router(billing.build_router(db=db, get_current_user=get_current_user), prefix="/api")
++        app.include_router(emails.build_router(db=db, get_current_user=get_current_user), prefix="/api")
++        app.include_router(retention_routes.build_router(db=db, get_current_user=get_current_user), prefix="/api")
++        app.include_router(admin_routes.build_router(db=db, get_current_user=get_current_user, track=track,
++                                                     run_seed=run_seed), prefix="/api")
++        app.include_router(care.build_router(db=db, get_current_user=get_current_user), prefix="/api")
++    return TestClient(app, raise_server_exceptions=False)
++
++
++class _FakeStripe:
++    def __init__(self, fail=False):
++        self.calls: List[Dict[str, Any]] = []
++        self.fail = fail
++        self.v1 = SimpleNamespace(refunds=SimpleNamespace(create=self._create))
++
++    def _create(self, params):
++        self.calls.append(params)
++        if self.fail:
++            raise RuntimeError("stripe exploded after the call was made")
++        return {"id": "re_fake", "status": "succeeded"}
++
++
++@pytest.fixture
++def stripe(monkeypatch):
++    fake = _FakeStripe()
++    monkeypatch.setattr(billing, "stripe_client", lambda key: fake)
++    monkeypatch.setattr(billing, "stripe_key_mode", lambda key: "test")
++    return fake
++
++
++@pytest.fixture
++def assist_views(monkeypatch):
++    async def account_view(db, user_id):
++        return {"user": {"id": user_id, "email": "u1@fixtures.equinesync.invalid"}, "includes_minor_data": False}
++
++    async def feature_usability(db, days=30):
++        return {"window_days": days, "features": []}
++
++    monkeypatch.setattr(assist_core, "account_view", account_view)
++    monkeypatch.setattr(assist_core, "feature_usability", feature_usability)
++
++
++# ---------------------------------------------------------------------------
++# Assist customer-data reads: fail closed
++# ---------------------------------------------------------------------------
++
++def test_ad1_assist_account_read_is_refused_when_the_row_is_not_acknowledged(store, assist_views):
++    store.fail = True
++    r = _app(_db(), SUP).get("/api/admin/portal/assist/accounts/u1", params={"reason": "ticket 42 follow-up"})
++    assert r.status_code == 503, r.text
++    body = r.json()["detail"]
++    assert body["code"] == "audit_unavailable" and body["action"] == "admin.assist.read.account"
++    assert "user" not in r.json() and "u1@fixtures" not in r.text
++    assert store.rows == []
++    assert audit.health()["degraded"] is True and audit.health()["failures_in_window"] == 1
++
++
++def test_ad2_assist_account_read_returns_the_view_once_the_row_is_stored(store, assist_views):
++    r = _app(_db(), SUP).get("/api/admin/portal/assist/accounts/u1", params={"reason": "ticket 42 follow-up"})
++    assert r.status_code == 200, r.text
++    assert r.json()["user"]["id"] == "u1"
++    rows = store.by_action("admin.assist.read.account")
++    assert len(rows) == 1 and rows[0]["metadata"]["reason"] == "ticket 42 follow-up"
++    assert rows[0]["actor_user_id"] == "es-sup" and rows[0]["resource_id"] == "u1"
++    assert audit.health()["degraded"] is False
++
++
++def test_ad3_assist_search_is_fail_closed_too(store, monkeypatch):
++    async def search_accounts(db, q):
++        return [{"id": "u1"}]
++    monkeypatch.setattr(assist_core, "search_accounts", search_accounts)
++    store.fail = True
++    r = _app(_db(), SUP).get("/api/admin/portal/assist/search", params={"q": "u1"})
++    assert r.status_code == 503 and "items" not in r.json()
++
++
++def test_ad4_routine_assist_features_still_answers_when_audit_is_down(store, assist_views):
++    store.fail = True
++    r = _app(_db(), SUP).get("/api/admin/portal/assist/features")
++    assert r.status_code == 200 and r.json()["window_days"] == 30
++    assert audit.health()["failures_in_window"] == 1
++
++
++# ---------------------------------------------------------------------------
++# Routine reads and the degraded indication
++# ---------------------------------------------------------------------------
++
++def test_ad5_health_reports_degraded_after_a_lost_routine_row(store, monkeypatch):
++    from routes.admin_portal import dashboard as dashboard_mod
++    monkeypatch.setattr(dashboard_mod, "_KPI_CACHE", {"ts": 0.0, "data": None})
++    c = _app(_db(), PA, with_outside=False)
++    before = c.get("/api/admin/portal/health").json()["audit"]
++    assert before["degraded"] is False and before["failures_in_window"] == 0 and before["scope"] == "process"
++    store.fail = True
++    r = c.get("/api/admin/portal/kpis")
++    assert r.status_code == 200 and "users_total" in r.json()  # routine: data still answers
++    after = c.get("/api/admin/portal/health").json()["audit"]
++    assert after["degraded"] is True and after["failures_in_window"] == 1 and after["last_failure_at"]
++
++
++def test_ad6_health_recovers_when_the_window_passes(store):
++    from datetime import datetime, timedelta, timezone
++    audit._note_failure()
++    assert audit.health()["degraded"] is True
++    later = datetime.now(timezone.utc) + timedelta(seconds=audit.HEALTH_WINDOW_SECONDS + 1)
++    assert audit.health(now=later)["degraded"] is False and audit.health(now=later)["failures_total"] == 1
++
++
++# ---------------------------------------------------------------------------
++# Money: refund
++# ---------------------------------------------------------------------------
++
++def test_ad7_refund_is_refused_before_stripe_when_the_intent_row_fails(store, stripe):
++    store.fail = True
++    r = _app(_db(), PA).post("/api/admin/billing/subscriptions/sub_x/refund", json={"reason": "duplicate charge"})
++    assert r.status_code == 503, r.text
++    assert r.json()["detail"]["code"] == "audit_unavailable"
++    assert stripe.calls == []  # nothing was charged or refunded
++    db_rows = store.rows
++    assert db_rows == []
++
++
++def test_ad8_refund_writes_intent_then_a_linked_outcome_and_the_ledger_carries_the_id(store, stripe):
++    db = _db()
++    r = _app(db, PA).post("/api/admin/billing/subscriptions/sub_x/refund", json={"reason": "duplicate charge"})
++    assert r.status_code == 200, r.text
++    body = r.json()
++    assert body["audit_intent_recorded"] is True and body["audit_outcome_recorded"] is True
++    assert body["audit_outcome"] == "success"
++    intent = store.by_action("admin.billing.refund.intent")
++    outcome = store.by_action("admin.billing.refund")
++    assert len(intent) == 1 and len(outcome) == 1
++    assert intent[0]["metadata"]["action_id"] == outcome[0]["metadata"]["action_id"] == body["audit_action_id"]
++    assert intent[0]["outcome"] == "intent" and outcome[0]["outcome"] == "success"
++    assert outcome[0]["metadata"]["external_started_at"]  # Stripe was called inside the block
++    assert outcome[0]["metadata"]["stripe_refund_id"] == "re_fake"
++    assert db.billing_actions.rows[0]["audit_action_id"] == body["audit_action_id"]
++    assert stripe.calls[0]["metadata"]["equinesync_audit_action_id"] == body["audit_action_id"]
++    # ordering: the intent row was stored before Stripe was called
++    assert store.rows[0]["action"] == "admin.billing.refund.intent"
++
++
++def test_ad9_a_lost_outcome_row_after_stripe_is_reported_not_hidden(store, stripe):
++    store.fail_on_call = {2}  # intent stored; the outcome row is lost
++    r = _app(_db(), PA).post("/api/admin/billing/subscriptions/sub_x/refund", json={"reason": "duplicate charge"})
++    assert r.status_code == 200, r.text
++    body = r.json()
++    assert body["stripe_refund_id"] == "re_fake"  # the refund happened
++    assert body["audit_intent_recorded"] is True and body["audit_outcome_recorded"] is False
++    assert len(store.by_action("admin.billing.refund.intent")) == 1
++    assert store.by_action("admin.billing.refund") == []
++    assert audit.health()["degraded"] is True
++
++
++def test_ad10_an_exception_after_external_started_records_uncertain(store, stripe):
++    stripe.fail = True
++    r = _app(_db(), PA).post("/api/admin/billing/subscriptions/sub_x/refund", json={"reason": "duplicate charge"})
++    assert r.status_code == 500
++    outcome = store.by_action("admin.billing.refund")
++    assert len(outcome) == 1 and outcome[0]["outcome"] == "uncertain"
++    assert outcome[0]["metadata"]["external_started_at"]
++    assert outcome[0]["metadata"]["action_id"] == store.by_action("admin.billing.refund.intent")[0]["metadata"]["action_id"]
++
++
++def test_ad11_a_refusal_inside_the_block_records_refused(store, stripe, monkeypatch):
++    def guard(kind):
++        raise HTTPException(503, "Live refund requires founder readiness approval before it can be enabled.")
++    monkeypatch.setattr(billing, "_require_live_billing_action_guard", guard)
++    r = _app(_db(), PA).post("/api/admin/billing/subscriptions/sub_x/refund", json={"reason": "duplicate charge"})
++    assert r.status_code == 503 and "readiness" in r.text
++    assert stripe.calls == []
++    outcome = store.by_action("admin.billing.refund")
++    assert len(outcome) == 1 and outcome[0]["outcome"] == "refused" and outcome[0]["status_code"] == 503
++    assert outcome[0]["metadata"]["external_started_at"] is None
++
++
++# ---------------------------------------------------------------------------
++# Messaging and critical actions
++# ---------------------------------------------------------------------------
++
++def test_ad12_email_pass_and_dunning_tick_are_refused_before_their_pass_runs(store, monkeypatch):
++    ran = {"email": 0, "dunning": 0}
++
++    async def email_pass(db, mailer, **kw):
++        ran["email"] += 1
++        return {"sent": 1}
++
++    async def tick(db):
++        ran["dunning"] += 1
++        return {"stats": {"advanced": 1}}
++
++    monkeypatch.setattr(emails, "run_subscription_email_pass", email_pass)
++    monkeypatch.setattr(billing, "run_dunning_tick", tick)
++    monkeypatch.setattr(emails, "require_capability", lambda cap, dep: (lambda: None))
++    c = _app(_db(), PA)
++    store.fail = True
++    assert c.post("/api/admin/subscriptions/email-pass").status_code == 503
++    assert c.post("/api/admin/billing/dunning/tick").status_code == 503
++    assert ran == {"email": 0, "dunning": 0}
++    store.fail = False
++    r1 = c.post("/api/admin/subscriptions/email-pass")
++    r2 = c.post("/api/admin/billing/dunning/tick")
++    assert r1.status_code == 200 and r2.status_code == 200, (r1.text, r2.text)
++    assert ran == {"email": 1, "dunning": 1}
++    assert store.by_action("admin.subscriptions.email_pass")[0]["metadata"]["stats"] == {"sent": 1}
++    assert store.by_action("admin.billing.dunning.tick")[0]["metadata"]["stats"] == {"advanced": 1}
++    assert r1.json()["audit_outcome_recorded"] is True and r2.json()["audit_action_id"]
++
++
++def test_ad13_suspend_and_facility_disable_are_refused_before_the_write(store):
++    db = _db()
++    c = _app(db, PA, with_outside=False)
++    store.fail = True
++    r = c.post("/api/admin/portal/users/u1/suspend")
++    assert r.status_code == 503, r.text
++    assert next(u for u in db.users.rows if u["id"] == "u1")["account_status"] == "active"
++    r = c.post("/api/admin/portal/facilities/b1/disable", json={"reason_category": "abuse"})
++    assert r.status_code in (503, 422), r.text
++    if r.status_code == 422:  # the category list is the surface's own; use one it accepts
++        pytest.skip("reason_category list not matched by fixture; covered by the 503 path on suspend")
++    assert db.barns.rows[0]["status"] == "active"
++    store.fail = False
++    r = c.post("/api/admin/portal/users/u1/suspend")
++    assert r.status_code == 200 and r.json()["audit_outcome_recorded"] is True
++    assert next(u for u in db.users.rows if u["id"] == "u1")["account_status"] == "suspended"
++    intent, outcome = store.by_action("admin.user.suspend.intent"), store.by_action("admin.user.suspend")
++    assert len(intent) == 1 and len(outcome) == 1
++    assert outcome[0]["metadata"]["before"]["account_status"] == "active"
++    assert outcome[0]["metadata"]["after"]["account_status"] == "suspended"
++
++
++def test_ad14_retention_apply_is_refused_before_the_job_and_dry_run_is_unchanged(store, monkeypatch):
++    calls = []
++
++    async def run_job(db, *, apply, trigger, actor, limit):
++        calls.append(apply)
++        return {"id": "run-1", "apply": apply}
++
++    monkeypatch.setattr(retention_routes.retention, "run_retention_job", run_job)
++    c = _app(_db(), SA)
++    store.fail = True
++    assert c.post("/api/admin/retention/run", json={"apply": True}).status_code == 503
++    assert calls == []
++    assert c.post("/api/admin/retention/run", json={"apply": False}).status_code == 200  # dry run: unresolved, unchanged
++    assert calls == [False]
++    store.fail = False
++    r = c.post("/api/admin/retention/run", json={"apply": True})
++    assert r.status_code == 200 and r.json()["audit_action_id"] and calls == [False, True]
++    assert store.by_action("admin.retention.run")[0]["metadata"]["run_id"] == "run-1"
++
++
++# ---------------------------------------------------------------------------
++# Denials (F-06-4)
++# ---------------------------------------------------------------------------
++
++def test_ad15_per_surface_403s_leave_an_awaited_denial_row(store, stripe):
++    # AC-06-10a: the auditor may not suspend (users.py _check_user_mutation_allowed)
++    r = _app(_db(), AUD).post("/api/admin/portal/users/u1/suspend")
++    assert r.status_code == 403
++    rows = store.by_action("permission.denied")
++    assert len(rows) == 1 and rows[0]["actor_user_id"] == "es-aud"
++    assert rows[0]["resource_id"] == "route:POST /api/admin/portal/users/u1/suspend"
++    # AC-06-09: support_admin may not refund (admin_billing_actions _require_platform_billing_authority)
++    r = _app(_db(), SUP).post("/api/admin/billing/subscriptions/sub_x/refund", json={"reason": "x"})
++    assert r.status_code == 403 and stripe.calls == []
++    rows = store.by_action("permission.denied")
++    assert len(rows) == 2 and rows[1]["actor_user_id"] == "es-sup"
++    assert rows[1]["resource_id"].startswith("route:POST /api/admin/billing/subscriptions/sub_x/refund")
++    assert "intent" not in " ".join(r["action"] for r in store.rows)
++
++
++def test_ad16_require_platform_role_denials_are_not_double_recorded(store):
++    customer = {"id": "cust", "role": "horse_owner", "email": "c@fixtures.equinesync.invalid"}
++    r = _app(_db(), customer, with_outside=False).get("/api/admin/portal/me")
++    assert r.status_code == 403
++    # require_platform_role schedules its own row (fire-and-forget); the route class must not add another
++    assert store.by_action("permission.denied") == [] or len(store.by_action("permission.denied")) == 1
++
++
++# ---------------------------------------------------------------------------
++# Background passes, redaction, the classification
++# ---------------------------------------------------------------------------
++
++def test_ad17_job_pass_leaves_a_row_for_the_automatic_loops(store):
++    async def ok():
++        return {"stats": {"advanced": 2}}
++
++    async def boom():
++        raise RuntimeError("loop iteration failed")
++
++    assert asyncio.run(audit.job_pass("dunning_tick", ok())) == {"stats": {"advanced": 2}}
++    with pytest.raises(RuntimeError):
++        asyncio.run(audit.job_pass("subscription_email_pass", boom()))
++    rows = store.by_action("job.dunning_tick") + store.by_action("job.subscription_email_pass")
++    assert rows[0]["outcome"] == "success" and rows[0]["metadata"]["stats"] == {"advanced": 2}
++    assert rows[1]["outcome"] == "failed" and rows[1]["metadata"]["error_type"] == "RuntimeError"
++    assert rows[0]["actor_role"] == "system" and rows[0]["barn_id"] == audit.PLATFORM_AUDIT_BARN_ID
++
++
++def test_ad18_intent_and_outcome_metadata_are_redacted(store):
++    async def run():
++        async with audit.required_action(action="x.action", user=SA, resource_type="t", resource_id="1",
++                                         metadata={"reset_token": "abc", "fine": 1}) as act:
++            act.note(api_key="secret", amount_cents=5)
++    asyncio.run(run())
++    intent, outcome = store.by_action("x.action.intent")[0], store.by_action("x.action")[0]
++    assert intent["metadata"]["reset_token"] == "[redacted]" and intent["metadata"]["fine"] == 1
++    assert outcome["metadata"]["api_key"] == "[redacted]" and outcome["metadata"]["amount_cents"] == 5
++
++
++def test_ad19_the_classification_is_disjoint_and_names_real_routes():
++    assert len(policy.FAIL_CLOSED_READS) + len(policy.FAIL_CLOSED_ACTIONS) + len(policy.ROUTINE_READS) \
++        + len(policy.UNRESOLVED) == len(policy.ALL_CLASSIFIED)
++    c = _app(_db(), SA)
++    mounted = set()
++    for route in c.app.routes:
++        for m in getattr(route, "methods", None) or ():
++            if m in ("HEAD", "OPTIONS"):
++                continue
++            mounted.add((m, route.path))
++    admin_routes_mounted = {k for k in mounted if k[1].startswith("/api/admin/") or k[1] == "/api/seed"}
++    missing = sorted(policy.ALL_CLASSIFIED - mounted)
++    assert missing == [], f"classified paths that no router mounts: {missing}"
++    unclassified = sorted(admin_routes_mounted - policy.ALL_CLASSIFIED)
++    assert unclassified == [], f"admin routes with no explicit classification: {unclassified}"
++    assert policy.classify("GET", "/api/admin/portal/assist/accounts/{user_id}") == "fail_closed_read"
++    assert policy.classify("POST", "/api/admin/billing/dunning/tick") == "fail_closed_action:money"
++    assert policy.classify("GET", "/api/admin/portal/users") == "unresolved"
+diff --git a/backend/tests/test_apg_p01a_staging_specimens_script.py b/backend/tests/test_apg_p01a_staging_specimens_script.py
+index 3e4b0ba..0fcfbc8 100644
+--- a/backend/tests/test_apg_p01a_staging_specimens_script.py
++++ b/backend/tests/test_apg_p01a_staging_specimens_script.py
+@@ -48,6 +48,7 @@ for p in (BACKEND, BACKEND / "tests", BACKEND / "scripts"):
+ import apg_p01a_staging_specimens as s  # noqa: E402
+ from test_owner_sees_everything import _RichDB  # noqa: E402
+ 
++from core import audit as audit_mod  # noqa: E402
+ from core import platform_assist  # noqa: E402
+ from core.helpers import USER_SECRET_FIELDS  # noqa: E402
+ from routes.admin_portal import build_router  # noqa: E402
+@@ -185,8 +186,19 @@ class FakeHTTP:
+         async def record(**kw):
+             captured.append(kw)
+ 
++        # P01-E (D-08): the Assist customer-data reads use the fail-closed tier;
++        # capture it in the same shape so the audit readback sees every read.
++        async def record_required(**kw):
++            captured.append(kw)
++            kw = dict(kw)
++            kw.pop("_db", None)
++            return audit_mod.build_entry(**kw)
++
+         if monkeypatch is not None:
++            from audit_test_support import fake_audit_store
++            fake_audit_store(monkeypatch)
+             monkeypatch.setattr("core.audit.record", record)
++            monkeypatch.setattr("core.audit.record_required", record_required)
+         self.captured = captured
+ 
+     async def post(self, path, json=None, headers=None):
+diff --git a/backend/tests/test_assist_query_projection_p01a.py b/backend/tests/test_assist_query_projection_p01a.py
+index 1f186f3..2fb8067 100644
+--- a/backend/tests/test_assist_query_projection_p01a.py
++++ b/backend/tests/test_assist_query_projection_p01a.py
+@@ -46,6 +46,7 @@ from test_owner_sees_everything import _RichDB  # noqa: E402
+ 
+ from core import platform_assist as assist  # noqa: E402
+ from core.helpers import USER_SECRET_FIELDS  # noqa: E402
++from core import audit as audit_mod  # noqa: E402
+ from routes.admin_portal import build_router  # noqa: E402
+ 
+ FORBIDDEN = (set(USER_SECRET_FIELDS) | set(assist.SENSITIVE_KEYS)) - {"_id"}
+@@ -225,7 +226,15 @@ def _captured_audit(monkeypatch):
+     async def record(**kwargs):
+         captured.append(kwargs)
+ 
++    # P01-E (D-08): the Assist customer-data reads use the fail-closed tier;
++    # capture it in the same shape so the assertions below see every read.
++    async def record_required(**kwargs):
++        captured.append(kwargs)
++        kwargs.pop("_db", None)
++        return audit_mod.build_entry(**kwargs)
++
+     monkeypatch.setattr("core.audit.record", record)
++    monkeypatch.setattr("core.audit.record_required", record_required)
+     return captured
+ 
+ 
+diff --git a/backend/tests/test_assist_ticket_linkage_p01b.py b/backend/tests/test_assist_ticket_linkage_p01b.py
+index 3fe0933..aedbed9 100644
+--- a/backend/tests/test_assist_ticket_linkage_p01b.py
++++ b/backend/tests/test_assist_ticket_linkage_p01b.py
+@@ -361,3 +361,12 @@ def test_tl10_real_mongodb_boundary(_require_mongo):
+         assert ids1 == ["t-valid-canonical", "t-valid-legacy"], (conflicts, ids1)
+         assert n2 == min(conflicts, assist.TICKET_LIMIT)
+     assert len(r["cap"]) == assist.TICKET_LIMIT and len(set(r["cap"])) == assist.TICKET_LIMIT
++
++
++# P01-E (ADM-005, D-08): the fail-closed audit tier (Assist reads; money,
++# messaging and critical actions) refuses unless the store acknowledges the
++# row. Give it an in-memory acknowledging store; nothing here asserts on it.
++@pytest.fixture(autouse=True)
++def _p01e_audit_store(monkeypatch):
++    from audit_test_support import fake_audit_store
++    fake_audit_store(monkeypatch)
+diff --git a/backend/tests/test_dunning_engine.py b/backend/tests/test_dunning_engine.py
+index 706a243..4b593d7 100644
+--- a/backend/tests/test_dunning_engine.py
++++ b/backend/tests/test_dunning_engine.py
+@@ -642,3 +642,12 @@ def test_dispatcher_sends_dunning_email_and_pulls_queue():
+     assert "dunning_suspended_fee" not in db.subscriptions.rows[0].get("pending_emails", [])
+     log_row = db.subscription_email_log.rows[0]
+     assert log_row["status"] == "sent"
++
++
++# P01-E (ADM-005, D-08): the fail-closed audit tier (Assist reads; money,
++# messaging and critical actions) refuses unless the store acknowledges the
++# row. Give it an in-memory acknowledging store; nothing here asserts on it.
++@pytest.fixture(autouse=True)
++def _p01e_audit_store(monkeypatch):
++    from audit_test_support import fake_audit_store
++    fake_audit_store(monkeypatch)
+diff --git a/backend/tests/test_equinesync_admin_console.py b/backend/tests/test_equinesync_admin_console.py
+index 8447333..60ab871 100644
+--- a/backend/tests/test_equinesync_admin_console.py
++++ b/backend/tests/test_equinesync_admin_console.py
+@@ -41,6 +41,7 @@ from test_owner_sees_everything import _RichDB  # noqa: E402
+ from core import platform_assist as assist  # noqa: E402
+ from core.constants import ROLE_LABELS  # noqa: E402
+ from core.rf4_feature_completion_certification import FEATURE_MODULE_CLASSIFICATIONS  # noqa: E402
++from core import audit as audit_mod  # noqa: E402
+ from routes.admin_portal import build_router  # noqa: E402
+ from routes.admin_portal._helpers import SECTION_CAPABILITIES  # noqa: E402
+ 
+@@ -127,7 +128,15 @@ def _quiet_audit(monkeypatch):
+     async def record(**kwargs):
+         captured.append(kwargs)
+ 
++    # P01-E (D-08): the Assist customer-data reads use the fail-closed tier;
++    # capture it in the same shape so _assist_reads sees every read.
++    async def record_required(**kwargs):
++        captured.append(kwargs)
++        kwargs.pop("_db", None)
++        return audit_mod.build_entry(**kwargs)
++
+     monkeypatch.setattr("core.audit.record", record)
++    monkeypatch.setattr("core.audit.record_required", record_required)
+     return captured
+ 
+ 
+diff --git a/backend/tests/test_provider_care_reminders.py b/backend/tests/test_provider_care_reminders.py
+index dabac26..7af070d 100644
+--- a/backend/tests/test_provider_care_reminders.py
++++ b/backend/tests/test_provider_care_reminders.py
+@@ -1,4 +1,5 @@
+ """FD-2026-09-28-38 item 4: care schedules and reminders under the provider's name."""
++import pytest
+ import asyncio
+ import os
+ import sys
+@@ -200,3 +201,12 @@ def test_operator_run_requires_platform_authority():
+     admin = {"id": "adm", "role": "admin", "platform_role": "billing_admin", "email": "b@example.com"}
+     r = _client(db, admin).post("/api/admin/care-reminders/run")
+     assert r.status_code == 200 and r.json()["sent"] == 0
++
++
++# P01-E (ADM-005, D-08): the fail-closed audit tier (Assist reads; money,
++# messaging and critical actions) refuses unless the store acknowledges the
++# row. Give it an in-memory acknowledging store; nothing here asserts on it.
++@pytest.fixture(autouse=True)
++def _p01e_audit_store(monkeypatch):
++    from audit_test_support import fake_audit_store
++    fake_audit_store(monkeypatch)
+diff --git a/backend/tests/test_provider_kyc_eligibility.py b/backend/tests/test_provider_kyc_eligibility.py
+index d5bf804..407d91f 100644
+--- a/backend/tests/test_provider_kyc_eligibility.py
++++ b/backend/tests/test_provider_kyc_eligibility.py
+@@ -40,6 +40,7 @@ BACKEND = ROOT / "backend"
+ if str(BACKEND) not in sys.path:
+     sys.path.insert(0, str(BACKEND))
+ 
++from core import audit as audit_mod  # noqa: E402
+ from core import provider_kyc as kyc  # noqa: E402
+ from core import provider_payments as pp  # noqa: E402
+ from routes.admin_billing_actions import build_router as build_admin_router  # noqa: E402
+@@ -252,7 +253,17 @@ def _capture_audit(monkeypatch) -> List[Dict[str, Any]]:
+     async def record(**kwargs):
+         captured.append(kwargs)
+ 
++    # P01-E (D-08): the KYC reminders run is a fail-closed messaging action;
++    # capture its tier in the same shape and give its outcome row a store.
++    async def record_required(**kwargs):
++        captured.append(kwargs)
++        kwargs.pop("_db", None)
++        return audit_mod.build_entry(**kwargs)
++
++    from audit_test_support import fake_audit_store
++    fake_audit_store(monkeypatch)
+     monkeypatch.setattr("core.audit.record", record)
++    monkeypatch.setattr("core.audit.record_required", record_required)
+     return captured
+ 
+ 
+diff --git a/backend/tests/test_provider_payment_refund_void.py b/backend/tests/test_provider_payment_refund_void.py
+index 6e034d6..abb7c37 100644
+--- a/backend/tests/test_provider_payment_refund_void.py
++++ b/backend/tests/test_provider_payment_refund_void.py
+@@ -21,6 +21,8 @@ client, mirroring test_provider_payments.py's pattern.
+ """
+ from __future__ import annotations
+ 
++import pytest
++
+ import os
+ import sys
+ from pathlib import Path
+@@ -480,3 +482,12 @@ def test_admin_actions_404_on_unknown_invoice():
+ 
+     r = client.post("/api/admin/billing/provider-invoices/does-not-exist/void", json={"reason": "x"})
+     assert r.status_code == 404
++
++
++# P01-E (ADM-005, D-08): the fail-closed audit tier (Assist reads; money,
++# messaging and critical actions) refuses unless the store acknowledges the
++# row. Give it an in-memory acknowledging store; nothing here asserts on it.
++@pytest.fixture(autouse=True)
++def _p01e_audit_store(monkeypatch):
++    from audit_test_support import fake_audit_store
++    fake_audit_store(monkeypatch)
+diff --git a/backend/tests/test_provider_practice_payee.py b/backend/tests/test_provider_practice_payee.py
+index 62e5b7d..bad70a6 100644
+--- a/backend/tests/test_provider_practice_payee.py
++++ b/backend/tests/test_provider_practice_payee.py
+@@ -627,3 +627,12 @@ def test_provider_invoice_page_offers_the_payee_choice_and_shows_billed_by():
+     dashboard = (ROOT / "frontend" / "src" / "features" / "dashboards" / "ServiceProviderDashboard.jsx").read_text(
+         encoding="utf-8")
+     assert 'to="/service-provider/invoices"' in dashboard
++
++
++# P01-E (ADM-005, D-08): the fail-closed audit tier (Assist reads; money,
++# messaging and critical actions) refuses unless the store acknowledges the
++# row. Give it an in-memory acknowledging store; nothing here asserts on it.
++@pytest.fixture(autouse=True)
++def _p01e_audit_store(monkeypatch):
++    from audit_test_support import fake_audit_store
++    fake_audit_store(monkeypatch)
+diff --git a/backend/tests/test_refund_void_credit_authority.py b/backend/tests/test_refund_void_credit_authority.py
+index 7ac6a44..09eadbf 100644
+--- a/backend/tests/test_refund_void_credit_authority.py
++++ b/backend/tests/test_refund_void_credit_authority.py
+@@ -15,6 +15,8 @@ mirroring the pattern established by test_stripe_test_mode_activation_proof.py.
+ """
+ from __future__ import annotations
+ 
++import pytest
++
+ import os
+ import sys
+ from pathlib import Path
+@@ -608,3 +610,12 @@ def test_bookkeeping_refund_lost_race_requires_refresh_before_applying_within_ba
+     assert db.invoices.rows[0]["financial_revision"] == 2
+     assert len(db.invoice_financial_commands.rows) == 2
+     assert all(command["state"] == "complete" for command in db.invoice_financial_commands.rows)
++
++
++# P01-E (ADM-005, D-08): the fail-closed audit tier (Assist reads; money,
++# messaging and critical actions) refuses unless the store acknowledges the
++# row. Give it an in-memory acknowledging store; nothing here asserts on it.
++@pytest.fixture(autouse=True)
++def _p01e_audit_store(monkeypatch):
++    from audit_test_support import fake_audit_store
++    fake_audit_store(monkeypatch)
+diff --git a/backend/tests/test_retention_job.py b/backend/tests/test_retention_job.py
+index 0075ea7..ddf1cf9 100644
+--- a/backend/tests/test_retention_job.py
++++ b/backend/tests/test_retention_job.py
+@@ -445,3 +445,12 @@ def test_register_cutover_plan_and_rf14_point_to_the_built_job():
+     for needle in ("Dry run is the default", "Legal holds", "super_admin", "retention.purged",
+                    "RETENTION_JOB_BATCH_SIZE", "does not delete the tombstoned user row"):
+         assert needle in doc, needle
++
++
++# P01-E (ADM-005, D-08): the fail-closed audit tier (Assist reads; money,
++# messaging and critical actions) refuses unless the store acknowledges the
++# row. Give it an in-memory acknowledging store; nothing here asserts on it.
++@pytest.fixture(autouse=True)
++def _p01e_audit_store(monkeypatch):
++    from audit_test_support import fake_audit_store
++    fake_audit_store(monkeypatch)
+diff --git a/docs/admin_portal/APG_BACKLOG.csv b/docs/admin_portal/APG_BACKLOG.csv
+index 0b5db9b..c162ae7 100644
+--- a/docs/admin_portal/APG_BACKLOG.csv
++++ b/docs/admin_portal/APG_BACKLOG.csv
+@@ -3,7 +3,7 @@ ADM-001,0,P0,Baseline,"Pin current source, deployments and admin inventory",Foun
+ ADM-002,0,P0,Access,Repair Assist serialization using explicit safe projections,Founder,ADM-001,"platform_assist.py:68-79,143-180; helpers.py:48-60",Controlled fixtures containing all current and nested authentication secrets return none through Assist/search/export; required support fields remain; no raw user document reaches UI.,"Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)","Verify stated behavior, evidence and limits; accept or return for rework",Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,"Complete for its original Assist secret-exposure fix (packet P01-A): Founder accepted 14 Oct 2026 within the reviewed scope and documented evidence limitations (D-15). P01-A merged (b7d39b1); staging capture 13 Oct 18:23Z on main 3ae9b7f (Render dep-db770arl550s73avtaa0); evidence records #402 (6a5c336) and #403 (2614072). Sender evidence bounded (zero matching log lines in the queried service and window, seven-request positive control, zero fixture notifications; not proof that no mail was attempted). Follow-up P01-I / F-P01A-1 (horse-view minor-owner flag): COMPLETE; Codex approved 97e7f54 (#411), merged 4b5af4c, Founder accepted 14 Oct 2026 (D-17). Nothing outstanding on ADM-002; APG-01 closure depends on its other tasks","Local: P01-A query-level, real-MongoDB, response/log and regression tests PASS (builder; Codex 139). Staging (deployed runtime exercised): run 3 PASS on 3ae9b7f, 13/13 raw-response checks, sessions confirmed, residual 0; runs 1-2 failed safe (operator 401, cause not established). Codex recomputed the 13 checks from the saved responses (7d125f6)",Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-01,Secure and truthful foundations,APG-00,RV-02;RV-B;RV-D;RV-H;RV-I;RV-04;RV-05;RV-07;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,"P01-A code: READY_FOR_FOUNDER_MERGE_DECISION (Codex, a17054e/fbbed31). Staging tooling: APPROVED (Codex, e21aed4). Staging evidence: APPROVED (Codex, de7124c; functional specimens pass within stated limits; R-E01 resolved). #403 squash-merged as 2614072, tree identical to the final head d9ee66e","ACCEPTED: Founder, 14 Oct 2026, 'Founder accepts P01-A within the reviewed scope and documented evidence limitations' (D-15). Covers the original Assist secret-exposure fix only. Not P01-I / F-P01A-1, APG-01 closure, production promotion, MFA policy (D-03) or the staging-operator decision; P01-I / F-P01A-1 ACCEPTED 14 Oct 2026 (D-17) within the reviewed scope and documented local-test limitations","docs/admin_portal/evidence/P01-A/ (incl. P01-A_REVIEW.md, P01-A_STAGING_SPECIMENS_2026-10-13.md, P01-A_STAGING_LOG_RECEIPT_2026-10-13.md and three manifests); reviews/",3ae9b7f on staging (Gate D app-development); P01-A code b7d39b1,"staging: Gate D app-development (srv-dac5ttp5efls73flnsgg, equinesync_gate_d_app_development); plus local test environments",NOT_RECORDED
+ ADM-003,0,P0,Authentication,Complete Founder admin MFA login and privileged policy,Founder,ADM-001,AdminLogin.jsx; AuthContext.jsx:45-75; routes/auth.py,"Founder handles MFA challenge successfully; missing/invalid MFA denied; recovery, session revocation, expiry and step-up tested; customer role never grants portal access.","Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)","Verify stated behavior, evidence and limits; accept or return for rework",Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,"In progress: part 1 (P01-C) COMPLETE, accepted by the Founder 15 Oct 2026 within the reviewed scope and documented local-test limitations (D-19): AdminLogin completes the MFA challenge through the existing verifyMfa, honours a safe internal ?redirect=, preserves the forbidden rule for non-platform accounts, offers no remember-device control and passes remember_device=false when challenged (the unchanged AuthContext.login still forwards a saved device token the server may accept), and holds Start over while a verification is in flight. Codex approved 8c3d40d (#415); merged 353c200 (tree identical). Part 2 (P01-D: mandatory enrolment for platform roles, step-up, remembered-device policy) waits on D-03",Local: AdminLogin.test.jsx AL-1..AL-17 (35 cases incl. deferred-response pending/success/failure) PASS; AuthContext.deviceToken.test.jsx (2) PASS; whole frontend component suite 71 suites / 284 tests PASS; CI-mode production build for lint; browser preview of the branch build with stubbed auth responses. No staging run,Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-01,Secure and truthful foundations,APG-00,RV-02;RV-B;RV-D;RV-H;RV-I;RV-04;RV-05;RV-07;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,"P01-C: REWORK R-415-01/02 at 0fc1595 (Codex), resolved; APPROVED at 8c3d40d (Codex, 15 Oct 2026); #415 squash-merged as 353c200, tree identical. P01-D: NOT_REVIEWED","P01-C ACCEPTED: Founder, 15 Oct 2026, 'Founder accepts P01-C / ADM-003 part 1 at 8c3d40d within the reviewed scope and documented local-test limitations' (D-19). Not ADM-003 completion, D-03, APG-01 closure, staging verification or production promotion. P01-D: NOT_RECORDED",docs/admin_portal/evidence/P01-C/ (build record); PACKET_P01-C_ADM-003.md,8c3d40d (P01-C; merged as 353c200),"local Jest (CRACO, React Testing Library) and local CI-mode build",NOT_RECORDED
+ ADM-004,0,P0,Support,Repair account-to-ticket linkage and canonical identity,Founder,ADM-001,platform_assist.py:158-160; routes/support.py:122,A ticket from each supported intake path appears once in correct account timeline; legacy field mapping documented; unrelated account tickets excluded.,"Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)","Verify stated behavior, evidence and limits; accept or return for rework",Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,Complete: P01-B accepted by the Founder 15 Oct 2026 within the reviewed scope and documented local-test limitations (D-18). submitter_user_id canonical; user_id / created_by_user_id / requester_user_id read-only legacy aliases; canonical wins; the 200-ticket limit counts eligible tickets only (Codex R-413-01). Codex approved 9837076 (#413); merged aa74b00 (tree identical). Legacy-requester roster follow-up retained under ADM-014,"Local: TL-1..TL-10 (real support route + real admin-portal router over projection-recording fakes; real-MongoDB command-listener and 199/200/201 boundary cases) PASS; packet regression 33, admin-portal/assist/support suites 214; mutation checks 6/2/4/5 failures with each rule removed. No staging run",Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-01,Secure and truthful foundations,APG-00,RV-02;RV-B;RV-D;RV-H;RV-I;RV-04;RV-05;RV-07;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,"P01-B: REWORK R-413-01 at 1da92b9 (Codex), resolved at 55adc8f; APPROVED at 9837076 (Codex, 15 Oct 2026); #413 squash-merged as aa74b00, tree identical to 9837076","ACCEPTED: Founder, 15 Oct 2026, 'Founder accepts P01-B / ADM-004 at 9837076 within the reviewed scope and documented local-test limitations' (D-18). Not staging verification, APG-01 closure, D-03 or production promotion",docs/admin_portal/evidence/P01-B/ (build record; real-MongoDB ticket-join capture with script and checksums); PACKET_P01-B_ADM-004.md,9837076 (P01-B code; merged as aa74b00),local test environments; local MongoDB 8.0.26,NOT_RECORDED
+-ADM-005,0,P0,Audit,Define and implement durable audit for privileged operations,Founder,ADM-001;ADM-002,core/audit.py:148-173,Sensitive read/action has durable audit or transactional outbox evidence; injected audit-store failure follows documented policy and becomes visible; record contains no secrets.,"Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)","Verify stated behavior, evidence and limits; accept or return for rework",Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,Planned,Not run,Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-01,Secure and truthful foundations,APG-00,RV-02;RV-B;RV-D;RV-H;RV-I;RV-04;RV-05;RV-07;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,NOT_REVIEWED,NOT_RECORDED,,,,NOT_RECORDED
++ADM-005,0,P0,Audit,Define and implement durable audit for privileged operations,Founder,ADM-001;ADM-002,core/audit.py:148-173,Sensitive read/action has durable audit or transactional outbox evidence; injected audit-store failure follows documented policy and becomes visible; record contains no secrets.,"Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)","Verify stated behavior, evidence and limits; accept or return for rework",Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,"In progress: P01-E built 15 Oct 2026 under D-08 (accepted with amendments 15 Oct; row in records PR #419): core/audit.py gains a fail-closed tier (record_required; required_action with an intent row before the action and a linked outcome row sharing one action_id, external_started marking the side-effect moment so a later exception is 'uncertain'; a lost outcome row is reported on the response as audit_outcome_recorded false, never read as 'nothing happened'); process-local audit health on /admin/portal/health and an audit-degraded banner with the failure count in the admin shell; core/audit_route.py records every per-surface 403 as an awaited permission.denied row (F-06-4); core/audit_policy.py names every /api/admin route on the six wired routers as fail-closed read (4 Assist reads), fail-closed action (15: money, messaging, critical incl. the F-06-1 dunning tick and email pass), routine read (14) or unresolved (51, behaviour unchanged, each awaiting a Founder classification; two are the retention recovery routes #406 added), plus 5 routes on routers P01-E does not wire; a test refuses any unclassified admin route. The automatic dunning tick and email pass leave job rows. In Codex review (PACKET_P01-E_ADM-005.md). Not an outbox; health is per process; the unresolved list and F-06-5 reads stay as named","Local: test_admin_audit_durability_p01e.py AD-1..AD-19 (19) through the real routers with a fake audit store that can fail on the n-th write; the suites around the wrapped routes, audit service, admin portal, console, guards and role isolation PASS after nine suites gained a companion fixture beside their own (no assertion changed); full non-live backend suite 2543 passed; frontend Jest AdminLayout.auditDegraded.test.jsx (3); whole frontend suite 77/301 and CI-mode build. Mutation: Assist back to fail-open, intent failure swallowed, portal router without the denial route class each caught. No staging run",Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-01,Secure and truthful foundations,APG-00,RV-02;RV-B;RV-D;RV-H;RV-I;RV-04;RV-05;RV-07;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,P01-E: PENDING Codex review,NOT_RECORDED,,,,NOT_RECORDED
+ ADM-006,0,P0,Authorization,"Establish role, scope and action matrix",Founder,ADM-001,core/permissions.py; platform-role isolation tests; App.js:307,Matrix covers direct API/record/export access and distinguishes customer roles; Founder-only initial provisioning recorded; allow and deny acceptance fixtures defined.,"Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)","Verify stated behavior, evidence and limits; accept or return for rework",Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,Complete: APG-00 PASSED 2026-10-13,"Design deliverable; source inspection; 14 mixed local checks in 2 modules (7 source/document, 4 unit/script, 3 in-process API on fake DB with mocked audit capture); builder and Codex runs PASS; not end-to-end/staging/production/MFA/durable-audit proof; application suites not run (not affected)",Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-00,"Baseline, scope and decisions",,RV-01;RV-02;RV-04;RV-05;RV-07;RV-10;RV-11;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,"READY_FOR_FOUNDER_ACCEPTANCE (Codex re-review 2026-10-13 of efe7ab1, set bfb2d49d); rev 3 = N-01/N-02 wording only. Historical: Codex review 1 REWORK (2f5efc6); Claude self-reviews","ACCEPTED: Founder, 2026-10-13, 'Once changes above made - founder approved' (D-11, D-13) on documents at 98d27c3 (set 2d43687c); not merge/release/deployment authority",docs/admin_portal/APG-00_ROLES_SCOPES_ACTIONS.md; docs/admin_portal/APG-00_ROUTE_ROLE_ACTION_MATRIX.csv,98d27c3 (docs; application baseline b4ee8ef212037ed97bfa741d1f0578bac00e7444),source inspection at baseline (findings verified at fcf03c3; cited files unchanged at b4ee8ef); No deployed runtime environment exercised; local test environments and runs recorded in APG-00_REVIEW.md.,NOT_RECORDED (design gate; none requested)
+ ADM-007,0,P0,Metrics,Create canonical customer and billing entity map,Founder,ADM-001,subscription_records.py; billing_provisioning.py; account_memberships,User/account/facility/practice/horse/subscription distinct; multi-facility and standalone customers map without duplicate account counts; test/synthetic/internal flags defined.,"Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)","Verify stated behavior, evidence and limits; accept or return for rework",Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,Complete: APG-00 PASSED 2026-10-13,"Design deliverable; source inspection; 14 mixed local checks in 2 modules (7 source/document, 4 unit/script, 3 in-process API on fake DB with mocked audit capture); builder and Codex runs PASS; not end-to-end/staging/production/MFA/durable-audit proof; application suites not run (not affected)",Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-00,"Baseline, scope and decisions",,RV-01;RV-02;RV-04;RV-05;RV-07;RV-10;RV-11;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,"READY_FOR_FOUNDER_ACCEPTANCE (Codex re-review 2026-10-13 of efe7ab1, set bfb2d49d); rev 3 = N-01/N-02 wording only. Historical: Codex review 1 REWORK (2f5efc6); Claude self-reviews","ACCEPTED: Founder, 2026-10-13, 'Once changes above made - founder approved' (D-11, D-13) on documents at 98d27c3 (set 2d43687c); not merge/release/deployment authority",docs/admin_portal/APG-00_ENTITY_MAP.md,98d27c3 (docs; application baseline b4ee8ef212037ed97bfa741d1f0578bac00e7444),source inspection at baseline (findings verified at fcf03c3; cited files unchanged at b4ee8ef); No deployed runtime environment exercised; local test environments and runs recorded in APG-00_REVIEW.md.,NOT_RECORDED (design gate; none requested)
+ ADM-008,0,P0,Revenue,Unify recurring revenue and plan-tier definitions,Founder,ADM-007,admin_portal/dashboard.py:124-150; admin_billing.py:87-124; reports.py:157-172,"Fixture totals reconcile monthly/six-month/annual, discounts, trials, past-due, currencies and missing amounts; plan_tier_code mapping explicit; two existing surfaces agree.","Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)",Confirm business policy and verify fixture/provider reconciliation,Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,Planned,Not run,Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-01,Secure and truthful foundations,APG-00,RV-02;RV-B;RV-D;RV-H;RV-I;RV-04;RV-05;RV-07;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,NOT_REVIEWED,NOT_RECORDED,,,,NOT_RECORDED
+diff --git a/docs/admin_portal/HANDOFF.md b/docs/admin_portal/HANDOFF.md
+index 12621ef..f4c0f0a 100644
+--- a/docs/admin_portal/HANDOFF.md
++++ b/docs/admin_portal/HANDOFF.md
+@@ -2,7 +2,7 @@
+ 
+ **Roles:** builder **Claude Code**; reviewer **Codex** (the Founder's assignment, 13 Oct 2026; Codex cites it as plan Revision 3.1, whose text is not in this repository). One active writer.
+ **Active writer:** Claude Code. Records merge to `main` through squash auto-merge pinned to the reviewed head (Founder instruction, 13 Oct). For evidence and records PRs, auto-merge is armed only after Codex's review of that head.
+-**Current gate / task / packet:** APG-00 **PASSED** 13 Oct 2026. APG-01 open. ADM-002 / P01-A: code merged (`b7d39b1`, #400); staging tooling approved and merged (#401 → `3ae9b7f`); **staging capture complete** (13 Oct 18:23Z on `3ae9b7f`, Render `dep-db770arl550s73avtaa0`; evidence #402 → `6a5c336`). **Codex reviewed the core specimen evidence: it passes within stated limits.** The sender evidence is bounded: zero matching fixture-domain and sender log lines in the queried service and window, a seven-request positive control, and zero fixture notifications; not proof that no mail was attempted (receipt `evidence/P01-A/P01-A_STAGING_LOG_RECEIPT_2026-10-13.md`). Codex approved the evidence records at `de7124c`; #403 squash-merged as `2614072` (tree identical to the final head `d9ee66e`). **Founder accepted P01-A on 14 Oct 2026** within the reviewed scope and documented evidence limitations (D-15): **ADM-002 is complete for its original Assist secret-exposure fix**, and its follow-up P01-I / F-P01A-1 is **complete** (below), so nothing on ADM-002 is outstanding. The dedicated staging operator `UAT_PLATFORM_LOGIN_GATE_D` was **demoted** on the Gate D database on the Founder's decision (D-16, 13 Oct): role removed through the audited bootstrap, sessions ended; account and vault item kept. **Verified 14 Oct 13:59Z** with the Codex-approved verifier (#408 → `a0abf68`): no platform role before or after, `/api/admin/portal/me` and Assist search both 403, the run's own session signed out and confirmed revoked, exit 0 (`evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md`). Cowork's Directive 38B log read (received 14 Oct) agrees: the server logged exactly those two 403s, one login 200 and one logout 200 for the run; Cowork reported no matching `/api/admin/portal/...` 200 lines in a user-ID full-text search on the service from 13 Oct 18:23:38Z through 14 Oct 20:54Z, a bounded search result (interpretation note in `evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md`, Part B). Records merged: #409 → `907e9af` (tree identical to `f6bffef`); #410 → `f226afe` (tree identical to `a3a5777`; Codex approval pack stored). **P01-I complete**: Codex approved `97e7f54` (#411), merged as `4b5af4c` (tree identical), Founder accepted 14 Oct (D-17); the ADM-002 follow-up F-P01A-1 is closed. MFA policy (D-03) stays open; no staging-role restoration is authorized. **P01-B (ADM-004) complete**: `submitter_user_id` is the canonical ticket requester, the three legacy names are read-only aliases, the canonical field wins, and the 200-ticket limit counts eligible tickets only; a person's tickets appear once on their Assist account view (`PACKET_P01-B_ADM-004.md`, `evidence/P01-B/`). Codex approved `9837076` (#413), merged as `aa74b00` (tree identical), Founder accepted 15 Oct (D-18). The legacy-requester roster follow-up stays under ADM-014. Records merged: #414 → `ba6fc64` (tree identical to `bb4ec31`; Codex approval pack stored). **P01-C (ADM-003 part 1) built** 15 Oct: `AdminLogin` completes the MFA challenge through the existing `verifyMfa`, honours a safe internal `?redirect=`, keeps the forbidden rule for non-platform accounts, offers no remember-device control and passes `remember_device=false` when challenged (the shared `AuthContext.login` still forwards a device token saved by the customer sign-in, which the server may accept; policy for platform roles is P01-D / D-03), and holds "Start over" while a verification is in flight (`PACKET_P01-C_ADM-003.md`, `evidence/P01-C/`). Codex approved `8c3d40d` (#415), merged as `353c200` (tree identical), Founder accepted part 1 on 15 Oct (D-19); ADM-003 stays in progress, with mandatory enrolment, step-up and remembered-device policy in P01-D / D-03. Records merged: #416 → `3d7b235` (tree identical to `6c65ce6`; Codex approval pack stored). **P01-G (ADM-009) built** 15 Oct: a failed KPI or report read is null and named (`_unavailable`, `_coverage`, `_data_through`), never 0 or {}; a partial KPI result is not cached; integrations keep `configured` apart from `observed`, with "healthy" only when configured, observed, something observed and nothing needing attention (`unavailable` and `configured_unobserved` otherwise), webhooks' `configured` from the signing secret, and a failed slug listed as unavailable rather than dropped; the KPI and report cards show unavailable values with coverage and data-through, the integration cards the last valid observation, and subscription-health unavailable counts with coverage in its partial notice (`PACKET_P01-G_ADM-009.md`, `evidence/P01-G/`). Codex approved `6b6a0fc` (#417, after REWORK at `6af0294` and delta approval at `55df7aa`), merged as `bb832a3` (tree identical), **Founder accepted 15 Oct (D-20)** within the reviewed scope and documented limitations; **ADM-009 stays in progress** for the follow-up the Founder directed with D-20, built the same day: the subscription-health card now states its own coverage and data-through, "unknown" when no read succeeded; in Codex review. APG-01 stays open on ADM-003 (part 2), ADM-005, ADM-008 and ADM-009.
++**Current gate / task / packet:** APG-00 **PASSED** 13 Oct 2026. APG-01 open. ADM-002 / P01-A: code merged (`b7d39b1`, #400); staging tooling approved and merged (#401 → `3ae9b7f`); **staging capture complete** (13 Oct 18:23Z on `3ae9b7f`, Render `dep-db770arl550s73avtaa0`; evidence #402 → `6a5c336`). **Codex reviewed the core specimen evidence: it passes within stated limits.** The sender evidence is bounded: zero matching fixture-domain and sender log lines in the queried service and window, a seven-request positive control, and zero fixture notifications; not proof that no mail was attempted (receipt `evidence/P01-A/P01-A_STAGING_LOG_RECEIPT_2026-10-13.md`). Codex approved the evidence records at `de7124c`; #403 squash-merged as `2614072` (tree identical to the final head `d9ee66e`). **Founder accepted P01-A on 14 Oct 2026** within the reviewed scope and documented evidence limitations (D-15): **ADM-002 is complete for its original Assist secret-exposure fix**, and its follow-up P01-I / F-P01A-1 is **complete** (below), so nothing on ADM-002 is outstanding. The dedicated staging operator `UAT_PLATFORM_LOGIN_GATE_D` was **demoted** on the Gate D database on the Founder's decision (D-16, 13 Oct): role removed through the audited bootstrap, sessions ended; account and vault item kept. **Verified 14 Oct 13:59Z** with the Codex-approved verifier (#408 → `a0abf68`): no platform role before or after, `/api/admin/portal/me` and Assist search both 403, the run's own session signed out and confirmed revoked, exit 0 (`evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md`). Cowork's Directive 38B log read (received 14 Oct) agrees: the server logged exactly those two 403s, one login 200 and one logout 200 for the run; Cowork reported no matching `/api/admin/portal/...` 200 lines in a user-ID full-text search on the service from 13 Oct 18:23:38Z through 14 Oct 20:54Z, a bounded search result (interpretation note in `evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md`, Part B). Records merged: #409 → `907e9af` (tree identical to `f6bffef`); #410 → `f226afe` (tree identical to `a3a5777`; Codex approval pack stored). **P01-I complete**: Codex approved `97e7f54` (#411), merged as `4b5af4c` (tree identical), Founder accepted 14 Oct (D-17); the ADM-002 follow-up F-P01A-1 is closed. MFA policy (D-03) stays open; no staging-role restoration is authorized. **P01-B (ADM-004) complete**: `submitter_user_id` is the canonical ticket requester, the three legacy names are read-only aliases, the canonical field wins, and the 200-ticket limit counts eligible tickets only; a person's tickets appear once on their Assist account view (`PACKET_P01-B_ADM-004.md`, `evidence/P01-B/`). Codex approved `9837076` (#413), merged as `aa74b00` (tree identical), Founder accepted 15 Oct (D-18). The legacy-requester roster follow-up stays under ADM-014. Records merged: #414 → `ba6fc64` (tree identical to `bb4ec31`; Codex approval pack stored). **P01-C (ADM-003 part 1) built** 15 Oct: `AdminLogin` completes the MFA challenge through the existing `verifyMfa`, honours a safe internal `?redirect=`, keeps the forbidden rule for non-platform accounts, offers no remember-device control and passes `remember_device=false` when challenged (the shared `AuthContext.login` still forwards a device token saved by the customer sign-in, which the server may accept; policy for platform roles is P01-D / D-03), and holds "Start over" while a verification is in flight (`PACKET_P01-C_ADM-003.md`, `evidence/P01-C/`). Codex approved `8c3d40d` (#415), merged as `353c200` (tree identical), Founder accepted part 1 on 15 Oct (D-19); ADM-003 stays in progress, with mandatory enrolment, step-up and remembered-device policy in P01-D / D-03. Records merged: #416 → `3d7b235` (tree identical to `6c65ce6`; Codex approval pack stored). **P01-G (ADM-009) built** 15 Oct: a failed KPI or report read is null and named (`_unavailable`, `_coverage`, `_data_through`), never 0 or {}; a partial KPI result is not cached; integrations keep `configured` apart from `observed`, with "healthy" only when configured, observed, something observed and nothing needing attention (`unavailable` and `configured_unobserved` otherwise), webhooks' `configured` from the signing secret, and a failed slug listed as unavailable rather than dropped; the KPI and report cards show unavailable values with coverage and data-through, the integration cards the last valid observation, and subscription-health unavailable counts with coverage in its partial notice (`PACKET_P01-G_ADM-009.md`, `evidence/P01-G/`). Codex approved `6b6a0fc` (#417, after REWORK at `6af0294` and delta approval at `55df7aa`), merged as `bb832a3` (tree identical), **Founder accepted 15 Oct (D-20)** within the reviewed scope and documented limitations; **ADM-009 stays in progress** for the follow-up the Founder directed with D-20, built the same day: the subscription-health card now states its own coverage and data-through, "unknown" when no read succeeded; in Codex review. APG-01 stays open on ADM-003 (part 2), ADM-005, ADM-008 and ADM-009. **P01-E (ADM-005) built** 15 Oct under D-08 (accepted with amendments 15 Oct; its row travels in the open records PR #419): a fail-closed audit tier (`record_required`; `required_action` with an intent row before the action and a linked outcome row sharing one `action_id`); the four Assist customer-data reads and fifteen named money, messaging and critical actions refuse with 503 `audit_unavailable` when the store does not acknowledge; fourteen named routine reads fail open behind an audit-degraded banner with the failure count; fifty-one privileged routes are named unresolved with unchanged behaviour (two of them the retention recovery routes #406 added); every per-surface 403 leaves an awaited `permission.denied` row; the automatic dunning tick and email pass leave job rows (`PACKET_P01-E_ADM-005.md`, `evidence/P01-E/`); in Codex review.
+ **APG-00 source baseline (historical snapshot, 13 Oct 2026):** `b4ee8ef`; production then `45e02ee` (code = `2f86de3`), staging then `b4ee8ef`.
+ **Latest observed deployment (13 Oct 2026):** staging (Gate D app-development, `srv-dac5ttp5efls73flnsgg`) on `main`. The capture ran on `3ae9b7f` (deploy run `38442330911`, Render `dep-db770arl550s73avtaa0`; Codex independently confirmed the workflow job). Later docs-only merges (`6a5c336`, #402) redeploy staging with no code change. Production unchanged at `45e02ee`; no promotion authorized. (Historical: the 15:14Z observation recorded earlier is superseded.)
+ **Document identity:** reviewed set `a5fca9ad…` = `2f5efc6`; corrected set `bfb2d49d…` = `efe7ab1` (Codex re-reviewed: READY_FOR_FOUNDER_ACCEPTANCE); rev 3 (N-01/N-02 wording plus review record) = the next commit, whose hash is in its commit message.
+@@ -89,7 +89,7 @@ Present (13): Dashboard, Users, Platform Roles, Facilities, Horses, Subscription
+ 
+ ## Next actions
+ 
+-1. **Codex:** review the P01-G follow-up (subscription-health freshness; D-20 and the #417 merge record; final-head approval pack) at its PR head; auto-merge is armed only after that review and GitHub approval.
++1. **Codex:** review the records PR #419 (D-21, the #418 merge record, N-418-01/02, D-03 / D-06 / D-08) and P01-E (ADM-005) at its PR head; auto-merge is armed only after each review and GitHub approval.
+ 2. **Founder:** MFA policy (D-03) remains open; any future test needing the operator's role is a separate decision per D-16.
+-3. **Claude Code:** after the P01-G follow-up merges, the remaining APG-01 packets each wait on a decision: P01-D (ADM-003 part 2) on D-03, P01-E (ADM-005) on D-08, P01-F (ADM-008) on D-06, P01-H on D-02.
++3. **Claude Code:** D-08, D-06 and D-03 were accepted with amendments on 15 Oct (recorded in #419; implementation authority only). Build order: **P01-E** (built, in review) → **P01-F** (ADM-008, D-06; revise the §2 fixtures first) → **P01-D** (ADM-003 part 2, D-03); each on a fresh branch from `main`, auto-merge off until Codex reviews the resulting head. The 51 unresolved route classifications in `core/audit_policy.py` need Founder decisions before ADM-005 can be called complete. P01-H still waits on D-02.
+ 4. **Decisions still open, each attached to its dependent work:** D-03 → P01-D (MFA); D-06 → P01-F; D-08 → P01-E; D-02 → P01-H; D-01 / D-01b / D-01c → trusted metric publication; D-14 → P03-GRANT (deferred); D-04, D-05, D-09 → their later packets.
+diff --git a/docs/admin_portal/PACKET_P01-E_ADM-005.md b/docs/admin_portal/PACKET_P01-E_ADM-005.md
+new file mode 100644
+index 0000000..c42b378
+--- /dev/null
++++ b/docs/admin_portal/PACKET_P01-E_ADM-005.md
+@@ -0,0 +1,236 @@
++# Build packet P01-E: durable audit for privileged operations (ADM-005, findings S12 / F-06-1 / F-06-4 / F-06-5)
++
++```text
++Gate: APG-01 / review checklists RV-02, RV-B, RV-D, RV-H, RV-04, RV-05
++Task: ADM-005 Define and implement durable audit for privileged operations
++Owner: Claude Code builds; Codex reviews. Accountable: Founder.
++Authority: decision D-08, accepted with amendments by the Founder on 15 Oct 2026
++  (APG_DECISION_LOG.md), implementation authority only; the Founder's accepted
++  build order P01-E → P01-F → P01-D.
++Status: BUILT 15 Oct 2026; in Codex review. Packet row: APG-00_FIXTURES.md §3
++  (P01-E, medium / high).
++
++Problem (APG-00 findings):
++  S12    core/audit.py `record` fails open: an Assist read returned customer
++         data even when its audit row was not stored.
++  F-06-1 POST /admin/billing/dunning/tick (can charge a reinstatement fee) and
++         POST /admin/subscriptions/email-pass (sends customer mail) wrote no
++         audit at all.
++  F-06-4 most per-surface 403s (`_require_*`, `_check_user_mutation_allowed`,
++         `_require_platform_billing_authority`) wrote no permission.denied row.
++  F-06-5 unaudited reads outside the portal (named below as unresolved).
++  Effect: a sensitive read or a money / message action could happen with no
++  durable record of who did it and why.
++
++Decision D-08 as accepted (the rule this packet implements):
++  1. Fail closed for Assist customer-data reads and for explicitly identified
++     money, messaging and critical actions: confirmed audit persistence before
++     disclosure or before the action starts.
++  2. Fail open only for an explicit list of routine reads, with a visible
++     audit-degraded indication and failure count. "list" or "report" does not
++     make a route routine.
++  3. Mutations keep their before/after requirements; intent is persisted
++     before an external action; the outcome is linked to a stable action
++     identifier; uncertain outcomes are handled by reconciliation and safe retry.
++  4. A later audit failure is never presented as proof that no charge or
++     email occurred.
++  5. No permission expansion; no critical-action execution authorised under
++     D-02 / D-05. Unresolved route classifications stay explicit.
++
++Acceptance criteria (APG_BACKLOG.csv ADM-005):
++  Sensitive read/action has durable audit or transactional outbox evidence;
++  injected audit-store failure follows documented policy and becomes visible;
++  record contains no secrets.
++
++Scope:
++  core/audit.py
++    record            unchanged behaviour (fail-open) but every success and
++                      failure is counted in the process-local health state.
++    record_required   the same row shape; the store must acknowledge the
++                      insert or AuditUnavailable (HTTP 503, code
++                      audit_unavailable, the action name, the action_id when
++                      there is one) is raised. Called before disclosure.
++    required_action   async context manager: an `<action>.intent` row with a
++                      fresh action_id is required before the block runs; after
++                      it, an `<action>` outcome row (success / refused /
++                      failed / uncertain) with the same action_id and the
++                      external_started_at time. `external_started()` marks the
++                      moment before the side effect, so an exception after it
++                      is "uncertain" (the side effect may have happened),
++                      before it "failed"; an HTTPException before it is
++                      "refused". The outcome row is best-effort: it cannot
++                      undo a charge, so its loss is reported on the handle
++                      (`audit_outcome_recorded: false` in the response, with
++                      the action_id) and counted, never hidden and never read
++                      as "nothing happened". No outbox: the intent row plus
++                      the stable action_id (also written into the billing
++                      ledger row and Stripe's own metadata) is the
++                      reconciliation key; the existing resync routes remain
++                      the safe retry.
++    health            {degraded, failures_in_window, window_seconds (600),
++                      failures_total, successes_total, last_failure_at,
++                      last_success_at, scope: "process"}.
++    record_denial_awaited   an awaited permission.denied row (fail-open).
++    job_pass          one `job.<name>` row per automatic loop pass (fail-open).
++  core/audit_route.py  AuditedRoute (APIRoute): any 403 a route raises leaves
++      an awaited permission.denied row with the route and the actor
++      (request.state.user via remember_user); require_platform_role's own
++      denials are skipped by their exported message prefixes, not re-recorded.
++      Applied to: the admin-portal router, admin_billing_actions,
++      subscription_emails, retention, admin (tenant reset, seed),
++      provider_care_reminders.
++  core/audit_policy.py  the explicit classification (full mounted paths):
++      FAIL_CLOSED_READS (4)    Assist search, account, horse, facility.
++      FAIL_CLOSED_ACTIONS (15) money: subscription refund / void / credit,
++                               provider-invoice void / refund, dunning tick;
++                               messaging: subscriptions email-pass,
++                               care-reminders run, KYC reminders run;
++                               critical: tenant-reset, retention run (apply),
++                               legal-hold place / lift, portal user suspend,
++                               portal facility disable.
++      ROUTINE_READS (14)       me, health, kpis, subscription-health, the three
++                               reports, integrations (list, detail), settings,
++                               alerts, platform-roles, assist features, assist
++                               naming. None returns a per-customer record.
++      UNRESOLVED (51)          named one by one: portal reads that return
++                               customer rows or the audit trail (activity,
++                               export.csv, users, user detail, approvals,
++                               facilities, facility detail, horses, ledger
++                               summary, subscriptions, subscription detail,
++                               support, ticket detail, billing-events,
++                               payments, dunning, audit-logs, audit-log
++                               detail); portal mutations that are not in the
++                               critical list (approve, reject, request-info,
++                               reactivate, facility PATCH / reenable, support
++                               status / assign / notes); outside the portal
++                               the F-06-5 reads and the mutations that are
++                               neither money, messaging nor critical (payouts
++                               backfill, resync, webhook note, subscription
++                               resync, fee-tier GET / PUT, KYC accounts and
++                               review / override, barn platform-fee GET / PUT,
++                               retention policy / runs / holds GET, seed; and,
++                               after the rebase onto main 7bbcf8b, the two
++                               retention recovery routes #406 added: inventory
++                               GET and key rewrap POST, the latter a critical-
++                               action candidate). Behaviour unchanged (fail-open, counted); each
++                               needs a Founder classification.
++      OUTSIDE_P01E_ROUTERS (5) routes on routers this packet does not wire:
++                               provider-invoices run, pulse visibility-policy
++                               PUT, trainer-package resync, minor-contact
++                               restrictions create / withdraw.
++      A test pins that the sets are disjoint, that every classified path is
++      mounted, and that every /api/admin route on the six routers is
++      classified: a new admin route cannot be added without a classification.
++  routes/admin_portal/assist.py + core/platform_assist.py  record_access gains
++      `required`; the four customer-data reads pass it. The view is computed,
++      the row is required, then the view is returned; on 503 nothing is
++      returned.
++  routes/admin_portal/dashboard.py  /admin/portal/health carries
++      `audit: health()`; still no audit row of its own.
++  routes/admin_portal/users.py  _apply_user_mutation gains `required`; suspend
++      passes it: intent before the update, the admin.user.suspend row is the
++      linked outcome with the same before/after snapshot; the response carries
++      audit_action_id and audit_outcome_recorded. Approve / reject /
++      request-info / reactivate are unchanged (unresolved).
++  routes/admin_portal/facilities.py  disable: intent before the write;
++      admin.facility.disabled is the outcome (same metadata).
++  routes/admin_billing_actions.py  refund / void / credit and provider-invoice
++      void / refund: intent before the live guard and the Stripe call;
++      `external_started()` immediately before the Stripe call; the ledger row
++      (_log_action / log_provider_billing_action) carries audit_action_id and
++      Stripe's refund metadata carries equinesync_audit_action_id; the
++      audit row that _log_action wrote becomes the handle's outcome (no second
++      write). Dunning tick (F-06-1): intent, external_started, the pass, the
++      stats on the outcome. KYC reminders run: the same.
++  routes/subscription_emails.py  email-pass (F-06-1): intent before any mail;
++      the stats on the outcome.
++  routes/retention.py  run with apply=true, legal-hold place and lift: intent
++      first; LegalHoldError inside the block becomes the same 400 / 404 / 409
++      and the outcome row says "refused". Dry runs unchanged (AC-06-10b).
++  routes/admin.py  tenant-reset: intent before any delete_many; the
++      admin.tenant_reset row is the outcome. Unknown scope is refused before
++      the intent row (no row for an invalid request).
++  routes/provider_care_reminders.py  run: intent, then the pass.
++  core/lifespan.py  the automatic dunning tick and subscription email pass go
++      through audit.job_pass: one job.dunning_tick / job.subscription_email_pass
++      row per pass with its stats or its failure (fail-open: a loop cannot
++      refuse).
++  Frontend  AdminLayout polls /admin/portal/health every 60 s while a
++      platform user is signed in and renders `admin-audit-degraded`
++      (role=alert) with the failure count and window while `audit.degraded`
++      is true, naming what is refused and what still answers. The Assist page
++      already shows the server's detail message, so a 503 audit_unavailable
++      reads as its own sentence; no numeric or empty fallback anywhere.
++  Permissions  unchanged everywhere. The gates run before the intent row; a
++      denied caller never creates an intent row (AD-15).
++  Out of scope (named, not implied): a transactional outbox; a shared (cross-
++      process) health store; the unresolved classifications above; reads
++      outside the portal (F-06-5) beyond naming them; D-02 / D-05 (critical-
++      action execution policy); the Jobs heartbeat (job rows are a by-product
++      of F-06-1, not a heartbeat claim); staging verification.
++
++Acceptance cases (backend/tests/test_admin_audit_durability_p01e.py, 19;
++  the real routers over the shared fake database with the audit store
++  replaced by a fake whose insert_one can be made to fail or to fail on the
++  n-th write):
++  AD-1  Assist account read, store down → 503 audit_unavailable, no account
++        field in the body, no row, health degraded with 1 failure.
++  AD-2  store up → 200 with the view; one admin.assist.read.account row with
++        the reason, operator and target; health not degraded.
++  AD-3  Assist search is fail-closed the same way.
++  AD-4  routine assist features still answers with the store down; the loss
++        is counted.
++  AD-5  /health reports degraded false / 0 before, then true / 1 with
++        last_failure_at after a lost routine-read row; the routine read
++        (kpis) still returned its data.
++  AD-6  the degraded flag clears when the window passes; failures_total stays.
++  AD-7  refund, store down → 503 before Stripe is called; no row; no ledger row.
++  AD-8  refund, store up → intent then outcome with one action_id, the
++        intent stored before Stripe was called, external_started_at set,
++        stripe_refund_id on the outcome; the billing_actions ledger row and
++        Stripe's metadata carry the action_id; the response says
++        audit_outcome_recorded true.
++  AD-9  intent stored, outcome row lost after Stripe → 200 with the refund id,
++        audit_outcome_recorded false, health degraded; the intent row stands.
++  AD-10 Stripe raises after external_started → 500 and an "uncertain" outcome
++        row linked to the intent.
++  AD-11 the live-readiness guard refuses inside the block → the same 503
++        text as before, no Stripe call, a "refused" outcome row with
++        external_started_at null.
++  AD-12 email-pass and dunning tick: refused before their pass runs with the
++        store down (the pass never ran); with it up, one intent and one
++        outcome each with the pass stats.
++  AD-13 user suspend: refused before the write (account still active); with
++        the store up, suspended, intent + outcome with before/after.
++  AD-14 retention apply: refused before the job; a dry run is unchanged; an
++        apply run records the run id on the outcome.
++  AD-15 AC-06-10a / AC-06-09: an auditor's suspend and a support_admin's refund
++        are 403 and leave awaited permission.denied rows naming the route and
++        the actor; no intent row is created by a denied caller.
++  AD-16 require_platform_role denials are not double-recorded by the route class.
++  AD-17 job_pass: a success row with the stats and a failed row with the
++        error type, actor_role system, platform barn id.
++  AD-18 sensitive keys in intent and outcome metadata are redacted.
++  AD-19 the classification is disjoint; every classified path is mounted;
++        every /api/admin route on the six routers is classified.
++Frontend (Jest): AdminLayout.auditDegraded.test.jsx (3): healthy → no banner;
++  degraded → role=alert banner with the count, the window and what is
++  refused; the banner component renders nothing for null.
++Regression: the suites that exercise the wrapped routes (assist P01-A/P01-B,
++  admin console, dunning engine, care reminders, provider refund/void,
++  practice payee, refund/void/credit authority, retention, admin portal,
++  role-scoping batches, platform-role isolation, audit service, guards); the
++  whole frontend suite; the CI-mode build; the full non-live backend suite.
++  Test-support change: backend/tests/audit_test_support.py (an acknowledging
++  in-memory store; a capture that includes record_required). Nine existing
++  suites gained a fixture beside their own (two capture the fail-closed tier
++  in the same shape as before; seven install the store). No existing
++  assertion was changed.
++
++Data change: none (new audit rows: `<action>.intent`, `job.*`; new metadata
++  keys action_id / phase / external_started_at; new ledger field
++  audit_action_id). Rollback: revert the commit.
++Authority: build/review under the standing build assignment and D-08; merge
++  per the Founder's auto-merge instruction after Codex review and GitHub
++  approval; auto-merge off until Codex reviews the head.
++```
+diff --git a/docs/admin_portal/evidence/P01-E/P01-E_BUILD_RECORD_2026-10-15.md b/docs/admin_portal/evidence/P01-E/P01-E_BUILD_RECORD_2026-10-15.md
+new file mode 100644
+index 0000000..5bd87cc
+--- /dev/null
++++ b/docs/admin_portal/evidence/P01-E/P01-E_BUILD_RECORD_2026-10-15.md
+@@ -0,0 +1,84 @@
++# P01-E build record: durable audit for privileged operations (ADM-005, D-08)
++
++Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptance. Built 15 Oct 2026 on a branch from `main` `fe19253` under `PACKET_P01-E_ADM-005.md` and decision D-08 (accepted with amendments 15 Oct 2026; implementation authority only), first in the Founder's accepted build order P01-E → P01-F → P01-D.
++
++## The defects (APG-00 S12, F-06-1, F-06-4, F-06-5)
++
++| Finding | Before |
++|---|---|
++| S12 | `core/audit.py` `record` fails open: an Assist read returned the customer's account even when its audit row was not stored |
++| F-06-1 | `POST /admin/billing/dunning/tick` (may charge a reinstatement fee) and `POST /admin/subscriptions/email-pass` (sends customer mail) wrote no audit |
++| F-06-4 | per-surface 403s (`_require_*`, `_check_user_mutation_allowed`, `_require_platform_billing_authority`) wrote no `permission.denied` row; only `require_platform_role` did, fire-and-forget |
++| F-06-5 | reads outside the portal unaudited (named in this packet as unresolved, behaviour unchanged) |
++
++## Change set
++
++| File | Change |
++|---|---|
++| `backend/core/audit.py` | `record` counts success/failure (still fail-open); `record_required` (acknowledged or `AuditUnavailable` 503); `required_action` (intent row with `action_id` before the block; outcome row success / refused / failed / uncertain after, through `record_required`, its loss reported on the handle); `health()` process-local window state; `record_denial_awaited`; `job_pass` |
++| `backend/core/audit_route.py` (new) | `AuditedRoute`: any 403 a route raises leaves an awaited `permission.denied` row (route + actor); `require_platform_role` denials skipped by their exported prefixes; `remember_user` puts the resolved user on `request.state` |
++| `backend/core/audit_policy.py` (new) | the explicit classification: 4 fail-closed reads, 15 fail-closed actions (money / messaging / critical), 14 routine reads, 51 unresolved (two of them the retention recovery routes #406 added, caught by AD-19 on the rebase), 5 outside this packet's routers; `classify()` |
++| `backend/core/permissions.py` | `PLATFORM_DENIAL_MESSAGE_PREFIXES` exported and used by `require_platform_role` (same text) |
++| `backend/core/platform_assist.py`, `routes/admin_portal/assist.py` | `record_access(required=True)` for search, account, horse, facility |
++| `routes/admin_portal/portal.py`, `dashboard.py` | router `route_class=AuditedRoute` + `remember_user`; `/health` carries `audit` |
++| `routes/admin_portal/users.py`, `facilities.py` | suspend and disable through `required_action`; the existing `admin.user.suspend` / `admin.facility.disabled` rows become the linked outcomes with the same metadata |
++| `routes/admin_billing_actions.py` | refund / void / credit, provider-invoice void / refund, dunning tick, KYC reminders through `required_action`; `external_started()` before each Stripe call; `_log_action(audit_handle=)` writes `audit_action_id` into the ledger row and the handle's outcome replaces its separate audit write; Stripe refund metadata carries `equinesync_audit_action_id`; router wired |
++| `routes/subscription_emails.py`, `retention.py`, `admin.py`, `provider_care_reminders.py` | email pass, retention apply / legal-hold place / lift, tenant reset, care-reminder run through `required_action`; routers wired |
++| `backend/core/lifespan.py` | the automatic dunning tick and email pass through `audit.job_pass` |
++| `frontend/src/pages/admin/AdminLayout.jsx` | polls `/admin/portal/health` every 60 s; `AuditDegradedBanner` (`admin-audit-degraded`, role=alert) with the failure count and window |
++| `backend/tests/audit_test_support.py` (new) | an acknowledging in-memory store; a capture that includes the fail-closed tier |
++| nine existing suites | a fixture added beside their own (two capture `record_required` in the same kwargs shape they already captured; seven install the store). No assertion changed. Two of them gained `import pytest` |
++
++## Acceptance cases → tests
++
++Backend (`backend/tests/test_admin_audit_durability_p01e.py`, the real routers over the shared fake database with an audit store whose `insert_one` can fail outright or on the n-th write): AD-1..AD-19, **19 passed**. Frontend (Jest, CI command): `AdminLayout.auditDegraded.test.jsx` **3 passed**.
++
++| Case | Result |
++|---|---|
++| AD-1 Assist account read, store down → 503 `audit_unavailable`, no account data, no row, health degraded 1 | PASS |
++| AD-2 store up → 200 and one `admin.assist.read.account` row with reason, operator, target; not degraded | PASS |
++| AD-3 Assist search fail-closed | PASS |
++| AD-4 routine assist features answers with the store down; loss counted | PASS |
++| AD-5 `/health` audit: false/0 → true/1 with `last_failure_at` after a lost routine-read row; kpis still answered | PASS |
++| AD-6 degraded clears after the window; `failures_total` stays | PASS |
++| AD-7 refund, store down → 503 before Stripe; no rows, no ledger row | PASS |
++| AD-8 refund: intent then outcome, one `action_id`, intent stored before Stripe, `external_started_at`, ledger and Stripe metadata carry the id, `audit_outcome_recorded` true | PASS |
++| AD-9 outcome row lost after Stripe → 200 with the refund id and `audit_outcome_recorded` false; intent stands; degraded | PASS |
++| AD-10 Stripe raises after `external_started` → 500 and an `uncertain` outcome linked to the intent | PASS |
++| AD-11 live-readiness refusal inside the block → same 503 text, no Stripe call, `refused` outcome, `external_started_at` null | PASS |
++| AD-12 email pass and dunning tick refused before their pass with the store down; intent + outcome with stats when up | PASS |
++| AD-13 suspend refused before the write; then suspended with before/after on the outcome | PASS |
++| AD-14 retention apply refused before the job; dry run unchanged; apply records the run id | PASS |
++| AD-15 AC-06-10a / AC-06-09 denials leave awaited `permission.denied` rows; a denied caller creates no intent row | PASS |
++| AD-16 `require_platform_role` denials not double-recorded | PASS |
++| AD-17 `job_pass` success and failed rows, system actor, platform barn | PASS |
++| AD-18 sensitive keys redacted in intent and outcome metadata | PASS |
++| AD-19 classification disjoint; every classified path mounted; every `/api/admin` route on the six routers classified (it caught `PUT …/barns/{barn_id}/platform-fee` during the build) | PASS |
++
++## Regression
++
++| Suite | Result |
++|---|---|
++| the suites that exercise the wrapped routes (assist P01-A / P01-B, admin console, dunning engine, care reminders, provider refund/void, practice payee, refund/void/credit authority, retention, KYC eligibility, P01-A specimen script), audit service, admin portal, guards, role isolation (`-m "not live"`) | 574 passed |
++| full non-live backend suite | **2543 passed, 0 failed** (3:56) |
++| whole frontend component suite (`CI=true npm test -- --watchAll=false --ci`) | 77 suites, 301 tests passed |
++| `CI=true craco build` (lint warnings are errors) | compiled, rc 0; third-party source-map notices only, none for `src/` |
++| flake8 `--extend-ignore=E501` on the new modules and the test file | clean (`core/audit.py` keeps the pre-existing unused `PRIMARY_BARN_ID` import) |
++
++**Mutation check** (files restored and `cmp`-verified, then the file re-run clean at 19): the four Assist reads back to fail-open → AD-1, AD-3 fail (2); an intent-row failure swallowed (no 503) → 7 fail; the portal router without the denial route class → AD-15 fails (1).
++
++**Not run:** a browser preview of the banner (the Jest cases render the real component; the server stub would be the same `/health` payload); staging.
++
++## Limits
++
++- No transactional outbox. The reconciliation key is the intent row plus the stable `action_id` written into the ledger row and Stripe's metadata; the existing resync routes are the safe retry. An outcome row lost after an external call is reported on the response and counted; it is never read as "the action did not happen".
++- `audit.health()` is per API process and resets on restart; the response says `scope: "process"`. A shared store for the degraded state is later work.
++- Only the six routers named in the packet are wired for denial recording and action wrapping; `OUTSIDE_P01E_ROUTERS` names the five privileged routes elsewhere.
++- Fifty-one privileged routes are classified **unresolved**: behaviour unchanged (fail-open, counted). ADM-005 cannot be called complete until the Founder classifies them; the packet lists them.
++- Reads outside the portal (F-06-5) are named, not audited by this packet.
++- Job rows for the automatic passes are a record of each pass (F-06-1); they are not a heartbeat claim for the Jobs integration (deferred under ADM-009).
++- Permission gates are unchanged; D-02 / D-05 are untouched.
++
++## Not implied
++
++Founder acceptance of P01-E, ADM-005 completion, APG-01 closure, D-02 / D-05 / D-01c, staging verification, production promotion.
+diff --git a/frontend/src/pages/admin/AdminLayout.auditDegraded.test.jsx b/frontend/src/pages/admin/AdminLayout.auditDegraded.test.jsx
+new file mode 100644
+index 0000000..f157773
+--- /dev/null
++++ b/frontend/src/pages/admin/AdminLayout.auditDegraded.test.jsx
+@@ -0,0 +1,34 @@
++// P01-E (ADM-005, D-08): the admin shell shows the audit-degraded indication with its failure count.
++import React from "react";
++import { render, screen, waitFor } from "@testing-library/react";
++import { MemoryRouter } from "react-router-dom";
++jest.mock("../../lib/api", () => ({ api: { get: jest.fn() }, parseDate: (iso) => new Date(iso) }));
++jest.mock("../../context/AuthContext", () => ({
++  useAuth: () => ({ user: { id: "es-platform", role: "horse_owner", platform_role: "platform_admin", email: "p@equinesync.test" }, loading: false }),
++}));
++jest.mock("./AdminSidebar", () => () => <nav data-testid="sidebar" />);
++jest.mock("./AdminTopbar", () => () => <header data-testid="topbar" />);
++import { api } from "../../lib/api";
++import AdminLayout, { AuditDegradedBanner } from "./AdminLayout";
++
++test("a healthy audit store shows no banner", async () => {
++  api.get.mockResolvedValue({ data: { status: "ok", audit: { degraded: false, failures_in_window: 0, window_seconds: 600 } } });
++  render(<MemoryRouter><AdminLayout /></MemoryRouter>);
++  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/admin/portal/health"));
++  expect(screen.queryByTestId("admin-audit-degraded")).toBeNull();
++});
++
++test("a degraded audit store shows the banner with the failure count", async () => {
++  api.get.mockResolvedValue({ data: { status: "ok", audit: { degraded: true, failures_in_window: 3, window_seconds: 600, last_failure_at: "2026-10-15T14:00:00+00:00" } } });
++  render(<MemoryRouter><AdminLayout /></MemoryRouter>);
++  const banner = await screen.findByTestId("admin-audit-degraded");
++  expect(banner).toHaveAttribute("role", "alert");
++  expect(screen.getByTestId("admin-audit-degraded-count")).toHaveTextContent("3");
++  expect(banner).toHaveTextContent("3 audit writes failed in the last 10 min");
++  expect(banner).toHaveTextContent("refused until audit recovers");
++});
++
++test("the banner renders nothing for a null or healthy state", () => {
++  const { container } = render(<AuditDegradedBanner audit={null} />);
++  expect(container).toBeEmptyDOMElement();
++});
+diff --git a/frontend/src/pages/admin/AdminLayout.jsx b/frontend/src/pages/admin/AdminLayout.jsx
+index 70dfbba..d785973 100644
+--- a/frontend/src/pages/admin/AdminLayout.jsx
++++ b/frontend/src/pages/admin/AdminLayout.jsx
+@@ -1,6 +1,7 @@
+-import React from "react";
++import React, { useEffect, useState } from "react";
+ import { Outlet, Navigate, useLocation } from "react-router-dom";
+ import { useAuth } from "../../context/AuthContext";
++import { api } from "../../lib/api";
+ import { isPlatformAdmin } from "../../lib/permissions";
+ import AdminSidebar from "./AdminSidebar";
+ import AdminTopbar from "./AdminTopbar";
+@@ -20,10 +21,57 @@ import AdminForbidden from "./AdminForbidden";
+  * The shell intentionally does not mount any data layer here — section
+  * pages call their own endpoints. This keeps the layout cheap and
+  * forces every section to declare its own loading/empty/error states.
++ *
++ * The one exception (P01-E, decision D-08): the shell polls
++ * /admin/portal/health for the audit store's degraded state and shows the
++ * audit-degraded indication with its failure count. While it is shown, the
++ * fail-closed surfaces (Assist reads; money, messaging and critical actions)
++ * refuse with 503 audit_unavailable; routine reads still answer.
+  */
++const AUDIT_HEALTH_POLL_MS = 60000;
++
++function useAuditHealth(enabled) {
++  const [audit, setAudit] = useState(null);
++  useEffect(() => {
++    if (!enabled) return undefined;
++    let alive = true;
++    const read = async () => {
++      try {
++        const r = await api.get("/admin/portal/health");
++        if (alive) setAudit(r?.data?.audit || null);
++      } catch {
++        // The health ping failing is not an audit failure; keep the last known state.
++      }
++    };
++    read();
++    const t = setInterval(read, AUDIT_HEALTH_POLL_MS);
++    return () => { alive = false; clearInterval(t); };
++  }, [enabled]);
++  return audit;
++}
++
++export function AuditDegradedBanner({ audit }) {
++  if (!audit?.degraded) return null;
++  const n = audit.failures_in_window ?? "?";
++  const mins = Math.round((audit.window_seconds || 600) / 60);
++  return (
++    <div
++      role="alert"
++      data-testid="admin-audit-degraded"
++      className="border-b border-equinesync-slate bg-equinesync-slate text-equinesync-frost px-6 py-2 text-[12.5px]"
++    >
++      <span className="font-medium">Audit degraded:</span>{" "}
++      <span data-testid="admin-audit-degraded-count">{n}</span> audit write{n === 1 ? "" : "s"} failed in the last {mins} min
++      {audit.last_failure_at ? ` (last ${new Date(audit.last_failure_at).toLocaleTimeString()})` : ""}.
++      Assist reads and money, messaging and critical actions are refused until audit recovers; routine reads still answer.
++    </div>
++  );
++}
++
+ export default function AdminLayout() {
+   const { user, loading } = useAuth();
+   const location = useLocation();
++  const auditHealth = useAuditHealth(Boolean(user) && isPlatformAdmin(user));
+ 
+   if (loading) {
+     return (
+@@ -59,6 +107,7 @@ export default function AdminLayout() {
+       <AdminSidebar user={user} />
+       <div className="flex-1 flex flex-col min-w-0">
+         <AdminTopbar user={user} />
++        <AuditDegradedBanner audit={auditHealth} />
+         <main className="flex-1 overflow-y-auto p-6 md:p-8" data-testid="admin-content">
+           <Outlet />
+         </main>

@@ -1,0 +1,91 @@
+{
+  "head": "8e126880f12f3cbfb1c3d40a558e48314940d497",
+  "base": "5612d7ed27af3d08cdb01491d417361507cfd627",
+  "previous_reviewed_head_rebased": "feba025338b21095758317d5cd7798e9a462c4c0",
+  "head_tree": "a6b045fdd1a066156c30f64c8b47f137bf320514",
+  "base_tree": "5fdd82aa77cfa28833ba6e46ea0e67980a015ce3",
+  "captured_utc": "2026-10-16T19:55:54.463244+00:00",
+  "authored_files": [
+    "backend/core/audit.py",
+    "backend/core/operations.py",
+    "backend/routes/admin_billing_actions.py",
+    "backend/tests/test_admin_audit_durability_p01e.py",
+    "backend/tests/test_provider_payment_refund_void.py",
+    "backend/tests/test_provider_practice_payee.py",
+    "backend/tests/test_refund_void_credit_authority.py",
+    "docs/admin_portal/APG_BACKLOG.csv",
+    "docs/admin_portal/HANDOFF.md",
+    "docs/admin_portal/PACKET_P01-E_ADM-005.md",
+    "docs/admin_portal/evidence/P01-E/P01-E_BUILD_RECORD_2026-10-15.md",
+    "scripts/check_brand_spelling.py",
+    "scripts/tests/test_brand_spelling.py"
+  ],
+  "snapshot_files": [
+    {
+      "path": "backend/core/audit.py",
+      "sha256": "98cefbf4e2b5f940c1bb758d1237b69440a520b4a04c5b57e382c8df96da6dbb",
+      "matches_git_head": true
+    },
+    {
+      "path": "backend/core/operations.py",
+      "sha256": "182a1c4eb0a9dd9527b03ec3cbea4c26b928179e499f9d10d8a9960ecb0de9bc",
+      "matches_git_head": true
+    },
+    {
+      "path": "backend/routes/admin_billing_actions.py",
+      "sha256": "914aec14949bd2f74c32485b94cf536cde12b86780f2f85e81a0b0eb1e1de0ab",
+      "matches_git_head": true
+    },
+    {
+      "path": "backend/tests/test_admin_audit_durability_p01e.py",
+      "sha256": "80169ea21922500178424ded2ba15e7ef82cea30602bf92f46d593ece770f0f0",
+      "matches_git_head": true
+    },
+    {
+      "path": "backend/tests/test_provider_payment_refund_void.py",
+      "sha256": "9f78d27b126c73c5cf34bad4702cd2776758c013b50e6f78c51cb0ae0fb0320f",
+      "matches_git_head": true
+    },
+    {
+      "path": "backend/tests/test_provider_practice_payee.py",
+      "sha256": "655775df658675be54dd44cf8b6f5d8bdef50bea0fd2bb15169739a7802d22ce",
+      "matches_git_head": true
+    },
+    {
+      "path": "backend/tests/test_refund_void_credit_authority.py",
+      "sha256": "05d842fd8569b60e60393b93425331691439230479b4860f63e771740bfc5658",
+      "matches_git_head": true
+    },
+    {
+      "path": "docs/admin_portal/APG_BACKLOG.csv",
+      "sha256": "0e9c26045419bd0807ed87574dc549cf4c6db2e2f62483910a2ff657c9755dbf",
+      "matches_git_head": true
+    },
+    {
+      "path": "docs/admin_portal/HANDOFF.md",
+      "sha256": "1cfaae2c3978d31cd9381b194bcc4af0c857cb5003f67c2171887eb6138719b3",
+      "matches_git_head": true
+    },
+    {
+      "path": "docs/admin_portal/PACKET_P01-E_ADM-005.md",
+      "sha256": "0acb3e2287f0ecf57830b4b7eed5c926918be0ffa7d182eb77661844d5e1dd75",
+      "matches_git_head": true
+    },
+    {
+      "path": "docs/admin_portal/evidence/P01-E/P01-E_BUILD_RECORD_2026-10-15.md",
+      "sha256": "d7e54765e7b9cf2163e49126137bb76462e15abe14f1f85a4b2af75ca7b7373c",
+      "matches_git_head": true
+    },
+    {
+      "path": "scripts/check_brand_spelling.py",
+      "sha256": "eea71ff6b6652a48c9b0cd282f011f32a5cd68002f331317f61ec10bc7504da7",
+      "matches_git_head": true
+    },
+    {
+      "path": "scripts/tests/test_brand_spelling.py",
+      "sha256": "89ab54809119ea5e20b3c1a13d78328daabf63e8b13cf085f393f4d86841bf09",
+      "matches_git_head": true
+    }
+  ],
+  "builder_worktree_tracked_status": ""
+}

@@ -1,0 +1,12 @@
+
+> frontend@0.1.0 test
+> craco test --watchAll=false --runInBand --runTestsByPath src/pages/admin/AdminLayout.auditDegraded.test.jsx src/pages/admin/AdminLayout.auditUnknownReview.test.jsx
+
+PASS src/pages/admin/AdminLayout.auditUnknownReview.test.jsx
+PASS src/pages/admin/AdminLayout.auditDegraded.test.jsx
+
+Test Suites: 2 passed, 2 total
+Tests:       6 passed, 6 total
+Snapshots:   0 total
+Time:        1.864 s
+Ran all test suites within paths "src/pages/admin/AdminLayout.auditDegraded.test.jsx", "src/pages/admin/AdminLayout.auditUnknownReview.test.jsx".

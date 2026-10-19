@@ -22,10 +22,11 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from core import retention
+from core import audit, retention
+from core.audit_route import AuditedRoute, remember_user
 from core.permissions import require_platform_role
 
 _APPLY_ROLES = ("super_admin", "platform_admin")
@@ -60,7 +61,9 @@ class LiftIn(BaseModel):
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
-    router = APIRouter(prefix="/admin/retention", tags=["admin-retention"])
+    # P01-E (D-08, F-06-4): 403s leave an awaited permission.denied row.
+    get_current_user = remember_user(get_current_user)
+    router = APIRouter(prefix="/admin/retention", tags=["admin-retention"], route_class=AuditedRoute)
 
     @router.get("/policy")
     async def get_policy(user=Depends(get_current_user)) -> Dict[str, Any]:
@@ -73,11 +76,23 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return {"runs": await retention.recent_runs(db)}
 
     @router.post("/run")
-    async def run_now(body: RunIn, user=Depends(get_current_user)):
+    async def run_now(body: RunIn, request: Request, user=Depends(get_current_user)):
         if body.apply:
             require_platform_role(user, *_APPLY_ROLES)
-        else:
-            require_platform_role(user)
+            # P01-E (D-08): an apply run purges data. Intent acknowledged first;
+            # the outcome row carries the run's summary. Dry runs are unchanged
+            # (AC-06-10b, unresolved).
+            async with audit.required_action(
+                action="admin.retention.run", user=user, request=request,
+                resource_type="retention_run", resource_id="apply", metadata={"limit": body.limit},
+            ) as act:
+                act.external_started()
+                result = await retention.run_retention_job(
+                    db, apply=True, trigger="admin", actor=user, limit=body.limit,
+                )
+                act.note(run_id=(result or {}).get("id") if isinstance(result, dict) else None)
+            return {**result, **act.summary()} if isinstance(result, dict) else result
+        require_platform_role(user)
         return await retention.run_retention_job(
             db, apply=body.apply, trigger="admin", actor=user, limit=body.limit,
         )
@@ -104,23 +119,38 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return {"holds": await retention.list_legal_holds(db, status=status)}
 
     @router.post("/legal-holds", status_code=201)
-    async def place_hold(body: HoldIn, user=Depends(get_current_user)):
+    async def place_hold(body: HoldIn, request: Request, user=Depends(get_current_user)):
         require_platform_role(user, *_HOLD_PLACE_ROLES)
-        try:
-            return await retention.place_legal_hold(
-                db, reference=body.reference, reason=body.reason,
-                scope=body.scope.model_dump(), placed_by=user,
-            )
-        except retention.LegalHoldError as exc:
-            raise HTTPException(400, str(exc))
+        # P01-E (D-08): critical. Intent first; LegalHoldError becomes a 400 inside
+        # the block so the outcome row says "refused".
+        async with audit.required_action(
+            action="admin.retention.legal_hold.place", user=user, request=request,
+            resource_type="legal_hold", resource_id=None, metadata={"reference": body.reference},
+        ) as act:
+            act.effect_started()  # R-420-02: the hold row may be written before an acknowledgement is lost
+            try:
+                hold = await retention.place_legal_hold(
+                    db, reference=body.reference, reason=body.reason,
+                    scope=body.scope.model_dump(), placed_by=user,
+                )
+            except retention.LegalHoldError as exc:
+                raise HTTPException(400, str(exc))
+            act.note(hold_id=(hold or {}).get("id") if isinstance(hold, dict) else None)
+        return {**hold, **act.summary()} if isinstance(hold, dict) else hold
 
     @router.post("/legal-holds/{hold_id}/lift")
-    async def lift_hold(hold_id: str, body: LiftIn, user=Depends(get_current_user)):
+    async def lift_hold(hold_id: str, body: LiftIn, request: Request, user=Depends(get_current_user)):
         require_platform_role(user, *_HOLD_LIFT_ROLES)
-        try:
-            return await retention.lift_legal_hold(db, hold_id, lifted_by=user, note=body.note)
-        except retention.LegalHoldError as exc:
-            status = 404 if "not found" in str(exc).lower() else 409
-            raise HTTPException(status, str(exc))
+        async with audit.required_action(
+            action="admin.retention.legal_hold.lift", user=user, request=request,
+            resource_type="legal_hold", resource_id=hold_id, metadata={},
+        ) as act:
+            act.effect_started()  # R-420-02: the lift may commit before an acknowledgement is lost
+            try:
+                lifted = await retention.lift_legal_hold(db, hold_id, lifted_by=user, note=body.note)
+            except retention.LegalHoldError as exc:
+                status = 404 if "not found" in str(exc).lower() else 409
+                raise HTTPException(status, str(exc))
+        return {**lifted, **act.summary()} if isinstance(lifted, dict) else lifted
 
     return router

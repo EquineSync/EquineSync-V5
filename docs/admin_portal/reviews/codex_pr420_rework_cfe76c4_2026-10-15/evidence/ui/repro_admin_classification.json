@@ -1,0 +1,161 @@
+{
+  "count": 26,
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/editor-sources/admin_facility_editor",
+      "classification": "unclassified",
+      "route_class": "AuditedRoute"
+    },
+    {
+      "method": "POST",
+      "path": "/api/editor-commands/admin_facility_editor/edit",
+      "classification": "unclassified",
+      "route_class": "AuditedRoute"
+    },
+    {
+      "method": "GET",
+      "path": "/api/editor-commands/admin_facility_editor/edit/{request_id}",
+      "classification": "unclassified",
+      "route_class": "AuditedRoute"
+    },
+    {
+      "method": "GET",
+      "path": "/api/editor-sources/admin_facility_status_editor",
+      "classification": "unclassified",
+      "route_class": "AuditedRoute"
+    },
+    {
+      "method": "POST",
+      "path": "/api/editor-commands/admin_facility_status_editor/disable",
+      "classification": "unclassified",
+      "route_class": "AuditedRoute"
+    },
+    {
+      "method": "GET",
+      "path": "/api/editor-commands/admin_facility_status_editor/disable/{request_id}",
+      "classification": "unclassified",
+      "route_class": "AuditedRoute"
+    },
+    {
+      "method": "POST",
+      "path": "/api/editor-commands/admin_facility_status_editor/reenable",
+      "classification": "unclassified",
+      "route_class": "AuditedRoute"
+    },
+    {
+      "method": "GET",
+      "path": "/api/editor-commands/admin_facility_status_editor/reenable/{request_id}",
+      "classification": "unclassified",
+      "route_class": "AuditedRoute"
+    },
+    {
+      "method": "GET",
+      "path": "/api/editor-sources/admin_support_editor",
+      "classification": "unclassified",
+      "route_class": "AuditedRoute"
+    },
+    {
+      "method": "POST",
+      "path": "/api/editor-commands/admin_support_editor/status",
+      "classification": "unclassified",
+      "route_class": "AuditedRoute"
+    },
+    {
+      "method": "GET",
+      "path": "/api/editor-commands/admin_support_editor/status/{request_id}",
+      "classification": "unclassified",
+      "route_class": "AuditedRoute"
+    },
+    {
+      "method": "POST",
+      "path": "/api/editor-commands/admin_support_editor/assign",
+      "classification": "unclassified",
+      "route_class": "AuditedRoute"
+    },
+    {
+      "method": "GET",
+      "path": "/api/editor-commands/admin_support_editor/assign/{request_id}",
+      "classification": "unclassified",
+      "route_class": "AuditedRoute"
+    },
+    {
+      "method": "POST",
+      "path": "/api/editor-commands/admin_support_editor/notes",
+      "classification": "unclassified",
+      "route_class": "AuditedRoute"
+    },
+    {
+      "method": "GET",
+      "path": "/api/editor-commands/admin_support_editor/notes/{request_id}",
+      "classification": "unclassified",
+      "route_class": "AuditedRoute"
+    },
+    {
+      "method": "GET",
+      "path": "/api/editor-sources/admin_user_action_editor",
+      "classification": "unclassified",
+      "route_class": "AuditedRoute"
+    },
+    {
+      "method": "POST",
+      "path": "/api/editor-commands/admin_user_action_editor/approve",
+      "classification": "unclassified",
+      "route_class": "AuditedRoute"
+    },
+    {
+      "method": "GET",
+      "path": "/api/editor-commands/admin_user_action_editor/approve/{request_id}",
+      "classification": "unclassified",
+      "route_class": "AuditedRoute"
+    },
+    {
+      "method": "POST",
+      "path": "/api/editor-commands/admin_user_action_editor/reject",
+      "classification": "unclassified",
+      "route_class": "AuditedRoute"
+    },
+    {
+      "method": "GET",
+      "path": "/api/editor-commands/admin_user_action_editor/reject/{request_id}",
+      "classification": "unclassified",
+      "route_class": "AuditedRoute"
+    },
+    {
+      "method": "POST",
+      "path": "/api/editor-commands/admin_user_action_editor/request-info",
+      "classification": "unclassified",
+      "route_class": "AuditedRoute"
+    },
+    {
+      "method": "GET",
+      "path": "/api/editor-commands/admin_user_action_editor/request-info/{request_id}",
+      "classification": "unclassified",
+      "route_class": "AuditedRoute"
+    },
+    {
+      "method": "POST",
+      "path": "/api/editor-commands/admin_user_action_editor/suspend",
+      "classification": "unclassified",
+      "route_class": "AuditedRoute"
+    },
+    {
+      "method": "GET",
+      "path": "/api/editor-commands/admin_user_action_editor/suspend/{request_id}",
+      "classification": "unclassified",
+      "route_class": "AuditedRoute"
+    },
+    {
+      "method": "POST",
+      "path": "/api/editor-commands/admin_user_action_editor/reactivate",
+      "classification": "unclassified",
+      "route_class": "AuditedRoute"
+    },
+    {
+      "method": "GET",
+      "path": "/api/editor-commands/admin_user_action_editor/reactivate/{request_id}",
+      "classification": "unclassified",
+      "route_class": "AuditedRoute"
+    }
+  ]
+}
