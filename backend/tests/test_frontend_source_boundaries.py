@@ -122,3 +122,18 @@ def test_request_component_alias_cannot_silently_bypass_scoped_call_audit():
     root = Path(__file__).resolve().parents[2]
     source = (root / "frontend/src/pages/OwnerCareLedger.jsx").read_text()
     assert not own_request_note_is_bounded(source + "\nconst OtherRequests = RecentOwnerRequests;\n<OtherRequests requests={data.raw_daily_checks} />")
+
+
+@pytest.mark.parametrize("additional", [
+    "<RecentOwnerRequests requests={request.raw_daily_checks} />",
+    "<RecentOwnerRequests requests={getRequests(request)} />",
+    "<RecentOwnerRequests {...request} />",
+])
+def test_nested_request_component_callers_are_also_audited(additional):
+    from core.source_boundary_checks import own_request_note_is_bounded
+    root = Path(__file__).resolve().parents[2]
+    source = (root / "frontend/src/pages/OwnerCareLedger.jsx").read_text()
+    marker = '<p className="break-words">{request.message}</p>'
+    assert source.count(marker) == 1
+    assert own_request_note_is_bounded(source)
+    assert not own_request_note_is_bounded(source.replace(marker, marker + additional, 1))
