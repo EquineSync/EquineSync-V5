@@ -1,0 +1,23 @@
+{
+  "purpose": "Assert observed defects at the reviewed head, not corrected behavior",
+  "review_head": "d40330357a17d1bcd233f32ed75ba798b42133ca",
+  "assertions": {
+    "R-461-01_unclassified_included": true,
+    "R-461-02_person_overrides_customer_business": true,
+    "R-461-02_row_and_person_override_founder_business": true,
+    "R-461-03_modern_coupon_stays_unknown": true,
+    "R-461-04_item_discount_falsely_zero": true,
+    "R-461-04_unrelated_product_discount_applied": true,
+    "R-461-05_mixed_money_and_lost_reasons": true,
+    "R-461-06_non_usd_past_due_not_displayed": true,
+    "R-461-07_silent_cap": true
+  },
+  "all_true": true,
+  "test_report_counts": {
+    "backend_passed": 116,
+    "backend_failed": 0,
+    "backend_skipped": 0,
+    "frontend_passed": 11,
+    "frontend_suites": 3
+  }
+}

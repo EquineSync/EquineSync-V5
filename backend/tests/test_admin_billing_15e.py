@@ -109,6 +109,15 @@ def _seed_sub(db, *, barn_id="primary", owner_user_id=None,
     return sid
 
 
+def _seed_customer_barn(db) -> str:
+    """P01-F (D-01c): a billing workspace classified `customer`, so the
+    subscriptions billed to it are counted by the contract."""
+    bid = f"barn_15e_{uuid.uuid4().hex[:8]}"
+    db.barns.insert_one({"id": bid, "name": "15e customer barn", "status": "active",
+                         "population": "customer", "created_at": _iso(_now())})
+    return bid
+
+
 def _h(token: str):
     return {"Authorization": f"Bearer {token}"}
 
@@ -148,16 +157,17 @@ def test_overview_math_active_and_past_due_recurring(db):
     past-due subtotal separately; a trialing subscription is excluded and a
     cancelled one is not counted; the superseded trial-inclusive number is gone."""
     tok, _ = _mint_user(db, "admin", platform_role="billing_admin")
-    s1 = _seed_sub(db, tier="starter", status="active", cycle="monthly",
+    bid = _seed_customer_barn(db)
+    s1 = _seed_sub(db, barn_id=bid, tier="starter", status="active", cycle="monthly",
                    amount_cents=4900)
-    s2 = _seed_sub(db, tier="professional", status="active", cycle="annual",
+    s2 = _seed_sub(db, barn_id=bid, tier="professional", status="active", cycle="annual",
                    amount_cents=151_980)
-    s3 = _seed_sub(db, tier="starter", status="trialing", cycle="monthly",
+    s3 = _seed_sub(db, barn_id=bid, tier="starter", status="trialing", cycle="monthly",
                    amount_cents=4900,
                    trial_end=_iso(_now() + timedelta(days=3)))
-    s4 = _seed_sub(db, tier="professional", status="canceled", cycle="monthly",
+    s4 = _seed_sub(db, barn_id=bid, tier="professional", status="canceled", cycle="monthly",
                    amount_cents=14_900)
-    s5 = _seed_sub(db, tier="starter", status="past_due", cycle="monthly",
+    s5 = _seed_sub(db, barn_id=bid, tier="starter", status="past_due", cycle="monthly",
                    amount_cents=2000)
 
     try:
@@ -186,6 +196,7 @@ def test_overview_math_active_and_past_due_recurring(db):
     finally:
         for s in (s1, s2, s3, s4, s5):
             db.subscriptions.delete_one({"stripe_subscription_id": s})
+        db.barns.delete_one({"id": bid})
 
 
 def test_overview_stuck_threshold_is_env_configurable(db, monkeypatch):
@@ -581,6 +592,7 @@ def test_overview_mrr_falls_back_to_plan_catalog_when_amount_cents_missing(db):
     `starter` / `professional` rows that 15.B tests assume.
     """
     tok, _ = _mint_user(db, "admin", platform_role="billing_admin")
+    bid = _seed_customer_barn(db)
     # Isolated plan rows — unique tier codes that don't collide with
     # whatever 15.B / seed scripts wrote.
     db.plans.insert_one({
@@ -599,7 +611,7 @@ def test_overview_mrr_falls_back_to_plan_catalog_when_amount_cents_missing(db):
     db.subscriptions.insert_one({
         "id": sid_realistic,
         "stripe_subscription_id": sid_realistic,
-        "barn_id": "primary",
+        "barn_id": bid,
         "owner_user_id": None,
         "plan_tier_code": "tier_15e_m",
         "status": "active",
@@ -618,7 +630,7 @@ def test_overview_mrr_falls_back_to_plan_catalog_when_amount_cents_missing(db):
     db.subscriptions.insert_one({
         "id": sid_pro_annual,
         "stripe_subscription_id": sid_pro_annual,
-        "barn_id": "primary",
+        "barn_id": bid,
         "plan_tier_code": "tier_15e_a",
         "status": "active",
         "billing_cycle": "annual",
@@ -663,6 +675,7 @@ def test_overview_mrr_falls_back_to_plan_catalog_when_amount_cents_missing(db):
     finally:
         db.subscriptions.delete_one({"stripe_subscription_id": sid_realistic})
         db.subscriptions.delete_one({"stripe_subscription_id": sid_pro_annual})
+        db.barns.delete_one({"id": bid})
         db.plans.delete_one({"tier_code": "tier_15e_m"})
         db.plans.delete_one({"tier_code": "tier_15e_a"})
 

@@ -119,13 +119,16 @@ def _db() -> _RichDB:
     colls = object.__getattribute__(db, "_colls")
     colls["billing_events"] = _SortedFindOne(db["billing_events"])
     db.users.rows += [dict(PLATFORM), {"id": "u1", "role": "horse_owner", "created_at": "2026-10-14T00:00:00+00:00"}]
-    db.barns.rows += [{"id": "b1", "status": "active", "created_at": "2026-10-14T00:00:00+00:00"}]
+    # P01-F (D-01c, R-461-02): the counted business is the billing workspace;
+    # the KPI row's workspace is classified so its value is counted.
+    db.barns.rows += [{"id": "b1", "status": "active", "population": "customer",
+                       "created_at": "2026-10-14T00:00:00+00:00"}]
     db.horses.rows += [{"id": "h1", "barn_id": "b1", "created_at": "2026-10-14T00:00:00+00:00"}]
     # P01-F (D-06): the KPI reads the shared contract, so the row carries the
     # evidence an actual value needs (cycle, currency, discount, live mode).
     db.subscriptions.rows += [{"id": "s1", "status": "active", "amount_cents": 1499, "tier": "basic",
                                "plan_tier_code": "basic", "billing_cycle": "monthly", "currency": "usd",
-                               "recurring_discount_cents": 0, "provider_livemode": True,
+                               "recurring_discount_cents": 0, "provider_livemode": True, "barn_id": "b1",
                                "created_at": "2026-10-14T00:00:00+00:00"}]
     db.support_tickets.rows += [{"id": "t1", "created_at": "2026-10-14T00:00:00+00:00"}]
     return db

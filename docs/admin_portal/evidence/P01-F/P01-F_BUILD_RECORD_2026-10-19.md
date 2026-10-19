@@ -1,6 +1,6 @@
 # P01-F build record: one recurring-revenue contract for both admin surfaces (ADM-008, D-06 and D-01 / D-01c)
 
-Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptance. Built 19 Oct 2026 on branch `claude/admin-portal-p01f` from `main` `1639dfb` (the #458 merge) under `PACKET_P01-F_ADM-008.md`, decision D-06 (accepted with amendments 15 Oct 2026) and decisions D-01 / D-01b / D-01c (18 Oct 2026); implementation authority only; second in the Founder's accepted build order P01-E → P01-F → P01-D → P01-E2 → P01-H. The §2 fixtures and the entity map were revised first, as D-06 requires, and the contract's tests use them.
+Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptance. Built 19 Oct 2026 on branch `claude/admin-portal-p01f` from `main` `1639dfb` (the #458 merge), rebased onto `9d6f297` (the #459 merge) before review; corrected the same day for Codex REWORK R-461-01..07 and advisory N-461-01 at `d403303` (section "Codex R-461 corrections" below) under `PACKET_P01-F_ADM-008.md`, decision D-06 (accepted with amendments 15 Oct 2026) and decisions D-01 / D-01b / D-01c (18 Oct 2026); implementation authority only; second in the Founder's accepted build order P01-E → P01-F → P01-D → P01-E2 → P01-H. The §2 fixtures and the entity map were revised first, as D-06 requires, and the contract's tests use them.
 
 ## The defects (ADM-008; APG-00 S6 context)
 
@@ -45,9 +45,24 @@ Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptanc
 
 Not run here: the whole backend non-live set under the known-failure gate (CI), the whole frontend suite (CI), any staging or production action.
 
+## Codex R-461 corrections (19 Oct 2026)
+
+| Finding | Correction | Regression |
+|---|---|---|
+| R-461-01 missing population counted as customer | `derive_population` returns unknown (`no_evidence`) when a workspace has no classification and no marker; no "derived inclusion" exists; FX-S-DERIVED → FX-S-UNCLASSIFIED (conditional); totals recomputed independently (USD active actual **65,482** / 6; conditional **29,997** / 3; unknown facts 8; population 23 / 2 / 2) | RR-G, RR-T, RR-1..27 |
+| R-461-02 first-explicit-wins conflated purchaser and business | population resolved at the billing-workspace grain (`account_id`, else `barn_id`); the purchaser is not read; a row label cannot include; conflicts (marker or contradicting label against a customer workspace) are unknown; a missing workspace is unknown; the `users` read is gone | RR-G (rule table and the three probe directions through the loader), EX-2, EX-4 |
+| R-461-03 the pinned client's `source.coupon` shape | `_coupon_of` reads `source.coupon` (2026-04-22.dahlia) and the legacy flat `coupon`; `SUBSCRIPTION_RETRIEVE_EXPAND` = `discounts.source.coupon`, `items.data.discounts`, `customer.discount.source.coupon` | PR-4, PR-7, PR-RS (client fake with the pinned `retrieve(id, params=...)` signature; expansions asserted; unresolved reference stays unknown) |
+| R-461-04 false actual net amounts | three discount scopes (subscription, item, expanded customer) must each be observed; every reference expanded; `applies_to.products` checked against the price's product (id or expanded); quantity ≠ 1 and a second item are unknown; at most one applicable recurring coupon | PR-3, PR-12, PR-13, PR-14, PR-15, PR-16 |
+| R-461-05 population uncertainty hid other unknowns | per-row `population`, `live` and value facts; `disposition` counted / conditional; `unknown` counts every unknown fact with its reason; `conditional_value` per currency, bucket and basis (`CONDITIONAL_LABEL`); `live` coverage | RR-X (the five-row cross product), RR-T, the per-row fact test |
+| R-461-06 non-USD past-due omitted | both surfaces render every reported currency's active **and** past-due blocks (actual and estimated with counts) and the conditional value the same way | KPI card: EUR-only past-due, mixed USD / EUR; billing dashboard: EUR-only past-due, mixed |
+| R-461-07 silent truncation | `_exhaust` iterates every cursor (`async for`, no `to_list(length=…)`) for subscriptions, workspaces (`$in` in chunks of 1000) and plans; the overview uses `load_subscriptions` | RR-B (100,001 rows → 100,001 and 999,909,999 cents; source assertions that the capped call is absent) |
+| N-461-01 (advisory) stale discount after expiry | the producer records `recurring_discount_end`; the contract treats a stored discount past its end as no longer applying at read time | RR-N, PR-5, PR-RS |
+
+Local results after the corrections (19 Oct): `test_recurring_revenue_p01f.py` **64 passed**; P01-F + P01-G + six-month + store source model + Directive 23 in one run **132 passed**; admin frontend suites **103 passed** (new cases 6 + 4); guards and the live-API suites re-run as listed below.
+
 ## What the numbers mean
 
-The contract's headline is the subtotal supported by actual amounts in one currency and one bucket. On production rows written before this packet it will read **0 with every row counted as unknown** (`livemode_unknown`, `currency_missing`, `discount_unknown`) until a webhook event or an operator resync re-projects each row; that is the Founder's policy applied (D-06 (5), D-01c "missing live-mode evidence is unknown, not live") and it is disclosed on both surfaces, not worked around. No backfill is performed (SR-04 / SR-05).
+The contract's headline is the subtotal supported by actual amounts in one currency and one bucket. On production rows written before this packet it will read **0 with every row counted as unknown** (`livemode_unknown`, `currency_missing`, `discount_unknown`) until an operator resync re-projects each row (a webhook event establishes currency and live mode but not the customer discount scope, so the row stays unknown on discount); that is the Founder's policy applied (D-06 (5), D-01c "missing live-mode evidence is unknown, not live") and it is disclosed on both surfaces, not worked around. No backfill is performed (SR-04 / SR-05).
 
 ## Limitations
 

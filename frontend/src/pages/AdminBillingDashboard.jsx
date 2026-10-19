@@ -328,16 +328,34 @@ function recurringSubtext(summary, bucket) {
   return `${usd.actual_count ?? 0} actual · est. ${formatCents(usd.estimated_cents ?? 0)} (${usd.estimated_count ?? 0}, separate) · ${zero} zero · ${unknown} unknown`;
 }
 
+const sumValues = (obj) => Object.values(obj || {}).reduce((a, b) => a + b, 0);
+const reasonList = (obj) => Object.entries(obj || {}).map(([k, n]) => `${k} ${n}`).join(", ");
+const cents = (v, code) => `${((v ?? 0) / 100).toFixed(2)} ${String(code).toUpperCase()}`;
+
+// R-461-06: every reported currency's active and past-due blocks, actual and
+// estimated, with counts; never aggregated across currencies.
+function currencyBlocks(code, blocks) {
+  const b = (bucket) => {
+    const x = (blocks || {})[bucket] || {};
+    return `${bucket === "active" ? "active" : "past-due"} ${cents(x.actual_cents, code)} actual (${x.actual_count ?? 0}), est. ${cents(x.estimated_cents, code)} (${x.estimated_count ?? 0})`;
+  };
+  return `${String(code).toUpperCase()}: ${b("active")}; ${b("past_due")}`;
+}
+
 function recurringCoverage(summary) {
   const ex = summary.excluded || {};
   const pop = summary.population || {};
+  const live = summary.live || {};
+  const unknown = summary.unknown || {};
   const others = Object.keys(summary.currencies || {}).filter((c) => c !== "usd").sort();
   const otherText = others.length
-    ? ` Other currencies, never added to USD: ${others.map((c) => `${c.toUpperCase()} active ${((summary.currencies[c]?.active?.actual_cents ?? 0) / 100).toFixed(2)} (${summary.currencies[c]?.active?.actual_count ?? 0})`).join("; ")}.`
+    ? ` Other currencies, counted separately and never added to USD: ${others.map((c) => currencyBlocks(c, summary.currencies[c])).join(". ")}.`
     : "";
-  const popUnknown = Object.entries(summary.population_unknown_value || {});
-  const popText = popUnknown.length ? ` Unknown-population value, not in any subtotal: ${popUnknown.map(([c, v]) => `${(v / 100).toFixed(2)} ${c.toUpperCase()}`).join(", ")}.` : "";
-  return `Excluded: trialing ${ex.trialing ?? 0}, cancelled ${ex.cancelled ?? 0}, other status ${Object.values(ex.other_status || {}).reduce((a, b) => a + b, 0)}, sandbox ${ex.sandbox ?? 0}, test mode ${ex.test_mode ?? 0}, population ${Object.values(ex.population || {}).reduce((a, b) => a + b, 0)}. Population coverage: ${pop.included_classified ?? 0} classified, ${pop.included_derived ?? 0} derived, ${pop.excluded ?? 0} excluded, ${pop.unknown ?? 0} unknown.${otherText}${popText}`;
+  const cond = Object.keys(summary.conditional_value || {}).sort();
+  const condText = cond.length
+    ? ` Not counted (population or live mode unknown), ${summary.conditional_label}: ${cond.map((c) => currencyBlocks(c, summary.conditional_value[c])).join(". ")}.`
+    : "";
+  return `Excluded: trialing ${ex.trialing ?? 0}, cancelled ${ex.cancelled ?? 0}, other status ${sumValues(ex.other_status)}, sandbox ${ex.sandbox ?? 0}, test mode ${ex.test_mode ?? 0}, population ${sumValues(ex.population)}${reasonList(ex.population) ? ` (${reasonList(ex.population)})` : ""}. Unknown facts: ${reasonList(unknown.reasons) || "none"}. Live mode: ${live.live ?? 0} live, ${live.excluded ?? 0} excluded, ${live.unknown ?? 0} unknown. Population coverage (billing workspaces): ${pop.included ?? 0} classified customer, ${pop.excluded ?? 0} excluded, ${pop.unknown ?? 0} unknown${reasonList(pop.unknown_reasons) ? ` (${reasonList(pop.unknown_reasons)})` : ""}.${otherText}${condText}`;
 }
 
 function MetricCard({ label, value, subtext, testid }) {

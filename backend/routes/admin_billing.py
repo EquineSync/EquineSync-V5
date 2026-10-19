@@ -27,8 +27,8 @@ from pydantic import BaseModel, Field
 
 from core.audit import record as audit_record
 from core.recurring_revenue import (  # P01-F
-    CATALOG_CURRENCY, CONTRACT_VERSION, PROVISIONAL_LABEL, SUBSCRIPTION_FIELDS,
-    classify_subscription, compute_recurring_revenue, headline_cents, load_plans_by_tier,
+    CATALOG_CURRENCY, CONTRACT_VERSION, PROVISIONAL_LABEL,
+    classify_subscription, compute_recurring_revenue, headline_cents, load_plans_by_tier, load_subscriptions,
 )
 from core.store_subscriptions import is_store_subscription, manage_through_for, subscription_provider
 from core.permissions import require, require_capability, require_platform_role
@@ -215,8 +215,8 @@ def build_router(*, db, get_current_user):
         # P01-F (D-06): one projection (the contract's) and one calculation
         # shared with the portal KPI. Population is derived per row from the
         # owner and workspace (D-01c near-term rule).
-        cursor = db.subscriptions.find({}, SUBSCRIPTION_FIELDS)
-        subs = await cursor.to_list(length=100_000)
+        # R-461-07: the inventory is exhausted, never a capped first page.
+        subs = await load_subscriptions(db)
         recurring, _rows = await compute_recurring_revenue(db, subs=subs, plans_by_tier=plans_by_tier)
 
         status_counts: Dict[str, int] = {}

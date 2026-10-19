@@ -14,19 +14,21 @@ jest.mock("../lib/api", () => ({
 import { api } from "../lib/api";
 import AdminBillingDashboard from "./AdminBillingDashboard";
 
+const block = (a = 0, ac = 0, e = 0, ec = 0) => ({ actual_cents: a, actual_count: ac, estimated_cents: e, estimated_count: ec });
+
 const SUMMARY = {
   contract: "D-06", label: "Provisional — derived exclusions; classification incomplete", subscriptions_total: 5,
   currencies: {
-    usd: { active: { actual_cents: 17565, actual_count: 2, estimated_cents: 4900, estimated_count: 1 },
-           past_due: { actual_cents: 2000, actual_count: 1, estimated_cents: 0, estimated_count: 0 } },
-    eur: { active: { actual_cents: 8999, actual_count: 1, estimated_cents: 0, estimated_count: 0 },
-           past_due: { actual_cents: 0, actual_count: 0, estimated_cents: 0, estimated_count: 0 } },
+    usd: { active: block(17565, 2, 4900, 1), past_due: block(2000, 1) },
+    eur: { active: block(8999, 1), past_due: block() },
   },
   zero: { active: 1, past_due: 0 },
-  unknown: { active: 2, past_due: 0, reasons: { discount_unknown: 1, livemode_unknown: 1 } },
+  unknown: { active: 2, past_due: 0, reasons: { discount_unknown: 1, livemode_unknown: 1, population_no_evidence: 1 } },
+  conditional_label: "value of rows whose population or live mode is unknown, by currency, bucket and basis; never summed into a subtotal",
+  conditional_value: { usd: { active: block(4900, 1), past_due: block() } },
   excluded: { trialing: 1, cancelled: 1, other_status: {}, sandbox: 0, test_mode: 0, population: { uat: 1 } },
-  population: { included_classified: 3, included_derived: 2, excluded: 1, unknown: 1, not_evaluated: 0 },
-  population_unknown_value: { usd: 4900 },
+  population: { included: 3, excluded: 1, unknown: 1, not_evaluated: 0, unknown_reasons: { no_evidence: 1 } },
+  live: { live: 4, excluded: 0, unknown: 1 },
 };
 
 const OVERVIEW = {
@@ -74,10 +76,25 @@ test("the headline tiles are the actual USD subtotals with their disclosures and
   expect(screen.queryByTestId("metric-committed-mrr")).toBeNull();
   const detail = screen.getByTestId("admin-billing-recurring-detail");
   expect(screen.getByTestId("admin-billing-recurring-label")).toHaveTextContent("Provisional — derived exclusions; classification incomplete");
-  expect(detail).toHaveTextContent("Excluded: trialing 1, cancelled 1, other status 0, sandbox 0, test mode 0, population 1.");
-  expect(detail).toHaveTextContent("Population coverage: 3 classified, 2 derived, 1 excluded, 1 unknown.");
-  expect(detail).toHaveTextContent("Other currencies, never added to USD: EUR active 89.99 (1).");
-  expect(detail).toHaveTextContent("Unknown-population value, not in any subtotal: 49.00 USD.");
+  expect(detail).toHaveTextContent("Excluded: trialing 1, cancelled 1, other status 0, sandbox 0, test mode 0, population 1 (uat 1).");
+  expect(detail).toHaveTextContent("Unknown facts: discount_unknown 1, livemode_unknown 1, population_no_evidence 1. Live mode: 4 live, 0 excluded, 1 unknown.");
+  expect(detail).toHaveTextContent("Population coverage (billing workspaces): 3 classified customer, 1 excluded, 1 unknown (no_evidence 1).");
+  expect(detail).toHaveTextContent("Other currencies, counted separately and never added to USD: EUR: active 89.99 EUR actual (1), est. 0.00 EUR (0); past-due 0.00 EUR actual (0), est. 0.00 EUR (0).");
+  expect(detail).toHaveTextContent("Not counted (population or live mode unknown), value of rows whose population or live mode is unknown, by currency, bucket and basis; never summed into a subtotal: USD: active 49.00 USD actual (1), est. 0.00 USD (0); past-due 0.00 USD actual (0), est. 0.00 USD (0).");
+});
+
+test("an EUR-only past-due subscription and mixed-currency estimates are rendered per bucket (R-461-06)", async () => {
+  const eurOnly = { ...SUMMARY, currencies: { eur: { active: block(), past_due: block(12345, 1) } }, conditional_value: {} };
+  api.get.mockImplementation(async (url) => {
+    if (url.startsWith("/admin/billing/overview")) return { data: { ...OVERVIEW, mrr: { ...OVERVIEW.mrr, active_monthly_cents: 0, past_due_monthly_cents: 0 }, recurring_revenue: eurOnly } };
+    if (url.startsWith("/admin/billing/subscriptions")) return { data: SUBS };
+    throw new Error(`unexpected ${url}`);
+  });
+  renderPage();
+  expect(await screen.findByTestId("metric-active-mrr-value")).toHaveTextContent("$0");
+  const detail = screen.getByTestId("admin-billing-recurring-detail");
+  expect(detail).toHaveTextContent("EUR: active 0.00 EUR actual (0), est. 0.00 EUR (0); past-due 123.45 EUR actual (1), est. 0.00 EUR (0).");
+  expect(detail).not.toHaveTextContent("Not counted");
 });
 
 test("each row shows its basis: actual, estimate, unknown with reasons, other currency", async () => {
