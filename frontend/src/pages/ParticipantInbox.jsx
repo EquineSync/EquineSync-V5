@@ -148,7 +148,9 @@ function ReplyEditor({ root, binding, readCurrent, canReply, onCompleted, comple
     {onChooseOther && <><p>Review every saved reply before starting another. Unfinished input remains private.</p><button type="button" className="btn-secondary min-h-11" onClick={() => draft.recovery.guardLocalLeave(onChooseOther)}>Review other saved replies</button></>}
     {draft.error && <p role="alert">{draft.error}</p>}
     {draft.recorded && <p role="status">Your reply is saved in this conversation.</p>}
-    {!canReply && !draft.pending && <p>This saved reply needs current conversation review. It remains private; it has not been sent or moved to another message.</p>}
+    {!canReply && !draft.pending && !completedCopyReviewed && <p>{completedReply
+      ? "Your earlier reply is recorded. Retained private copies still need review before another reply. Reviewing them does not send anything."
+      : "This saved reply needs current conversation review. It remains private; it has not been sent or moved to another message."}</p>}
     {draft.form.attachment_ids.length > 0 && <p role="status">This saved reply includes retained files. Keep this draft; file review is not available in this form yet.</p>}
     <label className="block">Your reply<textarea className="block w-full rounded-lg border p-3 mt-2 text-[color:var(--es-text)] bg-white" rows={5} maxLength={4000} value={draft.form.body}
       disabled={draft.busy || draft.pending || !canReply || !draft.recovery.ready} onChange={e => draft.setForm(old => ({ ...old, body: e.target.value }))} /></label>
