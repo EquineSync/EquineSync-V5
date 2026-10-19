@@ -48,7 +48,7 @@ test("a connected guardian reaches the current linked-rider workspace from overv
 test("owner Documents guidance describes recorded status without enabling signature delivery", () => {
   mockUser = { id: "owner-docs", role: "horse_owner", workspace: "barn", barn_id: "barn-a" };
   render(<MemoryRouter><PersonalDashboard profile="owner" /></MemoryRouter>);
-  expect(screen.getByText("Open Documents to review requests and recorded status shared with you. Legal signature sending remains unavailable unless separately enabled by the barn.")).toBeInTheDocument();
+  expect(screen.getByText("Open Documents to review requests and recorded status shared with you. Legal signature sending is unavailable here.")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /sign|send signature|upload/i })).not.toBeInTheDocument();
   expect(screen.queryByText(/signatures are live|uploads ready|sign any document/i)).not.toBeInTheDocument();
 });

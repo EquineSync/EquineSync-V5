@@ -5,8 +5,8 @@ import { Card } from "./Primitives";
 
 const GUIDANCE = {
   owner: {
-    records: "Open your horse's care record to check dated updates, recorded care status and recent activity. This home does not measure what changed since your last visit.",
-    followUp: "Review Requests for your horse and ask the barn about anything unclear. This home does not decide which items can wait or mark care complete.",
+    records: "Open your horse's care record and check the dates, recorded status and recent activity. Use the dated entries to see which updates are current.",
+    followUp: "Review Requests for your horse to check recorded replies and request status. Ask the barn about any unclear record or decision that needs your response.",
     visibility: "Your current horse and facility access controls the records you can open. A missing or empty record is not proof that care is complete. Contact the barn if expected information is missing.",
     firstWeek: "Start by checking your facility in the profile menu, opening a linked horse and reviewing care and shared documents. Ask the barn about missing links or records.",
     title: "Your Horse's Records",
@@ -16,8 +16,8 @@ const GUIDANCE = {
     ],
   },
   guardian: {
-    records: "Open your rider's lessons and shared documents to check the latest recorded dates and status. This home does not measure what changed since your last visit.",
-    followUp: "Use Messages to read conversations already shared with you; reply only when the conversation offers that action. This home does not decide which items can wait or send a message.",
+    records: "Open your rider's lessons and shared documents. Check each record's dates and status when reviewing schedule changes or new information.",
+    followUp: "Use Messages for questions about lessons and shared records. Read conversations already shared with you, and reply only when the conversation offers that action.",
     visibility: "Your current rider relationship and facility access control the records you can open. Shared information does not replace guardian consent or signed documents.",
     firstWeek: "Start by checking your facility in the profile menu, confirming your linked riders and reviewing their lesson schedule and shared documents. Ask the barn about missing links or records.",
     title: "Your Rider's Records",
@@ -27,8 +27,8 @@ const GUIDANCE = {
     ],
   },
   rider: {
-    records: "Open your lessons and shared documents to check the latest recorded dates and status. This home does not measure what changed since your last visit.",
-    followUp: "Use Messages to read conversations already shared with you; reply only when the conversation offers that action. This home does not decide which items can wait or send a message.",
+    records: "Open your lessons and shared documents. Check each record's dates and status when reviewing schedule changes or new information.",
+    followUp: "Use Messages for questions about lessons and shared records. Read conversations already shared with you, and reply only when the conversation offers that action.",
     visibility: "Your current rider relationship and facility access control the records you can open. Rider progress does not replace guardian consent or signed documents.",
     firstWeek: "Start by checking your facility in the profile menu, confirming your linked lessons and reviewing the schedule and shared documents. Ask the barn about missing links or records.",
     title: "Your Lesson Records",
