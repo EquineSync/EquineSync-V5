@@ -366,6 +366,12 @@ function App() {
               <Route path="/horses/:id" element={permit(<HorseProfile />, BN17D_DIRECT_ROUTE_ROLES.horseDirectory)} />
               <Route path="/my-horses" element={permit(<OwnerHorses />, ["horse_owner"])} />
               <Route path="/my-horses/care" element={permit(<OwnerHorses care />, ["horse_owner"])} />
+              <Route path="/my-horses/training" element={permit(<OwnerHorses purpose="training" />, ["horse_owner"])} />
+              <Route path="/my-horses/training/:horseId" element={permit(<OwnerCareLedger purpose="training" />, ["horse_owner"])} />
+              <Route path="/my-horses/health" element={permit(<OwnerHorses purpose="health" />, ["horse_owner"])} />
+              <Route path="/my-horses/health/:horseId" element={permit(<OwnerCareLedger purpose="health" />, ["horse_owner"])} />
+              <Route path="/my-horses/requests" element={permit(<OwnerHorses purpose="requests" />, ["horse_owner"])} />
+              <Route path="/my-horses/requests/:horseId" element={permit(<OwnerCareLedger purpose="requests" />, ["horse_owner"])} />
               <Route path="/my-lessons" element={permit(<MyLessons />, ["parent", "rider", "horse_owner"])} />
               <Route path="/riders" element={permit(<Riders />, BN17D_DIRECT_ROUTE_ROLES.facilityDirectory)} />
               <Route path="/owners" element={permit(<Owners />, BN17D_DIRECT_ROUTE_ROLES.facilityDirectory)} />

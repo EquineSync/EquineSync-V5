@@ -1,3 +1,4 @@
+import { OWNER_HORSE_PURPOSES } from "./ownerHorsePurposes";
 // QR-002: a feature title returns to that feature's own mounted home.
 // This is a route map, not a permission grant. Existing route/API guards still
 // control access. Unknown/public routes deliberately receive no guessed link.
@@ -21,6 +22,9 @@ const ALIASES = { "/competitions": "/shows", "/documents": "/health-documents", 
 export const featureHomeForPath = (pathname) => {
   const path = String(pathname || "").replace(/\/$/, "") || "/";
   if (ALIASES[path]) return ALIASES[path];
+  for (const purpose of Object.values(OWNER_HORSE_PURPOSES)) {
+    if (path === purpose.home || (path.startsWith(`${purpose.home}/`) && !path.slice(purpose.home.length + 1).includes("/"))) return purpose.home;
+  }
   if (HOMES.includes(path)) return path;
   if (path === "/account/private-drafts") return "/account";
   if (/^\/billing\/(invoices|provider-invoices)\/[^/]+$/.test(path)) return "/my-bills";
