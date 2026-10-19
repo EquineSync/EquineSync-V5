@@ -1,0 +1,86 @@
+{
+  "source": "/tmp/equinesync-pr464-8b34090/source",
+  "environment": {
+    "PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+    "HOME": "/tmp/equinesync-pr464-8b34090",
+    "TMPDIR": "/tmp",
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "DB_NAME": "equinesync_test_pr464_review",
+    "MONGO_URL": "mongodb://127.0.0.1:27017",
+    "APP_ENV": "test",
+    "SCHEDULER_ENABLED": "false",
+    "ENABLE_SCHEDULER": "false"
+  },
+  "focused_suite": {
+    "argv": [
+      "/Users/rianray/EquineSync-V5/.venv/bin/python",
+      "-m",
+      "pytest",
+      "backend/tests/test_recurring_revenue_p01f.py",
+      "backend/tests/test_admin_portal_observed_vs_zero_p01g.py",
+      "backend/tests/test_service_register_and_stead.py",
+      "backend/tests/test_admin_portal_route_lock_guard.py",
+      "scripts/tests/test_brand_spelling.py",
+      "-m",
+      "not live",
+      "-q",
+      "--junitxml=/tmp/equinesync-pr464-8b34090/review_pack/evidence/focused_backend.xml"
+    ],
+    "cwd": "/tmp/equinesync-pr464-8b34090/source",
+    "exit_code": 0,
+    "result": "121 passed; 0 failed; 0 skipped; 4 deprecation warnings",
+    "log": "focused_backend.log"
+  },
+  "initial_run": {
+    "argv": [
+      "/Users/rianray/EquineSync-V5/.venv/bin/python",
+      "-m",
+      "pytest",
+      "backend/tests/test_recurring_revenue_p01f.py",
+      "backend/tests/test_admin_portal_observed_vs_zero_p01g.py",
+      "backend/tests/test_service_register_and_stead.py",
+      "backend/tests/test_admin_portal_route_lock_guard.py",
+      "scripts/tests/test_brand_spelling.py",
+      "-m",
+      "not live",
+      "-q",
+      "--junitxml=/tmp/equinesync-pr464-8b34090/review_pack/evidence/focused_backend.xml"
+    ],
+    "exit_code": 1,
+    "result": "111 passed; 10 brand-fixture failures due to absent Babel dependency in extraction",
+    "log": "focused_backend_initial_missing_babel.log",
+    "resolved_by": "Existing /Users/rianray/EquineSync-V5/frontend/node_modules linked into disposable source/frontend/node_modules; no source fix"
+  },
+  "discount_probe": {
+    "argv": [
+      "/Users/rianray/EquineSync-V5/.venv/bin/python",
+      "-B",
+      "/tmp/equinesync-pr464-8b34090/review_pack/evidence/discount_probe.py"
+    ],
+    "exit_code": 0,
+    "primary_output": "discount_probe_primary.json",
+    "receipt_equal_to_delegate": true,
+    "controls": 64,
+    "grid_inputs": 588,
+    "expected_changes": 60,
+    "unexpected_changes": 0
+  },
+  "brand_scan": {
+    "argv": [
+      "/Users/rianray/EquineSync-V5/.venv/bin/python",
+      "scripts/check_brand_spelling.py",
+      "--root",
+      "."
+    ],
+    "cwd": "/tmp/equinesync-pr464-8b34090/source",
+    "exit_code": 0,
+    "result": "810 active source files; 0 violations"
+  },
+  "not_run": [
+    "full backend suite",
+    "frontend suite or local frontend build",
+    "local live API tests",
+    "provider requests",
+    "staging or production actions"
+  ]
+}
