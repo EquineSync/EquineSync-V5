@@ -316,3 +316,20 @@ def test_exact_upstream_resolver_bound_is_not_assumed_overflow(monkeypatch,sourc
     setattr(db,source,_Coll(rows))
     response=_center_client(_premium_user(),db).post('/api/service-provider/reports/horses/export',json={'format':'manifest'})
     assert response.status_code==200 and response.json()['context']['coverage_state']=='complete_for_selection'
+
+
+@pytest.mark.parametrize('filters',[{}, {'start_date':'2026-01-01','end_date':'2026-12-31'}])
+@pytest.mark.parametrize('family,expected',[
+    ('invoices',[('provider_invoices','created_at')]),
+    ('visits',[('provider_visit_notes','visit_date')]),
+    ('care',[('vet_records','date'),('farrier_history','date')]),
+    ('horses',[('horses',None),('horse_provider_assignments','last_service_date')]),
+])
+def test_provider_manifest_context_identifies_each_real_section_source(monkeypatch,family,expected,filters):
+    _capture_audit(monkeypatch);db=_premium_db()
+    response=_center_client(_premium_user(),db).post(f'/api/service-provider/reports/{family}/export',json={'format':'manifest','filters':filters})
+    assert response.status_code==200
+    payload=response.json();sources=payload['context']['sources']
+    assert [(source['source_key'],source['date_basis']['field']) for source in sources]==expected
+    assert [section['source_key'] for section in payload['sections']]==[source['source_key'] for source in sources]
+    assert payload['context']['criteria']['visible']==filters
