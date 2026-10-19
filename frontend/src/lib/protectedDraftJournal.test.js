@@ -44,6 +44,22 @@ function fixture() {
 }
 const open = (session) => session.open(descriptor, "user-a", "barn-a");
 
+test.each(["retained after a recorded reply", "unfinished separate input"])("local %s has a neutral saved-copy label without changing custody", async (body) => {
+  const f = fixture(); await open(f.session);
+  f.api.put.mockRejectedValue(new Error("offline"));
+  const value = { form: { body, attachment_ids: [] }, pendingCreate: null };
+  await f.session.write(value);
+  const before = clone([...f.records.values()]);
+  const choices = await f.session.readConflicts();
+  expect(choices).toHaveLength(1);
+  expect(choices[0].label).toBe("Saved private copy on this device");
+  expect(choices[0].value).toEqual(value);
+  expect([...f.records.values()]).toEqual(before);
+  expect(f.api.delete).not.toHaveBeenCalled();
+  expect(f.journal.archive).not.toHaveBeenCalled();
+  await f.session.seal();
+});
+
 test("AES-GCM preserves raw values, binds scope/revision and imports a nonextractable key", async () => {
   const key = await importDraftKey(rawKey);
   expect(key.extractable).toBe(false);

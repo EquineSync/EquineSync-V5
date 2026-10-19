@@ -2,6 +2,9 @@ import React, { useState } from "react";
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import useProtectedDraft from "./useProtectedDraft";
 import { sealRecovery } from "../lib/recoveryLifecycle";
+import useParticipantReply from "./useParticipantReply";
+import { InputRecoveryProvider } from "../context/InputRecoveryContext";
+import { api } from "../lib/api";
 
 const mockSessions = [];
 let mockOpen;
@@ -25,6 +28,50 @@ function Form({ resetToken = 0, initialValue = { text: "" } }) {
     <button onClick={async () => { try { await controls.preserve(value); setOutcome("durable"); } catch { setOutcome("blocked"); } }}>Submit</button></>;
 }
 beforeEach(() => { mockSessions.length = 0; mockOpen = async () => ({ restored: false }); });
+
+function ReplyLeaveForm({ canReply = false, leave }) {
+  const draft = useParticipantReply({ root: "root", parent: "original", sourceVersion: "original-source", readCurrent: true, canReply });
+  return <><input aria-label="Restored reply" value={draft.form.body} readOnly />
+    <button onClick={() => draft.recovery.guardLeave(leave).catch(() => {})}>Leave reply</button></>;
+}
+test.each([[false, null, false], [true, null, true], [false, { request_id: "original-request", state: "unknown" }, true]])(
+  "restored reply canReply=%s pending=%s preserves input and current submission/check availability",
+  async (canReply, pendingCreate, available) => {
+    mockOpen = async () => ({ restored: true, value: { form: { body: "Retained private input", attachment_ids: [] }, pendingCreate } });
+    api.get = jest.fn(async () => { throw { response: { status: 404 } }; }); api.post = jest.fn();
+    const leave = jest.fn();
+    render(<InputRecoveryProvider><ReplyLeaveForm canReply={canReply} leave={leave} /></InputRecoveryProvider>);
+    await screen.findByDisplayValue("Retained private input");
+    await act(async () => {});
+    fireEvent.click(screen.getByRole("button", { name: "Leave reply" }));
+    const button = screen.getByRole("button", { name: "Submit changes" });
+    expect(button.disabled).toBe(!available);
+    expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled();
+    expect(leave).not.toHaveBeenCalled();
+    if (available) {
+      fireEvent.click(button);
+      await screen.findByRole("alert");
+      expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    }
+    if (pendingCreate) expect(api.get).toHaveBeenCalledWith("/messages/conversation/reply-receipts", expect.objectContaining({ params: { conversation_id: "root", request_id: "original-request" } }));
+    expect(api.post).not.toHaveBeenCalled();
+    expect(mockSessions[0].locked).not.toBe(true);
+  },
+);
+
+test("an open reply leave guard withdraws submit when its current context becomes read-only", async () => {
+  mockOpen = async () => ({ restored: true, value: { form: { body: "Separate private input", attachment_ids: [] }, pendingCreate: null } });
+  api.post = jest.fn(); const leave = jest.fn();
+  const view = render(<InputRecoveryProvider><ReplyLeaveForm canReply leave={leave} /></InputRecoveryProvider>);
+  await screen.findByDisplayValue("Separate private input");
+  fireEvent.click(screen.getByRole("button", { name: "Leave reply" }));
+  expect(screen.getByRole("button", { name: "Submit changes" })).toBeEnabled();
+  view.rerender(<InputRecoveryProvider><ReplyLeaveForm canReply={false} leave={leave} /></InputRecoveryProvider>);
+  expect(screen.getByRole("button", { name: "Submit changes" })).toBeDisabled();
+  expect(screen.getByDisplayValue("Separate private input")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled();
+  expect(leave).not.toHaveBeenCalled(); expect(api.post).not.toHaveBeenCalled();
+});
 test("an unresolved billing confirmation can be privately flushed but cannot be discarded", async () => {
   render(<Form initialValue={{ text: "", pendingConfirmation: { request_id: "existing-request", state: "unknown" } }} />);
   await screen.findByText("ready");

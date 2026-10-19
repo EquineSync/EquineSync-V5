@@ -417,7 +417,7 @@ export class ProtectedDraftSession {
       if (record.completed || completedIds.has(record.id) || sameCiphertext(record, data.snapshot) || completedReceipts.some((receipt) => sameCiphertext(receipt, record))) continue;
       const value = await decryptDraft(key, this.binding, record);
       if (value?._recovery_completed === true) continue;
-      choices.push({ id: record.id, label: record.conflict_archive ? "Previously retained copy on this device" : "Unfinished copy on this device", value });
+      choices.push({ id: record.id, label: record.conflict_archive ? "Previously retained copy on this device" : "Saved private copy on this device", value });
     }
     if (currentValue && !choices.some((choice) => JSON.stringify(choice.value) === JSON.stringify(currentValue))) choices.push({ id: "current", label: "Current input on this screen", value: JSON.parse(JSON.stringify(currentValue)) });
     this.conflictChoices = { choices, records, revision: data.revision, snapshot: data.snapshot };
