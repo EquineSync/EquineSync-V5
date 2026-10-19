@@ -1,0 +1,24 @@
+{
+  "purpose": "Observed remaining defects at this head; not expected fixed behavior",
+  "defect_assertions": {
+    "producer_persisted_customer_dict": true,
+    "account_projection_customer_dict": true,
+    "string_id_lookup_misses": true,
+    "detail_route_typeerror": true,
+    "wrong_customer_fallback_actual": true,
+    "one_workspace_labelled_two_customers": true,
+    "eur_unknown_in_usd_kpi": true
+  },
+  "primary_reruns_equal": {
+    "delta_contract_probe": true,
+    "delta_producer_probe": true,
+    "delta_surfaces_probe": true
+  },
+  "test_counts": {
+    "backend_passed": 127,
+    "backend_skipped": 0,
+    "backend_failed": 0,
+    "frontend_passed": 14,
+    "frontend_suites": 3
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "cwd": "/private/tmp/equinesync-pr458-ff06aa1/source/backend",
+  "interpreter": "/Users/rianray/EquineSync-V5/.venv/bin/python",
+  "pytest_args": [
+    "tests/test_service_register_and_stead.py",
+    "tests/test_gate7_pilot_support_runbook.py",
+    "-q",
+    "--junitxml=/private/tmp/equinesync-pr458-ff06aa1/review_pack/evidence/focused_tests.xml"
+  ],
+  "environment": {
+    "inherited": false,
+    "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+    "HOME": "/private/tmp/equinesync-pr458-ff06aa1",
+    "TMPDIR": "/tmp",
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "DB_NAME": "codex_pr458_ff06aa1_review",
+    "SCHEDULER_ENABLED": "false",
+    "ENABLE_SCHEDULER": "false"
+  },
+  "exit_code": 0,
+  "totals": {
+    "tests": 12,
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0
+  },
+  "limits": "Local documentation/runbook checks at exact head; no new runtime test, full-suite rerun, staging or provider validation."
+}

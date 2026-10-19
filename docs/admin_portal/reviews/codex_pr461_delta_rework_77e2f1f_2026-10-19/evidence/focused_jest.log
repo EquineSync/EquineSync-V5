@@ -1,0 +1,14 @@
+
+> frontend@0.1.0 test
+> craco test --watchAll=false --ci --runInBand --runTestsByPath src/pages/admin/AdminKpiCards.recurring.test.jsx src/pages/admin/AdminKpiCards.unavailable.test.jsx src/pages/AdminBillingDashboard.recurring.test.jsx --json --outputFile=/tmp/equinesync-pr461-77e2f1f/review_pack/evidence/focused_jest.json
+
+PASS src/pages/AdminBillingDashboard.recurring.test.jsx (7.177 s)
+PASS src/pages/admin/AdminKpiCards.recurring.test.jsx
+PASS src/pages/admin/AdminKpiCards.unavailable.test.jsx
+
+Test Suites: 3 passed, 3 total
+Tests:       14 passed, 14 total
+Snapshots:   0 total
+Time:        11.877 s
+Ran all test suites within paths "src/pages/admin/AdminKpiCards.recurring.test.jsx", "src/pages/admin/AdminKpiCards.unavailable.test.jsx", "src/pages/AdminBillingDashboard.recurring.test.jsx".
+Test results written to: ../../../../../tmp/equinesync-pr461-77e2f1f/review_pack/evidence/focused_jest.json

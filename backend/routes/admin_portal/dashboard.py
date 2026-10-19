@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field
 from core import audit
 
 from ._observations import MetricSet
+from core.recurring_revenue import compute_recurring_revenue, headline_cents  # P01-F
 from core.permissions import (
     PLATFORM_ROLES,
     platform_role,
@@ -66,7 +67,13 @@ def _seven_days_ago_iso() -> str:
 
 # Per-founder direction: MRR is BOOKED recurring revenue (active only).
 # Trialing is shown separately on the dashboard, not added to MRR.
+# P01-F (D-06, 15 Oct 2026): the calculation itself lives in
+# core/recurring_revenue.py and is shared with routes/admin_billing.py.
 _MRR_STATUSES = ("active",)
+_MRR_DEFINITION = ("active subscriptions' net recurring value (after recurring discounts), "
+                   "monthly-equivalent, half-up per subscription, actual USD amounts only; trials and "
+                   "cancelled excluded; past-due, catalog estimates, unknown rows, other currencies and "
+                   "population coverage in recurring_revenue")
 
 # `_ACTIVITY_PREFIXES` and `_ACTIVITY_EXCLUDE_PREFIXES` are imported
 # from `_helpers.py` (Admin-7A.2a).  The Admin-7B exclude entries that
@@ -106,15 +113,12 @@ async def _compute_kpis(db) -> Dict[str, Any]:
     seven_days_ago = _seven_days_ago_iso()
     ms = MetricSet(logger, "admin.portal.kpi")
 
-    async def _mrr() -> int:
-        # MRR — sum amount_cents over active subscriptions only.
-        pipeline = [
-            {"$match": {"status": {"$in": list(_MRR_STATUSES)}}},
-            {"$group": {"_id": None, "total": {"$sum": {"$ifNull": ["$amount_cents", 0]}}}},
-        ]
-        async for row in db.subscriptions.aggregate(pipeline):
-            return int(row.get("total") or 0)
-        return 0
+    async def _mrr() -> Dict[str, Any]:
+        # P01-F (D-06 / D-01c): the shared contract. Every subscription is read
+        # and classified; population is derived from the owner and workspace.
+        # A read failure propagates to MetricSet (unavailable, never 0).
+        summary, _rows = await compute_recurring_revenue(db)
+        return summary
 
     results = await asyncio.gather(
         ms.get("users_total", db.users.count_documents({})),
@@ -134,8 +138,13 @@ async def _compute_kpis(db) -> Dict[str, Any]:
         return int(results[idx]) if results[idx] is not None else None
 
     payload: Dict[str, Any] = {name: _v(i) for i, name in enumerate(_KPI_NAMES)}
-    payload["mrr_cents"] = _v(len(_KPI_NAMES))
-    payload["mrr_definition"] = "booked recurring revenue (status=active only); trialing shown separately"
+    recurring = results[len(_KPI_NAMES)]
+    # The headline is the USD active subtotal supported by actual amounts
+    # (a genuine 0 when there is none); the full contract summary sits beside
+    # it; both are null when the read failed.
+    payload["mrr_cents"] = headline_cents(recurring) if recurring is not None else None
+    payload["recurring_revenue"] = recurring
+    payload["mrr_definition"] = _MRR_DEFINITION
     payload.update(ms.meta())
     return payload
 

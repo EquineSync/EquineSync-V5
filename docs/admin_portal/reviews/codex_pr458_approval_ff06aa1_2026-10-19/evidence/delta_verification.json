@@ -1,0 +1,41 @@
+{
+  "head": "ff06aa1720348c8c9f84dea22a913bbf4925651b",
+  "base": "f2e898ffd6ba99a8ef45273b8f9bcc2cf5a8e6a0",
+  "previous_reviewed_head": "1bf21f315d3119eee8a512bfa3a4b1b59ff371d0",
+  "commits_from_base": [
+    "4cb79b20a8bc6d8f1ddbc70dc3038202b3b05f50",
+    "1719c7a61b679b7ab6849ed81a22e86f320512ec",
+    "1bf21f315d3119eee8a512bfa3a4b1b59ff371d0",
+    "9279f07f325ab3a80388f1bc3f9aff02014c3298",
+    "ff06aa1720348c8c9f84dea22a913bbf4925651b"
+  ],
+  "delta_commits": 2,
+  "changed_files": 20,
+  "authored_files": [
+    "docs/PILOT_SUPPORT_RUNBOOK.md",
+    "docs/admin_portal/APG_BACKLOG.csv",
+    "docs/admin_portal/APG_DECISION_LOG.md",
+    "docs/admin_portal/HANDOFF.md",
+    "docs/admin_portal/PACKET_P01-E4_ADM-005-outside.md"
+  ],
+  "runtime_unchanged": true,
+  "gate_and_prior_policy_unchanged": true,
+  "backlog_rows": 54,
+  "changed_backlog_cells": {
+    "ADM-021": [
+      "status"
+    ]
+  },
+  "gate_membership_valid": true,
+  "crlf_preserved": true,
+  "clarification_exact_in_decision_log_faithful_in_runbook_and_backlog": true,
+  "N-458-01": "resolved",
+  "N-458-02": "resolved",
+  "duplicate_sentence": "removed",
+  "stored_approval_checksums": 14,
+  "stored_approval_members": 15,
+  "resident_pack_and_zip_all_members_byte_identical": true,
+  "prior_REVIEW_md_sha256": "c00e658d98facfc53a5239a3c03e7f3d664ebe7063bc5ff2e0bb943f4bb11aa7",
+  "authored_whitespace_clean": true,
+  "conflict_markers_absent": true
+}

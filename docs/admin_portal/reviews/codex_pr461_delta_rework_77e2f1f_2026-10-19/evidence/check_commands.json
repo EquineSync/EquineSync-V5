@@ -1,0 +1,80 @@
+{
+  "backend": {
+    "cwd": "/tmp/equinesync-pr461-77e2f1f/source/backend",
+    "environment_cleared_first": true,
+    "environment": {
+      "PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+      "HOME": "/tmp/equinesync-pr461-77e2f1f",
+      "TMPDIR": "/tmp",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "DB_NAME": "codex_pr461_77e2f1f_review",
+      "MONGO_URL": "mongodb://127.0.0.1:27017",
+      "APP_ENV": "test",
+      "SCHEDULER_ENABLED": "false",
+      "ENABLE_SCHEDULER": "false"
+    },
+    "argv": [
+      "/Users/rianray/EquineSync-V5/.venv/bin/python",
+      "-m",
+      "pytest",
+      "tests/test_recurring_revenue_p01f.py",
+      "tests/test_admin_portal_observed_vs_zero_p01g.py",
+      "tests/test_six_month_billing_cycle.py",
+      "tests/test_store_subscription_source_model.py",
+      "tests/test_service_register_and_stead.py",
+      "-m",
+      "not live",
+      "-q",
+      "--junitxml=/tmp/equinesync-pr461-77e2f1f/review_pack/evidence/focused_backend.xml"
+    ],
+    "result": "127 passed; no skips"
+  },
+  "frontend": {
+    "cwd": "/tmp/equinesync-pr461-77e2f1f/source/frontend",
+    "environment_cleared_first": true,
+    "environment": {
+      "PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+      "HOME": "/tmp/equinesync-pr461-77e2f1f",
+      "TMPDIR": "/tmp",
+      "CI": "true"
+    },
+    "argv": [
+      "npm",
+      "test",
+      "--",
+      "--watchAll=false",
+      "--ci",
+      "--runInBand",
+      "--runTestsByPath",
+      "src/pages/admin/AdminKpiCards.recurring.test.jsx",
+      "src/pages/admin/AdminKpiCards.unavailable.test.jsx",
+      "src/pages/AdminBillingDashboard.recurring.test.jsx",
+      "--json",
+      "--outputFile=/tmp/equinesync-pr461-77e2f1f/review_pack/evidence/focused_jest.json"
+    ],
+    "result": "3 suites; 14 passed"
+  },
+  "primary_probe_reruns": {
+    "description": "Root reruns of independently authored local probes. Every primary JSON is structurally identical to its independent receipt. Explicit source paths are in each script.",
+    "commands": [
+      [
+        "/Users/rianray/EquineSync-V5/.venv/bin/python",
+        "/tmp/equinesync-pr461-77e2f1f/review_pack/evidence/delta_contract_probe.py"
+      ],
+      [
+        "/Users/rianray/EquineSync-V5/.venv/bin/python",
+        "/tmp/equinesync-pr461-77e2f1f/review_pack/evidence/delta_producer_probe.py"
+      ],
+      [
+        "/usr/local/bin/node",
+        "/tmp/equinesync-pr461-77e2f1f/review_pack/evidence/delta_surfaces_probe.cjs",
+        "/tmp/equinesync-pr461-77e2f1f/review_pack/evidence/delta_surfaces_fixture.json"
+      ]
+    ],
+    "outputs": [
+      "delta_contract_probe_primary.json",
+      "delta_producer_probe_primary.json",
+      "delta_surfaces_probe_primary.json"
+    ]
+  }
+}
