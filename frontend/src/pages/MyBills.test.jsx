@@ -17,7 +17,7 @@ test.each(["checking", "paid"])("return payment=%s only enables bounded reads fo
   try {
     let trainerReads = 0;
     const invoice = { id: "trainer-return", owner_id: "mixed", invoice_number: "Return", status: "open", total: 100, currency: "USD", items: [], financial_projection: { settlement_status: "processing", collectable: false, remaining_service_amount_cents: 10000 } };
-    api.get.mockImplementation(url => Promise.resolve({ data: url === "/billing/capabilities" ? { my_bills: false }
+    api.get.mockImplementation(url => Promise.resolve({ data: url === "/billing/capabilities" ? { my_bills: false, trainer_invoices: true }
       : url === "/billing/trainer-invoices" ? [{ ...invoice, status: ++trainerReads > 1 ? "paid" : "open" }] : [] }));
     render(<MemoryRouter initialEntries={[`/my-bills?payment=${payment}`]}><MyBills /></MemoryRouter>);
     await act(async () => {});
@@ -31,7 +31,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockUser = { id: "mixed", role: "barn_manager", barn_id: "barn", minor_status: "adult" };
   api.get.mockImplementation((url) => {
-    if (url === "/billing/capabilities") return Promise.resolve({ data: { my_bills: true, manage_invoices: true } });
+    if (url === "/billing/capabilities") return Promise.resolve({ data: { my_bills: true, manage_invoices: true, trainer_invoices: true } });
     if (url === "/billing/my-invoices") return Promise.resolve({ data: [{ id: "personal", status: "open", total: 50, due_date: "2099-01-01" }] });
     if (url.endsWith("payment-options")) return Promise.resolve({ data: { rails: [] } });
     return Promise.resolve({ data: [] });
@@ -47,6 +47,20 @@ test("staff personal page fetches only scoped personal invoice/provider/package 
   expect(paths).toEqual(expect.arrayContaining(["/billing/my-invoices", "/billing/my-provider-invoices", "/billing/my-package-purchases"]));
   expect(paths).not.toContain("/invoices");
   expect(paths).not.toContain("/provider-invoices");
+});
+
+test("an issuer without current trainer-payer eligibility does not make a doomed trainer invoice request", async () => {
+  mockUser = { id: "legacy-manager", role: "barn_manager", barn_id: "barn" };
+  api.get.mockImplementation(url => url === "/billing/capabilities"
+    ? Promise.resolve({ data: { manage_invoices: true, my_bills: false, trainer_invoices: false } })
+    : Promise.reject({ response: { status: 409, data: { detail: "The payer must confirm adult billing age eligibility and be available in this facility" } } }));
+  render(view());
+  expect(await screen.findByText("No current billing responsibility is available for this account.")).toBeInTheDocument();
+  await act(async () => {});
+  expect(api.get.mock.calls.map(([url]) => url)).not.toContain("/billing/trainer-invoices");
+  expect(screen.queryByText(/Trainer invoice status is unavailable/)).not.toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Manage invoices" })).toHaveAttribute("href", "/billing");
+  expect(api.post).not.toHaveBeenCalled();
 });
 
 test("adult acceptance is disabled until the exact responsibility is reviewed and checked", async () => {
@@ -177,7 +191,7 @@ test("confirmed billing eligibility opens authorized ordinary billing but does n
   mockUser = { id: "owner", role: "horse_owner", barn_id: "barn" };
   api.get.mockImplementation((url) => Promise.resolve({ data: url === "/billing/age-eligibility"
     ? { ...setupEligibility, status: "eligible", can_confirm: false, eligible: true, evidence_method: "self_declared" }
-    : url === "/billing/capabilities" ? { my_bills: true, trainer_agreements: false, historical_bills: false } : [] }));
+    : url === "/billing/capabilities" ? { my_bills: true, trainer_agreements: false, trainer_invoices: true, historical_bills: false } : [] }));
   render(view());
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/billing/trainer-invoices", expect.any(Object)));
   expect(screen.queryByRole("link", { name: "Trainer agreements" })).not.toBeInTheDocument();
