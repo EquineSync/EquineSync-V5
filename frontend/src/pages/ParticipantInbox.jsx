@@ -74,10 +74,13 @@ async function contextualDrafts(root, request) {
 }
 function Conversation({ root, barn, request }) {
   const [view, setView] = useState({ phase: "loading", data: null, error: "" });
+  const [reviewed, setReviewed] = useState([]);
+  const markReviewed = useCallback(identity => setReviewed(old => old.includes(identity) ? old : [...old, identity]), []);
   const [drafts, setDrafts] = useState([]), [draftError, setDraftError] = useState(""), [binding, setBinding] = useState(null), [epoch, setEpoch] = useState(0);
   const requestEpoch = useRef(0), heading = useRef(null);
   const load = useCallback(async () => {
     const generation = ++requestEpoch.current;
+    setReviewed([]);
     setView({ phase: "loading", data: null, error: "" });
     try {
       // Locate exact original reply bindings before requesting the final current
@@ -109,6 +112,7 @@ function Conversation({ root, barn, request }) {
   useEffect(() => { if (view.phase === "loaded") heading.current?.focus(); }, [view.phase]);
   const completed = () => { setBinding(null); setEpoch(n => n + 1); load(); };
   const current = view.phase === "loaded", dto = view.data;
+  const allCompletedReviewed = drafts.length > 0 && drafts.every(row => row.completed_reply === true && reviewed.includes(savedIdentity(row)));
   return <Card className="min-w-0" data-testid="participant-conversation">
     <Link to="/messaging" className="inline-flex min-h-11 items-center underline">Back to Messages</Link>
     {view.phase === "loading" && <p role="status">Checking current conversation…</p>}
@@ -126,17 +130,22 @@ function Conversation({ root, barn, request }) {
       {!binding && !drafts.length && !dto.capabilities.reply && <p>Replies are not available for this conversation. Reading it does not acknowledge or approve anything.</p>}
     </>}
     {binding && <ReplyEditor key={`${binding.record_id}:${binding.source_version}:${epoch}`} root={root} binding={binding} readCurrent={current}
-      canReply={current && !draftError && dto.capabilities.reply === true && dto.context_version === binding.source_version && dto.messages[dto.messages.length - 1].id === binding.record_id} onCompleted={completed} completedReply={binding.completed_reply === true} onNextReply={current && !draftError && dto.capabilities.reply ? () => { setBinding({ subject_id: root, record_id: dto.messages[dto.messages.length - 1].id, source_version: dto.context_version }); setEpoch(n => n + 1); } : null} />}
+      canReply={current && !draftError && dto.capabilities.reply === true && dto.context_version === binding.source_version && dto.messages[dto.messages.length - 1].id === binding.record_id} onCompleted={completed} onReviewed={markReviewed} onChooseOther={drafts.length > 1 ? () => setBinding(null) : null} completedReply={binding.completed_reply === true} onNextReply={allCompletedReviewed && current && !draftError && dto.capabilities.reply ? () => { setBinding({ subject_id: root, record_id: dto.messages[dto.messages.length - 1].id, source_version: dto.context_version }); setEpoch(n => n + 1); } : null} />}
   </Card>;
 }
-function ReplyEditor({ root, binding, readCurrent, canReply, onCompleted, completedReply, onNextReply }) {
+const savedIdentity = row => JSON.stringify([row.draft_id, row.record_id, row.source_version]);
+function ReplyEditor({ root, binding, readCurrent, canReply, onCompleted, completedReply, onNextReply, onReviewed, onChooseOther }) {
   const draft = useParticipantReply({ root, parent: binding.record_id, sourceVersion: binding.source_version, readCurrent, canReply, onCompleted });
+  const identity = savedIdentity(binding);
+  const completedCopyReviewed = completedReply && draft.recovery.ready && draft.recovery.completionReviewed && !draft.recovery.retainedCopies && !draft.pending && !draft.form.body && !draft.form.attachment_ids.length;
+  useEffect(() => { if (readCurrent && completedCopyReviewed) onReviewed(identity); }, [readCurrent, completedCopyReviewed, onReviewed, identity]);
   // Keep the editor instance/private pending identity during a same-root read,
   // but render no old private text until the fresh read has succeeded.
   if (!readCurrent) return null;
   return <form onSubmit={e => { e.preventDefault(); draft.submit(); }} className="space-y-3" data-testid="participant-reply-form">
     <h3 className="font-display text-xl">Reply</h3><RecoveryStatus recovery={draft.recovery} />
-    {completedReply && draft.recovery.ready && draft.recovery.completionReviewed && !draft.recovery.retainedCopies && !draft.pending && onNextReply && <><p>Your earlier reply is recorded. Its completed private copy has been checked on this device.</p><button type="button" className="btn-secondary min-h-11" onClick={onNextReply}>Start another reply</button></>}
+    {completedCopyReviewed && onNextReply && <><p>Your earlier reply is recorded. Its completed private copy has been checked on this device.</p><button type="button" className="btn-secondary min-h-11" onClick={onNextReply}>Start another reply</button></>}
+    {onChooseOther && <><p>Review every saved reply before starting another. Unfinished input remains private.</p><button type="button" className="btn-secondary min-h-11" onClick={() => draft.recovery.guardLocalLeave(onChooseOther)}>Review other saved replies</button></>}
     {draft.error && <p role="alert">{draft.error}</p>}
     {draft.recorded && <p role="status">Your reply is saved in this conversation.</p>}
     {!canReply && !draft.pending && <p>This saved reply needs current conversation review. It remains private; it has not been sent or moved to another message.</p>}
