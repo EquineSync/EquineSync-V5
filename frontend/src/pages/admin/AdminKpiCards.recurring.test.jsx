@@ -40,14 +40,15 @@ test("the headline is the USD actual subtotal and the card states the label", ()
 test("estimates, unknown facts, other currencies (both buckets), conditional value and population are disclosed", () => {
   render(<AdminKpiCards kpis={FULL} loading={false} error={null} />);
   const detail = screen.getByTestId("admin-kpi-mrr-detail");
-  expect(detail).toHaveTextContent("USD active (counted): 6 actual; estimated $91.66 (2, catalog list price, not in the headline); 2 at zero;");
+  expect(detail).toHaveTextContent("USD active (counted): 6 actual; estimated $91.66 (2, catalog list price, not in the headline).");
+  expect(screen.getByTestId("admin-kpi-mrr-all-currencies")).toHaveTextContent("All currencies and rows without a currency (subscription rows): active 2 at zero, 8 unknown; past-due 0 at zero, 0 unknown.");
   expect(screen.getByTestId("admin-kpi-mrr-unknown")).toHaveTextContent("8 unknown");
-  expect(detail).toHaveTextContent("USD past-due (separate): $99.99 actual (1); estimated $41.66 (1); 0 at zero; 0 unknown.");
+  expect(detail).toHaveTextContent("USD past-due (separate): $99.99 actual (1); estimated $41.66 (1).");
   expect(screen.getByTestId("admin-kpi-mrr-currencies")).toHaveTextContent("EUR: active €89.99 actual (1), est. €0.00 (0); past-due €0.00 actual (0), est. €0.00 (0)");
   expect(screen.getByTestId("admin-kpi-mrr-unknown-reasons")).toHaveTextContent("Unknown facts (8 across 8 subscriptions): discount_unknown 1, currency_missing 1, cycle_missing 1, cycle_unrecognised 1, plan_unknown 1, livemode_unknown 1, population_classified_unknown 1, population_no_evidence 1. Live mode: 25 live, 1 excluded, 1 unknown.");
   expect(screen.getByTestId("admin-kpi-mrr-conditional")).toHaveTextContent("Not counted (population or live mode unknown), value of rows whose population or live mode is unknown, by currency, bucket and basis; never summed into a subtotal: USD: active $299.97 actual (3), est. $0.00 (0); past-due $0.00 actual (0), est. $0.00 (0).");
   expect(detail).toHaveTextContent("Excluded: trialing 1, cancelled 1, other status 1, sandbox 1, test mode 0, population 2 (uat 1, synthetic 1).");
-  expect(screen.getByTestId("admin-kpi-mrr-population")).toHaveTextContent("Population coverage (billing workspaces): 23 classified customer, 2 excluded, 2 unknown (classified_unknown 1, no_evidence 1).");
+  expect(screen.getByTestId("admin-kpi-mrr-population")).toHaveTextContent("Population coverage (subscription rows, classified through each row's billing workspace; not a count of workspaces or customers): 23 billed to a classified customer, 2 excluded, 2 unknown (classified_unknown 1, no_evidence 1).");
 });
 
 test("an EUR-only past-due subscription is shown even when every USD figure is zero (R-461-06)", () => {
@@ -82,4 +83,18 @@ test("a genuine zero headline still shows its unknown count", () => {
   expect(screen.getByTestId("admin-kpi-mrr-value")).toHaveTextContent("$0.00");
   expect(screen.getByTestId("admin-kpi-mrr-unknown")).toHaveTextContent("3 unknown");
   expect(screen.queryByTestId("admin-kpi-mrr-currencies")).toBeNull();
+});
+
+test("count labels carry their grain: rows per workspace, zero and unknown across all currencies (R-461-D03)", () => {
+  // One workspace with two subscriptions; an EUR-only explicit zero; an EUR-only unknown discount; a row without a currency.
+  const grain = { ...SUMMARY, count_grain: "subscription rows", currencies: { usd: { active: block(9999, 1), past_due: block() } },
+    zero: { active: 1, past_due: 0 }, unknown: { active: 2, past_due: 0, reasons: { discount_unknown: 1, currency_missing: 1 } },
+    conditional_value: {}, population: { included: 4, excluded: 0, unknown: 0, not_evaluated: 0, unknown_reasons: {} } };
+  render(<AdminKpiCards kpis={{ ...FULL, mrr_cents: 9999, recurring_revenue: grain }} loading={false} error={null} />);
+  expect(screen.getByTestId("admin-kpi-mrr-population")).toHaveTextContent("Population coverage (subscription rows, classified through each row's billing workspace; not a count of workspaces or customers): 4 billed to a classified customer");
+  expect(screen.getByTestId("admin-kpi-mrr-population")).not.toHaveTextContent("(billing workspaces)");
+  expect(screen.getByTestId("admin-kpi-mrr-all-currencies")).toHaveTextContent("All currencies and rows without a currency (subscription rows): active 1 at zero, 2 unknown");
+  expect(screen.getByTestId("admin-kpi-mrr-detail")).toHaveTextContent("USD active (counted): 1 actual; estimated $0.00 (0, catalog list price, not in the headline).");
+  expect(screen.getByTestId("admin-kpi-mrr-detail")).not.toHaveTextContent("not in the headline); 1 at zero");
+  expect(screen.getByTestId("admin-kpi-mrr-unknown-reasons")).toHaveTextContent("discount_unknown 1, currency_missing 1");
 });

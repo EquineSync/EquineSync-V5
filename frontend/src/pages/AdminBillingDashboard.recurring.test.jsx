@@ -70,7 +70,7 @@ test("the headline tiles are the actual USD subtotals with their disclosures and
   renderPage();
   expect(await screen.findByTestId("metric-active-mrr-value")).toHaveTextContent("$175.65");
   expect(screen.getByTestId("metric-active-mrr")).toHaveTextContent("Active recurring (USD, actual)");
-  expect(screen.getByTestId("metric-active-mrr")).toHaveTextContent("2 actual · est. $49 (1, separate) · 1 zero · 2 unknown");
+  expect(screen.getByTestId("metric-active-mrr")).toHaveTextContent("USD: 2 actual · est. $49 (1, separate). All currencies (subscription rows): 1 zero · 2 unknown");
   expect(screen.getByTestId("metric-past-due-mrr-value")).toHaveTextContent("$20");
   expect(screen.getByTestId("metric-past-due-mrr")).toHaveTextContent("Past-due recurring (USD, actual)");
   expect(screen.queryByTestId("metric-committed-mrr")).toBeNull();
@@ -78,7 +78,7 @@ test("the headline tiles are the actual USD subtotals with their disclosures and
   expect(screen.getByTestId("admin-billing-recurring-label")).toHaveTextContent("Provisional — derived exclusions; classification incomplete");
   expect(detail).toHaveTextContent("Excluded: trialing 1, cancelled 1, other status 0, sandbox 0, test mode 0, population 1 (uat 1).");
   expect(detail).toHaveTextContent("Unknown facts: discount_unknown 1, livemode_unknown 1, population_no_evidence 1. Live mode: 4 live, 0 excluded, 1 unknown.");
-  expect(detail).toHaveTextContent("Population coverage (billing workspaces): 3 classified customer, 1 excluded, 1 unknown (no_evidence 1).");
+  expect(detail).toHaveTextContent("Population coverage (subscription rows, classified through each row's billing workspace; not a count of workspaces or customers): 3 billed to a classified customer, 1 excluded, 1 unknown (no_evidence 1).");
   expect(detail).toHaveTextContent("Other currencies, counted separately and never added to USD: EUR: active 89.99 EUR actual (1), est. 0.00 EUR (0); past-due 0.00 EUR actual (0), est. 0.00 EUR (0).");
   expect(detail).toHaveTextContent("Not counted (population or live mode unknown), value of rows whose population or live mode is unknown, by currency, bucket and basis; never summed into a subtotal: USD: active 49.00 USD actual (1), est. 0.00 USD (0); past-due 0.00 USD actual (0), est. 0.00 USD (0).");
 });
@@ -114,4 +114,20 @@ test("a missing summary leaves the tiles without a disclosure line rather than i
   renderPage();
   expect(await screen.findByTestId("metric-active-mrr-value")).toHaveTextContent("—");
   expect(screen.queryByTestId("admin-billing-recurring-detail")).toBeNull();
+});
+
+test("count labels carry their grain on the billing tiles and detail line (R-461-D03)", async () => {
+  const grain = { ...SUMMARY, currencies: { usd: { active: block(9999, 1), past_due: block() } }, zero: { active: 1, past_due: 0 },
+    unknown: { active: 2, past_due: 0, reasons: { discount_unknown: 1, currency_missing: 1 } }, conditional_value: {},
+    population: { included: 4, excluded: 0, unknown: 0, not_evaluated: 0, unknown_reasons: {} } };
+  api.get.mockImplementation(async (url) => {
+    if (url.startsWith("/admin/billing/overview")) return { data: { ...OVERVIEW, mrr: { ...OVERVIEW.mrr, active_monthly_cents: 9999, past_due_monthly_cents: 0 }, recurring_revenue: grain } };
+    if (url.startsWith("/admin/billing/subscriptions")) return { data: SUBS };
+    throw new Error(`unexpected ${url}`);
+  });
+  renderPage();
+  expect(await screen.findByTestId("metric-active-mrr")).toHaveTextContent("USD: 1 actual · est. $0 (0, separate). All currencies (subscription rows): 1 zero · 2 unknown");
+  const detail = screen.getByTestId("admin-billing-recurring-detail");
+  expect(detail).toHaveTextContent("Population coverage (subscription rows, classified through each row's billing workspace; not a count of workspaces or customers): 4 billed to a classified customer, 0 excluded, 0 unknown.");
+  expect(detail).toHaveTextContent("Unknown facts: discount_unknown 1, currency_missing 1.");
 });

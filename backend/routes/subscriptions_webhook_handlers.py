@@ -155,6 +155,19 @@ def _ts_to_iso(ts: Optional[int]) -> Optional[str]:
     return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
 
 
+def _ref_id(value: Any) -> Optional[str]:
+    """An expandable Stripe reference as its id string (R-461-D01): a str is
+    the id; an expanded object yields its ``id``; anything else is None. The
+    expanded object stays transient (discount evidence); it is never
+    persisted as an id."""
+    if isinstance(value, str):
+        return value or None
+    if isinstance(value, dict):
+        ident = value.get("id")
+        return ident if isinstance(ident, str) and ident else None
+    return None
+
+
 def _coupon_of(ref: Any) -> Any:
     """The coupon a Discount reference resolves to: the pinned API's
     ``source.coupon`` (2026-04-22.dahlia) or the older flat ``coupon``; a str
@@ -194,19 +207,24 @@ def _recurring_money_fields(obj: dict, *, now_ts: Optional[float] = None) -> dic
 
       currency                  items[0].price.currency (lower-cased)
       provider_livemode         obj.livemode when it is a boolean
-      recurring_discount_cents  established only when every discount scope was
-                                observed on the object (subscription-level
-                                ``discounts`` / legacy ``discount``; the single
-                                item's ``discounts``; the expanded customer's
-                                ``discount``), every reference is expanded to a
-                                coupon whose applicability to this price can be
-                                decided (``applies_to.products``), the
-                                subscription has one item at quantity 1, and at
+      recurring_discount_cents  established only when the effective discount
+                                scopes were observed on the object: the
+                                subscription-level ``discounts`` (or legacy
+                                ``discount``) and the single item's ``discounts``
+                                always; the expanded customer's ``discount`` only
+                                when the subscription carries no discount of its
+                                own (provider precedence: a customer discount is
+                                inherited, not a fallback); every effective
+                                reference is expanded to a coupon whose
+                                applicability to this price can be decided
+                                (``applies_to.products``), the subscription has
+                                one item at quantity 1, subscription-level and
+                                item-level discounts do not both exist, and at
                                 most one recurring coupon applies. 0 when no
-                                recurring coupon applies; **None** (unknown)
-                                otherwise, with the reason in the basis. Omitted
-                                entirely only when the object carries no discount
-                                keys at any scope (a minimal synthetic object).
+                                effective recurring coupon applies; **None**
+                                (unknown) otherwise, with the reason in the
+                                basis. Omitted entirely only when the object
+                                carries no discount keys at any scope.
       recurring_discount_basis  how the number was established.
       recurring_discount_end    ISO end of a repeating coupon that was applied
                                 (the contract re-evaluates expiry at read time,
@@ -254,38 +272,50 @@ def _recurring_money_fields(obj: dict, *, now_ts: Optional[float] = None) -> dic
         return unknown("quantity_unsupported")
     if item_state == "unobserved":
         return unknown("item_discounts_unobserved")
-    if cust_state == "unobserved":
-        return unknown("customer_discounts_unobserved")
+
+    # Provider precedence (R-461-D02): a customer-level discount is inherited
+    # only by a subscription that carries no discount of its own, at the
+    # subscription or item level. A subscription that carries one (whether or
+    # not it applies to this price) does not fall back to the customer's.
+    # Subscription-level and item-level discounts on the same (single) item
+    # stack; that combination is not valued here.
+    if sub_refs or item_refs:
+        if sub_refs and item_refs:
+            return unknown("stacked_scopes")
+        effective = [("subscription", r) for r in sub_refs] + [("item", r) for r in item_refs]
+    else:
+        if cust_state == "unobserved":
+            return unknown("customer_discounts_unobserved")
+        effective = [("customer", r) for r in cust_refs]
 
     product = price.get("product")
     product_id = product.get("id") if isinstance(product, dict) else (product if isinstance(product, str) else None)
     now = _time.time() if now_ts is None else now_ts
     applicable = []
-    for scope, refs in (("subscription", sub_refs), ("item", item_refs), ("customer", cust_refs)):
-        for ref in refs or []:
-            if not isinstance(ref, dict):
-                return unknown(f"{scope}_discount_unexpanded")
-            coupon = _coupon_of(ref)
-            if coupon is None or isinstance(coupon, str):
-                return unknown(f"{scope}_coupon_unexpanded")
-            if not isinstance(coupon, dict):
-                return unknown(f"{scope}_coupon_shape")
-            applies_to = coupon.get("applies_to")
-            if isinstance(applies_to, dict) and isinstance(applies_to.get("products"), list):
-                if product_id is None:
-                    return unknown(f"{scope}_product_unknown")
-                if product_id not in applies_to["products"]:
-                    continue  # restricted to other products: not applicable here
-            duration = coupon.get("duration")
-            end = ref.get("end")
-            if duration == "once":
+    for scope, ref in effective:
+        if not isinstance(ref, dict):
+            return unknown(f"{scope}_discount_unexpanded")
+        coupon = _coupon_of(ref)
+        if coupon is None or isinstance(coupon, str):
+            return unknown(f"{scope}_coupon_unexpanded")
+        if not isinstance(coupon, dict):
+            return unknown(f"{scope}_coupon_shape")
+        applies_to = coupon.get("applies_to")
+        if isinstance(applies_to, dict) and isinstance(applies_to.get("products"), list):
+            if product_id is None:
+                return unknown(f"{scope}_product_unknown")
+            if product_id not in applies_to["products"]:
+                continue  # restricted to other products: not applicable here
+        duration = coupon.get("duration")
+        end = ref.get("end")
+        if duration == "once":
+            continue
+        if duration == "repeating":
+            if isinstance(end, (int, float)) and not isinstance(end, bool) and end <= now:
                 continue
-            if duration == "repeating":
-                if isinstance(end, (int, float)) and not isinstance(end, bool) and end <= now:
-                    continue
-            elif duration != "forever":
-                return unknown(f"{scope}_duration_{duration}")
-            applicable.append((scope, coupon, end))
+        elif duration != "forever":
+            return unknown(f"{scope}_duration_{duration}")
+        applicable.append((scope, coupon, end))
 
     if not applicable:
         out["recurring_discount_cents"] = 0
@@ -633,8 +663,10 @@ def _safe_stripe_retrieve(retriever_fn):
 # 2026-04-22.dahlia: a Discount carries its coupon under ``source.coupon``).
 # A webhook payload expands nothing, so a resync through this retrieve is the
 # path that resolves discount evidence at every scope the producer reads:
-# subscription-level discounts, item-level discounts and the customer's
-# discount (each to its coupon, so product restrictions can be checked).
+# subscription-level discounts and the customer's discount (each to its coupon,
+# so product restrictions can be checked) and item-level discounts to the
+# Discount object only (its coupon stays an id: one level short of the
+# expansion depth, so an item-level discount remains unknown; F-P01F-2).
 SUBSCRIPTION_RETRIEVE_EXPAND = (
     "discounts.source.coupon",
     "items.data.discounts",
@@ -706,7 +738,7 @@ async def _h_checkout_session_completed(db, event):
         "owner_user_id": metadata.get("owner_user_id"),
         "plan_id": (plan or {}).get("id") or plan_tier_code,
         "plan_tier_code": plan_tier_code,
-        "stripe_customer_id": session.get("customer"),
+        "stripe_customer_id": _ref_id(session.get("customer")),
         "stripe_subscription_id": stripe_subscription_id,
         "stripe_price_id": price_id,
         "status": stripe_sub.get("status"),
@@ -770,7 +802,7 @@ async def _h_subscription_created(db, event):
     set_doc = {
         "barn_id": barn_id,
         "stripe_subscription_id": stripe_subscription_id,
-        "stripe_customer_id": obj.get("customer"),
+        "stripe_customer_id": _ref_id(obj.get("customer")),
         "stripe_price_id": price_id,
         "plan_tier_code": plan_tier_code,
         "status": obj.get("status"),
@@ -859,7 +891,7 @@ async def _h_subscription_updated(db, event):
         set_doc = {
             "barn_id": barn_id,
             "stripe_subscription_id": stripe_subscription_id,
-            "stripe_customer_id": obj.get("customer"),
+            "stripe_customer_id": _ref_id(obj.get("customer")),
             "stripe_price_id": new_price_id,
             "plan_id": (plan or {}).get("id") or plan_tier_code,
             "plan_tier_code": plan_tier_code,
@@ -910,7 +942,7 @@ async def _h_subscription_updated(db, event):
     set_doc = {
         "barn_id": barn_id,
         "stripe_subscription_id": stripe_subscription_id,
-        "stripe_customer_id": obj.get("customer"),
+        "stripe_customer_id": _ref_id(obj.get("customer")),
         "status": obj.get("status"),
         "current_period_start": _period_bounds(obj)[0],
         "current_period_end": _period_bounds(obj)[1],
@@ -1028,7 +1060,7 @@ async def _upsert_subscription_invoice(db, invoice_obj: dict, barn_id: str, *, e
         "barn_id": barn_id,
         "subscription_id": sub_id,
         "stripe_invoice_id": stripe_invoice_id,
-        "stripe_customer_id": invoice_obj.get("customer"),
+        "stripe_customer_id": _ref_id(invoice_obj.get("customer")),
         "amount_cents": invoice_obj.get("amount_due") or invoice_obj.get("amount_paid") or 0,
         "currency": invoice_obj.get("currency"),
         "status": invoice_obj.get("status"),
@@ -1129,7 +1161,7 @@ async def _h_invoice_payment_failed(db, event):
         "barn_id": barn_id,
         "subscription_id": _invoice_subscription_id(obj),
         "stripe_invoice_id": iid,
-        "stripe_customer_id": obj.get("customer"),
+        "stripe_customer_id": _ref_id(obj.get("customer")),
         "amount_cents": obj.get("amount_due") or 0,
         "currency": obj.get("currency"),
         "status": obj.get("status"),  # whatever Stripe says (often "open").

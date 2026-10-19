@@ -73,10 +73,13 @@ const RecurringDetail = ({ summary }) => {
     <div data-testid="admin-kpi-mrr-detail" className="mt-3 text-[11px] text-equinesync-graphite/60 space-y-0.5">
       <div data-testid="admin-kpi-mrr-label" className="font-medium text-equinesync-graphite/70">{summary.label}</div>
       <div>
-        USD active (counted): {usd.active?.actual_count ?? 0} actual; estimated {formatCurrencyCents(usd.active?.estimated_cents ?? 0, "usd")} ({usd.active?.estimated_count ?? 0}, catalog list price, not in the headline); {summary.zero?.active ?? 0} at zero; <span data-testid="admin-kpi-mrr-unknown">{unknown.active ?? 0} unknown</span>.
+        USD active (counted): {usd.active?.actual_count ?? 0} actual; estimated {formatCurrencyCents(usd.active?.estimated_cents ?? 0, "usd")} ({usd.active?.estimated_count ?? 0}, catalog list price, not in the headline).
       </div>
       <div>
-        USD past-due (separate): {formatCurrencyCents(usd.past_due?.actual_cents ?? 0, "usd")} actual ({usd.past_due?.actual_count ?? 0}); estimated {formatCurrencyCents(usd.past_due?.estimated_cents ?? 0, "usd")} ({usd.past_due?.estimated_count ?? 0}); {summary.zero?.past_due ?? 0} at zero; {unknown.past_due ?? 0} unknown.
+        USD past-due (separate): {formatCurrencyCents(usd.past_due?.actual_cents ?? 0, "usd")} actual ({usd.past_due?.actual_count ?? 0}); estimated {formatCurrencyCents(usd.past_due?.estimated_cents ?? 0, "usd")} ({usd.past_due?.estimated_count ?? 0}).
+      </div>
+      <div data-testid="admin-kpi-mrr-all-currencies">
+        All currencies and rows without a currency (subscription rows): active {summary.zero?.active ?? 0} at zero, <span data-testid="admin-kpi-mrr-unknown">{unknown.active ?? 0} unknown</span>; past-due {summary.zero?.past_due ?? 0} at zero, {unknown.past_due ?? 0} unknown.
       </div>
       {others.length > 0 && (
         <div data-testid="admin-kpi-mrr-currencies">
@@ -95,7 +98,7 @@ const RecurringDetail = ({ summary }) => {
         Excluded: trialing {excluded.trialing ?? 0}, cancelled {excluded.cancelled ?? 0}, other status {sumValues(excluded.other_status)}, sandbox {excluded.sandbox ?? 0}, test mode {excluded.test_mode ?? 0}, population {sumValues(excluded.population)}{reasonList(excluded.population) ? ` (${reasonList(excluded.population)})` : ""}.
       </div>
       <div data-testid="admin-kpi-mrr-population">
-        Population coverage (billing workspaces): {population.included ?? 0} classified customer, {population.excluded ?? 0} excluded, {population.unknown ?? 0} unknown{reasonList(population.unknown_reasons) ? ` (${reasonList(population.unknown_reasons)})` : ""}.
+        Population coverage (subscription rows, classified through each row's billing workspace; not a count of workspaces or customers): {population.included ?? 0} billed to a classified customer, {population.excluded ?? 0} excluded, {population.unknown ?? 0} unknown{reasonList(population.unknown_reasons) ? ` (${reasonList(population.unknown_reasons)})` : ""}.
       </div>
     </div>
   );

@@ -51,6 +51,8 @@ from core.billing_provisioning import CATALOG_CURRENCY, CYCLE_MONTHS, CYCLE_PRIC
 CONTRACT_VERSION = ("D-06 (accepted with amendments 15 Oct 2026); population per D-01c (18 Oct 2026); "
                     "R-461 corrections 19 Oct 2026")
 PROVISIONAL_LABEL = "Provisional — derived exclusions; classification incomplete"
+COUNT_GRAIN = ("subscription rows; population classified through each row's billing workspace; "
+               "zero and unknown counts span all currencies and rows without a currency")
 CONDITIONAL_LABEL = ("value of rows whose population or live mode is unknown, by currency, bucket and basis; "
                      "never summed into a subtotal")
 
@@ -360,6 +362,11 @@ def summarise(rows: Iterable[Mapping[str, Any]]) -> Dict[str, Any]:
     return {
         "contract": CONTRACT_VERSION,
         "label": PROVISIONAL_LABEL,
+        # R-461-D03: every count in this summary is a count of subscription
+        # rows (population is resolved through each row's billing workspace;
+        # one workspace with two subscriptions counts twice), and `zero` /
+        # `unknown` span every currency and rows without one.
+        "count_grain": COUNT_GRAIN,
         "subscriptions_total": total,
         "currencies": currencies,
         "zero": zero,

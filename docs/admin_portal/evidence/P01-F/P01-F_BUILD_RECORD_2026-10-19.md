@@ -11,7 +11,7 @@ Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptanc
 | `routes/admin_portal/reports.py` `_by_tier` | grouped by `$tier`, a field no subscription writer sets (every writer uses `plan_tier_code`) |
 | the Stripe projection (`routes/subscriptions_webhook_handlers.py`) | wrote no `currency`, no discount information and no live-mode evidence on a subscription row, so the policy's "missing is unknown" rules had nothing to read |
 
-## Change set
+## Change set (historical: as built at `d403303`; superseded where the "Codex R-461 corrections" and "Codex R-461-D corrections" sections below say so, in particular the 75,481 / 7 totals, the 53-case count, the `derive_population` owner read and the single `discounts` expansion)
 
 | File | Change |
 |---|---|
@@ -32,7 +32,7 @@ Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptanc
 | `frontend/src/pages/admin/AdminKpiCards.recurring.test.jsx`, `frontend/src/pages/AdminBillingDashboard.recurring.test.jsx` (new) | 4 + 3 cases |
 | `docs/admin_portal/reviews/codex_pr458_approval_ff06aa1_2026-10-19/` | the #458 approval pack stored byte-for-byte from the reviewer's resident copy (13 / 13 checksums; `REVIEW.md` identical to the delivered markdown) |
 
-## Acceptance → tests (local, 19 Oct 2026)
+## Acceptance → tests (historical: local runs at `d403303`; current counts are in the correction sections below)
 
 | Run | Command | Result |
 |---|---|---|
@@ -59,6 +59,17 @@ Not run here: the whole backend non-live set under the known-failure gate (CI), 
 | N-461-01 (advisory) stale discount after expiry | the producer records `recurring_discount_end`; the contract treats a stored discount past its end as no longer applying at read time | RR-N, PR-5, PR-RS |
 
 Local results after the corrections (19 Oct): `test_recurring_revenue_p01f.py` **64 passed**; P01-F + P01-G + six-month + store source model + Directive 23 in one run **132 passed**; admin frontend suites **103 passed** (new cases 6 + 4); guards and the live-API suites re-run as listed below.
+
+## Codex R-461-D corrections (delta REWORK at `77e2f1f`, 19 Oct 2026)
+
+| Finding | Correction | Regression |
+|---|---|---|
+| R-461-D01 expanded customer persisted as the customer id | `_ref_id` normalises every expandable reference to its id string at all seven `stripe_customer_id` writes; the expanded object stays transient | PR-RS (id persisted, no field leak), PR-D01 (string and expanded inputs on the existing-row, bootstrap and created paths; real account synchronisation; string-id lookup; billing detail renders after the resync) |
+| R-461-D02 customer discount applied despite a subscription discount | provider precedence before applicability: the customer scope is effective only when the subscription carries no discount of its own; subscription + item on the one item is `stacked_scopes` (unknown) | PR-17, PR-8 corrected |
+| R-461-D03 count labels at the wrong grain | population coverage labelled as subscription rows classified through the billing workspace; zero / unknown moved to an all-currencies disclosure; `count_grain` on the summary | RR-C; KPI and billing grain-label cases |
+| N-461-D01 | fixtures half-even counterexample 65,481; the d403303 sections above marked historical; stale comments corrected; F-P01F-4 reworded | — |
+
+Local results after the D corrections (19 Oct): `test_recurring_revenue_p01f.py` **67 passed**; P01-F + P01-G + six-month + store source model + Directive 23 in one run **135 passed**; the two P01-F frontend suites **12 passed** (7 + 5); guards and the live-API suites re-run as recorded in the handoff.
 
 ## What the numbers mean
 

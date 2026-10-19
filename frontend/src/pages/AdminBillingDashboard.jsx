@@ -325,7 +325,7 @@ function recurringSubtext(summary, bucket) {
   const usd = summary.currencies?.usd?.[bucket] || {};
   const unknown = summary.unknown?.[bucket] ?? 0;
   const zero = summary.zero?.[bucket] ?? 0;
-  return `${usd.actual_count ?? 0} actual · est. ${formatCents(usd.estimated_cents ?? 0)} (${usd.estimated_count ?? 0}, separate) · ${zero} zero · ${unknown} unknown`;
+  return `USD: ${usd.actual_count ?? 0} actual · est. ${formatCents(usd.estimated_cents ?? 0)} (${usd.estimated_count ?? 0}, separate). All currencies (subscription rows): ${zero} zero · ${unknown} unknown`;
 }
 
 const sumValues = (obj) => Object.values(obj || {}).reduce((a, b) => a + b, 0);
@@ -355,7 +355,7 @@ function recurringCoverage(summary) {
   const condText = cond.length
     ? ` Not counted (population or live mode unknown), ${summary.conditional_label}: ${cond.map((c) => currencyBlocks(c, summary.conditional_value[c])).join(". ")}.`
     : "";
-  return `Excluded: trialing ${ex.trialing ?? 0}, cancelled ${ex.cancelled ?? 0}, other status ${sumValues(ex.other_status)}, sandbox ${ex.sandbox ?? 0}, test mode ${ex.test_mode ?? 0}, population ${sumValues(ex.population)}${reasonList(ex.population) ? ` (${reasonList(ex.population)})` : ""}. Unknown facts: ${reasonList(unknown.reasons) || "none"}. Live mode: ${live.live ?? 0} live, ${live.excluded ?? 0} excluded, ${live.unknown ?? 0} unknown. Population coverage (billing workspaces): ${pop.included ?? 0} classified customer, ${pop.excluded ?? 0} excluded, ${pop.unknown ?? 0} unknown${reasonList(pop.unknown_reasons) ? ` (${reasonList(pop.unknown_reasons)})` : ""}.${otherText}${condText}`;
+  return `Excluded: trialing ${ex.trialing ?? 0}, cancelled ${ex.cancelled ?? 0}, other status ${sumValues(ex.other_status)}, sandbox ${ex.sandbox ?? 0}, test mode ${ex.test_mode ?? 0}, population ${sumValues(ex.population)}${reasonList(ex.population) ? ` (${reasonList(ex.population)})` : ""}. Unknown facts: ${reasonList(unknown.reasons) || "none"}. Live mode: ${live.live ?? 0} live, ${live.excluded ?? 0} excluded, ${live.unknown ?? 0} unknown. Population coverage (subscription rows, classified through each row's billing workspace; not a count of workspaces or customers): ${pop.included ?? 0} billed to a classified customer, ${pop.excluded ?? 0} excluded, ${pop.unknown ?? 0} unknown${reasonList(pop.unknown_reasons) ? ` (${reasonList(pop.unknown_reasons)})` : ""}.${otherText}${condText}`;
 }
 
 function MetricCard({ label, value, subtext, testid }) {

@@ -212,9 +212,9 @@ def build_router(*, db, get_current_user):
         # in addition to amount_cents because MRR falls back to the plan
         # catalog when amount_cents is absent (which is the production
         # default — 15.B handlers don't write amount_cents).
-        # P01-F (D-06): one projection (the contract's) and one calculation
-        # shared with the portal KPI. Population is derived per row from the
-        # owner and workspace (D-01c near-term rule).
+        # P01-F (D-06): one calculation shared with the portal KPI. Population
+        # is resolved per row from its billing workspace (D-01c near-term rule,
+        # R-461-02); the purchaser is not read.
         # R-461-07: the inventory is exhausted, never a capped first page.
         subs = await load_subscriptions(db)
         recurring, _rows = await compute_recurring_revenue(db, subs=subs, plans_by_tier=plans_by_tier)

@@ -154,6 +154,7 @@ def _block(a=0, ac=0, e=0, ec=0):
 EXPECTED_SUMMARY = {
     "contract": rr.CONTRACT_VERSION,
     "label": LABEL,
+    "count_grain": rr.COUNT_GRAIN,
     "subscriptions_total": 27,
     "currencies": {
         "usd": {"active": _block(65482, 6, 9166, 2), "past_due": _block(9999, 1, 4166, 1)},
@@ -360,6 +361,20 @@ def test_rr_g_three_directions_through_the_loader():
 # ---------------------------------------------------------------------------
 # RR-X: independent uncertainties (R-461-05)
 # ---------------------------------------------------------------------------
+
+def test_rr_c_counts_are_per_subscription_row_and_span_all_currencies():
+    """R-461-D03: one workspace with two subscriptions counts twice in population
+    coverage; zero and unknown counts include non-USD and currency-less rows."""
+    db = _db_with(subs=[_row("A"), _row("B", amount_cents=0, currency="eur", recurring_discount_cents=_ABSENT),
+                        _row("C", currency="eur", recurring_discount_cents=_ABSENT), _row("D", currency=_ABSENT)],
+                  barns=[{"id": "FX-B-1", "population": "customer"}])
+    summary, rows = asyncio.run(rr.compute_recurring_revenue(db, now=NOW))
+    assert summary["count_grain"] == rr.COUNT_GRAIN
+    assert summary["population"]["included"] == 4, "subscription rows, not workspaces (one workspace here)"
+    assert summary["zero"] == {"active": 1, "past_due": 0}, "the EUR zero counts although no USD row is zero"
+    assert summary["unknown"] == {"active": 2, "past_due": 0, "reasons": {"discount_unknown": 1, "currency_missing": 1}}
+    assert summary["currencies"]["usd"]["active"]["actual_count"] == 1 and "eur" not in summary["currencies"]
+
 
 def test_rr_x_unknown_population_does_not_hide_other_unknowns_or_merge_buckets():
     unknown_ws = {"id": "u", "population": "unknown"}
@@ -634,9 +649,37 @@ def test_pr_7_unexpanded_references_are_unknown():
 def test_pr_8_stacked_applicable_coupons_are_unknown():
     out = _fields(_obj(discounts=[_disc(_coupon(percent_off=10)), _disc(_coupon(percent_off=10), id="di_2")]))
     assert out["recurring_discount_cents"] is None and out["recurring_discount_basis"] == "unknown:stacked"
-    customer = {"id": "cus_1", "discount": _disc(_coupon(percent_off=5))}
-    out = _fields(_obj(discounts=[_disc(_coupon(percent_off=10))], customer=customer))
-    assert out["recurring_discount_basis"] == "unknown:stacked"
+    # Subscription-level and item-level discounts on the one item stack: not valued here.
+    out = _fields(_obj(discounts=[_disc(_coupon(percent_off=10))],
+                       item_discounts=[_disc(_coupon(percent_off=10), id="di_item")]))
+    assert out["recurring_discount_basis"] == "unknown:stacked_scopes"
+
+
+def test_pr_17_customer_discount_is_inherited_only_without_a_subscription_discount():
+    """R-461-D02: provider precedence before applicability."""
+    customer20 = {"id": "cus_1", "object": "customer", "discount": _disc(_coupon(percent_off=20), id="di_cust")}
+    # Control: no subscription or item discount → the customer's applies.
+    out = _fields(_obj(customer=customer20, unit_amount=10000))
+    assert out["recurring_discount_cents"] == 2000 and out["recurring_discount_basis"] == "coupon:forever:customer"
+    # A subscription discount overrides the customer's (10 %, not 20 % and not 30 %).
+    out = _fields(_obj(discounts=[_disc(_coupon(percent_off=10))], customer=customer20, unit_amount=10000))
+    assert out["recurring_discount_cents"] == 1000 and out["recurring_discount_basis"] == "coupon:forever:subscription"
+    # Codex's case: a subscription coupon restricted to another product still overrides; net is the full 10,000.
+    other = _coupon(applies_to={"products": ["prod_other"]})
+    out = _fields(_obj(discounts=[_disc(other)], customer=customer20, unit_amount=10000))
+    assert out["recurring_discount_cents"] == 0 and out["recurring_discount_basis"] == "none"
+    row = {"status": "active", "billing_cycle": "monthly", "amount_cents": 10000, "provider_livemode": True, **out}
+    pop = {"state": "included", "basis": "classified", "kind": "customer"}
+    assert rr.classify_subscription(row, population=pop, now=NOW)["monthly_equivalent_cents"] == 10000
+    # An item-level discount likewise overrides the customer's.
+    out = _fields(_obj(item_discounts=[_disc(_coupon(percent_off=10), id="di_item")], customer=customer20,
+                       unit_amount=10000))
+    assert out["recurring_discount_cents"] == 1000 and out["recurring_discount_basis"] == "coupon:forever:item"
+    # With a subscription discount present the customer scope need not be observed.
+    out = _fields(_obj(discounts=[_disc(_coupon(percent_off=10))], customer="cus_1", unit_amount=10000))
+    assert out["recurring_discount_cents"] == 1000
+    # Without one, an unobserved customer scope is still unknown.
+    assert _fields(_obj(customer="cus_1"))["recurring_discount_basis"] == "unknown:customer_discounts_unobserved"
 
 
 def test_pr_9_amount_off_in_another_currency_is_unknown():
@@ -755,6 +798,53 @@ def test_pr_h_subscription_updated_writes_the_fields_on_the_row(monkeypatch):
     assert rr.classify_subscription(row, population=pop, now=NOW)["unknown_reasons"] == ["discount_unknown"]
 
 
+def test_pr_d01_expanded_customer_is_persisted_as_its_id_on_every_path(monkeypatch):
+    """R-461-D01: string and expanded Customer inputs, existing-row and bootstrap
+    paths, real account synchronisation, string-id lookup and billing detail
+    after a resync."""
+    from core import subscription_records
+    db = _RichDB()
+    db.barns.rows.append({"id": "b1", "name": "Barn", "population": "customer"})
+    db.plans.rows.append({"id": "starter_barn", "tier_code": "starter_barn", "monthly_price_cents": 6999,
+                          "feature_limits": {"horses": 25}})
+    monkeypatch.setattr(producer, "sync_dunning_state", _quiet_async({}))
+    # Existing row, expanded customer through the real resync and real account sync.
+    _local_row(db, amount=6999)
+    fake = _FakeStripe(_obj(id="sub_test_h", customer=dict(EXPANDED_CUSTOMER), unit_amount=6999))
+    monkeypatch.setattr(producer, "stripe_client", lambda *a, **k: fake)
+    asyncio.run(producer.resync_subscription_from_stripe(db, "sub_test_h"))
+    row = db.subscriptions.rows[0]
+    assert row["stripe_customer_id"] == "cus_expanded" and row["recurring_discount_cents"] == 0
+    assert asyncio.run(db.subscriptions.find_one({"stripe_customer_id": "cus_expanded"}))["id"] == "sub_test_h"
+    for acct in db.account_subscriptions.rows:
+        assert acct.get("stripe_customer_id") in (None, "cus_expanded"), acct
+    assert "SENTINEL" not in repr(db.account_subscriptions.rows) + repr(db.subscriptions.rows)
+    # Bootstrap (no local row) with an expanded customer; and a string customer on the existing path.
+    boot = _obj(id="sub_test_boot", customer=dict(EXPANDED_CUSTOMER), unit_amount=6999,
+                metadata={"barn_id": "b1", "plan_tier_code": "starter_barn", "billing_cycle": "monthly"})
+    asyncio.run(producer._h_subscription_updated(db, {"type": "customer.subscription.updated", "data": {"object": boot}}))
+    boot_row = next(r for r in db.subscriptions.rows if r["stripe_subscription_id"] == "sub_test_boot")
+    assert boot_row["stripe_customer_id"] == "cus_expanded"
+    plain = _obj(id="sub_test_h", customer="cus_plain", unit_amount=6999)
+    asyncio.run(producer._h_subscription_updated(db, {"type": "customer.subscription.updated", "data": {"object": plain}}))
+    assert db.subscriptions.rows[0]["stripe_customer_id"] == "cus_plain"
+    created = _obj(id="sub_test_created", customer=dict(EXPANDED_CUSTOMER), unit_amount=6999,
+                   metadata={"barn_id": "b1", "plan_tier_code": "starter_barn", "billing_cycle": "monthly"})
+    asyncio.run(producer._h_subscription_created(db, {"type": "customer.subscription.created", "data": {"object": created}}))
+    assert next(r for r in db.subscriptions.rows if r["stripe_subscription_id"] == "sub_test_created")["stripe_customer_id"] == "cus_expanded"
+    # Billing detail after the resync renders (the customer id joins the event-id set as a string).
+    db.subscriptions.rows[0]["stripe_customer_id"] = "cus_expanded"
+    r = _billing_client(db).get("/api/admin/billing/subscriptions/sub_test_h")
+    assert r.status_code == 200, r.text
+    assert "SENTINEL" not in r.text
+
+
+def _quiet_async(result):
+    async def _noop(*a, **k):
+        return result
+    return _noop
+
+
 class _FakeStripe:
     """The pinned client's shape: ``client.v1.subscriptions.retrieve(id, params=...)``."""
 
@@ -773,16 +863,23 @@ class _FakeStripe:
         self.v1 = _V1()
 
 
+EXPANDED_CUSTOMER = {"id": "cus_expanded", "object": "customer", "email": "owner@fixtures.equinesync.invalid",
+                     "metadata": {"note": "SENTINEL-customer-metadata-DO-NOT-PERSIST"}, "discount": None}
+
+
 def test_pr_rs_resync_resolves_the_pinned_shape_with_the_declared_expansions(monkeypatch):
     _quiet_sync(monkeypatch)
     db = _RichDB()
     _local_row(db, amount=10000)
     disc = _disc(_coupon(duration="repeating", duration_in_months=6, percent_off=None, amount_off=2000, currency="usd"),
                  end=int(NOW_TS) + 86400)
-    obj = _obj(id="sub_test_h", discounts=[disc], unit_amount=10000)
+    obj = _obj(id="sub_test_h", discounts=[disc], customer=dict(EXPANDED_CUSTOMER), unit_amount=10000)
     fake = _FakeStripe(obj)
     monkeypatch.setattr(producer, "stripe_client", lambda *a, **k: fake)
     out = asyncio.run(producer.resync_subscription_from_stripe(db, "sub_test_h"))
+    # R-461-D01: the expanded customer is persisted as its id, never as the object.
+    assert db.subscriptions.rows[0]["stripe_customer_id"] == "cus_expanded"
+    assert "SENTINEL" not in repr(db.subscriptions.rows[0])
     assert fake.calls == [("sub_test_h", {"expand": list(producer.SUBSCRIPTION_RETRIEVE_EXPAND)})]
     assert producer.SUBSCRIPTION_RETRIEVE_EXPAND == (
         "discounts.source.coupon", "items.data.discounts", "customer.discount.source.coupon")

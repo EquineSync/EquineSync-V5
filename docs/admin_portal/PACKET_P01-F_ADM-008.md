@@ -9,7 +9,9 @@ Status: BUILT 19 Oct 2026 on a branch from main 1639dfb, second in the Founder's
   (accepted with amendments 15 Oct 2026) and D-01 / D-01b / D-01c (accepted
   18 Oct 2026); implementation authority only. Codex REWORK R-461-01..07 and
   advisory N-461-01 (19 Oct, at d403303) applied the same day (section "Codex
-  R-461 corrections" below); awaiting Codex delta review; auto-merge off. Not
+  R-461 corrections" below); Codex delta REWORK R-461-D01..D03 and notes
+  N-461-D01 (at 77e2f1f) applied the same day (section "Codex R-461-D
+  corrections" below); awaiting Codex delta review; auto-merge off. Not
   Founder acceptance, not ADM-008 completion, not APG-01 closure, not a
   staging or production action, not a backfill.
   Packet row: APG-00_FIXTURES.md §3 (P01-F, medium / money).
@@ -179,8 +181,44 @@ Codex R-461 corrections (REWORK at d403303, 19 Oct 2026; applied the same day):
     its end no longer applies, without a new projection). Regressions: RR-N,
     PR-5, PR-RS.
 
+Codex R-461-D corrections (delta REWORK at 77e2f1f, 19 Oct 2026; applied the same day):
+  R-461-D01 The resync's expanded customer object was written into
+    stripe_customer_id (and propagated to account_subscriptions), breaking the
+    string-id lookup and the billing detail route. _ref_id normalises every
+    expandable reference to its id string at the persistence sites (checkout,
+    created, updated in both branches, the invoice and payment-intent
+    mirrors); the expanded object stays transient as discount evidence.
+    Regressions: PR-RS (the id persisted, no customer field leaks), PR-D01
+    (string and expanded inputs; existing-row, bootstrap and created paths;
+    real account synchronisation; string-id lookup; billing detail 200 after
+    the resync).
+  R-461-D02 A customer-level discount is inherited only by a subscription
+    that carries no discount of its own (subscription-level or item-level);
+    precedence is decided before applicability, so a subscription coupon
+    restricted to another product yields net = full price, not the customer's
+    coupon. Subscription-level and item-level discounts on the one item stack
+    and stay unknown (stacked_scopes). Regressions: PR-17 (inheritance
+    control; subscription overrides customer; the inapplicable-coupon case
+    nets 10,000; item overrides customer; customer scope not needed when a
+    subscription discount exists), PR-8 corrected (subscription + customer is
+    precedence, not stacking).
+  R-461-D03 Count labels state their grain: population coverage counts
+    subscription rows classified through each row's billing workspace (not
+    workspaces or customers); zero and unknown counts are shown under an
+    "all currencies and rows without a currency" disclosure, not under the
+    USD lines; the summary carries count_grain. Regressions: RR-C (two
+    subscriptions on one workspace count twice; an EUR zero and an EUR
+    unknown discount and a currency-less row are counted), both surfaces'
+    grain-label cases (one workspace with several subscriptions, EUR-only
+    zero, EUR-only unknown discount, missing currency).
+  N-461-D01 The half-even counterexample corrected to 65,481; the build
+    record's d403303 sections marked historical; the stale owner-and-
+    workspace comment and the "each to its coupon" comment corrected;
+    F-P01F-4 distinguishes removing an applied discount from deleting the
+    coupon definition.
+
 Acceptance cases → tests:
-  backend/tests/test_recurring_revenue_p01f.py (64 collected, 64 passed
+  backend/tests/test_recurring_revenue_p01f.py (67 collected, 67 passed
     locally; EX-1 / EX-2 on local Mongo, skipped where Mongo is unreachable
     and failing in CI by conftest's rule): RR-1..RR-27 per-fixture verdict
     (disposition, basis, value, currency, reasons; population for the
@@ -198,10 +236,13 @@ Acceptance cases → tests:
     scope empty / unobserved scopes / both API shapes / repeating with end /
     once / unexpanded / stacked / other currency / legacy id / live mode and
     currency / item scope / product restriction / quantity and items /
-    customer scope / the contract's reading); PR-H subscription.updated
-    (webhook shape → unknown; observed → established; later unexpanded →
-    null); PR-RS the resync path with the declared expansions; EX-1 / EX-2
-    real-database exclusion; EX-3 refusal; EX-4 purchaser independence.
+    customer scope / the contract's reading / provider precedence PR-17);
+    PR-H subscription.updated (webhook shape → unknown; observed →
+    established; later unexpanded → null); PR-RS the resync path with the
+    declared expansions and the customer persisted as its id; PR-D01 the
+    expanded customer on every write path, account synchronisation, lookup
+    and billing detail; RR-C count grain; EX-1 / EX-2 real-database
+    exclusion; EX-3 refusal; EX-4 purchaser independence.
   backend/tests/test_admin_portal_observed_vs_zero_p01g.py: OZ-1's fixture
     row carries the contract's evidence and bills a classified workspace;
     OZ-3 fails the contract's find (not an aggregation) and still gets null,
@@ -217,10 +258,9 @@ Acceptance cases → tests:
     (19 Oct, before and after the R-461 corrections). The rest of that file
     fails locally on the same gate for its barn-role user, as before this
     packet.
-  Frontend (Jest, CI command): AdminKpiCards.recurring.test.jsx 6 passed;
+  Frontend (Jest, CI command): AdminKpiCards.recurring.test.jsx 7 passed;
     AdminKpiCards.unavailable.test.jsx 4 passed (unchanged);
-    AdminBillingDashboard.recurring.test.jsx 4 passed; the admin page suites
-    103 passed in one run.
+    AdminBillingDashboard.recurring.test.jsx 5 passed.
   Live-API suites run locally against uvicorn on local Mongo (19 Oct):
     test_admin_portal_admin7a (shapes), test_subscriptions_15b (webhook
     handlers incl. the producer change), test_directive23_webhook_resolution,
@@ -245,9 +285,12 @@ Limitations recorded:
   F-P01F-3 Every subscription written before this packet lacks currency,
     discount and live-mode evidence and is therefore reported unknown in
     production until re-projected. No backfill is performed here.
-  F-P01F-4 Discount validity is re-evaluated from the recorded end only; a
-    coupon deleted or detached at Stripe without a subscription event is not
-    seen until the next projection (N-461-01 freshness boundary).
+  F-P01F-4 Discount validity is re-evaluated from the recorded end only. An
+    applied discount that is removed or changed at Stripe without a
+    subscription event (the subscription object changes, but no event
+    reached the handler) is not seen until the next projection; deleting the
+    coupon definition does not remove an already-applied discount and needs
+    no re-projection (N-461-01 freshness boundary).
   The real-database harness cannot simulate an eligible customer (D-01c
     forbids the override); eligibility arithmetic is proven in-process.
   No staging capture in this packet: the surfaces' behaviour on real rows
