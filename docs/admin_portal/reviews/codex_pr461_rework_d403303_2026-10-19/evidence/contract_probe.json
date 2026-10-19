@@ -1,0 +1,393 @@
+{
+  "customer_person_founder_workspace": {
+    "population": {
+      "basis": "classified",
+      "kind": "customer",
+      "state": "included"
+    },
+    "row": {
+      "basis": "actual",
+      "bucket": "active",
+      "currency": "usd",
+      "disposition": "counted",
+      "monthly_equivalent_cents": 9999,
+      "population": {
+        "basis": "classified",
+        "kind": "customer",
+        "state": "included"
+      },
+      "status": "active",
+      "subscription_id": "synthetic-review-only",
+      "unknown_reasons": []
+    },
+    "summary": {
+      "contract": "D-06 (accepted with amendments 15 Oct 2026); population per D-01c (18 Oct 2026)",
+      "currencies": {
+        "usd": {
+          "active": {
+            "actual_cents": 9999,
+            "actual_count": 1,
+            "estimated_cents": 0,
+            "estimated_count": 0
+          },
+          "past_due": {
+            "actual_cents": 0,
+            "actual_count": 0,
+            "estimated_cents": 0,
+            "estimated_count": 0
+          }
+        }
+      },
+      "excluded": {
+        "cancelled": 0,
+        "other_status": {},
+        "population": {},
+        "sandbox": 0,
+        "test_mode": 0,
+        "trialing": 0
+      },
+      "label": "Provisional \u2014 derived exclusions; classification incomplete",
+      "population": {
+        "excluded": 0,
+        "included_classified": 1,
+        "included_derived": 0,
+        "not_evaluated": 0,
+        "unknown": 0
+      },
+      "population_unknown_value": {},
+      "subscriptions_total": 1,
+      "unknown": {
+        "active": 0,
+        "past_due": 0,
+        "reasons": {}
+      },
+      "zero": {
+        "active": 0,
+        "past_due": 0
+      }
+    }
+  },
+  "customer_subscription_founder_workspace": {
+    "population": {
+      "basis": "classified",
+      "kind": "customer",
+      "state": "included"
+    },
+    "row": {
+      "basis": "actual",
+      "bucket": "active",
+      "currency": "usd",
+      "disposition": "counted",
+      "monthly_equivalent_cents": 9999,
+      "population": {
+        "basis": "classified",
+        "kind": "customer",
+        "state": "included"
+      },
+      "status": "active",
+      "subscription_id": "synthetic-review-only",
+      "unknown_reasons": []
+    },
+    "summary": {
+      "contract": "D-06 (accepted with amendments 15 Oct 2026); population per D-01c (18 Oct 2026)",
+      "currencies": {
+        "usd": {
+          "active": {
+            "actual_cents": 9999,
+            "actual_count": 1,
+            "estimated_cents": 0,
+            "estimated_count": 0
+          },
+          "past_due": {
+            "actual_cents": 0,
+            "actual_count": 0,
+            "estimated_cents": 0,
+            "estimated_count": 0
+          }
+        }
+      },
+      "excluded": {
+        "cancelled": 0,
+        "other_status": {},
+        "population": {},
+        "sandbox": 0,
+        "test_mode": 0,
+        "trialing": 0
+      },
+      "label": "Provisional \u2014 derived exclusions; classification incomplete",
+      "population": {
+        "excluded": 0,
+        "included_classified": 1,
+        "included_derived": 0,
+        "not_evaluated": 0,
+        "unknown": 0
+      },
+      "population_unknown_value": {},
+      "subscriptions_total": 1,
+      "unknown": {
+        "active": 0,
+        "past_due": 0,
+        "reasons": {}
+      },
+      "zero": {
+        "active": 0,
+        "past_due": 0
+      }
+    }
+  },
+  "founder_person_real_customer_workspace": {
+    "population": {
+      "basis": "classified",
+      "kind": "founder",
+      "state": "excluded"
+    },
+    "row": {
+      "basis": "actual",
+      "bucket": "active",
+      "currency": "usd",
+      "disposition": "excluded_population",
+      "monthly_equivalent_cents": 9999,
+      "population": {
+        "basis": "classified",
+        "kind": "founder",
+        "state": "excluded"
+      },
+      "status": "active",
+      "subscription_id": "synthetic-review-only",
+      "unknown_reasons": []
+    },
+    "summary": {
+      "contract": "D-06 (accepted with amendments 15 Oct 2026); population per D-01c (18 Oct 2026)",
+      "currencies": {},
+      "excluded": {
+        "cancelled": 0,
+        "other_status": {},
+        "population": {
+          "founder": 1
+        },
+        "sandbox": 0,
+        "test_mode": 0,
+        "trialing": 0
+      },
+      "label": "Provisional \u2014 derived exclusions; classification incomplete",
+      "population": {
+        "excluded": 1,
+        "included_classified": 0,
+        "included_derived": 0,
+        "not_evaluated": 0,
+        "unknown": 0
+      },
+      "population_unknown_value": {},
+      "subscriptions_total": 1,
+      "unknown": {
+        "active": 0,
+        "past_due": 0,
+        "reasons": {}
+      },
+      "zero": {
+        "active": 0,
+        "past_due": 0
+      }
+    }
+  },
+  "subscription_scan_is_silently_capped": {
+    "actual_cents": 999900000,
+    "expected_actual_cents": 999909999,
+    "input_rows": 100001,
+    "returned_rows": 100000,
+    "summary_keys": [
+      "contract",
+      "label",
+      "subscriptions_total",
+      "currencies",
+      "zero",
+      "unknown",
+      "excluded",
+      "population",
+      "population_unknown_value"
+    ],
+    "summary_total": 100000
+  },
+  "unclassified_and_unmarked": {
+    "population": {
+      "basis": "derived",
+      "kind": "customer",
+      "state": "included"
+    },
+    "row": {
+      "basis": "actual",
+      "bucket": "active",
+      "currency": "usd",
+      "disposition": "counted",
+      "monthly_equivalent_cents": 9999,
+      "population": {
+        "basis": "derived",
+        "kind": "customer",
+        "state": "included"
+      },
+      "status": "active",
+      "subscription_id": "synthetic-review-only",
+      "unknown_reasons": []
+    },
+    "summary": {
+      "contract": "D-06 (accepted with amendments 15 Oct 2026); population per D-01c (18 Oct 2026)",
+      "currencies": {
+        "usd": {
+          "active": {
+            "actual_cents": 9999,
+            "actual_count": 1,
+            "estimated_cents": 0,
+            "estimated_count": 0
+          },
+          "past_due": {
+            "actual_cents": 0,
+            "actual_count": 0,
+            "estimated_cents": 0,
+            "estimated_count": 0
+          }
+        }
+      },
+      "excluded": {
+        "cancelled": 0,
+        "other_status": {},
+        "population": {},
+        "sandbox": 0,
+        "test_mode": 0,
+        "trialing": 0
+      },
+      "label": "Provisional \u2014 derived exclusions; classification incomplete",
+      "population": {
+        "excluded": 0,
+        "included_classified": 0,
+        "included_derived": 1,
+        "not_evaluated": 0,
+        "unknown": 0
+      },
+      "population_unknown_value": {},
+      "subscriptions_total": 1,
+      "unknown": {
+        "active": 0,
+        "past_due": 0,
+        "reasons": {}
+      },
+      "zero": {
+        "active": 0,
+        "past_due": 0
+      }
+    }
+  },
+  "unknown_population_collapses_independent_uncertainties": {
+    "rows": [
+      {
+        "basis": "actual",
+        "bucket": "active",
+        "currency": "usd",
+        "disposition": "unknown_population",
+        "monthly_equivalent_cents": 9000,
+        "population": {
+          "basis": "classified",
+          "kind": "unknown",
+          "state": "unknown"
+        },
+        "status": "active",
+        "subscription_id": "active-actual",
+        "unknown_reasons": []
+      },
+      {
+        "basis": "actual",
+        "bucket": "past_due",
+        "currency": "usd",
+        "disposition": "unknown_population",
+        "monthly_equivalent_cents": 5000,
+        "population": {
+          "basis": "classified",
+          "kind": "unknown",
+          "state": "unknown"
+        },
+        "status": "past_due",
+        "subscription_id": "pastdue-actual",
+        "unknown_reasons": []
+      },
+      {
+        "basis": "catalog_estimate",
+        "bucket": "active",
+        "currency": "usd",
+        "disposition": "unknown_population",
+        "monthly_equivalent_cents": 4999,
+        "population": {
+          "basis": "classified",
+          "kind": "unknown",
+          "state": "unknown"
+        },
+        "status": "active",
+        "subscription_id": "active-estimate",
+        "unknown_reasons": []
+      },
+      {
+        "basis": "actual",
+        "bucket": "active",
+        "currency": "usd",
+        "disposition": "unknown_population",
+        "monthly_equivalent_cents": 3000,
+        "population": {
+          "basis": "classified",
+          "kind": "unknown",
+          "state": "unknown"
+        },
+        "status": "active",
+        "subscription_id": "live-unconfirmed",
+        "unknown_reasons": []
+      },
+      {
+        "basis": "unknown",
+        "bucket": "active",
+        "currency": "usd",
+        "disposition": "unknown_population",
+        "monthly_equivalent_cents": null,
+        "population": {
+          "basis": "classified",
+          "kind": "unknown",
+          "state": "unknown"
+        },
+        "status": "active",
+        "subscription_id": "amount-unconfirmed",
+        "unknown_reasons": [
+          "plan_missing"
+        ]
+      }
+    ],
+    "summary": {
+      "contract": "D-06 (accepted with amendments 15 Oct 2026); population per D-01c (18 Oct 2026)",
+      "currencies": {},
+      "excluded": {
+        "cancelled": 0,
+        "other_status": {},
+        "population": {},
+        "sandbox": 0,
+        "test_mode": 0,
+        "trialing": 0
+      },
+      "label": "Provisional \u2014 derived exclusions; classification incomplete",
+      "population": {
+        "excluded": 0,
+        "included_classified": 0,
+        "included_derived": 0,
+        "not_evaluated": 0,
+        "unknown": 5
+      },
+      "population_unknown_value": {
+        "usd": 21999
+      },
+      "subscriptions_total": 5,
+      "unknown": {
+        "active": 0,
+        "past_due": 0,
+        "reasons": {}
+      },
+      "zero": {
+        "active": 0,
+        "past_due": 0
+      }
+    }
+  }
+}

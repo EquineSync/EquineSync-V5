@@ -1,0 +1,133 @@
+{
+  "stripe_version": "15.1.0",
+  "sdk_default_api_version": "2026-04-22.dahlia",
+  "real_sdk_local_transport": {
+    "request": [
+      {
+        "method": "get",
+        "url": "https://api.stripe.com/v1/subscriptions/sub_synthetic_review?expand[0]=discounts",
+        "stripe_version": "2026-04-22.dahlia",
+        "post_data": null
+      }
+    ],
+    "returned_projection": {
+      "currency": "usd",
+      "provider_livemode": true,
+      "recurring_discount_cents": null,
+      "recurring_discount_basis": "unknown:coupon_unexpanded"
+    },
+    "network_calls": 0
+  },
+  "modern_coupon_even_when_fully_expanded": {
+    "projection": {
+      "currency": "usd",
+      "provider_livemode": true,
+      "recurring_discount_cents": null,
+      "recurring_discount_basis": "unknown:coupon_unexpanded"
+    },
+    "expected_discount_cents": 2000
+  },
+  "legacy_shape_positive_control": {
+    "projection": {
+      "currency": "usd",
+      "provider_livemode": true,
+      "recurring_discount_cents": 2000,
+      "recurring_discount_basis": "coupon:forever"
+    },
+    "expected_discount_cents": 2000
+  },
+  "single_item_unexpanded_discount": {
+    "projection": {
+      "currency": "usd",
+      "provider_livemode": true,
+      "recurring_discount_cents": 0,
+      "recurring_discount_basis": "none"
+    },
+    "valuation": {
+      "subscription_id": "sub_synthetic_review",
+      "status": "active",
+      "bucket": "active",
+      "disposition": "counted",
+      "population": {
+        "state": "included",
+        "basis": "classified",
+        "kind": "customer"
+      },
+      "basis": "actual",
+      "monthly_equivalent_cents": 10000,
+      "currency": "usd",
+      "unknown_reasons": []
+    },
+    "expected": "unknown until applicable item discount is resolved; not 0/full gross actual"
+  },
+  "inapplicable_product_coupon": {
+    "projection": {
+      "currency": "usd",
+      "provider_livemode": true,
+      "recurring_discount_cents": 2000,
+      "recurring_discount_basis": "coupon:forever"
+    },
+    "valuation": {
+      "subscription_id": "sub_synthetic_review",
+      "status": "active",
+      "bucket": "active",
+      "disposition": "counted",
+      "population": {
+        "state": "included",
+        "basis": "classified",
+        "kind": "customer"
+      },
+      "basis": "actual",
+      "monthly_equivalent_cents": 8000,
+      "currency": "usd",
+      "unknown_reasons": []
+    },
+    "expected_discount_cents": 0,
+    "expected_value_cents": 10000
+  },
+  "expiry_not_preserved": {
+    "persisted_before_expiry": {
+      "currency": "usd",
+      "provider_livemode": true,
+      "recurring_discount_cents": 2000,
+      "recurring_discount_basis": "coupon:repeating"
+    },
+    "valuation_later_without_new_projection": {
+      "subscription_id": "sub_synthetic_review",
+      "status": "active",
+      "bucket": "active",
+      "disposition": "counted",
+      "population": {
+        "state": "included",
+        "basis": "classified",
+        "kind": "customer"
+      },
+      "basis": "actual",
+      "monthly_equivalent_cents": 8000,
+      "currency": "usd",
+      "unknown_reasons": []
+    },
+    "fresh_projection_after_expiry": {
+      "currency": "usd",
+      "provider_livemode": true,
+      "recurring_discount_cents": 0,
+      "recurring_discount_basis": "coupon:repeating:not_recurring"
+    },
+    "fresh_value": {
+      "subscription_id": "sub_synthetic_review",
+      "status": "active",
+      "bucket": "active",
+      "disposition": "counted",
+      "population": {
+        "state": "included",
+        "basis": "classified",
+        "kind": "customer"
+      },
+      "basis": "actual",
+      "monthly_equivalent_cents": 10000,
+      "currency": "usd",
+      "unknown_reasons": []
+    },
+    "expected": "read-time expired discount must not remain effective based only on old persisted cents"
+  }
+}

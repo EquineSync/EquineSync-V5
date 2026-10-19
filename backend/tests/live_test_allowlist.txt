@@ -58,7 +58,7 @@ backend/tests/test_task_routes_inventory.py::*
 backend/tests/test_admin_8_seed_scripts.py::test_demo_user_cannot_reach_admin_portal_me
 # backend/tests/test_admin_billing_15e.py
 backend/tests/test_admin_billing_15e.py::test_every_endpoint_rejects_barn_manager
-backend/tests/test_admin_billing_15e.py::test_overview_math_committed_vs_active_mrr
+backend/tests/test_admin_billing_15e.py::test_overview_math_active_and_past_due_recurring
 backend/tests/test_admin_billing_15e.py::test_overview_stuck_threshold_is_env_configurable
 backend/tests/test_admin_billing_15e.py::test_list_subscriptions_filters_by_status_and_tier
 backend/tests/test_admin_billing_15e.py::test_list_subscriptions_search_by_owner_email

@@ -32,6 +32,78 @@ const formatTs = (iso) => {
   } catch { return String(iso); }
 };
 
+// P01-F (D-06 / D-01c): what the headline leaves out, stated beside it. The
+// headline is the USD active subtotal supported by actual amounts; estimates,
+// unknown rows, other currencies, past-due and population coverage are
+// disclosed here, and every number carries the provisional label. A null
+// summary means the read failed (the card already shows "unavailable").
+const formatCurrencyCents = (cents, currency) => {
+  if (cents === null || cents === undefined) return UNAVAILABLE;
+  try {
+    return (Number(cents) / 100).toLocaleString("en-US", { style: "currency", currency: String(currency || "USD").toUpperCase(), minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  } catch { return `${(Number(cents) / 100).toFixed(2)} ${String(currency || "").toUpperCase()}`; }
+};
+
+const sumValues = (obj) => Object.values(obj || {}).reduce((a, b) => a + b, 0);
+const reasonList = (obj) => Object.entries(obj || {}).map(([k, n]) => `${k} ${n}`).join(", ");
+
+// One currency's two buckets, each with actual and estimated amounts and counts
+// (R-461-06: every reported currency / bucket / basis is rendered; nothing is
+// aggregated across currencies).
+const currencyLine = (code, blocks) => {
+  const b = (bucket) => {
+    const x = (blocks || {})[bucket] || {};
+    return `${bucket === "active" ? "active" : "past-due"} ${formatCurrencyCents(x.actual_cents ?? 0, code)} actual (${x.actual_count ?? 0}), est. ${formatCurrencyCents(x.estimated_cents ?? 0, code)} (${x.estimated_count ?? 0})`;
+  };
+  return `${code.toUpperCase()}: ${b("active")}; ${b("past_due")}`;
+};
+
+const RecurringDetail = ({ summary }) => {
+  if (!summary) return null;
+  const currencies = summary.currencies || {};
+  const usd = currencies.usd || { active: {}, past_due: {} };
+  const unknown = summary.unknown || { active: 0, past_due: 0, reasons: {} };
+  const excluded = summary.excluded || {};
+  const population = summary.population || {};
+  const live = summary.live || {};
+  const conditional = summary.conditional_value || {};
+  const others = Object.keys(currencies).filter((c) => c !== "usd").sort();
+  const conditionalCodes = Object.keys(conditional).sort();
+  return (
+    <div data-testid="admin-kpi-mrr-detail" className="mt-3 text-[11px] text-equinesync-graphite/60 space-y-0.5">
+      <div data-testid="admin-kpi-mrr-label" className="font-medium text-equinesync-graphite/70">{summary.label}</div>
+      <div>
+        USD active (counted): {usd.active?.actual_count ?? 0} actual; estimated {formatCurrencyCents(usd.active?.estimated_cents ?? 0, "usd")} ({usd.active?.estimated_count ?? 0}, catalog list price, not in the headline).
+      </div>
+      <div>
+        USD past-due (separate): {formatCurrencyCents(usd.past_due?.actual_cents ?? 0, "usd")} actual ({usd.past_due?.actual_count ?? 0}); estimated {formatCurrencyCents(usd.past_due?.estimated_cents ?? 0, "usd")} ({usd.past_due?.estimated_count ?? 0}).
+      </div>
+      <div data-testid="admin-kpi-mrr-all-currencies">
+        All currencies and rows without a currency (subscription rows): active {summary.zero?.active ?? 0} at zero, <span data-testid="admin-kpi-mrr-unknown">{unknown.active ?? 0} unknown</span>; past-due {summary.zero?.past_due ?? 0} at zero, {unknown.past_due ?? 0} unknown.
+      </div>
+      {others.length > 0 && (
+        <div data-testid="admin-kpi-mrr-currencies">
+          Other currencies, counted separately and never added to USD: {others.map((c) => currencyLine(c, currencies[c])).join(". ")}.
+        </div>
+      )}
+      <div data-testid="admin-kpi-mrr-unknown-reasons">
+        Unknown facts ({sumValues(unknown.reasons)} across {(unknown.active ?? 0) + (unknown.past_due ?? 0)} subscriptions): {reasonList(unknown.reasons) || "none"}. Live mode: {live.live ?? 0} live, {live.excluded ?? 0} excluded, {live.unknown ?? 0} unknown.
+      </div>
+      {conditionalCodes.length > 0 && (
+        <div data-testid="admin-kpi-mrr-conditional">
+          Not counted (population or live mode unknown), {summary.conditional_label}: {conditionalCodes.map((c) => currencyLine(c, conditional[c])).join(". ")}.
+        </div>
+      )}
+      <div>
+        Excluded: trialing {excluded.trialing ?? 0}, cancelled {excluded.cancelled ?? 0}, other status {sumValues(excluded.other_status)}, sandbox {excluded.sandbox ?? 0}, test mode {excluded.test_mode ?? 0}, population {sumValues(excluded.population)}{reasonList(excluded.population) ? ` (${reasonList(excluded.population)})` : ""}.
+      </div>
+      <div data-testid="admin-kpi-mrr-population">
+        Population coverage (subscription rows, classified through each row's billing workspace; not a count of workspaces or customers): {population.included ?? 0} billed to a classified customer, {population.excluded ?? 0} excluded, {population.unknown ?? 0} unknown{reasonList(population.unknown_reasons) ? ` (${reasonList(population.unknown_reasons)})` : ""}.
+      </div>
+    </div>
+  );
+};
+
 const Card = ({ icon: Icon, label, value, trend, accent = false, testid }) => (
   <div
     data-testid={testid}
@@ -166,11 +238,12 @@ export default function AdminKpiCards({ kpis, loading, error }) {
       <Card
         testid="admin-kpi-mrr"
         icon={DollarSign}
-        label="MRR (active)"
+        label="Recurring revenue (active, actual, USD)"
         value={formatMrr(kpis.mrr_cents)}
         accent
       />
     </div>
+      <RecurringDetail summary={kpis.recurring_revenue} />
       <div data-testid="admin-kpi-freshness" className="mt-3 text-[11px] text-equinesync-graphite/50">
         Coverage {coverage?.observed ?? "?"}/{coverage?.expected ?? "?"} · data through {formatTs(kpis._data_through)}
       </div>

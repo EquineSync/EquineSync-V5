@@ -1,0 +1,32 @@
+............                                                             [100%]
+=============================== warnings summary ===============================
+backend/tests/test_recurring_revenue_p01f.py::test_pr_1_no_discount_keys_leaves_discount_unknown
+  /private/tmp/equinesync-pr461-d403303/source/backend/core/lifespan.py:162: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+backend/tests/test_recurring_revenue_p01f.py::test_pr_1_no_discount_keys_leaves_discount_unknown
+backend/tests/test_recurring_revenue_p01f.py::test_pr_1_no_discount_keys_leaves_discount_unknown
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/applications.py:4495: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    return self.router.on_event(event_type)
+
+backend/tests/test_recurring_revenue_p01f.py::test_pr_1_no_discount_keys_leaves_discount_unknown
+  /private/tmp/equinesync-pr461-d403303/source/backend/core/lifespan.py:839: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("shutdown")
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+12 passed, 41 deselected, 4 warnings in 6.94s

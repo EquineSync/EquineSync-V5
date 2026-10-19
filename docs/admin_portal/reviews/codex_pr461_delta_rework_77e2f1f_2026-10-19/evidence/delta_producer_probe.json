@@ -1,0 +1,267 @@
+{
+  "stripe_version": "15.1.0",
+  "api_version": "2026-04-22.dahlia",
+  "resolved_modern_subscription_coupon_control": {
+    "projection": {
+      "currency": "usd",
+      "provider_livemode": true,
+      "recurring_discount_cents": 2000,
+      "recurring_discount_basis": "coupon:forever:subscription",
+      "recurring_discount_end": null
+    },
+    "valuation": {
+      "subscription_id": "sub_synthetic_review",
+      "status": "active",
+      "bucket": "active",
+      "disposition": "counted",
+      "population": {
+        "state": "included",
+        "basis": "classified",
+        "kind": "customer"
+      },
+      "live": {
+        "state": "live",
+        "reason": null
+      },
+      "basis": "actual",
+      "monthly_equivalent_cents": 8000,
+      "currency": "usd",
+      "unknown_reasons": []
+    }
+  },
+  "customer_discount_is_not_a_fallback_for_an_inapplicable_subscription_coupon": {
+    "input": {
+      "id": "sub_synthetic_review",
+      "object": "subscription",
+      "status": "active",
+      "livemode": true,
+      "customer": {
+        "id": "cus_synthetic_review",
+        "object": "customer",
+        "discount": {
+          "id": "di_customer",
+          "object": "discount",
+          "source": {
+            "type": "coupon",
+            "coupon": {
+              "id": "coupon_customer",
+              "object": "coupon",
+              "duration": "forever",
+              "percent_off": 20,
+              "amount_off": null,
+              "currency": null
+            }
+          },
+          "end": null,
+          "start": 1789804800
+        },
+        "email": "synthetic-customer@example.invalid",
+        "metadata": {
+          "synthetic_review_marker": "SHOULD_NOT_BECOME_CUSTOMER_ID"
+        }
+      },
+      "items": {
+        "object": "list",
+        "has_more": false,
+        "data": [
+          {
+            "id": "si_synthetic_review",
+            "object": "subscription_item",
+            "quantity": 1,
+            "discounts": [],
+            "price": {
+              "id": "price_synthetic_review",
+              "object": "price",
+              "unit_amount": 10000,
+              "currency": "usd",
+              "product": "prod_plan",
+              "recurring": {
+                "interval": "month",
+                "interval_count": 1
+              }
+            },
+            "current_period_start": 1789804800,
+            "current_period_end": 1792396800
+          }
+        ]
+      },
+      "discounts": [
+        {
+          "id": "di_sub",
+          "object": "discount",
+          "source": {
+            "type": "coupon",
+            "coupon": {
+              "id": "coupon_other_product",
+              "object": "coupon",
+              "duration": "forever",
+              "percent_off": 20,
+              "amount_off": null,
+              "currency": null,
+              "applies_to": {
+                "products": [
+                  "prod_other"
+                ]
+              }
+            }
+          },
+          "end": null,
+          "start": 1789804800
+        }
+      ]
+    },
+    "projection": {
+      "currency": "usd",
+      "provider_livemode": true,
+      "recurring_discount_cents": 2000,
+      "recurring_discount_basis": "coupon:forever:customer",
+      "recurring_discount_end": null
+    },
+    "valuation": {
+      "subscription_id": "sub_synthetic_review",
+      "status": "active",
+      "bucket": "active",
+      "disposition": "counted",
+      "population": {
+        "state": "included",
+        "basis": "classified",
+        "kind": "customer"
+      },
+      "live": {
+        "state": "live",
+        "reason": null
+      },
+      "basis": "actual",
+      "monthly_equivalent_cents": 8000,
+      "currency": "usd",
+      "unknown_reasons": []
+    },
+    "expected_discount_cents": 0,
+    "expected_net_cents": 10000,
+    "basis": "Customer discount applies when subscription has no discounts; this subscription has an attached coupon, restricted to another product."
+  },
+  "resolved_expiry_advisory_control": {
+    "projection": {
+      "currency": "usd",
+      "provider_livemode": true,
+      "recurring_discount_cents": 2000,
+      "recurring_discount_basis": "coupon:repeating:subscription",
+      "recurring_discount_end": "2026-10-19T12:01:00+00:00"
+    },
+    "before": {
+      "subscription_id": "sub_synthetic_review",
+      "status": "active",
+      "bucket": "active",
+      "disposition": "counted",
+      "population": {
+        "state": "included",
+        "basis": "classified",
+        "kind": "customer"
+      },
+      "live": {
+        "state": "live",
+        "reason": null
+      },
+      "basis": "actual",
+      "monthly_equivalent_cents": 8000,
+      "currency": "usd",
+      "unknown_reasons": []
+    },
+    "after": {
+      "subscription_id": "sub_synthetic_review",
+      "status": "active",
+      "bucket": "active",
+      "disposition": "counted",
+      "population": {
+        "state": "included",
+        "basis": "classified",
+        "kind": "customer"
+      },
+      "live": {
+        "state": "live",
+        "reason": null
+      },
+      "basis": "actual",
+      "monthly_equivalent_cents": 10000,
+      "currency": "usd",
+      "unknown_reasons": []
+    }
+  },
+  "documented_item_coupon_expansion_limit": {
+    "projection": {
+      "currency": "usd",
+      "provider_livemode": true,
+      "recurring_discount_cents": null,
+      "recurring_discount_basis": "unknown:item_coupon_unexpanded",
+      "recurring_discount_end": null
+    },
+    "valuation": {
+      "subscription_id": "sub_synthetic_review",
+      "status": "active",
+      "bucket": "active",
+      "disposition": "counted",
+      "population": {
+        "state": "included",
+        "basis": "classified",
+        "kind": "customer"
+      },
+      "live": {
+        "state": "live",
+        "reason": null
+      },
+      "basis": "unknown",
+      "monthly_equivalent_cents": null,
+      "currency": "usd",
+      "unknown_reasons": [
+        "discount_unknown"
+      ]
+    }
+  },
+  "expanded_customer_persistence_regression": {
+    "request": [
+      {
+        "method": "get",
+        "url": "https://api.stripe.com/v1/subscriptions/sub_synthetic_review?expand[0]=discounts.source.coupon&expand[1]=items.data.discounts&expand[2]=customer.discount.source.coupon",
+        "stripe_version": "2026-04-22.dahlia",
+        "post_data": null
+      }
+    ],
+    "resync_result": {
+      "barn_id": "barn_synthetic",
+      "summary": [
+        "subscription_updated",
+        "sub_synthetic_review"
+      ],
+      "status": "active",
+      "cancel_at_period_end": false,
+      "cancel_at": null,
+      "current_period_end": "2026-10-19T08:00:00+00:00",
+      "amount_cents": 10000
+    },
+    "persisted_stripe_customer_id_type": "dict",
+    "persisted_stripe_customer_id": {
+      "id": "cus_synthetic_review",
+      "object": "customer",
+      "discount": null,
+      "email": "synthetic-customer@example.invalid",
+      "metadata": {
+        "synthetic_review_marker": "SHOULD_NOT_BECOME_CUSTOMER_ID"
+      }
+    },
+    "account_subscription_customer_id": {
+      "id": "cus_synthetic_review",
+      "object": "customer",
+      "discount": null,
+      "email": "synthetic-customer@example.invalid",
+      "metadata": {
+        "synthetic_review_marker": "SHOULD_NOT_BECOME_CUSTOMER_ID"
+      }
+    },
+    "lookup_by_original_customer_id_found": false,
+    "real_subscription_detail_endpoint": {
+      "exception_type": "TypeError",
+      "message": "unhashable type: 'dict'"
+    },
+    "network_calls": 0
+  }
+}

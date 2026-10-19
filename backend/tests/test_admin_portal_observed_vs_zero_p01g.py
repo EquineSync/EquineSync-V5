@@ -8,6 +8,7 @@ failed. These tests run the real admin-portal router over a fake database
 whose individual reads can be made to fail, and pin:
 
 * OZ-1..OZ-4  dashboard KPIs: a failed metric is null, named in `_unavailable`,
+             (OZ-3's MRR read is the P01-F contract's `find`, not an aggregation)
              counted in `_coverage`, `_partial` is true, and no 0 is substituted;
              all-good is fully covered; a partial result is not cached.
 * OZ-5..OZ-7  reports usage / subscriptions / facilities: the same, including
@@ -64,9 +65,9 @@ class _Failing:
     def __getattr__(self, name):
         attr = getattr(self._inner, name)
         if name in self._methods:
-            if name == "aggregate":
+            if name in ("aggregate", "find"):
                 def agg(*a, **k):
-                    raise _Boom("aggregate down")
+                    raise _Boom(f"{name} down")
                 return agg
 
             async def boom(*a, **k):
@@ -118,9 +119,16 @@ def _db() -> _RichDB:
     colls = object.__getattribute__(db, "_colls")
     colls["billing_events"] = _SortedFindOne(db["billing_events"])
     db.users.rows += [dict(PLATFORM), {"id": "u1", "role": "horse_owner", "created_at": "2026-10-14T00:00:00+00:00"}]
-    db.barns.rows += [{"id": "b1", "status": "active", "created_at": "2026-10-14T00:00:00+00:00"}]
+    # P01-F (D-01c, R-461-02): the counted business is the billing workspace;
+    # the KPI row's workspace is classified so its value is counted.
+    db.barns.rows += [{"id": "b1", "status": "active", "population": "customer",
+                       "created_at": "2026-10-14T00:00:00+00:00"}]
     db.horses.rows += [{"id": "h1", "barn_id": "b1", "created_at": "2026-10-14T00:00:00+00:00"}]
+    # P01-F (D-06): the KPI reads the shared contract, so the row carries the
+    # evidence an actual value needs (cycle, currency, discount, live mode).
     db.subscriptions.rows += [{"id": "s1", "status": "active", "amount_cents": 1499, "tier": "basic",
+                               "plan_tier_code": "basic", "billing_cycle": "monthly", "currency": "usd",
+                               "recurring_discount_cents": 0, "provider_livemode": True, "barn_id": "b1",
                                "created_at": "2026-10-14T00:00:00+00:00"}]
     db.support_tickets.rows += [{"id": "t1", "created_at": "2026-10-14T00:00:00+00:00"}]
     return db
@@ -189,11 +197,14 @@ def test_oz2_a_failed_count_is_null_and_named_not_zero():
     assert 0 not in (body["horses_total"], body["horses_new_7d"])
 
 
-def test_oz3_a_failed_mrr_aggregation_is_null_not_zero():
+def test_oz3_a_failed_mrr_read_is_null_not_zero():
+    # P01-F: the MRR read is the contract's `find` over subscriptions (no
+    # aggregation any more); a failure is still null and named, never 0.
     db = _db()
-    _fail(db, "subscriptions", "aggregate")
+    _fail(db, "subscriptions", "find")
     body = _client(db).get("/api/admin/portal/kpis").json()
     assert body["mrr_cents"] is None and "mrr_cents" in body["_unavailable"]
+    assert body["recurring_revenue"] is None
     assert body["subs_active"] == 1, "the count reads on the same collection still succeed"
     assert body["_partial"] is True
 
