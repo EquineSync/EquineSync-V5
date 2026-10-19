@@ -9,7 +9,7 @@ import "./index.css";
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { Toaster } from "sonner";
-import { ROLE_GROUPS, canAccessRole } from "./lib/permissions";
+import { ROLE_GROUPS, canAccessRole, OWNER_HORSE_ROLES, CARE_WORKFLOW_ROLES } from "./lib/permissions";
 
 import AppShell from "./components/AppShell";
 import Login from "./pages/Login";
@@ -228,7 +228,7 @@ const BN17D_DIRECT_ROUTE_ROLES = {
   horseDirectory: ["admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"],
   facilityDirectory: ["admin", "barn_owner"],
   trainingWorkflow: ["admin", "barn_owner", "barn_manager", "trainer"],
-  careWorkflow: ["admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"],
+  careWorkflow: CARE_WORKFLOW_ROLES,
   inventoryWorkflow: ["admin", "barn_owner", "barn_manager"],
   aiDraftWorkflow: ["admin", "barn_owner", "barn_manager", "trainer", "horse_owner", "groom", "working_student"],
   operationalMessaging: ["admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"],
@@ -364,14 +364,14 @@ function App() {
               <Route path="/onboarding" element={<Navigate to={SETUP_ROUTE} replace />} />
               <Route path="/horses" element={permit(<Horses />, BN17D_DIRECT_ROUTE_ROLES.horseDirectory)} />
               <Route path="/horses/:id" element={permit(<HorseProfile />, BN17D_DIRECT_ROUTE_ROLES.horseDirectory)} />
-              <Route path="/my-horses" element={permit(<OwnerHorses />, ["horse_owner"])} />
-              <Route path="/my-horses/care" element={permit(<OwnerHorses care />, ["horse_owner"])} />
-              <Route path="/my-horses/training" element={permit(<OwnerHorses purpose="training" />, ["horse_owner"])} />
-              <Route path="/my-horses/training/:horseId" element={permit(<OwnerCareLedger purpose="training" />, ["horse_owner"])} />
-              <Route path="/my-horses/health" element={permit(<OwnerHorses purpose="health" />, ["horse_owner"])} />
-              <Route path="/my-horses/health/:horseId" element={permit(<OwnerCareLedger purpose="health" />, ["horse_owner"])} />
-              <Route path="/my-horses/requests" element={permit(<OwnerHorses purpose="requests" />, ["horse_owner"])} />
-              <Route path="/my-horses/requests/:horseId" element={permit(<OwnerCareLedger purpose="requests" />, ["horse_owner"])} />
+              <Route path="/my-horses" element={permit(<OwnerHorses />, OWNER_HORSE_ROLES)} />
+              <Route path="/my-horses/care" element={permit(<OwnerHorses care />, OWNER_HORSE_ROLES)} />
+              <Route path="/my-horses/training" element={permit(<OwnerHorses purpose="training" />, OWNER_HORSE_ROLES)} />
+              <Route path="/my-horses/training/:horseId" element={permit(<OwnerCareLedger purpose="training" />, OWNER_HORSE_ROLES)} />
+              <Route path="/my-horses/health" element={permit(<OwnerHorses purpose="health" />, OWNER_HORSE_ROLES)} />
+              <Route path="/my-horses/health/:horseId" element={permit(<OwnerCareLedger purpose="health" />, OWNER_HORSE_ROLES)} />
+              <Route path="/my-horses/requests" element={permit(<OwnerHorses purpose="requests" />, OWNER_HORSE_ROLES)} />
+              <Route path="/my-horses/requests/:horseId" element={permit(<OwnerCareLedger purpose="requests" />, OWNER_HORSE_ROLES)} />
               <Route path="/my-lessons" element={permit(<MyLessons />, ["parent", "rider", "horse_owner"])} />
               <Route path="/riders" element={permit(<Riders />, BN17D_DIRECT_ROUTE_ROLES.facilityDirectory)} />
               <Route path="/owners" element={permit(<Owners />, BN17D_DIRECT_ROUTE_ROLES.facilityDirectory)} />

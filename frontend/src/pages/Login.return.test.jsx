@@ -136,3 +136,13 @@ test.each(["/billing", "/dashboard/facility"])("fresh owner sign-in does not reu
   await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/dashboard/owner"));
   expect(loginCalls).toHaveLength(1);
 });
+
+test.each([
+  [{ id: "manager", role: "barn_manager", facility_setup_complete: true }, "/my-horses/care?horse=opaque%2Fhorse#notes", "/dashboard/manager"],
+  [completeOwner, "/feed?view=today#instructions", "/dashboard/owner"],
+])("actual sign-in uses the new role's landing when the old care destination is forbidden", async (nextUser, returnTo, expected) => {
+  renderFlow({ nextUser }, { pathname: "/login", state: { returnTo } });
+  await submitLogin();
+  await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent(expected));
+  expect(loginCalls).toHaveLength(1);
+});
