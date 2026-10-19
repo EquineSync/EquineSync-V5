@@ -769,39 +769,102 @@ def _capacity_breached(data: Dict[str, Any]) -> bool:
     return bool(limit and count > limit)
 
 
-def _classify_arena_conflicts(data: Dict[str, Any], existing_records: List[Dict[str, Any]]) -> Dict[str, Any]:
+def _arena_count(data: Dict[str, Any], primary: str, alternate: str) -> Optional[int]:
+    value = data.get(primary)
+    if value is None:
+        value = data.get(alternate)
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str) and value.strip().isdigit():
+        try:
+            value = int(value.strip())
+        except ValueError:
+            return None
+    return value if isinstance(value, int) and value >= 0 else None
+
+
+def _arena_peak_capacity(data, overlapping_rows, start, end):
+    """Count only simultaneous occupancy inside the proposed half-open interval.
+
+    The caller still owns authorization/overlap overrides. This is a conflict
+    calculation, not an atomic reservation or a new capacity policy.
+    """
+    limits = [_arena_count(row, "capacity_limit", "arena_capacity")
+              for row in [data, *(r.get("data") or {} for r in overlapping_rows)]]
+    limits = [limit for limit in limits if limit]
+    if not limits:
+        return None
+    limit = min(limits)
+    unknown = False
+    events = {}
+    intervals = [(data, start, end)] + [
+        (row.get("data") or {}, max(start, _minutes((row.get("data") or {}).get("start_time"))),
+         min(end, _minutes((row.get("data") or {}).get("end_time"))))
+        for row in overlapping_rows
+    ] if start is not None and end is not None and start < end else []
+    if not intervals:
+        unknown = True
+    for row, begins, ends in intervals:
+        count = _arena_count(row, "capacity_count", "participant_count")
+        if count is None:
+            unknown = True
+            continue
+        events[begins] = events.get(begins, 0) + count
+        events[ends] = events.get(ends, 0) - count
+    current = peak = 0
+    for minute in sorted(events):
+        # Summing deltas at a boundary releases endings before counting starts;
+        # adjacent reservations therefore never count as simultaneous work.
+        current += events[minute]
+        peak = max(peak, current)
+    return {"limit": limit, "peak_count": peak, "unknown_count": unknown,
+            "requires_review": unknown or peak > limit}
+
+
+def _classify_arena_conflicts(data: Dict[str, Any], existing_records: List[Dict[str, Any]], *, exclude_record_id=None) -> Dict[str, Any]:
     start = _minutes(data.get("start_time"))
     end = _minutes(data.get("end_time"))
     overlaps = []
+    overlapping_rows = []
     for row in existing_records:
         row_data = row.get("data") or {}
+        if ((exclude_record_id is not None and row.get("id") == exclude_record_id)
+                or row.get("archived_at")
+                or str(row.get("status") or "").lower() in {"cancelled", "canceled", "declined", "rejected"}
+                or str(row_data.get("status") or "").lower() in {"cancelled", "canceled", "declined", "rejected"}):
+            continue
         if row_data.get("date") != data.get("date"):
             continue
         if str(row_data.get("arena_name") or "").strip().lower() != str(data.get("arena_name") or "").strip().lower():
             continue
         if _overlaps(start, end, _minutes(row_data.get("start_time")), _minutes(row_data.get("end_time"))):
             overlaps.append({"id": row.get("id"), "title": row_data.get("title"), "status": row_data.get("status")})
+            overlapping_rows.append(row)
 
     allowed_overlap = _allowed_overlap_mode(data.get("booking_mode") or data.get("overlap_policy"))
-    capacity_breached = _capacity_breached(data)
+    capacity = _arena_peak_capacity(data, overlapping_rows, start, end)
+    capacity_breached = _capacity_breached(data) or bool(capacity and capacity["requires_review"])
+    capacity_details = {"capacity": capacity} if capacity else {}
     override_reason = str(data.get("conflict_override_reason") or "").strip()
 
     if not overlaps and not capacity_breached:
-        return {"state": "clear", "overlaps": [], "requires_review": False}
+        return {"state": "clear", "overlaps": [], "requires_review": False, **capacity_details}
     if override_reason:
         return {
             "state": "override_accepted",
             "overlaps": overlaps,
             "requires_review": False,
             "override_reason": override_reason[:500],
+            **capacity_details,
         }
     if allowed_overlap and not capacity_breached:
-        return {"state": "allowed_overlap", "overlaps": overlaps, "requires_review": False}
+        return {"state": "allowed_overlap", "overlaps": overlaps, "requires_review": False, **capacity_details}
     return {
         "state": "review_required",
         "overlaps": overlaps,
         "requires_review": True,
         "reason": "exclusive_or_capacity_conflict",
+        **capacity_details,
     }
 
 
@@ -1712,7 +1775,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 },
                 {"_id": 0},
             ).to_list(500)
-            conflict = _classify_arena_conflicts(data, existing_records)
+            conflict = _classify_arena_conflicts(data, existing_records, exclude_record_id=record_id)
             if conflict["requires_review"]:
                 raise HTTPException(409, {"code": "calendar_conflict_review_required", **conflict})
             data = {**data, "conflict_state": conflict["state"], "conflict_details": conflict}
