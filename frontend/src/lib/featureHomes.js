@@ -29,7 +29,7 @@ export const featureHomeForPath = (pathname) => {
   if (path === "/account/private-drafts") return "/account";
   if (/^\/billing\/(invoices|provider-invoices)\/[^/]+$/.test(path)) return "/my-bills";
   if (/^\/horses\/[^/]+$/.test(path)) return "/horses";
-  if (path === "/my-horses/care") return "/my-horses";
+  if (path === "/my-horses/care") return "/my-horses/care";
   if (/^\/owner\/horses\/[^/]+$/.test(path)) return "/my-horses";
   if (path === "/settings/import") return "/settings";
   if (/^\/dashboard\/(facility|manager|staff|trainer|owner|guardian|rider|service-provider)$/.test(path)) return path;

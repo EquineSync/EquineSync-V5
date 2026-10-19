@@ -44,6 +44,20 @@ test('purpose title navigation preserves one private request and restores it on 
  expect(mockSessions[0].flush).toHaveBeenCalled();expect(mockSessions[0].locked).toBe(true);
  expect(api.post).not.toHaveBeenCalled();expect(mockSessions).toHaveLength(2);
 });
+
+test('the care-origin title keeps the same private request through guarded care-chooser return',async()=>{
+ const careTree=()=> <MemoryRouter initialEntries={['/owner/horses/horse?from=care']}><InputRecoveryProvider><Routes>
+  <Route path='/my-horses/care' element={<OwnerHorses care/>}/>
+  <Route path='/owner/horses/:horseId' element={<OwnerCareLedger/>}/>
+ </Routes></InputRecoveryProvider></MemoryRouter>;
+ render(careTree());await open();fireEvent.change(screen.getByTestId('owner-request-drawer-message'),{target:{value:'Unsent care-origin question'}});
+ fireEvent.click(screen.getByTestId('feature-home-title'));
+ await screen.findByRole('alertdialog');fireEvent.click(screen.getByRole('button',{name:'Save draft'}));
+ fireEvent.click(await screen.findByRole('link',{name:'View care for Synthetic Juniper'}));await open();
+ expect(screen.getByTestId('owner-request-drawer-message')).toHaveValue('Unsent care-origin question');
+ expect(mockSessions[0].flush).toHaveBeenCalled();expect(mockSessions[0].locked).toBe(true);
+ expect(mockSessions).toHaveLength(2);expect(api.post).not.toHaveBeenCalled();
+});
 test('an unresolved existing request survives purpose navigation and checks its original receipt without another POST',async()=>{
  api.post.mockRejectedValue(new Error('Lost response'));
  render(tree());await open();fireEvent.change(screen.getByTestId('owner-request-drawer-message'),{target:{value:'Keep original request'}});
