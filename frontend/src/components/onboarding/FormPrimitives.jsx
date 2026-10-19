@@ -11,7 +11,7 @@ export const Field = ({ label, value, onChange, placeholder, type = "text", inpu
     <input
       type={type}
       inputMode={inputMode}
-      value={value || ""}
+      value={value ?? ""}
       onChange={(e) => onChange(e.target.value)}
       placeholder={placeholder}
       data-testid={testid}
