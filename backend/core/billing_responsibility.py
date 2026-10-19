@@ -151,7 +151,7 @@ async def personal_invoices(db, user):
 
 
 async def capabilities(db, user):
-    empty = {'draft_invoices': False, 'manage_invoices': False, 'manage_responsibilities': False, 'my_bills': False, 'review_responsibility': False, 'trainer_agreements': False, 'historical_bills': False}
+    empty = {'draft_invoices': False, 'manage_invoices': False, 'manage_responsibilities': False, 'my_bills': False, 'review_responsibility': False, 'trainer_agreements': False, 'trainer_invoices': False, 'historical_bills': False}
     if billing_access.is_minor_account(user) or await billing_age.age_conflict(db, user):
         return empty
     pending = await db[COLLECTION].find_one(barn_filter(user, {'payer_user_id': user['id'], 'status': 'pending'}), {'_id': 0, 'id': 1})
@@ -177,6 +177,10 @@ async def capabilities(db, user):
             'my_bills': user.get('role') in billing_access.PAYER_ROLES or (adult and (any(_active(r) for r in active) or bool(provider_bill) or bool(purchase) or bool(trainer_bill))),
             'review_responsibility': adult and bool(pending),
             'historical_bills': bool(history),
+            # Discovery only: the trainer endpoint still checks the current
+            # actor and filters every issued row independently. An issuer role
+            # alone does not establish personal adult-payer eligibility.
+            'trainer_invoices': adult,
             'trainer_agreements': await can_discover_workspace(db, user)}
 
 
