@@ -770,7 +770,6 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             await _require_same_barn_trainer(db, user, body.substitute_trainer_id)
             if body.substitute_trainer_id else None
         )
-        await _enforce_safety_stop(user=user, horse=substitute_horse, rider=substitute_rider)
         # A substitution is a new participation decision. The original
         # rider's guardian evidence cannot authorize a replacement minor;
         # later horse/trainer changes must also recheck a retained substitute.
@@ -779,6 +778,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         effective_rider = substitute_rider or await _require_same_barn_rider(user, effective_rider_id)
         if not effective_rider:
             raise HTTPException(409, "The current lesson participant needs review before substitution.")
+        effective_horse_id = (body.substitute_horse_id or existing.get("substitute_horse_id")
+                              or existing.get("horse_id"))
+        effective_horse = substitute_horse or await _require_same_barn_horse(user, effective_horse_id)
+        await _enforce_safety_stop(user=user, horse=effective_horse, rider=effective_rider)
         students = await _students_for_subjects(
             user=user,
             student_profile_id=(existing.get("student_profile_id")
@@ -819,7 +822,16 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if substitute_rider:
             updates["substitute_rider_id"] = substitute_rider["id"]
             updates["substitute_rider_name"] = substitute_rider.get("full_name")
-        changed = await db.lessons.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates}))
+        # Bind the actual replacement snapshot as well as its timestamp;
+        # clock precision alone cannot distinguish concurrent substitutions.
+        source_fields = ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min",
+                         "rider_id", "horse_id", "trainer_id", "substitution_state", "substitute_rider_id",
+                         "substitute_horse_id", "substitute_trainer_id", "substitution_reason", "substituted_at",
+                         "substituted_by_user_id", "substitution_guardian_guard_state_token")
+        changed = await db.lessons.update_one(
+            {**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in source_fields}},
+            proven_update({"$set": updates}),
+        )
         if changed.matched_count != 1:
             raise HTTPException(409, "This session changed. Review the current record before another action.")
         await _record_lesson_training_event(
