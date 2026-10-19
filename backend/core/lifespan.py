@@ -31,6 +31,7 @@ from notifications import (
     ensure_indexes as ensure_notification_indexes,
 )
 from core.auth_tokens import ensure_auth_token_indexes
+from core.privileged_session import ensure_indexes as ensure_privileged_session_indexes  # P01-D
 from core import audit
 from core.audit import ensure_audit_indexes
 from core.provider_documents import ensure_provider_document_indexes
@@ -183,6 +184,7 @@ def register_lifecycle(app, *, send_nudges):
             await ensure_refresh_indexes(db)
             await ensure_notification_indexes(db)
             await ensure_auth_token_indexes(db)
+            await ensure_privileged_session_indexes(db)
             # Phase 5A: additive indexes for the immutable audit_log collection.
             await ensure_audit_indexes(db)
             await ensure_provider_document_indexes(db)

@@ -31,6 +31,7 @@ from typing import Any, Dict, List, Optional
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
 os.environ.setdefault("DB_NAME", "equinesync_test")
@@ -214,8 +215,8 @@ class _FakeStripe:
 VET = {"id": "vet-1", "role": "veterinarian", "barn_id": "barn-1", "email": "vet@example.test", "full_name": "Dr. Vet"}
 TRAINER = {"id": "trainer-1", "role": "trainer", "barn_id": "barn-1", "email": "t@example.test", "full_name": "Tess"}
 OWNER = {"id": "owner-1", "role": "horse_owner", "barn_id": "barn-1"}
-BILLING_ADMIN = {"id": "billing-admin-1", "platform_role": "billing_admin", "role": "admin", "barn_id": "primary"}
-SUPPORT_ADMIN = {"id": "support-1", "platform_role": "support_admin", "role": "admin", "barn_id": "primary"}
+BILLING_ADMIN = {"id": "billing-admin-1", "platform_role": "billing_admin", "_privileged_session": proven_verdict(), "role": "admin", "barn_id": "primary"}
+SUPPORT_ADMIN = {"id": "support-1", "platform_role": "support_admin", "_privileged_session": proven_verdict(), "role": "admin", "barn_id": "primary"}
 
 
 def _account(**over) -> Dict[str, Any]:

@@ -42,6 +42,7 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
 os.environ.setdefault("DB_NAME", "equinesync_test")
@@ -60,7 +61,7 @@ from routes.admin_portal import build_router as build_portal_router  # noqa: E40
 from routes.admin_portal import dashboard as dashboard_mod  # noqa: E402
 from routes import subscriptions_webhook_handlers as producer  # noqa: E402
 
-PLATFORM = {"id": "es-platform", "role": "admin", "platform_role": "platform_admin", "barn_id": "hq",
+PLATFORM = {"id": "es-platform", "role": "admin", "platform_role": "platform_admin", "_privileged_session": proven_verdict(), "barn_id": "hq",
             "email": "p@equinesync.test", "full_name": "Platform"}
 LABEL = "Provisional — derived exclusions; classification incomplete"
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=timezone.utc)
@@ -349,7 +350,7 @@ def test_rr_g_three_directions_through_the_loader():
               _row("B", population="customer", barn_id="founder-ws", account_id="founder-ws"),
               _row("C", owner_user_id="customer-person", barn_id="founder-ws", account_id="founder-ws")],
         barns=[{"id": "cust", "population": "customer"}, {"id": "founder-ws", "population": "founder"}],
-        users=[{"id": "founder-person", "population": "founder", "platform_role": "super_admin"},
+        users=[{"id": "founder-person", "population": "founder", "platform_role": "super_admin", "_privileged_session": proven_verdict()},
                {"id": "customer-person", "population": "customer"}])
     summary, rows = asyncio.run(rr.compute_recurring_revenue(db, now=NOW))
     assert rows[0]["disposition"] == "counted", "the Founder administering a customer barn does not exclude it"
@@ -1012,7 +1013,7 @@ def test_ex_4_purchaser_markers_and_platform_roles_do_not_decide_the_business():
               _row("B", owner_user_id="u-staff", barn_id="cust", account_id="cust"),
               _row("C", owner_user_id="u-uat", barn_id="uat-ws", account_id="uat-ws")],
         barns=[{"id": "cust", "population": "customer"}, {"id": "uat-ws", "uat_seed": True}],
-        users=[{"id": "u-uat", "uat_seed": True}, {"id": "u-staff", "platform_role": "support_admin"}])
+        users=[{"id": "u-uat", "uat_seed": True}, {"id": "u-staff", "platform_role": "support_admin", "_privileged_session": proven_verdict()}])
     summary, rows = asyncio.run(rr.compute_recurring_revenue(db, now=NOW))
     assert rows[0]["disposition"] == "counted" and rows[1]["disposition"] == "counted"
     assert rows[2]["disposition"] == "excluded_population" and rows[2]["population"]["kind"] == "uat"

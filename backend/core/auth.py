@@ -34,10 +34,14 @@ def verify_pwd(p: str, h: str) -> bool:
         return False
 
 
-def create_token(user_id: str, role: str, barn_id: Optional[str] = None, session_version: int = 0) -> str:
+def create_token(user_id: str, role: str, barn_id: Optional[str] = None, session_version: int = 0,
+                 session_claims: Optional[dict] = None) -> str:
     """Mints an access token. Same claims as routes/auth.create_token (this
     copy is handed to the invites router by server.py), including the
-    G1 A12 session_version claim that "sign out everywhere" invalidates."""
+    G1 A12 session_version claim that "sign out everywhere" invalidates.
+    P01-D (D-03): ``session_claims`` (``sid``, ``amr``, ``auth_time`` from
+    core/privileged_session.open_session) identify the sign-in session and
+    the factors it used; a refresh carries them forward unchanged."""
     now = datetime.now(timezone.utc)
     payload = {
         'sub': user_id,
@@ -46,6 +50,9 @@ def create_token(user_id: str, role: str, barn_id: Optional[str] = None, session
         'exp': now + timedelta(hours=JWT_EXP_HOURS),
         SESSION_VERSION_CLAIM: int(session_version or 0),
     }
+    for key in ("sid", "amr", "auth_time"):
+        if session_claims and session_claims.get(key) is not None:
+            payload[key] = session_claims[key]
     # Phase 4A: forward-compat barn_id claim. Authorization/scoping always reads
     # the fresh user document, never this claim.
     if barn_id is not None:
@@ -162,6 +169,15 @@ async def get_current_user(creds: Optional[HTTPAuthorizationCredentials] = Depen
     # G1 WS-E (ES-FEAT-IDENTITY-012): capabilities delegated to this user right now.
     from core.delegation import active_delegated_capabilities
     user["delegated_capabilities"] = await active_delegated_capabilities(db, user)
+    # P01-D (D-03): a platform-role holder carries the verdict on this sign-in
+    # session (enrolment, session row, 12 h absolute, 30 min idle, factor
+    # proof, step-up). Every privileged gate refuses without an ok verdict;
+    # ordinary customer access never reads it. Evaluated here, on the real
+    # authentication path, whatever sign-in page issued the token.
+    from core import privileged_session
+    if privileged_session.holds_platform_role(user):
+        user[privileged_session.VERDICT_KEY] = await privileged_session.evaluate(
+            db, user, payload, request.url.path if request is not None else None)
     # Phase 10A: best-effort log correlation (opaque ids only; never affects auth).
     set_user_context(user_id=user.get("id"), barn_id=user.get("barn_id"), role=user.get("role"))
     return user

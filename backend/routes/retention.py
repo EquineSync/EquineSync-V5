@@ -25,7 +25,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from core import audit, retention
+from core import audit, privileged_session, retention
 from core.audit_route import AuditedRoute, remember_user
 from core.permissions import require_platform_role
 
@@ -79,6 +79,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def run_now(body: RunIn, request: Request, user=Depends(get_current_user)):
         if body.apply:
             require_platform_role(user, *_APPLY_ROLES)
+            privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
             # P01-E (D-08): an apply run purges data. Intent acknowledged first;
             # the outcome row carries the run's summary. Dry runs are unchanged
             # (AC-06-10b, unresolved).
@@ -121,6 +122,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/legal-holds", status_code=201)
     async def place_hold(body: HoldIn, request: Request, user=Depends(get_current_user)):
         require_platform_role(user, *_HOLD_PLACE_ROLES)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         # P01-E (D-08): critical. Intent first; LegalHoldError becomes a 400 inside
         # the block so the outcome row says "refused".
         async with audit.required_action(
@@ -141,6 +143,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/legal-holds/{hold_id}/lift")
     async def lift_hold(hold_id: str, body: LiftIn, request: Request, user=Depends(get_current_user)):
         require_platform_role(user, *_HOLD_LIFT_ROLES)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         async with audit.required_action(
             action="admin.retention.legal_hold.lift", user=user, request=request,
             resource_type="legal_hold", resource_id=hold_id, metadata={},

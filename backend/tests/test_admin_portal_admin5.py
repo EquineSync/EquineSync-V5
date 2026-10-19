@@ -37,6 +37,8 @@ import uuid
 from datetime import datetime, timezone
 
 import pytest
+
+from privileged_session_support import establish_privileged_session  # noqa: E402  (P01-D)
 import requests
 from pymongo import MongoClient
 from dotenv import load_dotenv
@@ -87,6 +89,8 @@ def _promote(db, user_id: str, platform_role: str):
 def _admin_session(db, plat_role: str = "platform_admin") -> dict:
     s = _signup()
     _promote(db, s["user"]["id"], plat_role)
+    # P01-D (D-03): the portal needs a privileged session, not just the role.
+    s["token"] = establish_privileged_session(db, s["user"]["id"])
     return s
 
 

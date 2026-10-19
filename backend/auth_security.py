@@ -33,8 +33,12 @@ def _iso(dt: datetime) -> str:
 # ---------- refresh-token storage ----------
 
 async def issue_refresh_token(db, user_id: str, *, user_agent: Optional[str] = None,
-                              ip: Optional[str] = None) -> str:
-    """Mint a new refresh token, store its hash, return the raw value to caller."""
+                              ip: Optional[str] = None, session_claims: Optional[dict] = None) -> str:
+    """Mint a new refresh token, store its hash, return the raw value to caller.
+    P01-D (D-03): the sign-in session's claims (sid, amr, auth_time) travel
+    with the refresh token so a rotation re-issues the same session, never a
+    new one: the absolute clock and the factor proof are those of the
+    original sign-in."""
     raw = secrets.token_urlsafe(48)
     doc = {
         "id": secrets.token_urlsafe(12),
@@ -46,6 +50,7 @@ async def issue_refresh_token(db, user_id: str, *, user_agent: Optional[str] = N
         "rotated_to": None,
         "user_agent": (user_agent or "")[:200],
         "ip": ip,
+        "session_claims": dict(session_claims) if session_claims else None,
     }
     await db.refresh_tokens.insert_one(doc)
     return raw

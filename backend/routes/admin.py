@@ -21,6 +21,7 @@ from core.config import is_production, allow_seed_route, evaluate_seed_access
 from core.permissions import require, require_capability, require_platform_role
 from core.tenancy import resolve_barn_id
 from core import audit
+from core import privileged_session
 from core.audit_route import AuditedRoute, remember_user
 
 _security = HTTPBearer(auto_error=False)
@@ -92,6 +93,7 @@ def build_router(*, db, get_current_user, track, run_seed) -> APIRouter:
         # single-tenant development tool: platform super_admin only, and never
         # in production.
         require_platform_role(user, "super_admin")
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         if is_production():
             raise HTTPException(403, "Tenant reset is disabled in production")
         if body.confirm != "RESET":

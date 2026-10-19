@@ -55,6 +55,9 @@ USER_SECRET_FIELDS = frozenset({
     "mfa_trusted_devices",
     "session_version",
     "_editor_command_proofs",
+    # P01-D (D-03): the per-request privileged-session verdict (carries the
+    # session id); the admin shell gets a reduced copy from /auth/me instead.
+    "_privileged_session",
 })
 
 

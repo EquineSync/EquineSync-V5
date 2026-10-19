@@ -52,11 +52,14 @@ from core import audit as audit_mod  # noqa: E402
 from core import platform_assist  # noqa: E402
 from core.helpers import USER_SECRET_FIELDS  # noqa: E402
 from routes.admin_portal import build_router  # noqa: E402
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D)
 
 ORIGIN = "https://equinesync-api-app-development.onrender.com"
 STAGING_URI = "mongodb+srv://u:p@staging-cluster.example.invalid/?retryWrites=true"
 OPERATOR = {"id": "fx-operator", "email": "operator@fixtures.equinesync.invalid", "role": "horse_owner",
-            "platform_role": "support_admin", "barn_id": "fx-hq", "full_name": "Fixture Operator"}
+            "platform_role": "support_admin", "barn_id": "fx-hq", "full_name": "Fixture Operator",
+            # P01-D (D-03): the fake authentication layer stands in for a sign-in that completed MFA.
+            "_privileged_session": proven_verdict()}
 
 
 def _service(url=ORIGIN):

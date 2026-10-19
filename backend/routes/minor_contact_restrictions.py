@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import minor_contact_restrictions as mcr
+from core import privileged_session
 from core.permissions import has_platform_role
 
 STUDENT_PROFILE_COLLECTION = "student_profiles"
@@ -30,7 +31,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     router = APIRouter(tags=["minor-contact-restrictions"])
 
     def _is_admin(user: Dict[str, Any]) -> bool:
-        return (user.get("role") in mcr.ADMIN_READ_ROLES) or has_platform_role(user)
+        # P01-D (D-03): the platform branch needs a privileged session.
+        return (user.get("role") in mcr.ADMIN_READ_ROLES) or (has_platform_role(user) and privileged_session.ok(user))
 
     async def _guardian_students(user: Dict[str, Any]) -> List[Dict[str, Any]]:
         links = await mcr.active_guardian_links_for(db, str(user.get("id") or ""))

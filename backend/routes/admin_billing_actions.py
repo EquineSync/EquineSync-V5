@@ -88,6 +88,7 @@ from core import provider_payee as payee_rules
 from core import provider_practices as practices
 from core.dunning import run_dunning_tick
 from core.store_subscriptions import is_store_subscription, manage_through_for
+from core import privileged_session
 from core.permissions import has_platform_role
 from core.provider_access import PROVIDER_ROLES
 from core.provider_payments import (
@@ -124,6 +125,9 @@ def _require_platform_billing_authority(user: Dict[str, Any]) -> None:
             "Platform billing authority required "
             f"({', '.join(_BILLING_PLATFORM_ROLES)}).",
         )
+    # P01-D (D-03): the role alone is not a privileged session.
+    privileged_session.enforce(user)
+    privileged_session.touch_activity(user)
 
 
 def _require_live_billing_action_guard(action_kind: str) -> bool:
@@ -650,6 +654,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         owner's result is dropped (409 ``operation_ownership_lost``).
         """
         _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         row = await ops.load(db, operation_id)
         if not row:
             raise HTTPException(404, {"code": "operation_unknown", "operation_id": operation_id})
@@ -877,6 +882,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def refund_subscription(subscription_id: str, body: RefundBody,
                                   request: Request, user=Depends(get_current_user)):
         _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         _refuse_store_managed(await _load_subscription(subscription_id), "refund")
 
         # P01-E (D-08, R-420-01): the logical operation is claimed first, so a
@@ -984,6 +990,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def void_subscription(subscription_id: str, body: VoidBody,
                                 request: Request, user=Depends(get_current_user)):
         _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         sub = await _load_subscription(subscription_id)
         _refuse_store_managed(sub, "void")
 
@@ -1032,6 +1039,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def credit_subscription(subscription_id: str, body: CreditBody,
                                   request: Request, user=Depends(get_current_user)):
         _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         sub = await _load_subscription(subscription_id)
         _refuse_store_managed(sub, "credit")
         customer_id = sub.get("stripe_customer_id")
@@ -1124,6 +1132,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def admin_void_provider_invoice(invoice_id: str, body: VoidBody,
                                           request: Request, user=Depends(get_current_user)):
         _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         invoice = await _load_provider_invoice(invoice_id)
         async with ops.operation(
             db, operation_id=body.operation_id, action="admin.billing.provider_invoice.void", user=user,
@@ -1165,6 +1174,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def admin_refund_provider_invoice(invoice_id: str, body: RefundBody,
                                             request: Request, user=Depends(get_current_user)):
         _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         invoice = await _load_provider_invoice(invoice_id)
         # R-420-D05: the operation is resolved before the mutable balance checks,
         # so a retry of a completed full refund returns its receipt instead of 422.
@@ -1302,6 +1312,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/admin/billing/dunning/tick")
     async def dunning_tick(request: Request, user=Depends(get_current_user)):
         _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         # P01-E (D-08, F-06-1): the tick can charge a reinstatement fee and stage
         # customer mail. Intent before the pass; the outcome carries its stats.
         async with audit.required_action(
@@ -1715,6 +1726,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         """Manual deadline-reminder pass (architecture §3.4). In-app always;
         email only under PROVIDER_KYC_EXTERNAL_NOTIFICATIONS_ENABLED."""
         _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         # P01-E (D-08): messaging. Intent before the pass; outcome carries the stats.
         async with audit.required_action(
             action="admin.billing.kyc.reminders.manual_run", user=user, request=request,

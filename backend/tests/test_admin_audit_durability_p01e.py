@@ -71,6 +71,7 @@ from typing import Any, Dict, List, Optional
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
 os.environ.setdefault("DB_NAME", "equinesync_test")
@@ -93,11 +94,11 @@ from routes import retention as retention_routes  # noqa: E402
 from routes import subscription_emails as emails  # noqa: E402
 from routes.admin_portal import build_router  # noqa: E402
 
-SA = {"id": "es-sa", "role": "horse_owner", "platform_role": "super_admin", "barn_id": "hq",
+SA = {"id": "es-sa", "role": "horse_owner", "platform_role": "super_admin", "_privileged_session": proven_verdict(), "barn_id": "hq",
       "email": "sa@equinesync.test", "full_name": "Super"}
-PA = {**SA, "id": "es-pa", "platform_role": "platform_admin", "email": "pa@equinesync.test"}
-SUP = {**SA, "id": "es-sup", "platform_role": "support_admin", "email": "sup@equinesync.test"}
-AUD = {**SA, "id": "es-aud", "platform_role": "read_only_auditor", "email": "aud@equinesync.test"}
+PA = {**SA, "id": "es-pa", "platform_role": "platform_admin", "_privileged_session": proven_verdict(), "email": "pa@equinesync.test"}
+SUP = {**SA, "id": "es-sup", "platform_role": "support_admin", "_privileged_session": proven_verdict(), "email": "sup@equinesync.test"}
+AUD = {**SA, "id": "es-aud", "platform_role": "read_only_auditor", "_privileged_session": proven_verdict(), "email": "aud@equinesync.test"}
 
 
 class _Ack:
@@ -886,7 +887,7 @@ def test_ad26_editor_command_receipt_carries_the_lost_outcome_audit(_require_mon
             return None
 
     async def check(db):
-        user = {"id": "review-operator", "barn_id": "review-barn", "role": "horse_owner", "platform_role": "super_admin"}
+        user = {"id": "review-operator", "barn_id": "review-barn", "role": "horse_owner", "platform_role": "super_admin", "_privileged_session": proven_verdict()}
         await db.users.insert_one(dict(user))
         await db.users.insert_one({"id": "review-target", "barn_id": "review-barn", "role_status": "active",
                                    "account_status": "active", "role": "horse_owner"})
@@ -1306,7 +1307,7 @@ def test_ad33_editor_receipt_with_unknown_audit_verification_is_reread_on_real_m
     path = "/editor-commands/admin_user_action_editor/suspend/review-null"
 
     async def check(db):
-        user = {"id": "review-operator", "barn_id": "review-barn", "role": "horse_owner", "platform_role": "super_admin"}
+        user = {"id": "review-operator", "barn_id": "review-barn", "role": "horse_owner", "platform_role": "super_admin", "_privileged_session": proven_verdict()}
         await db.users.insert_one(dict(user))
         await db.users.insert_one({"id": "review-target", "barn_id": "review-barn", "role_status": "active",
                                    "account_status": "active", "role": "horse_owner"})
@@ -2073,7 +2074,7 @@ def test_ad43_editor_receipt_read_during_an_unfinished_outcome_write_stays_unkno
     from test_onboarding_recovery_commands import run_db
 
     async def check(db):
-        user = {"id": "review-operator", "barn_id": "review-barn", "role": "horse_owner", "platform_role": "super_admin"}
+        user = {"id": "review-operator", "barn_id": "review-barn", "role": "horse_owner", "platform_role": "super_admin", "_privileged_session": proven_verdict()}
         await db.users.insert_one(dict(user))
         app = await app_for(db, user)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),

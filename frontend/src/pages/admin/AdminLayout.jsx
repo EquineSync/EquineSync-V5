@@ -6,6 +6,8 @@ import { isPlatformAdmin } from "../../lib/permissions";
 import AdminSidebar from "./AdminSidebar";
 import AdminTopbar from "./AdminTopbar";
 import AdminForbidden from "./AdminForbidden";
+import StepUpDialog from "./StepUpDialog";
+import MfaCard from "../../components/MfaCard";
 
 /**
  * Admin-1 — outer shell for the /admin/* namespace.
@@ -29,6 +31,86 @@ import AdminForbidden from "./AdminForbidden";
  * runs; a failed health read is an unknown, not an audit failure.
  */
 const AUDIT_HEALTH_POLL_MS = 60000;
+
+// P01-D (D-03): the server refuses a privileged request without an ok privileged
+// session and names why in the X-Privileged-Session header. The shell reads
+// the header off every refused response (an interceptor installed while the
+// shell is mounted) and shows the one thing the person can do about it: enrol
+// the second factor, confirm a code (step-up), or sign in again. It never
+// retries the refused request.
+export const PRIVILEGED_SESSION_HEADER = "x-privileged-session";
+export const PRIVILEGED_SESSION_EVENT = "equine:privileged-session";
+const SIGN_IN_AGAIN_CODES = new Set(["no_verdict", "no_session", "revoked", "expired_absolute", "expired_idle", "mfa_not_proven"]);
+const SIGN_IN_AGAIN_TEXT = {
+  expired_idle: "Your admin session expired after 30 minutes without activity.",
+  expired_absolute: "Your admin session reached its 12-hour limit.",
+  revoked: "Your admin session has ended.",
+  mfa_not_proven: "This sign-in did not complete the second factor.",
+  no_session: "This sign-in has no admin session.",
+  no_verdict: "This sign-in has no admin session.",
+};
+
+function usePrivilegedSessionSignal() {
+  const [code, setCode] = useState(null);
+  useEffect(() => {
+    const response = api?.interceptors?.response;
+    const id = response?.use ? response.use(
+      (r) => r,
+      (error) => {
+        const headers = error?.response?.headers || {};
+        const value = headers[PRIVILEGED_SESSION_HEADER] || headers[PRIVILEGED_SESSION_HEADER.toUpperCase()];
+        if (value && typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent(PRIVILEGED_SESSION_EVENT, { detail: { code: String(value) } }));
+        }
+        return Promise.reject(error);
+      },
+    ) : null;
+    const onSignal = (e) => setCode(e?.detail?.code || null);
+    window.addEventListener(PRIVILEGED_SESSION_EVENT, onSignal);
+    return () => {
+      if (id !== null && response?.eject) response.eject(id);
+      window.removeEventListener(PRIVILEGED_SESSION_EVENT, onSignal);
+    };
+  }, []);
+  return [code, setCode];
+}
+
+export function SessionEndedNotice({ code, redirectTo }) {
+  const target = `/admin/portal/login?redirect=${encodeURIComponent(redirectTo || "/admin/portal/dashboard")}`;
+  return (
+    <div role="alert" data-testid="admin-session-ended" data-code={code}
+         className="min-h-screen flex items-center justify-center bg-equinesync-frost text-equinesync-graphite px-6">
+      <div className="max-w-md text-center">
+        <h1 className="font-display text-2xl">Sign in again to continue</h1>
+        <p className="mt-3 text-[14px] text-equinesync-graphite/75">
+          {SIGN_IN_AGAIN_TEXT[code] || "This sign-in cannot use the admin portal."} Admin access needs a sign-in that
+          completed your authenticator code and is within 30 minutes of its last activity and 12 hours of sign-in.
+          Your ordinary account access is unaffected.
+        </p>
+        <a href={target} data-testid="admin-session-ended-signin"
+           className="mt-6 inline-block rounded-full bg-equinesync-slate px-5 py-2.5 text-[13px] text-equinesync-frost">Sign in again</a>
+      </div>
+    </div>
+  );
+}
+
+export function EnrolmentRequired({ user }) {
+  return (
+    <div data-testid="admin-enrolment-required" className="min-h-screen bg-equinesync-frost text-equinesync-graphite px-6 py-12">
+      <div className="max-w-xl mx-auto">
+        <h1 className="font-display text-2xl">Set up your authenticator app to use the admin portal</h1>
+        <p className="mt-3 text-[14px] text-equinesync-graphite/75">
+          {user?.email ? <span className="text-equinesync-slate">{user.email}</span> : "This account"} holds a platform role.
+          Platform access needs a second factor on every sign-in: enrol an authenticator app below, keep the recovery
+          codes in the vault, then sign in again with a code. A remembered device never substitutes for it here.
+        </p>
+        <div className="mt-6"><MfaCard /></div>
+        <a href="/admin/portal/login" data-testid="admin-enrolment-signin"
+           className="mt-6 inline-block rounded-full bg-equinesync-slate px-5 py-2.5 text-[13px] text-equinesync-frost">Sign in again with a code</a>
+      </div>
+    </div>
+  );
+}
 
 function useAuditHealth(enabled) {
   const [health, setHealth] = useState({ audit: null, observedAt: null, readFailedAt: null });
@@ -102,7 +184,11 @@ export function AuditDegradedBanner({ audit, observedAt = null, readFailedAt = n
 export default function AdminLayout() {
   const { user, loading } = useAuth();
   const location = useLocation();
-  const health = useAuditHealth(Boolean(user) && isPlatformAdmin(user));
+  const [signal, setSignal] = usePrivilegedSessionSignal();
+  // The sign-in's own state, as /auth/me reported it, decides before any request is made.
+  const initial = user?.privileged_session && user.privileged_session.ok === false ? user.privileged_session.code : null;
+  const code = signal || initial;
+  const health = useAuditHealth(Boolean(user) && isPlatformAdmin(user) && !code);
 
   if (loading) {
     return (
@@ -130,11 +216,19 @@ export default function AdminLayout() {
     return <AdminForbidden user={user} />;
   }
 
+  if (code === "enrolment_required") {
+    return <EnrolmentRequired user={user} />;
+  }
+  if (code && SIGN_IN_AGAIN_CODES.has(code)) {
+    return <SessionEndedNotice code={code} redirectTo={location.pathname} />;
+  }
+
   return (
     <div
       className="min-h-screen flex bg-equinesync-frost text-equinesync-graphite"
       data-testid="admin-layout-shell"
     >
+      {code === "step_up_required" && <StepUpDialog onClose={() => setSignal(null)} />}
       <AdminSidebar user={user} />
       <div className="flex-1 flex flex-col min-w-0">
         <AdminTopbar user={user} />

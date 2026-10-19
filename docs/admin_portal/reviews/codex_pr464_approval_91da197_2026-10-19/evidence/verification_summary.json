@@ -1,0 +1,43 @@
+{
+  "reviewed_head": "91da197ae608532c4c6506bb83b94a8ec9462aa8",
+  "base_and_main": "5bccfb62364ec4c9e3d41bde605de7b0a491707a",
+  "previous_review_head": "8b340900acf3f64c087393edf41cb282207ceffd",
+  "verdict": "APPROVED",
+  "merge_readiness": "CI_HOLD",
+  "blocking_source_findings": [],
+  "resolved_findings": [
+    "R-464-01"
+  ],
+  "independent_current_head_guards": {
+    "tests": 25,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "independent_current_source_frontend_focused": {
+    "tests": 8,
+    "passed": 8,
+    "failed": 0
+  },
+  "current_github_frontend_component": {
+    "passed": 2010,
+    "failed": 1,
+    "total": 2011
+  },
+  "prior_head_github_frontend_component": {
+    "passed": 2011,
+    "failed": 0
+  },
+  "github_snapshot_at_utc": "2026-10-19T14:26:25.833655+00:00",
+  "assembled_at_utc": "2026-10-19T14:28:22.601499+00:00",
+  "pack_verified": {
+    "verified_checksums": 25,
+    "members": 26,
+    "all_resident_bytes_identical": true
+  },
+  "limits": [
+    "No full backend or frontend suite rerun locally for this narrow delta",
+    "CI failure cause not established; local pass does not clear GitHub failure",
+    "No GitHub mutations, staging/provider operations, or source edits"
+  ]
+}

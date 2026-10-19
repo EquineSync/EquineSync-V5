@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from routes.staff_intake import build_router
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -124,7 +125,7 @@ def test_working_student_can_patch_own_staff_intake():
         "user_id": "attacker",
         "barn_id": "barn_attacker",
         "facility_id": "facility_attacker",
-        "platform_role": "super_admin",
+        "platform_role": "super_admin", "_privileged_session": proven_verdict(),
         "task_ids": ["task_attacker"],
         "task_completion_ids": ["done_attacker"],
         "horseops_write_grants": {"feed": True},

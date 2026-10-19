@@ -17,6 +17,7 @@ from typing import Any, Dict, List
 import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
 os.environ.setdefault("DB_NAME", "equinesync_test")
@@ -440,7 +441,7 @@ def test_disabled_still_blocks_horse_owner_too():
 
 def test_platform_role_bypasses_dunning_restriction():
     client = _tenancy_client(
-        {"id": "u5", "role": "barn_manager", "barn_id": "barn-1", "platform_role": "billing_admin"},
+        {"id": "u5", "role": "barn_manager", "barn_id": "barn-1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()},
         {"id": "barn-1", "status": "active", "dunning_restricted": True},
     )
     r = client.get("/api/probe")
@@ -476,7 +477,7 @@ def test_dunning_tick_advances_past_due_subscriptions(monkeypatch):
         dunning_fee_cents=dunning.REINSTATEMENT_FEE_CENTS,
     ))
     db.barns.rows.append({"id": "barn-dunning-1", "status": "active"})
-    client = _admin_actions_client({"id": "u", "platform_role": "billing_admin"}, db)
+    client = _admin_actions_client({"id": "u", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
 
     r = client.post("/api/admin/billing/dunning/tick")
 
@@ -491,7 +492,7 @@ def test_dunning_tick_advances_past_due_subscriptions(monkeypatch):
 def test_dunning_tick_scans_zero_when_nothing_delinquent():
     db = _FakeDB()
     db.subscriptions.rows.append(_sub_row(status="active", dunning_stage=None))
-    client = _admin_actions_client({"id": "u", "platform_role": "super_admin"}, db)
+    client = _admin_actions_client({"id": "u", "platform_role": "super_admin", "_privileged_session": proven_verdict()}, db)
 
     r = client.post("/api/admin/billing/dunning/tick")
 

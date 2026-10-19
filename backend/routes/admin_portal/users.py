@@ -26,6 +26,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from core import audit
+from core import privileged_session
 from core.permissions import (
     PLATFORM_ROLES,
     platform_role,
@@ -451,6 +452,7 @@ def register(router, ctx) -> None:
     @router.post("/admin/portal/users/{user_id}/suspend")
     async def suspend_user(user_id: str, request: Request, user=Depends(get_current_user)):
         require_platform_role(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         set_doc = {
             "account_status": "suspended",
             "suspended_at": datetime.now(timezone.utc).isoformat(),
