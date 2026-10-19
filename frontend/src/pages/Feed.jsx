@@ -1,6 +1,6 @@
 import React from "react";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
-import { Check, UtensilsCrossed, Clock, CheckCircle2 } from "lucide-react";
+import { Check, X, UtensilsCrossed, Clock, CheckCircle2 } from "lucide-react";
 import { fmtTime } from "../lib/api";
 import { useEngineTasksToday, horseLabel, bucketByTimeOfDay } from "../lib/engineTasks";
 import FeedTaskInstructions from "../components/FeedTaskInstructions";
@@ -29,7 +29,10 @@ const FeedRow = ({ task, horses, onComplete, onSkip, syncState }) => {
           }`} />
         )}
         {done ? (
-          <CheckCircle2 className="w-5 h-5 text-equine-sage flex-shrink-0" />
+          <span className={`inline-flex items-center gap-1.5 flex-shrink-0 text-[11px] ${task.status === "skipped" ? "text-equine-inkMuted" : "text-equine-sage"}`}>
+            {task.status === "skipped" ? <X aria-hidden="true" className="w-5 h-5" /> : <CheckCircle2 aria-hidden="true" className="w-5 h-5" />}
+            <span>{task.status === "skipped" ? "Not completed" : "Recorded complete"}</span>
+          </span>
         ) : (
           <div className="flex items-center gap-1.5 flex-shrink-0">
             <button
@@ -60,7 +63,9 @@ export default function Feed() {
   const { tasks, horses, loading, complete, skip, syncStateForTask } =
     useEngineTasksToday(["feed"]);
   const buckets = bucketByTimeOfDay(tasks);
-  const done = tasks.filter((t) => t.status === "completed" || t.status === "skipped").length;
+  // Returned status is a record, not proof of the amount fed or a full outcome.
+  const recordedComplete = tasks.filter((t) => t.status === "completed").length;
+  const notCompleted = tasks.filter((t) => t.status === "skipped").length;
 
   const groups = [
     { key: "morning", label: "Morning", items: buckets.morning },
@@ -75,8 +80,8 @@ export default function Feed() {
         title="Today's Feeding"
         subtitle="Every meal flows through the unified care engine. Tap to sign off — completions sync to each horse's timeline."
         action={
-          <StatusPill tone={done === tasks.length && tasks.length ? "success" : "info"}>
-            {done} of {tasks.length} completed
+          <StatusPill tone={recordedComplete === tasks.length && tasks.length ? "success" : "info"}>
+            {recordedComplete} recorded complete · {notCompleted} not completed · {tasks.length} {tasks.length === 1 ? "task" : "tasks"}
           </StatusPill>
         }
       />

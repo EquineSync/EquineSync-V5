@@ -164,7 +164,10 @@ const TaskCard = ({
           <div className="flex items-center gap-1.5 flex-shrink-0">
             {sync && <SyncDot state={sync} />}
             {completed ? (
-              <CheckCircle2 className="w-5 h-5 text-equine-sage" />
+              <span className={`inline-flex items-center gap-1.5 text-[11px] ${task.status === "skipped" ? "text-equine-inkMuted" : "text-equine-sage"}`}>
+                {task.status === "skipped" ? <X aria-hidden="true" className="w-5 h-5" /> : <CheckCircle2 aria-hidden="true" className="w-5 h-5" />}
+                <span>{task.status === "skipped" ? "Not completed" : "Recorded complete"}</span>
+              </span>
             ) : !bulkMode ? (
               <>
                 <label

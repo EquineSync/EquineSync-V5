@@ -34,7 +34,7 @@ const TodayGroup = ({
           className="flex items-center gap-2.5 group"
         >
           <StatusPill tone={meta.tone} dot>{meta.label}</StatusPill>
-          <span className="text-[12px] text-equine-inkMuted">{items.length}</span>
+          <span className="text-[12px] text-equine-inkMuted">{items.length}{groupKey === "completed_today" ? " records" : ""}</span>
         </button>
 
         {bulkMode && items.length > 0 && (
