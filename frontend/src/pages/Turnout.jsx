@@ -1,153 +1,177 @@
-import React from "react";
+import React, { useRef, useState } from "react";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
-import {
-  Check, Trees, Clock, CheckCircle2, Sunrise, Sunset, ChevronRight,
-} from "lucide-react";
-import { fmtTime } from "../lib/api";
+import { CheckCircle2, Trees, Sunrise, Sunset, ChevronRight } from "lucide-react";
+import { api, fmtTime } from "../lib/api";
+import useProtectedDraft from "../hooks/useProtectedDraft";
+import { useOperationalContext } from "../hooks/useOperationalRecovery";
+import { RecoveryStatus } from "../context/InputRecoveryContext";
+import { getPendingForTask, newClientCompletionId } from "../lib/taskSync";
 import { useEngineTasksToday, horseLabel } from "../lib/engineTasks";
 import { Link } from "react-router-dom";
 
-/**
- * Turnout — operational view over turnout_out + turnout_in engine tasks.
- * Reuses the unified Task Engine via the shared hook. No parallel state.
- */
-const TurnoutRow = ({ task, horses, onComplete, onSkip, syncState }) => {
-  const done = task.status === "completed" || task.status === "skipped";
-  const payload = task.payload || {};
-  const detail = [payload.paddock, payload.group, payload.weather_note]
-    .filter(Boolean).join(" · ");
-  const isOut = task.category === "turnout_out";
+// Turnout records actual work against the existing task. These controls never
+// edit the standing group, destination, housing plan or optional-help setting.
+const canonicalInput = value => Array.isArray(value) ? value.map(canonicalInput)
+  : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonicalInput(value[key])])) : value;
+const samePrivateCommand = (queued, pending) => !queued.commandCopies && queued.action === pending.kind
+  && Object.entries(pending.body).every(([key, value]) => JSON.stringify(canonicalInput(queued.body?.[key])) === JSON.stringify(canonicalInput(value)));
+function TurnoutRecord({ task, horses, exception, onComplete, onSkip, onCancel }) {
+  const [mode, setMode] = useState(exception ? "exception" : "move");
+  const isException = mode === "exception";
+  const [results, setResults] = useState({});
+  const [determination, setDetermination] = useState("");
+  const [action, setAction] = useState("");
+  const [reason, setReason] = useState("");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const gate = useRef(false);
+  const [pending, setPending] = useState(null);
+  const [error, setError] = useState("");
+  const [retryAllowed, setRetryAllowed] = useState(false);
+  const scope = useOperationalContext(() => { setResults({}); setDetermination(""); setAction(""); setReason(""); setNote(""); setPending(null); setError(""); });
+  const form = { mode, results, determination, action, reason, note };
+  const recovery = useProtectedDraft({ adapter: "engine_turnout", subjectId: task.id, recordId: task.turnout_source_version,
+    sourceVersion: "engine-turnout:v1", enabled: Boolean(task.turnout_source_version) && !scope.locked,
+    label: `Turnout record for ${horseLabel(task, horses)}`, value: { form, submission: pending },
+    onRestore: saved => { const old = saved.form || {}; setMode(old.mode || (exception ? "exception" : "move")); setResults(old.results || {}); setDetermination(old.determination || ""); setAction(old.action || ""); setReason(old.reason || ""); setNote(old.note || ""); setPending(saved.submission || null); },
+    onSubmit: async () => { setError("Review this record and use its explicit save button. Private preservation does not record care."); return false; },
+    onLock: scope.lock,
+  });
+  const finish = async current => { if (!current()) return; if (await recovery.complete() && current()) onCancel(); else if (current()) setError("The record is saved for synchronization, but private cleanup needs attention. Do not submit it again."); };
+  const enqueueOriginal = async command => {
+    const current = scope.capture();
+    const saved = command.kind === "skip" ? await onSkip(task, command.body) : await onComplete(task, command.body);
+    if (!current()) return;
+    if (saved) await finish(current);
+    else setError("The original record remains privately preserved. Check its saved outcome before retrying.");
+  };
+  const check = async () => {
+    if (gate.current || !pending || scope.locked) return;
+    gate.current = true; setBusy(true); setError(""); const current = scope.capture();
+    try {
+      const queued = getPendingForTask(task.id).find(item => item.id === pending.body.client_completion_id);
+      if (queued) {
+        if (!samePrivateCommand(queued, pending)) throw new Error("Separate input uses this action identity. Keep the private original for review.");
+        await finish(current); return;
+      }
+      const { data } = await api.get(`/tasks/${task.id}/completion-receipts/${encodeURIComponent(pending.body.client_completion_id)}`, scope.requestConfig);
+      if (data?.state !== "recorded" || data?.completion?.voided || data?.completion?.client_completion_id !== pending.body.client_completion_id) throw new Error("The original outcome needs review.");
+      if (current()) await finish(current);
+    } catch (failure) { if (current()) { setRetryAllowed(failure?.response?.status === 404); setError("No matching recorded outcome was confirmed. Keep the original saved record; it has not been submitted again."); } }
+    finally { if (current()) { gate.current = false; setBusy(false); } }
+  };
+  const ids = [...new Set(task.linked_horse_ids || [])];
+  const substitute = ids.some(id => results[id]?.gear === "substitute");
+  const needsExplanation = isException || substitute;
+  const explained = [determination, action, reason].every(value => value.trim());
+  const horsesConfirmed = ids.length > 0 && ids.every(id => results[id]?.moved && results[id]?.gear);
+  const valid = (isException || horsesConfirmed) && (!needsExplanation || explained);
+  const update = (id, field, value) => setResults(previous => ({ ...previous, [id]: { ...previous[id], [field]: value } }));
+  const save = async event => {
+    event.preventDefault();
+    if (gate.current || !valid || !recovery.ready || scope.locked || pending) return;
+    gate.current = true; setBusy(true);
+    const explanation = needsExplanation ? `Determination: ${determination.trim()}\nAction taken: ${action.trim()}\nReason: ${reason.trim()}` : "";
+    const notes = [explanation, note.trim()].filter(Boolean).join("\n");
+    const body = isException ? { client_completion_id: newClientCompletionId(), refused: false, reason: reason.trim(), notes, turnout_source_version: task.turnout_source_version }
+      : { client_completion_id: newClientCompletionId(), completed_at: new Date().toISOString(), outcome: "done", notes: notes || null,
+          turnout_source_version: task.turnout_source_version, payload_actual: {
+            horse_results: ids.map(id => ({ horse_id: id, moved: true, gear_outcome: results[id].gear })),
+            ...(needsExplanation ? { determination: determination.trim(), action_taken: action.trim(), reason: reason.trim() } : {}),
+          } };
+    const command = { kind: isException ? "skip" : "complete", state: "unknown", body };
+    const current = scope.capture();
+    try {
+      await recovery.preserve({ form, submission: command });
+      if (!current()) return;
+      setPending(command); await enqueueOriginal(command);
+    } catch (failure) { if (current()) setError(failure.message || "Private input could not be preserved. No care record was submitted."); }
+    finally { if (current()) { gate.current = false; setBusy(false); } }
+  };
+  const frozen = busy || Boolean(pending) || scope.locked;
+  const textField = (label, value, setValue) => <label className="block mt-3 text-sm">{label}<textarea className="block w-full rounded-lg border p-2 mt-1" value={value} maxLength={1500} required disabled={frozen} onChange={event => setValue(event.target.value)} /></label>;
+  return <form onSubmit={save} className="mt-3 border rounded-xl p-4" aria-label={isException ? "Record turnout exception" : "Record actual turnout move"}>
+    <h3 className="font-medium">{isException ? "Record what happened" : "Confirm the actual move"}</h3>
+    <p className="text-sm mt-1">This record applies to this occurrence. Standing turnout instructions stay in place.</p>
+    {!isException && <>
+      <p className="text-sm mt-2">Confirm every horse and its required gear. If any horse did not make this move, record an exception instead.</p>
+      {ids.length === 0 && <p role="status" className="mt-2">This task has no named horses. Open Today and review the task before confirming a move.</p>}
+      {ids.map(id => <fieldset key={id} className="mt-3 border rounded-lg p-3">
+        <legend>{horses[id]?.name || id}</legend>
+        <label><input type="checkbox" checked={Boolean(results[id]?.moved)} disabled={frozen} onChange={event => update(id, "moved", event.target.checked)} /> {horses[id]?.name || id} made this move</label>
+        <label className="block mt-2">Gear outcome for {horses[id]?.name || id}<select className="block w-full border rounded-lg p-2 mt-1" value={results[id]?.gear || ""} disabled={frozen} onChange={event => update(id, "gear", event.target.value)}>
+          <option value="">Select actual gear outcome</option><option value="as_instructed">Required gear and care items checked as instructed</option><option value="substitute">Substitute used</option><option value="not_required">No gear required by the instructions</option>
+        </select></label>
+      </fieldset>)}
+    </>}
+    {needsExplanation && <>{textField("Determination", determination, setDetermination)}{textField("Action taken", action, setAction)}{textField("Reason", reason, setReason)}</>}
+    <label className="block mt-3 text-sm">Additional notes (optional)<textarea className="block w-full rounded-lg border p-2 mt-1" maxLength={1500} value={note} disabled={frozen} onChange={event => setNote(event.target.value)} /></label>
+    <div className="flex flex-wrap gap-2 mt-3"><button type="submit" className="btn-primary min-h-[44px]" disabled={!valid || frozen || !recovery.ready}>{busy ? "Saving on this device…" : isException ? "Save exception" : "Save completed move"}</button><button type="button" className="btn-secondary min-h-[44px]" disabled={busy || scope.locked} onClick={() => recovery.guardLocalLeave(onCancel)}>Close</button></div>
+    {pending && <div className="mt-3"><p>The original action is preserved. Check its outcome before making another record.</p><button type="button" className="btn-secondary" disabled={busy || scope.locked} onClick={check}>Check saved action</button>{retryAllowed && <button type="button" className="btn-secondary ml-2" disabled={busy || scope.locked} onClick={async () => { if (gate.current) return; gate.current = true; setBusy(true); try { await enqueueOriginal(pending); } finally { gate.current = false; setBusy(false); } }}>Retry same saved record</button>}</div>}
+    {error && <p role="alert" className="mt-2">{error}</p>}
+    <RecoveryStatus recovery={recovery} />
+    <p className="text-xs mt-2">Saving on this device is separate from server confirmation.</p>
+  </form>;
+}
 
-  return (
-    <div data-testid={`turnout-row-${task.id}`} className="py-3 hairline">
-      <div className="flex items-center gap-3">
-        {isOut
-          ? <Sunrise className="w-3.5 h-3.5 text-equine-amber flex-shrink-0" />
-          : <Sunset className="w-3.5 h-3.5 text-equine-inkSoft flex-shrink-0" />}
-        <div className="font-mono text-[13px] text-equine-inkMuted w-16 flex-shrink-0">
-          {fmtTime(task.scheduled_at)}
-        </div>
-        <div className="flex-1 min-w-0">
-          <div className="text-[14px] text-equine-ink truncate">{horseLabel(task, horses)}</div>
-          <div className="text-[12px] text-equine-inkMuted truncate">
-            {task.title}{detail && ` — ${detail}`}
-          </div>
-        </div>
-        {syncState && (
-          <span className={`w-1.5 h-1.5 rounded-full ${
-            syncState === "failed" ? "bg-equine-clay" : "bg-equine-lavender animate-pulse"
-          }`} />
-        )}
-        {done ? (
-          <CheckCircle2 className="w-5 h-5 text-equine-sage flex-shrink-0" />
-        ) : (
-          <div className="flex items-center gap-1.5 flex-shrink-0">
-            <button
-              onClick={() => onSkip(task, { reason: "Skipped from Turnout" })}
-              data-testid={`turnout-skip-${task.id}`}
-              className="hidden sm:inline-flex items-center justify-center w-8 h-8 rounded-lg text-equine-clay hover:bg-equine-clay/10 transition-colors"
-              aria-label="Skip"
-            >
-              ×
-            </button>
-            <button
-              data-testid={`turnout-complete-${task.id}`}
-              onClick={() => onComplete(task)}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-equine-navy text-white text-[12px] hover:bg-equine-navyLift active:scale-95 transition-all"
-            >
-              <Check className="w-3.5 h-3.5" strokeWidth={2.5} /> {isOut ? "Out" : "In"}
-            </button>
-          </div>
-        )}
+const completedMove = task => task.status === "completed" && task.execution?.outcome === "done";
+const gearConfirmed = task => {
+  const ids = [...new Set(task.linked_horse_ids || [])];
+  const results = task.execution?.payload_actual?.horse_results;
+  return ids.length > 0 && Array.isArray(results) && results.length === ids.length && ids.every(id => results.filter(result => result?.horse_id === id && result.moved === true && ["as_instructed", "substitute", "not_required"].includes(result.gear_outcome)).length === 1);
+};
+const exceptionRecorded = task => task.status === "skipped" || ["partial", "issue", "refused", "skipped"].includes(task.execution?.outcome);
+const syncLabel = state => state === "failed" ? "Not saved to server" : state === "held" ? "Needs review" : "Awaiting server confirmation";
+const TurnoutRow = ({ task, horses, onComplete, onSkip, onCheck, syncState, readBlocked }) => {
+  const [record, setRecord] = useState(null);
+  const completed = completedMove(task);
+  const skipped = exceptionRecorded(task);
+  const payload = task.payload || {};
+  const detail = [payload.paddock, payload.group, payload.weather_note].filter(value => typeof value === "string" && value).join(" · ");
+  const gear = Array.isArray(payload.gear) ? payload.gear.filter(item => typeof item === "string").join(", ") : typeof payload.gear === "string" ? payload.gear : "";
+  const isOut = task.category === "turnout_out";
+  return <div data-testid={`turnout-row-${task.id}`} className="py-3 hairline">
+    <div className="flex items-start gap-3">
+      {isOut ? <Sunrise className="w-4 h-4 flex-shrink-0 mt-1" /> : <Sunset className="w-4 h-4 flex-shrink-0 mt-1" />}
+      <div className="flex-1 min-w-0">
+        <div className="text-sm">{horseLabel(task, horses)} · {fmtTime(task.scheduled_at)}</div>
+        <div className="text-sm">{task.title}{detail && ` — ${detail}`}</div>
+        {gear && <p className="text-sm mt-1">Planned gear: {gear}</p>}
+        {typeof payload.bring_in_instruction === "string" && <p className="text-sm">Bring-in instruction: {payload.bring_in_instruction}</p>}
+        {task.execution?.notes && <p className="text-sm whitespace-pre-wrap">{task.execution.notes}</p>}
+        {task.notes && <p className="text-sm whitespace-pre-wrap">{task.notes}</p>}
+        {syncState ? <p data-testid={`turnout-sync-${task.id}`} role="status" className="text-sm mt-2">{syncLabel(syncState)}. <Link to="/today" className="underline">Review pending changes in Today</Link>.{["held", "failed"].includes(syncState) && <button type="button" className="btn-secondary block mt-2" onClick={() => onCheck(task.id)}>Check saved turnout outcome</button>}</p>
+          : skipped ? <p className="text-sm mt-2 text-equine-clay">{task.execution?.outcome === "partial" ? "Partially completed — exception recorded" : task.execution?.outcome === "issue" ? "Issue recorded — completion needs review" : "Not completed — exception recorded"}</p>
+          : completed ? gearConfirmed(task) ? <p className="text-sm mt-2 inline-flex gap-1 items-center"><CheckCircle2 aria-hidden="true" className="w-4 h-4 text-equine-sage" /> Move and gear confirmation recorded</p> : <p className="text-sm mt-2">Move recorded — gear details unavailable</p>
+          : task.status === "completed" ? <p className="text-sm mt-2">Recorded task needs review — actual move outcome unavailable</p>
+          : task.status === "cancelled" ? <p className="text-sm mt-2">Cancelled — no move recorded</p>
+          : !record && <div className="flex flex-wrap gap-2 mt-2">
+            <button type="button" data-testid={`turnout-complete-${task.id}`} disabled={readBlocked} onClick={() => setRecord("move")} className="btn-primary min-h-[44px]">{isOut ? "Record out" : "Record in"}</button>
+            <button type="button" data-testid={`turnout-skip-${task.id}`} disabled={readBlocked} onClick={() => setRecord("exception")} className="btn-secondary min-h-[44px]">Not completed / exception</button>
+          </div>}
       </div>
     </div>
-  );
+    {record && !readBlocked && <TurnoutRecord task={task} horses={horses} exception={record === "exception"} onComplete={onComplete} onSkip={onSkip} onCancel={() => setRecord(null)} />}
+  </div>;
 };
 
 export default function Turnout() {
-  const { tasks, horses, loading, complete, skip, syncStateForTask } =
-    useEngineTasksToday(["turnout_out", "turnout_in"]);
-  const out = tasks.filter((t) => t.category === "turnout_out");
-  const inn = tasks.filter((t) => t.category === "turnout_in");
-  const done = tasks.filter((t) => t.status === "completed" || t.status === "skipped").length;
-
-  const groups = [
-    { key: "out", label: "Turnout out", items: out, icon: Sunrise },
-    { key: "in", label: "Bring in", items: inn, icon: Sunset },
-  ];
-
-  return (
-    <div data-testid="turnout-page" className="pb-20 lg:pb-8">
-      <PageHeader
-        eyebrow="Turnout & Pastures"
-        title="Today's Turnout"
-        subtitle="Morning turn-outs and evening bring-ins, grouped naturally. Every move flows through the unified care engine."
-        action={
-          <Link
-            to="/today"
-            data-testid="turnout-open-today"
-            className="hidden lg:inline-flex items-center gap-1 text-[12.5px] text-equine-inkMuted hover:text-equine-ink"
-          >
-            Open Today <ChevronRight className="w-3.5 h-3.5" />
-          </Link>
-        }
-      />
-
-      <Card className="mb-6 flex items-center justify-between flex-wrap gap-3" data-testid="turnout-summary">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-equine-soft border border-equine-hairline flex items-center justify-center">
-            <Trees strokeWidth={1.5} className="w-4 h-4 text-equine-navy" />
-          </div>
-          <div>
-            <div className="text-[12px] uppercase tracking-[0.2em] text-equine-inkSoft">Today</div>
-            <div className="text-equine-ink text-[15px]">
-              {done} of {tasks.length} moves logged
-            </div>
-          </div>
-        </div>
-        {tasks.length > 0 && done === tasks.length && (
-          <StatusPill tone="success" dot>All horses settled</StatusPill>
-        )}
-      </Card>
-
-      {loading ? (
-        <Card>
-          <div className="text-equine-inkSoft text-[13px] py-6 text-center">
-            Loading turnout plan…
-          </div>
-        </Card>
-      ) : tasks.length === 0 ? (
-        <Card>
-          <div className="text-equine-inkSoft text-[13px] py-8 text-center">
-            No turnout moves scheduled for today.
-          </div>
-        </Card>
-      ) : (
-        groups.map((g) => {
-          if (g.items.length === 0) return null;
-          const Icon = g.icon;
-          return (
-            <Card key={g.key} className="mb-4" data-testid={`turnout-group-${g.key}`}>
-              <div className="flex items-center gap-2 mb-3">
-                <Icon className="w-3.5 h-3.5 text-equine-inkSoft" />
-                <div className="text-[11px] uppercase tracking-[0.2em] text-equine-inkSoft">
-                  {g.label} · {g.items.length}
-                </div>
-              </div>
-              {g.items.map((t) => (
-                <TurnoutRow
-                  key={t.id}
-                  task={t}
-                  horses={horses}
-                  onComplete={complete}
-                  onSkip={skip}
-                  syncState={syncStateForTask(t.id)}
-                />
-              ))}
-            </Card>
-          );
-        })
-      )}
-    </div>
-  );
+  const { tasks, horses, loading, complete, skip, syncStateForTask, error, readError, locked, reload, checkTurnout } = useEngineTasksToday(["turnout_out", "turnout_in"], { confirmedOnly: true });
+  if (locked) return <p>Turnout is locked. Reopen after signing in or changing workspace.</p>;
+  const completed = tasks.filter(task => completedMove(task) && !syncStateForTask(task.id)).length;
+  const exceptions = tasks.filter(task => exceptionRecorded(task) && !syncStateForTask(task.id)).length;
+  const cancelled = tasks.filter(task => task.status === "cancelled" && !syncStateForTask(task.id)).length;
+  const remaining = tasks.length - completed - exceptions - cancelled;
+  const groups = [{ key: "out", label: "Turnout out", items: tasks.filter(task => task.category === "turnout_out"), icon: Sunrise }, { key: "in", label: "Bring in", items: tasks.filter(task => task.category === "turnout_in"), icon: Sunset }];
+  return <div data-testid="turnout-page" className="pb-20 lg:pb-8">
+    <PageHeader eyebrow="Turnout & Pastures" title="Today's Turnout" subtitle="Follow the assigned turnout plan, then record each actual move or exception." action={<Link to="/today" data-testid="turnout-open-today" className="inline-flex items-center gap-1 text-sm">Open Today <ChevronRight className="w-4 h-4" /></Link>} />
+    <Card className="mb-6 flex items-center justify-between flex-wrap gap-3" data-testid="turnout-summary">
+      <div className="flex items-center gap-3"><Trees aria-hidden="true" className="w-5 h-5" /><div><div className="text-sm">{completed} of {tasks.length} moves confirmed</div><p className="text-sm">{exceptions} {exceptions === 1 ? "exception" : "exceptions"} · {remaining} remaining{cancelled > 0 && ` · ${cancelled} cancelled`}</p></div></div>
+      {!loading && !error && tasks.length > 0 && completed === tasks.length && (tasks.every(gearConfirmed) ? <StatusPill tone="success" dot>All scheduled moves confirmed</StatusPill> : <StatusPill tone="warning">Moves recorded; review gear evidence</StatusPill>)}
+    </Card>
+    {error && <div role="alert" className="border rounded-xl p-4 my-4"><p>{error}</p>{readError && <button className="btn-secondary mt-2" type="button" onClick={reload}>Try again</button>}</div>}
+    {loading && tasks.length === 0 ? <Card><p role="status" className="py-6 text-center">Loading turnout plan…</p></Card>
+      : tasks.length === 0 ? !error && <Card><p className="py-8 text-center">No turnout moves scheduled for today.</p></Card>
+      : groups.map(group => group.items.length > 0 && <Card key={group.key} className="mb-4" data-testid={`turnout-group-${group.key}`}><div className="flex items-center gap-2 mb-3"><group.icon aria-hidden="true" className="w-4 h-4" /><h2>{group.label} · {group.items.length}</h2></div>{group.items.map(task => <TurnoutRow key={task.id} task={task} horses={horses} onComplete={complete} onSkip={skip} onCheck={checkTurnout} syncState={syncStateForTask(task.id)} readBlocked={readError} />)}</Card>)}
+  </div>;
 }

@@ -1,7 +1,7 @@
 // WS-D4: the unsent, sending, not-saved and held-for-review items of one kind
 // (or one horse), so a field write is never invisible while it waits.
 import React, { useEffect, useState } from "react";
-import { subscribe, retryFailed, dismiss, stateLabel } from "../lib/writeQueue";
+import { subscribe, retryFailed, dismiss, stateLabel, reconcileTurnout } from "../lib/writeQueue";
 
 export default function PendingWrites({ kinds = [], horseId = null, testid = "pending-writes" }) {
   const [q, setQ] = useState([]);
@@ -22,7 +22,7 @@ export default function PendingWrites({ kinds = [], horseId = null, testid = "pe
             <span className="uppercase tracking-[0.14em] text-[10.5px] mr-2">{stateLabel(x.state)}</span>
             {x.meta?.label || x.kind.replace(/_/g, " ")}
             {x.state === "failed" && x.error ? ` — ${x.error}` : ""}
-            {x.state === "held" ? " — a matching record exists; staff will review" : ""}
+            {x.state === "held" ? x.body?.turnout_source_version ? " — original outcome needs confirmation" : " — a matching record exists; staff will review" : ""}
           </span>
           {x.state === "failed" && (
             <span className="flex gap-2 shrink-0">
@@ -30,7 +30,8 @@ export default function PendingWrites({ kinds = [], horseId = null, testid = "pe
               <button type="button" onClick={() => dismiss(x.id)} className="underline underline-offset-2">Dismiss</button>
             </span>
           )}
-          {x.state === "held" && (
+          {x.state === "held" && x.body?.turnout_source_version && <button type="button" onClick={() => reconcileTurnout(x.id)} className="underline underline-offset-2 shrink-0">Check saved outcome</button>}
+          {x.state === "held" && !x.body?.turnout_source_version && (
             <button type="button" onClick={() => dismiss(x.id)} className="underline underline-offset-2 shrink-0">OK</button>
           )}
         </div>
