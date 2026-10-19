@@ -164,8 +164,8 @@ function OwnerCareLedgerBody({ horseId }) {
   }, [refetch]);
   useEffect(() => { if (data && new URLSearchParams(location.search).get("careDraft") === "transfer") setTransferOpen(true); }, [data, location.search]);
 
-  if (err)   return <div className="p-6 text-equine-platinum/75 space-y-4" data-testid="owner-care-error"><p role="alert">{err}</p><Link to={backTo} className="underline">Back to My Horses</Link><button type="button" onClick={refetch} className="btn-secondary">Try again</button></div>;
-  if (!data) return <div className="p-6 text-equine-platinum/55" data-testid="owner-care-loading">Loading…</div>;
+  if (err)   return <div className="p-6 text-equine-inkMuted space-y-4" data-testid="owner-care-error"><p role="alert">{err}</p><Link to={backTo} className="underline">Back to My Horses</Link><button type="button" onClick={refetch} className="btn-secondary">Try again</button></div>;
+  if (!data) return <div className="p-6 text-equine-inkMuted" data-testid="owner-care-loading">Loading…</div>;
 
   const statusCopy = CARE_STATUS_COPY[data.care_status] || { label: "Status unavailable", message: "Current care status could not be confirmed. Ask the barn to review it." };
 
