@@ -16,6 +16,7 @@ test('Today shows feed instructions without dispatching care; explicit completio
  const detail=screen.getByTestId('feed-instructions-feed-task');
  fireEvent.touchStart(detail,{touches:[{clientX:10}]});fireEvent.touchMove(detail,{touches:[{clientX:140}]});fireEvent.touchEnd(detail);
  expect(complete).not.toHaveBeenCalled();expect(skip).not.toHaveBeenCalled();
+ fireEvent.click(screen.getByRole('button',{name:'I reviewed the current feed instructions'}));
  fireEvent.click(screen.getByRole('button',{name:'Complete task'}));
  await waitFor(()=>expect(complete).toHaveBeenCalledTimes(1));expect(complete).toHaveBeenCalledWith(task,{evidence_attachments:[]});
 });

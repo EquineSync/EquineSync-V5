@@ -1,12 +1,13 @@
 import useCareEditor from "../../hooks/useCareEditor";
 import usePrivateAttachments from "../../hooks/usePrivateAttachments";
 import CareEditorStatus from "../CareEditorStatus";
-import React, { useRef, useState } from "react";
+import React, { useCallback, useRef, useState } from "react";
 import { Check, X, AlertTriangle, Clock, CheckCircle2, Paperclip } from "lucide-react";
 import { fmtTime } from "../../lib/api";
 import { CATEGORY_META } from "../../lib/todayMeta";
 import { SyncDot } from "./SyncBadges";
 import FeedTaskInstructions from "../FeedTaskInstructions";
+import useFeedInstructionReview from "../../hooks/useFeedInstructionReview";
 
 /**
  * TaskCard — swipe right/left on touch, button on desktop. Bulk-select
@@ -15,7 +16,7 @@ import FeedTaskInstructions from "../FeedTaskInstructions";
  */
 const TaskCard = ({
   task, horses, onComplete, onSkip, onSelectToggle,
-  selected, bulkMode, syncStateForTask,
+  selected, bulkMode, syncStateForTask, onFeedReviewChange,
 }) => {
   const meta = CATEGORY_META[task.category] || CATEGORY_META.custom;
   const Icon = meta.icon;
@@ -28,6 +29,10 @@ const TaskCard = ({
   const [evidence, setEvidence] = useState([]);
   const startRef = useRef({ x: 0, t: 0, active: false });
   const completed = task.status === "completed" || task.status === "skipped";
+  const feedReview = useFeedInstructionReview(task);
+  const reportFeedReview = useCallback(state=>{
+    feedReview.update(state);onFeedReviewChange?.(task.id,state);
+  },[feedReview.update,onFeedReviewChange,task.id]);
 
   const files = usePrivateAttachments({ adapter: "care_editor_task_evidence", subjectId: task.id, sourceVersion: "everyday-editor:v1", enabled: !completed });
   const editor = useCareEditor({ name: "task_evidence", subjectId: task.id, form: { files: evidence },
@@ -47,13 +52,15 @@ const TaskCard = ({
   };
   const completeWithEvidence = async () => {
     if (selectionGate.current || files.busy || editor.locked) return;
+    const instructionsCurrent = feedReview.capture();
+    if (!instructionsCurrent()) return;
     const current = editor.capture();
     try {
       const references = [];
       for (const file of evidence) references.push(await files.reference(file.attachment_id, "task_evidence", task.id));
-      if (!current()) return;
+      if (!current() || !instructionsCurrent()) return;
       if (evidence.length) await editor.recovery.flush();
-      if (!current()) return;
+      if (!current() || !instructionsCurrent()) return;
       const queued = await onComplete(task, { evidence_attachments: references });
       if (queued && current() && evidence.length) { await editor.recovery.complete(); setEvidence([]); }
     } catch (error) { if (current()) setAttachmentError(error.message || "Evidence could not be preserved. The task was not submitted."); }
@@ -68,12 +75,13 @@ const TaskCard = ({
     if (!startRef.current.active) return;
     const t = e.touches[0];
     const delta = t.clientX - startRef.current.x;
-    setDx(Math.max(-100, Math.min(160, delta)));
+    setDx(Math.max(-100, Math.min(feedReview.ready ? 160 : 0, delta)));
   };
   const onTouchEnd = () => {
     if (!startRef.current.active) return;
     startRef.current.active = false;
     if (dx > 90) {
+      if (!feedReview.capture()()) { setDx(0); return; }
       setDx(180);
       setTimeout(() => { setDx(0); completeWithEvidence(); }, 180);
     } else if (dx < -70) {
@@ -184,7 +192,7 @@ const TaskCard = ({
                 </button>
                 <button
                   onClick={completeWithEvidence}
-                  disabled={files.busy || editor.locked}
+                  disabled={files.busy || editor.locked || !feedReview.ready}
                   data-testid={`complete-btn-${task.id}`}
                   className="inline-flex items-center justify-center w-11 h-11 rounded-xl bg-equine-navy text-white shadow-sm hover:bg-equine-navyLift active:scale-95 transition-all"
                   aria-label="Complete task"
@@ -195,7 +203,7 @@ const TaskCard = ({
             ) : null}
           </div>
         </div>
-        <FeedTaskInstructions task={task} horses={horses}/>
+        <FeedTaskInstructions task={task} horses={horses} onReviewChange={reportFeedReview}/>
         {!completed && !bulkMode && <div className="mt-2"><CareEditorStatus editor={editor} />
           {(attachmentError || files.error) && <div role="alert">{attachmentError || files.error}</div>}
           {files.files.filter(file => !evidence.some(selectedFile => selectedFile.attachment_id === file.attachment_id)).map(file => <button type="button" key={file.attachment_id} className="underline text-sm mr-3" onClick={() => setEvidence(previous => [...previous, file])}>Use retained file: {file.name}</button>)}
