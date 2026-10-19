@@ -74,11 +74,15 @@ class _Collection:
     def __init__(self, rows=None):
         self.rows = list(rows or [])
 
-    async def find_one(self, query, projection=None):
-        for row in self.rows:
-            if _matches(row, query):
-                return _project(row, projection)
-        return None
+    async def find_one(self, query, projection=None, *, sort=None, session=None):
+        # Current coverage projection is a read. Do not pretend this fake
+        # supports an admitted writer's real Mongo transaction.
+        assert session is None, "The in-memory fixture does not model transactions"
+        cursor = self.find(query, projection)
+        for field, direction in reversed(sort or []):
+            cursor = cursor.sort(field, direction)
+        rows = await cursor.to_list(1)
+        return rows[0] if rows else None
 
     def find(self, query=None, projection=None):
         return _Cursor([row for row in self.rows if _matches(row, query or {})], projection)
@@ -106,6 +110,9 @@ class _FakeDB:
             {"id": "lesson-other", "barn_id": "barn-1", "trainer_id": "trainer-2", "rider_id": "rider-1", "rider_name": "Riley Rider", "horse_id": "horse-2", "horse_name": "Cedar", "start_time": "2026-07-06T16:00:00"},
             {"id": "lesson-legacy", "barn_id": "barn-1", "trainer_name": "Avery Trainer", "rider_id": "rider-1", "start_time": "2026-07-06T17:00:00"},
         ])
+        # No packages are part of this stable trainer-ID visibility fixture.
+        # The current list projection still reads the canonical collection.
+        self.trainer_package_purchases = _Collection([])
         self.training = _Collection([
             {"id": "training-own", "barn_id": "barn-1", "trainer_id": "trainer-1", "horse_id": "horse-1", "horse_name": "Juniper", "date": "2026-07-06", "discipline": "flatwork"},
             {"id": "training-other", "barn_id": "barn-1", "trainer_id": "trainer-2", "horse_id": "horse-2", "horse_name": "Cedar", "date": "2026-07-06"},
