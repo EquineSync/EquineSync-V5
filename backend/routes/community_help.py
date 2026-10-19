@@ -261,6 +261,10 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         if not ch.is_community_help_eligible(task):
             _deny(user, "report", "This task is not routine husbandry and cannot be reported through community help",
                   request, task_id=task_id, category=task.get("category"))
+        if task.get("category") in {"turnout_out", "turnout_in"}:
+            from core.turnout_recording import submit_member_report
+            result = await submit_member_report(db, task, body, user, scope, request)
+            return {"report": _safe_report(result["report"]), "deduped": result["deduped"]}
         if task.get("status") in ch.TERMINAL_TASK_STATUSES:
             raise HTTPException(409, "This task is already closed")
         existing = await db[ch.REPORTS_COLLECTION].find_one(
@@ -488,7 +492,11 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         report = await db[ch.REPORTS_COLLECTION].find_one({"id": report_id, "barn_id": barn_id}, {"_id": 0})
         if not report:
             raise HTTPException(404, "Report not found")
-        if report.get("status") != ch.REPORT_PENDING:
+        task_kind = await db.tasks.find_one({"id": report["task_id"], "barn_id": barn_id}, {"category": 1})
+        is_turnout = (task_kind or {}).get("category") in {"turnout_out", "turnout_in"}
+        note = ((body.note if body else None) or "").strip() or None
+        exact_approved_retry = is_turnout and report.get("status") == ch.REPORT_APPROVED and report.get("reviewed_by_user_id") == user["id"] and report.get("review_note") == note
+        if report.get("status") != ch.REPORT_PENDING and not exact_approved_retry:
             raise HTTPException(409, f"Report is not pending review (current: {report.get('status')})")
         if report.get("reported_by_user_id") == user["id"]:
             _deny(user, "report.approve", "You cannot approve your own community report", request,
@@ -524,7 +532,10 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             },
             notes=completion_notes[:2000],
         )
-        result = await engine.complete_task(report["task_id"], comp, user)
+        review = {"source": care_editor_commands.guarded_source(ch.REPORTS_COLLECTION, report), "note": note, "request": request} if is_turnout else None
+        result = await engine.complete_task(report["task_id"], comp, user, **({"turnout_review": review} if is_turnout else {}))
+        if result.get("turnout_report"):
+            return {"report": _safe_report(result["turnout_report"]), "task": result.get("task")}
         completion = result.get("completion") or {}
         ts = ch.iso(ch.now_utc())
         update = {"status": ch.REPORT_APPROVED, "reviewed_at": ts, "reviewed_by_user_id": user["id"],

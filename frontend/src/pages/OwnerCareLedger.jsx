@@ -14,7 +14,7 @@ import useCareEditor from "../hooks/useCareEditor";
 import CareEditorStatus from "../components/CareEditorStatus";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams, useLocation } from "react-router-dom";
-import { api, fmtDate, fmtTime } from "../lib/api";
+import { api, activeBarn, fmtDate, fmtTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
@@ -26,6 +26,7 @@ import EmergencyVetAuthorizationCard from "../components/EmergencyVetAuthorizati
 import StallRestPanel from "../components/StallRestPanel";
 import CarePlanChangesPanel from "../components/CarePlanChangesPanel";
 import ProviderDocumentsList from "../components/ProviderDocumentsList";
+import OwnerCareDetails from "../components/OwnerCareDetails";
 
 const CARE_STATUS_COPY = {
   all_clear:            { label: "All clear", message: "Your horse's care is on track today." },
@@ -124,34 +125,62 @@ const TrainingSummarySection = ({ summary }) => {
 
 export default function OwnerCareLedger() {
   const { horseId } = useParams();
+  const { user } = useAuth();
+  const barn = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id;
+  return <main className="min-h-screen bg-equine-black text-equine-ink"><OwnerCareLedgerBody key={JSON.stringify([horseId, user?.id, barn, user?.role])} horseId={horseId} /></main>;
+}
+
+function OwnerCareLedgerBody({ horseId }) {
+  const { user } = useAuth();
   const location = useLocation();
+  const origin = new URLSearchParams(location.search).get("from");
+  const staffPreview = ["admin", "barn_manager"].includes(user?.role);
+  const backTo = staffPreview ? "/horses" : origin === "care" ? "/my-horses/care" : "/my-horses";
+  const backLabel = staffPreview ? "Back to Horses" : "Back to My Horses";
   const [data, setData] = useState(null);
   const [err, setErr]   = useState(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
   const [requestNotice, setRequestNotice] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
+  const readEpoch = useRef(0);
 
   const read=useCareRead(()=>{setData(null);setDrawerOpen(false);setTransferOpen(false);},horseId);
   const refetch = useCallback(() => {
+    const epoch = ++readEpoch.current;
+    setErr(null); setRefreshing(true);
     return read(`/horse-ledger/${horseId}/owner-summary`)
-      .then((r) => { setData(r.data); setErr(null); })
-      .catch((e) => setErr(e?.response?.data?.detail || "Could not load."));
+      .then((r) => {
+        if (r.data?.horse_id !== horseId) throw new Error("The horse care record could not be confirmed.");
+        if (epoch === readEpoch.current) { setData(r.data); setErr(null); }
+      })
+      .catch(() => { if (epoch === readEpoch.current) { setData(null); setDrawerOpen(false); setTransferOpen(false); setErr("Care is unavailable in this account or facility. Return to My Horses or try again."); } })
+      .finally(() => { if (epoch === readEpoch.current) setRefreshing(false); });
   }, [horseId,read]);
 
-  useEffect(() => { refetch(); }, [refetch]);
+  useEffect(() => {
+    refetch();
+    const resume = () => { if (document.visibilityState === "visible") refetch(); };
+    window.addEventListener("focus", resume);
+    document.addEventListener("visibilitychange", resume);
+    return () => { readEpoch.current += 1; window.removeEventListener("focus", resume); document.removeEventListener("visibilitychange", resume); };
+  }, [refetch]);
   useEffect(() => { if (data && new URLSearchParams(location.search).get("careDraft") === "transfer") setTransferOpen(true); }, [data, location.search]);
 
-  if (err)   return <div className="p-6 text-equine-platinum/75" data-testid="owner-care-error">{err}</div>;
-  if (!data) return <div className="p-6 text-equine-platinum/55" data-testid="owner-care-loading">Loading…</div>;
+  if (err)   return <div className="p-6 text-equine-inkMuted space-y-4" data-testid="owner-care-error"><p role="alert">{err}</p><Link to={backTo} className="underline">{backLabel}</Link><button type="button" onClick={refetch} className="btn-secondary">Try again</button></div>;
+  if (!data) return <div className="p-6 text-equine-inkMuted" data-testid="owner-care-loading">Loading…</div>;
 
-  const statusCopy = CARE_STATUS_COPY[data.care_status] || CARE_STATUS_COPY.all_clear;
+  const statusCopy = CARE_STATUS_COPY[data.care_status] || { label: "Status unavailable", message: "Current care status could not be confirmed. Ask the barn to review it." };
 
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="owner-care-ledger">
       {requestNotice && <p role="status">{requestNotice}</p>}
+      <Link to={backTo} className="inline-block underline underline-offset-4 min-h-[44px] py-2">{backLabel}</Link>
       <header className="space-y-2">
         <div className="label-eyebrow">Care ledger</div>
-        <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver"><FeatureHomeTitle>Your horse's care</FeatureHomeTitle></h1>
+        <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver">{staffPreview
+          ? <Link to="/horses" title="Open this feature's home" data-testid="feature-home-title" className="rounded-sm hover:underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4">Your horse's care</Link>
+          : <FeatureHomeTitle>Your horse's care</FeatureHomeTitle>}</h1>
       </header>
 
       {/* care_status banner */}
@@ -181,6 +210,8 @@ export default function OwnerCareLedger() {
       </section>
 
       <TrainingSummarySection summary={data.training_summary} />
+      <OwnerCareDetails sections={data.visible_sections} />
+      <button type="button" onClick={refetch} disabled={refreshing} className="btn-secondary">{refreshing ? "Refreshing care…" : "Refresh care"}</button>
 
       <button
         type="button"

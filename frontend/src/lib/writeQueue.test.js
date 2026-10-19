@@ -313,3 +313,26 @@ test("late missing-receipt reads cannot downgrade a known saved turnout outcome"
   expect(wq.load().find(row => row.id === id).state).toBe("synced");
   wq.retryFailed(); await flush(); expect(api.post).toHaveBeenCalledTimes(1);
 });
+
+test('unbound Today turnout metadata holds a lost reply and exact duplicate attribution reconciles without replay', async () => {
+  const tasks = require('./taskSync'); api.post.mockRejectedValueOnce(new Error('lost reply'));
+  const id = tasks.enqueueComplete('turnout', { turnout: true, notes: 'original' }); await flush();
+  expect(wq.load().find(row => row.id === id).state).toBe('held');
+  await wq.processQueue(); expect(api.post).toHaveBeenCalledTimes(1);
+  api.get.mockResolvedValue({ data: { state: 'duplicate_recorded', completion: { id: 'losing-submission', client_completion_id: id, voided: true, voided_reason: 'duplicate_concurrent_completion', turnout_duplicate_of: 'canonical' } } });
+  expect(await wq.reconcileTurnout(id)).toBe(true);
+  expect(wq.load().find(row => row.id === id).state).toBe('synced');
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test('a mixed Today bulk confirmation isolates turnout receipts while retaining the original non-turnout bulk command', async () => {
+  const tasks = require('./taskSync'); api.post.mockRejectedValue(new Error('offline'));
+  tasks.enqueueBulkComplete(['feed', 'turnout-out', 'turnout-in'], { shared_note: 'Explicit bulk choice', turnout_task_ids: ['turnout-out', 'turnout-in'] }); await flush();
+  const queue = wq.load(); expect(queue).toHaveLength(3);
+  const bulk = queue.find(row => row.kind === 'task_bulk_complete');
+  expect(bulk.body.items.map(item => item.task_id)).toEqual(['feed']);
+  expect(bulk.meta.turnout).toBeUndefined();
+  expect(queue.filter(row => row.meta.turnout).map(row => row.meta.task_id)).toEqual(['turnout-out', 'turnout-in']);
+  expect(queue.filter(row => row.meta.turnout).every(row => row.state === 'held')).toBe(true);
+  expect(bulk.state).toBe('queued');
+});

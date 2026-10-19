@@ -166,7 +166,8 @@ def test_high_risk_frontend_copy_uses_status_aware_language():
         assert stale_phrase not in personal + owner_updates + payments
 
     for required_phrase in [
-        "stay gated until your facility approves visibility",
+        "Choose a linked horse to view the care information currently available to your account.",
+        "View current care instructions and the recorded care status for your horse.",
         "provider-required until approved document workflows and signature status are connected",
         "stay hidden until your facility shares them",
         "View the lesson times currently linked to your rider profile.",
@@ -174,6 +175,14 @@ def test_high_risk_frontend_copy_uses_status_aware_language():
         "Stripe processing remains provider-required until credentials, checkout, and webhooks are verified.",
     ]:
         assert required_phrase in personal + owner_updates + payments
+
+    # FD-28 and the current owner-care read contract now expose the owner
+    # roster and instructions through authorized horse reads. Keep those real
+    # paths instead of requiring an obsolete facility-approval placeholder.
+    # Guardian/rider, training publication and provider holds above remain.
+    assert '"/my-horses"' in personal
+    assert '"/my-horses/care"' in personal
+    assert "stay gated until your facility approves visibility" not in personal
 
     # The participant schedule now exists; its copy describes scoped records
     # without treating absent data or contract terms as a calculated balance.

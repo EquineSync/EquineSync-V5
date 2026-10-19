@@ -10,7 +10,7 @@ FIELDS = {
     "owner_update_review": {"form", "pendingCreate"},
 }
 FORM_FIELDS = {
-    "message_composer": {"subject", "body", "visibility"},
+    "message_composer": {"subject", "body", "visibility", "horse_id", "selected_recipient_ids", "recipient_context_version"},
     "owner_update_create": {"kind", "visibility", "body", "sensitive"},
     "owner_update_edit": {"kind", "visibility", "body", "sensitive"},
     "owner_update_review": {"review_note"},

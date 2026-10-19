@@ -2,7 +2,7 @@
 // This is a route map, not a permission grant. Existing route/API guards still
 // control access. Unknown/public routes deliberately receive no guessed link.
 const HOMES = [
-  "/today", "/my-work", "/community-help", "/horses", "/riders", "/owners",
+  "/today", "/my-work", "/community-help", "/horses", "/my-horses", "/riders", "/owners",
   "/lessons", "/training", "/health", "/stall-rest", "/medications", "/turnout",
   "/stall-map", "/barn-locations", "/arena-schedule", "/waitlist", "/pasture-schedule",
   "/feed", "/inventory", "/equipment", "/health-reminders", "/health-documents",
@@ -25,7 +25,8 @@ export const featureHomeForPath = (pathname) => {
   if (path === "/account/private-drafts") return "/account";
   if (/^\/billing\/(invoices|provider-invoices)\/[^/]+$/.test(path)) return "/my-bills";
   if (/^\/horses\/[^/]+$/.test(path)) return "/horses";
-  if (/^\/owner\/horses\/[^/]+$/.test(path)) return "/owner-portal";
+  if (path === "/my-horses/care") return "/my-horses";
+  if (/^\/owner\/horses\/[^/]+$/.test(path)) return "/my-horses";
   if (path === "/settings/import") return "/settings";
   if (/^\/dashboard\/(facility|manager|staff|trainer|owner|guardian|rider|service-provider)$/.test(path)) return path;
   if (/^\/role-(intake|home)\/[^/]+$/.test(path)) return path;

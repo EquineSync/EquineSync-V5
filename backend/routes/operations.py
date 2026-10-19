@@ -74,6 +74,12 @@ def _trainer_owned_filter(user: Dict[str, Any]) -> Dict[str, Any]:
     return barn_filter(user, {"$or": [{"trainer_id": user.get("id")}, {"trainer_user_id": user.get("id")}]})
 
 
+def _current_participant_record(row: Optional[Dict[str, Any]]) -> bool:
+    """Retired participant records cannot authorize a new substitution."""
+    return bool(row and not row.get("deleted_at") and not row.get("archived_at")
+                and str(row.get("status") or "").lower() not in {"deleted", "archived", "inactive"})
+
+
 async def _require_same_barn_trainer(db, user: Dict[str, Any], trainer_id: str) -> Dict[str, Any]:
     trainer = await db.users.find_one(
         barn_filter(user, {"id": trainer_id, "role": "trainer"}),
@@ -185,6 +191,8 @@ class LessonSubstitutionIn(BaseModel):
     substitute_trainer_id: Optional[str] = None
     substitute_horse_id: Optional[str] = None
     substitute_rider_id: Optional[str] = None
+    guardian_guard_scope_reference: Optional[str] = None
+    guardian_state_token: Optional[str] = None
     reason: str
 
 
@@ -220,6 +228,9 @@ class TrainingSubstitutionIn(BaseModel):
 
 
 class MessageIn(BaseModel):
+    horse_id: Optional[str] = None
+    selected_recipient_ids: Optional[list[str]] = None
+    recipient_context_version: Optional[str] = None
     request_id: Optional[str] = None
     to_role: Optional[str] = None
     to_user_id: Optional[str] = None
@@ -526,7 +537,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not rider_id:
             return None
         rider = await db.riders.find_one(barn_filter(user, {"id": rider_id}), {"_id": 0})
-        if not rider:
+        if not _current_participant_record(rider):
             raise HTTPException(404, "Rider not found")
         return rider
 
@@ -744,7 +755,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         return clean(await db.safety_stops.find_one(scope, {"_id": 0}))
 
     @router.post("/lessons/{lesson_id}/substitute", dependencies=[Depends(require_capability("training:write", get_current_user))])
-    async def substitute_lesson(lesson_id: str, body: LessonSubstitutionIn, user=Depends(get_current_user)):
+    async def substitute_lesson(lesson_id: str, body: LessonSubstitutionIn, request: Request, user=Depends(get_current_user)):
         scope = await _session_scope(user, lesson_id)
         existing = await db.lessons.find_one(scope, {"_id": 0})
         if not existing:
@@ -759,7 +770,36 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             await _require_same_barn_trainer(db, user, body.substitute_trainer_id)
             if body.substitute_trainer_id else None
         )
-        await _enforce_safety_stop(user=user, horse=substitute_horse, rider=substitute_rider)
+        # A substitution is a new participation decision. The original
+        # rider's guardian evidence cannot authorize a replacement minor;
+        # later horse/trainer changes must also recheck a retained substitute.
+        effective_rider_id = (body.substitute_rider_id or existing.get("substitute_rider_id")
+                              or existing.get("rider_id"))
+        effective_rider = substitute_rider or await _require_same_barn_rider(user, effective_rider_id)
+        if not effective_rider:
+            raise HTTPException(409, "The current lesson participant needs review before substitution.")
+        effective_horse_id = (body.substitute_horse_id or existing.get("substitute_horse_id")
+                              or existing.get("horse_id"))
+        effective_horse = substitute_horse or await _require_same_barn_horse(user, effective_horse_id)
+        await _enforce_safety_stop(user=user, horse=effective_horse, rider=effective_rider)
+        students = await _students_for_subjects(
+            user=user,
+            student_profile_id=(existing.get("student_profile_id")
+                                if effective_rider_id == existing.get("rider_id") else None),
+            rider=effective_rider,
+        )
+        if not all(_current_participant_record(student) for student in students):
+            raise HTTPException(404, "Rider not found")
+        guard_scope = _guarded_scope_reference(
+            WORKFLOW_LESSON_READY, students, body.guardian_guard_scope_reference,
+            f"lesson:{lesson_id}:substitution",
+        )
+        gate = await _enforce_guarded_students(
+            students=students, workflow=WORKFLOW_LESSON_READY,
+            scope_reference=guard_scope, policy_version="lesson-ready-v1",
+            expected_state_token=body.guardian_state_token,
+            action="lesson.substitute", request=request, user=user,
+        )
         now = _iso(_now_utc())
         updates = {
             "substitution_state": "substituted",
@@ -767,6 +807,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "substituted_at": now,
             "substituted_by_user_id": user["id"],
             "updated_at": now,
+            # Preserve the original assignment/guard separately from the
+            # authority actually checked for this substitution transition.
+            "substitution_guardian_guard_scope_reference": guard_scope,
+            "substitution_guardian_guard_policy_version": "lesson-ready-v1",
+            "substitution_guardian_guard_state_token": gate.get("state_token"),
         }
         if substitute_trainer:
             updates["substitute_trainer_id"] = substitute_trainer["id"]
@@ -777,7 +822,16 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if substitute_rider:
             updates["substitute_rider_id"] = substitute_rider["id"]
             updates["substitute_rider_name"] = substitute_rider.get("full_name")
-        changed = await db.lessons.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates}))
+        # Bind the actual replacement snapshot as well as its timestamp;
+        # clock precision alone cannot distinguish concurrent substitutions.
+        source_fields = ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min",
+                         "rider_id", "horse_id", "trainer_id", "substitution_state", "substitute_rider_id",
+                         "substitute_horse_id", "substitute_trainer_id", "substitution_reason", "substituted_at",
+                         "substituted_by_user_id", "substitution_guardian_guard_state_token")
+        changed = await db.lessons.update_one(
+            {**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in source_fields}},
+            proven_update({"$set": updates}),
+        )
         if changed.matched_count != 1:
             raise HTTPException(409, "This session changed. Review the current record before another action.")
         await _record_lesson_training_event(
@@ -1191,13 +1245,39 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         rows = await list_collection("messages", barn_filter(user, barn_scope.message_visibility_clause(user)), sort_field="created_at")
         return [message_response_projection(row) for row in rows]
 
+    @router.get("/messages/recipient-contexts")
+    async def message_recipient_contexts(q: Optional[str] = None, user=Depends(get_current_user)):
+        from core.message_recipients import authorized_horses
+        horses, truncated = await authorized_horses(db, user, search=q)
+        from fastapi.responses import JSONResponse
+        return JSONResponse({"horses": [{"id": row["id"], "name": row.get("name") or "Horse"} for row in horses], "truncated": truncated}, headers={"Cache-Control": "no-store, private"})
+
+    @router.get("/messages/recipients")
+    async def message_recipients(horse_id: str, user=Depends(get_current_user)):
+        from core.message_recipients import recipient_scope, public_scope
+        from fastapi.responses import JSONResponse
+        return JSONResponse(public_scope(await recipient_scope(db, user, horse_id)), headers={"Cache-Control": "no-store, private"})
+
     @router.post("/messages")
     async def create_message(body: MessageIn, request: Request, user=Depends(get_current_user)):
         # The gates, the recipient rules, the delivery record and the insert
         # live in core/provider_messaging.compose_message since G1 A8, so the
         # provider send path and this one cannot drift apart.
         from core.communication_commands import send_message_once
-        return await send_message_once(db, user, body.model_dump(), request, new_id=new_id, compose=compose_message)
+        payload = body.model_dump()
+        if not payload.get("horse_id"):
+            if payload.get("selected_recipient_ids") or payload.get("recipient_context_version"):
+                raise HTTPException(422, "Choose the current horse-care context before sending to selected contacts.")
+            # Preserve existing receipt fingerprints for legacy/general sends.
+            for key in ("horse_id", "selected_recipient_ids", "recipient_context_version"):
+                payload.pop(key, None)
+            compose = compose_message
+        else:
+            async def compose(db, user, doc, request, *, new_id):
+                from core.message_recipients import prepare_addressed_message
+                current = await prepare_addressed_message(db, user, doc)
+                return await compose_message(db, user, current, request, new_id=new_id)
+        return await send_message_once(db, user, payload, request, new_id=new_id, compose=compose)
 
     @router.get("/messages/send-receipts/{request_id}")
     async def message_send_receipt(request_id: str, user=Depends(get_current_user)):

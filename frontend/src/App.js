@@ -20,6 +20,7 @@ import LegalPage from "./pages/LegalPage";
 import Enrollment from "./pages/Enrollment";
 import Forbidden from "./pages/Forbidden";
 import Horses from "./pages/Horses";
+import OwnerHorses from "./pages/OwnerHorses";
 import HorseProfile from "./pages/HorseProfile";
 import OwnerCareLedger from "./pages/OwnerCareLedger";
 import HorseTransfers from "./pages/HorseTransfers";
@@ -363,6 +364,8 @@ function App() {
               <Route path="/onboarding" element={<Navigate to={SETUP_ROUTE} replace />} />
               <Route path="/horses" element={permit(<Horses />, BN17D_DIRECT_ROUTE_ROLES.horseDirectory)} />
               <Route path="/horses/:id" element={permit(<HorseProfile />, BN17D_DIRECT_ROUTE_ROLES.horseDirectory)} />
+              <Route path="/my-horses" element={permit(<OwnerHorses />, ["horse_owner"])} />
+              <Route path="/my-horses/care" element={permit(<OwnerHorses care />, ["horse_owner"])} />
               <Route path="/my-lessons" element={permit(<MyLessons />, ["parent", "rider", "horse_owner"])} />
               <Route path="/riders" element={permit(<Riders />, BN17D_DIRECT_ROUTE_ROLES.facilityDirectory)} />
               <Route path="/owners" element={permit(<Owners />, BN17D_DIRECT_ROUTE_ROLES.facilityDirectory)} />

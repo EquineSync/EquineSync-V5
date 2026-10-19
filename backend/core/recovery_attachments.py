@@ -287,3 +287,50 @@ async def bind_current_provider_logo(db,user,command_id):
     if not row:fail(409,'provider_logo_source_missing','The original logo source is unavailable; retain this receipt for review.')
     await prepare_reference(db,user,row['draft_id'],attachment_id,'provider_logo',user['id'])
     return True
+
+
+async def prepare_turnout_references(db, user, task_id, references):
+    """Existing validation first; capture exact custody rows for domain CAS.
+
+    Preparing the existing pending retention dependency does not accept an
+    official attachment. The domain transaction owns final acceptance.
+    """
+    await validate_task_references(db, user, task_id, references)
+    prepared, seen = [], set()
+    for ref in references:
+        if not ref.get('private_attachment_id'): continue
+        identity = f"{ref['private_draft_id']}:{ref['private_attachment_id']}"
+        if identity in seen: continue
+        seen.add(identity)
+        draft = await db.private_input_recovery.find_one({'draft_id': ref['private_draft_id'], 'user_id': user['id'], 'barn_id': resolve_turnout_barn(user), 'state': 'active'})
+        item = await db[COLLECTION].find_one({'_id': f"{ref['private_draft_id']}:{ref['private_attachment_id']}"})
+        if not draft or not item or item.get('state') != 'ready':
+            fail(409, 'attachment_source_changed', 'The attachment source changed. Keep the original task input.')
+        prepared.append({'draft': draft, 'attachment': item})
+    return prepared
+
+
+def resolve_turnout_barn(user):
+    from core.tenancy import resolve_barn_id
+    return resolve_barn_id(user)
+
+
+async def apply_turnout_references(db, user, task_id, completion_id, prepared, session, *, accept=True):
+    """Fence both current draft grant and file custody inside one transaction."""
+    from core.care_editor_commands import snapshot_filter
+    touched = set()
+    for pair in prepared:
+        draft, item = pair['draft'], pair['attachment']
+        draft_query = {'_id': draft['_id'], 'user_id': user['id'], 'barn_id': resolve_turnout_barn(user), 'state': 'active'}
+        touch = {'$addToSet': {'turnout_completion_ids': completion_id}}
+        if draft['_id'] not in touched:
+            changed = await db.private_input_recovery.update_one(snapshot_filter(draft_query, draft, touch), touch, session=session)
+            if changed.matched_count != 1:
+                fail(409, 'attachment_source_changed', 'The private evidence grant changed before the task was recorded.')
+            touched.add(draft['_id'])
+        updates = {'$set': {'dependency_inventory': 'official_reference'}}
+        if accept:
+            updates['$addToSet'] = {'dependencies': {'kind': 'task_evidence', 'target_id': task_id, 'completion_id': completion_id, 'state': 'accepted', 'policy': 'official_record_controls'}}
+        changed = await db[COLLECTION].update_one(snapshot_filter({'_id': item['_id'], 'user_id': user['id'], 'state': 'ready'}, item, updates), updates, session=session)
+        if changed.matched_count != 1:
+            fail(409, 'attachment_source_changed', 'The file custody source changed before the task was recorded.')

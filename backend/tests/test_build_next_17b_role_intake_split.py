@@ -76,9 +76,17 @@ def test_personal_dashboard_copy_is_dashboard_language_not_intake_language():
 def test_owner_dashboard_does_not_open_owner_portal_without_authoritative_linkage():
     src = _read(FRONTEND / "features" / "dashboards" / "PersonalDashboard.jsx")
 
-    assert 'primary: { label: "Facility Connection Pending", to: null }' in src
+    # The current owner-care lane has an authoritative own-horse roster.
+    # Navigation is available; the roster/API still decides current access.
+    assert 'primary: { label: "View my horses", to: "/my-horses" }' in src
     assert 'to: "/owner-portal"' not in src
     assert "Open Owner Portal" not in src
+    app = _read(FRONTEND / "App.js")
+    roster = _read(FRONTEND / "pages" / "OwnerHorses.jsx")
+    assert '<Route path="/my-horses" element={permit(<OwnerHorses />, ["horse_owner"])} />' in app
+    assert '<Route path="/my-horses/care" element={permit(<OwnerHorses care />, ["horse_owner"])} />' in app
+    assert 'read("/owner/horses")' in roster
+    assert 'read("/horses")' not in roster
 
 
 def test_bn17b_does_not_touch_backend_routes_or_runtime_apis():
