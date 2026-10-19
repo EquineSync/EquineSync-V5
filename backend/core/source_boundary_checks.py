@@ -35,15 +35,36 @@ def own_request_note_is_bounded(source: str) -> bool:
     Horse/owner scoping remains the backend's responsibility. This source check
     rejects other staff_note rendering; it does not replace that authorization.
     """
-    text = source.lower()
-    start = text.find("function recentownerrequests(")
-    end = text.find("\nexport default function ownercareledger", start)
+    start = source.find("function RecentOwnerRequests(")
+    end = source.find("\nexport default function OwnerCareLedger", start)
     if start < 0 or end < 0:
         return False
-    recent, outside = text[start:end], text[:start] + text[end:]
-    if "staff_note" in outside or "staff_note" in recent.replace("request.staff_note", ""):
+    recent = source[start:end].lower()
+    outside = source[:start] + source[end:]
+    if "staff_note" in outside.lower() or "staff_note" in recent.replace("request.staff_note", ""):
         return False
     return all(marker in recent for marker in (
         "requests.map(request", "{request.message}", "{request.staff_note}",
         'typeof request.staff_note === "string"', "request.staff_note.trim()", "barn team note",
-    )) and "json.stringify" not in recent and "requests={data.recent_owner_requests}" in outside
+    )) and "json.stringify" not in recent and _all_request_callers_are_scoped(outside)
+
+
+def _all_request_callers_are_scoped(source: str) -> bool:
+    """Conservatively accept only the current explicit JSX call shapes.
+
+    Both purpose-specific and full-care callers must use the backend's scoped
+    recent rows. Unknown props, spread/dynamic sources, aliases and non-self-
+    closing call shapes hold the report; this is not a complete JSX parser.
+    """
+    calls = list(re.finditer(r"<RecentOwnerRequests\b", source))
+    # A further named reference could alias/re-export the component and evade
+    # the direct JSX audit. Unknown use is held rather than assumed safe.
+    if not calls or len(re.findall(r"\bRecentOwnerRequests\b", source)) != len(calls):
+        return False
+    request = r"requests\s*=\s*\{\s*data\s*\.\s*recent_owner_requests\s*\}"
+    allowed = rf"\s+(?:{request}(?:\s+showEmpty)?|showEmpty\s+{request})\s*"
+    for call in calls:
+        tag = re.match(r"<RecentOwnerRequests(?P<attrs>[^<>]*)/\s*>", source[call.start():])
+        if tag is None or re.fullmatch(allowed, tag["attrs"]) is None:
+            return False
+    return True

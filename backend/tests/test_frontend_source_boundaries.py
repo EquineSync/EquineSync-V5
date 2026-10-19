@@ -81,3 +81,44 @@ def test_rf7_missing_endpoint_or_current_reader_is_still_blocked(tmp_path, remov
     assert removed in source
     target.write_text(source.replace(removed, 'REMOVED_REQUIRED_CONTRACT'))
     assert row().status == 'blocked'
+
+
+@pytest.mark.parametrize("additional", [
+    "<RecentOwnerRequests requests={data.raw_daily_checks} />",
+    "<RecentOwnerRequests requests={getRequests()} />",
+    "<RecentOwnerRequests {...data} />",
+    "<RecentOwnerRequests requests={data.recent_owner_requests} {...extra} />",
+    "<RecentOwnerRequests requests={data.recent_owner_requests} requests={data.raw_daily_checks} />",
+    "<RecentOwnerRequests requests={Data.recent_owner_requests} />",
+    "<RecentOwnerRequests requests={data.Recent_Owner_Requests} />",
+    "<RecentOwnerRequests requests={data.recent_owner_requests} showEmpty={otherValue} />",
+    "<RecentOwnerRequests requests={data.recent_owner_requests}>{data.raw_daily_checks}</RecentOwnerRequests>",
+    "<RecentOwnerRequests requests={data.recent_owner_requests} unexpected />",
+])
+def test_every_recent_owner_request_caller_must_use_only_the_scoped_source(additional):
+    from core.source_boundary_checks import own_request_note_is_bounded
+    root = Path(__file__).resolve().parents[2]
+    source = (root / "frontend/src/pages/OwnerCareLedger.jsx").read_text()
+    marker = "<RecentOwnerRequests requests={data.recent_owner_requests} />"
+    assert marker in source
+    assert not own_request_note_is_bounded(source.replace(marker, marker + "\n" + additional, 1))
+
+
+def test_both_purpose_and_full_care_request_callers_remain_scoped_and_required():
+    from core.source_boundary_checks import own_request_note_is_bounded
+    root = Path(__file__).resolve().parents[2]
+    source = (root / "frontend/src/pages/OwnerCareLedger.jsx").read_text()
+    callers = ["<RecentOwnerRequests requests={data.recent_owner_requests} showEmpty />",
+               "<RecentOwnerRequests requests={data.recent_owner_requests} />"]
+    assert all(caller in source for caller in callers)
+    assert own_request_note_is_bounded(source)
+    for caller in callers:
+        assert not own_request_note_is_bounded(source.replace(caller, caller.replace("data.recent_owner_requests", "data.raw_daily_checks"), 1))
+    assert not own_request_note_is_bounded(source.replace(callers[0], "").replace(callers[1], ""))
+
+
+def test_request_component_alias_cannot_silently_bypass_scoped_call_audit():
+    from core.source_boundary_checks import own_request_note_is_bounded
+    root = Path(__file__).resolve().parents[2]
+    source = (root / "frontend/src/pages/OwnerCareLedger.jsx").read_text()
+    assert not own_request_note_is_bounded(source + "\nconst OtherRequests = RecentOwnerRequests;\n<OtherRequests requests={data.raw_daily_checks} />")
