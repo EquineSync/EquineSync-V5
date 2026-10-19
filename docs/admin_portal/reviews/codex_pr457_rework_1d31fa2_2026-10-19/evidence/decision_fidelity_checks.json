@@ -1,0 +1,49 @@
+{
+  "head": "1d31fa204f4ee5bdcb780a8c67119ce517cf725c",
+  "base": "f1490cfae604912636d7c4ea3e43b6d68e1c1deb",
+  "prior_policy_rows_unchanged": {
+    "D-03": true,
+    "D-06": true,
+    "D-08": true
+  },
+  "resident_pack_member_identity": {
+    "outside_p01e_followups.csv": true,
+    "audit_route_classifications_approved.md": true,
+    "APPROVAL_RECORD.json": true,
+    "CLAUDE_HANDOFF.md": true,
+    "README.md": true,
+    "outside_p01e_followups.md": true,
+    "FOUNDER_DECISIONS_APPROVED.md": true,
+    "audit_route_classifications_approved.csv": true,
+    "VERIFICATION.json": true,
+    "SHA256SUMS": true
+  },
+  "all_members_identical": true,
+  "new_row_cell_counts": {
+    "42": 4,
+    "43": 4,
+    "44": 4,
+    "45": 4,
+    "46": 4,
+    "47": 4,
+    "48": 4,
+    "49": 4,
+    "50": 4
+  },
+  "audit_table_columns": [
+    "method",
+    "path",
+    "approved_audit_class",
+    "action_subtype",
+    "rationale",
+    "permission_gate_notes_for_matrix_reconciliation",
+    "source_at_reviewed_sha",
+    "status"
+  ],
+  "audit_table_count": 77,
+  "approved_audit_class_counts": {
+    "ROUTINE_READ": 3,
+    "FAIL_CLOSED_READ": 45,
+    "FAIL_CLOSED_ACTION": 29
+  }
+}

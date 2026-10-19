@@ -1,0 +1,17 @@
+{
+  "backlog_rows": 54,
+  "gate_rows": 10,
+  "mismatches": [
+    {
+      "task_id": "ADM-053",
+      "gate_id": "APG-03",
+      "absent_from_gate_task_ids": true
+    },
+    {
+      "task_id": "ADM-054",
+      "gate_id": "APG-06",
+      "absent_from_gate_task_ids": true
+    }
+  ],
+  "all_other_memberships_match": true
+}

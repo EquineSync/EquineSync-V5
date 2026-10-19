@@ -626,17 +626,23 @@ Classification addendum (D-08a, Founder-approved 18 Oct 2026; APG_DECISION_LOG.m
                              the domain effect.
   These are additional classifications; the classes this packet already
   implemented are unchanged. Audit class is separate from permission: the
-  table's permission notes are reconciled into the D-02 / D-05 matrix before
-  implementation (P01-H). Production bans and customer / guardian consent
-  checks still apply; audit-failure policy never grants permission.
+  table's permission notes are reconciled into the D-02 / D-05 permission
+  matrix **before** P01-E2 implements any class — a design / records step that
+  is an explicit entry requirement of P01-E2, produced and reviewed (Codex)
+  before P01-E2 starts, so the schedule cannot defer it; runtime role
+  enforcement of that matrix stays with P01-H, later in the order. Production
+  bans and customer / guardian consent checks still apply; audit-failure
+  policy never grants permission, and an audit class is not a permission.
   Implementation: packet P01-E2 (ADM-005 part 2), positioned after P01-D in the
-  build order; it moves the 77 entries out of UNRESOLVED in core/audit_policy.py
+  build order with the reviewed matrix reconciliation above as its entry
+  requirement; it moves the 77 entries out of UNRESOLVED in core/audit_policy.py
   with exact route-inventory coverage, persisted-audit read-back tests,
   disclosure / action refusal tests, normal-path tests, alias consistency and
   no-effect-replay tests, and corrects the OUTSIDE_P01E_ROUTERS comment. The
-  five outside-router routes stay outside this packet, each with the owning
-  packet and authority boundary named in outside_p01e_followups.md; the
-  guardian protective-create failure policy is an open domain review.
+  five outside-router routes stay outside this packet, with the ownership
+  role and the authority boundary identified in outside_p01e_followups.md;
+  their scoped packet ids remain to be assigned; the guardian protective-
+  create failure policy is an open domain review.
   Correction: not every unresolved route attempts an audit write today, so the
   failure count captures failed attempts, not all unaudited activity.
   Classification acceptance does not complete ADM-005; P01-E2's acceptance,

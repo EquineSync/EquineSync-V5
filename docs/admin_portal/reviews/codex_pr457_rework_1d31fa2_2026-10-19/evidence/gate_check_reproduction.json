@@ -1,0 +1,16 @@
+{
+  "exit_code": 1,
+  "result": {
+    "task_count": 54,
+    "errors": [
+      {
+        "task_id": "ADM-053",
+        "missing_from_gate": "APG-03"
+      },
+      {
+        "task_id": "ADM-054",
+        "missing_from_gate": "APG-06"
+      }
+    ]
+  }
+}
