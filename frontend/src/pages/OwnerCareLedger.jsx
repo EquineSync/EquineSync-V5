@@ -1,5 +1,4 @@
 import useCareRead from "../hooks/useCareRead";
-import FeatureHomeTitle from "../components/FeatureHomeTitle";
 /**
  * OwnerCareLedger — Phase HorseOps-1E.
  *
@@ -31,7 +30,7 @@ import CuratedTimeline from "../components/CuratedTimeline";
 import { ownerHorsePurpose } from "../lib/ownerHorsePurposes";
 
 const CARE_STATUS_COPY = {
-  all_clear:            { label: "All clear", message: "Your horse's care is on track today." },
+  all_clear:            { label: "Care overview", message: "Review current instructions and recorded care activity below." },
   barn_reviewing:       { label: "Barn team reviewing", message: "The barn team is reviewing care for this horse." },
   follow_up_available:  { label: "Follow-up in progress", message: "Your follow-up is with the barn team." },
 };
@@ -201,9 +200,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       <Link to={backTo} className="inline-block underline underline-offset-4 min-h-[44px] py-2">{backLabel}</Link>
       <header className="space-y-2">
         <div className="label-eyebrow">{purpose ? "Your horse" : "Care ledger"}</div>
-        <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver">{staffPreview
-          ? <Link to="/horses" title="Open this feature's home" data-testid="feature-home-title" className="rounded-sm hover:underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4">Your horse's care</Link>
-          : <FeatureHomeTitle>{purpose?.title || "Your horse's care"}</FeatureHomeTitle>}</h1>
+        <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver"><Link to={backTo} title="Open this feature's home" data-testid="feature-home-title" className="rounded-sm hover:underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4">{purpose?.title || "Your horse's care"}</Link></h1>
       {purpose && <p className="text-lg" data-testid="owner-purpose-horse">{data.visible_sections?.identity?.name || "Selected horse"}</p>}
       </header>
 
