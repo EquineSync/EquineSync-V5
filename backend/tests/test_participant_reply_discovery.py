@@ -15,7 +15,7 @@ def open_reply(client,actor=('owner','horse_owner'),root='incoming-owner'):
     return context,result.json()
 
 def discover(client,actor=('owner','horse_owner'),**params):
-    return client.get(DISCOVERY,headers=headers(*actor),params={'adapter':'participant_reply',**params})
+    return client.get(DISCOVERY,headers=headers(*actor),params={'adapter':'participant_reply','subject_id':'incoming-'+actor[0],**params})
 
 @pytest.mark.parametrize('actor',ACTORS)
 def test_discovery_is_current_owned_metadata_not_key_body_or_send_grant(client,isolated_app_database,actor):
@@ -101,7 +101,9 @@ def test_optional_context_filter_is_exact_and_cannot_broaden_other_adapter_disco
     db=seed(isolated_app_database);_,private=open_reply(client)
     exact=discover(client,subject_id='incoming-owner');assert exact.status_code==200
     assert [row['draft_id'] for row in exact.json()['drafts']]==[private['draft_id']]
-    other=discover(client,subject_id='incoming-rider');assert other.status_code==200 and other.json()['drafts']==[]
+    other=discover(client,subject_id='incoming-rider');assert other.status_code==404 and private['draft_id'] not in other.text
+    db.messages.insert_one(row('authorized-other-owner','owner'))
+    narrow=discover(client,subject_id='authorized-other-owner');assert narrow.status_code==200 and narrow.json()['drafts']==[] and narrow.json()['held_drafts'] is False
     invalid=client.get(DISCOVERY,headers=headers(),params={'adapter':'ai_review','subject_id':'incoming-owner'})
     assert invalid.status_code==422 and private['draft_id'] not in invalid.text
 
