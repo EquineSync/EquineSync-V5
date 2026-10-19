@@ -198,9 +198,11 @@
   /* The wordmark sets the copy width; the tagline wraps only between phrases. */
   .es-logo { max-width: 100%; min-width: 0; }
   .es-logo-copy { min-width: 0; }
-  /* Opt-in at migrated callers: available space and user text size determine
-     whether the full brand fits. The named image/link stays accessible. */
-  .es-logo-frame { container: es-logo / inline-size; width: 100%; }
+  /* Available space and user text size determine whether the full brand fits.
+     Include sidebar headers without changing their navigation or fixed width.
+     The named image/link stays accessible when the copy cannot fit. */
+  .es-logo-frame,
+  aside > :has(> .es-logo) { container: es-logo / inline-size; width: 100%; }
   @container es-logo (max-width: 14em) {
     .es-logo-copy { display: none; }
   }
