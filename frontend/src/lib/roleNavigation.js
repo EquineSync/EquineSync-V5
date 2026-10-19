@@ -46,6 +46,7 @@ export const FACILITY_ADMIN_NAVIGATION = [
       item("/billing", "Billing", "billing"),
       item("/lesson-packages", "Lesson Packages", "calendar"),
       item("/forms-signatures", "Documents", "documents"),
+      item("/inventory", "Inventory", "clipboard"),
       item("/reports", "Reports", "reports"),
       item("/ai-automation", "AI Drafts", "sparkles"),
       item("/settings", "Facility Settings", "settings"),
@@ -76,6 +77,7 @@ export const MANAGER_NAVIGATION = [
     label: "Operations",
     items: [
       item("/barn-locations", "Facility", "map"),
+      item("/inventory", "Inventory", "clipboard"),
       item("/billing", "Billing", "billing"),
       item("/lesson-packages", "Lesson Packages", "calendar"),
       item("/reports", "Reports", "reports"),
@@ -130,6 +132,7 @@ export const BARN_OWNER_NAVIGATION = [
       item("/horse-moves", "Move a Horse", "horse"),
       item("/lesson-packages", "Lesson Packages", "calendar"),
       item("/today", "Tasks", "tasks"),
+      item("/inventory", "Inventory", "clipboard"),
       item("/reports", "Reports", "reports"),
       item("/messaging", "Messages", "messages"),
       item("/community-help", "Community Help", "clipboard"),
