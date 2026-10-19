@@ -129,7 +129,7 @@ export default function Horses() {
                 <div className="mt-3 pt-3 hairline flex justify-between items-end">
                   <div>
                     <div className="label-eyebrow text-[10px]">Wellness</div>
-                    <div className="font-display text-2xl text-equine-ivory">{h.wellness_score ?? 85}</div>
+                    <div className="font-display text-2xl text-equine-ivory">{h.wellness_score ?? "Not recorded"}</div>
                   </div>
                   <div className="text-right">
                     <div className="label-eyebrow text-[10px]">Turnout</div>
