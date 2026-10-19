@@ -307,8 +307,10 @@ def test_page_labels_say_logged_and_held_and_docs_record_both_decisions():
     # G1 A8: the gates, the recipient rules and the insert live in one shared
     # send path (core/provider_messaging.compose_message) that POST /messages
     # and the provider route both use; the order is pinned there.
-    assert "send_message_once(db, user, body.model_dump(), request" in route
-    assert "compose=compose_message" in route
+    assert "send_message_once(db, user, payload, request" in route
+    assert "compose = compose_message" in route
+    assert "prepare_addressed_message(db, user, doc)" in route
+    assert "return await compose_message(db, user, current, request" in route
     commands_src = (BACKEND / "core" / "communication_commands.py").read_text(encoding="utf-8")
     assert "await compose(db, user," in commands_src and "db.messages.insert_one" not in commands_src
     core_src = (BACKEND / "core" / "provider_messaging.py").read_text(encoding="utf-8")

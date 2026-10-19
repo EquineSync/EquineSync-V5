@@ -4,6 +4,7 @@ import { api, fmtDate, activeBarn } from "../lib/api";
 import usePrivateAttachments from "../hooks/usePrivateAttachments";
 import { useAuth } from "../context/AuthContext";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
+import MessageCareRecipients from "../components/MessageCareRecipients";
 import useCommunicationDraft from "../hooks/useCommunicationDraft";
 import { CommunicationDraftStatus } from "../components/OwnerUpdateEditors";
 const EMPTY_FORM = { subject: "", body: "", visibility: "staff_only" };
@@ -15,6 +16,8 @@ export default function Messaging() {
 function MessagingWorkspace({ user }) {
   const [messages, setMessages] = useState([]);
   const [form, setForm] = useState(EMPTY_FORM);
+  const [recipientsReady, setRecipientsReady] = useState(true);
+  const [recipientRefresh, setRecipientRefresh] = useState(0);
   // FD-2026-09-20-27: a minor-safety refusal explains itself to the sender.
   const [blocked, setBlocked] = useState(null);
   // G1 WS-E communications: attachments (-010) and read acknowledgment (-009)
@@ -25,12 +28,12 @@ function MessagingWorkspace({ user }) {
   const generation = useRef(0);
   useEffect(() => () => { generation.current += 1; }, []);
   const draft = useCommunicationDraft({ adapter: "message_composer", form, setForm, emptyForm: EMPTY_FORM, label: "Message",
-    validate: () => !form.subject.trim() || !form.body.trim() ? "Add a subject and message before sending." : null,
+    validate: () => !form.subject.trim() || !form.body.trim() ? "Add a subject and message before sending." : (form.horse_id || form.selected_recipient_ids?.length) && !recipientsReady ? "Review current care recipients before sending. Your draft remains held." : null,
     onLeaveSubmit: () => send(),
     command: (request_id, requestContext) => api.post("/messages", { ...form, request_id, ...(uploaded.current.length ? { attachment_ids: uploaded.current } : {}) }, requestContext),
     receiptPath: id => `/messages/send-receipts/${id}`,
     onLock: () => { generation.current += 1; attachments.clearDisplay(); uploaded.current = []; setUploading(false); setBlocked(null); setMessages([]); },
-    onError: err => { const detail = err?.response?.data?.detail; if (detail?.notice) setBlocked(detail.notice); else toast.error(typeof detail === "string" ? detail : detail?.message || "The message could not be sent."); },
+    onError: err => { if (form.horse_id && [403, 404, 409].includes(err?.response?.status)) setRecipientRefresh(value => value + 1); const detail = err?.response?.data?.detail; if (detail?.notice) setBlocked(detail.notice); else toast.error(typeof detail === "string" ? detail : detail?.message || "The message could not be sent."); },
     onSuccess: () => { attachments.clearDisplay(); uploaded.current = []; load(); },
   });
   const sending = uploading || draft.busy;
@@ -94,6 +97,7 @@ function MessagingWorkspace({ user }) {
           {attachments.error && <p role="alert">{attachments.error}</p>}
           <form onSubmit={send} className="space-y-3" data-testid="message-form">
             <fieldset disabled={sending || draft.pending} className="space-y-3">
+            <MessageCareRecipients form={form} onChange={change => setForm(current => ({ ...current, ...change }))} requestContext={draft.requestContext} disabled={sending || draft.pending} enabled={draft.recovery.ready} refreshKey={recipientRefresh} onReady={setRecipientsReady} />
             <input required value={form.subject} onChange={(e) => setForm({ ...form, subject: e.target.value })} placeholder="Subject" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none" />
             <textarea required value={form.body} onChange={(e) => setForm({ ...form, body: e.target.value })} placeholder="Message…" rows={5} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none" />
             <select value={form.visibility} onChange={(e) => setForm({ ...form, visibility: e.target.value })} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none">

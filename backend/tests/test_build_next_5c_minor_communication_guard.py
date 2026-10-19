@@ -282,7 +282,9 @@ def test_messages_route_calls_guard_before_insert_and_adds_no_new_message_routes
     router_lines = [line.strip() for line in src.splitlines() if "@router." in line and "message" in line.lower()]
 
     assert "message_response_projection(row)" in list_section
-    assert "send_message_once(" in create_section and "compose=compose_message" in create_section
+    assert "send_message_once(" in create_section and "compose = compose_message" in create_section
+    assert "prepare_addressed_message(db, user, doc)" in create_section
+    assert "return await compose_message(db, user, current, request" in create_section
     receipts = _read("backend/core/communication_commands.py")
     assert "await compose(db, user," in receipts and "db.messages.insert_one" not in receipts
     assert "db.messages.insert_one" not in create_section
@@ -295,7 +297,8 @@ def test_messages_route_calls_guard_before_insert_and_adds_no_new_message_routes
     # annotate an existing message; none of them creates one (the insert check
     # below covers every route file).
     assert router_lines == [
-        '@router.get("/messages")', '@router.post("/messages")',
+        '@router.get("/messages")', '@router.get("/messages/recipient-contexts")',
+        '@router.get("/messages/recipients")', '@router.post("/messages")',
         '@router.get("/messages/send-receipts/{request_id}")',
         '@router.post("/messages/{message_id}/read")',
         '@router.post("/messages/attachments/upload-intent", status_code=201)',

@@ -220,6 +220,9 @@ class TrainingSubstitutionIn(BaseModel):
 
 
 class MessageIn(BaseModel):
+    horse_id: Optional[str] = None
+    selected_recipient_ids: Optional[list[str]] = None
+    recipient_context_version: Optional[str] = None
     request_id: Optional[str] = None
     to_role: Optional[str] = None
     to_user_id: Optional[str] = None
@@ -1191,13 +1194,39 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         rows = await list_collection("messages", barn_filter(user, barn_scope.message_visibility_clause(user)), sort_field="created_at")
         return [message_response_projection(row) for row in rows]
 
+    @router.get("/messages/recipient-contexts")
+    async def message_recipient_contexts(q: Optional[str] = None, user=Depends(get_current_user)):
+        from core.message_recipients import authorized_horses
+        horses, truncated = await authorized_horses(db, user, search=q)
+        from fastapi.responses import JSONResponse
+        return JSONResponse({"horses": [{"id": row["id"], "name": row.get("name") or "Horse"} for row in horses], "truncated": truncated}, headers={"Cache-Control": "no-store, private"})
+
+    @router.get("/messages/recipients")
+    async def message_recipients(horse_id: str, user=Depends(get_current_user)):
+        from core.message_recipients import recipient_scope, public_scope
+        from fastapi.responses import JSONResponse
+        return JSONResponse(public_scope(await recipient_scope(db, user, horse_id)), headers={"Cache-Control": "no-store, private"})
+
     @router.post("/messages")
     async def create_message(body: MessageIn, request: Request, user=Depends(get_current_user)):
         # The gates, the recipient rules, the delivery record and the insert
         # live in core/provider_messaging.compose_message since G1 A8, so the
         # provider send path and this one cannot drift apart.
         from core.communication_commands import send_message_once
-        return await send_message_once(db, user, body.model_dump(), request, new_id=new_id, compose=compose_message)
+        payload = body.model_dump()
+        if not payload.get("horse_id"):
+            if payload.get("selected_recipient_ids") or payload.get("recipient_context_version"):
+                raise HTTPException(422, "Choose the current horse-care context before sending to selected contacts.")
+            # Preserve existing receipt fingerprints for legacy/general sends.
+            for key in ("horse_id", "selected_recipient_ids", "recipient_context_version"):
+                payload.pop(key, None)
+            compose = compose_message
+        else:
+            async def compose(db, user, doc, request, *, new_id):
+                from core.message_recipients import prepare_addressed_message
+                current = await prepare_addressed_message(db, user, doc)
+                return await compose_message(db, user, current, request, new_id=new_id)
+        return await send_message_once(db, user, payload, request, new_id=new_id, compose=compose)
 
     @router.get("/messages/send-receipts/{request_id}")
     async def message_send_receipt(request_id: str, user=Depends(get_current_user)):
