@@ -2727,9 +2727,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         role = (user.get("role") or "").strip().lower()
         if role not in {"admin", "barn_manager"}:
             raise HTTPException(403, "Manager-only.")
-        horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
-        if not horse or horse.get("barn_id") != user.get("barn_id"):
-            raise HTTPException(404, "Not found.")
+        # New decisions require current horse authority. Retained authored
+        # history does not let a removed custodian change an owner's request.
+        horse = await _load_horse_for_owner_or_404(horse_id, user)
         existing = await db.service_requests.find_one(
             {"id": rid, "horse_id": horse_id, "barn_id": horse["barn_id"],
              "source": "owner_care_ledger"}, {"_id": 0},

@@ -4,12 +4,14 @@ from core.permissions import require
 from core.tenancy import barn_filter
 
 FIELDS = {
+    "participant_reply": {"form", "pendingCreate"},
     "message_composer": {"form", "pendingCreate"},
     "owner_update_create": {"form", "pendingCreate"},
     "owner_update_edit": {"form", "pendingCreate"},
     "owner_update_review": {"form", "pendingCreate"},
 }
 FORM_FIELDS = {
+    "participant_reply": {"body", "attachment_ids"},
     "message_composer": {"subject", "body", "visibility", "horse_id", "selected_recipient_ids", "recipient_context_version"},
     "owner_update_create": {"kind", "visibility", "body", "sensitive"},
     "owner_update_edit": {"kind", "visibility", "body", "sensitive"},
@@ -18,6 +20,10 @@ FORM_FIELDS = {
 
 async def authorize(db, user, context):
     adapter = context["adapter"]
+    if adapter == "participant_reply":
+        from core.participant_replies import authorize_recovery
+        await authorize_recovery(db, user, context)
+        return
     if adapter == "message_composer":
         # Existing /messages accepts any active authenticated author. Recipient
         # and guardian gates run only at explicit send; restoration grants none.

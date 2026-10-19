@@ -35,7 +35,7 @@ test("a trainer marks a scheduled lesson complete in one click and the list relo
   api.post.mockResolvedValue({ data: { ...scheduled, completed: true, lesson_credits_remaining: 0 } });
   render(<MemoryRouter><Lessons /></MemoryRouter>);
   await userEvent.click(await screen.findByTestId("lesson-complete-l1"));
-  expect(api.post).toHaveBeenCalledWith("/lessons/l1/complete", {}, expect.objectContaining({_expectedBarn:null}));
+  expect(api.post).toHaveBeenCalledWith("/editor-commands/lesson_completion/complete", expect.objectContaining({context:expect.objectContaining({subject_id:"l1",record_id:"l1"}),data:{target_id:"l1",payload:{}}}), expect.objectContaining({_expectedBarn:null}));
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/lessons",expect.any(Object)));
 });
 
@@ -71,7 +71,7 @@ test("a completed lesson offers Undo, which reopens it", async () => {
   api.post.mockResolvedValue({ data: { ...done, completed: false } });
   render(<MemoryRouter><Lessons /></MemoryRouter>);
   await userEvent.click(await screen.findByTestId("lesson-reopen-l2"));
-  expect(api.post).toHaveBeenCalledWith("/lessons/l2/reopen", {}, expect.objectContaining({_expectedBarn:null}));
+  expect(api.post).toHaveBeenCalledWith("/editor-commands/lesson_completion/reopen", expect.objectContaining({context:expect.objectContaining({subject_id:"l2",record_id:"l2"}),data:{target_id:"l2",payload:{}}}), expect.objectContaining({_expectedBarn:null}));
 });
 
 test("Substitute, Cancel and Safety stop live in the More menu, not on the row", async () => {

@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Outlet, useNavigate } from "react-router-dom";
+import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import Sidebar from "./Sidebar";
 import ProfileMenu from "./ProfileMenu";
-import { AlertTriangle, Loader2, Menu, Search } from "lucide-react";
+import { AlertTriangle, Loader2, Menu, Search, X } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import NotificationsBell from "./NotificationsBell";
 import { api } from "../lib/api";
@@ -10,9 +10,11 @@ import { getRoleNavigation } from "../lib/roleNavigation";
 import { isNativeShell } from "../lib/nativeShell";
 import { attachEdgeSwipe } from "../lib/edgeSwipe";
 import LoginRedirect from "./LoginRedirect";
+import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from "./ui/sheet";
 
 const MIN_SEARCH_LENGTH = 2;
 const MAX_ENTITY_RESULTS = 6;
+const DESKTOP_NAVIGATION_QUERY = "(min-width: 1024px)";
 
 const normalize = (value) => String(value || "").toLowerCase();
 
@@ -51,15 +53,32 @@ const searchSources = [
 
 export default function AppShell() {
   const [open, setOpen] = useState(false);
+  const [desktop, setDesktop] = useState(() => window.matchMedia?.(DESKTOP_NAVIGATION_QUERY).matches ?? true);
+  const location = useLocation();
+  useEffect(() => {
+    const media = window.matchMedia?.(DESKTOP_NAVIGATION_QUERY);
+    if (!media) return undefined;
+    const update = () => {
+      setDesktop(media.matches);
+      if (media.matches) setOpen(false);
+    };
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+  useEffect(() => setOpen(false), [location.key]);
   const openRef = useRef(false);
-  openRef.current = open;
+  openRef.current = open && !desktop;
   // G4 (13 Oct 2026): swipe in from the left edge opens the drawer on a phone,
   // swipe left closes it. Touch events only, so the desktop is unaffected.
-  useEffect(() => attachEdgeSwipe(document, {
-    isOpen: () => openRef.current,
-    onOpen: () => setOpen(true),
-    onClose: () => setOpen(false),
-  }), []);
+  useEffect(() => {
+    if (desktop) return undefined;
+    return attachEdgeSwipe(document, {
+      isOpen: () => openRef.current,
+      onOpen: () => setOpen(true),
+      onClose: () => setOpen(false),
+    });
+  }, [desktop]);
   const [searchValue, setSearchValue] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchState, setSearchState] = useState({ loading: false, error: false, records: [] });
@@ -157,25 +176,34 @@ export default function AppShell() {
   if (!user) return <LoginRedirect />;
 
   return (
+    <Sheet open={open && !desktop} onOpenChange={setOpen}>
     <div className="flex h-screen bg-equine-black text-equine-ivory">
-      {/* Mobile overlay */}
-      {open && (
-        <div className="fixed inset-0 bg-black/60 z-30 lg:hidden" onClick={() => setOpen(false)} />
+      {desktop ? <Sidebar /> : (
+        <SheetContent side="left" showCloseButton={false} aria-describedby={undefined}
+          className="flex flex-col gap-0 w-[290px] max-w-[calc(100vw-1rem)] p-0 bg-equine-navy text-equine-platinum">
+          <div className="flex shrink-0 items-center justify-between gap-2 px-3 pt-2">
+            <SheetTitle className="text-equine-platinum">Navigation</SheetTitle>
+            <SheetClose asChild>
+              <button type="button" aria-label="Close menu"
+                className="size-11 shrink-0 flex items-center justify-center rounded-lg hover:bg-white/[0.04] focus-visible:outline focus-visible:outline-2 focus-visible:outline-equine-lavender">
+                <X aria-hidden="true" />
+              </button>
+            </SheetClose>
+          </div>
+          <div className="flex-1 min-h-0"><Sidebar onNavigate={() => setOpen(false)} /></div>
+        </SheetContent>
       )}
-      <div className={`fixed lg:static inset-y-0 left-0 z-40 transform ${open ? "translate-x-0 visible" : "-translate-x-full invisible"} lg:translate-x-0 lg:visible transition-transform duration-300`}>
-        <Sidebar onNavigate={() => setOpen(false)} />
-      </div>
 
       <div className="flex-1 flex flex-col min-w-0">
         <header className="glass sticky top-0 z-20 px-5 lg:px-10 py-4 flex items-center gap-2 sm:gap-4" style={{ paddingTop: "max(1rem, env(safe-area-inset-top))" }}>
-          <button
-            className="lg:hidden p-2 -ml-2 rounded-lg hover:bg-equine-soft"
-            onClick={() => setOpen(true)}
+          {!desktop && <SheetTrigger asChild><button
+            type="button"
+            className="size-11 shrink-0 flex items-center justify-center -ml-2 rounded-lg hover:bg-equine-soft"
             data-testid="mobile-menu-btn"
             aria-label="Open menu"
           >
             <Menu strokeWidth={1.5} />
-          </button>
+          </button></SheetTrigger>}
           <div className="relative flex items-center gap-3 flex-1 min-w-0 max-w-xl" ref={searchBoxRef}>
             <Search strokeWidth={1.5} className="w-4 h-4 text-equine-platinum/60" />
             <input
@@ -242,7 +270,7 @@ export default function AppShell() {
             )}
           </div>
           <NotificationsBell />
-          <div className="lg:hidden"><ProfileMenu compact /></div>
+          {!desktop && <ProfileMenu compact />}
         </header>
 
         <MembershipBanners user={user} />
@@ -252,6 +280,7 @@ export default function AppShell() {
         </main>
       </div>
     </div>
+    </Sheet>
   );
 }
 

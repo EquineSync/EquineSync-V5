@@ -6,8 +6,10 @@ POST /lessons/{id}/complete in routes/operations.py).
 Money model mirrors routes/service_provider_payments.py's provider payments
 (same founder decision: real Stripe Connect, not bookkeeping tracking).
 
-No live Mongo, no live Stripe, no network — a fake DB + a fake Stripe
-client, mirroring the pattern established by
+Package/payment unit cases use a fake DB and fake Stripe client. The nine
+completion/reopen variants use actual normal auth and loopback Mongo transactions
+through the shared PC05 fixture; no live Stripe or external network. Pricing and
+payment mocks retain the pattern established by
 test_stripe_test_mode_activation_proof.py and test_provider_payments.py.
 """
 from __future__ import annotations
@@ -28,6 +30,10 @@ ROOT = Path(__file__).resolve().parents[2]
 BACKEND = ROOT / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
+
+# Completion/reopen must exercise the real transaction boundary, never a fake
+# session or production fallback. Other package/payment unit fixtures remain.
+from tests.test_pc05_coverage_safety import api, ctx
 
 from core import provider_payments as pp  # noqa: E402
 from core import trainer_billing_packages as tbp  # noqa: E402
@@ -1216,96 +1222,54 @@ def _lesson_row(**overrides):
     return row
 
 
-def test_complete_lesson_requires_existing_lesson():
-    db = _FakeDB()
-    client = _ops_client(_trainer(), db)
-    r = client.post("/api/lessons/no-such-lesson/complete", json={})
-    assert r.status_code == 404
+def test_complete_lesson_requires_existing_lesson(ctx):
+    assert ctx['call']('POST','/lessons/no-such-lesson/complete',{}).status_code==404
 
 
-def test_complete_lesson_rejects_cancelled():
-    db = _FakeDB()
-    db.lessons.rows.append(_lesson_row(cancelled=True, status="cancelled"))
-    client = _ops_client(_trainer(), db)
-    r = client.post("/api/lessons/lesson-1/complete", json={})
-    assert r.status_code == 409
+def test_complete_lesson_rejects_cancelled(ctx):
+    lesson=ctx['lesson']();path=f"/lessons/{lesson['id']}"
+    assert ctx['call']('POST',path+'/cancel',{'reason':'Synthetic cancellation control'}).status_code==200
+    assert ctx['call']('POST',path+'/complete',{}).status_code==409
 
 
-def test_complete_lesson_rejects_already_completed():
-    db = _FakeDB()
-    db.lessons.rows.append(_lesson_row(completed=True))
-    client = _ops_client(_trainer(), db)
-    r = client.post("/api/lessons/lesson-1/complete", json={})
-    assert r.status_code == 409
+def test_complete_lesson_rejects_already_completed(ctx):
+    lesson=ctx['lesson']();path=f"/lessons/{lesson['id']}/complete"
+    assert ctx['call']('POST',path,{}).status_code==200
+    assert ctx['call']('POST',path,{}).status_code==409
 
 
-def test_complete_lesson_without_package_still_completes():
-    db = _FakeDB()
-    db.lessons.rows.append(_lesson_row())
-    client = _ops_client(_trainer(), db)
-
-    r = client.post("/api/lessons/lesson-1/complete", json={"notes": "Great progress"})
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["completed"] is True
-    assert body["completion_notes"] == "Great progress"
+def test_complete_lesson_without_package_still_completes(ctx):
+    ctx['db'].trainer_package_purchases.delete_one({'id':ctx['purchase']})
+    lesson=ctx['lesson']();response=ctx['call']('POST',f"/lessons/{lesson['id']}/complete",{'notes':'Great progress'})
+    assert response.status_code==200,response.text
+    assert response.json()['completed'] is True and response.json()['completion_notes']=='Great progress'
 
 
-def test_complete_lesson_decrements_active_package_purchase():
-    db = _FakeDB()
-    db.lessons.rows.append(_lesson_row())
-    db.trainer_package_purchases.rows.append({
-        "id": "tpp-1", "barn_id": "barn-1", "rider_id": "rider-1", "trainer_user_id": "trainer-1",
-        "status": "active", "lesson_credits_total": 10, "lesson_credits_remaining": 3,
-        "activated_at": "2026-01-01T00:00:00Z",
-    })
-    client = _ops_client(_trainer(), db)
-
-    r = client.post("/api/lessons/lesson-1/complete", json={})
-    assert r.status_code == 200, r.text
-
-    purchase = db.trainer_package_purchases.rows[0]
-    assert purchase["lesson_credits_remaining"] == 2
-    assert purchase["status"] == "active"
+def test_complete_lesson_decrements_active_package_purchase(ctx):
+    ctx['db'].trainer_package_purchases.update_one({'id':ctx['purchase']},{'$set':{'lesson_credits_total':10,'lesson_credits_remaining':3}})
+    lesson=ctx['lesson']();response=ctx['call']('POST',f"/lessons/{lesson['id']}/complete",{})
+    assert response.status_code==200,response.text
+    purchase=ctx['db'].trainer_package_purchases.find_one({'id':ctx['purchase']})
+    assert purchase['lesson_credits_remaining']==2 and purchase['status']=='active'
 
 
-def test_complete_lesson_depletes_package_at_zero():
-    db = _FakeDB()
-    db.lessons.rows.append(_lesson_row())
-    db.trainer_package_purchases.rows.append({
-        "id": "tpp-1", "barn_id": "barn-1", "rider_id": "rider-1", "trainer_user_id": "trainer-1",
-        "status": "active", "lesson_credits_total": 10, "lesson_credits_remaining": 1,
-        "activated_at": "2026-01-01T00:00:00Z",
-    })
-    client = _ops_client(_trainer(), db)
-
-    r = client.post("/api/lessons/lesson-1/complete", json={})
-    assert r.status_code == 200, r.text
-
-    purchase = db.trainer_package_purchases.rows[0]
-    assert purchase["lesson_credits_remaining"] == 0
-    assert purchase["status"] == "depleted"
+def test_complete_lesson_depletes_package_at_zero(ctx):
+    ctx['db'].trainer_package_purchases.update_one({'id':ctx['purchase']},{'$set':{'lesson_credits_total':10,'lesson_credits_remaining':1}})
+    lesson=ctx['lesson']();response=ctx['call']('POST',f"/lessons/{lesson['id']}/complete",{})
+    assert response.status_code==200,response.text
+    purchase=ctx['db'].trainer_package_purchases.find_one({'id':ctx['purchase']})
+    assert purchase['lesson_credits_remaining']==0 and purchase['status']=='depleted'
 
 
-def test_complete_lesson_ignores_depleted_or_other_trainer_purchases():
-    db = _FakeDB()
-    db.lessons.rows.append(_lesson_row())
-    db.trainer_package_purchases.rows.append({
-        "id": "tpp-depleted", "barn_id": "barn-1", "rider_id": "rider-1", "trainer_user_id": "trainer-1",
-        "status": "depleted", "lesson_credits_total": 10, "lesson_credits_remaining": 0,
-    })
-    db.trainer_package_purchases.rows.append({
-        "id": "tpp-other-trainer", "barn_id": "barn-1", "rider_id": "rider-1", "trainer_user_id": "trainer-2",
-        "status": "active", "lesson_credits_total": 10, "lesson_credits_remaining": 5,
-    })
-    client = _ops_client(_trainer(), db)
-
-    r = client.post("/api/lessons/lesson-1/complete", json={})
-    assert r.status_code == 200, r.text
-    # Neither purchase should have moved.
-    by_id = {row["id"]: row for row in db.trainer_package_purchases.rows}
-    assert by_id["tpp-depleted"]["lesson_credits_remaining"] == 0
-    assert by_id["tpp-other-trainer"]["lesson_credits_remaining"] == 5
+def test_complete_lesson_ignores_depleted_or_other_trainer_purchases(ctx):
+    db=ctx['db'];db.trainer_package_purchases.delete_one({'id':ctx['purchase']})
+    db.trainer_package_purchases.insert_many([
+        {'id':'tpp-depleted','barn_id':ctx['barn'],'rider_id':ctx['rider'],'trainer_user_id':ctx['trainer'],'status':'depleted','lesson_credits_total':10,'lesson_credits_remaining':0},
+        {'id':'tpp-other-trainer','barn_id':ctx['barn'],'rider_id':ctx['rider'],'trainer_user_id':'other-trainer','status':'active','lesson_credits_total':10,'lesson_credits_remaining':5}])
+    lesson=ctx['lesson']();response=ctx['call']('POST',f"/lessons/{lesson['id']}/complete",{})
+    assert response.status_code==200,response.text
+    by_id={row['id']:row for row in db.trainer_package_purchases.find({})}
+    assert by_id['tpp-depleted']['lesson_credits_remaining']==0 and by_id['tpp-other-trainer']['lesson_credits_remaining']==5
 
 
 # ---------------------------------------------------------------------------
@@ -1333,37 +1297,27 @@ def test_reschedule_is_refused_once_complete_or_cancelled():
     assert client.post("/api/lessons/lesson-2/reschedule", json={"start_time": "2026-01-02T15:30:00Z"}).status_code == 409
 
 
-def test_reopen_restores_the_credit_the_completion_spent():
-    db = _FakeDB()
-    db.lessons.rows.append(_lesson_row())
-    db.trainer_package_purchases.rows.append({
-        "id": "tpp-1", "barn_id": "barn-1", "rider_id": "rider-1", "trainer_user_id": "trainer-1",
-        "status": "active", "lesson_credits_total": 1, "lesson_credits_remaining": 1,
-        "activated_at": "2026-01-01T00:00:00Z",
-    })
-    client = _ops_client(_trainer(), db)
-    assert client.post("/api/lessons/lesson-1/complete", json={}).status_code == 200
-    purchase = db.trainer_package_purchases.rows[0]
-    assert purchase["status"] == "depleted" and purchase["lesson_credits_remaining"] == 0
-    assert db.lessons.rows[0]["package_credit_purchase_id"] == "tpp-1"
-
-    r = client.post("/api/lessons/lesson-1/reopen", json={"reason": "wrong rider"})
-    assert r.status_code == 200, r.text
-    lesson = db.lessons.rows[0]
-    assert lesson["completed"] is False and lesson["package_credit_purchase_id"] is None and lesson["reopen_reason"] == "wrong rider"
-    assert purchase["status"] == "active" and purchase["lesson_credits_remaining"] == 1 and purchase["depleted_at"] is None
-    # a second undo is refused; the credit is not restored twice
-    assert client.post("/api/lessons/lesson-1/reopen", json={}).status_code == 409
-    assert purchase["lesson_credits_remaining"] == 1
+def test_reopen_restores_the_credit_the_completion_spent(ctx):
+    db=ctx['db'];db.trainer_package_purchases.update_one({'id':ctx['purchase']},{'$set':{'lesson_credits_total':1,'lesson_credits_remaining':1}})
+    lesson=ctx['lesson']();path=f"/lessons/{lesson['id']}"
+    assert ctx['call']('POST',path+'/complete',{}).status_code==200
+    purchase=db.trainer_package_purchases.find_one({'id':ctx['purchase']})
+    assert purchase['status']=='depleted' and purchase['lesson_credits_remaining']==0
+    assert db.lessons.find_one({'id':lesson['id']})['package_credit_purchase_id']==ctx['purchase']
+    response=ctx['call']('POST',path+'/reopen',{'reason':'wrong rider'});assert response.status_code==200,response.text
+    reopened=db.lessons.find_one({'id':lesson['id']});purchase=db.trainer_package_purchases.find_one({'id':ctx['purchase']})
+    assert reopened['completed'] is False and reopened['package_credit_purchase_id'] is None and reopened['reopen_reason']=='wrong rider'
+    assert purchase['status']=='active' and purchase['lesson_credits_remaining']==1 and purchase['depleted_at'] is None
+    assert ctx['call']('POST',path+'/reopen',{}).status_code==409
+    assert db.trainer_package_purchases.find_one({'id':ctx['purchase']})['lesson_credits_remaining']==1
 
 
-def test_reopen_without_a_spent_credit_only_reopens():
-    db = _FakeDB()
-    db.lessons.rows.append(_lesson_row(completed=True, completed_at="2026-01-01T11:00:00Z"))
-    client = _ops_client(_trainer(), db)
-    r = client.post("/api/lessons/lesson-1/reopen", json={})
-    assert r.status_code == 200, r.text
-    assert db.lessons.rows[0]["completed"] is False and db.trainer_package_purchases.rows == []
+def test_reopen_without_a_spent_credit_only_reopens(ctx):
+    db=ctx['db'];db.trainer_package_purchases.delete_one({'id':ctx['purchase']})
+    lesson=ctx['lesson']();path=f"/lessons/{lesson['id']}"
+    assert ctx['call']('POST',path+'/complete',{}).status_code==200
+    response=ctx['call']('POST',path+'/reopen',{});assert response.status_code==200,response.text
+    assert db.lessons.find_one({'id':lesson['id']})['completed'] is False and db.trainer_package_purchases.count_documents({})==0
 
 
 # ---------------------------------------------------------------------------

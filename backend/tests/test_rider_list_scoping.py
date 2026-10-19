@@ -3,7 +3,7 @@
 ``GET /riders`` handed the barn's whole rider list (names, ages, birthdates,
 emergency contacts, photos) to every barn member except care providers. The
 barn's staff see the barn's riders; every other account sees only the riders
-it may act for. Fake-DB tests, no Mongo.
+it may act for. Read/scoping tests use a fake DB; the transactional association case uses isolated Mongo.
 """
 from __future__ import annotations
 
@@ -113,20 +113,31 @@ def test_only_staff_create_rider_records():
     assert (created["created_by"], created["barn_id"]) == ("mgr-1", "barn-1")
 
 
-def test_staff_link_an_adult_rider_to_a_paying_account_and_never_a_minor():
-    db = _db()
-    staff = _client(_user("mgr-1", "barn_manager"), db)
-    put = lambda rider, account: staff.put(f"/api/riders/{rider}/account", json={"account_user_id": account})  # noqa: E731
-    assert put("r-kid", "parent-1").status_code == 409            # a minor goes through a guardian link
-    assert put("r-self", "groom-1").status_code == 404            # not an owner or parent
-    assert put("r-self", "kid-owner").status_code == 404          # a minor's account is never a payer
-    assert put("r-self", "parent-1").status_code == 200
-    assert next(r for r in db.riders.rows if r["id"] == "r-self")["account_user_id"] == "parent-1"
-    assert sorted(_ids(_client(_user("parent-1", "parent"), db))) == ["r-kid", "r-self"]
+def test_staff_link_an_adult_rider_to_a_paying_account_and_never_a_minor(client, isolated_app_database):
+    # Account association now owns a real transaction; use the assembled route
+    # and a dedicated Mongo fixture instead of a nontransactional fake.
+    from test_participant_inbox_reads import seed, headers, BARN
+    db = seed(isolated_app_database)
+    db.riders.insert_many([
+        {"id": "r-kid", "barn_id": BARN, "age": 14},
+        {"id": "r-self", "barn_id": BARN, "minor_status": "adult"},
+        {"id": "r-elsewhere", "barn_id": "other-barn", "age": 30},
+    ])
+    db.users.insert_one({"id": "groom-1", "barn_id": BARN, "role": "groom"})
+    db.users.insert_one({"id": "kid-owner", "barn_id": BARN, "role": "horse_owner", "minor_status": "minor_13_to_17"})
+    def put(rider, account, actor=("trainer", "trainer")):
+        return client.put(f"/api/riders/{rider}/account", headers=headers(*actor), json={"account_user_id": account})
+    assert put("r-kid", "guardian").status_code == 409
+    assert put("r-self", "groom-1").status_code == 404
+    assert put("r-self", "kid-owner").status_code == 404
+    assert put("r-self", "guardian").status_code == 200
+    assert db.riders.find_one({"id": "r-self"})["account_user_id"] == "guardian"
+    visible = client.get("/api/riders", headers=headers("guardian", "parent"))
+    assert visible.status_code == 200 and {r["id"] for r in visible.json()} == {"r-self"}
     assert put("r-self", None).status_code == 200
-    assert _ids(_client(_user("parent-1", "parent"), db)) == ["r-kid"]
-    assert _client(_user("parent-1", "parent"), db).put("/api/riders/r-self/account", json={"account_user_id": "parent-1"}).status_code == 403
-    assert put("r-elsewhere", "owner-1").status_code == 404       # another barn's rider
+    assert client.get("/api/riders", headers=headers("guardian", "parent")).json() == []
+    assert put("r-self", "guardian", ("guardian", "parent")).status_code == 403
+    assert put("r-elsewhere", "owner").status_code == 404
 
 
 # ---------------------------------------------------------------- F-25-1: a rider record carries an age

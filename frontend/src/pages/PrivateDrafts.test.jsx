@@ -93,3 +93,8 @@ test('turnout catalogue names the actual editor and retains exact occurrence/sou
   expect(screen.getByRole('link', { name: 'Open editor' })).toHaveAttribute('href', `/turnout?recoverTask=previous%20turnout&recoverSource=${source}`);
   expect(api.post).not.toHaveBeenCalled();
 });
+
+
+test('lesson completion recovery returns to the ordinary Lessons page',()=>{
+  expect(privateDraftHome('lesson_completion','lesson-1','lesson-1','trainer')).toBe('/lessons');
+});

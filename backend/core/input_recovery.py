@@ -557,6 +557,9 @@ async def validate_subject_fields(db, user, row, payload):
         if not horse or user["id"] in (horse.get("removed_custodian_user_ids") or []):
             fail(404, "recovery_denied", "This recovery context is unavailable.")
     adapter = row["adapter"]
+    if adapter == "participant_reply":
+        from core.participant_replies import validate_recovery_fields
+        await validate_recovery_fields(db, user, row, payload)
     if adapter == "service_request_editor" and horse_id:
         from core.service_editor_commands import authorize_horse
         await authorize_horse(db, user, horse_id)

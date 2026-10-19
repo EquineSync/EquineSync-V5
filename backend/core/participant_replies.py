@@ -1,0 +1,384 @@
+"""PIN02 first API slice: current explicit adult ordinary replies, in-app only.
+
+Minor/unknown and domain-specific contact purposes remain held while their
+coordinated authority-writer fences are implemented. Retained read is separate
+from new contact. Database-only transaction retries never dispatch a channel.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from copy import deepcopy
+import hashlib
+import json
+
+from fastapi import Depends, HTTPException
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, StrictStr
+from pymongo.errors import PyMongoError
+from pymongo.read_concern import ReadConcern
+from pymongo.write_concern import WriteConcern
+
+from core.communication_commands import request_key, fingerprint, require_active
+from core import participant_inbox as inbox
+from core.minor_safety import minor_status_for_student
+from core.message_recipients import current_facility_memberships
+
+ACTION = 'participant_reply'
+MARKER = 'participant_reply_v1'
+MAX_REPLIES = 200
+SERIAL = 'participant_reply_authority_revision'
+
+
+class ReplyIn(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    request_id: StrictStr = Field(min_length=6, max_length=128)
+    parent_message_id: StrictStr = Field(min_length=1, max_length=256)
+    expected_context_version: StrictStr = Field(min_length=64, max_length=64)
+    body: StrictStr = Field(min_length=1, max_length=4000)
+    attachment_ids: list[StrictStr] = Field(default_factory=list, max_length=20)
+
+
+def held():
+    raise HTTPException(409, 'A reply is unavailable in this conversation. Keep the private draft and review current access.', headers=inbox.PRIVATE_HEADERS)
+
+
+async def unique(db, collection, query):
+    rows = await db[collection].find(query).to_list(2)
+    if len(rows) != 1:
+        inbox.deny()
+    return rows[0]
+
+
+async def authority(db, user, context, root):
+    """Effect-free, deliberately bounded fresh-contact guard.
+
+    Explicit adult account evidence and explicit active memberships avoid
+    relying on negative/absent guardian or fallback-membership query sets.
+    Each positive authority row is write-fenced inside the reply transaction.
+    """
+    people, guards = await inbox.authorize_row(db, user, context, root)
+    if guards or any(root.get(k) for k in ('student_profile_id', 'student_profile_ids', 'horse_id', 'program_id', 'provider_user_id')):
+        held()
+    rows, tokens = [], []
+    facility = await unique(db, 'barns', {'id': context['barn_id']})
+    rows.append(('barns', facility))
+    for uid in sorted(people):
+        person = await unique(db, 'users', {'id': uid})
+        require_active(person)
+        if str(person.get('role_status') or 'active').lower() != 'active' or minor_status_for_student(person) != 'adult':
+            held()
+        # The current authoritative account may point at a stricter profile.
+        # Such a guarded/domain-purpose lane is outside this first slice.
+        if person.get('student_profile_id'):
+            held()
+        member_rows = await db.account_memberships.find({'user_id': uid}).to_list(101)
+        if not member_rows or len(member_rows) > 100:
+            held()
+        current = await current_facility_memberships(db, person, context['barn_id'])
+        permitted = [r for r in current if uid != user['id'] or r.get('role') == user['role']]
+        if not permitted:
+            held()
+        ids = {r.get('id') for r in permitted}
+        actual = [r for r in member_rows if r.get('id') in ids]
+        if not actual or any(not r.get('_id') for r in actual):
+            held()
+        rows.append(('users', person))
+        rows.extend(('account_memberships', r) for r in actual)
+        tokens.append([uid, {k: person.get(k) for k in ('minor_status','birthdate','status','account_status','disabled','role_status','student_profile_id')},
+                       [{k: r.get(k) for k in ('id','user_id','barn_id','account_id','account_type','role','role_status','membership_status')} for r in sorted(actual,key=lambda x:x['id'])]])
+    # Actual participant age records in another scope must not be bypassed.
+    # Explicit adult account metadata is controlling only if the existing
+    # current minor resolver agrees; no direct-minor path is added.
+    if await inbox.minors.resolve_minor_recipients(db, barn_id=context['barn_id'], user_ids=sorted(people)):
+        held()
+    return people, rows, fingerprint(tokens)
+
+
+async def root_row(db, context, root_id):
+    row = await unique(db, 'messages', {'id': root_id, 'barn_id': context['barn_id']})
+    if row.get(MARKER):
+        inbox.deny()
+    return row
+
+
+async def children(db, context, root):
+    rows = await db.messages.find({'barn_id': context['barn_id'], MARKER: True, 'inbox_root_id': root['id']}).sort([('created_at',1),('id',1)]).to_list(MAX_REPLIES+1)
+    if len(rows)>MAX_REPLIES:
+        raise HTTPException(409, 'This conversation requires a bounded history review.', headers=inbox.PRIVATE_HEADERS)
+    return rows
+
+
+async def augment(db, user, context, root, result):
+    """Append committed server-owned lineage only; no legacy thread guesses."""
+    seen, versions = {root['id']}, []
+    base_version = result['context_version']
+    sources = {root['id']: {k:v for k,v in root.items() if k!='_id'}}
+    original_people = inbox.audience(root)
+    for row in await children(db, context, root):
+        if row.get('inbox_parent_id') not in seen or inbox.audience(row) != original_people:
+            inbox.deny()
+        proof = await db.message_send_commands.find_one({'_id':row.get('send_command_key'), 'action':ACTION,
+            'barn_id':context['barn_id'], 'root_id':root['id'], 'resource_id':row['id'], 'state':'completed'})
+        if not proof:
+            inbox.deny()
+        child = await inbox.project(db, user, context, {k:v for k,v in row.items() if k!='_id'}, include_replies=False)
+        item = child['messages'][0]
+        item['parent_message_id'] = row['inbox_parent_id']
+        result['messages'].append(item)
+        versions.append(child['context_version']); seen.add(row['id'])
+        sources[row['id']] = {k:v for k,v in row.items() if k!='_id'}
+    try:
+        _, _, token = await authority(db, user, context, root)
+        result['capabilities']['reply'] = len(seen) <= MAX_REPLIES
+    except HTTPException:
+        token = 'reply_held'
+        result['capabilities']['reply'] = False
+    # Appending children and checking contact authority await new reads after
+    # PIN01's root projection. Preserve its source-release boundary: neither
+    # an old root nor an already-projected child may survive reclassification.
+    fresh = await inbox.project(db,user,context,sources[root['id']],include_replies=False)
+    if fresh['context_version'] != base_version:
+        held()
+    current = await db.messages.find({'barn_id':context['barn_id'],'id':{'$in':list(sources)}},{'_id':0}).to_list(MAX_REPLIES+2)
+    if len(current)!=len(sources) or any(not isinstance(row.get('id'),str) or sources.get(row['id'])!=row for row in current):
+        raise HTTPException(409,'This conversation changed. Reload the current Inbox.',headers=inbox.PRIVATE_HEADERS)
+    result['context_version'] = fingerprint([result['context_version'], versions, token])
+    if versions:
+        result['lineage_kind'] = 'legacy_root_with_replies'
+    return result
+
+
+async def state(db, user, root_id):
+    context = await inbox.current_context(db,user)
+    if context is None:
+        inbox.deny()
+    root = await root_row(db,context,root_id)
+    dto = await inbox.project(db,user,context,{k:v for k,v in root.items() if k!='_id'})
+    # Private callers (receipt, recovery and assets) do not pass through the
+    # GET route's final guard. They need the same current selected context.
+    if await inbox.current_context(db,user) != context:
+        inbox.deny(403)
+    return context,root,dto
+
+
+class _SessionCollection:
+    def __init__(self,collection,session):self.collection,self.session=collection,session
+    async def find_one(self,*args,**kwargs):return await self.collection.find_one(*args,**kwargs,session=self.session)
+    def find(self,*args,**kwargs):return self.collection.find(*args,**kwargs,session=self.session)
+
+
+class _SessionDB:
+    """Read-only legacy resolvers are bound to the reply snapshot."""
+    def __init__(self,db,session):self.db,self.session=db,session
+    def __getitem__(self,name):return _SessionCollection(self.db[name],self.session)
+    def __getattr__(self,name):return self[name]
+
+
+async def transact(db,callback):
+    try:
+        async with await db.client.start_session() as session:
+            return await session.with_transaction(callback,read_concern=ReadConcern('snapshot'),
+                write_concern=WriteConcern('majority'),max_commit_time_ms=10000)
+    except PyMongoError:
+        raise HTTPException(503,{'code':'participant_reply_unknown','message':'The reply outcome needs confirmation. Check the original receipt; do not submit another reply.'},headers=inbox.PRIVATE_HEADERS) from None
+
+
+def public_receipt(claim,*,replayed=False):
+    return {'state':'completed','result':{'id':claim['resource_id'],'conversation_id':claim['root_id'],'parent_message_id':claim['parent_id']},
+            'replayed':replayed,'outcome':'stored_in_app','notification':{'status':'not_emitted','reason':'participant_reply_stored_only'},'external_channels':'not_requested'}
+
+
+async def send(db,user,root_id,payload):
+    payload = dict(payload)
+    if not payload['body'].strip() or any(not x or len(x)>256 for x in payload['attachment_ids']) or len(payload['attachment_ids'])!=len(set(payload['attachment_ids'])):
+        raise HTTPException(422,'Review the reply text and attachment selection.',headers=inbox.PRIVATE_HEADERS)
+    key=request_key(user,payload['request_id'],ACTION)
+    digest=fingerprint({'root_id':root_id,**payload})
+    message_id='reply_'+key[:32]
+    timestamp=datetime.now(timezone.utc).isoformat()
+    # Preflight denied calls have no command, domain or asset effect.
+    context,root,dto=await state(db,user,root_id)
+    await authority(db,user,context,root)
+    async def apply(session):
+        store=_SessionDB(db,session)
+        context,current,dto=await state(store,user,root_id)
+        people,authority_rows,_=await authority(store,user,context,current)
+        existing=await db.message_send_commands.find_one({'_id':key},session=session)
+        if existing:
+            if existing.get('fingerprint')!=digest or existing.get('actor_id')!=user['id'] or existing.get('root_id')!=root_id:
+                raise HTTPException(409,'This request identifier belongs to different input.',headers=inbox.PRIVATE_HEADERS)
+            saved=await db.messages.find_one({'id':existing.get('resource_id'),'send_command_key':key,'barn_id':context['barn_id'],MARKER:True,'inbox_root_id':root_id},session=session)
+            if existing.get('state')!='completed' or not saved:
+                held()
+            return public_receipt(existing,replayed=True)
+        if dto['context_version']!=payload['expected_context_version'] or not dto['capabilities']['reply']:
+            held()
+        allowed_parents={m['id'] for m in dto['messages']}
+        if payload['parent_message_id'] not in allowed_parents:
+            inbox.deny()
+        attachments=await attachment_rows(store,user,context,root_id,payload)
+        # These writes conflict with concurrent current account, membership or
+        # facility changes. A transaction retry reruns all authority guards;
+        # the root revision also serializes competing replies/context changes.
+        seen=set()
+        for collection,row in [*authority_rows,('messages',current)]:
+            identity=(collection,str(row['_id']))
+            if identity in seen:continue
+            seen.add(identity)
+            changed=await db[collection].update_one({'_id':row['_id']},{'$inc':{SERIAL:1}},session=session)
+            if changed.matched_count!=1:held()
+        recipient=next((uid for uid in sorted(people) if uid!=user['id']),None)
+        if not recipient:held()
+        claim={'_id':key,'action':ACTION,'barn_id':context['barn_id'],'actor_id':user['id'],'root_id':root_id,
+               'parent_id':payload['parent_message_id'],'source_version':payload['expected_context_version'],
+               'fingerprint':digest,'request_id':payload['request_id'],'state':'completed','resource_id':message_id,'created_at':timestamp}
+        doc={'_id':message_id,'id':message_id,'barn_id':context['barn_id'],'from_user_id':user['id'],'to_user_id':recipient,
+             'participant_user_ids':sorted(people),'subject':current['subject'],'body':payload['body'],'visibility':'direct',
+             'communication_class':'ordinary_addressed','created_at':timestamp,'read':False,'read_by':[],
+             MARKER:True,'inbox_root_id':root_id,'inbox_parent_id':payload['parent_message_id'],'send_command_key':key,
+             'attachments':[{k:r[k] for k in ('id','filename','mime_type','byte_size')} for r in attachments],
+             'in_app_state':'stored','external_channels':'not_requested'}
+        await db.message_send_commands.insert_one(deepcopy(claim),session=session)
+        await db.messages.insert_one(deepcopy(doc),session=session)
+        for row in attachments:
+            changed=await db.message_attachments.update_one({'_id':row['_id'],'message_id':None,'status':'uploaded'},
+                {'$set':{'message_id':message_id}},session=session)
+            if changed.matched_count!=1:held()
+            await accept_attachment(db,user,row,message_id,session)
+        return public_receipt(claim)
+    result=await transact(db,apply)
+    # A read-only completed-command replay performs no conflicting writes.
+    # Even a new reply can lose actor access after commit. Revalidate outside
+    # that historical transaction snapshot before releasing any result IDs.
+    receipt=await get_receipt(db,user,root_id,payload['request_id'])
+    if receipt.get('state')!='completed' or receipt.get('result')!=result['result']:
+        raise HTTPException(503,{'code':'participant_reply_unknown','message':'The reply outcome needs confirmation. Check the original receipt; do not submit another reply.'},headers=inbox.PRIVATE_HEADERS)
+    return {**receipt,'replayed':result['replayed']}
+
+
+async def attachment_rows(db,user,context,root_id,payload):
+    rows=[]
+    from core.recovery_disposition import require_current_policy
+    for identity in payload['attachment_ids']:
+        row=await unique(db,'message_attachments',{'id':identity,'uploader_user_id':user['id'],'barn_id':context['barn_id']})
+        if row.get('status')!='uploaded' or row.get('message_id') is not None or row.get('inbox_root_id')!=root_id or row.get('inbox_parent_id')!=payload['parent_message_id'] or row.get('inbox_context_version')!=payload['expected_context_version']:
+            held()
+        if row.get('storage_provider')!='protected_recovery':held()
+        draft=await unique(db,'private_input_recovery',{'draft_id':row.get('private_draft_id'),'user_id':user['id'],'barn_id':context['barn_id'],'state':'active'})
+        item=await unique(db,'private_recovery_attachments',{'draft_id':draft['draft_id'],'attachment_id':row.get('private_attachment_id'),'user_id':user['id'],'state':'ready'})
+        require_current_policy(draft)
+        if draft.get('adapter')!='participant_reply' or (draft.get('subject_id'),draft.get('record_id'),draft.get('source_version'))!=(root_id,payload['parent_message_id'],payload['expected_context_version']):held()
+        if item.get('state')!='ready' or row.get('mime_type') not in {'application/pdf','image/jpeg','image/png'}:held()
+        row['_draft_source']=draft;row['_file_source']=item;rows.append(row)
+    return rows
+
+
+async def accept_attachment(db,user,row,message_id,session):
+    for collection,source in [('private_input_recovery',row['_draft_source']),('private_recovery_attachments',row['_file_source'])]:
+        changed=await db[collection].update_one({'_id':source['_id'],'state':source['state']},{'$inc':{SERIAL:1}},session=session)
+        if changed.matched_count!=1:held()
+    await db.private_recovery_attachments.update_one({'_id':row['_file_source']['_id']},{'$addToSet':{'dependencies':{
+        'kind':'message_attachment','target_id':row['id'],'message_id':message_id,'state':'accepted','policy':'official_record_controls'}}},session=session)
+
+
+async def get_receipt(db,user,root_id,request_id):
+    context,root,_=await state(db,user,root_id)
+    key=request_key(user,request_id,ACTION)
+    claim=await db.message_send_commands.find_one({'_id':key,'actor_id':user['id'],'barn_id':context['barn_id'],'root_id':root_id,'action':ACTION})
+    if not claim:
+        await state(db,user,root_id)
+        return {'state':'unknown','request_id':request_id,'message':'No confirmed reply receipt is available. Do not automatically resend.'}
+    row=await db.messages.find_one({'send_command_key':key,'id':claim.get('resource_id'),'barn_id':context['barn_id'],MARKER:True,'inbox_root_id':root_id})
+    if claim.get('state')!='completed' or not row:
+        await state(db,user,root_id)
+        return {'state':'unknown','request_id':request_id}
+    await inbox.authorize_row(db,user,context,row)
+    _,_,current=await state(db,user,root_id)
+    if claim['resource_id'] not in {message['id'] for message in current['messages']}:inbox.deny()
+    return public_receipt(claim,replayed=True)
+
+
+async def authorize_recovery(db,user,context):
+    scope,root,dto=await state(db,user,context.get('subject_id'))
+    if context.get('record_id') not in {m['id'] for m in dto['messages']}:inbox.deny()
+    # A completed own send can retain only its private receipt/recovery input;
+    # this is never permission to make another send at the old version.
+    if context.get('source_version')!=dto['context_version']:
+        own=await db.message_send_commands.find_one({'action':ACTION,'actor_id':user['id'],'barn_id':scope['barn_id'],
+             'root_id':root['id'],'parent_id':context.get('record_id'),'source_version':context.get('source_version'),'state':'completed'})
+        if not own or not await db.messages.find_one({'id':own.get('resource_id'),'send_command_key':own['_id'],'barn_id':scope['barn_id'],MARKER:True,'inbox_root_id':root['id'],'from_user_id':user['id']}):held()
+        # Resolving an own historical command/message awaits new source reads.
+        # Completion is evidence of one past effect, never a current key grant.
+        await state(db,user,root['id'])
+        return
+    await authority(db,user,scope,root)
+    _,_,fresh=await state(db,user,root['id'])
+    if fresh['context_version']!=context.get('source_version') or not fresh['capabilities']['reply']:
+        held()
+
+
+def register_reply_routes(router,db,get_current_user):
+    @router.post('/messages/conversations/{conversation_id}/replies',status_code=201)
+    async def participant_reply(conversation_id:str,body:ReplyIn,user=Depends(get_current_user)):
+        return JSONResponse(await send(db,user,conversation_id,body.model_dump()),status_code=201,headers=inbox.PRIVATE_HEADERS)
+
+    @router.get('/messages/conversations/{conversation_id}/reply-receipts/{request_id}')
+    async def participant_reply_receipt(conversation_id:str,request_id:str,user=Depends(get_current_user)):
+        return JSONResponse(await get_receipt(db,user,conversation_id,request_id),headers=inbox.PRIVATE_HEADERS)
+
+
+async def validate_recovery_fields(db,user,context,payload):
+    form=payload.get('form') or {}
+    body=form.get('body','')
+    selected=form.get('attachment_ids',[])
+    if not isinstance(body,str) or len(body)>4000 or not isinstance(selected,list) or len(selected)>20 or any(not isinstance(x,str) or not x or len(x)>256 for x in selected) or len(set(selected))!=len(selected):
+        raise HTTPException(422,'Review the private reply fields.',headers=inbox.PRIVATE_HEADERS)
+    for identity in selected:
+        row=await unique(db,'message_attachments',{'id':identity,'uploader_user_id':user['id'],'barn_id':context['barn_id']})
+        if (row.get('inbox_root_id'),row.get('inbox_parent_id'),row.get('inbox_context_version'))!=(context['subject_id'],context['record_id'],context['source_version']):held()
+        if row.get('message_id') is None:
+            await attachment_rows(db,user,{'barn_id':context['barn_id']},context['subject_id'],{
+                'attachment_ids':[identity],'parent_message_id':context['record_id'],'expected_context_version':context['source_version']})
+        else:
+            message=await unique(db,'messages',{'id':row['message_id'],'barn_id':context['barn_id'],MARKER:True,'inbox_root_id':context['subject_id'],'from_user_id':user['id']})
+            await authorize_asset_read(db,user,message,row)
+    # _response validates after decrypting the private snapshot. Recheck even
+    # an empty draft before releasing a key or accepting its newer snapshot.
+    await authorize_recovery(db,user,context)
+
+
+async def authorize_asset_read(db,user,message,attachment):
+    """The existing download path must not bypass new reply/root authority."""
+    if message.get('barn_id')!=user.get('barn_id') or attachment.get('inbox_root_id')!=message.get('inbox_root_id'):
+        inbox.deny()
+    if user.get('role') in inbox.PARTICIPANT_ROLES:
+        context,root,dto=await state(db,user,message.get('inbox_root_id'))
+    else:
+        context=await staff_asset_context(db,user)
+        root=await root_row(db,context,message.get('inbox_root_id'))
+        dto=await inbox.project(db,user,context,{k:v for k,v in root.items() if k!='_id'})
+    target=next((m for m in dto['messages'] if m['id']==message.get('id')),None)
+    if not target or not any(a.get('id')==attachment.get('id') for a in target['attachments']):
+        inbox.deny()
+    await inbox.authorize_row(db,user,context,message)
+    current_message=await unique(db,'messages',{'id':message['id'],'barn_id':context['barn_id']})
+    current_attachment=await unique(db,'message_attachments',{'id':attachment['id'],'message_id':message['id'],'barn_id':context['barn_id']})
+    if ({k:v for k,v in current_message.items() if k!='_id'}!={k:v for k,v in message.items() if k!='_id'}
+        or {k:v for k,v in current_attachment.items() if k!='_id'}!={k:v for k,v in attachment.items() if k!='_id'}):
+        held()
+    current_context=(await inbox.current_context(db,user) if user.get('role') in inbox.PARTICIPANT_ROLES
+                     else await staff_asset_context(db,user))
+    if current_context!=context:inbox.deny()
+
+
+async def staff_asset_context(db,user):
+    """Recheck existing staff download scope at the release boundary."""
+    from core import barn_scope
+    if not barn_scope.is_barn_staff(user):inbox.deny()
+    person=await unique(db,'users',{'id':user['id']});require_active(person)
+    if str(person.get('role_status') or 'active').lower()!='active':inbox.deny()
+    if await inbox.minors.resolve_minor_recipients(db,barn_id=user['barn_id'],user_ids=[user['id']]):inbox.deny()
+    if not any(r.get('role')==user.get('role') for r in await current_facility_memberships(db,person,user.get('barn_id'))):inbox.deny()
+    facility=await unique(db,'barns',{'id':user['barn_id']})
+    if str(facility.get('status') or 'active').lower() in {'disabled','deleted','suspended','inactive'}:inbox.deny()
+    return {'barn_id':user['barn_id'],'label':inbox.safe_name(facility.get('name'),'Selected facility')}

@@ -240,6 +240,16 @@ def _build_horse(row: Dict[str, str], ctx: ImportContext) -> RowResult:
     name = _first(row, "name")
     if not name:
         return RowResult(STATUS_ERROR, [MISSING_IDENTITY])
+    raw_score = row.get("wellness_score")
+    try:
+        wellness_score = _maybe_int(raw_score)
+    except OverflowError:
+        wellness_score = None
+    if raw_score not in (None, "") and wellness_score is None:
+        return RowResult(STATUS_ERROR, ["Wellness score must be a finite numeric value or left blank."])
+    # BSON integer storage limits; this does not define a clinical score range.
+    if wellness_score is not None and not -(1 << 63) <= wellness_score < (1 << 63):
+        return RowResult(STATUS_ERROR, ["Wellness score cannot be stored as entered. Check the value or leave it blank."])
     owners = ctx.lookups.get("owners", {})
     doc = {
         "id": ctx.settings["new_id"](),
@@ -254,7 +264,7 @@ def _build_horse(row: Dict[str, str], ctx: ImportContext) -> RowResult:
         "stall": row.get("stall") or None,
         "owner_id": owners.get(_first(row, "owner", "owner_name").lower()),
         "status": row.get("status") or "active",
-        "wellness_score": _maybe_int(row.get("wellness_score")) or 85,
+        "wellness_score": wellness_score,
         "allergies": _split_list(row.get("allergies", ""), ";"),
         "feed_plan": row.get("feed_plan") or None,
         "turnout_group": row.get("turnout_group") or None,

@@ -391,26 +391,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def set_rider_account(rider_id: str, body: RiderAccountIn, user=Depends(get_current_user)):
         """Link an adult rider to the account that pays for them, so that
         account can see the rider and buy lessons for them. Staff only."""
-        if user.get("role") not in rider_access.RIDER_MANAGE_ROLES:
-            raise HTTPException(403, "Only barn staff can link a rider to an account")
-        rider = await db.riders.find_one(barn_filter(user, {"id": rider_id}), {"_id": 0})
-        if not rider:
-            raise HTTPException(404, "Rider not found")
-        from core.finance_editor_commands import assert_source_record, proven_update
-        assert_source_record("riders", rider)
+        from core.rider_account_authority import set_account
         account_id = (body.account_user_id or "").strip() or None
-        if account_id:
-            if not rider_access.rider_is_adult(rider):
-                raise HTTPException(409, "A minor rider is linked through a verified guardian, not a paying account. Record the rider's age first if they are an adult.")
-            account = await db.users.find_one(
-                barn_filter(user, {"id": account_id}), {"_id": 0, "id": 1, "role": 1, "minor_status": 1})
-            if not account or account.get("role") not in billing_access.PAYER_ROLES or billing_access.is_minor_account(account):
-                raise HTTPException(404, "Choose an owner or parent account in this barn")
-        changed = await db.riders.update_one({**barn_filter(user, {"id": rider_id}), **{key: rider[key] if key in rider else {"$exists": False} for key in ("age", "birthdate", "minor_status", "account_user_id")}}, proven_update({"$set": {"account_user_id": account_id}}))
-        if changed.matched_count != 1: raise HTTPException(409, "Rider identity changed; review the current record.")
+        result = await set_account(db, user, rider_id, account_id)
         await audit.record(action="rider.account_linked" if account_id else "rider.account_unlinked", user=user,
                            resource_type="rider", resource_id=rider_id, metadata={"account_user_id": account_id})
-        return {"id": rider_id, "account_user_id": account_id}
+        return result
 
     @router.post("/riders")
     async def create_rider(body: RiderIn, user=Depends(get_current_user)):

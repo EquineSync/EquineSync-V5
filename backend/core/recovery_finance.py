@@ -15,6 +15,7 @@ FORM_FIELDS = {
     'trainer_package': {'name', 'description', 'proceeds', 'lesson_credits'},
     'trainer_package_refund': {'credits', 'reason'},
     'billing_revoke': {'reasons'},
+    'lesson_completion': set(),
     'lesson_action': {'reason', 'substituteTrainerId', 'substituteRiderId', 'substituteHorseId', 'newStart', 'newDuration', 'stopSubject'},
     'safety_stop_lift': {'lifting', 'reason'},
     'training_action': {'reason', 'substituteTrainerId', 'substituteHorseId'},
@@ -51,11 +52,20 @@ async def authorize(db, user, context):
     adapter = context.get('adapter')
     subject = context.get('subject_id')
     record = context.get('record_id')
-    if adapter in {'lesson_action', 'training_action'}:
+    if adapter in {'lesson_action', 'lesson_completion', 'training_action'}:
         require_permission(user, 'training:write')
-        collection = 'lessons' if adapter == 'lesson_action' else 'training'
+        collection = 'lessons' if adapter in {'lesson_action','lesson_completion'} else 'training'
         if not record or not await db[collection].find_one(barn_filter(user, {'id': record}), {'_id': 0, 'id': 1}):
             reject('The lesson or training session is unavailable.', 404)
+        if adapter == 'lesson_completion':
+            if subject != record:
+                reject('This completion belongs to its exact lesson.', 409)
+            row = await db.lessons.find_one(barn_filter(user, {'id': record}), {'_id':0})
+            if user.get('role') == 'trainer':
+                from core.barn_grants import cover_grantor_ids
+                trainers = [user['id']] + await cover_grantor_ids(db,user)
+                if not row or (row.get('trainer_id') not in trainers and row.get('trainer_user_id') not in trainers):
+                    reject('The lesson is unavailable for this trainer.', 404)
     elif adapter == 'safety_stop_lift':
         barn_scope.require_barn_management(user)
     elif adapter == 'rider_financial_identity':
@@ -86,7 +96,7 @@ async def authorize(db, user, context):
         reject('This financial editor is not registered.')
     if not subject or not isinstance(subject, str) or len(subject) > 200:
         reject('A registered editor subject is required.')
-    if adapter not in {'lesson_action', 'training_action', 'trainer_package_refund', 'financial_reconciliation', 'financial_disclosure'} and record is not None:
+    if adapter not in {'lesson_action', 'lesson_completion', 'training_action', 'trainer_package_refund', 'financial_reconciliation', 'financial_disclosure'} and record is not None:
         reject('This editor uses a facility-bound workspace.')
     if adapter in {'financial_reconciliation', 'financial_disclosure'}:
         from core.financial_disclosure import require_issuer
