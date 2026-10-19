@@ -639,10 +639,16 @@ Classification addendum (D-08a, Founder-approved 18 Oct 2026; APG_DECISION_LOG.m
   with exact route-inventory coverage, persisted-audit read-back tests,
   disclosure / action refusal tests, normal-path tests, alias consistency and
   no-effect-replay tests, and corrects the OUTSIDE_P01E_ROUTERS comment. The
-  five outside-router routes stay outside this packet, with the ownership
-  role and the authority boundary identified in outside_p01e_followups.md;
-  their scoped packet ids remain to be assigned; the guardian protective-
-  create failure policy is an open domain review.
+  five outside-router routes stay outside this packet; their ownership roles
+  and authority boundaries are in outside_p01e_followups.md (18 Oct), and
+  since 19 Oct 2026 (Founder decision D-08b; decisions/
+  founder_decision_D-08b_2026-10-19.md) their scoped packets are assigned:
+  P01-E3 provider-invoices run, P01-E4 Pulse visibility policy, P01-E5
+  trainer-package resync, P01-E6 guardian restriction create + withdraw
+  under the D-08b protective-creation / withdrawal policy (which supersedes
+  the earlier "open domain review" statement, kept as history). Packet files
+  PACKET_P01-E3…E6_ADM-005-outside.md; gate placement APG-01 on ADM-005's
+  row; prerequisites per packet; none of them is started by being named.
   Correction: not every unresolved route attempts an audit write today, so the
   failure count captures failed attempts, not all unaudited activity.
   Classification acceptance does not complete ADM-005; P01-E2's acceptance,
