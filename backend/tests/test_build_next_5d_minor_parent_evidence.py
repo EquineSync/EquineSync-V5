@@ -5,6 +5,7 @@ tests do not introduce product behavior, routes, schemas, or UI.
 """
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 from core.minor_communication import (
@@ -158,6 +159,7 @@ def test_bn5d_privacy_projection_evidence_omits_forbidden_fields():
         "subject": "Lesson update",
         "body": "Please review.",
         "student_profile_id": "student_private",
+        "student_profile_ids": ["student_private"],
         "participant_user_ids": ["student_user", "guardian_1"],
         "guardian_user_ids": ["guardian_1"],
     })
@@ -180,6 +182,7 @@ def test_bn5d_privacy_projection_evidence_omits_forbidden_fields():
     for value in forbidden:
         assert value not in blob
     assert "student_profile_id" not in message_response
+    assert "student_profile_ids" not in message_response
 
 
 def test_bn5d_guardian_invite_and_lesson_ready_source_evidence():
@@ -206,7 +209,28 @@ def test_bn5d_messages_route_keeps_bn5c_guard_and_response_projection():
     create_section = PROVIDER_MESSAGING_SRC.split("async def compose_message", 1)[1].split("async def recipients_for_horse", 1)[0]
     list_section = OPERATIONS_SRC.split('@router.get("/messages")', 1)[1].split('@router.post("/messages")', 1)[0]
 
-    assert "send_message_once(" in route_section and "compose=compose_message" in route_section
+    # Both the legacy alias and the current horse-care revalidation wrapper
+    # enter the same guarded compose function. The callback's local name is
+    # not the safeguarding contract; retain the actual bindings and order.
+    handler = next(node for node in ast.walk(ast.parse(OPERATIONS_SRC))
+                   if isinstance(node, ast.AsyncFunctionDef) and node.name == "create_message")
+    mode = next(node for node in handler.body if isinstance(node, ast.If))
+    assert any(isinstance(node, ast.Assign) and isinstance(node.value, ast.Name)
+               and node.value.id == "compose_message"
+               and any(isinstance(target, ast.Name) and target.id == "compose" for target in node.targets)
+               for node in mode.body)
+    wrapper = next(node for node in mode.orelse if isinstance(node, ast.AsyncFunctionDef) and node.name == "compose")
+    prepared = next(node for node in ast.walk(wrapper) if isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name) and node.func.id == "prepare_addressed_message")
+    composed = next(node for node in ast.walk(wrapper) if isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name) and node.func.id == "compose_message")
+    assert prepared.lineno < composed.lineno
+    assert isinstance(composed.args[2], ast.Name) and composed.args[2].id == "current"
+    sends = [node for node in ast.walk(handler) if isinstance(node, ast.Call)
+             and isinstance(node.func, ast.Name) and node.func.id == "send_message_once"]
+    assert len(sends) == 1
+    callback = next(keyword.value for keyword in sends[0].keywords if keyword.arg == "compose")
+    assert isinstance(callback, ast.Name) and callback.id == "compose"
     commands_src = (ROOT / "backend/core/communication_commands.py").read_text(encoding="utf-8")
     assert "await compose(db, user," in commands_src
     assert "db.messages.insert_one" not in route_section and "db.messages.insert_one" not in commands_src
