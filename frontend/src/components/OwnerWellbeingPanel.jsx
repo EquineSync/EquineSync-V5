@@ -1,47 +1,56 @@
 import React from "react";
-import { HeartPulse, ListChecks, ShieldCheck, Sparkles } from "lucide-react";
-import { OWNER_WELLBEING_SIGNALS, RELATIONSHIP_STATUS } from "../lib/relationshipWorkflow";
-import { Card, StatusPill } from "./Primitives";
+import { CalendarDays, FileText, Heart, ListChecks } from "lucide-react";
+import { Link } from "react-router-dom";
+import { Card } from "./Primitives";
 
-const ICONS = [HeartPulse, ListChecks, ShieldCheck, Sparkles];
-const STATUS_BY_INDEX = ["visible_now", "review_needed", "gated", "planned"];
-const TONE = {
-  visible_now: "success",
-  review_needed: "warning",
-  gated: "info",
-  planned: "neutral",
+const GUIDANCE = {
+  owner: {
+    title: "Your Horse's Records",
+    items: [
+      { to: "/my-horses", label: "Open my horses", body: "Choose a horse linked to your account to open its records.", Icon: Heart },
+      { to: "/my-horses/care", label: "Open care records", body: "Review recorded care and the available requests for your horse.", Icon: ListChecks },
+    ],
+  },
+  guardian: {
+    title: "Your Rider's Records",
+    items: [
+      { to: "/my-lessons", label: "View rider lessons", body: "Open the lessons and schedule linked to your riders.", Icon: CalendarDays },
+      { to: "/owner-documents", label: "View shared documents", body: "Review the documents available to your account.", Icon: FileText },
+    ],
+  },
+  rider: {
+    title: "Your Lesson Records",
+    items: [
+      { to: "/my-lessons", label: "View my lessons", body: "Open the lessons and schedule linked to your rider profile.", Icon: CalendarDays },
+      { to: "/owner-documents", label: "View shared documents", body: "Review the documents available to your account.", Icon: FileText },
+    ],
+  },
 };
 
 export default function OwnerWellbeingPanel({ profile = "owner", testid = "owner-wellbeing-panel" }) {
-  const profileLabel = profile === "guardian" ? "guardian" : profile === "rider" ? "rider" : "owner";
+  const guidance = GUIDANCE[profile] || GUIDANCE.owner;
 
   return (
     <Card hover={false} className="mb-4" data-testid={testid}>
       <div className="flex items-start justify-between gap-4 flex-wrap mb-5">
         <div>
-          <div className="label-eyebrow mb-2">Owner Wellbeing</div>
-          <h2 className="font-display text-3xl text-equine-ink leading-tight">Wellbeing Trust Map</h2>
-          <p className="mt-2 text-[13px] leading-relaxed text-equine-inkMuted max-w-2xl">
-            A {profileLabel} view should explain care confidence, request status, visibility boundaries, and the first-week path without exposing internal barn context.
+          <div className="label-eyebrow mb-2">Quick Links</div>
+          <h2 className="font-display text-3xl text-equine-ink leading-tight">{guidance.title}</h2>
+          <p className="mt-2 text-[13px] leading-relaxed text-[color:var(--es-text)] max-w-2xl">
+            Open the records available to your account. Each page shows its current information and any next steps.
           </p>
         </div>
       </div>
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
-        {OWNER_WELLBEING_SIGNALS.map((item, index) => {
-          const Icon = ICONS[index % ICONS.length];
-          const status = STATUS_BY_INDEX[index] || "planned";
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        {guidance.items.map(({ to, label, body, Icon }) => {
           return (
-            <div key={item.id} className="rounded-lg border border-equine-hairline bg-equine-soft/55 p-4 min-h-[168px]" data-testid={`owner-wellbeing-${item.id}`}>
-              <div className="flex items-start justify-between gap-3 mb-3">
-                <div className="flex items-center gap-2 min-w-0">
-                  <Icon className="w-3.5 h-3.5 text-equine-icy flex-shrink-0" strokeWidth={1.7} />
-                  <div className="text-equine-ink text-[14px] truncate">{item.label}</div>
-                </div>
-                <StatusPill tone={TONE[status]}>{RELATIONSHIP_STATUS[status]}</StatusPill>
+            <Link key={to} to={to} className="block min-h-11 rounded-lg border border-equine-hairline bg-equine-soft/55 p-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-equine-lavenderDeep">
+              <div className="flex items-center gap-2 mb-3">
+                <Icon className="w-4 h-4 text-equine-ink flex-shrink-0" strokeWidth={1.7} aria-hidden="true" />
+                <span className="text-equine-ink text-[14px] font-medium">{label}</span>
               </div>
-              <p className="text-[12.5px] leading-relaxed text-equine-inkMuted">{item.proof}</p>
-              <p className="mt-3 text-[12px] leading-relaxed text-equine-inkSoft">{item.nextStep}</p>
-            </div>
+              <p className="text-[13px] leading-relaxed text-[color:var(--es-text)]">{body}</p>
+            </Link>
           );
         })}
       </div>
