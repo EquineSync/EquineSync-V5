@@ -21,11 +21,11 @@ const DASHBOARDS = {
     subtitle:
       "A calm home for horse updates, care visibility, requests, documents, and messages once your facility connection is active.",
     testId: "dashboard-owner",
-    primary: { label: "Facility Connection Pending", to: null },
+    primary: { label: "View my horses", to: "/my-horses" },
     cards: [
-      ["My Horse", "Horse profile and care context stay gated until your facility approves visibility.", Heart],
-      ["Daily Care", "Published care status appears without internal staff notes or private operating payloads.", ShieldCheck],
-      ["Requests", "Care questions, scheduling needs, and barn follow-up will route through the approved request workflow.", ClipboardList],
+      ["My Horse", "Choose a linked horse to view the care information currently available to your account.", Heart],
+      ["Daily Care", "View current care instructions and the recorded care status for your horse.", ShieldCheck],
+      ["Requests", "Open your horse's care page to ask the barn a question or request a change.", ClipboardList],
       ["Documents", "Document access is provider-required until approved document workflows and signature status are connected.", FileText],
       ["Messages", "Barn-approved conversations stay attached to your account context.", MessageSquare],
     ],
@@ -98,7 +98,7 @@ export default function PersonalDashboard({ profile }) {
             <div className="w-11 h-11 rounded-2xl bg-equine-lavender text-equine-navy flex items-center justify-center mb-5">
               <Icon className="w-5 h-5" strokeWidth={1.5} />
             </div>
-            <h2 className="font-display text-2xl text-equine-ink">{["guardian", "rider"].includes(profile) && ["Rider Overview", "Schedule", "Lessons"].includes(title) ? <Link to="/my-lessons">{title}</Link> : title}</h2>
+            <h2 className="font-display text-2xl text-equine-ink">{profile === "owner" && ["My Horse", "Daily Care"].includes(title) ? <Link to={title === "Daily Care" ? "/my-horses/care" : "/my-horses"}>{title}</Link> : ["guardian", "rider"].includes(profile) && ["Rider Overview", "Schedule", "Lessons"].includes(title) ? <Link to="/my-lessons">{title}</Link> : title}</h2>
             <p className="mt-3 text-sm leading-relaxed text-equine-inkMuted">{body}</p>
           </section>
         ))}

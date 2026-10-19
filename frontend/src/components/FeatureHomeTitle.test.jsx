@@ -19,7 +19,7 @@ test("billing, AI and owner homes stay in their own feature", () => {
   expect(featureHomeForPath("/billing/provider-invoices/provider-1/")).toBe("/my-bills");
   expect(featureHomeForPath("/ai-automation")).toBe("/ai-automation");
   expect(featureHomeForPath("/owner-portal")).toBe("/owner-portal");
-  expect(featureHomeForPath("/owner/horses/horse-1")).toBe("/owner-portal");
+  expect(featureHomeForPath("/owner/horses/horse-1")).toBe("/my-horses");
   expect(featureHomeForPath("/settings/import")).toBe("/settings");
   expect(featureHomeForPath("/unknown/internal/route")).toBeNull();
 });

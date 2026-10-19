@@ -2394,6 +2394,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
         if not horse:
             raise HTTPException(404, "Not found.")
+        # The staff owner-preview is a horse read too. It cannot restore
+        # access that the owner ended through the FD-27 custodian removal.
+        if user.get("id") in (horse.get("removed_custodian_user_ids") or []):
+            raise HTTPException(404, "Not found.")
         role = (user.get("role") or "").strip().lower()
         if role in {"horse_owner", "parent"}:
             if horse.get("barn_id") != user.get("barn_id"):
