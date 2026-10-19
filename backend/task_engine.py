@@ -173,6 +173,7 @@ class TaskPatch(BaseModel):
 
 
 class CompleteBody(BaseModel):
+    turnout_source_version: Optional[str] = None
     client_completion_id: str
     completed_at: Optional[str] = None  # client-reported; defaults to now
     outcome: Literal["done", "partial", "skipped", "refused", "issue"] = "done"
@@ -206,6 +207,7 @@ class BulkCompleteBody(BaseModel):
 
 
 class SkipBody(BaseModel):
+    turnout_source_version: Optional[str] = None
     client_completion_id: str
     reason: Optional[str] = None
     refused: bool = False  # True => outcome=refused; False => skipped
@@ -656,6 +658,9 @@ class TaskEngine:
     # -- completion ------------------------------------------------------
     async def complete_task(self, task_id: str, body: CompleteBody, user: dict,
                             tenant_id: str = DEFAULT_TENANT_ID) -> dict:
+        if body.turnout_source_version is not None:
+            from core.turnout_recording import record
+            return await record(self, task_id, body, user, tenant_id)
         barn_id = resolve_barn_id(user)
         task = await self.db.tasks.find_one(
             {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id}, {"_id": 0},
@@ -734,6 +739,7 @@ class TaskEngine:
     async def skip_task(self, task_id: str, body: SkipBody, user: dict,
                         tenant_id: str = DEFAULT_TENANT_ID) -> dict:
         comp = CompleteBody(
+            turnout_source_version=body.turnout_source_version,
             client_completion_id=body.client_completion_id,
             outcome="refused" if body.refused else "skipped",
             payload_actual={"reason": body.reason} if body.reason else {},
@@ -947,7 +953,20 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             t["status"] = engine._derive_status(t, now)
         if status_:
             items = [t for t in items if t["status"] == status_]
+        from core import recovery_turnout
+        items = await recovery_turnout.decorate(db, {**user, "barn_id": barn_id}, items)
         return {"items": items, "total": len(items)}
+
+    @router.get("/tasks/{task_id}/completion-receipts/{completion_id}")
+    async def turnout_receipt(task_id: str, completion_id: str, user=Depends(get_current_user)):
+        barn_scope.require_barn_staff(user)
+        from core import recovery_turnout
+        current = await recovery_turnout.current_task(db, user, task_id)
+        completion = await db.task_completions.find_one({"task_id": task_id, "tenant_id": DEFAULT_TENANT_ID,
+            "barn_id": resolve_barn_id(user), "client_completion_id": completion_id, "completed_by_user_id": user["id"]}, {"_id": 0})
+        if not completion:
+            raise HTTPException(404, "This recorded outcome is not available yet. Keep the original saved action for review.")
+        return {"state": "recorded" if await recovery_turnout.confirmed(db, current, await recovery_turnout.active_receipts(db, current), completion_id) else "held", "completion": completion}
 
     @router.get("/tasks/conflicts")
     async def list_schedule_conflicts(user=Depends(get_current_user), account_id: Optional[str] = None):

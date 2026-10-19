@@ -27,22 +27,20 @@ const _legacyShape = (x) => ({
 
 export const enqueueComplete = (
   task_id,
-  { outcome = "done", payload_actual = {}, notes, media_ids = [], evidence_attachments = [] } = {},
+  { outcome = "done", payload_actual = {}, notes, media_ids = [], evidence_attachments = [], client_completion_id = newClientCompletionId(), completed_at = new Date().toISOString(), turnout_source_version } = {},
 ) => {
-  const client_completion_id = newClientCompletionId();
   return wq.enqueue("task_complete", {
     path: `/tasks/${task_id}/complete`,
     body: { client_completion_id, outcome, payload_actual, media_ids, evidence_attachments,
-            notes: notes || null, completed_at: new Date().toISOString() },
+            notes: notes || null, completed_at, ...(turnout_source_version ? { turnout_source_version } : {}) },
     meta: { task_id },
   });
 };
 
-export const enqueueSkip = (task_id, { refused = false, reason, notes } = {}) => {
-  const client_completion_id = newClientCompletionId();
+export const enqueueSkip = (task_id, { refused = false, reason, notes, client_completion_id = newClientCompletionId(), turnout_source_version } = {}) => {
   return wq.enqueue("task_skip", {
     path: `/tasks/${task_id}/skip`,
-    body: { client_completion_id, refused, reason: reason || null, notes: notes || null },
+    body: { client_completion_id, refused, reason: reason || null, notes: notes || null, ...(turnout_source_version ? { turnout_source_version } : {}) },
     meta: { task_id },
   });
 };
@@ -73,3 +71,8 @@ export const getQueueSummary = () => {
 
 export const retryFailed = wq.retryFailed;
 export const clearSynced = wq.clearSynced;
+
+export const reconcileTurnoutForTask = async taskId => {
+  const pending = getPendingForTask(taskId).filter(item => item.body?.turnout_source_version);
+  for (const item of pending) await wq.reconcileTurnout(item.id);
+};

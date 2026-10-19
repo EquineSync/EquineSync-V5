@@ -171,7 +171,10 @@ function QuickAddEditor({
     }
     for (const f of fields) {
       const raw = form[f.key];
-      if (f.type === "number" && raw !== undefined && raw !== "" && (String(raw).trim() === "" || !Number.isFinite(Number(raw)))) {
+      if (f.type === "number" && typeof f.parseNumber === "function") {
+        try { f.parseNumber(raw); }
+        catch (error) { setError(error.message || `${f.label} must be a complete number. Your input is retained.`); return false; }
+      } else if (f.type === "number" && raw !== undefined && raw !== "" && (String(raw).trim() === "" || !Number.isFinite(Number(raw)))) {
         setError(`${f.label} must be a complete number. Your input is retained.`);
         return false;
       }
@@ -184,7 +187,9 @@ function QuickAddEditor({
     try {
       let payload = { ...form };
       fields.forEach((f) => {
-        if (f.type === "number" && payload[f.key] !== undefined && payload[f.key] !== "") {
+        if (f.type === "number" && typeof f.parseNumber === "function") {
+          payload[f.key] = f.parseNumber(payload[f.key]);
+        } else if (f.type === "number" && payload[f.key] !== undefined && payload[f.key] !== "") {
           payload[f.key] = Number(payload[f.key]);
         }
       });

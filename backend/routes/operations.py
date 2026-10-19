@@ -19,7 +19,8 @@ from typing import Any, Dict, List, Optional
 from core.finance_editor_commands import proven_update
 from fastapi import APIRouter, Depends, HTTPException, Request
 from core import field_reliability as _fr
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+from core.training_projection import owner_training_summary
 
 from core.minor_communication import (
     apply_message_minor_recipient_rules,
@@ -102,6 +103,18 @@ async def _stamp_trainer_identity(db, user: Dict[str, Any], doc: Dict[str, Any])
 
 # ---------------- Models ----------------
 
+def _lesson_start(value: str) -> str:
+    """Validate an appointment timestamp without changing existing zone semantics."""
+    try:
+        datetime.fromisoformat(value.replace("Z", "+00:00"))
+        # fromisoformat also accepts a bare date, which is not a lesson time.
+        if "T" not in value and " " not in value:
+            raise ValueError()
+    except (TypeError, ValueError):
+        raise ValueError("start_time must be an ISO-8601 date and time")
+    return value
+
+
 class LessonIn(BaseModel):
     rider_id: str
     student_profile_id: Optional[str] = None
@@ -110,12 +123,15 @@ class LessonIn(BaseModel):
     horse_id: Optional[str] = None
     trainer_id: Optional[str] = None
     start_time: str
-    duration_min: int = 60
+    # The same existing limits govern rescheduling and schedule proposals.
+    duration_min: int = Field(default=60, strict=True, ge=1, le=480)
     focus: Optional[str] = None
     notes: Optional[str] = None
     completed: bool = False
     safety_stop: Optional[bool] = False
     suitability_status: Optional[str] = None
+
+    _validate_start = field_validator("start_time")(_lesson_start)
 
 
 class TrainingSessionIn(BaseModel):
@@ -181,8 +197,10 @@ class LessonRescheduleIn(BaseModel):
     """Founder finding 27 Sep 2026: a lesson may move at any time until the
     trainer marks it complete, including after its start time."""
     start_time: str
-    duration_min: Optional[int] = None
+    duration_min: Optional[int] = Field(default=None, strict=True, ge=1, le=480)
     reason: Optional[str] = None
+
+    _validate_start = field_validator("start_time")(_lesson_start)
 
 
 class LessonReopenIn(BaseModel):
@@ -994,7 +1012,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             if horse_id and horse_id not in own:
                 return []
             extra = {"horse_id": horse_id or {"$in": own}, "owner_visible": True}
-        return await list_collection("training", barn_filter(user, extra), sort_field="date")
+        rows = await list_collection("training", barn_filter(user, extra), sort_field="date")
+        if not barn_scope.is_barn_staff(user):
+            return [owner_training_summary(row) for row in rows]
+        return rows
 
     @router.post("/training", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def create_training(body: TrainingSessionIn, request: Request, user=Depends(get_current_user)):
@@ -1367,15 +1388,6 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 "notes": existing.get("details") or "",
                 "source_request_id": sr_id,
             }
-            barn_id = existing.get("barn_id") or user.get("barn_id") or "primary"
-            existing_blocks = await db.arena_schedule_blocks.find(
-                {"barn_id": barn_id, "archived_at": {"$exists": False}},
-                {"_id": 0},
-            ).to_list(500)
-            conflict = _classify_arena_conflicts(arena_data, existing_blocks)
-            if conflict["requires_review"]:
-                raise HTTPException(409, {"code": "calendar_conflict_review_required", **conflict})
-            arena_data = {**arena_data, "conflict_state": conflict["state"], "conflict_details": conflict}
         if (existing.get("type") or "").strip().lower() in {"event_signup", "community_program_signup"}:
             horse = None
             if existing.get("horse_id"):
@@ -1402,22 +1414,19 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             )
         from core.service_editor_commands import active_command
         command=active_command.get()
-        from core.service_editor_commands import version as service_version,repair_arena_projection
+        from core.service_editor_commands import version as service_version
         projection=None
         if arena_data:
             block_id=service_version([existing.get('barn_id'),sr_id,'approved-arena-reservation'])
             projection={'state':'pending','block':{'_id':block_id,'id':block_id,'barn_id':existing.get('barn_id') or resolve_barn_id(user),'data':arena_data,'created_at':now,'updated_at':now,'created_by':user['id'],'updated_by':user['id']}}
-        changed = await db.service_requests.update_one(
-            {**scope,"status":"pending"},
-            {"$set": {**({"recovery_decision":command} if command else {}),"status": "approved",
-                      "approved_at": now,
-                      "approved_by_user_id": user["id"],**({"arena_projection":projection} if projection else {})}},
-        )
-        if not changed.matched_count:raise HTTPException(409,"The request changed before approval")
+        fields = {**({"recovery_decision":command} if command else {}),"status": "approved",
+                  "approved_at": now,"approved_by_user_id": user["id"]}
         if projection:
-            persisted=await db.service_requests.find_one(scope)
-            outcome=await repair_arena_projection(db,user,persisted)
-            if outcome=='reservation_review_required':return {'id':sr_id,'status':outcome}
+            from core import arena_admission
+            await arena_admission.approve_request(db,existing,fields,projection)
+        else:
+            changed = await db.service_requests.update_one({**scope,"status":"pending"}, {"$set": fields})
+            if not changed.matched_count:raise HTTPException(409,"The request changed before approval")
         await audit.record(
             action="service_request.approved", user=user, request=request,
             resource_type="service_request", resource_id=sr_id,

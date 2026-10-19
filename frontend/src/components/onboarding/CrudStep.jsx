@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
+import { stockQuantityLabel, hasLowStockEvidence, parseStockQuantityInput } from "../../lib/inventoryStock";
 import { toast } from "sonner";
 import { Plus, Trash2 } from "lucide-react";
 import { Field, Select } from "./FormPrimitives";
@@ -55,7 +56,7 @@ const CRUD_CONFIG = {
       { key: "vendor", label: "Vendor" },
       { key: "cost_per_unit", label: "Cost / unit", type: "number" },
     ],
-    display: (r) => `${r.category} · ${r.name} · ${r.quantity || 0} ${r.unit || ""}${r.low_stock ? " · LOW" : ""}`,
+    display: (r) => `${r.category} · ${r.name} · ${stockQuantityLabel(r.quantity, r.unit)}${hasLowStockEvidence(r) ? " · LOW" : ""}`,
   },
   schedules: {
     endpoint: "/recurring-schedules",
@@ -100,8 +101,11 @@ const CrudStep = ({ kind, onAnyChange }) => {
     for (const f of cfg.fields) {
       const value = form[f.key];
       if (f.required && !value?.trim?.()) { editor.setError(`${f.label} is required`); return; }
-      if (value === undefined || value === "") continue;
-      if (f.type === "number") {
+      if (value === undefined || value === "" || (kind === "inventory" && f.key === "quantity" && String(value).trim() === "")) continue;
+      if (kind === "inventory" && f.key === "quantity") {
+        try { payload[f.key] = parseStockQuantityInput(value); }
+        catch (error) { editor.setError(error.message); return; }
+      } else if (f.type === "number") {
         if (!Number.isFinite(Number(value))) { editor.setError(`${f.label} must be a number`); return; }
         payload[f.key] = Number(value);
       } else payload[f.key] = f.kind === "csv" ? value.split(",").map(s => s.trim()).filter(Boolean) : value;
@@ -128,7 +132,7 @@ const CrudStep = ({ kind, onAnyChange }) => {
           <Select
             key={f.key}
             label={f.label}
-            value={form[f.key] || ""}
+            value={form[f.key] ?? ""}
             onChange={(v) => updateForm(f.key, v)}
             options={f.opts.map((o) => ({ v: o, l: o.replace("_", " ") }))}
             testid={`${kind}-${f.key}`}
@@ -139,7 +143,7 @@ const CrudStep = ({ kind, onAnyChange }) => {
             label={f.label}
             type={f.type === "number" ? "text" : f.type}
             inputMode={f.type === "number" ? "decimal" : undefined}
-            value={form[f.key] || ""}
+            value={form[f.key] ?? ""}
             onChange={(v) => updateForm(f.key, v)}
             placeholder={f.placeholder}
             testid={`${kind}-${f.key}`}

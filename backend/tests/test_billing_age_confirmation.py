@@ -265,6 +265,28 @@ def test_legacy_primary_adult_context_is_preserved(client, isolated_app_database
     assert db.users.find_one({'id': owner['id']})['barn_id'] is None
 
 
+def test_trainer_invoice_discovery_hint_uses_current_payer_eligibility(client, isolated_app_database):
+    db = isolated_app_database
+    actor = manager(db)
+    db.users.update_one({'id': actor['id']}, {'$unset': {'minor_status': ''}})
+    h = headers(actor)
+    before = client.get('/api/billing/capabilities', headers=h)
+    assert before.status_code == 200
+    assert before.json()['manage_invoices'] is True
+    assert before.json().get('trainer_invoices') is False
+    # The hint does not replace or relax the independent endpoint check.
+    assert client.get('/api/billing/trainer-invoices', headers=h).status_code == 409
+    db.users.update_one({'id': actor['id']}, {'$set': {'minor_status': 'adult'}})
+    after = client.get('/api/billing/capabilities', headers=h)
+    assert after.status_code == 200 and after.json()['trainer_invoices'] is True
+    assert client.get('/api/billing/trainer-invoices', headers=h).json() == []
+    # A current identity-linked minor record overrides the prior adult label.
+    db.student_profiles.insert_one({'id': 'manager-self', 'user_id': actor['id'],
+        'barn_id': actor['barn_id'], 'minor_status': 'minor_13_to_17'})
+    assert client.get('/api/billing/capabilities', headers=h).json()['trainer_invoices'] is False
+    assert client.get('/api/billing/trainer-invoices', headers=h).status_code == 409
+
+
 def test_private_age_draft_roundtrip_and_reauthorization(client, isolated_app_database, monkeypatch):
     from core import input_recovery as recovery
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM

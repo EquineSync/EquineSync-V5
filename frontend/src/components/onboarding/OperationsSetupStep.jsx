@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
+import { stockQuantityLabel, parseStockQuantityInput } from "../../lib/inventoryStock";
 import { toast } from "sonner";
 import { Card } from "../Primitives";
 import { CheckCircle2, Eye, Package, Plus, Trash2, Wrench } from "lucide-react";
@@ -48,7 +49,7 @@ const QUICK_MODULES = [
       { key: "unit", label: "Unit", placeholder: "bales / bags" },
       { key: "reorder_at", label: "Reorder at", type: "number" },
     ],
-    display: (data) => `${data.name || "Supply"} · ${data.quantity || 0} ${data.unit || ""}`,
+    display: (data) => `${data.name || "Supply"} · ${stockQuantityLabel(data.quantity, data.unit)}`,
   },
   {
     key: "equipment",
@@ -93,8 +94,11 @@ function QuickModuleEditor({ mod, onAnyChange }) {
     for (const field of mod.fields) {
       const value = form[field.key];
       if (field.required && !value?.trim?.()) { editor.setError(`${field.label} required`); return; }
-      if (value === undefined || value === "") continue;
-      if (field.type === "number") {
+      if (value === undefined || value === "" || (mod.key === "supply-inventory" && field.key === "quantity" && String(value).trim() === "")) continue;
+      if (mod.key === "supply-inventory" && field.key === "quantity") {
+        try { data[field.key] = parseStockQuantityInput(value); }
+        catch (error) { editor.setError(error.message); return; }
+      } else if (field.type === "number") {
         if (!Number.isFinite(Number(value))) { editor.setError(`${field.label} must be a number`); return; }
         data[field.key] = Number(value);
       } else data[field.key] = value;
@@ -114,11 +118,11 @@ function QuickModuleEditor({ mod, onAnyChange }) {
     <OperationalRecoveryStatus editor={editor} />
     <fieldset disabled={editor.disabled}>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4">
-        {mod.fields.map(field => field.kind === "select" ? <Select key={field.key} label={field.label} value={form[field.key] || ""}
+        {mod.fields.map(field => field.kind === "select" ? <Select key={field.key} label={field.label} value={form[field.key] ?? ""}
           onChange={value => { setForm(current => ({ ...current, [field.key]: value })); onAnyChange?.(); }}
           options={field.opts.map(opt => ({ v: opt, l: opt.replace(/_/g, " ") }))} testid={`${mod.key}-${field.key}`} />
           : <Field key={field.key} label={field.label} type={field.type === "number" ? "text" : field.type} inputMode={field.type === "number" ? "decimal" : undefined}
-            value={form[field.key] || ""} onChange={value => { setForm(current => ({ ...current, [field.key]: value })); onAnyChange?.(); }} placeholder={field.placeholder} testid={`${mod.key}-${field.key}`} />)}
+            value={form[field.key] ?? ""} onChange={value => { setForm(current => ({ ...current, [field.key]: value })); onAnyChange?.(); }} placeholder={field.placeholder} testid={`${mod.key}-${field.key}`} />)}
       </div>
       <button type="button" onClick={createRecord} disabled={editor.disabled} data-testid={`${mod.key}-quick-add`} className="btn-primary inline-flex items-center gap-2 mb-4"><Plus className="w-4 h-4" />{editor.busy ? "Adding…" : "Add"}</button>
     </fieldset>

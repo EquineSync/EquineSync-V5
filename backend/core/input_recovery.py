@@ -66,8 +66,8 @@ FORM_FIELDS = {
 from core import recovery_profiles, recovery_communications, recovery_onboarding
 from core import recovery_ai_care_handoff
 from core import recovery_care_editors, recovery_finance, recovery_documents, recovery_workspace, recovery_notifications, recovery_admin_editors, recovery_provider_editors
-from core import recovery_schedule_change
-REGISTERED_EDITOR_MODULES = (recovery_schedule_change, recovery_ai_care_handoff, recovery_care_editors, recovery_finance, recovery_documents, recovery_workspace, recovery_notifications, recovery_admin_editors, recovery_provider_editors)
+from core import recovery_schedule_change, recovery_turnout
+REGISTERED_EDITOR_MODULES = (recovery_turnout, recovery_schedule_change, recovery_ai_care_handoff, recovery_care_editors, recovery_finance, recovery_documents, recovery_workspace, recovery_notifications, recovery_admin_editors, recovery_provider_editors)
 for module in REGISTERED_EDITOR_MODULES:
     FIELDS.update(module.FIELDS)
     FORM_FIELDS.update(module.FORM_FIELDS)
@@ -353,6 +353,10 @@ def validate_payload(adapter, payload, context=None):
             _object(payload["submission"], {"state", "request_id", "body"})
             if "body" in payload["submission"]:
                 _object(payload["submission"]["body"], {"request_type", "message", "preferred_contact"})
+        elif adapter == "engine_turnout":
+            # Exact complete/skip bodies and source binding are checked by
+            # the owning registered module above; this is not a generic send.
+            pass
         else:
             _object(payload["submission"], {"state", "request_id", "started_at"})
     if adapter == "invoice_send_attempts" and "attempts" in payload:
