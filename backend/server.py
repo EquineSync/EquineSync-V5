@@ -789,6 +789,10 @@ app.add_middleware(
     allow_origins=get_cors_origins(),
     allow_methods=["*"],
     allow_headers=["*"],
+    # P01-D (R-465-06): the admin shell on its own origin reads the refusal
+    # code off this response header; a browser hides non-safelisted response
+    # headers unless they are exposed. Origin and credential rules unchanged.
+    expose_headers=["X-Privileged-Session", "X-Request-ID"],
 )
 app.add_middleware(SecurityHeadersMiddleware)
 # Phase 10A: outermost — assigns request_id + emits the request-completion log.

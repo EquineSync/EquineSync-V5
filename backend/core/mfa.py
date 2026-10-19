@@ -68,11 +68,47 @@ def hash_recovery(code: str) -> str:
 
 
 def consume_recovery(hashes: List[str], code: str) -> Optional[List[str]]:
-    """The remaining hashes if `code` matched one, else None."""
+    """The remaining hashes if `code` matched one, else None. A pure check on
+    a list already read; it consumes nothing. Storage consumption goes
+    through `claim_recovery` (one atomic, acknowledged removal)."""
     h = hash_recovery(code)
     if h not in (hashes or []):
         return None
     return [x for x in hashes if x != h]
+
+
+class RecoveryClaimUnknown(RuntimeError):
+    """The store did not acknowledge the claim, or raised: whether the code
+    was consumed is unknown, so it must not be treated as valid."""
+
+
+async def claim_recovery(users, user_id: str, code: str, *, enrolled_at: Optional[str] = None) -> bool:
+    """Consume one recovery code atomically (P01-D, Codex R-465-03).
+
+    One conditional update removes the code's hash from the user's list only
+    if it is still there, the factor is still on and (when given) the factor
+    generation (`mfa_enrolled_at`) is the one the caller read. The store
+    reports whether this request removed it: True only when exactly one
+    document was modified by an acknowledged write. Two concurrent claims of
+    the same code therefore cannot both succeed, and a claim never writes a
+    whole list back, so it cannot restore a code another request consumed.
+    Raises `RecoveryClaimUnknown` when the outcome is unknown (an error or an
+    unacknowledged write): the caller refuses without granting anything.
+    """
+    code = (code or "").strip()
+    if not code:
+        return False
+    h = hash_recovery(code)
+    query = {"id": user_id, "mfa_enabled": True, "mfa_recovery_hashes": h}
+    if enrolled_at is not None:
+        query["mfa_enrolled_at"] = enrolled_at
+    try:
+        res = await users.update_one(query, {"$pull": {"mfa_recovery_hashes": h}})
+    except Exception as exc:  # the outcome is unknown: never a grant
+        raise RecoveryClaimUnknown(type(exc).__name__) from exc
+    if not getattr(res, "acknowledged", True):
+        raise RecoveryClaimUnknown("unacknowledged")
+    return int(getattr(res, "modified_count", 0) or 0) == 1
 
 
 def otpauth_qr_svg(uri: str) -> str:

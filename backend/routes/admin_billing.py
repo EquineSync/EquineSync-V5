@@ -32,6 +32,7 @@ from core.recurring_revenue import (  # P01-F
 )
 from core.store_subscriptions import is_store_subscription, manage_through_for, subscription_provider
 from core.permissions import require, require_capability, require_platform_role
+from core import privileged_session
 
 # Statuses that imply revenue-committed subscriptions (committed MRR).
 # P01-F (D-06): the recurring-value definition both admin surfaces report.
@@ -487,6 +488,7 @@ def build_router(*, db, get_current_user):
         # Audit X2: this promotes a user to manager of any barn and can create
         # barns; it is a platform action, never a barn admin's.
         require_platform_role(user, "super_admin", "platform_admin")
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
 
         target = await db.users.find_one(
             {"id": user_id}, {"_id": 0, "password_hash": 0})

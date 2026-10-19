@@ -1,0 +1,831 @@
+backend/core/barn_joining.py:272:        report["moved"].append({"user_id": user["id"], "role": role, "platform_role": user.get("platform_role") or None,
+backend/core/recovery_admin_editors.py:3:from core.permissions import require_platform_role
+backend/core/recovery_admin_editors.py:16:    roles={'admin_facility_editor':{'super_admin','platform_admin'},'admin_facility_status_editor':{'super_admin','platform_admin'},'admin_support_editor':{'super_admin','platform_admin','support_admin'},'admin_user_action_editor':{'super_admin','platform_admin','support_admin'},'admin_assist_editor':{'super_admin','platform_admin','support_admin'}}[adapter]
+backend/core/recovery_admin_editors.py:17:    require_platform_role(user,*roles)
+backend/core/recovery_admin_editors.py:18:    current=await db.users.find_one({'id':user['id']},{'platform_role':1,'disabled':1,'account_status':1,'status':1})
+backend/core/recovery_admin_editors.py:19:    if not current or current.get('platform_role') not in roles or current.get('disabled') or current.get('account_status') in {'suspended','deleted'} or current.get('status')=='deleted':raise HTTPException(403,'Current platform authority is required.')
+backend/core/privileged_session.py:25:* `core/permissions.require_platform_role` (every privileged route) and the
+backend/core/privileged_session.py:48:from core.permissions import PLATFORM_ROLES, platform_role
+backend/core/privileged_session.py:101:def holds_platform_role(user: Mapping[str, Any]) -> bool:
+backend/core/privileged_session.py:102:    return platform_role(user) in PLATFORM_ROLES
+backend/core/privileged_session.py:124:    if not holds_platform_role(user):
+backend/core/privileged_session.py:130:        "platform_role": platform_role(user),
+backend/notifications.py:895:        from core.permissions import require_platform_role
+backend/notifications.py:896:        require_platform_role(user, "super_admin", "platform_admin")
+backend/notifications.py:1075:        # role is horse_owner and their platform role is super_admin, so the
+backend/notifications.py:1078:        from core.permissions import has_platform_role
+backend/notifications.py:1079:        if user.get("role") not in ("admin", "barn_manager") and not has_platform_role(
+backend/notifications.py:1080:            user, "super_admin", "platform_admin"
+backend/notifications.py:1153:        from core.permissions import require_platform_role
+backend/notifications.py:1154:        require_platform_role(user, "super_admin", "platform_admin")
+backend/core/platform_assist.py:67:ASSIST_ROLES = ("super_admin", "platform_admin", "support_admin")
+backend/core/platform_assist.py:68:FEATURES_ROLES = ("super_admin", "platform_admin", "support_admin", "billing_admin", "read_only_auditor")
+backend/core/platform_assist.py:121:                  "operator_platform_role": (operator.get("platform_role") or ""), **(extra or {})},
+backend/core/platform_assist.py:127:USER_SUMMARY_FIELDS = ("id", "email", "full_name", "role", "role_status", "platform_role", "barn_id",
+backend/core/platform_assist.py:165:    if user.get("platform_role"):
+backend/core/platform_assist.py:459:            "platform_roles": list(FEATURES_ROLES), "facility_admin_role": "admin"}
+backend/core/auth.py:178:    if privileged_session.holds_platform_role(user):
+backend/routes/admin_billing_actions.py:13:Gated by the platform-role system (core.permissions.PLATFORM_ROLES), NOT the
+backend/routes/admin_billing_actions.py:92:from core.permissions import has_platform_role
+backend/routes/admin_billing_actions.py:109:_BILLING_PLATFORM_ROLES = ("super_admin", "platform_admin", "billing_admin")
+backend/routes/admin_billing_actions.py:122:    if not has_platform_role(user, *_BILLING_PLATFORM_ROLES):
+backend/routes/admin_billing_actions.py:126:            f"({', '.join(_BILLING_PLATFORM_ROLES)}).",
+backend/routes/admin_billing_actions.py:275:        "performed_by_platform_role": user.get("platform_role"),
+backend/routes/admin_billing_actions.py:637:                      "performed_by_platform_role": user.get("platform_role"), "audit_action_id": act.action_id})
+backend/routes/admin_billing_actions.py:1162:                    metadata={"reason": body.reason, "performed_by_platform_role": user.get("platform_role"),
+backend/routes/admin_billing_actions.py:1253:                            "performed_by_platform_role": user.get("platform_role"),
+backend/routes/admin_billing_actions.py:1426:            "performed_by_platform_role": user.get("platform_role"),
+backend/routes/admin_billing_actions.py:1646:            "reviewed_by": user.get("id"), "reviewed_by_platform_role": user.get("platform_role"),
+backend/routes/admin_billing_actions.py:1656:            "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
+backend/routes/admin_billing_actions.py:1709:            "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
+backend/routes/admin_billing_actions.py:1845:            "set_by_platform_role": user.get("platform_role"),
+backend/routes/admin_billing_actions.py:1877:            "performed_by_platform_role": user.get("platform_role"),
+backend/routes/subscription_emails.py:18:from core.permissions import require, require_capability, require_platform_role
+backend/routes/subscription_emails.py:35:        require_platform_role(user, "super_admin", "platform_admin", "billing_admin")  # audit X3: platform-wide email pass
+backend/routes/service_provider_payments.py:55:from core.permissions import has_platform_role
+backend/routes/service_provider_payments.py:734:        if not has_platform_role(user, "super_admin", "platform_admin", "billing_admin", "ops_admin"):
+backend/routes/admin_portal/_helpers.py:43:    "dashboard":     ["super_admin", "platform_admin", "support_admin", "billing_admin", "read_only_auditor"],
+backend/routes/admin_portal/_helpers.py:46:    # super_admin's; it mutates nothing (users.py's actor matrix).
+backend/routes/admin_portal/_helpers.py:47:    "users":         ["super_admin", "platform_admin", "support_admin", "read_only_auditor"],
+backend/routes/admin_portal/_helpers.py:48:    "platform_roles": ["super_admin", "read_only_auditor"],  # FD-2026-09-20-28 PA-04, amended by F-24-1
+backend/routes/admin_portal/_helpers.py:49:    "facilities":    ["super_admin", "platform_admin", "support_admin"],
+backend/routes/admin_portal/_helpers.py:50:    "horses":        ["super_admin", "platform_admin", "support_admin"],
+backend/routes/admin_portal/_helpers.py:51:    "approvals":     ["super_admin", "platform_admin"],
+backend/routes/admin_portal/_helpers.py:52:    "subscriptions": ["super_admin", "platform_admin", "support_admin", "billing_admin", "read_only_auditor"],
+backend/routes/admin_portal/_helpers.py:53:    "billing":       ["super_admin", "platform_admin", "billing_admin", "read_only_auditor"],
+backend/routes/admin_portal/_helpers.py:54:    "permissions":   ["super_admin", "platform_admin"],
+backend/routes/admin_portal/_helpers.py:55:    "support":       ["super_admin", "platform_admin", "support_admin"],
+backend/routes/admin_portal/_helpers.py:56:    "alerts":        ["super_admin", "platform_admin", "support_admin", "billing_admin"],
+backend/routes/admin_portal/_helpers.py:59:    "reports":       ["super_admin", "platform_admin", "support_admin", "billing_admin", "read_only_auditor"],
+backend/routes/admin_portal/_helpers.py:62:    "integrations":  ["super_admin", "platform_admin", "billing_admin", "read_only_auditor"],
+backend/routes/admin_portal/_helpers.py:63:    "settings":      ["super_admin", "platform_admin"],
+backend/routes/admin_portal/_helpers.py:64:    "audit_logs":    ["super_admin", "platform_admin", "support_admin", "billing_admin", "read_only_auditor"],
+backend/routes/admin_portal/_helpers.py:68:    "assist":        ["super_admin", "platform_admin", "support_admin"],
+backend/routes/admin_portal/_helpers.py:69:    "features":      ["super_admin", "platform_admin", "support_admin", "billing_admin", "read_only_auditor"],
+backend/routes/admin_portal/_helpers.py:74:    """Return the list of sidebar section keys the given platform_role can see."""
+backend/routes/admin_portal/_helpers.py:279:#   - `super_admin` + `platform_admin` can edit/disable/reenable.
+backend/routes/admin_portal/_helpers.py:307:_FACILITY_WRITER_ROLES = frozenset({"super_admin", "platform_admin"})
+backend/tests/test_horse_ledger_1g.py:74:def _platform_session(db, platform_role: str = "platform_admin") -> dict:
+backend/tests/test_horse_ledger_1g.py:78:        {"$set": {"platform_role": platform_role, TAG: True}},
+backend/tests/test_horse_ledger_1g.py:156:def test_horse_admin_surface_blocks_non_platform_and_wrong_platform_role(db):
+backend/tests/test_horse_ledger_1g.py:241:    plat = _platform_session(db, "super_admin")
+backend/routes/admin_portal/integrations.py:26:from core.permissions import platform_role, require_platform_role
+backend/routes/admin_portal/integrations.py:43:    "super_admin", "platform_admin", "billing_admin", "read_only_auditor",
+backend/routes/admin_portal/integrations.py:50:    if platform_role(u) not in INTEGRATIONS_READ_ROLES:
+backend/routes/admin_portal/integrations.py:231:        require_platform_role(user)
+backend/routes/admin_portal/integrations.py:260:        require_platform_role(user)
+backend/core/account_context.py:33:def _platform_role(user: Dict[str, Any]) -> str:
+backend/core/account_context.py:34:    return _clean((user or {}).get("platform_role")).lower()
+backend/core/account_context.py:165:    user_platform_role = _platform_role(user)
+backend/core/account_context.py:166:    is_platform = bool(user_platform_role)
+backend/core/account_context.py:172:        "platform_role": user_platform_role or None,
+backend/routes/support.py:97:        "platform_role": user.get("platform_role"),
+backend/routes/admin_portal/audit_logs.py:30:    PLATFORM_ROLES,
+backend/routes/admin_portal/audit_logs.py:31:    platform_role,
+backend/routes/admin_portal/audit_logs.py:32:    require_platform_role,
+backend/routes/admin_portal/audit_logs.py:82:    "super_admin", "platform_admin", "support_admin", "read_only_auditor",
+backend/routes/admin_portal/audit_logs.py:105:        role = platform_role(user)
+backend/routes/admin_portal/audit_logs.py:162:        require_platform_role(user)
+backend/routes/admin_portal/audit_logs.py:219:        require_platform_role(user)
+backend/routes/trainer_billing_packages.py:45:from core.permissions import has_platform_role
+backend/routes/trainer_billing_packages.py:879:        if not has_platform_role(user, "super_admin", "platform_admin", "billing_admin"):
+backend/routes/trainer_billing_packages.py:880:            raise HTTPException(403, "Platform billing authority required (super_admin, platform_admin, billing_admin).")
+backend/routes/admin_portal/settings.py:7:  3. Settings is `super_admin` + `platform_admin` only.
+backend/routes/admin_portal/settings.py:25:from core.permissions import platform_role, require_platform_role
+backend/routes/admin_portal/settings.py:33:SETTINGS_READ_ROLES = {"super_admin", "platform_admin"}
+backend/routes/admin_portal/settings.py:37:    if platform_role(u) not in SETTINGS_READ_ROLES:
+backend/routes/admin_portal/settings.py:51:        require_platform_role(user)
+backend/core/billing_seats.py:36:    "super_admin",
+backend/core/billing_seats.py:64:    preview from platform_role, account_origin, and role.
+backend/core/billing_seats.py:91:    platform_role = _clean(user.get("platform_role"))
+backend/core/billing_seats.py:95:    if platform_role in PLATFORM_BILLING_ROLES:
+backend/core/billing_seats.py:161:            "platform_role": user.get("platform_role"),
+backend/core/billing_seats.py:217:            "platform_role": row.get("platform_role"),
+backend/core/billing_seats.py:316:            ["user_id", "email", "role", "platform_role", "billing_seat_type", "account_origin", "portal_access_status", "source", "needs_review"],
+backend/core/billing_seats.py:322:                    row.get("platform_role"),
+backend/routes/admin_portal/reports.py:35:from core.permissions import platform_role, require_platform_role
+backend/routes/admin_portal/reports.py:45:    "super_admin", "platform_admin", "support_admin",
+backend/routes/admin_portal/reports.py:50:    "super_admin", "platform_admin", "billing_admin", "read_only_auditor",
+backend/routes/admin_portal/reports.py:58:    if platform_role(u) not in REPORTS_READ_ROLES:
+backend/routes/admin_portal/reports.py:63:    if platform_role(u) not in REPORTS_CSV_ROLES:
+backend/routes/admin_portal/reports.py:106:        require_platform_role(user)
+backend/routes/admin_portal/reports.py:151:        require_platform_role(user)
+backend/routes/admin_portal/reports.py:209:        require_platform_role(user)
+backend/routes/admin_portal/reports.py:275:        require_platform_role(user)
+backend/core/recovery_notifications.py:4:from core.permissions import require,require_platform_role
+backend/core/recovery_notifications.py:19:    if adapter=='notification_sms_proof':require_platform_role(user,'super_admin','platform_admin')
+backend/routes/admin_portal/dashboard.py:33:    PLATFORM_ROLES,
+backend/routes/admin_portal/dashboard.py:34:    platform_role,
+backend/routes/admin_portal/dashboard.py:35:    require_platform_role,
+backend/routes/admin_portal/dashboard.py:88:#   super_admin     : full mutation access
+backend/routes/admin_portal/dashboard.py:89:#   platform_admin  : full mutation access, EXCEPT cannot touch super_admin
+backend/routes/admin_portal/dashboard.py:165:        403 + audit denial if the user has no platform_role. The shape is
+backend/routes/admin_portal/dashboard.py:169:        require_platform_role(user)
+backend/routes/admin_portal/dashboard.py:170:        role = platform_role(user)
+backend/routes/admin_portal/dashboard.py:176:            metadata={"platform_role": role},
+backend/routes/admin_portal/dashboard.py:179:            "platform_role": role,
+backend/routes/admin_portal/dashboard.py:180:            "platform_roles_known": sorted(PLATFORM_ROLES),
+backend/routes/admin_portal/dashboard.py:187:                "facilities_write": role in ("super_admin", "platform_admin"),
+backend/routes/admin_portal/dashboard.py:197:        require_platform_role(user)
+backend/routes/admin_portal/dashboard.py:198:        return {"status": "ok", "platform_role": platform_role(user), "audit": audit.health()}
+backend/routes/admin_portal/dashboard.py:210:        require_platform_role(user)
+backend/routes/admin_portal/dashboard.py:242:        require_platform_role(user)
+backend/routes/admin_portal/dashboard.py:316:        require_platform_role(user)
+backend/core/audit_route.py:6:``require_platform_role`` records one, and it does so fire-and-forget.
+backend/core/audit_route.py:15:Denials raised by ``require_platform_role`` are skipped here because that
+backend/core/audit_route.py:43:def _is_platform_role_denial(detail: Any) -> bool:
+backend/core/audit_route.py:57:                if exc.status_code == 403 and not _is_platform_role_denial(exc.detail):
+backend/routes/admin_portal/facilities.py:31:    PLATFORM_ROLES,
+backend/routes/admin_portal/facilities.py:32:    platform_role,
+backend/routes/admin_portal/facilities.py:33:    require_platform_role,
+backend/routes/admin_portal/facilities.py:239:        `require_platform_role(user)` — verified by the Admin-4
+backend/routes/admin_portal/facilities.py:242:        require_platform_role(user)
+backend/routes/admin_portal/facilities.py:301:        require_platform_role(user)
+backend/routes/admin_portal/facilities.py:372:    #   - Only `super_admin` + `platform_admin` may mutate. Every other
+backend/routes/admin_portal/facilities.py:373:    #     platform_role + every barn-scoped role receives a 403.
+backend/routes/admin_portal/facilities.py:386:        """Mutation gate: must be `super_admin` or `platform_admin`.
+backend/routes/admin_portal/facilities.py:387:        Falls back to the generic 403 surfaced by `require_platform_role`
+backend/routes/admin_portal/facilities.py:391:        require_platform_role(user)
+backend/routes/admin_portal/facilities.py:392:        if platform_role(user) not in _FACILITY_WRITER_ROLES:
+backend/routes/admin_portal/facilities.py:441:                "actor_role": platform_role(user),
+backend/routes/admin_portal/facilities.py:513:                 "actor_role": platform_role(user)}
+backend/routes/admin_portal/facilities.py:563:                "actor_role": platform_role(user),
+backend/core/tenancy.py:69:#   - bypasses the gate if the user has a `platform_role` (platform
+backend/core/tenancy.py:86:    `core.permissions.PLATFORM_ROLES`) always pass through.
+backend/core/tenancy.py:96:    roles. A user with `platform_role="hacker"` (or any other
+backend/core/tenancy.py:101:    garbage `platform_role` value.
+backend/core/tenancy.py:106:    from core.permissions import PLATFORM_ROLES, platform_role as _platform_role
+backend/core/tenancy.py:109:        # Codex round-1 fix: bypass only for KNOWN platform_role
+backend/core/tenancy.py:110:        # values. `platform_role()` lowercases + strips; we check
+backend/core/tenancy.py:111:        # the result against the canonical PLATFORM_ROLES set so an
+backend/core/tenancy.py:114:        if _platform_role(user) in PLATFORM_ROLES and _privileged_ok(user):
+backend/core/tenancy.py:167:      * Authenticated user with a KNOWN platform_role → pass through.
+backend/core/tenancy.py:178:    from core.permissions import PLATFORM_ROLES, platform_role as _platform_role
+backend/core/tenancy.py:192:        if _platform_role(user) in PLATFORM_ROLES:
+backend/core/account_route_context.py:13:from core.permissions import PLATFORM_ROLES, platform_role
+backend/core/account_route_context.py:20:    return platform_role(user) in PLATFORM_ROLES and privileged_session.ok(user)
+backend/scripts/seed_initial_admins.py:11:    rian.ray2012@gmail.com      →  super_admin
+backend/scripts/seed_initial_admins.py:12:    prspoon23@gmail.com         →  super_admin
+backend/scripts/seed_initial_admins.py:58:        "platform_role": "platform_admin",
+backend/scripts/seed_initial_admins.py:64:        "platform_role": "billing_admin",
+backend/scripts/seed_initial_admins.py:70:        "platform_role": "super_admin",
+backend/scripts/seed_initial_admins.py:76:        "platform_role": "super_admin",
+backend/scripts/seed_initial_admins.py:113:                       "platform_role when it differs from the locked "
+backend/scripts/seed_initial_admins.py:118:    # list of {email, full_name, title, platform_role} objects. If
+backend/scripts/seed_initial_admins.py:137:        for k in ("email", "full_name", "title", "platform_role"):
+backend/scripts/seed_initial_admins.py:154:    locked platform_role. Returns a result dict (no secret values)."""
+backend/scripts/seed_initial_admins.py:165:        prev_role = (existing.get("platform_role") or "(none)")
+backend/scripts/seed_initial_admins.py:166:        target_role = spec["platform_role"]
+backend/scripts/seed_initial_admins.py:170:        # different platform_role, refuse to silently overwrite it.
+backend/scripts/seed_initial_admins.py:178:                f"existing platform_role={prev_role!r} -> "
+backend/scripts/seed_initial_admins.py:194:                        "previous_platform_role": prev_role,
+backend/scripts/seed_initial_admins.py:195:                        "target_platform_role": target_role,
+backend/scripts/seed_initial_admins.py:202:                "platform_role": prev_role,
+backend/scripts/seed_initial_admins.py:211:        # Safe admin fields: platform_role, full_name (if blank), title,
+backend/scripts/seed_initial_admins.py:212:        # account_status, role_status, platform_role_updated_at.
+backend/scripts/seed_initial_admins.py:214:            "platform_role": target_role,
+backend/scripts/seed_initial_admins.py:215:            "platform_role_updated_at": datetime.now(timezone.utc).isoformat(),
+backend/scripts/seed_initial_admins.py:249:            "role": "admin",          # legacy role; platform_role is the source of truth.
+backend/scripts/seed_initial_admins.py:252:            "platform_role": spec["platform_role"],
+backend/scripts/seed_initial_admins.py:253:            "platform_role_updated_at": datetime.now(timezone.utc).isoformat(),
+backend/scripts/seed_initial_admins.py:283:                "previous_platform_role": prev_role,
+backend/scripts/seed_initial_admins.py:284:                "new_platform_role": spec["platform_role"],
+backend/scripts/seed_initial_admins.py:292:        "platform_role": spec["platform_role"],
+backend/scripts/seed_initial_admins.py:338:              f"role={r['platform_role']}  source={r['password_source']}")
+backend/core/readiness_rubric.py:392:         T("backend/tests/test_admin_portal_dunning.py::test_dunning_view_requires_platform_role"),
+backend/core/readiness_rubric.py:805:        "platform_roles_and_admin_portal", A_ADMIN,
+backend/core/readiness_rubric.py:810:         T("backend/tests/test_admin_portal_admin1.py::test_portal_me_allows_each_platform_role"),
+backend/core/readiness_rubric.py:821:           "test_assist_reads_need_a_platform_role_and_a_reason_and_are_audited"),
+backend/routes/admin_portal/assist.py:8:* ``GET /admin/portal/assist/search?q=``                     super_admin, platform_admin, support_admin
+backend/routes/admin_portal/assist.py:29:from core.permissions import require_platform_role
+backend/routes/admin_portal/assist.py:37:        require_platform_role(user, *assist.ASSIST_ROLES)
+backend/routes/admin_portal/assist.py:88:        require_platform_role(user, *assist.FEATURES_ROLES)
+backend/routes/admin_portal/assist.py:97:        require_platform_role(user, *assist.FEATURES_ROLES)
+backend/scripts/apg_staging_operator_verify.py:124:    "preflight_account_identity", "preflight_no_platform_role", "login_http_200", "login_no_mfa_challenge",
+backend/scripts/apg_staging_operator_verify.py:126:    "login_no_platform_role", "login_session_attributed", "portal_me_http_403", "assist_search_http_403",
+backend/scripts/apg_staging_operator_verify.py:127:    "logout_http_200", "session_revoked", "after_account_identity", "after_no_platform_role",
+backend/scripts/apg_staging_operator_verify.py:223:    row = await db.users.find_one({"email": email}, {"_id": 0, "id": 1, "platform_role": 1})
+backend/scripts/apg_staging_operator_verify.py:226:    return {"found": True, "user_id": row.get("id"), "platform_role": row.get("platform_role") or None}
+backend/scripts/apg_staging_operator_verify.py:299:        m["before"] = {"user_id": before.get("user_id"), "platform_role": before.get("platform_role"),
+backend/scripts/apg_staging_operator_verify.py:303:                and _check(m, "preflight_no_platform_role", before.get("found") and
+backend/scripts/apg_staging_operator_verify.py:304:                           before.get("platform_role") is None, before.get("platform_role"))):
+backend/scripts/apg_staging_operator_verify.py:347:            _check(m, "login_no_platform_role", r is not None and not user.get("platform_role"),
+backend/scripts/apg_staging_operator_verify.py:348:                   user.get("platform_role")),
+backend/scripts/apg_staging_operator_verify.py:451:    m["after"] = {"user_id": after.get("user_id"), "platform_role": after.get("platform_role"),
+backend/scripts/apg_staging_operator_verify.py:455:    _check(m, "after_no_platform_role", after.get("found") and after.get("platform_role") is None,
+backend/scripts/apg_staging_operator_verify.py:456:           after.get("platform_role"))
+backend/scripts/bootstrap_platform_admin.py:5:explicitly promote the first super_admin (and any subsequent platform
+backend/scripts/bootstrap_platform_admin.py:12:        --platform-role super_admin
+backend/scripts/bootstrap_platform_admin.py:19:  - Refuses to set a value that isn't one of PLATFORM_ROLES (or "none").
+backend/scripts/bootstrap_platform_admin.py:22:  - Writes an audit_log entry tagged action="admin.platform_role.bootstrap"
+backend/scripts/bootstrap_platform_admin.py:42:from core.permissions import PLATFORM_ROLES  # noqa: E402
+backend/scripts/bootstrap_platform_admin.py:51:        help=f"One of {sorted(PLATFORM_ROLES) + ['none']} ('none' clears the field).",
+backend/scripts/bootstrap_platform_admin.py:58:    target_role = (args.platform_role or "").strip().lower()
+backend/scripts/bootstrap_platform_admin.py:59:    if target_role != "none" and target_role not in PLATFORM_ROLES:
+backend/scripts/bootstrap_platform_admin.py:61:              f"Expected one of {sorted(PLATFORM_ROLES) + ['none']}.", file=sys.stderr)
+backend/scripts/bootstrap_platform_admin.py:76:    before_role = (user.get("platform_role") or "").strip().lower() or "(none)"
+backend/scripts/bootstrap_platform_admin.py:77:    print(f"BEFORE: user={user.get('id')} email={email} platform_role={before_role}")
+backend/scripts/bootstrap_platform_admin.py:79:    update_doc = {"platform_role_updated_at": datetime.now(timezone.utc).isoformat()}
+backend/scripts/bootstrap_platform_admin.py:83:            {"$set": update_doc, "$unset": {"platform_role": ""}},
+backend/scripts/bootstrap_platform_admin.py:87:        update_doc["platform_role"] = target_role
+backend/scripts/bootstrap_platform_admin.py:90:    print(f"AFTER:  user={user.get('id')} email={email} platform_role={new_role}")
+backend/scripts/bootstrap_platform_admin.py:95:        "action": "admin.platform_role.bootstrap",
+backend/scripts/bootstrap_platform_admin.py:103:            "previous_platform_role": before_role,
+backend/scripts/bootstrap_platform_admin.py:104:            "new_platform_role": new_role,
+backend/scripts/bootstrap_platform_admin.py:108:    print("OK — audit_log entry written: admin.platform_role.bootstrap")
+backend/tests/test_build_next_13g_trainer_intake_shell.py:180:        "platform_role": "super_admin", "_privileged_session": proven_verdict(),
+backend/tests/test_build_next_13g_trainer_intake_shell.py:201:        "platform_role",
+backend/routes/admin_portal/horses.py:21:from core.permissions import platform_role, require_platform_role
+backend/routes/admin_portal/horses.py:59:        require_platform_role(user)
+backend/routes/admin_portal/horses.py:60:        role = platform_role(user)
+backend/core/permissions.py:99:# These live on User.platform_role and are SEPARATE from the existing
+backend/core/permissions.py:102:# boundary). Use the bootstrap CLI script to promote the first super_admin.
+backend/core/permissions.py:103:PLATFORM_ROLES: Set[str] = {
+backend/core/permissions.py:104:    "super_admin",
+backend/core/permissions.py:112:def platform_role(user: Dict[str, Any]) -> str:
+backend/core/permissions.py:113:    """Return the platform_role string for a user, or empty string."""
+backend/core/permissions.py:114:    return ((user or {}).get("platform_role") or "").strip().lower()
+backend/core/permissions.py:117:def has_platform_role(user: Dict[str, Any], *allowed: str) -> bool:
+backend/core/permissions.py:118:    """True iff the user has any of the supplied platform_role values."""
+backend/core/permissions.py:119:    pr = platform_role(user)
+backend/core/permissions.py:120:    if not pr or pr not in PLATFORM_ROLES:
+backend/core/permissions.py:127:def is_platform_admin(user: Dict[str, Any]) -> bool:
+backend/core/permissions.py:129:    return platform_role(user) in PLATFORM_ROLES
+backend/core/permissions.py:137:def require_platform_role(user: Dict[str, Any], *allowed: str) -> None:
+backend/core/permissions.py:141:    explicit allowlist like require_platform_role(user, "super_admin",
+backend/core/permissions.py:144:    if has_platform_role(user, *allowed):
+backend/scripts/seed_bn13_role_smoke_accounts.py:48:        "platform_role": "platform_admin",
+backend/scripts/seed_bn13_role_smoke_accounts.py:57:        "platform_role": None,
+backend/scripts/seed_bn13_role_smoke_accounts.py:66:        "platform_role": None,
+backend/scripts/seed_bn13_role_smoke_accounts.py:75:        "platform_role": None,
+backend/scripts/seed_bn13_role_smoke_accounts.py:84:        "platform_role": None,
+backend/scripts/seed_bn13_role_smoke_accounts.py:93:        "platform_role": None,
+backend/scripts/seed_bn13_role_smoke_accounts.py:102:        "platform_role": None,
+backend/scripts/seed_bn13_role_smoke_accounts.py:111:        "platform_role": None,
+backend/scripts/seed_bn13_role_smoke_accounts.py:120:        "platform_role": None,
+backend/scripts/seed_bn13_role_smoke_accounts.py:129:        "platform_role": None,
+backend/scripts/seed_bn13_role_smoke_accounts.py:138:        "platform_role": None,
+backend/scripts/seed_bn13_role_smoke_accounts.py:147:        "platform_role": None,
+backend/scripts/seed_bn13_role_smoke_accounts.py:317:        updates["platform_role"] = spec.get("platform_role")
+backend/scripts/seed_bn13_role_smoke_accounts.py:318:        if spec.get("platform_role"):
+backend/scripts/seed_bn13_role_smoke_accounts.py:319:            updates["platform_role_updated_at"] = _now()
+backend/scripts/seed_bn13_role_smoke_accounts.py:361:            "platform_role": spec.get("platform_role"),
+backend/scripts/seed_bn13_role_smoke_accounts.py:374:        if spec.get("platform_role"):
+backend/scripts/seed_bn13_role_smoke_accounts.py:375:            user_doc["platform_role_updated_at"] = _now()
+backend/scripts/seed_bn13_role_smoke_accounts.py:401:                "platform_role": spec.get("platform_role"),
+backend/scripts/seed_bn13_role_smoke_accounts.py:414:        "platform_role": spec.get("platform_role"),
+backend/scripts/seed_bn12_uat_accounts.py:48:        "platform_role": "platform_admin",
+backend/scripts/seed_bn12_uat_accounts.py:57:        "platform_role": None,
+backend/scripts/seed_bn12_uat_accounts.py:66:        "platform_role": None,
+backend/scripts/seed_bn12_uat_accounts.py:75:        "platform_role": None,
+backend/scripts/seed_bn12_uat_accounts.py:84:        "platform_role": None,
+backend/scripts/seed_bn12_uat_accounts.py:93:        "platform_role": None,
+backend/scripts/seed_bn12_uat_accounts.py:102:        "platform_role": None,
+backend/scripts/seed_bn12_uat_accounts.py:111:        "platform_role": None,
+backend/scripts/seed_bn12_uat_accounts.py:250:        if spec.get("platform_role"):
+backend/scripts/seed_bn12_uat_accounts.py:251:            updates["platform_role"] = spec["platform_role"]
+backend/scripts/seed_bn12_uat_accounts.py:252:            updates["platform_role_updated_at"] = _now()
+backend/scripts/seed_bn12_uat_accounts.py:254:            updates["platform_role"] = None
+backend/scripts/seed_bn12_uat_accounts.py:292:            "platform_role": spec.get("platform_role"),
+backend/scripts/seed_bn12_uat_accounts.py:300:        if spec.get("platform_role"):
+backend/scripts/seed_bn12_uat_accounts.py:301:            user_doc["platform_role_updated_at"] = _now()
+backend/scripts/seed_bn12_uat_accounts.py:327:                "platform_role": spec.get("platform_role"),
+backend/scripts/seed_bn12_uat_accounts.py:340:        "platform_role": spec.get("platform_role"),
+backend/routes/auth.py:193:        if privileged_session.holds_platform_role(user):
+backend/routes/auth.py:237:    if role in {"admin", "barn_owner"} and not safe.get("platform_role"):
+backend/routes/auth.py:785:            if body.device_token and not privileged_session.holds_platform_role(user) \
+backend/routes/auth.py:789:            if body.device_token and privileged_session.holds_platform_role(user):
+backend/routes/auth.py:791:                                   resource_id=user["id"], metadata={"reason": "platform_role_requires_second_factor"})
+backend/routes/auth.py:879:        if body.remember_device and not privileged_session.holds_platform_role(user):
+backend/routes/auth.py:924:        if user.get("mfa_enabled") and privileged_session.holds_platform_role(user):
+backend/routes/auth.py:941:        if user.get("mfa_enabled") and privileged_session.holds_platform_role(user):
+backend/routes/auth.py:948:                           metadata={"replacement": bool(user.get("mfa_enabled")), "platform_role": privileged_session.holds_platform_role(user)})
+backend/routes/auth.py:952:                "sign_in_again": privileged_session.holds_platform_role(user) and not privileged_session.ok(user)}
+backend/routes/auth.py:958:        if privileged_session.holds_platform_role(user):
+backend/routes/auth.py:971:                           metadata={"platform_role": privileged_session.holds_platform_role(user)})
+backend/routes/pulse.py:21:from core.permissions import PLATFORM_ROLES
+backend/routes/pulse.py:334:    platform_role = context.get("platform_role")
+backend/routes/pulse.py:342:        "platform_role": platform_role,
+backend/routes/pulse.py:347:    if platform_role in PLATFORM_ROLES and privileged_session.ok(user):
+backend/routes/admin_portal/subscriptions.py:30:    PLATFORM_ROLES,
+backend/routes/admin_portal/subscriptions.py:31:    platform_role,
+backend/routes/admin_portal/subscriptions.py:32:    require_platform_role,
+backend/routes/admin_portal/subscriptions.py:147:    "super_admin", "platform_admin", "billing_admin", "read_only_auditor",
+backend/routes/admin_portal/subscriptions.py:154:    require_platform_role; we layer a tighter check on top."""
+backend/routes/admin_portal/subscriptions.py:155:    role = platform_role(user)
+backend/routes/admin_portal/subscriptions.py:204:        require_platform_role(user)
+backend/routes/admin_portal/subscriptions.py:271:        require_platform_role(user)
+backend/routes/provider_care_reminders.py:33:from core.permissions import has_platform_role
+backend/routes/provider_care_reminders.py:227:        if not has_platform_role(user, "super_admin", "platform_admin", "billing_admin", "ops_admin"):
+backend/routes/subscriptions.py:38:from core.permissions import has_capability, has_platform_role, require
+backend/routes/subscriptions.py:121:# super_admin counts as billing authority, not only a dedicated billing_admin.
+backend/routes/subscriptions.py:122:_BILLING_PLATFORM_ROLES = ("super_admin", "platform_admin", "billing_admin")
+backend/routes/subscriptions.py:671:            and has_platform_role(user, *_BILLING_PLATFORM_ROLES)
+backend/routes/retention.py:11:    POST /admin/retention/run  {apply: true}   super_admin, platform_admin
+backend/routes/retention.py:13:    POST /admin/retention/legal-holds          super_admin, platform_admin, support_admin
+backend/routes/retention.py:14:    POST /admin/retention/legal-holds/{id}/lift  super_admin only
+backend/routes/retention.py:17:``super_admin`` is the founder's platform role, so lifting is that role
+backend/routes/retention.py:30:from core.permissions import require_platform_role
+backend/routes/retention.py:32:_APPLY_ROLES = ("super_admin", "platform_admin")
+backend/routes/retention.py:33:_HOLD_PLACE_ROLES = ("super_admin", "platform_admin", "support_admin")
+backend/routes/retention.py:34:_HOLD_LIFT_ROLES = ("super_admin",)
+backend/routes/retention.py:70:        require_platform_role(user)
+backend/routes/retention.py:75:        require_platform_role(user)
+backend/routes/retention.py:81:            require_platform_role(user, *_APPLY_ROLES)
+backend/routes/retention.py:96:        require_platform_role(user)
+backend/routes/retention.py:103:        require_platform_role(user, "super_admin")
+backend/routes/retention.py:111:        require_platform_role(user, "super_admin")
+backend/routes/retention.py:117:        require_platform_role(user)
+backend/routes/retention.py:124:        require_platform_role(user, *_HOLD_PLACE_ROLES)
+backend/routes/retention.py:145:        require_platform_role(user, *_HOLD_LIFT_ROLES)
+backend/routes/admin_portal/users.py:31:    PLATFORM_ROLES,
+backend/routes/admin_portal/users.py:32:    platform_role,
+backend/routes/admin_portal/users.py:33:    require_platform_role,
+backend/routes/admin_portal/users.py:57:_USER_READ_ROLES = set(PLATFORM_ROLES)  # every platform role can read
+backend/routes/admin_portal/users.py:58:_USER_FULL_MUTATION_ROLES = {"super_admin", "platform_admin"}
+backend/routes/admin_portal/users.py:59:_USER_REQUEST_INFO_ROLES = {"super_admin", "platform_admin", "support_admin"}
+backend/routes/admin_portal/users.py:68:    "account_status": 1, "platform_role": 1, "platform_role_updated_at": 1,
+backend/routes/admin_portal/users.py:84:def _is_super_admin(u: Optional[Dict[str, Any]]) -> bool:
+backend/routes/admin_portal/users.py:85:    return _truthy_status(platform_role(u) if u else "") == "super_admin"
+backend/routes/admin_portal/users.py:108:      - No admin can reject/suspend a super_admin target.
+backend/routes/admin_portal/users.py:109:      - platform_admin cannot mutate super_admin AT ALL (defensive
+backend/routes/admin_portal/users.py:110:        extension — super_admin is sacred).
+backend/routes/admin_portal/users.py:114:    actor_role = platform_role(actor)
+backend/routes/admin_portal/users.py:118:    if _is_super_admin(target) and actor_role != "super_admin":
+backend/routes/admin_portal/users.py:119:        # platform_admin (and below) cannot touch super_admin.
+backend/routes/admin_portal/users.py:120:        raise HTTPException(403, "Only a super_admin may mutate another super_admin.")
+backend/routes/admin_portal/users.py:236:    async def list_platform_role_holders(request: Request, user=Depends(get_current_user)):
+backend/routes/admin_portal/users.py:238:        super_admin only, so the founder can attest the list without a
+backend/routes/admin_portal/users.py:242:        require_platform_role(user, "super_admin", "read_only_auditor")
+backend/routes/admin_portal/users.py:244:            {"platform_role": {"$in": sorted(PLATFORM_ROLES)}},
+backend/routes/admin_portal/users.py:245:            {"_id": 0, "id": 1, "email": 1, "platform_role": 1, "platform_role_updated_at": 1, "full_name": 1},
+backend/routes/admin_portal/users.py:250:                {"action": "admin.platform_role.bootstrap", "resource_id": row.get("id")},
+backend/routes/admin_portal/users.py:258:                "platform_role": row.get("platform_role"),
+backend/routes/admin_portal/users.py:259:                "set_at": row.get("platform_role_updated_at") or last.get("ts"),
+backend/routes/admin_portal/users.py:261:                "set_from": (last.get("metadata") or {}).get("previous_platform_role"),
+backend/routes/admin_portal/users.py:264:            action="admin.platform_roles.listed", user=user, request=request,
+backend/routes/admin_portal/users.py:265:            resource_type="platform_roles", resource_id=None, outcome="success", status_code=200,
+backend/routes/admin_portal/users.py:266:            metadata={"count": len(items), "roles": sorted({i["platform_role"] for i in items})},
+backend/routes/admin_portal/users.py:268:        return {"items": items, "count": len(items), "roles": sorted(PLATFORM_ROLES),
+backend/routes/admin_portal/users.py:277:        platform_role_filter: Optional[str] = Query(default=None, alias="platform_role", max_length=32),
+backend/routes/admin_portal/users.py:285:        require_platform_role(user)
+backend/routes/admin_portal/users.py:292:        if platform_role_filter:
+backend/routes/admin_portal/users.py:293:            mongo_q["platform_role"] = platform_role_filter
+backend/routes/admin_portal/users.py:331:        require_platform_role(user)
+backend/routes/admin_portal/users.py:387:        require_platform_role(user)
+backend/routes/admin_portal/users.py:403:        require_platform_role(user)
+backend/routes/admin_portal/users.py:424:        require_platform_role(user)
+backend/routes/admin_portal/users.py:440:        require_platform_role(user)
+backend/routes/admin_portal/users.py:454:        require_platform_role(user)
+backend/routes/admin_portal/users.py:487:        require_platform_role(user)
+backend/routes/admin.py:21:from core.permissions import require, require_capability, require_platform_role
+backend/routes/admin.py:93:        # single-tenant development tool: platform super_admin only, and never
+backend/routes/admin.py:95:        require_platform_role(user, "super_admin")
+backend/routes/minor_contact_restrictions.py:16:from core.permissions import has_platform_role
+backend/routes/minor_contact_restrictions.py:35:        return (user.get("role") in mcr.ADMIN_READ_ROLES) or (has_platform_role(user) and privileged_session.ok(user))
+backend/tests/test_phase15r_billing_seats.py:45:    match = re.search(r"PLATFORM_ROLES:\s*Set\[str\]\s*=\s*\{(?P<body>.*?)\}", permissions_src, re.S)
+backend/tests/test_phase15r_billing_seats.py:46:    assert match, "core.permissions.PLATFORM_ROLES set was not found"
+backend/tests/test_phase15r_billing_seats.py:68:def test_platform_role_projects_to_platform_admin_seat():
+backend/tests/test_phase15r_billing_seats.py:69:    projected = classify_billing_seat({"role": "horse_owner", "platform_role": "super_admin", "_privileged_session": proven_verdict()})
+backend/tests/test_provider_kyc_eligibility.py:218:BILLING_ADMIN = {"id": "billing-admin-1", "platform_role": "billing_admin", "_privileged_session": proven_verdict(), "role": "admin", "barn_id": "primary"}
+backend/tests/test_provider_kyc_eligibility.py:219:SUPPORT_ADMIN = {"id": "support-1", "platform_role": "support_admin", "_privileged_session": proven_verdict(), "role": "admin", "barn_id": "primary"}
+backend/tests/test_provider_payment_refund_void.py:202:    row = {"id": "billing-admin-1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}
+backend/tests/test_provider_payment_refund_void.py:401:    client = _admin_client({"id": "u", "platform_role": "support_admin", "_privileged_session": proven_verdict()}, db)  # excluded from money movement
+backend/tests/test_provider_payment_refund_void.py:418:    assert ledger["performed_by_platform_role"] == "billing_admin"
+backend/tests/test_provider_payment_refund_void.py:437:    client = _admin_client({"id": "u", "platform_role": "read_only_auditor", "_privileged_session": proven_verdict()}, db)
+backend/tests/test_provider_payment_refund_void.py:460:    assert ledger["performed_by_platform_role"] == "billing_admin"
+backend/tests/test_notification_editor_recovery.py:44:        adapter='notification_sms_proof';actor['platform_role']='super_admin'
+backend/tests/test_notification_editor_recovery.py:51:        actor.pop('platform_role');assert (await c.post('/api/editor-commands/'+adapter+'/send',json=body)).status_code==403
+backend/tests/test_notification_editor_recovery.py:136:        actor['platform_role']='super_admin'
+backend/tests/test_notification_editor_recovery.py:139:        actor.pop('platform_role');actor['role']='horse_owner'
+backend/scripts/seed_local_demo_test_accounts.py:76:        for email, _name, role, platform_role, barn_id in DEMO_USERS:
+backend/scripts/seed_local_demo_test_accounts.py:79:            suffix = f" platform_role={platform_role}" if platform_role else ""
+backend/scripts/seed_local_demo_test_accounts.py:96:    for email, full_name, role, platform_role, barn_id in DEMO_USERS:
+backend/scripts/seed_local_demo_test_accounts.py:114:            "platform_role": platform_role,
+backend/scripts/seed_local_demo_test_accounts.py:118:        if platform_role:
+backend/scripts/seed_local_demo_test_accounts.py:119:            doc["platform_role_updated_at"] = now
+backend/tests/test_privileged_session_p01d.py:121:def _platform_account(client, db, role: str = "super_admin"):
+backend/tests/test_privileged_session_p01d.py:125:    db.users.update_one({"id": s["user"]["id"]}, {"$set": {"platform_role": role}})
+backend/tests/test_privileged_session_p01d.py:149:def test_pd1_platform_role_without_mfa_keeps_ordinary_access_and_is_refused_everywhere(client, isolated_app_database):
+backend/tests/test_privileged_session_p01d.py:152:    db.users.update_one({"id": s["user"]["id"]}, {"$set": {"platform_role": "super_admin"}})
+backend/tests/test_privileged_session_p01d.py:171:    db.users.update_one({"id": s["user"]["id"]}, {"$set": {"platform_role": "platform_admin"}})
+backend/tests/test_privileged_session_p01d.py:190:def test_pd3_remembered_device_never_substitutes_for_a_platform_role(client, isolated_app_database):
+backend/tests/test_privileged_session_p01d.py:313:    email, secret, codes, sess = _platform_account(client, db, role="super_admin")
+backend/tests/test_privileged_session_p01d.py:367:def test_pd11_replacing_or_disabling_the_factor_is_protected_for_platform_roles_only(client, isolated_app_database):
+backend/tests/test_privileged_session_p01d.py:455:        {"id": "founder", "email": "founder@example.com", "platform_role": "super_admin", "mfa_enabled": True,
+backend/tests/test_privileged_session_p01d.py:459:        {"id": "staff", "email": "staff@example.com", "platform_role": "support_admin", "mfa_enabled": False},
+backend/tests/test_privileged_session_p01d.py:524:    # require_platform_role gates outside /admin/portal.
+backend/tests/test_privileged_session_p01d.py:528:    # A custom gate (has_platform_role) with a step-up: care reminders.
+backend/tests/test_privileged_session_p01d.py:556:    email, secret, _, sess = _platform_account(client, db, role="super_admin")
+backend/tests/test_privileged_session_p01d.py:570:    gate = perms[perms.index("def require_platform_role"):]
+backend/tests/test_privileged_session_p01d.py:577:        for m in re.finditer(r"has_platform_role\(|platform_role\(user\) in PLATFORM_ROLES|_platform_role\(user\) in PLATFORM_ROLES|platform_role in PLATFORM_ROLES", s):
+backend/tests/test_privileged_session_p01d.py:579:            if not re.search(r"privileged_session\.(enforce|enforce_step_up|ok|evaluate)\(|_privileged\(user\)|_privileged_ok\(user\)|not in PLATFORM_ROLES", window):
+backend/tests/test_admin_portal_dunning.py:154:def test_dunning_view_requires_platform_role():
+backend/tests/test_admin_portal_dunning.py:165:    client = _client({"id": "u", "platform_role": "support_admin", "_privileged_session": proven_verdict()}, db)
+backend/tests/test_admin_portal_dunning.py:184:    client = _client({"id": "u", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
+backend/tests/test_admin_portal_dunning.py:210:    client = _client({"id": "u", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
+backend/tests/test_horse_ledger_1a.py:82:def _promote(db, user_id: str, platform_role: str) -> None:
+backend/tests/test_horse_ledger_1a.py:83:    db.users.update_one({"id": user_id}, {"$set": {"platform_role": platform_role}})
+backend/tests/test_horse_ledger_1a.py:785:def test_platform_role_cannot_use_product_route_for_cross_barn_horse_in_1a(db):
+backend/tests/test_admin_billing_15e.py:66:               barn_id: str = "primary", platform_role: str | None = None):
+backend/tests/test_admin_billing_15e.py:76:    if platform_role:
+backend/tests/test_admin_billing_15e.py:78:        doc["platform_role"] = platform_role
+backend/tests/test_admin_billing_15e.py:83:    if platform_role:
+backend/tests/test_admin_billing_15e.py:165:    tok, _ = _mint_user(db, "admin", platform_role="billing_admin")
+backend/tests/test_admin_billing_15e.py:600:    tok, _ = _mint_user(db, "admin", platform_role="billing_admin")
+backend/routes/admin_portal/billing.py:37:    PLATFORM_ROLES,
+backend/routes/admin_portal/billing.py:38:    platform_role,
+backend/routes/admin_portal/billing.py:39:    require_platform_role,
+backend/routes/admin_portal/billing.py:98:        require_platform_role(user)
+backend/routes/admin_portal/billing.py:148:        require_platform_role(user)
+backend/routes/admin_portal/billing.py:210:        require_platform_role(user)
+backend/tests/test_barn_platform_fee.py:67:           "platform_role": "billing_admin", "_privileged_session": proven_verdict()}
+backend/tests/test_barn_platform_fee.py:481:    assert ledger[0]["performed_by"] == "pa-1" and ledger[0]["performed_by_platform_role"] == "billing_admin"
+backend/tests/test_barn_platform_fee.py:556:    for user in (_admin(), _admin(platform_role="support_admin"), _admin(platform_role="read_only_auditor")):
+backend/tests/test_barn_platform_fee.py:607:    for user in (_admin(), _admin(platform_role="support_admin")):
+backend/tests/test_build_next_13n_role_credential_readiness.py:55:    for row, (email, role, platform_role) in expected.items():
+backend/tests/test_build_next_13n_role_credential_readiness.py:58:        assert by_row[row]["platform_role"] == platform_role
+backend/tests/test_build_next_13n_role_credential_readiness.py:134:            "platform_role": spec["platform_role"],
+backend/tests/test_assist_query_projection_p01a.py:58:SUPPORT = {"id": "fx-p-sup", "role": "horse_owner", "platform_role": "support_admin", "_privileged_session": proven_verdict(), "barn_id": "fx-b-hq",
+backend/tests/test_dunning_engine.py:442:def test_platform_role_bypasses_dunning_restriction():
+backend/tests/test_dunning_engine.py:444:        {"id": "u5", "role": "barn_manager", "barn_id": "barn-1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()},
+backend/tests/test_dunning_engine.py:480:    client = _admin_actions_client({"id": "u", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
+backend/tests/test_dunning_engine.py:495:    client = _admin_actions_client({"id": "u", "platform_role": "super_admin", "_privileged_session": proven_verdict()}, db)
+backend/routes/admin_portal/support.py:31:    PLATFORM_ROLES,
+backend/routes/admin_portal/support.py:32:    platform_role,
+backend/routes/admin_portal/support.py:33:    require_platform_role,
+backend/routes/admin_portal/support.py:74:_SUPPORT_TAB_ROLES = {"super_admin", "platform_admin", "support_admin"}
+backend/routes/admin_portal/support.py:77:# a platform_role — cannot own a ticket.
+backend/routes/admin_portal/support.py:108:        if platform_role(u) not in _SUPPORT_TAB_ROLES:
+backend/routes/admin_portal/support.py:122:        require_platform_role(user)
+backend/routes/admin_portal/support.py:173:        require_platform_role(user)
+backend/routes/admin_portal/support.py:213:        require_platform_role(user)
+backend/routes/admin_portal/support.py:242:        require_platform_role(user)
+backend/routes/admin_portal/support.py:257:                {"_id": 0, "platform_role": 1, "email": 1},
+backend/routes/admin_portal/support.py:263:            if assignee.get("platform_role") not in _SUPPORT_ASSIGNEE_ROLES:
+backend/routes/admin_portal/support.py:290:        require_platform_role(user)
+backend/routes/admin_portal/alerts.py:30:    PLATFORM_ROLES,
+backend/routes/admin_portal/alerts.py:31:    platform_role,
+backend/routes/admin_portal/alerts.py:32:    require_platform_role,
+backend/routes/admin_portal/alerts.py:60:    "super_admin", "platform_admin", "support_admin", "billing_admin",
+backend/routes/admin_portal/alerts.py:93:        require_platform_role(user)
+backend/routes/admin_portal/alerts.py:94:        role = platform_role(user)
+backend/tests/test_build_next_15a_today_pulse_contract.py:138:    user = {"id": "u_platform", "role": "admin", "platform_role": "platform_admin", "_privileged_session": proven_verdict()}
+backend/tests/test_build_next_15a_today_pulse_contract.py:236:def test_unknown_platform_role_does_not_grant_platform_pulse_counts():
+backend/tests/test_build_next_15a_today_pulse_contract.py:241:    user = {"id": "u_bad_platform", "role": "admin", "platform_role": "surprise_admin", "_privileged_session": proven_verdict()}
+backend/routes/admin_review.py:20:from core.permissions import require, require_capability, require_platform_role
+backend/routes/admin_review.py:34:_REVIEW_ROLES = ("super_admin", "platform_admin", "support_admin")
+backend/routes/admin_review.py:47:        require_platform_role(user, *_REVIEW_ROLES)
+backend/routes/admin_review.py:58:        require_platform_role(user, *_REVIEW_ROLES)
+backend/routes/admin_review.py:69:        require_platform_role(user, *_REVIEW_ROLES)
+backend/routes/admin_review.py:98:        require_platform_role(user, *_REVIEW_ROLES)
+backend/tests/test_gate7_pilot_support_runbook.py:20:        "`super_admin`",
+backend/tests/test_build_next_3_multi_barn_gap_report.py:84:def test_platform_roles_stay_separate_from_future_account_memberships():
+backend/tests/test_build_next_3_multi_barn_gap_report.py:89:    assert "PLATFORM_ROLES" in permissions_src
+backend/tests/test_build_next_3_multi_barn_gap_report.py:90:    assert "platform_role" in permissions_src
+backend/tests/test_build_next_3_multi_barn_gap_report.py:91:    assert "User.platform_role and are SEPARATE" in permissions_src
+backend/tests/test_build_next_3_multi_barn_gap_report.py:92:    assert "user.platform_role and are SEPARATE" in frontend_permissions
+backend/tests/test_build_next_3_multi_barn_gap_report.py:94:    assert "`platform_role`" in report
+backend/tests/test_recurring_revenue_p01f.py:64:PLATFORM = {"id": "es-platform", "role": "admin", "platform_role": "platform_admin", "_privileged_session": proven_verdict(), "barn_id": "hq",
+backend/tests/test_recurring_revenue_p01f.py:353:        users=[{"id": "founder-person", "population": "founder", "platform_role": "super_admin", "_privileged_session": proven_verdict()},
+backend/tests/test_recurring_revenue_p01f.py:1003:def test_ex_4_purchaser_markers_and_platform_roles_do_not_decide_the_business():
+backend/tests/test_recurring_revenue_p01f.py:1009:        users=[{"id": "u-uat", "uat_seed": True}, {"id": "u-staff", "platform_role": "support_admin", "_privileged_session": proven_verdict()}])
+backend/scripts/seed_demo_account.py:6:(no `platform_role`, no admin portal access).
+backend/scripts/seed_demo_account.py:361:            # IMPORTANT: NO platform_role — demo cannot enter Admin Portal.
+backend/scripts/seed_demo_account.py:647:        print("no platform_role; /admin/portal/* returns 403 unless separately")
+backend/tests/test_admin_portal_admin4b.py:10:     `super_admin` + `platform_admin` can mutate; `support_admin`,
+backend/tests/test_admin_portal_admin4b.py:90:def _promote(db, user_id: str, platform_role: str) -> None:
+backend/tests/test_admin_portal_admin4b.py:91:    db.users.update_one({"id": user_id}, {"$set": {"platform_role": platform_role}})
+backend/tests/test_admin_portal_admin4b.py:288:    ("super_admin",       200),
+backend/tests/test_admin_portal_admin4b.py:312:    """Barn-scoped role="admin" with NO platform_role cannot mutate."""
+backend/tests/test_admin_portal_admin4b.py:348:    s = _admin_session(db, "super_admin")
+backend/tests/test_admin_portal_admin4b.py:708:    ("super_admin",       True),
+backend/tests/test_admin_portal_admin4b.py:732:#   (R1-C) An UNKNOWN `platform_role` value does NOT bypass the
+backend/tests/test_admin_portal_admin4b.py:899:def test_r1c_unknown_platform_role_does_not_bypass_facility_gate(db):
+backend/tests/test_admin_portal_admin4b.py:901:    `if user.get('platform_role'):` — any truthy string short-
+backend/tests/test_admin_portal_admin4b.py:902:    circuited the gate. A user with `platform_role='hacker'` (or
+backend/tests/test_admin_portal_admin4b.py:905:    The fix bypasses only for values in `PLATFORM_ROLES`. This
+backend/tests/test_admin_portal_admin4b.py:911:    # Plant an UNKNOWN platform_role on the member directly. Use a
+backend/tests/test_admin_portal_admin4b.py:912:    # value that is not in PLATFORM_ROLES.
+backend/tests/test_admin_portal_admin4b.py:915:        {"$set": {"platform_role": "hacker_admin"}},  # not a real role
+backend/tests/test_admin_portal_admin4b.py:932:                f"R1-C: unknown platform_role='hacker_admin' bypassed "
+backend/tests/test_admin_portal_admin4b.py:945:                f"R1-C: unknown platform_role bypassed the Phase 15 "
+backend/tests/test_admin_portal_admin4b.py:949:        # Sanity: a KNOWN platform_role (e.g. support_admin) DOES still
+backend/tests/test_admin_portal_admin4b.py:953:            {"$set": {"platform_role": "support_admin"}},
+backend/tests/test_admin_portal_admin4b.py:961:            "R1-C: known platform_role must still bypass the gate; "
+backend/tests/test_refund_void_credit_authority.py:4:(the platform-role system — super_admin/platform_admin/billing_admin) issue
+backend/tests/test_refund_void_credit_authority.py:236:    client, _ = _admin_actions_client({"id": "u1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()})
+backend/tests/test_refund_void_credit_authority.py:245:    client, _ = _admin_actions_client({"id": "u1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
+backend/tests/test_refund_void_credit_authority.py:261:    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
+backend/tests/test_refund_void_credit_authority.py:289:    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
+backend/tests/test_refund_void_credit_authority.py:314:    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
+backend/tests/test_refund_void_credit_authority.py:326:    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
+backend/tests/test_refund_void_credit_authority.py:344:    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "super_admin", "_privileged_session": proven_verdict()}, db)
+backend/tests/test_refund_void_credit_authority.py:364:    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "platform_admin", "_privileged_session": proven_verdict()}, db)
+backend/tests/test_refund_void_credit_authority.py:375:    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
+backend/tests/test_refund_void_credit_authority.py:391:    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
+backend/tests/test_refund_void_credit_authority.py:406:    for platform_role in ("support_admin", "read_only_auditor"):
+backend/tests/test_refund_void_credit_authority.py:407:        client, _ = _admin_actions_client({"id": "u", "platform_role": platform_role}, db)
+backend/tests/test_refund_void_credit_authority.py:409:        assert r.status_code == 403, (platform_role, r.text)
+backend/tests/test_build_next_12a_uat_account_seed.py:111:        assert by_email["uat.platform@equine-sync.com"]["platform_role"] == "platform_admin"
+backend/tests/test_build_next_12a_uat_account_seed.py:144:                "platform_role",
+backend/tests/test_provider_fee_tier_assignment.py:107:    row = {"id": "billing-admin-1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}
+backend/tests/test_provider_fee_tier_assignment.py:183:    for actor in ({"id": "s", "platform_role": "support_admin", "_privileged_session": proven_verdict()},
+backend/tests/test_provider_fee_tier_assignment.py:243:    assert entry["performed_by_platform_role"] == "billing_admin"
+backend/tests/test_provider_care_reminders.py:202:    admin = {"id": "adm", "role": "admin", "platform_role": "billing_admin", "_privileged_session": proven_verdict(), "email": "b@example.com"}
+backend/routes/admin_billing.py:34:from core.permissions import require, require_capability, require_platform_role
+backend/routes/admin_billing.py:195:_PLATFORM_BILLING_READ = ("super_admin", "platform_admin", "billing_admin", "support_admin", "read_only_auditor")
+backend/routes/admin_billing.py:208:        require_platform_role(user, *_PLATFORM_BILLING_READ)
+backend/routes/admin_billing.py:295:        require_platform_role(user, *_PLATFORM_BILLING_READ)
+backend/routes/admin_billing.py:362:        require_platform_role(user, *_PLATFORM_BILLING_READ)
+backend/routes/admin_billing.py:438:        require_platform_role(user, *_PLATFORM_BILLING_READ)
+backend/routes/admin_billing.py:454:        require_platform_role(user, *_PLATFORM_BILLING_READ)
+backend/routes/admin_billing.py:469:        require_platform_role(user, *_PLATFORM_BILLING_READ)
+backend/routes/admin_billing.py:489:        require_platform_role(user, "super_admin", "platform_admin")
+backend/routes/recovery_custody_operations.py:7:from core.permissions import require_platform_role, require_capability
+backend/routes/recovery_custody_operations.py:84:        require_platform_role(user,'super_admin');private(response)
+backend/routes/recovery_custody_operations.py:89:        require_platform_role(user,'super_admin');private(response)
+backend/routes/recovery_custody_operations.py:93:        require_platform_role(user,'super_admin');private(response);return await custody.revalidate_proposal(db,str(proposal_id))
+backend/routes/recovery_custody_operations.py:96:        require_platform_role(user,'super_admin');private(response)
+backend/routes/recovery_custody_operations.py:113:        require_platform_role(user,'super_admin');private(response)
+backend/tests/test_build_next_13f_barn_owner_intake_shell.py:177:        "platform_role": "super_admin", "_privileged_session": proven_verdict(),
+backend/tests/test_build_next_13f_barn_owner_intake_shell.py:200:        "platform_role",
+backend/tests/test_recovery_disposition.py:93:        actor['platform_role'] = role
+backend/tests/test_recovery_disposition.py:96:    actor['platform_role'] = 'super_admin'
+backend/tests/test_financial_connect_age_authority.py:128:    ('trainer','/admin/billing/trainer-package-purchases/purchase/resync',{},'admin',{'platform_role':'billing_admin'}),
+backend/tests/test_financial_connect_age_authority.py:129:    ('provider','/admin/provider-invoices/run',{},'admin',{'platform_role':'billing_admin'}),
+backend/tests/test_admin_portal_admin5.py:20:  - All four endpoints require a platform_role; barn-scoped users → 403.
+backend/tests/test_admin_portal_admin5.py:85:def _promote(db, user_id: str, platform_role: str):
+backend/tests/test_admin_portal_admin5.py:86:    db.users.update_one({"id": user_id}, {"$set": {"platform_role": platform_role}})
+backend/tests/test_admin_portal_admin5.py:255:ENDPOINTS_ALL_PLATFORM_ROLES = (
+backend/tests/test_admin_portal_admin5.py:264:@pytest.mark.parametrize("platform_role", [
+backend/tests/test_admin_portal_admin5.py:265:    "super_admin", "platform_admin", "support_admin",
+backend/tests/test_admin_portal_admin5.py:268:def test_subscriptions_list_visible_to_every_platform_role(db, platform_role):
+backend/tests/test_admin_portal_admin5.py:270:    s = _admin_session(db, platform_role)
+backend/tests/test_admin_portal_admin5.py:274:        f"{platform_role} got {r.status_code} on /subscriptions: {r.text}"
+backend/tests/test_admin_portal_admin5.py:289:@pytest.mark.parametrize("platform_role", [
+backend/tests/test_admin_portal_admin5.py:290:    "super_admin", "platform_admin", "billing_admin", "read_only_auditor",
+backend/tests/test_admin_portal_admin5.py:293:def test_billing_tab_visible_to_non_support_platform_roles(db, platform_role, path):
+backend/tests/test_admin_portal_admin5.py:294:    s = _admin_session(db, platform_role)
+backend/tests/test_admin_portal_admin5.py:297:        f"{platform_role} got {r.status_code} on {path}: {r.text}"
+backend/tests/test_admin_portal_admin5.py:306:def test_barn_admin_without_platform_role_is_403(db, path):
+backend/tests/test_admin_portal_admin4.py:16:  - Every platform role (5) sees every facility (super_admin /
+backend/tests/test_admin_portal_admin4.py:19:    platform_role) get 403 on /facilities and /facilities/{id} — they
+backend/tests/test_admin_portal_admin4.py:81:def _promote(db, user_id: str, platform_role: str):
+backend/tests/test_admin_portal_admin4.py:82:    db.users.update_one({"id": user_id}, {"$set": {"platform_role": platform_role}})
+backend/tests/test_admin_portal_admin4.py:100:@pytest.mark.parametrize("platform_role,expected", [
+backend/tests/test_admin_portal_admin4.py:101:    ("super_admin",       200),
+backend/tests/test_admin_portal_admin4.py:107:def test_facilities_list_visibility_by_platform_role(db, platform_role, expected):
+backend/tests/test_admin_portal_admin4.py:110:    direction: platform_role is a cross-facility trust boundary)."""
+backend/tests/test_admin_portal_admin4.py:111:    s = _admin_session(db, platform_role)
+backend/tests/test_admin_portal_admin4.py:116:def test_facilities_list_blocks_barn_admin_without_platform_role(db):
+backend/tests/test_admin_portal_admin4.py:119:    AND NO platform_role to model a barn admin."""
+backend/tests/test_stripe_test_mode_activation_proof.py:371:def test_a_provider_buys_the_provider_plan_live_without_any_platform_role(monkeypatch):
+backend/tests/test_stripe_test_mode_activation_proof.py:426:def test_live_checkout_founder_proof_accepts_super_admin_and_skips_the_trial(monkeypatch):
+backend/tests/test_stripe_test_mode_activation_proof.py:427:    """The founder's super_admin is billing authority (same triple as the admin
+backend/tests/test_stripe_test_mode_activation_proof.py:446:        "platform_role": "super_admin", "_privileged_session": proven_verdict(),
+backend/tests/test_stripe_test_mode_activation_proof.py:507:        "platform_role": "billing_admin", "_privileged_session": proven_verdict(),
+backend/tests/test_stripe_test_mode_activation_proof.py:549:        "platform_role": "billing_admin", "_privileged_session": proven_verdict(),
+backend/tests/test_recovery_custody.py:35:    actor.update(id='founder', platform_role='super_admin')
+backend/tests/test_admin_portal_admin7b.py:8:  2.  Integrations readable by super_admin, platform_admin, billing_admin,
+backend/tests/test_admin_portal_admin7b.py:10:  3.  Settings is super_admin + platform_admin only.
+backend/tests/test_admin_portal_admin7b.py:16:      platform_role valid, else AdminForbidden.
+backend/tests/test_admin_portal_admin7b.py:89:def _promote(db, user_id: str, platform_role: str):
+backend/tests/test_admin_portal_admin7b.py:90:    db.users.update_one({"id": user_id}, {"$set": {"platform_role": platform_role}})
+backend/tests/test_admin_portal_admin7b.py:109:    ("super_admin",       {"reports", "integrations", "settings"}),
+backend/tests/test_admin_portal_admin7b.py:138:    # settings is exactly {super_admin, platform_admin}.
+backend/tests/test_admin_portal_admin7b.py:139:    assert set(caps["settings"]) == {"super_admin", "platform_admin"}
+backend/tests/test_admin_portal_admin7b.py:153:    "super_admin", "platform_admin", "support_admin",
+backend/tests/test_admin_portal_admin7b.py:157:def test_reports_readable_by_all_5_platform_roles(db, role, path):
+backend/tests/test_admin_portal_admin7b.py:168:    s = _signup()  # no platform_role
+backend/tests/test_admin_portal_admin7b.py:205:    "super_admin", "platform_admin", "billing_admin", "read_only_auditor",
+backend/tests/test_admin_portal_admin7b.py:284:    "super_admin", "platform_admin", "billing_admin", "read_only_auditor",
+backend/tests/test_admin_portal_admin7b.py:353:def test_settings_allowed_for_super_admin(db):
+backend/tests/test_admin_portal_admin7b.py:354:    s = _admin_session(db, "super_admin")
+backend/tests/test_admin_portal_admin7b.py:372:def test_settings_denied_for_lower_platform_roles(db, role):
+backend/tests/test_admin_portal_admin7b.py:373:    """Decision 3: settings is super_admin + platform_admin only."""
+backend/tests/test_admin_portal_admin7b.py:392:    s = _admin_session(db, "super_admin")
+backend/tests/test_admin_portal_admin7b.py:426:    s = _admin_session(db, "super_admin")
+backend/tests/test_admin_portal_admin7b.py:440:    s = _admin_session(db, "super_admin")
+backend/tests/test_admin_portal_admin7b.py:469:    s = _admin_session(db, "super_admin")
+backend/tests/test_admin_portal_admin7b.py:526:    # The current user response should carry platform_role so the
+backend/tests/test_admin_portal_admin7b.py:528:    assert user.get("platform_role") == "platform_admin"
+backend/tests/test_admin_portal_admin7b.py:538:    assert body["platform_role"] == "platform_admin"
+backend/tests/test_admin_portal_admin1.py:6:      • 403 authenticated without platform_role (including role="admin"
+backend/tests/test_admin_portal_admin1.py:68:def _promote(db, user_id: str, platform_role: str):
+backend/tests/test_admin_portal_admin1.py:69:    db.users.update_one({"id": user_id}, {"$set": {"platform_role": platform_role}})
+backend/tests/test_admin_portal_admin1.py:80:def test_portal_me_rejects_user_with_no_platform_role():
+backend/tests/test_admin_portal_admin1.py:98:        # explicitly NO platform_role set
+backend/tests/test_admin_portal_admin1.py:109:    ("super_admin",       14),
+backend/tests/test_admin_portal_admin1.py:123:def test_portal_me_allows_each_platform_role(db, plat_role, expected_sections):
+backend/tests/test_admin_portal_admin1.py:134:    assert body["platform_role"] == plat_role
+backend/tests/test_admin_portal_admin1.py:149:def test_portal_me_rejects_unknown_platform_role_value(db):
+backend/tests/test_admin_portal_admin1.py:150:    """Defense-in-depth: a user.platform_role outside PLATFORM_ROLES
+backend/tests/test_admin_portal_admin1.py:166:def test_portal_health_requires_platform_role():
+backend/tests/test_provider_recurring_invoices.py:183:    admin = {"id": "adm", "role": "admin", "platform_role": "billing_admin", "_privileged_session": proven_verdict(), "email": "b@example.com", "barn_id": "barn-1"}
+backend/tests/privileged_session_support.py:63:        "sid": sid, "user_id": user_id, "platform_role": user.get("platform_role"), "amr": list(amr),
+backend/tests/test_assist_ticket_linkage_p01b.py:68:SUPPORT = {"id": "fx-p-sup", "role": "horse_owner", "platform_role": "support_admin", "_privileged_session": proven_verdict(), "barn_id": "fx-b-hq",
+backend/tests/test_admin_portal_admin7a2.py:126:    # Locked founder decision 3: settings is super_admin +
+backend/tests/test_admin_portal_admin7a2.py:128:    assert SETTINGS_READ_ROLES == {"super_admin", "platform_admin"}
+backend/tests/test_admin_portal_admin7a2.py:256:        "super_admin", "platform_admin", "support_admin",
+backend/tests/test_admin_portal_admin7a2.py:271:        "super_admin", "platform_admin", "support_admin", "billing_admin",
+backend/tests/test_admin_portal_admin7a2.py:290:        "super_admin", "platform_admin", "support_admin", "read_only_auditor",
+backend/tests/test_support_feedback_intake.py:62:def _promote(db, user_id: str, platform_role: str):
+backend/tests/test_support_feedback_intake.py:63:    db.users.update_one({"id": user_id}, {"$set": {"platform_role": platform_role}})
+backend/tests/test_admin_8_seed_scripts.py:11:     granted platform_role.
+backend/tests/test_admin_8_seed_scripts.py:55:        "platform_role": "platform_admin",
+backend/tests/test_admin_8_seed_scripts.py:61:        "platform_role": "billing_admin",
+backend/tests/test_admin_8_seed_scripts.py:67:        "platform_role": "super_admin",
+backend/tests/test_admin_8_seed_scripts.py:73:        "platform_role": "super_admin",
+backend/tests/test_admin_8_seed_scripts.py:169:    must PROMOTE (update platform_role) and never create a 2nd row.
+backend/tests/test_admin_8_seed_scripts.py:172:    # Pick the charlie@ entry (super_admin in the test roster).
+backend/tests/test_admin_8_seed_scripts.py:181:        "platform_role": None,           # no role yet → not a "diff", a promotion
+backend/tests/test_admin_8_seed_scripts.py:192:        assert promoted["platform_role"] == "super_admin"
+backend/tests/test_admin_8_seed_scripts.py:203:    """Codex round-1 P1: existing user with a DIFFERENT platform_role
+backend/tests/test_admin_8_seed_scripts.py:206:    email = "delta@admin8-test.local"  # target role in roster = super_admin
+backend/tests/test_admin_8_seed_scripts.py:214:        "platform_role": "billing_admin",  # DIFFERS from target super_admin
+backend/tests/test_admin_8_seed_scripts.py:224:        assert after["platform_role"] == "billing_admin", (
+backend/tests/test_admin_8_seed_scripts.py:225:            "platform_role must NOT be overwritten without --force-role-change"
+backend/tests/test_admin_8_seed_scripts.py:237:        assert after2["platform_role"] == "super_admin", (
+backend/tests/test_admin_8_seed_scripts.py:238:            "--force-role-change must overwrite the existing platform_role"
+backend/tests/test_admin_8_seed_scripts.py:396:# 5 + 6 — demo seed creates expected data + no platform_role.
+backend/tests/test_admin_8_seed_scripts.py:415:        # *** CRITICAL: no platform_role on the demo user.
+backend/tests/test_admin_8_seed_scripts.py:416:        assert not user.get("platform_role"), (
+backend/tests/test_admin_8_seed_scripts.py:417:            f"demo user must NOT have a platform_role; got "
+backend/tests/test_admin_8_seed_scripts.py:418:            f"{user.get('platform_role')!r}"
+backend/tests/test_admin_8_seed_scripts.py:483:        assert not extra.get("platform_role"), (
+backend/tests/test_admin_8_seed_scripts.py:529:    """Demo user has no platform_role → /api/admin/portal/me must 403."""
+backend/tests/test_onboarding_recovery_commands.py:269:            user.update(barn_id="setup-barn", role="horse_owner", platform_role="super_admin")
+backend/tests/test_admin_portal_admin6.py:75:def _promote(db, user_id: str, platform_role: str):
+backend/tests/test_admin_portal_admin6.py:76:    db.users.update_one({"id": user_id}, {"$set": {"platform_role": platform_role}})
+backend/tests/test_admin_portal_admin6.py:140:ALL_PLATFORM_ROLES = (
+backend/tests/test_admin_portal_admin6.py:141:    "super_admin", "platform_admin", "support_admin",
+backend/tests/test_admin_portal_admin6.py:146:@pytest.mark.parametrize("platform_role", ALL_PLATFORM_ROLES)
+backend/tests/test_admin_portal_admin6.py:147:def test_audit_logs_visible_to_every_platform_role(db, platform_role):
+backend/tests/test_admin_portal_admin6.py:148:    s = _admin_session(db, platform_role)
+backend/tests/test_admin_portal_admin6.py:152:        f"{platform_role} got {r.status_code}: {r.text}"
+backend/tests/test_admin_portal_admin6.py:156:@pytest.mark.parametrize("platform_role", ["super_admin", "platform_admin", "support_admin"])
+backend/tests/test_admin_portal_admin6.py:157:def test_support_visible_to_support_roles(db, platform_role):
+backend/tests/test_admin_portal_admin6.py:158:    s = _admin_session(db, platform_role)
+backend/tests/test_admin_portal_admin6.py:164:@pytest.mark.parametrize("platform_role", ["billing_admin", "read_only_auditor"])
+backend/tests/test_admin_portal_admin6.py:165:def test_support_blocked_for_non_support_roles(db, platform_role):
+backend/tests/test_admin_portal_admin6.py:166:    s = _admin_session(db, platform_role)
+backend/tests/test_admin_portal_admin6.py:172:@pytest.mark.parametrize("platform_role",
+backend/tests/test_admin_portal_admin6.py:173:                         ["super_admin", "platform_admin", "support_admin", "billing_admin"])
+backend/tests/test_admin_portal_admin6.py:174:def test_alerts_visible_to_alert_roles(db, platform_role):
+backend/tests/test_admin_portal_admin6.py:175:    s = _admin_session(db, platform_role)
+backend/tests/test_admin_portal_admin6.py:247:        # Resolve the planted row's admin_ref via super_admin first.
+backend/tests/test_admin_portal_admin6.py:248:        s_super = _admin_session(db, "super_admin")
+backend/tests/test_admin_portal_admin6.py:420:                        {"$set": {"platform_role": "support_admin"}})
+backend/tests/test_admin_portal_admin6.py:442:    """An assignee without a platform_role must be rejected (400)."""
+backend/tests/test_admin_portal_admin6.py:466:# billing_admin / read_only_auditor — even with platform_role set —
+backend/tests/test_admin_portal_admin6.py:469:def test_support_assign_rejects_non_support_platform_roles(db, disallowed_role):
+backend/tests/test_admin_portal_admin6.py:481:                        {"$set": {"platform_role": disallowed_role}})
+backend/tests/test_role_profile_recovery.py:66:    with pytest.raises(HTTPException): rp.authorize(user('super_admin'), context)
+backend/tests/test_role_profile_recovery.py:86:        for other in [{**author, 'id':'other'}, {**author, 'barn_id':'other'}, {**author, 'disabled':True}, {**author, 'role':'super_admin'}]:
+backend/tests/test_role_profile_recovery.py:195:    author['role']='super_admin'
+backend/tests/test_directive23_webhook_resolution.py:166:    client = _admin_client(db, {"id": "founder-1", "role": "admin", "platform_role": "super_admin", "_privileged_session": proven_verdict(), "email": "f@x"})
+backend/tests/test_directive23_webhook_resolution.py:203:    client = _admin_client(db, {"id": "founder-1", "role": "admin", "platform_role": "super_admin", "_privileged_session": proven_verdict(), "email": "f@x"})
+backend/tests/test_directive23_webhook_resolution.py:222:    client = _admin_client(db, {"id": "founder-1", "role": "admin", "platform_role": "super_admin", "_privileged_session": proven_verdict(), "email": "f@x"})
+backend/tests/test_directive23_webhook_resolution.py:245:    client = _admin_client(db, {"id": "founder-1", "role": "admin", "platform_role": "super_admin", "_privileged_session": proven_verdict(), "email": "f@x"})
+backend/tests/test_apg_p01a_staging_specimens_script.py:60:            "platform_role": "support_admin", "barn_id": "fx-hq", "full_name": "Fixture Operator",
+backend/tests/test_admin_portal_admin7a.py:64:                        {"$set": {"platform_role": plat_role}})
+backend/tests/test_admin_portal_admin7a.py:141:    "/api/admin/portal/platform-roles",  # FD-2026-09-20-28 PA-04, super_admin only
+backend/tests/test_admin_portal_admin7a.py:264:    for k in ("platform_role", "sections"):
+backend/tests/test_store_subscriptions_admin.py:38:BILLING_ADMIN = {"id": "u-billing", "role": "admin", "platform_role": "billing_admin", "_privileged_session": proven_verdict(), "email": "b@x.test"}
+backend/tests/test_store_subscriptions_admin.py:85:    client = _portal_client({"id": "u", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
+backend/tests/test_store_subscriptions_admin.py:123:    client = _portal_client({"id": "u", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
+backend/tests/test_store_subscriptions_admin.py:195:    assert PLATFORM["platform_role"] == "platform_admin"  # the role the assist routes serve
+backend/tests/test_admin_portal_admin3.py:11:  - role="admin" without platform_role STILL blocked
+backend/tests/test_admin_portal_admin3.py:14:  - platform_admin → cannot touch a super_admin target
+backend/tests/test_admin_portal_admin3.py:76:def _promote(db, user_id: str, platform_role: str):
+backend/tests/test_admin_portal_admin3.py:77:    db.users.update_one({"id": user_id}, {"$set": {"platform_role": platform_role}})
+backend/tests/test_admin_portal_admin3.py:101:def test_users_list_requires_platform_role():
+backend/tests/test_admin_portal_admin3.py:121:def test_approvals_requires_platform_role():
+backend/tests/test_admin_portal_admin3.py:127:def test_user_detail_requires_platform_role(db):
+backend/tests/test_admin_portal_admin3.py:202:    db.users.update_one({"id": s["user"]["id"]}, {"$set": {"platform_role": "platform_admin"}})
+backend/tests/test_admin_portal_admin3.py:225:    ("super_admin",       True,  True),
+backend/tests/test_admin_portal_admin3.py:273:def test_platform_admin_cannot_mutate_super_admin_target(db):
+backend/tests/test_admin_portal_admin3.py:276:    _promote(db, target["user"]["id"], "super_admin")
+backend/tests/test_admin_portal_admin3.py:284:        assert r.status_code == 403, f"platform_admin should not {action} super_admin"
+backend/tests/test_admin_portal_admin3.py:287:def test_super_admin_can_mutate_super_admin_target(db):
+backend/tests/test_admin_portal_admin3.py:288:    actor = _admin_session(db, "super_admin")
+backend/tests/test_admin_portal_admin3.py:290:    _promote(db, target["user"]["id"], "super_admin")
+backend/tests/test_admin_portal_admin3.py:295:    # super_admin acting on another super_admin is allowed.
+backend/tests/test_retention_job.py:41:SUPER = {"id": "u-super", "email": "founder@example.com", "role": "admin", "platform_role": "super_admin", "_privileged_session": proven_verdict()}
+backend/tests/test_retention_job.py:42:PLATFORM = {"id": "u-platform", "email": "ops@example.com", "role": "admin", "platform_role": "platform_admin", "_privileged_session": proven_verdict()}
+backend/tests/test_retention_job.py:43:SUPPORT = {"id": "u-support", "email": "help@example.com", "role": "admin", "platform_role": "support_admin", "_privileged_session": proven_verdict()}
+backend/tests/test_retention_job.py:44:AUDITOR = {"id": "u-auditor", "email": "audit@example.com", "role": "admin", "platform_role": "read_only_auditor", "_privileged_session": proven_verdict()}
+backend/tests/test_retention_job.py:380:def test_hold_routes_place_by_three_roles_and_lift_by_super_admin_only(monkeypatch):
+backend/tests/test_retention_job.py:446:    for needle in ("Dry run is the default", "Legal holds", "super_admin", "retention.purged",
+backend/tests/test_barn_joining_fd44.py:203:        {"id": "u-super", "role": "horse_owner", "barn_id": "primary", "platform_role": "super_admin", "_privileged_session": proven_verdict(), "email": "s@x.test"},
+backend/tests/test_barn_joining_fd44.py:220:    assert next(m for m in report["moved"] if m["user_id"] == "u-super")["platform_role"] == "super_admin"
+backend/tests/test_barn_joining_fd44.py:234:    assert _user(db, "u-super")["platform_role"] == "super_admin"  # the platform role is untouched
+backend/tests/test_ai_assignment_boundaries.py:112:    ({'assigned_user_id': None, 'assigned_role': 'super_admin'}, 422),
+backend/tests/test_ai_assignment_boundaries.py:113:    ({'assigned_user_id': 'target', 'assigned_role': 'super_admin'}, 422),
+backend/tests/test_build_next_13c_rider_intake_shell.py:153:        "platform_role": "super_admin", "_privileged_session": proven_verdict(),
+backend/tests/test_build_next_13c_rider_intake_shell.py:165:    assert "platform_role" not in body
+backend/tests/test_trainer_billing_packages.py:1481:    row = {"id": "admin-1", "role": "admin", "platform_role": "billing_admin", "_privileged_session": proven_verdict(), "email": "billing@example.com"}
+backend/tests/test_build_next_13e_owner_intake_shell.py:164:        "platform_role": "super_admin", "_privileged_session": proven_verdict(),
+backend/tests/test_build_next_13e_owner_intake_shell.py:178:    for forbidden in ["barn_id", "platform_role", "stripe_customer_id", "subscription_status"]:
+backend/tests/test_store_subscriptions_lifecycle.py:136:    client = _admin_client({"id": "u", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
+backend/tests/test_admin_portal_observed_vs_zero_p01g.py:51:PLATFORM = {"id": "es-platform", "role": "horse_owner", "platform_role": "platform_admin", "_privileged_session": proven_verdict(), "barn_id": "hq",
+backend/tests/test_equinesync_admin_console.py:56:SUPPORT = {"id": "es-support", "role": "horse_owner", "platform_role": "support_admin", "_privileged_session": proven_verdict(), "barn_id": "barn-1",
+backend/tests/test_equinesync_admin_console.py:58:PLATFORM = {**SUPPORT, "id": "es-platform", "platform_role": "platform_admin", "_privileged_session": proven_verdict(), "email": "p@equinesync.test"}
+backend/tests/test_equinesync_admin_console.py:59:SUPER = {**SUPPORT, "id": "es-super", "platform_role": "super_admin", "_privileged_session": proven_verdict(), "email": "s@equinesync.test"}
+backend/tests/test_equinesync_admin_console.py:60:AUDITOR = {**SUPPORT, "id": "es-auditor", "platform_role": "read_only_auditor", "_privileged_session": proven_verdict(), "email": "a@equinesync.test"}
+backend/tests/test_equinesync_admin_console.py:61:BILLING = {**SUPPORT, "id": "es-billing", "platform_role": "billing_admin", "_privileged_session": proven_verdict(), "email": "b@equinesync.test"}
+backend/tests/test_equinesync_admin_console.py:152:def test_assist_reads_need_a_platform_role_and_a_reason_and_are_audited(_quiet_audit):
+backend/tests/test_equinesync_admin_console.py:176:        assert r.status_code == 200, (who["platform_role"], r.text)
+backend/tests/test_equinesync_admin_console.py:184:    assert entry["metadata"]["operator_platform_role"] == "support_admin"
+backend/tests/test_equinesync_admin_console.py:306:    assert 'assist:        ["super_admin", "platform_admin", "support_admin"]' in perms
+backend/tests/test_fcm_push_notifications.py:240:    # A7: the founder is a horse_owner by barn role and super_admin by platform
+backend/tests/test_fcm_push_notifications.py:242:    founder = _client(db, {"id": "u-founder", "role": "horse_owner", "platform_role": "super_admin", "_privileged_session": proven_verdict(), "barn_id": "barn-1"})
+backend/tests/test_build_next_13i_staff_intake_shell.py:128:        "platform_role": "super_admin", "_privileged_session": proven_verdict(),
+backend/tests/test_build_next_13i_staff_intake_shell.py:150:        "platform_role",
+backend/tests/test_build_next_13h_manager_intake_shell.py:178:        "platform_role": "super_admin", "_privileged_session": proven_verdict(),
+backend/tests/test_build_next_13h_manager_intake_shell.py:197:        "platform_role",
+backend/tests/test_apg_staging_operator_verify.py:126:    def __init__(self, platform_role=None, user_id=UID, other_tokens=0):
+backend/tests/test_apg_staging_operator_verify.py:127:        self.users = _Coll([{"id": user_id, "email": EMAIL, "platform_role": platform_role}])
+backend/tests/test_apg_staging_operator_verify.py:154:        self.user = {"id": UID, "email": EMAIL, "platform_role": None} if user is None else user
+backend/tests/test_apg_staging_operator_verify.py:285:    {"user": {"id": UID, "email": EMAIL, "platform_role": "support_admin"}},
+backend/tests/test_apg_staging_operator_verify.py:404:            db.users.rows[0]["platform_role"] = "support_admin"
+backend/tests/test_apg_staging_operator_verify.py:406:    assert r["code"] == 1 and _check(r["summary"], "after_no_platform_role")["result"] == "FAIL"
+backend/tests/test_apg_staging_operator_verify.py:486:    r = run(FakeDB(platform_role="support_admin"), capsys=capsys)
+backend/tests/test_apg_staging_operator_verify.py:796:    http.user = {"id": UID, "email": EMAIL, "platform_role": None, "note": json.dumps(PASSWORD) + repr(RENDER_KEY)}
+backend/tests/test_admin_portal_admin2.py:71:def _promote(db, user_id: str, platform_role: str):
+backend/tests/test_admin_portal_admin2.py:72:    db.users.update_one({"id": user_id}, {"$set": {"platform_role": platform_role}})
+backend/tests/test_admin_portal_admin2.py:87:def test_kpis_requires_platform_role():
+backend/tests/test_admin_portal_admin2.py:214:def test_subscription_health_requires_platform_role():
+backend/tests/test_admin_portal_admin2.py:317:def test_activity_feed_requires_platform_role():
+backend/tests/test_admin_audit_durability_p01e.py:32:               ``require_platform_role`` denials are not double-recorded.
+backend/tests/test_admin_audit_durability_p01e.py:97:SA = {"id": "es-sa", "role": "horse_owner", "platform_role": "super_admin", "_privileged_session": proven_verdict(), "barn_id": "hq",
+backend/tests/test_admin_audit_durability_p01e.py:99:PA = {**SA, "id": "es-pa", "platform_role": "platform_admin", "_privileged_session": proven_verdict(), "email": "pa@equinesync.test"}
+backend/tests/test_admin_audit_durability_p01e.py:100:SUP = {**SA, "id": "es-sup", "platform_role": "support_admin", "_privileged_session": proven_verdict(), "email": "sup@equinesync.test"}
+backend/tests/test_admin_audit_durability_p01e.py:101:AUD = {**SA, "id": "es-aud", "platform_role": "read_only_auditor", "_privileged_session": proven_verdict(), "email": "aud@equinesync.test"}
+backend/tests/test_admin_audit_durability_p01e.py:460:def test_ad16_require_platform_role_denials_are_not_double_recorded(store):
+backend/tests/test_admin_audit_durability_p01e.py:464:    # require_platform_role schedules its own row (fire-and-forget); the route class must not add another
+backend/tests/test_admin_audit_durability_p01e.py:890:        user = {"id": "review-operator", "barn_id": "review-barn", "role": "horse_owner", "platform_role": "super_admin", "_privileged_session": proven_verdict()}
+backend/tests/test_admin_audit_durability_p01e.py:1310:        user = {"id": "review-operator", "barn_id": "review-barn", "role": "horse_owner", "platform_role": "super_admin", "_privileged_session": proven_verdict()}
+backend/tests/test_admin_audit_durability_p01e.py:2077:        user = {"id": "review-operator", "barn_id": "review-barn", "role": "horse_owner", "platform_role": "super_admin", "_privileged_session": proven_verdict()}
+backend/tests/test_role_scoping_audit_batch1.py:36:SUPER = {**BARN_ADMIN, "id": "plat-1", "platform_role": "super_admin", "_privileged_session": proven_verdict()}
+backend/tests/test_role_scoping_audit_batch1.py:37:BILLING = {**BARN_ADMIN, "id": "plat-2", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}
+backend/tests/test_role_scoping_audit_batch1.py:38:SUPPORT = {**BARN_ADMIN, "id": "plat-3", "platform_role": "support_admin", "_privileged_session": proven_verdict()}
+backend/tests/test_role_scoping_audit_batch1.py:110:def test_tenant_reset_is_the_super_admins_and_is_refused_in_production(monkeypatch):
+backend/tests/test_role_scoping_audit_batch1.py:222:def test_the_legacy_admin_pages_redirect_and_the_reset_panel_is_the_super_admins():
+backend/tests/test_role_scoping_audit_batch1.py:228:    assert 'user?.platform_role === "super_admin" && (' in settings
+backend/tests/test_build_next_13d_guardian_minor_intake.py:165:        "platform_role": "super_admin", "_privileged_session": proven_verdict(),
+backend/tests/test_build_next_13d_guardian_minor_intake.py:180:    assert "platform_role" not in body
+backend/tests/test_private_attachments_custody.py:53:        actor['id']='founder';actor['platform_role']='super_admin';assert (await c.get(path+'/export')).status_code==404
+backend/tests/test_private_attachments_custody.py:113:        actor['platform_role']='super_admin'
+backend/tests/test_private_attachments_custody.py:123:        actor.pop('platform_role');assert (await c.get('/api/admin/retention/recovery/proposals')).status_code==403
+backend/tests/test_private_attachments_custody.py:215:        actor['platform_role']='super_admin'
+backend/tests/test_private_attachments_custody.py:234:        actor.pop('platform_role')
+backend/tests/test_sms_notifications.py:89:        return dict(user or {"id": "founder-1", "role": "admin", "platform_role": "platform_admin", "_privileged_session": proven_verdict(), "barn_id": "barn-1"})
+backend/tests/test_build_next_3b_account_context.py:206:def test_platform_role_is_reported_but_not_converted_to_membership():
+backend/tests/test_build_next_3b_account_context.py:214:            "platform_role": "super_admin", "_privileged_session": proven_verdict(),
+backend/tests/test_build_next_3b_account_context.py:218:    assert body["platform_role"] == "super_admin"
+backend/tests/test_platform_role_isolation.py:4:sets, accepts or copies ``platform_role``; the only path is
+backend/tests/test_platform_role_isolation.py:8:PA-04: the holders page is readable by ``super_admin`` only.
+backend/tests/test_platform_role_isolation.py:36:from core.permissions import PLATFORM_ROLES  # noqa: E402
+backend/tests/test_platform_role_isolation.py:72:def test_public_sign_up_ignores_a_platform_role_in_the_request():
+backend/tests/test_platform_role_isolation.py:76:        **signup_fields("horse_owner"), "platform_role": "super_admin", "_privileged_session": proven_verdict(),
+backend/tests/test_platform_role_isolation.py:81:        "platform_role": "platform_admin", "_privileged_session": proven_verdict(),
+backend/tests/test_platform_role_isolation.py:86:        assert "platform_role" not in row, row
+backend/tests/test_platform_role_isolation.py:87:    assert "platform_role" not in r.text and "platform_role" not in r2.text
+backend/tests/test_platform_role_isolation.py:92:def test_no_route_sets_accepts_or_copies_platform_role():
+backend/tests/test_platform_role_isolation.py:97:            if "platform_role" not in line:
+backend/tests/test_platform_role_isolation.py:99:            if re.match(r"\s*platform_role\s*:\s*(Optional|str|Any)", line):
+backend/tests/test_platform_role_isolation.py:103:            m = re.search(r"(\w+)\[\"platform_role\"\]\s*=", line)
+backend/tests/test_platform_role_isolation.py:106:            if re.search(r"platform_role.*\b(body|payload)\.", line) or re.search(r"\b(body|payload)\.platform_role", line):
+backend/tests/test_platform_role_isolation.py:113:    assert 'update_doc["platform_role"] = target_role' in script
+backend/tests/test_platform_role_isolation.py:114:    assert '"$unset": {"platform_role": ""}' in script
+backend/tests/test_platform_role_isolation.py:115:    assert '"action": "admin.platform_role.bootstrap"' in script
+backend/tests/test_platform_role_isolation.py:130:            if re.search(r'\["platform_role"\]\s*=', line) and "mongo_q[" not in line:
+backend/tests/test_platform_role_isolation.py:144:    assert "none" in proc.stderr and "super_admin" in proc.stderr
+backend/tests/test_platform_role_isolation.py:149:def test_a_barn_admin_without_a_platform_role_is_refused_by_the_portal_with_an_audit_denial(monkeypatch):
+backend/tests/test_platform_role_isolation.py:166:        {"id": "founder", "email": "founder@equine-sync.com", "full_name": "Founder", "platform_role": "super_admin", "_privileged_session": proven_verdict(),
+backend/tests/test_platform_role_isolation.py:167:         "platform_role_updated_at": "2026-09-18T07:00:00+00:00", "role": "admin", "barn_id": "primary",
+backend/tests/test_platform_role_isolation.py:169:        {"id": "emp-1", "email": "support@equine-sync.com", "full_name": "Emp", "platform_role": "support_admin", "_privileged_session": proven_verdict(),
+backend/tests/test_platform_role_isolation.py:172:        {"id": "old", "email": "former@equine-sync.com", "role": "rider", "platform_role": None},
+backend/tests/test_platform_role_isolation.py:174:    db.audit_log.rows.append({"ts": "2026-09-18T07:00:00+00:00", "action": "admin.platform_role.bootstrap",
+backend/tests/test_platform_role_isolation.py:176:                              "metadata": {"previous_platform_role": "(none)", "new_platform_role": "super_admin"}})
+backend/tests/test_platform_role_isolation.py:180:def test_the_holders_page_lists_platform_roles_for_super_admin_and_the_auditor(monkeypatch):
+backend/tests/test_platform_role_isolation.py:189:    assert founder["platform_role"] == "super_admin" and founder["set_by"] == "(cli)"
+backend/tests/test_platform_role_isolation.py:194:    assert any(rec["action"] == "admin.platform_roles.listed" for rec in seen["records"])
+backend/tests/test_platform_role_isolation.py:196:    r_aud = _portal_client(db, {**db.users.rows[1], "platform_role": "read_only_auditor", "_privileged_session": proven_verdict()}).get("/api/admin/portal/platform-roles")
+backend/tests/test_platform_role_isolation.py:198:    for role in sorted(PLATFORM_ROLES - {"super_admin", "read_only_auditor"}):
+backend/tests/test_platform_role_isolation.py:199:        r2 = _portal_client(db, {**db.users.rows[1], "platform_role": role}).get("/api/admin/portal/platform-roles")
+backend/tests/test_platform_role_isolation.py:203:def test_section_maps_and_sidebar_carry_the_page_for_super_admin_and_the_auditor():
+backend/tests/test_platform_role_isolation.py:204:    assert SECTION_CAPABILITIES["platform_roles"] == ["super_admin", "read_only_auditor"]
+backend/tests/test_platform_role_isolation.py:207:    assert 'platform_roles: ["super_admin", "read_only_auditor"]' in perms
+backend/tests/test_platform_role_isolation.py:209:    assert 'key: "platform_roles"' in sidebar and '"/admin/portal/platform-roles"' in sidebar
+backend/tests/test_platform_role_isolation.py:219:    "backend/tests/test_platform_role_isolation.py",
+backend/tests/test_admin_editor_recovery.py:23:        user={'id':'operator','barn_id':'own','role':'admin','platform_role':'super_admin'}
+backend/tests/test_admin_editor_recovery.py:33:            user.pop('platform_role');assert (await c.get('/editor-sources/admin_facility_editor',params={'subject_id':'target'})).status_code==403
+backend/tests/test_admin_editor_recovery.py:42:        user={'id':'support','barn_id':'own','platform_role':'support_admin'};await db.users.insert_one(dict(user))
+backend/tests/test_admin_editor_recovery.py:51:            await db.users.update_one({'id':'support'},{'$set':{'platform_role':'billing_admin'}})
+backend/tests/test_admin_editor_recovery.py:60:        user={'id':'operator','barn_id':'own','platform_role':'super_admin'};await db.users.insert_one(dict(user));await db.barns.insert_one({'id':'target','name':'Before'})
+backend/tests/test_admin_editor_recovery.py:81:        user={'id':'operator','barn_id':'own','platform_role':'super_admin'}
+backend/tests/test_admin_editor_recovery.py:99:        user={'id':'support','barn_id':'own','platform_role':'support_admin'};await db.users.insert_one(dict(user))
+backend/tests/test_admin_editor_recovery.py:137:        user={'id':'operator','barn_id':'own','platform_role':'super_admin'}

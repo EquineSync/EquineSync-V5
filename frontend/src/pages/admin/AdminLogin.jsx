@@ -6,11 +6,17 @@
  * (ADM-003 part 1): when the account has a second factor the page asks for
  * the code and completes the challenge; after sign-in it honours a safe
  * internal `?redirect=` (the path AdminLayout sends when an unauthenticated
- * visit is bounced here). This page never creates a remembered device; a
- * device token saved by the customer sign-in is still forwarded by the shared
- * AuthContext.login and the server may accept it. Whether a platform role
- * must have MFA enrolled, may skip the code, and any step-up policy, are
- * P01-D / decision D-03, not this page.
+ * visit is bounced here). This page never creates a remembered device.
+ * Since P01-D (decision D-03) the server ignores a saved device token for a
+ * platform-role account and always challenges; the earlier note that the
+ * server "may accept" a forwarded device token is historical.
+ *
+ * P01-D (R-465-05): a signed-in platform user whose privileged session the
+ * server refused (`user.privileged_session.ok === false`: expired, revoked,
+ * unproven or not yet enrolled) is NOT bounced back to the portal. This page
+ * shows the credential form with the reason; submitting it first ends the
+ * refused sign-in through AuthContext.logout, then signs in with password
+ * and code, so the new session is the one that holds the proof.
  *
  * Access rule unchanged: a signed-in user without a valid platform_role
  * sees AdminForbidden here, whatever the redirect says.
@@ -47,8 +53,18 @@ function errorMessage(err) {
   return "Sign in failed";
 }
 
+const REFUSED_TEXT = {
+  enrolment_required: "This account must enrol an authenticator app before it can use the admin portal.",
+  expired_idle: "Your admin session expired after 30 minutes without activity.",
+  expired_absolute: "Your admin session reached its 12-hour limit.",
+  revoked: "Your admin session has ended.",
+  mfa_not_proven: "Your current sign-in did not complete the second factor.",
+  no_session: "Your current sign-in has no admin session.",
+  no_verdict: "Your current sign-in has no admin session.",
+};
+
 export default function AdminLogin() {
-  const { login, verifyMfa, user, loading: authLoading } = useAuth();
+  const { login, verifyMfa, logout, user, loading: authLoading } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const target = useMemo(
@@ -62,12 +78,18 @@ export default function AdminLogin() {
   const [err, setErr] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  // Already authenticated with a valid platform_role → go where the visit was headed.
+  // The server's verdict on the current sign-in, as /auth/me or the sign-in
+  // response reported it. A refused verdict keeps the form on screen.
+  const refusedCode = user && isPlatformAdmin(user) && user.privileged_session && user.privileged_session.ok === false
+    ? (user.privileged_session.code || "no_session") : null;
+
+  // Already authenticated with a valid platform_role on an ok (or unreported)
+  // privileged session → go where the visit was headed.
   useEffect(() => {
-    if (!authLoading && user && isPlatformAdmin(user)) {
+    if (!authLoading && user && isPlatformAdmin(user) && !refusedCode) {
       navigate(target, { replace: true });
     }
-  }, [authLoading, user, navigate, target]);
+  }, [authLoading, user, navigate, target, refusedCode]);
 
   // Authenticated but not platform → show forbidden right here so
   // they understand exactly why this entry point isn't open to them.
@@ -102,13 +124,22 @@ export default function AdminLogin() {
     try {
       if (mfa) {
         // Second step. This page never creates a remembered device (it passes
-        // remember_device=false). It does not prevent the shared AuthContext.login
-        // from forwarding a device token saved by the customer sign-in, which the
-        // server may accept in place of a code; whether a platform role may skip
-        // the code at all is policy (D-03 / P01-D), not decided here.
+        // remember_device=false); the server never accepts one for a platform
+        // role (D-03 (2)).
         const u = await verifyMfa(mfa.challenge, code.trim(), false);
         finish(u);
         return;
+      }
+      if (refusedCode) {
+        // End the refused sign-in first (refresh token and privileged session
+        // revoked server-side), so the sign-in below is a fresh session. A
+        // logout the dirty-work guard refuses keeps the form up with the reason.
+        const ended = await logout();
+        if (ended === false) {
+          setErr("The current sign-in could not be ended yet. Finish or save what you were doing, then try again.");
+          setSubmitting(false);
+          return;
+        }
       }
       const u = await login(email, password);
       if (u?.mfa_required) {
@@ -166,6 +197,13 @@ export default function AdminLogin() {
           data-testid="admin-login-form"
           className="rounded-2xl bg-equinesync-slate/40 backdrop-blur p-6 border border-white/5 space-y-4"
         >
+          {refusedCode && !mfa && (
+            <div role="status" data-testid="admin-login-reauth" data-code={refusedCode}
+                 className="rounded-lg border border-equinesync-lilac/30 bg-equinesync-graphite/40 px-3.5 py-3 text-[13px] text-equinesync-frost/80">
+              {REFUSED_TEXT[refusedCode] || "Your current sign-in cannot use the admin portal."} Sign in again with your
+              password and a code from your authenticator app; the current sign-in ends when you do.
+            </div>
+          )}
           {!mfa && (
             <>
               <div>

@@ -9,10 +9,13 @@ Authority: decision D-03, accepted with amendments by the Founder on 15 Oct 2026
   build order (P01-E → P01-F → P01-D → P01-E2 → P01-H). Started 19 Oct 2026 on
   the Founder's instruction of 19 Oct ("P01-D is next, under the accepted
   D-03 policy", six bullets) on a branch from main 65b550e (the #464 merge).
-Status: BUILT 19 Oct 2026; awaiting Codex technical review; auto-merge off.
-  Not Founder acceptance, not ADM-003 completion, not APG-01 closure, not a
-  staging or production action. Packet row: APG-00_FIXTURES.md §3 (P01-D,
-  medium / high).
+Status: BUILT 19 Oct 2026 (bddc715); Codex REWORK R-465-01..08 (review of
+  bddc715, pack stored under reviews/codex_pr465_rework_bddc715_2026-10-19/)
+  applied the same day on the branch; awaiting Codex review of the new head;
+  auto-merge off. Not Founder acceptance, not ADM-003 completion, not APG-01
+  closure, not a staging or production action. Packet row:
+  APG-00_FIXTURES.md §3 (P01-D, medium / high). Dispositions: section
+  "Codex R-465 rework" at the end of this packet.
 
 Problem (APG-00 S9 / F-06-12 second half; ADM-003 acceptance):
   Before this packet a platform role was sufficient: a password sign-in
@@ -50,13 +53,47 @@ D-03 as accepted (1)–(6) → what this packet does:
       the admin shell's health poll (/admin/portal/health) is excluded from
       activity. Ordinary access on the same token is unchanged by expiry.
   (4) 10-minute step-up, bound to user and session. POST /auth/mfa/step-up
-      re-verifies a code (or consumes a recovery code) for the current
-      session and records step_up_at on its row; a sign-in with a strong
-      factor is itself a step-up. enforce_step_up refuses (step_up_required)
-      unless step_up_at is within 10 minutes on this session. Applied to the
-      sensitive / critical set: every FAIL_CLOSED_ACTION of D-08 (money,
-      messaging, critical: 16 handlers incl. the two editor aliases through
-      their wrapped handlers), the care-reminders run, plus (5) below.
+      re-verifies a code (or consumes a recovery code by one atomic,
+      acknowledged removal) for the current session and records step_up_at
+      on its row; a sign-in with a strong factor is itself a step-up.
+      enforce_step_up refuses (step_up_required) unless step_up_at is within
+      10 minutes on this session. The inventory it applies to is ONE named
+      set, core/privileged_session.STEP_UP_ACTIONS (38 routes) plus
+      STEP_UP_ON_APPLY_ACTIONS (2 apply-only routes), by class:
+        money (7): the five D-08 money actions, the dunning tick, the
+          reconcile of an uncertain operation;
+        messaging (4): email pass, care-reminders run, KYC reminders run,
+          provider-invoices run (materialises invoices and sends reminders);
+        critical (6): tenant reset, legal hold place / lift, user suspend,
+          facility disable, POST /api/seed (destructive maintenance);
+        access change (7): user approve / reject / reactivate, facility
+          re-enable, grant-facility-access, review-queue approve / reject;
+        financial policy (4): provider and practice fee tier, barn platform
+          fee, KYC eligibility override;
+        financial repair (4): generic resync, subscription resync,
+          trainer-package resync, payouts backfill;
+        aliases (6): the editor-command aliases of approve / reject / suspend
+          / reactivate / disable / re-enable (the alias calls the wrapped
+          handler, and the central check matches the alias path);
+        apply-only (2): retention run and recovery rewrap step up on an
+          apply run, never on a dry run (their handlers decide from the body).
+      Sources of the set: the D-08 fail-closed actions, every D-08a
+      fail-closed action whose Founder note names the D-03 step-up, the
+      financial-repair routes Codex named (R-465-01), the facility-access
+      grant and the review-queue decisions. Not in the set, on purpose:
+      administrative mutations D-08a classes without a step-up note (support
+      status / assign / notes, facility profile edit, request-info, webhook
+      event note, KYC review record) and the push-proof self-send (verdict
+      only, below). Two layers enforce it: every inventory handler calls
+      enforce_step_up before its first effect, and `enforce` itself (every
+      platform gate) refuses a stale step-up on an inventory route, decided
+      from the request's method and path when the verdict was evaluated, so
+      an alias or shared entry point is covered where a handler was missed.
+      PD-18 guards both layers by source; PD-19 proves the whole set
+      behaviourally: a stale step-up is refused with zero database effects
+      (only the denial row may be written), a bare token is refused, a fresh
+      step-up passes the gate, dry runs do not step up, the alias is refused
+      like its handler.
   (5) MFA replacement and recovery protected like portal access; the
       restricted recovery path kept. For a platform-role account, re-enrolling
       (/auth/mfa/enroll + /confirm while enabled) and turning the factor off
@@ -65,12 +102,32 @@ D-03 as accepted (1)–(6) → what this packet does:
       open to the signed-in account. Recovery: a vault-held recovery code
       signs in with a privileged session (amr recovery) and counts as the
       step-up, so the factor can be replaced within 10 minutes; when no code
-      is left, scripts/reset_platform_mfa.py (dry run, then --apply; refuses
-      customers and un-enrolled accounts; clears the factor, ends every
-      session, writes one audit row auth.mfa.reset_by_operator; prints no
-      secret) followed by password sign-in → enrolment → sign-in with a code.
-      Runbook: docs/admin_portal/PLATFORM_MFA_RECOVERY_RUNBOOK.md (A and B);
-      both paths tested end to end (PD-12, PD-13, PD-14).
+      is left, backend/scripts/reset_platform_mfa.py (run as
+      `cd backend && python -m scripts.reset_platform_mfa`; dry run, then
+      --apply). The reset is one recorded operation (collection
+      platform_mfa_resets, intent written first): one acknowledged write
+      clears the factor, bumps session_version and stamps session_barrier_at
+      on the account; from that stamp the verdict refuses every session that
+      began earlier (revoked) and /auth/refresh refuses every refresh token
+      issued earlier, whether or not the per-row revocations that follow
+      ever land; then the pre-barrier refresh tokens and sessions are revoked,
+      one audit row auth.mfa.reset_by_operator (id derived from the operation
+      id) is written, and every outcome is read back before DONE. Any failure
+      or lost acknowledgement leaves the operation recorded as incomplete
+      (exit 6); re-running the same command resumes it, recognises a landed
+      write by the operation id it carries (never repeats it, never reads a
+      failed acknowledgement as "not written") and finishes the remaining
+      steps; nothing is printed or stored but facts. Recovery codes: one
+      atomic conditional claim (core/mfa.claim_recovery, bound to the
+      factor generation) shared by sign-in, step-up and turn-off, so a code
+      is consumed exactly once and never restored by a concurrent request;
+      an unknown storage outcome grants nothing (503). The replacement path
+      exists on the real settings surface: MfaCard's "Replace authenticator"
+      (step-up prompt inline when the server asks; the old factor and codes
+      work until confirmation). Runbook:
+      docs/admin_portal/PLATFORM_MFA_RECOVERY_RUNBOOK.md (A: vault code →
+      replace from Account; B: operator reset); tested end to end (PD-12,
+      PD-13, PD-14, PD-21, PD-22, PD-22b, PD-23, MfaCard.test.jsx).
   (6) Ordinary customer access unchanged; every privileged endpoint covered,
       including outside /admin/portal. Customers never carry a verdict, keep
       their remembered devices and their self-service factor settings
@@ -90,17 +147,36 @@ D-03 as accepted (1)–(6) → what this packet does:
           minor-contact restrictions admin branch, the live founder-proof
           checkout branch; core/tenancy's facility-gate bypass and
           core/account_route_context's disabled-facility bypass likewise.
+        - every mounted module, root-level ones included (R-465-02): the
+          notifications router's push-proof self-send has a platform branch
+          that now requires the verdict (no step-up: it sends only to the
+          caller's own registered device; named in
+          privileged_session.VERDICT_ONLY_PLATFORM_BRANCHES); PD-18 scans
+          every .py under backend/ except tests and scripts and checks every
+          module server.py imports is in the scan.
       D-02 / D-05 permission policy is untouched: no role gains or loses a
       route; the session requirement is added in front of the existing
       role checks.
+      The browser contract (R-465-06): the API exposes X-Privileged-Session
+      (and X-Request-ID) through Access-Control-Expose-Headers, so the admin
+      shell on its own origin reads the refusal code; the sign-in responses
+      (/auth/login, /auth/mfa/verify) carry the same privileged_session state
+      as /auth/me, so the shell needs no reload to learn it (PD-24).
 
 Scope (files):
-  backend/core/privileged_session.py (new): open_session, evaluate, enforce,
-    enforce_step_up, ok, touch_activity, record_step_up, revoke, revoke_all,
-    ensure_indexes; constants IDLE_MINUTES 30, ABSOLUTE_HOURS 12,
-    STEP_UP_MINUTES 10, HEADER X-Privileged-Session, REFUSALS (codes →
-    403 + message); every refusal is audited as a permission.denied row
-    (capability admin:privileged_session / admin:step_up).
+  backend/core/privileged_session.py (new): open_session, evaluate (method
+    + path → step_up_needed; the session barrier), enforce (central step-up
+    check), enforce_step_up, ok, touch_activity, record_step_up, revoke,
+    revoke_all, ensure_indexes, public_state, requires_step_up; the
+    STEP_UP_ACTIONS / STEP_UP_ON_APPLY_ACTIONS / STEP_UP_ALIASES /
+    VERDICT_ONLY_PLATFORM_BRANCHES inventory; constants IDLE_MINUTES 30,
+    ABSOLUTE_HOURS 12, STEP_UP_MINUTES 10, HEADER X-Privileged-Session,
+    BARRIER_FIELD session_barrier_at, REFUSALS (codes → 403 + message);
+    every refusal attempts a permission.denied row (capability
+    admin:privileged_session / admin:step_up) fire-and-forget: the refusal
+    never depends on the row, and a 403 is not proof the row persisted.
+  backend/core/mfa.py: claim_recovery (atomic conditional claim),
+    RecoveryClaimUnknown.
   backend/core/auth.py: create_token(session_claims); get_current_user
     attaches the verdict for platform-role holders.
   backend/routes/auth.py: create_token(session_claims); the router's own
@@ -111,26 +187,51 @@ Scope (files):
     platform roles and revoke_all on disable; refresh carries the claims;
     logout revokes the session, logout-all every session; sign-up opens a
     pwd session; /auth/me reports {ok, code, step_up_at, auth_time}.
-  backend/auth_security.py: refresh tokens store session_claims.
+  backend/auth_security.py: refresh tokens store session_claims;
+    consume_refresh_token refuses (and revokes) a token issued at or before
+    the user's session_barrier_at.
   backend/core/permissions.py: require_platform_role → enforce + touch.
   backend/core/helpers.py: _privileged_session in USER_SECRET_FIELDS (never
     serialised); backend/scripts/apg_p01a_staging_specimens.py forbidden set.
   backend/core/lifespan.py: privileged_sessions indexes at startup.
-  backend/routes/admin_billing_actions.py (8 handlers + the custom gate),
-    subscription_emails.py, admin.py, retention.py (3), admin_portal/users.py
-    (suspend), admin_portal/facilities.py (disable), provider_care_reminders.py,
-    service_provider_payments.py, trainer_billing_packages.py: step-up / enforce.
+  backend/routes/admin_billing_actions.py (15 handlers + the custom gate),
+    subscription_emails.py, admin.py (tenant reset; seed, which also calls
+    the bare current-user dependency again instead of the Request-first
+    wrapper that broke its manual credential check), retention.py (4, rewrap
+    and run on apply), admin_portal/users.py (suspend, approve, reject,
+    reactivate), admin_portal/facilities.py (disable, re-enable),
+    admin_billing.py (grant-facility-access), admin_review.py (approve,
+    reject), provider_care_reminders.py, service_provider_payments.py (run:
+    step-up), trainer_billing_packages.py (resync: step-up): step-up / enforce.
+  backend/notifications.py: the push-proof platform branch requires the verdict.
+  backend/server.py: CORS expose_headers for X-Privileged-Session.
   backend/routes/pulse.py, minor_contact_restrictions.py, subscriptions.py,
     core/tenancy.py, core/account_route_context.py: platform branches need ok.
-  scripts/reset_platform_mfa.py (new); docs/admin_portal/PLATFORM_MFA_RECOVERY_RUNBOOK.md (new).
+  backend/scripts/reset_platform_mfa.py (new; the durable, resumable
+    operation above); docs/admin_portal/PLATFORM_MFA_RECOVERY_RUNBOOK.md (new).
   frontend/src/pages/admin/AdminLayout.jsx: reads the X-Privileged-Session
     header off every refused response (interceptor installed while mounted)
     and the sign-in's own state from /auth/me; shows the enrolment panel
     (MfaCard) for enrolment_required, the StepUpDialog for step_up_required
     (code → /auth/mfa/step-up; the action is never retried by the shell), and
-    "Sign in again" (with redirect back) for the ended / unproven codes; the
-    health poll stops while a code is shown. frontend/src/pages/admin/
-    StepUpDialog.jsx (new).
+    "Sign in again" for the ended / unproven codes. "Sign in again" is a real
+    re-authentication (R-465-05): it ends the refused sign-in through
+    AuthContext.logout (server-side revocation; the dirty-work guard still
+    applies, a refused sign-out keeps the notice with the reason), after which
+    the layout's unauthenticated branch sends the person to the sign-in page
+    with the path to return to; the health poll stops while a code is shown.
+    frontend/src/pages/admin/StepUpDialog.jsx (new).
+  frontend/src/pages/admin/AdminLogin.jsx: a signed-in platform user whose
+    privileged session is refused (user.privileged_session.ok === false) is
+    not bounced to the portal; the form shows the reason and, on submit,
+    ends that sign-in (logout) before signing in with password and code.
+  frontend/src/components/MfaCard.jsx: "Replace authenticator" for an
+    enrolled account (old factor kept until confirmation, new codes once);
+    an inline step-up prompt when the server answers step_up_required (then
+    the action is repeated); a sign-in-again notice for the ended codes;
+    platform-aware copy (a platform role is never remembered; N-465-01) from
+    a `platformRole` prop the Account page and the admin shell pass (the
+    /auth/mfa response shape is pinned by test_identity_e5b and unchanged).
   backend/tests/privileged_session_support.py (new): proven_verdict() for
     fabricated platform users (the verdict the authentication layer attaches;
     sid None so no activity write) and establish_privileged_session(db, uid)
@@ -202,16 +303,86 @@ Acceptance cases → tests:
       row, pulse and portal-forbidden unchanged, no header on the 403.
     PD-17 the verdict never reaches a client (/auth/me, portal user list);
       _privileged_session is in USER_SECRET_FIELDS.
-    PD-18 source guard: the gate enforces + touches; every other platform
-      check in routes/ and core/ goes through enforce / ok / evaluate; every
-      FAIL_CLOSED_ACTION handler enforces the step-up.
-  frontend/src/pages/admin/AdminLayout.privilegedSession.test.jsx (10): ok
+    PD-18 source guard, every mounted module (root-level included, every
+      module server.py imports): the gate enforces + touches; every other
+      platform check goes through enforce / ok / evaluate; `enforce` carries
+      the central step-up check; every inventory route has exactly one
+      handler and it calls enforce_step_up; every alias maps to a covered
+      handler and is matched by the central check; the inventory is a
+      superset of D-08's fail-closed actions and of every D-08a fail-closed
+      action whose note names D-03; the verdict-only branch enforces the
+      verdict.
+    PD-19 the whole inventory through the real app: for each of the 32
+      canonical routes a stale step-up → 403 step_up_required with no
+      collection changed but the audit log; a bare token → no_session; a
+      fresh step-up passes the gate; retention run and recovery rewrap step
+      up on apply only; the reactivate alias is refused like its handler and
+      changes nothing, then succeeds after a step-up.
+    PD-20 the push-proof platform branch: bare token → no_session and no
+      provider call (stubbed transport); a proven session sends once (no
+      step-up: verdict-only); an expired session is refused; a barn admin's
+      ordinary branch is untouched.
+    PD-21 recovery claims: same code twice concurrently → exactly one; two
+      distinct codes → both consumed (five left, not six); sequential reuse
+      refused; a replaced generation's code refused; a storage error or an
+      unacknowledged write raises and grants nothing; through the API six
+      parallel step-ups with one code → one 200; sign-in and step-up racing
+      for one code → one success; after replacement old codes refused; an
+      unknown outcome → 503 with the step-up untouched; turning off with a
+      recovery code goes through the claim.
+    PD-22 partial reset (refresh revocation fails after the factor write):
+      exit 6, operation incomplete, no audit row; the old access token
+      refused (session_version), the old refresh token refused and revoked
+      at the barrier though its row was never revoked; after password
+      sign-in, re-enrolment and a code sign-in the OLD refresh token is
+      still refused (Codex's counterexample) and the never-revoked old
+      privileged row is refused by the verdict as revoked (session_barrier);
+      the dry run reports the incomplete operation; the re-run finishes it
+      without repeating the factor write (session_version bumped once), one
+      audit row keyed by the operation, pre-barrier rows revoked, the
+      post-barrier sign-in untouched; no secret in the output.
+    PD-22b each remaining failure: the factor write lands but its
+      acknowledgement is lost (recognised by the operation id, DONE, bumped
+      once); the audit write fails (incomplete, then exactly one row);
+      the session revocation fails (barrier already refuses; cleaned on
+      re-run); the operation record cannot be written (nothing changes); a
+      sign-in before the barrier refused and one after it fine; the role
+      removed under the write (exit 5, nothing written, operation refused).
+    PD-23 the documented launcher: `python -m scripts.reset_platform_mfa
+      --help` from backend/ (exit 0), the runbook names that command, a
+      synthetic dry run in a subprocess (exit 0, DRY RUN, no secret), an
+      unknown email (exit 2), no database in the environment → refused.
+    PD-24 cross-origin contract: a 403 with an Origin header carries
+      Access-Control-Expose-Headers naming X-Privileged-Session (no_session
+      and step_up_required cases); the sign-in responses report the state
+      without sid; a customer's carry nothing.
+  frontend/src/pages/admin/AdminLayout.privilegedSession.test.jsx (12): ok
     session renders the shell and installs the interceptor; enrolment panel
-    from /auth/me (no health poll); five ended / unproven codes → "Sign in
-    again" with the redirect back and the ordinary-access sentence; step-up
-    dialog over the shell, code → /auth/mfa/step-up once, "repeat the
-    action", no retry; wrong code keeps the dialog; a customer still sees
-    the forbidden page.
+    from /auth/me (no health poll; "Sign in again with a code" calls
+    logout); five ended / unproven codes → "Sign in again" is a button that
+    calls logout; a refused sign-out keeps the notice with the reason; the
+    registered interceptor turns the lower-cased exposed header into the
+    shell's signal; step-up dialog over the shell, code → /auth/mfa/step-up
+    once, "repeat the action", no retry; wrong code keeps the dialog; a
+    customer still sees the forbidden page.
+  frontend/src/pages/admin/AdminReauth.integration.test.jsx (9): real
+    AuthProvider + AdminLayout + AdminLogin under a real router, API mocked
+    with the documented shapes: for each ended / unproven code, "Sign in
+    again" posts /auth/logout with the refresh token, clears the tokens, the
+    credential form appears, password + code sign in (POST login, verify)
+    and the portal renders the page the visit was headed to with the new
+    tokens; first enrolment (enrolment_required → mfa_not_proven) the same;
+    opening the login page directly with a refused session shows the form
+    (no bounce) and ends that session before signing in; an ok session is
+    untouched (no POST at all).
+  frontend/src/pages/admin/AdminLogin.test.jsx (+7): five refused codes show
+    the form with the reason, submit orders logout → login → verify →
+    redirect; a refused sign-out keeps the form; an ok session still bounces.
+  frontend/src/components/MfaCard.test.jsx (+3): platform account replaces
+    the authenticator (step-up prompt, code, new secret, "old app keeps
+    working until you confirm", new codes); an ended sign-in gets the
+    sign-in-again notice; a customer reads the remembered-device copy and
+    replaces without a step-up.
 
 Limitations recorded:
   F-P01D-1 First enrolment of a never-enrolled platform-role account is
@@ -229,4 +400,46 @@ Limitations recorded:
   F-P01D-5 The live-API admin suites (never run in CI) assume a seeded
     database with a `primary` barn; two admin3 / admin4 cases fail locally on
     this database for that reason, before and after this packet.
+  F-P01D-6 Denial rows are best effort (N-465-02). Every refusal of the
+    privileged-session gate attempts a permission.denied row through
+    core.audit.record_denial, which schedules the write and swallows its
+    failure; PD-1 and PD-9 observe a row landed on the local database, which
+    proves the attempt, not durable persistence. The refusal itself never
+    depends on the row. (The operator reset is the opposite: its audit row
+    is written, read back and required before DONE; R-465-04.)
+  F-P01D-7 The runbook's screen steps are proved by component and
+    integration tests of the real components under Jest, not by a live
+    browser capture.
+
+Codex R-465 rework (review of bddc715, 19 Oct 2026; pack stored under
+reviews/codex_pr465_rework_bddc715_2026-10-19/), dispositions:
+  R-465-01 (P1) FIXED: the inventory above (38 + 2 routes, by class) replaces
+    the D-08-only set; reactivate, re-enable, approve / reject, fee tiers,
+    platform fee, KYC override, the four financial repairs, the grant, the
+    review-queue decisions, the provider-invoices run, seed and rewrap (apply)
+    now step up before any effect; the aliases map to covered handlers; the
+    central check in `enforce` covers any missed entry point; PD-18 guards
+    the named inventory, PD-19 proves zero effects on a stale proof.
+  R-465-02 (P2) FIXED: the push-proof platform branch requires the verdict
+    (verdict-only, named); PD-18 scans every mounted module and every module
+    server.py imports; PD-20 proves bare / expired refusal with no provider
+    call.
+  R-465-03 (P1) FIXED: core/mfa.claim_recovery (one conditional $pull,
+    acknowledged, modified_count == 1, bound to mfa_enrolled_at) shared by
+    sign-in, step-up and turn-off; no whole-list write remains; PD-21.
+  R-465-04 (P1) FIXED: the reset is a recorded, resumable operation with the
+    session barrier (verdict and refresh both honour it); PD-22 / PD-22b
+    reproduce Codex's counterexample and every write failure.
+  R-465-05 (P1) FIXED: "Sign in again" ends the sign-in through logout; the
+    login page never bounces a refused session and ends it before signing in;
+    AdminReauth.integration.test.jsx through the real provider and router.
+  R-465-06 (P2) FIXED: expose_headers; sign-in responses carry the state;
+    PD-24 and the interceptor test.
+  R-465-07 (P2) FIXED: the script lives in backend/scripts and runs as the
+    runbook says; it refuses without MONGO_URL / DB_NAME; PD-23.
+  R-465-08 (P2) FIXED: "Replace authenticator" on the real settings card with
+    the inline step-up and the sign-in-again notice; runbook A rewritten to
+    the screens; MfaCard.test.jsx.
+  N-465-01 FIXED: platform-aware copy on the card; AdminLogin's historical
+    comment corrected. N-465-02 FIXED: F-P01D-6 above; build record wording.
 ```

@@ -109,6 +109,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/recovery/rewrap")
     async def recovery_rewrap(body: RecoveryRunIn, user=Depends(get_current_user)):
         require_platform_role(user, "super_admin")
+        if body.apply:
+            privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): an apply run rewraps keys; a dry run does not
         from core.recovery_disposition import rewrap_batch
         return await rewrap_batch(db, apply=body.apply, limit=body.limit or 500, after=body.after)
 

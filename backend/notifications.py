@@ -1076,10 +1076,16 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         # platform roles may fire it as well as a barn's admin or manager. It
         # only ever sends to the caller's own registered device.
         from core.permissions import has_platform_role
-        if user.get("role") not in ("admin", "barn_manager") and not has_platform_role(
-            user, "super_admin", "platform_admin"
-        ):
-            raise HTTPException(403, "Admin/Manager or platform role only")
+        if user.get("role") not in ("admin", "barn_manager"):
+            if not has_platform_role(user, "super_admin", "platform_admin"):
+                raise HTTPException(403, "Admin/Manager or platform role only")
+            # P01-D (D-03; R-465-02): when the authority comes from the platform
+            # role, the request must be on a privileged session. No step-up: the
+            # proof goes only to the caller's own registered device
+            # (privileged_session.VERDICT_ONLY_PLATFORM_BRANCHES).
+            from core import privileged_session
+            privileged_session.enforce(user)
+            privileged_session.touch_activity(user)
         token_doc = await db[PUSH_TOKEN_COLLECTION].find_one(
             {"user_id": user["id"], "enabled": True},
             sort=[("updated_at", -1)],

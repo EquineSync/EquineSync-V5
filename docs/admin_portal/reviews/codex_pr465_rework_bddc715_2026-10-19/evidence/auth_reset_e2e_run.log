@@ -1,0 +1,72 @@
+{"timestamp": "2026-10-19T16:53:18.835907+00:00", "level": "INFO", "logger": "equinesync.request", "message": "request completed", "request_id": "0b4ce0ac92fe4a7eba66ee1f3bb52e80", "user_id": null, "barn_id": null, "user_role": null, "method": "POST", "path": "/api/auth/login", "status_code": 200, "duration_ms": 612.51}
+{"timestamp": "2026-10-19T16:53:18.842668+00:00", "level": "INFO", "logger": "httpx", "message": "HTTP Request: POST http://local.test/api/auth/login \"HTTP/1.1 200 OK\"", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:53:19.222317+00:00", "level": "INFO", "logger": "equinesync.request", "message": "request completed", "request_id": "1b15660f4d53464990fd0177620274af", "user_id": null, "barn_id": null, "user_role": null, "method": "POST", "path": "/api/auth/mfa/verify", "status_code": 200, "duration_ms": 379.11}
+{"timestamp": "2026-10-19T16:53:19.227282+00:00", "level": "INFO", "logger": "httpx", "message": "HTTP Request: POST http://local.test/api/auth/mfa/verify \"HTTP/1.1 200 OK\"", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:53:19.233504+00:00", "level": "INFO", "logger": "equinesync.request", "message": "request completed", "request_id": "fdcdcc362fc34efdb71d704be3469333", "user_id": "reviewer-synthetic-465", "barn_id": "primary", "user_role": "horse_owner", "method": "GET", "path": "/api/admin/portal/me", "status_code": 200, "duration_ms": 5.81}
+{"timestamp": "2026-10-19T16:53:19.233830+00:00", "level": "INFO", "logger": "httpx", "message": "HTTP Request: GET http://local.test/api/admin/portal/me \"HTTP/1.1 200 OK\"", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:53:19.561697+00:00", "level": "INFO", "logger": "equinesync.request", "message": "request completed", "request_id": "9edc50463c8b4aa0b7a573fd7e77a8eb", "user_id": null, "barn_id": null, "user_role": null, "method": "GET", "path": "/api/admin/portal/me", "status_code": 401, "duration_ms": 2.98}
+{"timestamp": "2026-10-19T16:53:19.561986+00:00", "level": "INFO", "logger": "httpx", "message": "HTTP Request: GET http://local.test/api/admin/portal/me \"HTTP/1.1 401 Unauthorized\"", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:53:20.041474+00:00", "level": "INFO", "logger": "equinesync.request", "message": "request completed", "request_id": "db45a729f83344a79f5059f10b3fd32d", "user_id": null, "barn_id": null, "user_role": null, "method": "POST", "path": "/api/auth/login", "status_code": 200, "duration_ms": 479.14}
+{"timestamp": "2026-10-19T16:53:20.041897+00:00", "level": "INFO", "logger": "httpx", "message": "HTTP Request: POST http://local.test/api/auth/login \"HTTP/1.1 200 OK\"", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:53:20.260742+00:00", "level": "INFO", "logger": "equinesync.request", "message": "request completed", "request_id": "4a264a5f60624e39806ab4a0f84ba6ac", "user_id": null, "barn_id": null, "user_role": null, "method": "POST", "path": "/api/auth/mfa/enroll", "status_code": 200, "duration_ms": 218.39}
+{"timestamp": "2026-10-19T16:53:20.264251+00:00", "level": "INFO", "logger": "httpx", "message": "HTTP Request: POST http://local.test/api/auth/mfa/enroll \"HTTP/1.1 200 OK\"", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:53:20.273895+00:00", "level": "INFO", "logger": "equinesync.request", "message": "request completed", "request_id": "5bab5ff08238489f8921caebe96c7bea", "user_id": null, "barn_id": null, "user_role": null, "method": "POST", "path": "/api/auth/mfa/confirm", "status_code": 200, "duration_ms": 3.81}
+{"timestamp": "2026-10-19T16:53:20.274092+00:00", "level": "INFO", "logger": "httpx", "message": "HTTP Request: POST http://local.test/api/auth/mfa/confirm \"HTTP/1.1 200 OK\"", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:53:20.291147+00:00", "level": "INFO", "logger": "equinesync.request", "message": "request completed", "request_id": "fa63300ee14b461282b9aa545412d7ee", "user_id": null, "barn_id": null, "user_role": null, "method": "POST", "path": "/api/auth/refresh", "status_code": 200, "duration_ms": 16.75}
+{"timestamp": "2026-10-19T16:53:20.291485+00:00", "level": "INFO", "logger": "httpx", "message": "HTTP Request: POST http://local.test/api/auth/refresh \"HTTP/1.1 200 OK\"", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:53:20.296178+00:00", "level": "INFO", "logger": "equinesync.request", "message": "request completed", "request_id": "2f133205d82547d09641681574474635", "user_id": "reviewer-synthetic-465", "barn_id": "primary", "user_role": "horse_owner", "method": "GET", "path": "/api/admin/portal/me", "status_code": 200, "duration_ms": 4.33}
+{"timestamp": "2026-10-19T16:53:20.296387+00:00", "level": "INFO", "logger": "httpx", "message": "HTTP Request: GET http://local.test/api/admin/portal/me \"HTTP/1.1 200 OK\"", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{
+  "head": "bddc7152bed8bed366f8c913bcb69f187ee8b1b2",
+  "scope": "full server.app via httpx ASGITransport; real auth and admin-portal routers; real local Mongo; no lifespan or provider calls",
+  "observations": [
+    {
+      "step": "initial_password_login",
+      "http_status": 200
+    },
+    {
+      "step": "initial_mfa_verify",
+      "http_status": 200
+    },
+    {
+      "step": "initial_portal_access",
+      "http_status": 200
+    },
+    {
+      "step": "old_access_token_after_reset",
+      "http_status": 401
+    },
+    {
+      "step": "new_password_login_after_partial_reset",
+      "http_status": 200
+    },
+    {
+      "step": "new_factor_enroll",
+      "http_status": 200
+    },
+    {
+      "step": "new_factor_confirm",
+      "http_status": 200
+    },
+    {
+      "step": "OLD_refresh_after_reenrollment",
+      "http_status": 200
+    },
+    {
+      "step": "OLD_session_restored_portal_access",
+      "http_status": 200
+    }
+  ],
+  "reset_exception": "synthetic refresh revocation outage",
+  "after_reset": {
+    "mfa_enabled": false,
+    "session_version": 1,
+    "active_refresh_rows": 1,
+    "unrevoked_privileged_rows": 1,
+    "reset_audit_rows": 0
+  },
+  "retry_reset_exit": 4,
+  "reenrollment_sign_in_again": true,
+  "old_session_restored_without_new_factor": true,
+  "final_reset_audit_rows": 0
+}

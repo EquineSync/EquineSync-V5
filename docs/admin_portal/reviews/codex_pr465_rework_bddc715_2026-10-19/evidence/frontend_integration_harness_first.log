@@ -1,0 +1,55 @@
+FAIL ../../../../../tmp/equinesync-pr465-bddc715/review_pack/evidence/frontend_integration_probe.test.jsx
+  ● Test suite failed to run
+
+    Jest encountered an unexpected token
+
+    Jest failed to parse a file. This happens e.g. when your code or its dependencies use non-standard JavaScript syntax, or when Jest is not configured to support such syntax.
+
+    Out of the box Jest supports Babel, which will be used to transform your files into valid JS based on your Babel configuration.
+
+    By default "node_modules" folder is ignored by transformers.
+
+    Here's what you can do:
+     • If you are trying to use ECMAScript Modules, see https://jestjs.io/docs/ecmascript-modules for how to enable it.
+     • If you are trying to use TypeScript, see https://jestjs.io/docs/getting-started#using-typescript
+     • To have some of your "node_modules" files transformed, you can specify a custom "transformIgnorePatterns" in your config.
+     • If you need a custom transformation specify a "transform" option in your config.
+     • If you simply want to mock your non-JS modules (e.g. binary assets) you can stub them out with the "moduleNameMapper" config option.
+
+    You'll find more details and examples of these config options in the docs:
+    https://jestjs.io/docs/configuration
+    For information about custom transformations, see:
+    https://jestjs.io/docs/code-transformation
+
+    Details:
+
+    /private/tmp/equinesync-pr465-bddc715/source/frontend/src/assets/brand/icon_horse_frost.png:1
+    ({"Object.<anonymous>":function(module,exports,require,__dirname,__filename,jest){�PNG
+                                                                                      
+
+    SyntaxError: Invalid or unexpected token
+
+      1 | import React from "react";
+      2 | import { Link } from "react-router-dom";
+    > 3 | import horseFrost from "../assets/brand/icon_horse_frost.png";
+        | ^
+      4 | import horseDark from "../assets/brand/icon_horse_dark.png";
+      5 | import horseFrostSquare from "../assets/brand/icon_horse_frost_square.png";
+      6 | import horseDarkSquare from "../assets/brand/icon_horse_dark_square.png";
+
+      at Runtime.createScriptFromCode (../../../../../Users/rianray/EquineSync-V5/frontend/node_modules/jest-runtime/build/index.js:1728:14)
+      at Object.<anonymous> (src/components/Logo.jsx:3:1)
+      at Object.<anonymous> (src/pages/admin/AdminForbidden.jsx:4:1)
+      at Object.<anonymous> (src/pages/admin/AdminLayout.jsx:8:1)
+      at Object.<anonymous> (../../../../../tmp/equinesync-pr465-bddc715/review_pack/evidence/frontend_integration_probe.test.jsx:26:1)
+      at TestScheduler.scheduleTests (../../../../../Users/rianray/EquineSync-V5/frontend/node_modules/@jest/core/build/TestScheduler.js:333:13)
+      at runJest (../../../../../Users/rianray/EquineSync-V5/frontend/node_modules/@jest/core/build/runJest.js:404:19)
+      at _run10000 (../../../../../Users/rianray/EquineSync-V5/frontend/node_modules/@jest/core/build/cli/index.js:320:7)
+      at runCLI (../../../../../Users/rianray/EquineSync-V5/frontend/node_modules/@jest/core/build/cli/index.js:173:3)
+
+Test Suites: 1 failed, 1 total
+Tests:       0 total
+Snapshots:   0 total
+Time:        3.343 s
+Ran all test suites.
+Test results written to: ../../../../../tmp/equinesync-pr465-bddc715/review_pack/evidence/frontend_integration_probe.json

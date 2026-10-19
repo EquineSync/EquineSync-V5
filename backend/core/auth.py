@@ -177,7 +177,8 @@ async def get_current_user(creds: Optional[HTTPAuthorizationCredentials] = Depen
     from core import privileged_session
     if privileged_session.holds_platform_role(user):
         user[privileged_session.VERDICT_KEY] = await privileged_session.evaluate(
-            db, user, payload, request.url.path if request is not None else None)
+            db, user, payload, request.url.path if request is not None else None,
+            method=request.method if request is not None else None)
     # Phase 10A: best-effort log correlation (opaque ids only; never affects auth).
     set_user_context(user_id=user.get("id"), barn_id=user.get("barn_id"), role=user.get("role"))
     return user

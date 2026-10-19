@@ -792,6 +792,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         records each through the webhook's own recorder. Reads Stripe, never
         writes to it; no money moves. Needs Payouts read on the platform key."""
         _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         resolved = await kyc.resolve_account_target(db, {"id": body.account_id})
         if not resolved:
             raise HTTPException(404, "No provider, trainer, practice or barn carries that Connected Account")
@@ -818,6 +819,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         webhook handler, bypassing the event dedupe. Reads Stripe, never
         writes to it; no money moves; no flag."""
         _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         from routes.subscriptions_webhook_handlers import RESYNC_KINDS, resync_from_stripe
         kind = (body.kind or "").strip().lower()
         if kind not in RESYNC_KINDS:
@@ -869,6 +871,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         handled, so a row a past handler mapped wrongly never heals on its
         own). Reads Stripe, never writes to it; no money moves; no flag."""
         _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         _refuse_store_managed(await _load_subscription(subscription_id), "resync")
         from routes.subscriptions_webhook_handlers import resync_subscription_from_stripe
         result = await resync_subscription_from_stripe(db, subscription_id)
@@ -1450,6 +1453,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def assign_provider_fee_tier(user_id: str, body: FeeTierBody,
                                        request: Request, user=Depends(get_current_user)):
         _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         target = await _load_fee_tier_target(user_id)
         return await _assign_fee_tier(
             target, body, collection="users", target_id=user_id,
@@ -1488,6 +1492,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def assign_practice_fee_tier(practice_id: str, body: FeeTierBody,
                                        request: Request, user=Depends(get_current_user)):
         _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         target = await _load_practice_fee_tier_target(practice_id)
         result = await _assign_fee_tier(
             target, body, collection="provider_practices", target_id=practice_id,
@@ -1672,6 +1677,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def override_kyc_account(kind: str, account_id: str, body: KycOverrideBody, request: Request,
                                    user=Depends(get_current_user)):
         _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         target = await _load_kyc_target(kind, account_id)
         row = target["row"]
         if not row.get("stripe_connect_account_id"):
@@ -1821,6 +1827,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def assign_barn_platform_fee(barn_id: str, body: BarnPlatformFeeBody,
                                        request: Request, user=Depends(get_current_user)):
         _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         barn = await _load_barn_for_fee(barn_id)
         assignment = barn_fee.normalize_barn_fee_policy_assignment(
             body.mode, body.bps, body.cap_cents, body.effective_from)

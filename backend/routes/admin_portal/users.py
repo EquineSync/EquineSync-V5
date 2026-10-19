@@ -401,6 +401,7 @@ def register(router, ctx) -> None:
     async def approve_user(user_id: str, body: _ApproveBody, request: Request,
                            user=Depends(get_current_user)):
         require_platform_role(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         set_doc: Dict[str, Any] = {
             "role_status": "active",
             "review_decided_at": datetime.now(timezone.utc).isoformat(),
@@ -422,6 +423,7 @@ def register(router, ctx) -> None:
     async def reject_user(user_id: str, body: _NoteBody, request: Request,
                           user=Depends(get_current_user)):
         require_platform_role(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         note = _normalise_note(body.review_note)
         set_doc = {
             "role_status": "rejected",
@@ -485,6 +487,7 @@ def register(router, ctx) -> None:
     @router.post("/admin/portal/users/{user_id}/reactivate")
     async def reactivate_user(user_id: str, request: Request, user=Depends(get_current_user)):
         require_platform_role(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         set_doc = {
             "account_status": "active",
             "reactivated_at": datetime.now(timezone.utc).isoformat(),

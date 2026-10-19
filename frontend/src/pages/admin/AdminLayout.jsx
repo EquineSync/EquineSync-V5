@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { Outlet, Navigate, useLocation } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import { api } from "../../lib/api";
@@ -75,8 +75,25 @@ function usePrivilegedSessionSignal() {
   return [code, setCode];
 }
 
-export function SessionEndedNotice({ code, redirectTo }) {
-  const target = `/admin/portal/login?redirect=${encodeURIComponent(redirectTo || "/admin/portal/dashboard")}`;
+// R-465-05: "Sign in again" is a real re-authentication. It ends this sign-in
+// through the ordinary logout lifecycle (the server revokes the refresh token
+// and the privileged session; the shell's dirty-work protection still
+// applies), so the login page shows its credential form instead of bouncing
+// the same refused session back here. The layout's unauthenticated branch
+// then sends the person to the login page with the path to return to.
+function SignInAgainButton({ onSignInAgain, busy, error, testId, children }) {
+  return (
+    <>
+      <button type="button" onClick={onSignInAgain} disabled={busy} data-testid={testId}
+              className="mt-6 inline-block rounded-full bg-equinesync-slate px-5 py-2.5 text-[13px] text-equinesync-frost disabled:opacity-60">
+        {busy ? "Ending this sign-in…" : children}
+      </button>
+      {error && <div role="alert" data-testid={`${testId}-error`} className="mt-3 text-[13px] text-red-700">{error}</div>}
+    </>
+  );
+}
+
+export function SessionEndedNotice({ code, onSignInAgain, busy, error }) {
   return (
     <div role="alert" data-testid="admin-session-ended" data-code={code}
          className="min-h-screen flex items-center justify-center bg-equinesync-frost text-equinesync-graphite px-6">
@@ -85,16 +102,18 @@ export function SessionEndedNotice({ code, redirectTo }) {
         <p className="mt-3 text-[14px] text-equinesync-graphite/75">
           {SIGN_IN_AGAIN_TEXT[code] || "This sign-in cannot use the admin portal."} Admin access needs a sign-in that
           completed your authenticator code and is within 30 minutes of its last activity and 12 hours of sign-in.
-          Your ordinary account access is unaffected.
+          Your ordinary account access is unaffected until you sign in again; signing in again ends this sign-in
+          and asks for your password and a code.
         </p>
-        <a href={target} data-testid="admin-session-ended-signin"
-           className="mt-6 inline-block rounded-full bg-equinesync-slate px-5 py-2.5 text-[13px] text-equinesync-frost">Sign in again</a>
+        <SignInAgainButton onSignInAgain={onSignInAgain} busy={busy} error={error} testId="admin-session-ended-signin">
+          Sign in again
+        </SignInAgainButton>
       </div>
     </div>
   );
 }
 
-export function EnrolmentRequired({ user }) {
+export function EnrolmentRequired({ user, onSignInAgain, busy, error }) {
   return (
     <div data-testid="admin-enrolment-required" className="min-h-screen bg-equinesync-frost text-equinesync-graphite px-6 py-12">
       <div className="max-w-xl mx-auto">
@@ -104,12 +123,34 @@ export function EnrolmentRequired({ user }) {
           Platform access needs a second factor on every sign-in: enrol an authenticator app below, keep the recovery
           codes in the vault, then sign in again with a code. A remembered device never substitutes for it here.
         </p>
-        <div className="mt-6"><MfaCard /></div>
-        <a href="/admin/portal/login" data-testid="admin-enrolment-signin"
-           className="mt-6 inline-block rounded-full bg-equinesync-slate px-5 py-2.5 text-[13px] text-equinesync-frost">Sign in again with a code</a>
+        <div className="mt-6"><MfaCard platformRole /></div>
+        <SignInAgainButton onSignInAgain={onSignInAgain} busy={busy} error={error} testId="admin-enrolment-signin">
+          Sign in again with a code
+        </SignInAgainButton>
       </div>
     </div>
   );
+}
+
+// Ends this sign-in through AuthContext.logout; returns the handler plus its
+// busy / error state. A refused logout (the dirty-work guard said no, or the
+// request failed) keeps the notice up with the reason.
+function useReauthenticate(logout) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const signInAgain = useCallback(async () => {
+    if (busy) return;
+    setBusy(true); setError(null);
+    try {
+      const ended = await logout();
+      if (ended === false) setError("This sign-in could not be ended yet. Finish or save what you were doing, then try again.");
+    } catch (err) {
+      setError(err?.message || "This sign-in could not be ended.");
+    } finally {
+      setBusy(false);
+    }
+  }, [busy, logout]);
+  return { signInAgain, busy, error };
 }
 
 function useAuditHealth(enabled) {
@@ -182,9 +223,10 @@ export function AuditDegradedBanner({ audit, observedAt = null, readFailedAt = n
 }
 
 export default function AdminLayout() {
-  const { user, loading } = useAuth();
+  const { user, loading, logout } = useAuth();
   const location = useLocation();
   const [signal, setSignal] = usePrivilegedSessionSignal();
+  const reauth = useReauthenticate(logout);
   // The sign-in's own state, as /auth/me reported it, decides before any request is made.
   const initial = user?.privileged_session && user.privileged_session.ok === false ? user.privileged_session.code : null;
   const code = signal || initial;
@@ -217,10 +259,10 @@ export default function AdminLayout() {
   }
 
   if (code === "enrolment_required") {
-    return <EnrolmentRequired user={user} />;
+    return <EnrolmentRequired user={user} onSignInAgain={reauth.signInAgain} busy={reauth.busy} error={reauth.error} />;
   }
   if (code && SIGN_IN_AGAIN_CODES.has(code)) {
-    return <SessionEndedNotice code={code} redirectTo={location.pathname} />;
+    return <SessionEndedNotice code={code} onSignInAgain={reauth.signInAgain} busy={reauth.busy} error={reauth.error} />;
   }
 
   return (

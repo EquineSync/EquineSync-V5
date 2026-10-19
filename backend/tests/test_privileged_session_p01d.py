@@ -30,8 +30,24 @@ PD-15  privileged endpoints outside /admin/portal are covered; the platform
        branches of product routes fall back to the member branch
 PD-16  ordinary customer access is unchanged
 PD-17  the verdict never reaches a client
-PD-18  coverage guard: every platform gate enforces the session; every
-       sensitive action enforces step-up
+PD-18  coverage guard: every platform gate in every mounted module enforces
+       the session; every route of the step-up inventory enforces step-up
+       before its first effect; every alias maps to a covered handler
+PD-19  (R-465-01) the whole step-up inventory: a stale step-up is refused with
+       zero effects on every route; a fresh one passes the gate; a bare token
+       is refused; apply-only routes step up on apply and not on a dry run;
+       an editor alias is refused like its handler
+PD-20  (R-465-02) the top-level notifications platform branch needs the
+       verdict (no provider call on refusal) and no step-up
+PD-21  (R-465-03) recovery codes are claimed atomically: same code twice,
+       distinct codes, sign-in against step-up, replacement, storage failure,
+       sequential reuse
+PD-22  (R-465-04) the operator reset is a durable, resumable operation with a
+       session barrier: each write failure, a landed-but-lost acknowledgement,
+       retry, old refresh after re-enrolment, concurrent sign-in
+PD-23  (R-465-07) the documented launcher works from the backend directory
+PD-24  (R-465-06) the verdict header is exposed cross-origin; sign-in
+       responses carry the session state
 """
 from __future__ import annotations
 
@@ -44,12 +60,15 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+
 import jwt as pyjwt
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 BACKEND = ROOT / "backend"
-for p in (BACKEND, BACKEND / "tests", ROOT / "scripts"):
+for p in (BACKEND, BACKEND / "tests"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
@@ -58,7 +77,7 @@ from core import privileged_session as ps  # noqa: E402
 from core import audit_policy  # noqa: E402
 from core.auth import create_token  # noqa: E402
 from core.config import JWT_ALG, JWT_SECRET  # noqa: E402
-from test_owner_sees_everything import _RichDB  # noqa: E402
+from scripts import reset_platform_mfa as reset_script  # noqa: E402
 from _signup_fixtures import signup_fields  # noqa: E402
 
 SECRET_PWD = "securepass1"
@@ -420,98 +439,122 @@ def test_pd12_a_recovery_code_signs_in_with_a_privileged_session_and_allows_repl
     assert _portal(client, again["token"]).status_code == 200
 
 
-def _give_unset(coll):
-    """The shared fake's update_one applies $set and $inc only; the script also $unsets."""
-    from test_owner_sees_everything import _matches
-    inner = coll.update_one
+def _run_reset(argv, out, wrap=None):
+    """Run the operator script against the real test database through its
+    own Motor client (the way an operator runs it), optionally through a
+    fault-injecting wrapper. Returns the exit code."""
+    from motor.motor_asyncio import AsyncIOMotorClient
 
-    async def update_one(query, update, upsert=False):
-        target = next((row for row in coll.rows if _matches(row, query or {})), None)
-        res = await inner(query, update, upsert)
-        if target is not None:
-            for k in (update.get("$unset") or {}):
-                target.pop(k, None)
-        return res
-    coll.update_one = update_one
+    async def _go():
+        mclient = AsyncIOMotorClient(os.environ["MONGO_URL"], serverSelectionTimeoutMS=5000)
+        try:
+            db = mclient[os.environ["DB_NAME"]]
+            args = reset_script.parse_args(argv)
+            return await reset_script.run(wrap(db) if wrap else db, args, out=out)
+        finally:
+            mclient.close()
 
-
-def _give_update_many(coll):
-    from test_owner_sees_everything import _matches
-
-    async def update_many(query, update):
-        n = 0
-        for row in coll.rows:
-            if _matches(row, query or {}):
-                row.update(update.get("$set") or {})
-                n += 1
-        return type("R", (), {"matched_count": n, "modified_count": n})()
-    coll.update_many = update_many
+    return asyncio.run(_go())
 
 
-def test_pd13_the_operator_reset_script_refuses_the_wrong_account_dry_runs_then_resets_without_printing_a_secret():
-    import reset_platform_mfa as script
-    db = _RichDB()
-    db.users.rows += [
-        {"id": "founder", "email": "founder@example.com", "platform_role": "super_admin", "mfa_enabled": True,
-         "mfa_secret": "SENTINEL-mfa_secret-DO-NOT-RETURN", "mfa_recovery_hashes": ["SENTINEL-hash"],
-         "mfa_trusted_devices": [{"hash": "SENTINEL-device"}], "mfa_enrolled_at": "2026-10-01T00:00:00+00:00", "session_version": 3},
-        {"id": "cust", "email": "cust@example.com", "mfa_enabled": True, "mfa_secret": "x"},
-        {"id": "staff", "email": "staff@example.com", "platform_role": "support_admin", "mfa_enabled": False},
-    ]
-    db.refresh_tokens.rows += [{"id": "r1", "user_id": "founder", "revoked": False}, {"id": "r2", "user_id": "other", "revoked": False}]
-    db.privileged_sessions.rows += [{"sid": "s1", "user_id": "founder", "revoked_at": None}, {"sid": "s2", "user_id": "other", "revoked_at": None}]
-    for coll in (db.refresh_tokens, db.privileged_sessions):
-        _give_update_many(coll)
-    _give_unset(db.users)
+class _Faulty:
+    """A database view whose named collection methods raise (or write, then
+    raise, when ``after`` is set: the landed-but-lost acknowledgement)."""
+
+    def __init__(self, db, faults):
+        self._db, self._faults = db, dict(faults)
+
+    def __getitem__(self, name):
+        coll = self._db[name]
+        faults = {m: mode for (c, m), mode in self._faults.items() if c == name}
+        if not faults:
+            return coll
+        inner = self
+
+        class _Coll:
+            def __getattr__(self, attr):
+                real = getattr(coll, attr)
+                mode = faults.get(attr)
+                if mode is None:
+                    return real
+
+                async def failing(*a, **kw):
+                    if mode == "after":
+                        await real(*a, **kw)
+                    inner._faults.pop((name, attr), None)  # one failure, then the real thing
+                    raise RuntimeError("injected storage failure")
+                return failing
+        return _Coll()
+
+    def __getattr__(self, name):
+        return self[name]
+
+
+_RESET_BASE = ["--operator", "cowork", "--reason", "lost authenticator, no recovery codes", "--ticket", "SUP-1"]
+
+
+def test_pd13_the_operator_reset_script_refuses_the_wrong_account_dry_runs_then_resets_without_printing_a_secret(client, isolated_app_database):
+    db = isolated_app_database
+    # A platform account enrolled and signed in (real rows: user, refresh token, privileged session).
+    email, secret, codes, sess = _platform_account(client, db)
+    founder = db.users.find_one({"email": email})
+    c_email, c = _signup(client)
+    _enrol(client, c["token"])
+    s_email, st = _signup(client)
+    db.users.update_one({"id": st["user"]["id"]}, {"$set": {"platform_role": "support_admin"}})
+    db.refresh_tokens.insert_one({"id": "r-other", "user_id": "other", "revoked": False, "token_hash": "x",
+                                  "expires_at": _iso(_now() + timedelta(days=1)), "created_at": _iso(_now())})
+    db.privileged_sessions.insert_one({"sid": "s-other", "user_id": "other", "revoked_at": None})
     out = []
-    base = ["--operator", "cowork", "--reason", "lost authenticator, no recovery codes", "--ticket", "SUP-1"]
-    assert script.main(["--email", "cust@example.com", *base, "--apply"], db=db, out=out.append) == 3
-    assert script.main(["--email", "staff@example.com", *base, "--apply"], db=db, out=out.append) == 4
-    assert script.main(["--email", "nobody@example.com", *base, "--apply"], db=db, out=out.append) == 2
-    assert script.main(["--email", "founder@example.com", *base], db=db, out=out.append) == 0
-    founder = db.users.rows[0]
-    assert founder["mfa_enabled"] is True and founder["session_version"] == 3, "a dry run writes nothing"
-    assert script.main(["--email", "Founder@example.com", *base, "--apply"], db=db, out=out.append) == 0
-    founder = db.users.rows[0]
-    assert founder["mfa_enabled"] is False and founder["session_version"] == 4
-    assert not any(k in founder for k in ("mfa_secret", "mfa_recovery_hashes", "mfa_trusted_devices", "mfa_pending_secret"))
-    assert founder["mfa_reset_by_operator_at"]
-    assert db.refresh_tokens.rows[0]["revoked"] is True and db.refresh_tokens.rows[1]["revoked"] is False
-    assert db.privileged_sessions.rows[0]["revoked_reason"] == "operator_mfa_reset" and db.privileged_sessions.rows[1]["revoked_at"] is None
-    audit = [a for a in db.audit_log.rows if a["action"] == script.AUDIT_ACTION]
+    assert _run_reset(["--email", c_email, *_RESET_BASE, "--apply"], out.append) == 3
+    assert _run_reset(["--email", s_email, *_RESET_BASE, "--apply"], out.append) == 4
+    assert _run_reset(["--email", "nobody@example.com", *_RESET_BASE, "--apply"], out.append) == 2
+    assert _run_reset(["--email", email, *_RESET_BASE], out.append) == 0
+    row = db.users.find_one({"email": email})
+    assert row["mfa_enabled"] is True and row.get("session_version", 0) == founder.get("session_version", 0), "a dry run writes nothing"
+    assert db.platform_mfa_resets.count_documents({}) == 0
+    before_version = int(row.get("session_version") or 0)
+    assert _run_reset(["--email", email.upper(), *_RESET_BASE, "--apply"], out.append) == 0
+    row = db.users.find_one({"email": email})
+    assert row["mfa_enabled"] is False and row["session_version"] == before_version + 1
+    assert not any(k in row for k in ("mfa_secret", "mfa_recovery_hashes", "mfa_trusted_devices", "mfa_pending_secret"))
+    assert row["mfa_reset_by_operator_at"] and row[ps.BARRIER_FIELD] and row["mfa_reset_operation_id"].startswith("mfareset_")
+    assert db.refresh_tokens.count_documents({"user_id": founder["id"], "revoked": False}) == 0
+    assert db.refresh_tokens.find_one({"id": "r-other"})["revoked"] is False
+    assert db.privileged_sessions.count_documents({"user_id": founder["id"], "revoked_at": None}) == 0
+    assert db.privileged_sessions.find_one({"sid": "s-other"})["revoked_at"] is None
+    audit = list(db.audit_log.find({"action": reset_script.AUDIT_ACTION}))
     assert len(audit) == 1 and audit[0]["operator"] == "cowork" and audit[0]["metadata"]["ticket"] == "SUP-1"
-    assert audit[0]["metadata"]["before"]["recovery_codes_left"] == 1 and audit[0]["metadata"]["after"]["mfa_enabled"] is False
-    text = "\n".join(out) + repr(audit)
-    assert "SENTINEL" not in text and "DRY RUN" in text and "DONE" in text
+    assert audit[0]["metadata"]["before"]["recovery_codes_left"] == 8 and audit[0]["metadata"]["after"]["mfa_enabled"] is False
+    op = db.platform_mfa_resets.find_one({"user_id": founder["id"]})
+    assert op["state"] == "completed" and all(op["steps"].get(step) for step in reset_script.STEPS)
+    assert audit[0]["id"] == reset_script.audit_id(op["id"])
+    text = "\n".join(out) + repr(audit) + repr(op)
+    assert secret not in text and not any(code in text for code in codes)
+    assert "DRY RUN" in text and "INTENT" in text and "DONE" in text
+    # Nothing left to resume: a further apply is refused as "not on".
+    assert _run_reset(["--email", email, *_RESET_BASE, "--apply"], out.append) == 4
 
 
 def test_pd14_after_the_operator_reset_the_account_re_enrols_and_regains_privilege(client, isolated_app_database):
-    import reset_platform_mfa as script
-    from motor.motor_asyncio import AsyncIOMotorClient
     db = isolated_app_database
     email, secret, codes, sess = _platform_account(client, db)
     assert _portal(client, sess["token"]).status_code == 200
     out = []
-
-    async def _reset():
-        mclient = AsyncIOMotorClient(os.environ["MONGO_URL"], serverSelectionTimeoutMS=5000)
-        try:
-            args = script.parse_args(["--email", email, "--operator", "cowork", "--reason", "runbook test", "--ticket", "SUP-2", "--apply"])
-            return await script.run(mclient[os.environ["DB_NAME"]], args, out=out.append)
-        finally:
-            mclient.close()
-
-    assert asyncio.run(_reset()) == 0
+    assert _run_reset(["--email", email, "--operator", "cowork", "--reason", "runbook test", "--ticket", "SUP-2", "--apply"], out.append) == 0
     assert client.get("/api/auth/me", headers=_bearer(sess["token"])).status_code == 401, "every session ended"
     assert client.post("/api/auth/refresh", json={"refresh_token": sess["refresh_token"]}).status_code == 401
     plain = client.post("/api/auth/login", json={"email": email, "password": SECRET_PWD}).json()
     assert plain.get("token") and not plain.get("mfa_required")
+    assert plain["user"]["privileged_session"]["code"] == "enrolment_required", "the sign-in response reports the state"
     assert _code(_portal(client, plain["token"])) == "enrolment_required"
     new_secret, new_codes, confirmed = _enrol(client, plain["token"])
     assert confirmed["sign_in_again"] is True
     again = _login_with_code(client, email, mfa.totp_now(new_secret))
+    assert again["user"]["privileged_session"] == {"ok": True, "code": None, "step_up_at": again["user"]["privileged_session"]["step_up_at"],
+                                                   "auth_time": again["user"]["privileged_session"]["auth_time"]}
     assert _portal(client, again["token"]).status_code == 200
-    assert db.audit_log.count_documents({"action": script.AUDIT_ACTION}) == 1
+    assert db.audit_log.count_documents({"action": reset_script.AUDIT_ACTION}) == 1
     assert "SENTINEL" not in "\n".join(out) and secret not in "\n".join(out)
 
 
@@ -563,39 +606,566 @@ def test_pd17_the_verdict_never_reaches_a_client(client, isolated_app_database):
     assert "_privileged_session" in USER_SECRET_FIELDS
 
 
+def _mounted_sources():
+    """Every Python module under backend/ that the application can mount or
+    import (R-465-02: root-level modules such as notifications.py included);
+    tests and scripts excluded."""
+    out = {}
+    for path in BACKEND.rglob("*.py"):
+        rel = path.relative_to(BACKEND).parts
+        if rel[0] in ("tests", "scripts") or any(part in ("__pycache__", "node_modules") or part.startswith(".") for part in rel):
+            continue
+        out[path] = path.read_text()
+    return out
+
+
+def _handler_body(src: dict, method: str, route: str):
+    """The source of the one handler whose decorator names `route` (full
+    mounted path minus /api, or the suffix a prefixed router declares)."""
+    parts = route.split("/")
+    for cut in range(1, len(parts)):
+        suffix = "/" + "/".join(parts[cut:])
+        hits = []
+        for path, text in src.items():
+            for m in re.finditer(r'@router\.' + method.lower() + r'\("' + re.escape(suffix) + r'"', text):
+                nxt = re.search(r"\n    @router\.|\n    router\.|\n\S", text[m.end():])
+                end = m.end() + (nxt.start() if nxt else 3000)
+                hits.append((path.name, text[m.start():end]))
+        if hits:
+            return suffix, hits
+    return None, []
+
+
 def test_pd18_every_platform_gate_enforces_the_session_and_every_sensitive_action_enforces_step_up():
-    src = {p: p.read_text() for p in (BACKEND / "routes").rglob("*.py")}
-    src.update({p: p.read_text() for p in (BACKEND / "core").glob("*.py")})
+    src = _mounted_sources()
+    names = {p.name for p in src}
+    assert {"notifications.py", "server.py", "auth_security.py"} <= names, "root-level modules are scanned"
+    # Every module server.py imports from the backend tree is in the scan.
+    server = (BACKEND / "server.py").read_text()
+    for mod in re.findall(r"^from ([\w.]+) import", server, re.M):
+        candidate = BACKEND.joinpath(*mod.split(".")).with_suffix(".py")
+        if candidate.exists():
+            assert candidate in src, f"{mod} mounted but not scanned"
     perms = (BACKEND / "core" / "permissions.py").read_text()
     gate = perms[perms.index("def require_platform_role"):]
     assert "privileged_session.enforce(user)" in gate and "privileged_session.touch_activity(user)" in gate
-    # Every other platform-role check in routes/ goes through enforce or ok.
+    # Every other platform-role check, in every mounted module, goes through enforce / ok / evaluate.
     offenders = []
-    for p, s in src.items():
+    for p, text in src.items():
         if p.name in ("permissions.py", "privileged_session.py", "audit_route.py"):
             continue
-        for m in re.finditer(r"has_platform_role\(|platform_role\(user\) in PLATFORM_ROLES|_platform_role\(user\) in PLATFORM_ROLES|platform_role in PLATFORM_ROLES", s):
-            window = s[m.start(): m.start() + 600]
+        for m in re.finditer(r"has_platform_role\(|platform_role\(user\) in PLATFORM_ROLES|_platform_role\(user\) in PLATFORM_ROLES|platform_role in PLATFORM_ROLES", text):
+            window = text[m.start(): m.start() + 700]
             if not re.search(r"privileged_session\.(enforce|enforce_step_up|ok|evaluate)\(|_privileged\(user\)|_privileged_ok\(user\)|not in PLATFORM_ROLES", window):
-                offenders.append(f"{p.name}:{s[:m.start()].count(chr(10)) + 1}")
+                offenders.append(f"{p.name}:{text[:m.start()].count(chr(10)) + 1}")
     assert not offenders, offenders
-    # Every fail-closed action handler enforces the step-up.
-    missing = []
-    for method, path in sorted(audit_policy.FAIL_CLOSED_ACTIONS):
-        if path.startswith("/api/editor-commands/"):
-            continue  # aliases of the wrapped portal handlers below
-        route = path[len("/api"):]
-        found = False
-        for p, s in src.items():
-            for m in re.finditer(r'@router\.post\("' + re.escape(route) + r'"', s):
-                body = s[m.start(): m.start() + 2500]
-                if "enforce_step_up(user)" in body:
-                    found = True
-            if not found and p.name == "retention.py" and route.startswith("/admin/retention/"):
-                short = route[len("/admin/retention"):]
-                for m in re.finditer(r'@router\.post\("' + re.escape(short) + r'"', s):
-                    if "enforce_step_up(user)" in s[m.start(): m.start() + 2500]:
-                        found = True
-        if not found:
-            missing.append(f"{method} {path}")
+    # The central check: enforce refuses a stale step-up on an inventory route.
+    enforce_src = (BACKEND / "core" / "privileged_session.py").read_text()
+    body = enforce_src[enforce_src.index("def enforce("):enforce_src.index("def ok(")]
+    assert 'step_up_needed' in body and '_refuse("step_up_required"' in body
+    # Every inventory route (canonical and apply-only) has exactly one handler,
+    # and that handler enforces the step-up itself, before any effect.
+    missing, ambiguous = [], []
+    for method, path in sorted(ps.STEP_UP_ACTIONS | ps.STEP_UP_ON_APPLY_ACTIONS):
+        if path in ps.STEP_UP_ALIASES:
+            continue
+        suffix, hits = _handler_body(src, method, path[len("/api"):])
+        if len(hits) != 1:
+            ambiguous.append(f"{method} {path} -> {[h[0] for h in hits]}")
+            continue
+        if "enforce_step_up(user)" not in hits[0][1]:
+            missing.append(f"{method} {path} ({hits[0][0]})")
+    assert not ambiguous, ambiguous
     assert not missing, missing
+    # Every alias maps to a covered handler and is matched by the central check;
+    # the adapter installer binds exactly those actions.
+    installer = (BACKEND / "core" / "admin_editor_commands.py").read_text()
+    for alias, canonical in ps.STEP_UP_ALIASES.items():
+        assert ("POST", canonical) in ps.STEP_UP_ACTIONS, alias
+        assert ps.requires_step_up("POST", alias) and ps.requires_step_up("POST", alias.replace("/api/", "/api/")), alias
+        action = alias.rsplit("/", 1)[1]
+        assert f"'{action}'" in installer, alias
+    # The inventory is a superset of the D-08 fail-closed actions (money,
+    # messaging, critical) and of every D-08a fail-closed action whose Founder
+    # note names the D-03 step-up.
+    for method, path in audit_policy.FAIL_CLOSED_ACTIONS:
+        assert (method, path) in ps.STEP_UP_ACTIONS | ps.STEP_UP_ON_APPLY_ACTIONS, f"D-08 {method} {path}"
+    import csv
+    approved = ROOT / "docs" / "admin_portal" / "decisions" / "founder_decisions_2026-10-18" / "audit_route_classifications_approved.csv"
+    with approved.open(encoding="utf-8-sig", newline="") as fh:
+        for row in csv.DictReader(fh):
+            if row["approved_audit_class"] == "FAIL_CLOSED_ACTION" and "D03" in row["permission_gate_notes_for_matrix_reconciliation"]:
+                assert (row["method"], row["path"]) in ps.STEP_UP_ACTIONS | ps.STEP_UP_ON_APPLY_ACTIONS, f"D-08a {row['method']} {row['path']}"
+    # The verdict-only platform branches are named, and their handlers enforce the verdict.
+    for (method, path), reason in ps.VERDICT_ONLY_PLATFORM_BRANCHES.items():
+        suffix, hits = _handler_body(src, method, path[len("/api"):])
+        assert len(hits) == 1 and "privileged_session.enforce(user)" in hits[0][1], (path, reason)
+
+
+# ---------------------------------------------------------------------------
+# R-465-01: the whole inventory, behaviourally.
+
+_INVENTORY_REQUESTS = {
+    "/api/admin/billing/subscriptions/{subscription_id}/refund": ("sub_p01d", {"reason": "p01d", "operation_id": "op_p01d_refund_01"}),
+    "/api/admin/billing/subscriptions/{subscription_id}/void": ("sub_p01d", {"reason": "p01d", "operation_id": "op_p01d_void_01"}),
+    "/api/admin/billing/subscriptions/{subscription_id}/credit": ("sub_p01d", {"amount_cents": 100, "reason": "p01d", "operation_id": "op_p01d_credit_01"}),
+    "/api/admin/billing/provider-invoices/{invoice_id}/void": ("inv_p01d", {"reason": "p01d", "operation_id": "op_p01d_pvoid_01"}),
+    "/api/admin/billing/provider-invoices/{invoice_id}/refund": ("inv_p01d", {"reason": "p01d", "operation_id": "op_p01d_prefund_01"}),
+    "/api/admin/billing/dunning/tick": (None, {}),
+    "/api/admin/billing/operations/{operation_id}/reconcile": ("op_p01d_reconcile", {}),
+    "/api/admin/subscriptions/email-pass": (None, {}),
+    "/api/admin/care-reminders/run": (None, {}),
+    "/api/admin/billing/kyc/reminders/run": (None, {}),
+    "/api/admin/provider-invoices/run": (None, {}),
+    "/api/admin/tenant-reset": (None, {"confirm": "RESET"}),
+    "/api/admin/retention/legal-holds": (None, {"reference": "p01d-hold", "reason": "p01d reason", "scope": {"user_id": "u-p01d"}}),
+    "/api/admin/retention/legal-holds/{hold_id}/lift": ("hold_p01d", {"note": "p01d"}),
+    "/api/admin/portal/users/{user_id}/suspend": ("TARGET", {}),
+    "/api/admin/portal/users/{user_id}/approve": ("TARGET", {}),
+    "/api/admin/portal/users/{user_id}/reject": ("TARGET", {"review_note": "p01d"}),
+    "/api/admin/portal/users/{user_id}/reactivate": ("TARGET", {}),
+    "/api/admin/portal/facilities/{barn_id}/disable": ("barn_p01d", {"reason_category": "other", "reason_details": "p01d"}),
+    "/api/admin/portal/facilities/{barn_id}/reenable": ("barn_p01d", {}),
+    "/api/admin/users/{user_id}/grant-facility-access": ("TARGET", {"create_new_barn": False}),
+    "/api/admin/review-queue/{user_id}/approve": ("TARGET", {}),
+    "/api/admin/review-queue/{user_id}/reject": ("TARGET", {"reason": "p01d"}),
+    "/api/admin/billing/providers/{user_id}/fee-tier": ("TARGET", {"tier": "standard", "reason": "p01d"}),
+    "/api/admin/billing/practices/{practice_id}/fee-tier": ("prac_p01d", {"tier": "standard", "reason": "p01d"}),
+    "/api/admin/billing/barns/{barn_id}/platform-fee": ("barn_p01d", {"mode": "default", "reason": "p01d"}),
+    "/api/admin/billing/kyc/accounts/{kind}/{account_id}/override": ("provider/TARGET", {"action": "hold", "reason": "p01d hold"}),
+    "/api/admin/billing/resync": (None, {"kind": "subscription", "stripe_id": "sub_p01d"}),
+    "/api/admin/billing/subscriptions/{subscription_id}/resync": ("sub_p01d", {}),
+    "/api/admin/billing/trainer-package-purchases/{purchase_id}/resync": ("tpp_p01d", {}),
+    "/api/admin/billing/payouts/backfill": (None, {"account_id": "acct_p01d_123456"}),
+    "/api/seed": (None, {"confirm": "SEED"}),
+}
+
+
+def _fill(path: str, value, target: str) -> str:
+    if value is None:
+        return path
+    value = value.replace("TARGET", target)
+    out = path
+    for piece in value.split("/"):
+        out = re.sub(r"\{[^}]+\}", piece, out, count=1)
+    return out
+
+
+def _counts(db) -> dict:
+    return {name: db[name].count_documents({}) for name in db.list_collection_names()}
+
+
+def test_pd19_the_whole_step_up_inventory_refuses_a_stale_step_up_with_zero_effects(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    monkeypatch.setenv("ALLOW_SEED_ROUTE", "true")
+    email, secret, codes, sess = _platform_account(client, db, role="super_admin")
+    me = db.users.find_one({"email": email})
+    db.users.update_one({"id": me["id"]}, {"$set": {"role": "admin"}})  # the seed route also wants the admin role
+    target = _suspend_target(client, db)
+    h = _bearer(sess["token"])
+    bare = _bearer(create_token(me["id"], "admin", me.get("barn_id"), session_version=0))
+    sid = _sid(sess["token"])
+    stale = {"$set": {"step_up_at": _iso(_now() - timedelta(minutes=11))}}
+    missing_requests = [p for m, p in ps.STEP_UP_ACTIONS if p not in ps.STEP_UP_ALIASES and p not in _INVENTORY_REQUESTS]
+    assert not missing_requests, missing_requests
+    for method, path in sorted(ps.STEP_UP_ACTIONS):
+        if path in ps.STEP_UP_ALIASES:
+            continue
+        value, body = _INVENTORY_REQUESTS[path]
+        url = _fill(path, value, target)
+        send = getattr(client, method.lower())
+        # Stale step-up: refused, and nothing in the database changed but the audit log (the denial row).
+        db.privileged_sessions.update_one({"sid": sid}, stale)
+        before = _counts(db)
+        r = send(url, headers=h, json=body)
+        assert r.status_code == 403 and _code(r) == "step_up_required", (method, path, r.status_code, r.text)
+        time.sleep(0.05)
+        after = _counts(db)
+        changed = {k for k in set(before) | set(after) if before.get(k, 0) != after.get(k, 0)} - {"audit_log"}
+        assert not changed, (method, path, changed)
+        # No session at all: refused before anything else.
+        r = send(url, headers=bare, json=body)
+        assert r.status_code == 403 and _code(r) == "no_session", (method, path, r.status_code, r.text)
+        # A fresh step-up passes the gate (whatever the handler then says about the fake target).
+        db.privileged_sessions.update_one({"sid": sid}, {"$set": {"step_up_at": _iso(_now())}})
+        r = send(url, headers=h, json=body)
+        assert _code(r) != "step_up_required" and r.status_code != 403, (method, path, r.status_code, r.text)
+    # Apply-only routes: a dry run never asks for the step-up; an apply run does.
+    db.privileged_sessions.update_one({"sid": sid}, stale)
+    for path in ("/api/admin/retention/run", "/api/admin/retention/recovery/rewrap"):
+        r = client.post(path, headers=h, json={"apply": False, "limit": 1})
+        assert _code(r) != "step_up_required" and r.status_code == 200, (path, r.status_code, r.text)
+        r = client.post(path, headers=h, json={"apply": True, "limit": 1})
+        assert r.status_code == 403 and _code(r) == "step_up_required", (path, r.status_code, r.text)
+    # An editor alias is refused like its handler (the central check matches the alias path).
+    db.users.update_one({"id": target}, {"$set": {"account_status": "suspended"}})
+    source = client.get("/api/editor-sources/admin_user_action_editor", headers=h, params={"subject_id": target})
+    assert source.status_code == 200, source.text
+    cmd = {"request_id": "p01d-alias-1", "base_version": source.json()["source_version"],
+           "context": {"subject_id": target, "source_version": "everyday-editor:v1", "record_id": "reactivate"}, "data": {}}
+    r = client.post("/api/editor-commands/admin_user_action_editor/reactivate", headers=h, json=cmd)
+    assert r.status_code == 403 and _code(r) == "step_up_required", r.text
+    assert db.users.find_one({"id": target})["account_status"] == "suspended", "no effect through the alias"
+    db.privileged_sessions.update_one({"sid": sid}, {"$set": {"step_up_at": _iso(_now())}})
+    r = client.post("/api/editor-commands/admin_user_action_editor/reactivate", headers=h, json=cmd)
+    assert r.status_code == 200, r.text
+    assert db.users.find_one({"id": target})["account_status"] == "active"
+    # The whole inventory is what the packet says it is.
+    assert len(ps.STEP_UP_ACTIONS) == 38 and len(ps.STEP_UP_ON_APPLY_ACTIONS) == 2
+
+
+# ---------------------------------------------------------------------------
+# R-465-02: the top-level notifications platform branch.
+
+class _StubHttp:
+    calls = 0
+
+    def __init__(self, *a, **kw):
+        pass
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+    async def post(self, url, json=None, **kw):
+        _StubHttp.calls += 1
+
+        class R:
+            status_code = 200
+            headers = {"content-type": "application/json"}
+
+            def json(self):
+                return {"data": {"status": "ok", "id": "ticket-p01d"}}
+        return R()
+
+
+def test_pd20_the_notifications_platform_branch_needs_the_verdict_and_no_provider_call_happens_on_refusal(client, isolated_app_database, monkeypatch):
+    import notifications as notifications_module
+    db = isolated_app_database
+    monkeypatch.setattr(notifications_module.httpx, "AsyncClient", _StubHttp)
+    _StubHttp.calls = 0
+    email, secret, _, sess = _platform_account(client, db, role="super_admin")  # barn role horse_owner, platform super_admin
+    me = db.users.find_one({"email": email})
+    db[notifications_module.PUSH_TOKEN_COLLECTION].insert_one({
+        "user_id": me["id"], "enabled": True, "provider": "expo", "expo_push_token": "ExponentPushToken[p01d]",
+        "token_hash": "h-p01d", "updated_at": _iso(_now())})
+    bare = _bearer(create_token(me["id"], me["role"], me.get("barn_id"), session_version=0))
+    r = client.post("/api/notifications/push-proof/send-me", headers=bare)
+    assert r.status_code == 403 and _code(r) == "no_session", r.text
+    assert _StubHttp.calls == 0 and db[notifications_module.PUSH_SEND_COLLECTION].count_documents({}) == 0
+    # A stale step-up is not required here (verdict-only branch: the proof goes to the caller's own device).
+    db.privileged_sessions.update_one({"sid": _sid(sess["token"])}, {"$set": {"step_up_at": _iso(_now() - timedelta(minutes=11))}})
+    r = client.post("/api/notifications/push-proof/send-me", headers=_bearer(sess["token"]))
+    assert r.status_code == 200, r.text
+    assert _StubHttp.calls == 1
+    # An expired session is refused like everywhere else.
+    db.privileged_sessions.update_one({"sid": _sid(sess["token"])}, {"$set": {"last_activity_at": _iso(_now() - timedelta(minutes=31))}})
+    r = client.post("/api/notifications/push-proof/send-me", headers=_bearer(sess["token"]))
+    assert r.status_code == 403 and _code(r) == "expired_idle"
+    assert _StubHttp.calls == 1
+    # A barn admin keeps the ordinary branch (no platform role, no verdict needed).
+    a_email, a = _signup(client)
+    db.users.update_one({"id": a["user"]["id"]}, {"$set": {"role": "admin"}})
+    r = client.post("/api/notifications/push-proof/send-me", headers=_bearer(a["token"]))
+    assert r.status_code == 404 and ps.HEADER.lower() not in {k.lower() for k in r.headers}, r.text
+
+
+# ---------------------------------------------------------------------------
+# R-465-03: recovery codes are claimed atomically.
+
+def _motor_db():
+    from motor.motor_asyncio import AsyncIOMotorClient
+    mclient = AsyncIOMotorClient(os.environ["MONGO_URL"], serverSelectionTimeoutMS=5000)
+    return mclient, mclient[os.environ["DB_NAME"]]
+
+
+def test_pd21_recovery_codes_are_claimed_atomically(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    email, secret, codes, sess = _platform_account(client, db, role="super_admin")
+    me = db.users.find_one({"email": email})
+    enrolled_at = me["mfa_enrolled_at"]
+
+    async def _direct():
+        mclient, mdb = _motor_db()
+        try:
+            users = mdb.users
+            # Same code, two concurrent claims: exactly one succeeds.
+            a, b = await asyncio.gather(mfa.claim_recovery(users, me["id"], codes[0], enrolled_at=enrolled_at),
+                                        mfa.claim_recovery(users, me["id"], codes[0], enrolled_at=enrolled_at))
+            assert [a, b].count(True) == 1
+            # Two distinct codes concurrently: both removals persist (six left, not seven).
+            c, d = await asyncio.gather(mfa.claim_recovery(users, me["id"], codes[1], enrolled_at=enrolled_at),
+                                        mfa.claim_recovery(users, me["id"], codes[2], enrolled_at=enrolled_at))
+            assert c and d
+            row = await users.find_one({"id": me["id"]}, {"mfa_recovery_hashes": 1})
+            assert len(row["mfa_recovery_hashes"]) == 5
+            # Sequential reuse is refused; a code of a replaced factor generation is refused.
+            assert await mfa.claim_recovery(users, me["id"], codes[1], enrolled_at=enrolled_at) is False
+            assert await mfa.claim_recovery(users, me["id"], codes[3], enrolled_at="2020-01-01T00:00:00+00:00") is False
+            assert len((await users.find_one({"id": me["id"]}, {"mfa_recovery_hashes": 1}))["mfa_recovery_hashes"]) == 5
+
+            # A storage failure or an unacknowledged write never grants.
+            class Boom:
+                async def update_one(self, *a, **kw):
+                    raise RuntimeError("down")
+
+            class Silent:
+                async def update_one(self, *a, **kw):
+                    return type("R", (), {"acknowledged": False, "modified_count": 1})()
+            for broken in (Boom(), Silent()):
+                with pytest.raises(mfa.RecoveryClaimUnknown):
+                    await mfa.claim_recovery(broken, me["id"], codes[3], enrolled_at=enrolled_at)
+        finally:
+            mclient.close()
+    asyncio.run(_direct())
+
+    # Through the API: six parallel step-ups with one code → exactly one succeeds.
+    h = _bearer(sess["token"])
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(lambda _: client.post("/api/auth/mfa/step-up", headers=h, json={"code": codes[3]}).status_code, range(6)))
+    assert results.count(200) == 1 and results.count(401) == 5, results
+    assert client.get("/api/auth/mfa", headers=h).json()["recovery_codes_left"] == 4
+    # Sign-in and step-up racing for the same code: one of them, never both.
+    challenge = client.post("/api/auth/login", json={"email": email, "password": SECRET_PWD}).json()["challenge"]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        verify = pool.submit(lambda: client.post("/api/auth/mfa/verify", json={"challenge": challenge, "code": codes[4]}).status_code)
+        step = pool.submit(lambda: client.post("/api/auth/mfa/step-up", headers=h, json={"code": codes[4]}).status_code)
+    assert sorted([verify.result(), step.result()]) == [200, 401]
+    assert client.get("/api/auth/mfa", headers=h).json()["recovery_codes_left"] == 3
+    # The sign-in path consumed nothing it did not win, and the spent code is refused again.
+    challenge = client.post("/api/auth/login", json={"email": email, "password": SECRET_PWD}).json()["challenge"]
+    assert client.post("/api/auth/mfa/verify", json={"challenge": challenge, "code": codes[4]}).status_code == 401
+    # Replacement racing with a claim: once the factor is replaced, old codes are refused by the generation bind.
+    assert client.post("/api/auth/mfa/step-up", headers=h, json={"code": mfa.totp_now(secret)}).status_code == 200
+    new_secret, new_codes, _ = _enrol(client, sess["token"])
+    assert client.post("/api/auth/mfa/step-up", headers=h, json={"code": codes[5]}).status_code == 401
+    assert client.post("/api/auth/mfa/step-up", headers=h, json={"code": new_codes[0]}).status_code == 200
+    # An unknown storage outcome at the API: 503, step-up untouched, nothing consumed.
+    sid = _sid(sess["token"])
+    db.privileged_sessions.update_one({"sid": sid}, {"$set": {"step_up_at": _iso(_now() - timedelta(minutes=11))}})
+
+    async def _unknown(*a, **kw):
+        raise mfa.RecoveryClaimUnknown("injected")
+    monkeypatch.setattr(mfa, "claim_recovery", _unknown)
+    r = client.post("/api/auth/mfa/step-up", headers=h, json={"code": new_codes[1]})
+    assert r.status_code == 503, r.text
+    assert _row(db, sess["token"])["step_up_at"] < _iso(_now() - timedelta(minutes=10))
+    challenge = client.post("/api/auth/login", json={"email": email, "password": SECRET_PWD}).json()["challenge"]
+    assert client.post("/api/auth/mfa/verify", json={"challenge": challenge, "code": new_codes[1]}).status_code == 503
+    assert client.get("/api/auth/mfa", headers=h).json()["recovery_codes_left"] == 7
+    # Turning off with a recovery code also goes through the claim (and the step-up gate first).
+    monkeypatch.undo()
+    assert client.post("/api/auth/mfa/step-up", headers=h, json={"code": mfa.totp_now(new_secret)}).status_code == 200
+    assert client.post("/api/auth/mfa/disable", headers=h, json={"code": new_codes[2]}).status_code == 200
+    assert db.users.find_one({"id": me["id"]})["mfa_enabled"] is False
+
+
+# ---------------------------------------------------------------------------
+# R-465-04: the operator reset is durable, resumable and barrier-protected.
+
+def _reset_args(email, ticket="SUP-R465"):
+    return ["--email", email, "--operator", "cowork", "--reason", "r465 test", "--ticket", ticket, "--apply"]
+
+
+def test_pd22_a_partial_reset_leaves_a_barrier_old_credentials_cannot_cross_and_a_rerun_finishes_it(client, isolated_app_database):
+    db = isolated_app_database
+    email, secret, codes, sess = _platform_account(client, db)
+    me = db.users.find_one({"email": email})
+    old_version = int(me.get("session_version") or 0)
+    assert _portal(client, sess["token"]).status_code == 200
+    out = []
+    # (a) the refresh-token revocation fails after the factor write landed.
+    code = _run_reset(_reset_args(email), out.append, wrap=lambda d: _Faulty(d, {("refresh_tokens", "update_many"): "raise"}))
+    assert code == 6 and "INCOMPLETE" in "\n".join(out)
+    row = db.users.find_one({"id": me["id"]})
+    assert row["mfa_enabled"] is False and row["session_version"] == old_version + 1 and row[ps.BARRIER_FIELD]
+    op = db.platform_mfa_resets.find_one({"user_id": me["id"]})
+    assert op["state"] == "incomplete" and op["steps"].get("factor_cleared") and not op["steps"].get("refresh_revoked")
+    assert db.audit_log.count_documents({"action": reset_script.AUDIT_ACTION}) == 0
+    # The refresh rows the failed step left behind are still unrevoked (the sign-up's and the
+    # sign-in's), yet the token is refused and revoked at the barrier.
+    left_behind = db.refresh_tokens.count_documents({"user_id": me["id"], "revoked": False})
+    assert left_behind >= 1
+    assert client.get("/api/auth/me", headers=_bearer(sess["token"])).status_code == 401
+    assert client.post("/api/auth/refresh", json={"refresh_token": sess["refresh_token"]}).status_code == 401
+    assert db.refresh_tokens.count_documents({"user_id": me["id"], "revoked": False}) == left_behind - 1, "refused and revoked at the barrier"
+    assert db.refresh_tokens.find_one({"user_id": me["id"], "revoked_reason": "session_barrier"})
+    # Codex's counterexample: password sign-in, re-enrolment, then the OLD refresh token must still be refused.
+    plain = client.post("/api/auth/login", json={"email": email, "password": SECRET_PWD}).json()
+    assert plain.get("token") and _code(_portal(client, plain["token"])) == "enrolment_required"
+    new_secret, new_codes, confirmed = _enrol(client, plain["token"])
+    again = _login_with_code(client, email, mfa.totp_now(new_secret))
+    assert _portal(client, again["token"]).status_code == 200
+    assert client.post("/api/auth/refresh", json={"refresh_token": sess["refresh_token"]}).status_code == 401
+    # A privileged row that revocation never reached (the failed run stopped before that step) is refused
+    # by the verdict at the barrier, even for a token with the current session_version and the new factor on.
+    old_sid = _sid(sess["token"])
+    assert db.privileged_sessions.find_one({"sid": old_sid})["revoked_at"] is None
+    resurrected = create_token(me["id"], me["role"], me.get("barn_id"), session_version=old_version + 1,
+                               session_claims={"sid": old_sid, "amr": ["pwd", "otp"], "auth_time": db.privileged_sessions.find_one({"sid": old_sid})["auth_time"]})
+    r = _portal(client, resurrected)
+    assert r.status_code == 403 and _code(r) == "revoked", r.text
+    assert db.privileged_sessions.find_one({"sid": old_sid})["revoked_reason"] == "session_barrier"
+    assert client.post("/api/auth/refresh", json={"refresh_token": plain["refresh_token"]}).status_code == 200, "a sign-in after the barrier refreshes"
+    # The dry run reports the incomplete operation; the re-run finishes it without repeating the factor write.
+    assert _run_reset(["--email", email, "--operator", "cowork", "--reason", "r465 test", "--ticket", "SUP-R465"], out.append) == 0
+    assert "is incomplete" in "\n".join(out)
+    assert _run_reset(_reset_args(email), out.append) == 0
+    row = db.users.find_one({"id": me["id"]})
+    assert row["session_version"] == old_version + 1, "the landed write is not repeated"
+    op = db.platform_mfa_resets.find_one({"user_id": me["id"]})
+    assert op["state"] == "completed" and all(op["steps"].get(step) for step in reset_script.STEPS)
+    audit = list(db.audit_log.find({"action": reset_script.AUDIT_ACTION}))
+    assert len(audit) == 1 and audit[0]["metadata"]["operation_id"] == op["id"]
+    # The re-run's revocations are the cleanup of what existed at the barrier: every refresh token and
+    # privileged row from before it is revoked; the sign-ins made after it (legitimate new sessions) stay.
+    barrier = db.users.find_one({"id": me["id"]})[ps.BARRIER_FIELD]
+    assert db.refresh_tokens.count_documents({"user_id": me["id"], "revoked": False, "created_at": {"$lte": barrier}}) == 0
+    assert db.privileged_sessions.count_documents({"user_id": me["id"], "revoked_at": None, "auth_time": {"$lte": barrier}}) == 0
+    assert _portal(client, again["token"]).status_code == 200, "the sign-in after the barrier is untouched"
+    assert client.post("/api/auth/refresh", json={"refresh_token": again["refresh_token"]}).status_code == 200
+    text = "\n".join(out)
+    assert secret not in text and new_secret not in text and not any(c in text for c in codes + new_codes)
+
+
+def test_pd22b_each_remaining_write_failure_is_recoverable_and_a_lost_acknowledgement_is_not_a_missing_write(client, isolated_app_database):
+    db = isolated_app_database
+    # (b) the factor write lands but its acknowledgement is lost: recognised by the operation id, not repeated.
+    email, secret, codes, sess = _platform_account(client, db)
+    me = db.users.find_one({"email": email})
+    old_version = int(me.get("session_version") or 0)
+    out = []
+    assert _run_reset(_reset_args(email, "SUP-B"), out.append, wrap=lambda d: _Faulty(d, {("users", "update_one"): "after"})) == 0
+    row = db.users.find_one({"id": me["id"]})
+    assert row["mfa_enabled"] is False and row["session_version"] == old_version + 1
+    assert "did not acknowledge" in "\n".join(out) and "DONE" in "\n".join(out)
+    assert db.audit_log.count_documents({"action": reset_script.AUDIT_ACTION, "resource_id": me["id"]}) == 1
+    # (c) the audit write fails: incomplete, then one row after the re-run.
+    email2, _, _, sess2 = _platform_account(client, db)
+    me2 = db.users.find_one({"email": email2})
+    assert _run_reset(_reset_args(email2, "SUP-C"), out.append, wrap=lambda d: _Faulty(d, {("audit_log", "replace_one"): "raise"})) == 6
+    assert db.audit_log.count_documents({"action": reset_script.AUDIT_ACTION, "resource_id": me2["id"]}) == 0
+    assert db.users.find_one({"id": me2["id"]})["mfa_enabled"] is False
+    assert client.get("/api/auth/me", headers=_bearer(sess2["token"])).status_code == 401
+    assert _run_reset(_reset_args(email2, "SUP-C"), out.append) == 0
+    assert db.audit_log.count_documents({"action": reset_script.AUDIT_ACTION, "resource_id": me2["id"]}) == 1
+    assert db.platform_mfa_resets.find_one({"user_id": me2["id"]})["state"] == "completed"
+    # (d) the privileged-session revocation fails: the barrier already refuses the row; the re-run cleans up.
+    email3, _, _, sess3 = _platform_account(client, db)
+    me3 = db.users.find_one({"email": email3})
+    assert _run_reset(_reset_args(email3, "SUP-D"), out.append, wrap=lambda d: _Faulty(d, {("privileged_sessions", "update_many"): "raise"})) == 6
+    r = _portal(client, sess3["token"])
+    assert r.status_code == 401, "session_version already refuses the access token"
+    assert _run_reset(_reset_args(email3, "SUP-D"), out.append) == 0
+    assert db.privileged_sessions.count_documents({"user_id": me3["id"], "revoked_at": None}) == 0
+    # (e) the operation record itself cannot be written: nothing changes.
+    email4, _, _, sess4 = _platform_account(client, db)
+    me4 = db.users.find_one({"email": email4})
+    assert _run_reset(_reset_args(email4, "SUP-E"), out.append, wrap=lambda d: _Faulty(d, {("platform_mfa_resets", "insert_one"): "raise"})) == 6
+    assert db.users.find_one({"id": me4["id"]})["mfa_enabled"] is True and _portal(client, sess4["token"]).status_code == 200
+    assert db.platform_mfa_resets.count_documents({"user_id": me4["id"]}) == 0
+    # (f) a concurrent sign-in during the reset: a session opened BEFORE the barrier is refused, one opened after is fine.
+    email5, secret5, _, sess5 = _platform_account(client, db)
+    me5 = db.users.find_one({"email": email5})
+    earlier = _login_with_code(client, email5, mfa.totp_now(secret5))
+    assert _run_reset(_reset_args(email5, "SUP-F"), out.append, wrap=lambda d: _Faulty(d, {("refresh_tokens", "update_many"): "raise"})) == 6
+    assert client.post("/api/auth/refresh", json={"refresh_token": earlier["refresh_token"]}).status_code == 401
+    later = client.post("/api/auth/login", json={"email": email5, "password": SECRET_PWD}).json()
+    assert later.get("token") and client.post("/api/auth/refresh", json={"refresh_token": later["refresh_token"]}).status_code == 200
+    assert _run_reset(_reset_args(email5, "SUP-F"), out.append) == 0
+    # (g) the account changed under the write (role removed between read and write): nothing written, exit 5.
+    email6, _, _, _ = _platform_account(client, db)
+    me6 = db.users.find_one({"email": email6})
+
+    class _Demote:
+        def __init__(self, d):
+            self._d = d
+
+        def __getitem__(self, name):
+            coll = self._d[name]
+            if name != "users":
+                return coll
+            outer = self
+
+            class _Users:
+                def __getattr__(self, attr):
+                    real = getattr(coll, attr)
+                    if attr != "update_one":
+                        return real
+
+                    async def demote_then_write(*a, **kw):
+                        await coll.update_one({"id": me6["id"]}, {"$set": {"platform_role": None}})
+                        return await real(*a, **kw)
+                    return demote_then_write
+            return _Users()
+
+        def __getattr__(self, name):
+            return self[name]
+    assert _run_reset(_reset_args(email6, "SUP-G"), out.append, wrap=_Demote) == 5
+    row = db.users.find_one({"id": me6["id"]})
+    assert row["mfa_enabled"] is True and "mfa_secret" in row
+    assert db.platform_mfa_resets.find_one({"user_id": me6["id"]})["state"] == "refused"
+
+
+# ---------------------------------------------------------------------------
+# R-465-07: the documented launcher.
+
+def test_pd23_the_documented_reset_command_runs_from_the_backend_directory(client, isolated_app_database):
+    db = isolated_app_database
+    assert not (ROOT / "scripts" / "reset_platform_mfa.py").exists(), "one script, under backend/scripts"
+    env = {**os.environ, "MONGO_URL": os.environ["MONGO_URL"], "DB_NAME": os.environ["DB_NAME"]}
+    helped = subprocess.run([sys.executable, "-m", "scripts.reset_platform_mfa", "--help"], cwd=BACKEND, env=env,
+                            capture_output=True, text=True, timeout=120)
+    assert helped.returncode == 0 and "--apply" in helped.stdout and "python -m scripts.reset_platform_mfa" in helped.stdout, helped.stderr
+    runbook = (ROOT / "docs" / "admin_portal" / "PLATFORM_MFA_RECOVERY_RUNBOOK.md").read_text()
+    assert "cd backend && python -m scripts.reset_platform_mfa" in runbook
+    email, secret, codes, sess = _platform_account(client, db)
+    dry = subprocess.run([sys.executable, "-m", "scripts.reset_platform_mfa", "--email", email, "--operator", "cowork",
+                          "--reason", "launcher test", "--ticket", "SUP-7"], cwd=BACKEND, env=env, capture_output=True, text=True, timeout=120)
+    assert dry.returncode == 0 and "DRY RUN" in dry.stdout and "BEFORE" in dry.stdout, dry.stdout + dry.stderr
+    assert secret not in dry.stdout and not any(c in dry.stdout for c in codes)
+    assert db.users.find_one({"email": email})["mfa_enabled"] is True and _portal(client, sess["token"]).status_code == 200
+    unknown = subprocess.run([sys.executable, "-m", "scripts.reset_platform_mfa", "--email", "nobody@example.com", "--operator", "x",
+                              "--reason", "y", "--ticket", "z"], cwd=BACKEND, env=env, capture_output=True, text=True, timeout=120)
+    assert unknown.returncode == 2
+    # Without a database named in the environment the script refuses rather than picking one.
+    bare_env = {k: v for k, v in env.items() if k not in ("MONGO_URL", "DB_NAME")}
+    bare_env["DOTENV_SKIP"] = "1"
+    refused = subprocess.run([sys.executable, "-c",
+                              "import os,sys; sys.argv=['x','--email','a@b.c','--operator','x','--reason','y','--ticket','z'];"
+                              "import scripts.reset_platform_mfa as m; m.load_dotenv=None;"
+                              "import dotenv; dotenv.load_dotenv=lambda *a,**k: None; sys.exit(m.main())"],
+                             cwd=BACKEND, env=bare_env, capture_output=True, text=True, timeout=120)
+    assert refused.returncode == 6 and "never picks a database" in refused.stdout, refused.stdout + refused.stderr
+
+
+# ---------------------------------------------------------------------------
+# R-465-06: the verdict reaches cross-origin browser code; sign-in responses carry the state.
+
+def test_pd24_the_verdict_header_is_exposed_cross_origin_and_sign_in_responses_report_the_state(client, isolated_app_database):
+    db = isolated_app_database
+    email, secret, _, sess = _platform_account(client, db)
+    me = db.users.find_one({"email": email})
+    bare = _bearer(create_token(me["id"], me["role"], me.get("barn_id"), session_version=0))
+    origin = {"Origin": "https://admin.equinesync.test"}
+    r = client.get("/api/admin/portal/me", headers={**bare, **origin})
+    assert r.status_code == 403 and _code(r) == "no_session"
+    exposed = {h.strip().lower() for h in r.headers.get("access-control-expose-headers", "").split(",")}
+    assert ps.HEADER.lower() in exposed, dict(r.headers)
+    assert r.headers.get("access-control-allow-origin") in ("*", origin["Origin"])
+    # A step-up refusal on a sensitive route carries the same exposed header.
+    target = _suspend_target(client, db)
+    db.privileged_sessions.update_one({"sid": _sid(sess["token"])}, {"$set": {"step_up_at": _iso(_now() - timedelta(minutes=11))}})
+    r = client.post(f"/api/admin/portal/users/{target}/suspend", headers={**_bearer(sess["token"]), **origin}, json={})
+    assert r.status_code == 403 and _code(r) == "step_up_required"
+    assert ps.HEADER.lower() in {h.strip().lower() for h in r.headers.get("access-control-expose-headers", "").split(",")}
+    # The sign-in responses report the state like /auth/me (no reload needed); a customer's carries nothing.
+    again = _login_with_code(client, email, mfa.totp_now(secret))
+    assert again["user"]["privileged_session"]["ok"] is True and "sid" not in again["user"]["privileged_session"]
+    assert set(again["user"]["privileged_session"]) == {"ok", "code", "step_up_at", "auth_time"}
+    c_email, c = _signup(client)
+    assert "privileged_session" not in c["user"]
+    plain = client.post("/api/auth/login", json={"email": c_email, "password": SECRET_PWD}).json()
+    assert "privileged_session" not in plain["user"] and "_privileged_session" not in plain["user"]

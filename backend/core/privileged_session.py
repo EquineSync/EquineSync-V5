@@ -27,7 +27,17 @@ How it fits together
   is present and ok, then `touch_activity`. Product routes with a platform
   branch call `ok`, falling through to their ordinary customer branch.
 * Sensitive actions call `enforce_step_up`; `POST /api/auth/mfa/step-up`
-  records the re-verification on the row (`record_step_up`).
+  records the re-verification on the row (`record_step_up`). The sensitive
+  inventory is `STEP_UP_ACTIONS` below (R-465-01): every entry's handler
+  calls `enforce_step_up` before its first effect, and `enforce` itself
+  refuses a request on an inventory route whose step-up is stale, so an
+  alias or a shared entry point that reaches any platform gate is covered
+  even where a handler was missed.
+* A `session_barrier_at` stamp on the user row (written by the operator
+  reset script, R-465-04) ends every session that began before it: the
+  verdict treats such a row as revoked and `auth_security` refuses a
+  refresh token issued before it, whether or not the per-row revocations
+  that follow the stamp ever landed.
 
 Absence of a verdict is a refusal: a user dict that did not come through the
 authentication layer (or came through one that does not evaluate sessions) is
@@ -76,6 +86,116 @@ REFUSALS: Dict[str, tuple] = {
 }
 STEP_UP_CAPABILITY = "admin:step_up"
 SESSION_CAPABILITY = "admin:privileged_session"
+# The stamp on a user row after which no earlier session or refresh token is
+# honoured (set by scripts/reset_platform_mfa.py before any per-row revocation).
+BARRIER_FIELD = "session_barrier_at"
+
+# ---------------------------------------------------------------------------
+# D-03 (4): the sensitive / critical inventory that needs a step-up within the
+# last ten minutes. Full mounted paths, as core/audit_policy.py writes them.
+# Sources: the D-08 fail-closed set (money / messaging / critical), the D-08a
+# classes whose Founder note names the D-03 step-up (access change, financial
+# configuration, eligibility override, cryptographic custody, destructive
+# maintenance), the financial-repair resyncs and backfill Codex named in
+# R-465-01, the facility-access grant and the review-queue decisions (the
+# same access change as the portal's approve / reject), and the editor
+# aliases of every covered portal action. Ordinary administrative mutations
+# (support notes, assignment and status, facility profile edits, review
+# notes, webhook-event notes, KYC review records) are deliberately not here:
+# D-08a classes them as administrative, with no step-up note.
+_STEP_UP_MONEY = {
+    ("POST", "/api/admin/billing/subscriptions/{subscription_id}/refund"),
+    ("POST", "/api/admin/billing/subscriptions/{subscription_id}/void"),
+    ("POST", "/api/admin/billing/subscriptions/{subscription_id}/credit"),
+    ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/void"),
+    ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/refund"),
+    ("POST", "/api/admin/billing/dunning/tick"),
+    ("POST", "/api/admin/billing/operations/{operation_id}/reconcile"),
+}
+_STEP_UP_MESSAGING = {
+    ("POST", "/api/admin/subscriptions/email-pass"),
+    ("POST", "/api/admin/care-reminders/run"),
+    ("POST", "/api/admin/billing/kyc/reminders/run"),
+    ("POST", "/api/admin/provider-invoices/run"),          # materialises invoices and sends reminders
+}
+_STEP_UP_CRITICAL = {
+    ("POST", "/api/admin/tenant-reset"),
+    ("POST", "/api/admin/retention/legal-holds"),
+    ("POST", "/api/admin/retention/legal-holds/{hold_id}/lift"),
+    ("POST", "/api/admin/portal/users/{user_id}/suspend"),
+    ("POST", "/api/admin/portal/facilities/{barn_id}/disable"),
+    ("POST", "/api/seed"),
+}
+_STEP_UP_ACCESS_CHANGE = {
+    ("POST", "/api/admin/portal/users/{user_id}/approve"),
+    ("POST", "/api/admin/portal/users/{user_id}/reject"),
+    ("POST", "/api/admin/portal/users/{user_id}/reactivate"),
+    ("POST", "/api/admin/portal/facilities/{barn_id}/reenable"),
+    ("POST", "/api/admin/users/{user_id}/grant-facility-access"),
+    ("POST", "/api/admin/review-queue/{user_id}/approve"),
+    ("POST", "/api/admin/review-queue/{user_id}/reject"),
+}
+_STEP_UP_FINANCIAL_POLICY = {
+    ("PUT", "/api/admin/billing/providers/{user_id}/fee-tier"),
+    ("PUT", "/api/admin/billing/practices/{practice_id}/fee-tier"),
+    ("PUT", "/api/admin/billing/barns/{barn_id}/platform-fee"),
+    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/override"),
+}
+_STEP_UP_FINANCIAL_REPAIR = {
+    ("POST", "/api/admin/billing/resync"),
+    ("POST", "/api/admin/billing/subscriptions/{subscription_id}/resync"),
+    ("POST", "/api/admin/billing/trainer-package-purchases/{purchase_id}/resync"),
+    ("POST", "/api/admin/billing/payouts/backfill"),
+}
+# The editor-command aliases (#406) call the wrapped portal handler, so the
+# handler's own step-up applies; they are listed so the central check in
+# `enforce` matches the alias path too.
+STEP_UP_ALIASES = {
+    "/api/editor-commands/admin_user_action_editor/approve": "/api/admin/portal/users/{user_id}/approve",
+    "/api/editor-commands/admin_user_action_editor/reject": "/api/admin/portal/users/{user_id}/reject",
+    "/api/editor-commands/admin_user_action_editor/suspend": "/api/admin/portal/users/{user_id}/suspend",
+    "/api/editor-commands/admin_user_action_editor/reactivate": "/api/admin/portal/users/{user_id}/reactivate",
+    "/api/editor-commands/admin_facility_status_editor/disable": "/api/admin/portal/facilities/{barn_id}/disable",
+    "/api/editor-commands/admin_facility_status_editor/reenable": "/api/admin/portal/facilities/{barn_id}/reenable",
+}
+_STEP_UP_ALIAS_ROUTES = {("POST", alias) for alias in STEP_UP_ALIASES}
+# Apply-only: the same route serves a dry run (no effect, no step-up) and an
+# apply run (step-up). Their handlers gate on the body; the path matcher
+# leaves them alone.
+STEP_UP_ON_APPLY_ACTIONS = frozenset({
+    ("POST", "/api/admin/retention/run"),
+    ("POST", "/api/admin/retention/recovery/rewrap"),
+})
+STEP_UP_ACTIONS = frozenset(_STEP_UP_MONEY | _STEP_UP_MESSAGING | _STEP_UP_CRITICAL | _STEP_UP_ACCESS_CHANGE
+                            | _STEP_UP_FINANCIAL_POLICY | _STEP_UP_FINANCIAL_REPAIR | _STEP_UP_ALIAS_ROUTES)
+STEP_UP_CLASS = {**{p: "money" for p in _STEP_UP_MONEY}, **{p: "messaging" for p in _STEP_UP_MESSAGING},
+                 **{p: "critical" for p in _STEP_UP_CRITICAL}, **{p: "access_change" for p in _STEP_UP_ACCESS_CHANGE},
+                 **{p: "financial_policy" for p in _STEP_UP_FINANCIAL_POLICY},
+                 **{p: "financial_repair" for p in _STEP_UP_FINANCIAL_REPAIR},
+                 **{p: "alias" for p in _STEP_UP_ALIAS_ROUTES},
+                 **{p: "apply_only" for p in STEP_UP_ON_APPLY_ACTIONS}}
+# Platform-only branches that need the session verdict but not the step-up,
+# with the reason (R-465-02): named so the inventory is explicit about them.
+VERDICT_ONLY_PLATFORM_BRANCHES = {
+    ("POST", "/api/notifications/push-proof/send-me"): "sends only to the caller's own registered device",
+}
+
+
+def _route_regex(template: str):
+    import re
+    return re.compile("^" + re.sub(r"\{[^/]+\}", "[^/]+", re.escape(template).replace(r"\{", "{").replace(r"\}", "}")) + "/?$")
+
+
+_STEP_UP_MATCHERS = [(method, _route_regex(path)) for method, path in STEP_UP_ACTIONS]
+
+
+def requires_step_up(method: Optional[str], path: Optional[str]) -> bool:
+    """True when (method, path) is on the step-up inventory (apply-only routes
+    excluded: their handlers decide from the body)."""
+    if not method or not path:
+        return False
+    m = method.upper()
+    return any(m == meth and rx.match(path) for meth, rx in _STEP_UP_MATCHERS)
 
 
 def _now() -> datetime:
@@ -145,21 +265,26 @@ async def open_session(db, user: Mapping[str, Any], *, amr: List[str], user_agen
 
 def _verdict(code: Optional[str], **extra) -> Dict[str, Any]:
     out = {"ok": code is None, "code": code, "sid": None, "amr": [], "auth_time": None,
-           "mfa_proven_at": None, "step_up_at": None, "last_activity_at": None, "path": None}
+           "mfa_proven_at": None, "step_up_at": None, "last_activity_at": None, "path": None,
+           "method": None, "step_up_needed": False}
     out.update(extra)
     return out
 
 
 async def evaluate(db, user: Mapping[str, Any], payload: Mapping[str, Any], path: Optional[str],
-                   now: Optional[datetime] = None) -> Dict[str, Any]:
+                   now: Optional[datetime] = None, method: Optional[str] = None) -> Dict[str, Any]:
     """The verdict for one request by a platform-role holder. Checks, in
-    order: enrolment; a session row for the token's ``sid``; revocation; the
-    12-hour absolute clock from ``auth_time``; the 30-minute idle clock from
-    the row's last privileged activity; the factor proof. An expired session
-    is marked revoked so every later request answers the same way."""
+    order: enrolment; a session row for the token's ``sid``; revocation
+    (including a session that began before the user's ``session_barrier_at``);
+    the 12-hour absolute clock from ``auth_time``; the 30-minute idle clock
+    from the row's last privileged activity; the factor proof. An expired
+    session is marked revoked so every later request answers the same way.
+    ``step_up_needed`` records whether this request's route is on the
+    step-up inventory; `enforce` refuses it when the step-up is stale."""
     now = now or _now()
-    base = {"path": path, "sid": payload.get("sid"), "amr": list(payload.get("amr") or []),
-            "auth_time": payload.get("auth_time")}
+    base = {"path": path, "method": (method or "").upper() or None, "sid": payload.get("sid"),
+            "amr": list(payload.get("amr") or []), "auth_time": payload.get("auth_time"),
+            "step_up_needed": requires_step_up(method, path)}
     if not user.get("mfa_enabled"):
         return _verdict("enrolment_required", **base)
     sid = payload.get("sid")
@@ -174,6 +299,10 @@ async def evaluate(db, user: Mapping[str, Any], payload: Mapping[str, Any], path
     if row.get("revoked_at"):
         return _verdict("revoked", **base)
     started = _parse(row.get("auth_time")) or _parse(payload.get("auth_time"))
+    barrier = _parse(user.get(BARRIER_FIELD))
+    if barrier is not None and (started is None or started <= barrier):
+        await revoke(db, sid, "session_barrier", now=now)
+        return _verdict("revoked", **base)
     if started is None or started + timedelta(hours=ABSOLUTE_HOURS) <= now:
         await revoke(db, sid, "expired_absolute", now=now)
         return _verdict("expired_absolute", **base)
@@ -184,6 +313,16 @@ async def evaluate(db, user: Mapping[str, Any], payload: Mapping[str, Any], path
     if not (row.get("mfa_proven_at") and strong(row.get("amr") or [])):
         return _verdict("mfa_not_proven", **base)
     return _verdict(None, **base)
+
+
+def public_state(verdict: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    """What a client may learn about the sign-in's privileged session (the
+    admin shell reads it from /auth/me and from the sign-in responses): the
+    verdict code and the two clocks it needs, never the sid or the row."""
+    if verdict is None:
+        return None
+    return {"ok": bool(verdict.get("ok")), "code": verdict.get("code"),
+            "step_up_at": verdict.get("step_up_at"), "auth_time": verdict.get("auth_time")}
 
 
 def verdict_of(user: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
@@ -202,12 +341,18 @@ def _refuse(code: str, user: Mapping[str, Any], capability: str) -> None:
 
 
 def enforce(user: Mapping[str, Any]) -> Dict[str, Any]:
-    """Refuse unless the request carries an ok verdict. Returns the verdict."""
+    """Refuse unless the request carries an ok verdict. Returns the verdict.
+    On a route of the step-up inventory (``step_up_needed``, decided from
+    the request's method and path when the verdict was evaluated) a stale
+    step-up is refused here too, so every platform gate the request passes
+    enforces D-03 (4) whichever handler or alias it reached."""
     v = verdict_of(user)
     if v is None:
         _refuse("no_verdict", user, SESSION_CAPABILITY)
     if not v.get("ok"):
         _refuse(v.get("code") or "no_session", user, SESSION_CAPABILITY)
+    if v.get("step_up_needed") and not step_up_fresh(user):
+        _refuse("step_up_required", user, STEP_UP_CAPABILITY)
     return v
 
 

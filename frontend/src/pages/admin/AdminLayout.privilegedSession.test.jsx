@@ -7,11 +7,12 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { MemoryRouter } from "react-router-dom";
 
 let mockUser;
+const mockLogout = jest.fn();
 jest.mock("../../lib/api", () => ({
   api: { get: jest.fn(), post: jest.fn(), interceptors: { response: { use: jest.fn(() => 7), eject: jest.fn() } } },
   parseDate: (iso) => new Date(iso),
 }));
-jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser, loading: false }) }));
+jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser, loading: false, logout: mockLogout }) }));
 jest.mock("./AdminSidebar", () => () => <nav data-testid="sidebar" />);
 jest.mock("./AdminTopbar", () => () => <header data-testid="topbar" />);
 jest.mock("../../components/MfaCard", () => () => <div data-testid="mfa-card">enrol here</div>);
@@ -21,7 +22,7 @@ import AdminLayout, { PRIVILEGED_SESSION_EVENT } from "./AdminLayout";
 const PLATFORM = { id: "es-platform", role: "horse_owner", platform_role: "platform_admin", email: "p@equinesync.test" };
 
 beforeEach(() => {
-  api.get.mockReset(); api.post.mockReset();
+  api.get.mockReset(); api.post.mockReset(); mockLogout.mockReset(); mockLogout.mockResolvedValue(true);
   api.get.mockResolvedValue({ data: { status: "ok", audit: { degraded: false, failures_in_window: 0, window_seconds: 600 } } });
   mockUser = { ...PLATFORM, privileged_session: { ok: true, code: null } };
 });
@@ -34,7 +35,7 @@ test("an ok session renders the shell and installs the response interceptor", as
   expect(api.interceptors.response.use).toHaveBeenCalled();
 });
 
-test("enrolment required (from /auth/me) shows the enrolment panel instead of the shell", () => {
+test("enrolment required (from /auth/me) shows the enrolment panel instead of the shell", async () => {
   mockUser = { ...PLATFORM, privileged_session: { ok: false, code: "enrolment_required" } };
   render(<MemoryRouter><AdminLayout /></MemoryRouter>);
   expect(screen.getByTestId("admin-enrolment-required")).toHaveTextContent("Set up your authenticator app");
@@ -42,6 +43,9 @@ test("enrolment required (from /auth/me) shows the enrolment panel instead of th
   expect(screen.getByTestId("mfa-card")).toBeInTheDocument();
   expect(screen.queryByTestId("admin-layout-shell")).toBeNull();
   expect(api.get).not.toHaveBeenCalledWith("/admin/portal/health");
+  // "Sign in again with a code" ends this sign-in through the auth context (R-465-05).
+  fireEvent.click(screen.getByTestId("admin-enrolment-signin"));
+  await waitFor(() => expect(mockLogout).toHaveBeenCalledTimes(1));
 });
 
 test.each([
@@ -58,8 +62,34 @@ test.each([
   expect(notice).toHaveAttribute("data-code", code);
   expect(notice).toHaveTextContent(text);
   expect(notice).toHaveTextContent("Your ordinary account access is unaffected");
-  expect(screen.getByTestId("admin-session-ended-signin")).toHaveAttribute("href", "/admin/portal/login?redirect=%2Fadmin%2Fportal%2Fbilling");
   expect(screen.queryByTestId("admin-layout-shell")).toBeNull();
+  // "Sign in again" is a real sign-out (the refused session ends; the layout's
+  // unauthenticated branch then sends the person to the login page), not a
+  // link that would restore the same refused session (R-465-05).
+  expect(screen.getByTestId("admin-session-ended-signin").tagName).toBe("BUTTON");
+  fireEvent.click(screen.getByTestId("admin-session-ended-signin"));
+  await waitFor(() => expect(mockLogout).toHaveBeenCalledTimes(1));
+});
+
+test("a sign-out the dirty-work guard refuses keeps the notice up with the reason", async () => {
+  mockLogout.mockResolvedValue(false);
+  render(<MemoryRouter initialEntries={["/admin/portal/billing"]}><AdminLayout /></MemoryRouter>);
+  await screen.findByTestId("admin-layout-shell");
+  signal("expired_idle");
+  fireEvent.click(await screen.findByTestId("admin-session-ended-signin"));
+  expect(await screen.findByTestId("admin-session-ended-signin-error")).toHaveTextContent("could not be ended yet");
+  expect(screen.getByTestId("admin-session-ended")).toBeInTheDocument();
+});
+
+test("the interceptor turns the exposed response header into the shell's signal", async () => {
+  render(<MemoryRouter initialEntries={["/admin/portal/billing"]}><AdminLayout /></MemoryRouter>);
+  await screen.findByTestId("admin-layout-shell");
+  // The error handler registered on api.interceptors.response receives the
+  // refused response; axios lower-cases header names, as the browser exposes them (R-465-06).
+  const onError = api.interceptors.response.use.mock.calls[0][1];
+  const refused = { response: { status: 403, headers: { "x-privileged-session": "step_up_required" }, data: { detail: "Step-up verification required" } } };
+  await act(async () => { await onError(refused).catch(() => null); });
+  expect(await screen.findByTestId("admin-step-up")).toBeInTheDocument();
 });
 
 test("step-up required opens the dialog over the shell; a code verifies through /auth/mfa/step-up; the action is not retried", async () => {

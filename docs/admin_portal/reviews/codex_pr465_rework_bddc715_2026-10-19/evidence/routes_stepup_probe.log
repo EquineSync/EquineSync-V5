@@ -1,0 +1,146 @@
+{"timestamp": "2026-10-19T16:50:29.398547+00:00", "level": "INFO", "logger": "stripe", "message": "message='Request to Stripe api' method=get url=https://api.stripe.com/v1/products?limit=100&active=true", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:29.853085+00:00", "level": "INFO", "logger": "stripe", "message": "message='Stripe API response' path=https://api.stripe.com/v1/products?limit=100&active=true response_code=401", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:29.853587+00:00", "level": "INFO", "logger": "stripe", "message": "error_code=None error_message='Invalid API Key provided: sk_test_******************lder' error_param=None error_type=invalid_request_error message='Stripe v1 API error received'", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:29.854352+00:00", "level": "WARNING", "logger": "core.billing_provisioning", "message": "Dev Stripe catalog: could not provision tier=service_provider_premium \u2014 local plan row will lack Stripe IDs until a valid key is configured. Reason: Invalid API Key provided: sk_test_******************lder", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:29.865335+00:00", "level": "INFO", "logger": "stripe", "message": "message='Request to Stripe api' method=get url=https://api.stripe.com/v1/products?limit=100&active=true", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:29.971526+00:00", "level": "INFO", "logger": "stripe", "message": "message='Stripe API response' path=https://api.stripe.com/v1/products?limit=100&active=true response_code=401", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:29.971859+00:00", "level": "INFO", "logger": "stripe", "message": "error_code=None error_message='Invalid API Key provided: sk_test_******************lder' error_param=None error_type=invalid_request_error message='Stripe v1 API error received'", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:29.972103+00:00", "level": "WARNING", "logger": "core.billing_provisioning", "message": "Dev Stripe catalog: could not provision tier=advanced_barn \u2014 local plan row will lack Stripe IDs until a valid key is configured. Reason: Invalid API Key provided: sk_test_******************lder", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:29.982683+00:00", "level": "INFO", "logger": "stripe", "message": "message='Request to Stripe api' method=get url=https://api.stripe.com/v1/products?limit=100&active=true", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:30.129957+00:00", "level": "INFO", "logger": "stripe", "message": "message='Stripe API response' path=https://api.stripe.com/v1/products?limit=100&active=true response_code=401", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:30.130381+00:00", "level": "INFO", "logger": "stripe", "message": "error_code=None error_message='Invalid API Key provided: sk_test_******************lder' error_param=None error_type=invalid_request_error message='Stripe v1 API error received'", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:30.130667+00:00", "level": "WARNING", "logger": "core.billing_provisioning", "message": "Dev Stripe catalog: could not provision tier=trainer_lesson_50 \u2014 local plan row will lack Stripe IDs until a valid key is configured. Reason: Invalid API Key provided: sk_test_******************lder", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:30.136751+00:00", "level": "INFO", "logger": "core.billing_provisioning", "message": "Stripe catalog provisioned (dev/test mode).", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:30.174896+00:00", "level": "INFO", "logger": "core.lifespan", "message": "startup complete: env=development db_ok=True indexes_ensured=True index_blocks_failed=none index_blocks_skipped=none task_materializer=True notifications=True owner_digest=True weekly_recap=True auto_nudges=True subscription_emails=True dunning_tick=True community_help_escalation=True retention_job=True retention_apply=False sms_send=False push_send=False", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:30.216801+00:00", "level": "INFO", "logger": "equinesync.request", "message": "request completed", "request_id": "ffb5d44e73e842c3aaa179602cff9f02", "user_id": "routes-operator", "barn_id": "routes-home", "user_role": "admin", "method": "POST", "path": "/api/admin/portal/users/routes-target/suspend", "status_code": 403, "duration_ms": 5.77}
+{"timestamp": "2026-10-19T16:50:30.217314+00:00", "level": "INFO", "logger": "httpx", "message": "HTTP Request: POST http://testserver/api/admin/portal/users/routes-target/suspend \"HTTP/1.1 403 Forbidden\"", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:30.225180+00:00", "level": "INFO", "logger": "equinesync.request", "message": "request completed", "request_id": "97424f6020794569b07278f2da912512", "user_id": "routes-operator", "barn_id": "routes-home", "user_role": "admin", "method": "POST", "path": "/api/admin/portal/users/routes-target/reactivate", "status_code": 200, "duration_ms": 7.16}
+{"timestamp": "2026-10-19T16:50:30.225595+00:00", "level": "INFO", "logger": "httpx", "message": "HTTP Request: POST http://testserver/api/admin/portal/users/routes-target/reactivate \"HTTP/1.1 200 OK\"", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:30.234184+00:00", "level": "INFO", "logger": "equinesync.request", "message": "request completed", "request_id": "3754dcd6b94745909b23e242af987f79", "user_id": "routes-operator", "barn_id": "routes-home", "user_role": "admin", "method": "POST", "path": "/api/admin/portal/facilities/routes-disabled/reenable", "status_code": 200, "duration_ms": 7.98}
+{"timestamp": "2026-10-19T16:50:30.245607+00:00", "level": "INFO", "logger": "httpx", "message": "HTTP Request: POST http://testserver/api/admin/portal/facilities/routes-disabled/reenable \"HTTP/1.1 200 OK\"", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:30.252292+00:00", "level": "INFO", "logger": "equinesync.request", "message": "request completed", "request_id": "44a9ea712f4d4836a8727791bb443194", "user_id": "routes-operator", "barn_id": "routes-home", "user_role": "admin", "method": "POST", "path": "/api/admin/provider-invoices/run", "status_code": 200, "duration_ms": 6.08}
+{"timestamp": "2026-10-19T16:50:30.252510+00:00", "level": "INFO", "logger": "httpx", "message": "HTTP Request: POST http://testserver/api/admin/provider-invoices/run \"HTTP/1.1 200 OK\"", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{
+  "control": "11-minute-old second-factor proof, active privileged session",
+  "observed": [
+    {
+      "method": "POST",
+      "path": "/api/admin/portal/users/routes-target/suspend",
+      "status": 403,
+      "privileged_header": "step_up_required",
+      "body": {
+        "detail": "Step-up verification required: confirm your authenticator code"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/portal/users/routes-target/reactivate",
+      "status": 200,
+      "privileged_header": null,
+      "body": {
+        "id": "routes-target",
+        "role": "horse_owner",
+        "barn_id": "routes-home",
+        "account_status": "active",
+        "full_name": "Synthetic Target",
+        "reactivated_at": "2026-10-19T16:50:30.222097+00:00"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/portal/facilities/routes-disabled/reenable",
+      "status": 200,
+      "privileged_header": null,
+      "body": {
+        "ok": true,
+        "barn_id": "routes-disabled",
+        "status": "active"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/provider-invoices/run",
+      "status": 200,
+      "privileged_header": null,
+      "body": {
+        "day": "2026-10-19",
+        "recurring": {
+          "templates": 0,
+          "generated": 0,
+          "skipped": 0
+        },
+        "reminders": {
+          "open_invoices": 0,
+          "reminders_sent": 0
+        }
+      }
+    }
+  ]
+}
+.{"timestamp": "2026-10-19T16:50:30.313940+00:00", "level": "INFO", "logger": "equinesync.request", "message": "request completed", "request_id": "3ab7b00b30ac410f8c598fef8c2b4aff", "user_id": "routes-push-operator", "barn_id": "routes-home", "user_role": "horse_owner", "method": "GET", "path": "/api/admin/portal/me", "status_code": 403, "duration_ms": 4.24}
+{"timestamp": "2026-10-19T16:50:30.314199+00:00", "level": "INFO", "logger": "httpx", "message": "HTTP Request: GET http://testserver/api/admin/portal/me \"HTTP/1.1 403 Forbidden\"", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:30.323661+00:00", "level": "INFO", "logger": "equinesync.request", "message": "request completed", "request_id": "8c05706f366749c2bd393b77772fe39c", "user_id": "routes-push-operator", "barn_id": "routes-home", "user_role": "horse_owner", "method": "POST", "path": "/api/notifications/push-proof/send-me", "status_code": 200, "duration_ms": 9.0}
+{"timestamp": "2026-10-19T16:50:30.323929+00:00", "level": "INFO", "logger": "httpx", "message": "HTTP Request: POST http://testserver/api/notifications/push-proof/send-me \"HTTP/1.1 200 OK\"", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{
+  "control_status": 403,
+  "control_header": "no_session",
+  "push_status": 200,
+  "provider_stub_calls": [
+    {
+      "url": "https://exp.host/--/api/v2/push/send",
+      "target": "synthetic-own-device"
+    }
+  ],
+  "response": {
+    "ok": true,
+    "provider": "expo",
+    "purpose": "founder_push_proof",
+    "token_hash": "synthetic",
+    "message": "Urgent barn update. Please open EquineSync for details."
+  }
+}
+.{"timestamp": "2026-10-19T16:50:30.346470+00:00", "level": "INFO", "logger": "core.lifespan", "message": "shutting down: closing database client", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+
+=============================== warnings summary ===============================
+../../../../Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12: PendingDeprecationWarning: Please use `import python_multipart` instead.
+    import multipart
+
+../../../../tmp/equinesync-pr465-bddc715/source/backend/tests/conftest.py:251
+  /tmp/equinesync-pr465-bddc715/source/backend/tests/conftest.py:251: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    item.add_marker(getattr(pytest.mark, MARKER_REQUIRES_MONGO))
+
+../../../../tmp/equinesync-pr465-bddc715/source/backend/tests/conftest.py:255
+  /tmp/equinesync-pr465-bddc715/source/backend/tests/conftest.py:255: PytestUnknownMarkWarning: Unknown pytest.mark.behavioral - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    item.add_marker(getattr(pytest.mark, marker))
+
+test_routes_stepup.py::test_stale_stepup_protected_control_and_unguarded_mutations
+  /private/tmp/equinesync-pr465-bddc715/source/backend/core/lifespan.py:163: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+test_routes_stepup.py::test_stale_stepup_protected_control_and_unguarded_mutations
+test_routes_stepup.py::test_stale_stepup_protected_control_and_unguarded_mutations
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/applications.py:4495: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    return self.router.on_event(event_type)
+
+test_routes_stepup.py::test_stale_stepup_protected_control_and_unguarded_mutations
+  /private/tmp/equinesync-pr465-bddc715/source/backend/core/lifespan.py:841: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("shutdown")
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+2 passed, 7 warnings in 5.81s

@@ -47,6 +47,10 @@ def build_router(*, db, get_current_user, track, run_seed) -> APIRouter:
       starter barn shell; it does not create users, horses, invoices, or care data.
     """
     # P01-E (D-08, F-06-4): 403s leave an awaited permission.denied row.
+    # The seed route resolves its optional credentials by hand (a missing or
+    # bad token must not 401 there), so it keeps the bare dependency; the
+    # remembering wrapper below takes a Request first and is for Depends().
+    _resolve_user = get_current_user
     get_current_user = remember_user(get_current_user)
     router = APIRouter(tags=["admin"], route_class=AuditedRoute)
 
@@ -61,7 +65,7 @@ def build_router(*, db, get_current_user, track, run_seed) -> APIRouter:
         user = None
         if creds is not None:
             try:
-                user = await get_current_user(creds)
+                user = await _resolve_user(creds, request)
                 role = user.get("role")
             except HTTPException:
                 role = None  # invalid/expired token → treat as non-admin
@@ -73,6 +77,14 @@ def build_router(*, db, get_current_user, track, run_seed) -> APIRouter:
             role=role,
             confirm_ok=confirm_ok,
         )
+        headers = None
+        if allowed and user is not None and privileged_session.holds_platform_role(user):
+            # P01-D (D-03 (4)): destructive maintenance needs the privileged
+            # session and a fresh step-up; the refusal is audited as denied below.
+            try:
+                privileged_session.enforce_step_up(user)
+            except HTTPException as exc:
+                allowed, code, detail, headers = False, exc.status_code, exc.detail, exc.headers
         await audit.record(
             action="admin.seed.attempt", request=request, user=user, actor_role=role,
             resource_type="system", resource_id="seed",
@@ -82,7 +94,7 @@ def build_router(*, db, get_current_user, track, run_seed) -> APIRouter:
                       "confirm_ok": confirm_ok, "code": code},
         )
         if not allowed:
-            raise HTTPException(status_code=code, detail=detail)
+            raise HTTPException(status_code=code, detail=detail, headers=headers)
         return await run_seed(db)
 
     @router.post("/admin/tenant-reset")

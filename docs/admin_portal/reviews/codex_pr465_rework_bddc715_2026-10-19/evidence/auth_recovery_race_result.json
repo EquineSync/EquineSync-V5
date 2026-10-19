@@ -1,0 +1,23 @@
+{
+  "source_head": "bddc7152bed8bed366f8c913bcb69f187ee8b1b2",
+  "database": "local disposable synthetic MongoDB",
+  "audit_stub": "no-op audit writer only; actual endpoint and session evaluator execute",
+  "results": [
+    {
+      "case": "same_code_two_sessions",
+      "both_handlers_verified": true,
+      "both_used_recovery": true,
+      "recovery_codes_left": 7,
+      "two_session_stepups_advanced": true
+    },
+    {
+      "case": "distinct_codes_resurrection",
+      "both_handlers_verified": true,
+      "both_used_recovery": true,
+      "recovery_codes_left": 7,
+      "two_session_stepups_advanced": true,
+      "previously_successful_code_reused_successfully": true,
+      "expected_remaining_after_two_distinct_single_use_codes": 6
+    }
+  ]
+}

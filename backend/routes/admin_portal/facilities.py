@@ -533,6 +533,7 @@ def register(router, ctx) -> None:
         → 409.
         """
         _require_facility_writer(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
 
         barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "id": 1, "status": 1})
         if not barn:

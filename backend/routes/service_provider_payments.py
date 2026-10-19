@@ -735,6 +735,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(403, "Platform authority required.")
         privileged_session.enforce(user)  # P01-D (D-03)
         privileged_session.touch_activity(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): messaging / materialisation, step-up
         result = await run_invoice_automation()
         await audit.record(action="admin.provider_invoices.automation_run", user=user, request=request,
                            resource_type="provider_invoice", resource_id="pass", metadata=result)

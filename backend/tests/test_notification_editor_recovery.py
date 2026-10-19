@@ -2,6 +2,7 @@
 from test_private_attachments_custody import scenario
 from core.editor_commands import identity
 import notifications
+from privileged_session_support import proven_verdict  # P01-D: fabricated platform users carry the verdict
 
 def envelope(adapter,data,source,request='request-00000001'):
     return {'request_id':request,'base_version':source,'context':{'subject_id':'barn','source_version':'everyday-editor:v1'},'data':data}
@@ -41,14 +42,14 @@ def test_sms_proof_needs_fresh_confirmation_and_off_switch_before_claim(monkeypa
     monkeypatch.setattr(notifications,'_sms_send_enabled',lambda:False)
     async def run(c,db,actor):
         c._transport.app.include_router(notifications.build_router(db,lambda:actor,include_sms_webhooks=False),prefix='/api')
-        adapter='notification_sms_proof';actor['platform_role']='super_admin'
+        adapter='notification_sms_proof';actor['platform_role']='super_admin';actor['_privileged_session']=proven_verdict()
         body=envelope(adapter,{'phone_number':'+18165550100','fresh_confirmed':False},'new')
         result=await c.post('/api/editor-commands/'+adapter+'/send',json=body);assert result.status_code==422,result.text
         body['data']['fresh_confirmed']=True
         result=await c.post('/api/editor-commands/'+adapter+'/send',json=body);assert result.status_code==409,result.text
         assert await db.registered_editor_command_receipts.count_documents({})==0
         assert await db.sms_delivery_events.count_documents({})==0
-        actor.pop('platform_role');assert (await c.post('/api/editor-commands/'+adapter+'/send',json=body)).status_code==403
+        actor.pop('platform_role');actor.pop('_privileged_session',None);assert (await c.post('/api/editor-commands/'+adapter+'/send',json=body)).status_code==403
     scenario(run)
 
 
@@ -133,10 +134,10 @@ def test_current_source_review_is_scoped_and_excludes_unrelated_credentials(monk
             assert result.status_code==200 and result.json()['review'],result.text
             assert 'secret-' not in result.text
             assert result.headers['cache-control']=='no-store'
-        actor['platform_role']='super_admin'
+        actor['platform_role']='super_admin';actor['_privileged_session']=proven_verdict()
         result=await c.get('/api/editor-sources/notification_sms_proof',params={'subject_id':'barn','review':True})
         assert result.json()['review'][0]['values']=={'fresh_confirmation_required':True}
-        actor.pop('platform_role');actor['role']='horse_owner'
+        actor.pop('platform_role');actor.pop('_privileged_session',None);actor['role']='horse_owner'
         await db.service_requests.insert_many([{'id':'mine','barn_id':'barn','requested_by':'author','status':'pending','details':'my current input','recovery_request_id':'internal-marker'},{'id':'another','barn_id':'barn','requested_by':'other','details':'other-private-text'},{'id':'outside','barn_id':'other','requested_by':'author','details':'other-barn-text'}])
         result=await c.get('/api/editor-sources/service_request_editor',params={'subject_id':'barn','review':True})
         assert [r['values']['id'] for r in result.json()['review']]==['mine']
