@@ -33,7 +33,7 @@ For active, controlled typography within this directive's scope, this decision s
 - `NAV-FD-005`: Inter as preferred web utility face and the platform-native utility assignment where it would govern text rendered by EquineSync's shared Capacitor frontend. OS-owned native controls retain their documented system-font boundary.
 - Conflicting uppercase, widely tracked section headings and tagline treatments.
 
-The [accessioned V0.3.1 navigation/visual-system PIA](stead/v0.3.1/EquineSync_Core_Navigation_Visual_System_PIA_Section_V0_3_1_Founder_Approved.md) and its predecessors remain unchanged. Its historical font-specific requirements and acceptance examples are interpreted through this supersession for current implementation. Other identity, accessibility, privacy, product and release controls remain applicable. This update does not approve a new palette, horse mark, dark-mode feature, provider, product behavior or launch.
+The accessioned V0.3.1 navigation/visual-system PIA (`EquineSync_Core_Navigation_Visual_System_PIA_Section_V0_3_1_Founder_Approved.md`) and its predecessors remain unchanged. Its artifact location and manifest identity are recorded in the [V0.3.1 accession record](STEAD_DECISION_NOTE.md#4-accession-record). Its historical font-specific requirements and acceptance examples are interpreted through this supersession for current implementation. Other identity, accessibility, privacy, product and release controls remain applicable. This update does not approve a new palette, horse mark, dark-mode feature, provider, product behavior or launch.
 
 ### Delivery sequencing and evidence
 
