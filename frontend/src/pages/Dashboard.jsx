@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { api } from "../lib/api";
+import { activeBarn, api } from "../lib/api";
 import { facilityBillingDisplay } from "../lib/facilityBillingSummary";
+import { facilityWellnessDisplay } from "../lib/facilityWellnessSummary";
 import { PageHeader, Stat, SectionEyebrow } from "../components/Primitives";
 import {
   Pill, GraduationCap, Heart, UtensilsCrossed,
@@ -32,6 +33,13 @@ import { useSubscriptionUsage } from "../lib/useSubscriptionUsage";
  */
 export default function Dashboard() {
   const { user } = useAuth();
+  const barnId = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id || null;
+  return <DashboardWorkspace key={JSON.stringify([user?.id, barnId, user?.role, user?.platform_role])}
+    actorId={user?.id} barnId={barnId} />;
+}
+
+function DashboardWorkspace({ actorId, barnId }) {
+  const { user } = useAuth();
   const navigate = useNavigate();
   const [summary, setSummary] = useState(null);
   const [summaryFailed, setSummaryFailed] = useState(false);
@@ -42,18 +50,25 @@ export default function Dashboard() {
   const [walkthroughOpen, setWalkthroughOpen] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
+  const live = useRef(false);
+  const generation = useRef(0);
+  const requestConfig = useMemo(() => ({ _expectedUser: actorId, _expectedBarn: barnId }), [actorId, barnId]);
 
   const loadAll = useCallback(async () => {
+    if (!live.current) return;
+    const attempt = ++generation.current;
+    const current = () => live.current && attempt === generation.current;
     setRefreshing(true);
     try {
       const today = new Date();
       const in7 = new Date(today.getTime() + 7 * 24 * 3600 * 1000);
       const [summaryRes, progressRes, stepsRes, tasksRes] = await Promise.allSettled([
-        api.get("/dashboard/summary"),
-        api.get("/onboarding/progress"),
-        api.get("/onboarding/steps"),
-        api.get("/tasks", { params: { start: today.toISOString(), end: in7.toISOString(), limit: 200 } }),
+        api.get("/dashboard/summary", requestConfig),
+        api.get("/onboarding/progress", requestConfig),
+        api.get("/onboarding/steps", requestConfig),
+        api.get("/tasks", { ...requestConfig, params: { start: today.toISOString(), end: in7.toISOString(), limit: 200 } }),
       ]);
+      if (!current()) return;
       if (summaryRes.status === "fulfilled") { setSummary(summaryRes.value.data); setSummaryFailed(false); }
       else setSummaryFailed(true);
       if (progressRes.status === "fulfilled") setProgress(progressRes.value.data);
@@ -70,12 +85,18 @@ export default function Dashboard() {
       }
       setLastSyncedAt(new Date());
     } finally {
-      setUpcomingLoading(false);
-      setRefreshing(false);
+      if (current()) {
+        setUpcomingLoading(false);
+        setRefreshing(false);
+      }
     }
-  }, []);
+  }, [requestConfig]);
 
-  useEffect(() => { loadAll(); }, [loadAll]);
+  useEffect(() => {
+    live.current = true;
+    loadAll();
+    return () => { live.current = false; generation.current += 1; };
+  }, [loadAll]);
 
   // Calm one-time founder walkthrough auto-open: only for setup roles who
   // finished onboarding and haven't seen it yet. Never auto-shown again.
@@ -88,6 +109,7 @@ export default function Dashboard() {
   }, [user, progress]);
 
   const billing = facilityBillingDisplay(summary, summaryFailed);
+  const wellness = facilityWellnessDisplay(summary, summaryFailed);
   const firstName = user?.full_name?.split(" ")[0] || "there";
   const hour = new Date().getHours();
   const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
@@ -95,7 +117,16 @@ export default function Dashboard() {
   if (!summary) {
     return (
       <div data-testid="dashboard-page" className="pb-20 lg:pb-8">
-        <BrandLoader label="Loading your barn…" />
+        {summaryFailed ? (
+          <div role="alert" data-testid="dashboard-summary-error" className="card p-6 space-y-3">
+            <h1 className="text-xl font-semibold">Overview unavailable</h1>
+            <p>We couldn't load this facility's overview. Please try again.</p>
+            <button type="button" onClick={loadAll} disabled={refreshing}
+              data-testid="dashboard-summary-retry" className="btn-secondary tap-44">
+              {refreshing ? "Retrying…" : "Retry"}
+            </button>
+          </div>
+        ) : <BrandLoader label="Loading your barn…" />}
       </div>
     );
   }
@@ -215,7 +246,7 @@ export default function Dashboard() {
       <SectionEyebrow>Operations · Analytics</SectionEyebrow>
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-5 animate-fade-in-delay-3">
         <Stat testid="stat-horses"   label="Horses in Barn"   value={summary?.total_horses ?? "—"}    caption="Active in operations" icon={HorseshoeIcon} />
-        <Stat testid="stat-wellness" label="Avg Wellness"     value={summary?.avg_wellness ?? "—"}    accent="sage"   caption="0–100 score" icon={Heart} />
+        <Stat testid="stat-wellness" label="Avg Wellness"     value={wellness.value}    accent="sage"   caption={wellness.caption} icon={Heart} />
         <Stat testid="stat-meds-due" label="Meds Due"         value={summary?.meds_due ?? 0}          accent="amber"  caption={`${summary?.meds_missed ?? 0} missed today`} icon={Pill} />
         <Stat testid="stat-injuries" label="Active Injuries"  value={summary?.active_injuries ?? 0}   accent="clay"   caption={`${summary?.stall_rest ?? 0} on stall rest`} icon={Stethoscope} />
         {billing.visible && <Stat testid="stat-revenue" label="Outstanding service balance" value={billing.value} accent="lilac" caption={billing.caption} icon={Receipt} />}

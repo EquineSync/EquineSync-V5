@@ -46,6 +46,7 @@ SOURCES = {
     'trainer_package': [('trainer_packages', 'trainer_user_id')],
     'trainer_package_refund': [('trainer_package_purchases', 'trainer_user_id')],
     'billing_revoke': [('billing_responsibilities', {})],
+    'lesson_completion': [('lessons', {})],
     'lesson_action': [('lessons', {})], 'training_action': [('training', {})],
     'safety_stop_lift': [('safety_stops', {})], 'rider_financial_identity': [('riders', {})],
     'provider_finance': [('provider_invoices', 'provider_user_id'), ('provider_recurring_invoices', 'provider_user_id'), ('provider_branding', 'provider_user_id')],
@@ -82,7 +83,7 @@ REGISTRY = {
     ],
     'operations': [
         ('lesson_action', action, '/lessons/{lesson_id}/' + action, 'POST') for action in ('cancel', 'reschedule', 'substitute', 'safety-stop')
-    ] + [('safety_stop_lift', 'lift', '/safety-stops/{stop_id}/lift', 'POST')]
+    ] + [('lesson_completion', action, '/lessons/{lesson_id}/' + action, 'POST') for action in ('complete','reopen')] + [('safety_stop_lift', 'lift', '/safety-stops/{stop_id}/lift', 'POST')]
       + [('training_action', action, '/training/{training_id}/' + action, 'POST') for action in ('cancel', 'substitute')],
     'care': [
         ('rider_financial_identity', action, '/riders/{rider_id}/' + action, 'PUT') for action in ('age', 'account')
@@ -147,6 +148,8 @@ def _register_source(router, db, get_current_user, adapter):
         result = {'source_version': version(records)}
         if review:
             allowed = {'id','description','name','full_name','status','active','enabled','revision','version','owner_id','provider_user_id','trainer_user_id','program_id','agreement_id','agreement_version','grantee_user_id','actions','effective_from','effective_through','price_cents','cadence','currency','total','due_date','unit_amount','quantity','items','discount','tax_rate','day_of_month','due_days','start_date','end_date','payer_assignment_id','payer_assignment_version','pending_adjustments','completed','completed_at','cancelled','start_time','duration_minutes','trainer_id','rider_id','horse_id','account_user_id','minor_status','lesson_credits_total','lesson_credits_remaining','refunded_amount_cents','refunded_credits','settlement_status','amount_paid','paid_amount','credit_applied','amount_remaining','billing_settings','display_name','business_name','remittance_text','recipient_id','invoice_id','reason','reason_ended','source_reference','starts_on','due_day'}
+            if adapter == 'lesson_completion':
+                allowed = {'rider_name','horse_name','trainer_name','start_time','duration_min','completed','cancelled','substitution_state','status'}
             result['review'] = [{'label': collection.replace('_', ' '), 'values': {k:v for k,v in row.items() if k in allowed}} for collection, values in records.items() for row in (values if isinstance(values,list) else [values]) if row]
         return result
     router.add_api_route('/editor-sources/' + adapter, get_source, methods=['GET'])
@@ -184,6 +187,8 @@ def _register_action(router, db, get_current_user, adapter, action, route):
             elif action == 'reconcile_legacy':
                 for entry in parsed.payload.entries:
                     external_payment_metadata(entry.model_dump(mode='json'))
+        if adapter == 'lesson_completion' and parsed.payload.model_dump(exclude_none=True):
+            raise HTTPException(422,'Review this delivery action without additional fields.')
         expected = await source_records(db, user, context)
         if base_version != version(expected):
             raise HTTPException(409, 'The source changed. Retain your input and review the current record before submitting.')
@@ -198,6 +203,12 @@ def _register_action(router, db, get_current_user, adapter, action, route):
             for invoice in expected.get('invoices', []):
                 if invoice['id'] == parsed.target_id:
                     reject_duplicate_payment_reference(invoice, parsed.payload.evidence_reference)
+        if adapter == 'lesson_completion' and action == 'complete':
+            from core import lesson_coverage_safety as coverage
+            selected = next((row for row in expected.get('lessons', []) if row.get('id') == parsed.target_id), None)
+            if selected:
+                condition = await coverage.status(db,user,selected)
+                if condition: raise HTTPException(409,condition)
         object.__setattr__(parsed, '_source_records', expected)
     async def execute(parsed, request, user, context, base_version, request_id):
         kwargs = {name: parsed.target_id for name in path_names}
@@ -246,6 +257,33 @@ def _register_action(router, db, get_current_user, adapter, action, route):
         if adapter=='provider_finance' and action=='confirm_logo':
             from core.recovery_attachments import bind_current_provider_logo
             await bind_current_provider_logo(db,user,request_id)
+        if adapter == 'lesson_completion':
+            # An inserted outer receipt or a lone lesson proof is not enough.
+            # The exact domain event and any exact allocation/restore evidence
+            # must establish the transactional application. History may have
+            # advanced since; this ack never projects a stale current balance.
+            proof={'request_id':request_id,'actor_id':user['id'],'adapter':adapter,'action':action}
+            lesson=await db.lessons.find_one(barn_filter(user,{'id':context['record_id'],
+                'editor_proofs':{'$elemMatch':proof}}),{'_id':0,'id':1})
+            if not lesson: return None
+            event_query=barn_filter(user,{'record_id':lesson['id'],'collection':'lessons',
+                'event_type':'lesson.completed' if action=='complete' else 'lesson.reopened',
+                **{'editor_proof.'+key:value for key,value in proof.items()}})
+            events=await db.lesson_training_events.find(event_query,{'_id':0}).to_list(2)
+            if len(events)!=1: return None
+            metadata=events[0].get('metadata') or {}
+            purchase_id=metadata.get('trainer_package_purchase_id')
+            if purchase_id:
+                purchase=await db.trainer_package_purchases.find_one(barn_filter(user,{'id':purchase_id,
+                    'rider_id':metadata.get('rider_id'),'trainer_user_id':metadata.get('trainer_id')}),{'_id':0})
+                allocation_id=metadata.get('package_credit_event_id')
+                history=(purchase or {}).get('lesson_credit_events')
+                if not isinstance(history,list): return None
+                exact=[row for row in history if isinstance(row,dict) and row.get('id')==allocation_id
+                    and row.get('lesson_id')==lesson['id'] and row.get('completed_at')==metadata.get('completed_at')
+                    and type(row.get('restored')) is bool]
+                if len(exact)!=1 or (action=='reopen' and exact[0]['restored'] is not True): return None
+            return await completed({'ok':True,'id':lesson['id']})
         for collection, scope in SOURCES[adapter]:
             if collection == 'barns': query = {'id': user.get('barn_id') or 'primary'}
             elif isinstance(scope, str): query = {scope: user['id']}

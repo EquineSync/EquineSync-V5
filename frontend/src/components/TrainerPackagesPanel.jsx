@@ -7,7 +7,7 @@
  * moves money. Payouts need the trainer's Connect onboarding, which the
  * trainer dashboard's status panel drives.
  */
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Package, Plus, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../lib/api";
@@ -20,9 +20,13 @@ import { purchaseLabel } from "./TrainerPackagesShop";
 const money = (v) => `$${Number(v || 0).toFixed(2)}`;
 const PURCHASE_TONE = { active: "success", pending: "warning", depleted: "neutral", refunded: "neutral", void: "neutral" };
 
-export default function TrainerPackagesPanel({ className = "" }) {
+export default function TrainerPackagesPanel({ className = "", purchaseRefreshVersion = 0 }) {
   const [packages, setPackages] = useState(null);
   const [purchases, setPurchases] = useState([]);
+  const [purchaseRead, setPurchaseRead] = useState({ status: "loading", version: null });
+  const packageGeneration = useRef(0), purchaseGeneration = useRef(0);
+  const refreshVersion = useRef(purchaseRefreshVersion);
+  refreshVersion.current = purchaseRefreshVersion;
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   // FD-2026-09-27-37: the trainer types what they receive; the buyer-facing
@@ -36,15 +40,32 @@ export default function TrainerPackagesPanel({ className = "" }) {
   const [refunding, setRefunding] = useState(null);
   const proceedsCents = dollarsToCents(form.proceeds);
   const preview = packagePricing(proceedsCents);
-  const editor = useFinanceEditor({ adapter: "trainer_package", form, setForm, emptyForm: { name: "", description: "", proceeds: "", lesson_credits: "" }, label: "Lesson package", onRestore: () => setOpen(true), onLock: () => { setPackages(null); setPurchases([]); setRefunding(null); }, onSuccess: () => { setOpen(false); load(); } });
+  const editor = useFinanceEditor({ adapter: "trainer_package", form, setForm, emptyForm: { name: "", description: "", proceeds: "", lesson_credits: "" }, label: "Lesson package", onRestore: () => setOpen(true), onLock: () => { packageGeneration.current+=1; purchaseGeneration.current+=1; setPackages(null); setPurchases([]); setRefunding(null); setPurchaseRead({status:"error",version:null}); }, onSuccess: () => { setOpen(false); load(); } });
 
   const { capture, requestConfig, setError: setRecoveryError } = editor;
-  const load = useCallback(() => {
-    const current = capture();
-    api.get("/trainer/packages", requestConfig).then((r) => { if (current()) setPackages(r.data); }).catch(() => { if (current()) setRecoveryError("Packages are unavailable."); });
-    api.get("/trainer/package-purchases", requestConfig).then((r) => { if (current()) setPurchases(r.data); }).catch(() => { if (current()) setRecoveryError("Package purchases are unavailable."); });
+  const loadPackages = useCallback(() => {
+    const current = capture(), generation = ++packageGeneration.current;
+    if (!current()) return;
+    return api.get("/trainer/packages", requestConfig).then((r) => { if (current() && generation === packageGeneration.current) setPackages(r.data); }).catch(() => { if (current() && generation === packageGeneration.current) setRecoveryError("Packages are unavailable."); });
   }, [capture, requestConfig, setRecoveryError]);
-  useEffect(() => { load(); }, [load]);
+  const loadPurchases = useCallback(() => {
+    const current = capture(), generation = ++purchaseGeneration.current, version = refreshVersion.current;
+    if (!current()) return;
+    setPurchaseRead({ status: "loading", version });
+    return api.get("/trainer/package-purchases", requestConfig).then((r) => {
+      if (!current() || generation !== purchaseGeneration.current || version !== refreshVersion.current) return;
+      if (!Array.isArray(r.data)) throw new Error("Current package balances unavailable");
+      setPurchases(r.data); setPurchaseRead({ status: "ready", version });
+    }).catch(() => {
+      if (current() && generation === purchaseGeneration.current && version === refreshVersion.current) setPurchaseRead({ status: "error", version });
+    });
+  }, [capture, requestConfig]);
+  const load = useCallback(() => Promise.all([loadPackages(), loadPurchases()]), [loadPackages, loadPurchases]);
+  useEffect(() => { loadPackages(); }, [loadPackages]);
+  useEffect(() => { loadPurchases(); }, [loadPurchases, purchaseRefreshVersion]);
+  const purchasesCurrent = purchaseRead.status === "ready" && purchaseRead.version === purchaseRefreshVersion;
+  const refundPurchase = refunding && purchases.find(p => p.id === refunding.id);
+  const refundCurrent = purchasesCurrent && refundPurchase?.status === "active" && !refundPurchase.financial_projection?.hold && (refundPurchase.lesson_credits_remaining ?? 0) > 0 && Boolean(refundPurchase.stripe_payment_intent_id);
 
   const submit = async (e) => {
     e.preventDefault();
@@ -94,6 +115,10 @@ export default function TrainerPackagesPanel({ className = "" }) {
       </div>
 
       <FinanceRecovery editor={editor} />
+      {!purchasesCurrent && <div className="mb-3 text-[13px] text-equine-platinum/65" role="status">
+        {purchaseRead.status === "error" ? "Package balances are unavailable. Your inputs are retained." : "Refreshing package balances…"}
+        {purchaseRead.status === "error" && <button type="button" onClick={loadPurchases} className="btn-secondary ml-2 text-[12px]">Refresh package balances</button>}
+      </div>}
       {open && (
         <form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-5" data-testid="trainer-package-form">
           <fieldset disabled={editor.disabled} className="contents">
@@ -153,31 +178,34 @@ export default function TrainerPackagesPanel({ className = "" }) {
                 <div className="flex items-center justify-between gap-3 flex-wrap">
                   <div className="text-equine-silver/85">{s.package_name} <span className="text-equine-platinum/55">· {money(s.price)}</span></div>
                   <div className="flex items-center gap-2">
-                    <span className="text-equine-platinum/65">{s.financial_projection?.hold ? "Needs review" : s.lesson_credits_remaining ?? 0}/{s.lesson_credits_total ?? 0} credits left</span>
+                    {purchasesCurrent ? <>
+                    <span className="text-[color:var(--es-text)]">{s.financial_projection?.hold ? "Needs review" : s.lesson_credits_remaining ?? 0}/{s.lesson_credits_total ?? 0} credits left</span>
                     <StatusPill tone={PURCHASE_TONE[s.status] || "neutral"}>{purchaseLabel(s)}</StatusPill>
-                    {s.status === "active" && !s.financial_projection?.hold && (s.lesson_credits_remaining ?? 0) > 0 && s.stripe_payment_intent_id && (
-                      <button type="button" onClick={() => setRefunding((cur) => (cur === s.id ? null : s.id))} className="btn-secondary text-[12px] !py-1.5 !px-2.5 inline-flex items-center gap-1" data-testid={`trainer-package-refund-${s.id}`}>
+                    </> : <span className="text-equine-platinum/65">Current balance unavailable</span>}
+                    {purchasesCurrent && s.status === "active" && !s.financial_projection?.hold && (s.lesson_credits_remaining ?? 0) > 0 && s.stripe_payment_intent_id && (
+                      <button type="button" disabled={Boolean(refunding)} onClick={() => setRefunding((cur) => cur || s)} className="btn-secondary text-[12px] !py-1.5 !px-2.5 inline-flex items-center gap-1 disabled:opacity-40" data-testid={`trainer-package-refund-${s.id}`}>
                         <Undo2 className="w-3.5 h-3.5" /> Refund
                       </button>
                     )}
                   </div>
                 </div>
-                {s.refunded_amount_cents > 0 && (
+                {purchasesCurrent && s.refunded_amount_cents > 0 && (
                   <div className="text-[12px] text-equine-platinum/55 mt-1" data-testid={`trainer-package-sale-refunded-${s.id}`}>
                     Refunded {centsToMoney(s.refunded_amount_cents)}{s.platform_fee_retained_cents > 0 ? `; platform service fee ${centsToMoney(s.platform_fee_retained_cents)} retained` : ""}
                   </div>
                 )}
-                {refunding === s.id && <RefundSheet purchase={s} onDone={() => { setRefunding(null); load(); }} onCancel={() => setRefunding(null)} />}
               </div>
             ))}
           </div>
         </div>
       )}
+      {refunding && <p role="status" className="text-[12px] text-equine-platinum/65 mt-3">Finish or cancel the current refund before opening another.</p>}
+      {refunding && <RefundSheet purchase={refundPurchase || refunding} balanceCurrent={Boolean(refundCurrent)} onDone={() => { setRefunding(null); load(); }} onCancel={() => setRefunding(null)} />}
     </Card>
   );
 }
 
-function RefundSheet({ purchase, onDone, onCancel }) {
+function RefundSheet({ purchase, balanceCurrent = true, onDone, onCancel }) {
   const max = purchase.lesson_credits_remaining ?? 0;
   const [credits, setCredits] = useState(String(max));
   const [reason, setReason] = useState("");
@@ -192,17 +220,19 @@ function RefundSheet({ purchase, onDone, onCancel }) {
 
   const { capture, requestConfig } = editor;
   useEffect(() => {
+    setPlan(null);
+    if (!balanceCurrent) return undefined;
     if (!(n >= 1 && n <= max) || !Number.isSafeInteger(n)) { setPlan(null); return undefined; }
     let live = true; const current = capture();
     api.get(`/trainer/package-purchases/${purchase.id}/refund-preview`, { ...requestConfig, params: { lesson_credits: n } })
       .then((r) => { if (live && current()) { setPlan(r.data); setError(null); } })
       .catch((err) => { if (live && current()) { setPlan(null); setError(err?.response?.data?.detail || "Could not price this refund"); } });
     return () => { live = false; };
-  }, [n, max, purchase.id, capture, requestConfig]);
+  }, [n, max, purchase.id, balanceCurrent, capture, requestConfig]);
 
   const submit = async () => {
     if (!reason.trim()) { toast.error("Give the buyer a reason"); return; }
-    if (!plan) return;
+    if (!plan || !balanceCurrent) return;
     setBusy(true);
     try {
       if (!await editor.execute("refund", { target_id: purchase.id, payload: { lesson_credits: n, reason: reason.trim() } })) return;
@@ -219,10 +249,11 @@ function RefundSheet({ purchase, onDone, onCancel }) {
   return (
     <div className="mt-2 rounded-lg border border-equine-graphite/50 px-3 py-3 space-y-2" data-testid={`trainer-package-refund-sheet-${purchase.id}`}>
       <FinanceRecovery editor={editor} />
+      {!balanceCurrent && <p role="status">The current package balance or refund eligibility needs review. Your refund inputs are retained.</p>}
       <fieldset disabled={editor.disabled}>
       <div className="flex flex-wrap items-center gap-3">
         <label className="text-[12px] text-equine-platinum/65">
-          Lesson credits to refund (of {max} unused)
+          Lesson credits to refund {balanceCurrent ? `(of ${max} unused)` : "(current balance unavailable)"}
           <input type="text" inputMode="decimal" min="1" max={max} step="1" value={credits} onChange={(e) => setCredits(e.target.value)} className={`${input} block mt-1 w-28`} data-testid={`trainer-package-refund-credits-${purchase.id}`} />
         </label>
         <label className="text-[12px] text-equine-platinum/65 flex-1 min-w-[200px]">
@@ -230,7 +261,7 @@ function RefundSheet({ purchase, onDone, onCancel }) {
           <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Rider moved away" className={`${input} block mt-1 w-full`} data-testid={`trainer-package-refund-reason-${purchase.id}`} />
         </label>
       </div>
-      {plan && (
+      {plan && balanceCurrent && (
         <div className="text-[12.5px] text-equine-platinum/80 rounded-lg bg-equine-soft/60 px-3 py-2" data-testid={`trainer-package-refund-preview-${purchase.id}`}>
           <div>Buyer receives <span className="text-equine-ivory">{centsToMoney(plan.refund_cents)}</span>. Comes out of your proceeds: {centsToMoney(plan.proceeds_refunded_cents)}.</div>
           <div className="mt-1">{plan.disclosure}</div>
@@ -238,7 +269,7 @@ function RefundSheet({ purchase, onDone, onCancel }) {
       )}
       {error && <div className="text-[12.5px] text-equine-amber" role="alert">{error}</div>}
       <div className="flex gap-2">
-        <button type="button" disabled={busy || !plan} onClick={submit} className="btn-primary text-[12px] !py-2 !px-3 disabled:opacity-40" data-testid={`trainer-package-refund-submit-${purchase.id}`}>{busy ? "Refunding…" : "Issue refund"}</button>
+        <button type="button" disabled={busy || !plan || !balanceCurrent} onClick={submit} className="btn-primary text-[12px] !py-2 !px-3 disabled:opacity-40" data-testid={`trainer-package-refund-submit-${purchase.id}`}>{busy ? "Refunding…" : "Issue refund"}</button>
         <button type="button" onClick={() => editor.guardLeave(onCancel)} className="btn-secondary text-[12px] !py-2 !px-3">Cancel</button>
       </div>
       </fieldset>

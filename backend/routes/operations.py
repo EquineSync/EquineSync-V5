@@ -121,6 +121,15 @@ def _lesson_start(value: str) -> str:
     return value
 
 
+def _scheduled_lesson_creation(value: bool) -> bool:
+    # Validate after the existing boolean coercion and before either the
+    # ordinary insert or registered QuickAdd claim. Delivery has its own
+    # source-checked action, exact event and conditional credit allocation.
+    if value:
+        raise ValueError("Schedule the lesson first, then use Mark complete to record delivery.")
+    return value
+
+
 class LessonIn(BaseModel):
     rider_id: str
     student_profile_id: Optional[str] = None
@@ -138,6 +147,7 @@ class LessonIn(BaseModel):
     suitability_status: Optional[str] = None
 
     _validate_start = field_validator("start_time")(_lesson_start)
+    _validate_scheduled = field_validator("completed")(_scheduled_lesson_creation)
 
 
 class TrainingSessionIn(BaseModel):
@@ -553,7 +563,20 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             # Audit finding 3 (2 Oct 2026): a family sees the lessons of the
             # riders it may act for, never the barn's whole schedule.
             q = barn_filter(user, {"rider_id": {"$in": await barn_scope.own_rider_ids(db, user)}})
-        return await list_collection("lessons", q, sort_field="start_time")
+        rows = await list_collection("lessons", q, sort_field="start_time")
+        if barn_scope.is_barn_staff(user):
+            from core import lesson_coverage_safety as coverage
+            for row in rows:
+                row["completion_state"] = await coverage.completion_state(db,user,row)
+                condition = await coverage.status(db, user, row)
+                if condition:
+                    row["completion_review"] = condition
+        else:
+            # Registered command provenance is internal custody evidence, not
+            # part of the participant's existing lesson/status projection.
+            for row in rows:
+                row.pop("editor_proofs", None)
+        return rows
 
     @router.post("/lessons", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def create_lesson(body: LessonIn, request: Request, user=Depends(get_current_user)):
@@ -853,94 +876,104 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         """Mark a lesson delivered and, if the rider has an active trainer
         package purchase with this same trainer, decrement one lesson credit
         from it (FIFO across that rider+trainer's active purchases). A
-        cancelled or substituted-away lesson never reaches this endpoint in
-        the normal flow, so credits are only ever spent on lessons that
-        actually happened -- matching cancel/substitute's own scope note
-        that neither of those consumes anything.
+        cancelled lesson is refused. Substituted or uncertain current parties
+        require review instead of charging the original assignment. Accepted
+        potential contract coverage holds purchased-credit use before delivery
+        or financial effects; this does not implement contract consumption.
 
         Trainer billing packages (routes/trainer_billing_packages.py) own
         the package/purchase collections; this is the one place operations.py
         reaches into them, mirroring how it already reaches into
         db.lesson_training_events for its own audit trail.
         """
+        from core import lesson_coverage_safety as coverage
         scope = await _session_scope(user, lesson_id)
-        existing = await db.lessons.find_one(scope, {"_id": 0})
-        if not existing:
+        initial = await db.lessons.find_one(scope, {"_id": 0})
+        if not initial:
             raise HTTPException(404, "Lesson not found")
-        if existing.get("cancelled") or existing.get("status") == "cancelled":
-            raise HTTPException(409, "Cancelled lessons cannot be marked complete")
-        if existing.get("completed"):
-            raise HTTPException(409, "Lesson is already marked complete")
+        trainer_id = initial.get("trainer_id") or initial.get("trainer_user_id")
         now = _iso(_now_utc())
         completed_at = body.completed_at or now
-        updates = {
-            "completed": True,
-            "completed_at": completed_at,
-            "completed_by_user_id": user["id"],
-            "updated_at": now,
-        }
-        if body.notes:
-            updates["completion_notes"] = body.notes[:2000]
-        changed = await db.lessons.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates}))
-        if changed.matched_count != 1:
-            raise HTTPException(409, "This session changed. Review the current record before another action.")
+        event_id = new_id()  # stable across transaction callback retries
+        from core.finance_editor_commands import CURRENT_COMMAND
+        command_proof = dict(CURRENT_COMMAND.get() or {})
 
-        decrement_metadata: Dict[str, Any] = {}
-        trainer_id = existing.get("trainer_id") or existing.get("trainer_user_id")
-        rider_id = existing.get("rider_id")
-        if trainer_id and rider_id:
-            purchase = await db.trainer_package_purchases.find_one(
-                barn_filter(user, {
-                    "rider_id": rider_id,
-                    "trainer_user_id": trainer_id,
-                    "status": "active",
-                    "lesson_credits_remaining": {"$gt": 0},
-                }),
-                {"_id": 0},
-                sort=[("activated_at", 1)],
-            )
+        async def apply(session):
+            # Re-resolve current operating scope; no financial program grant or
+            # payer's private terms are released to an operational writer.
+            current_scope = await _session_scope(user, lesson_id)
+            existing = await db.lessons.find_one(current_scope, {"_id": 0}, session=session)
+            if not existing:
+                raise HTTPException(404, "Lesson not found")
+            if (existing.get("trainer_id") or existing.get("trainer_user_id")) != trainer_id:
+                raise HTTPException(409, "The lesson trainer changed; refresh this lesson before acting.")
+            if existing.get("cancelled") or existing.get("status") == "cancelled":
+                raise HTTPException(409, "Cancelled lessons cannot be marked complete")
+            if existing.get("completed"):
+                raise HTTPException(409, "Lesson is already marked complete")
+            from core.finance_editor_commands import assert_source_record
+            try: assert_source_record("lessons", existing)
+            except HTTPException:
+                coverage.reject(user,lesson_id,"lesson_source_changed","Completion not recorded. The lesson changed; review its current state.")
+            if coverage.parties_review(existing):
+                coverage.reject(user,lesson_id,"lesson_parties_review_required","Completion not recorded — the substituted lesson parties and coverage need review.")
+            purchase = await coverage.purchase_for(db, user, existing, session)
+            if purchase:
+                if not coverage.protocol_ready():
+                    condition=coverage.protocol_review()
+                    coverage.reject(user,lesson_id,condition['code'],condition['message'])
+                if coverage.package_hold(purchase):
+                    coverage.reject(user,lesson_id,"lesson_package_review_required","Completion not recorded — package status needs review.")
+            if purchase and await coverage.needs_review(db, user, existing, session):
+                coverage.reject(user, lesson_id, "lesson_coverage_review_required", coverage.MESSAGE)
+            await coverage.bind_authority(db,user,existing,session)
+            updates = {"completed": True, "completed_at": completed_at,
+                "completed_by_user_id": user["id"], "updated_at": now}
+            if body.notes:
+                updates["completion_notes"] = body.notes[:2000]
+            metadata = {}
+            rider_id = existing.get("rider_id")
             if purchase:
                 remaining = int(purchase.get("lesson_credits_remaining") or 0) - 1
-                purchase_updates: Dict[str, Any] = {
-                    "lesson_credits_remaining": remaining,
-                    "updated_at": now,
-                }
-                if remaining <= 0:
-                    purchase_updates["status"] = "depleted"
-                    purchase_updates["depleted_at"] = now
-                allocation_id = f"{lesson_id}:{completed_at}"
+                # A corrected delivery can retain its original timestamp.
+                # Identity comes from the stable server command event, never
+                # from that editable time or the callback's wall clock.
+                allocation_id = f"{lesson_id}:{event_id}"
                 events = list(purchase.get("lesson_credit_events") or [])
                 events.append({"id": allocation_id, "lesson_id": lesson_id, "completed_at": completed_at, "restored": False})
-                purchase_updates["lesson_credit_events"] = events
+                purchase_updates = {"lesson_credits_remaining": remaining, "updated_at": now, "lesson_credit_events": events}
+                if remaining <= 0:
+                    purchase_updates.update(status="depleted", depleted_at=now)
                 allocated = await db.trainer_package_purchases.update_one(
-                    {"id": purchase["id"], "lesson_credits_remaining": purchase["lesson_credits_remaining"], "status": purchase["status"], "financial_effect": None,
-                     "lesson_credit_events": purchase["lesson_credit_events"] if "lesson_credit_events" in purchase else {"$exists": False}}, {"$set": purchase_updates},
-                )
+                    barn_filter(user, {"id": purchase["id"], "lesson_credits_remaining": purchase["lesson_credits_remaining"],
+                        "status": purchase["status"], "financial_effect": None,
+                        "lesson_credit_events": purchase["lesson_credit_events"] if "lesson_credit_events" in purchase else {"$exists": False}}),
+                    {"$set": purchase_updates}, session=session)
                 if allocated.matched_count != 1:
-                    await db.lessons.update_one(scope, {"$set": {"package_allocation_state": "held", "package_allocation_reason": "Package credits or a financial action changed. Review the completed lesson's allocation."}})
-                    raise HTTPException(409, "The lesson is marked complete, but its package allocation needs review; do not repeat completion.")
-                decrement_metadata = {
-                    "trainer_package_purchase_id": purchase["id"],
-                    "lesson_credits_remaining": remaining,
-                }
-                await db.lessons.update_one(scope, {"$set": {
-                    "package_credit_purchase_id": purchase["id"],
-                    "package_credit_event_id": allocation_id,
-                    "package_allocation_state": "completed",
-                    "lesson_credits_remaining": remaining,
-                }})
+                    raise HTTPException(409, {"code": "lesson_package_changed", "message": "Completion not recorded. Package credits changed; refresh status before another action.", "effect": "not_recorded"})
+                metadata = {"trainer_package_purchase_id": purchase["id"], "package_credit_event_id":allocation_id,
+                    "lesson_credits_remaining": remaining}
+                updates.update(package_credit_purchase_id=purchase["id"], package_credit_event_id=allocation_id,
+                    package_allocation_state="completed", lesson_credits_remaining=remaining)
+            changed = await db.lessons.update_one({**current_scope, **{key: existing[key] if key in existing else {"$exists": False}
+                for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}},
+                proven_update({"$set": updates}), session=session)
+            if changed.matched_count != 1:
+                raise HTTPException(409, "This session changed. Review the current record before another action.")
+            await db.lesson_training_events.insert_one({"id": event_id, "barn_id": user.get("barn_id") or "primary",
+                "collection": "lessons", "record_id": lesson_id, "event_type": "lesson.completed",
+                "metadata": {"completed_at": completed_at, "rider_id":rider_id,"trainer_id":trainer_id, **metadata}, "created_at": now,
+                "created_by_user_id": user["id"],"editor_proof":command_proof or None}, session=session)
+            result = await db.lessons.find_one(current_scope, {"_id": 0}, session=session)
+            return result, rider_id, metadata
 
-        await _record_lesson_training_event(
-            "lessons", lesson_id, "lesson.completed", user,
-            {"completed_at": completed_at, **decrement_metadata},
-        )
-        # F-25-9 (27 Sep 2026): the purchase had an audit row and its use had none.
-        await audit.record(
-            action="lesson.completed", user=user, request=request,
+        result, rider_id, decrement_metadata = await coverage.transaction(db, user, trainer_id, apply, completion_id=lesson_id)
+        # The existing audit service is observational/fail-open. Canonical
+        # completion, exact credit attribution and its event commit together.
+        await audit.record(action="lesson.completed", user=user, request=request,
             resource_type="lesson", resource_id=lesson_id, outcome="success", status_code=200,
-            metadata={"rider_id": rider_id, "trainer_id": trainer_id, **decrement_metadata},
-        )
-        return clean(await db.lessons.find_one(scope, {"_id": 0}))
+            metadata={"rider_id": rider_id, "trainer_id": trainer_id, **decrement_metadata})
+        return clean(result)
 
     # ---------------- Training ----------------
 
@@ -998,58 +1031,75 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         """Undo a completion. The lesson returns to scheduled and, when the
         completion spent a package credit, that credit is restored to the
         same purchase (a depleted purchase becomes active again)."""
-        scope = await _session_scope(user, lesson_id)
-        existing = await db.lessons.find_one(scope, {"_id": 0})
-        if not existing:
-            raise HTTPException(404, "Lesson not found")
-        if not existing.get("completed"):
-            raise HTTPException(409, "Lesson is not marked complete")
+        from core import lesson_coverage_safety as coverage
+        initial_scope = await _session_scope(user, lesson_id)
+        initial = await db.lessons.find_one(initial_scope, {"_id":0})
+        if not initial: raise HTTPException(404,"Lesson not found")
+        trainer_id = initial.get("trainer_id") or initial.get("trainer_user_id")
         now = _iso(_now_utc())
-        reopen_id = new_id()
-        claimed = await db.lessons.update_one({**scope, "completed": True, "completed_at": existing.get("completed_at"), "reopen_command": None}, {"$set": {"reopen_command": reopen_id}})
-        if claimed.matched_count != 1: raise HTTPException(409, "This lesson is already changing; review its current state")
-        restore: Dict[str, Any] = {}
-        purchase_id = existing.get("package_credit_purchase_id")
-        if purchase_id:
-            purchase = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
-            if purchase:
-                event_id = existing.get("package_credit_event_id")
-                events = list(purchase.get("lesson_credit_events") or [])
-                event = next((item for item in events if item.get("id") == event_id and not item.get("restored")), None)
-                if not event:
-                    raise HTTPException(409, "This legacy lesson credit needs exact allocation evidence before it can be restored")
-                restored = int(purchase.get("lesson_credits_remaining") or 0) + 1
-                maximum = int(purchase.get("lesson_credits_total") or 0) - int(purchase.get("refunded_credits") or 0)
-                if restored > maximum: raise HTTPException(409, "Restoring this lesson would exceed the purchased credit balance")
-                revised_events = [{**item, "restored": True, "restored_at": now} if item.get("id") == event_id else item for item in events]
-                changed = await db.trainer_package_purchases.update_one(
-                    {"id": purchase_id, "lesson_credits_remaining": purchase["lesson_credits_remaining"], "financial_effect": None, "lesson_credit_events": events},
-                    {"$set": {"lesson_credits_remaining": restored, "lesson_credit_events": revised_events, "status": "active", "depleted_at": None, "updated_at": now}},
-                )
-                if changed.matched_count != 1: raise HTTPException(409, "Package credits are changing; this reopen remains held for review")
-                restore = {"trainer_package_purchase_id": purchase_id, "lesson_credits_remaining": restored}
-        await db.lessons.update_one({**scope, "reopen_command": reopen_id}, {"$set": {
-            "reopen_command": None,
-            "completed": False,
-            "completed_at": None,
-            "completed_by_user_id": None,
-            "package_credit_purchase_id": None,
-            "lesson_credits_remaining": None,
-            "reopened_at": now,
-            "reopened_by_user_id": user["id"],
-            "reopen_reason": (body.reason or "")[:500] or None,
-            "updated_at": now,
-        }})
-        await _record_lesson_training_event(
-            "lessons", lesson_id, "lesson.reopened", user,
-            {"reason": (body.reason or "")[:500] or None, **restore},
-        )
-        await audit.record(
-            action="lesson.reopened", user=user, request=request,
-            resource_type="lesson", resource_id=lesson_id, outcome="success", status_code=200,
-            metadata={"reason": (body.reason or "")[:500] or None, **restore},
-        )
-        return clean(await db.lessons.find_one(scope, {"_id": 0}))
+        event_id = new_id()
+        from core.finance_editor_commands import CURRENT_COMMAND
+        command_proof = dict(CURRENT_COMMAND.get() or {})
+        async def apply(session):
+            scope = await _session_scope(user,lesson_id)
+            existing = await db.lessons.find_one(scope,{"_id":0},session=session)
+            if not existing: raise HTTPException(404,"Lesson not found")
+            if (existing.get("trainer_id") or existing.get("trainer_user_id")) != trainer_id:
+                coverage.reject(user,lesson_id,"lesson_source_changed","Undo not recorded. The lesson trainer changed; refresh status.")
+            if not existing.get("completed"):
+                raise HTTPException(409,"Lesson is not marked complete")
+            from core.finance_editor_commands import assert_source_record
+            try: assert_source_record("lessons",existing)
+            except HTTPException:
+                coverage.reject(user,lesson_id,"lesson_source_changed","Undo not recorded. The lesson changed; review its current state.")
+            if existing.get("reopen_command"):
+                coverage.reject(user,lesson_id,"lesson_restore_review_required","An earlier undo still needs review. No new undo was recorded.")
+            await coverage.bind_authority(db,user,existing,session)
+            restore = {}
+            purchase_id = existing.get("package_credit_purchase_id")
+            if purchase_id:
+                purchase = await db.trainer_package_purchases.find_one(barn_filter(user,{"id":purchase_id,
+                    "rider_id":existing.get("rider_id"),"trainer_user_id":trainer_id}),{"_id":0},session=session)
+                if not purchase:
+                    coverage.reject(user,lesson_id,"lesson_restore_review_required","Undo not recorded. Exact package evidence needs review.")
+                if coverage.package_hold(purchase):
+                    coverage.reject(user,lesson_id,"lesson_restore_review_required","Undo not recorded. Current package evidence needs review.")
+                event_id_to_restore=existing.get("package_credit_event_id")
+                events=list(purchase.get("lesson_credit_events") or [])
+                matching=[item for item in events if item.get("id")==event_id_to_restore and item.get("lesson_id")==lesson_id and not item.get("restored")]
+                if len(matching)!=1:
+                    coverage.reject(user,lesson_id,"lesson_restore_review_required","Undo not recorded. Exact allocation evidence needs review.")
+                restored=int(purchase.get("lesson_credits_remaining") or 0)+1
+                maximum=int(purchase.get("lesson_credits_total") or 0)-int(purchase.get("refunded_credits") or 0)
+                if restored>maximum:
+                    coverage.reject(user,lesson_id,"lesson_restore_review_required","Undo not recorded. Restoring this lesson would exceed the purchased balance.")
+                revised=[{**item,"restored":True,"restored_at":now} if item.get("id")==event_id_to_restore else item for item in events]
+                changed=await db.trainer_package_purchases.update_one(barn_filter(user,{"id":purchase_id,
+                    "lesson_credits_remaining":purchase["lesson_credits_remaining"],"financial_effect":None,"lesson_credit_events":events}),
+                    {"$set":{"lesson_credits_remaining":restored,"lesson_credit_events":revised,"status":"active","depleted_at":None,"updated_at":now}},session=session)
+                if changed.matched_count!=1:
+                    coverage.reject(user,lesson_id,"lesson_restore_review_required","Undo not recorded. Package credits changed; refresh status.")
+                restore={"trainer_package_purchase_id":purchase_id,"lesson_credits_remaining":restored}
+            elif existing.get("package_allocation_state")=="held":
+                coverage.reject(user,lesson_id,"lesson_restore_review_required","Delivery is recorded, but its package use needs review before undo.")
+            updates={"reopen_command":None,"completed":False,"completed_at":None,"completed_by_user_id":None,
+                "package_credit_purchase_id":None,"package_credit_event_id":None,"package_allocation_state":None,
+                "package_allocation_reason":None,"lesson_credits_remaining":None,"reopened_at":now,"reopened_by_user_id":user["id"],
+                "reopen_reason":(body.reason or "")[:500] or None,"updated_at":now}
+            changed=await db.lessons.update_one({**scope,"completed":True,"completed_at":existing.get("completed_at"),
+                "updated_at":existing["updated_at"] if "updated_at" in existing else {"$exists":False}},proven_update({"$set":updates}),session=session)
+            if changed.matched_count!=1:
+                coverage.reject(user,lesson_id,"lesson_source_changed","Undo not recorded. The lesson changed; refresh status.")
+            await db.lesson_training_events.insert_one({"id":event_id,"barn_id":user.get("barn_id") or "primary",
+                "collection":"lessons","record_id":lesson_id,"event_type":"lesson.reopened","metadata":{"reason":updates["reopen_reason"],
+                    "rider_id":existing.get("rider_id"),"trainer_id":trainer_id,"completed_at":existing.get("completed_at"),
+                    "package_credit_event_id":existing.get("package_credit_event_id"),**restore},
+                "created_at":now,"created_by_user_id":user["id"],"editor_proof":command_proof or None},session=session)
+            return await db.lessons.find_one(scope,{"_id":0},session=session),restore
+        result,restore=await coverage.transaction(db,user,trainer_id,apply,completion_id=lesson_id)
+        await audit.record(action="lesson.reopened",user=user,request=request,resource_type="lesson",resource_id=lesson_id,
+            outcome="success",status_code=200,metadata={"reason":(body.reason or "")[:500] or None,**restore})
+        return clean(result)
 
     @router.get("/training")
     async def list_training(horse_id: Optional[str] = None, user=Depends(get_current_user)):
@@ -1239,6 +1289,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     # ---------------- Messages ----------------
 
+    from core.participant_inbox import register_read_routes
+    register_read_routes(router, db, get_current_user)
+    from core.participant_replies import register_reply_routes
+    register_reply_routes(router, db, get_current_user)
+    from core.ordinary_owner_messages import register_routes as register_ordinary_owner_routes
+    register_ordinary_owner_routes(router, db, get_current_user)
+
     @router.get("/messages")
     async def list_messages(user=Depends(get_current_user)):
         # Audit finding 2 (2 Oct 2026): the inbox was the barn's every message.
@@ -1330,11 +1387,16 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         row = await db.message_attachments.find_one({"id": attachment_id, "message_id": message_id, "status": "uploaded"}, {"_id": 0})
         if not row:
             raise HTTPException(404, "Attachment not found")
+        if message.get("participant_reply_v1"):
+            from core.participant_replies import authorize_asset_read
+            await authorize_asset_read(db, user, message, row)
         if row.get("storage_provider") == "protected_recovery":
             from core.recovery_attachments import raw_file
             from fastapi.responses import Response
             from urllib.parse import quote
             metadata, content = await raw_file(db, row["private_draft_id"], row["private_attachment_id"])
+            if message.get("participant_reply_v1"):
+                await authorize_asset_read(db, user, message, row)
             return Response(content, media_type=metadata["type"], headers={"Cache-Control": "no-store, private", "Content-Disposition": "attachment; filename*=UTF-8''" + quote(metadata["name"])})
         url = get_provider().prepare_read(key=row["storage_key"], ttl_minutes=15)
         await audit.record(action="message.attachment.read", user=user, request=request, resource_type="message", resource_id=message_id,

@@ -1,8 +1,9 @@
 import React from "react";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import Expenses from "./Expenses";
 import { useAuth } from "../context/AuthContext";
+import { toast } from "sonner";
 import { sealRecovery } from "../lib/recoveryLifecycle";
 jest.mock("../context/AuthContext", () => ({ useAuth: jest.fn() }));
 jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: () => ({}) }));
@@ -85,4 +86,75 @@ test("malformed optional expense projection cannot render raw amounts or crash",
  api.get.mockImplementation(async path=>({data:path==="/feature-modules/expenses"?{records:[{id:"raw",data:{vendor:"Raw only",amount:999}}],expense_report:{expense_rows:"invalid"}}:[]}));
  render(<MemoryRouter><Expenses /></MemoryRouter>);await screen.findByTestId("expenses-list");
  expect(screen.getByTestId("expense-row-raw")).toHaveTextContent("Unavailable");expect(screen.queryByText("$999.00")).not.toBeInTheDocument();
+});
+
+
+const mockExpenseRead = (data) => api.get.mockImplementation(async path => ({data: path === "/feature-modules/expenses" ? data : [{provider:"quickbooks",status:"credentials_required",ready_for:["expense_export","invoice_sync"]}]}));
+const readCsvBlob = (blob) => new Promise((resolve, reject) => {
+ const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = reject; reader.readAsText(blob);
+});
+test("ordinary empty Expenses truthfully offers manual CSV without inactive QuickBooks setup", async()=>{
+ mockExpenseRead({records:[],expense_report:{status:"ready",groups:[{currency:"USD",expense_amount_cents:0}],expense_rows:[]}});
+ render(<MemoryRouter><Expenses /></MemoryRouter>);
+ await screen.findByText("No expenses tracked");
+ expect(screen.getByText("USD $0.00")).toBeInTheDocument();
+ expect(screen.getByText("Accounting CSV export")).toBeInTheDocument();
+ expect(screen.getByText(/Direct QuickBooks connection and synchronization are not available/)).toBeInTheDocument();
+ expect(screen.getByRole("button",{name:"Export CSV"})).toBeEnabled();
+ expect(screen.queryByRole("button",{name:/Prepare QuickBooks/})).not.toBeInTheDocument();
+ expect(screen.queryByText(/scaffolded|expense_export|invoice_sync/)).not.toBeInTheDocument();
+ expect(api.get.mock.calls.map(call=>call[0])).toEqual(["/feature-modules/expenses"]);
+ expect(api.post).not.toHaveBeenCalled();
+});
+test("CSV action preserves exact manifest download and describes manual preparation only", async()=>{
+ api.post.mockResolvedValue({data:{status:"quickbooks_export_ready",filename:"synthetic.csv",content_type:"text/csv",row_count:1,columns:["source","currency","amount","memo"],rows:[{source:"expense",currency:"USD",amount:"25.00",memo:'Feed, "monthly"'}],totals:[{transaction_type:"Expense",currency:"USD",amount_cents:2500}]}});
+ render(<MemoryRouter><Expenses /></MemoryRouter>);
+ fireEvent.click(await screen.findByTestId("export-quickbooks"));
+ const manifest=await screen.findByTestId("quickbooks-export-manifest");
+ expect(api.post).toHaveBeenCalledTimes(1);
+ expect(api.post).toHaveBeenCalledWith("/integrations/quickbooks/export",{include_expenses:true,include_invoices:true},{_expectedUser:"manager-a",_expectedBarn:"barn-a"});
+ expect(manifest).toHaveTextContent("Latest CSV export");expect(manifest).toHaveTextContent("CSV ready");
+ expect(manifest).not.toHaveTextContent("Latest QuickBooks export");
+ expect(manifest).toHaveTextContent("Expense · USD: $25.00");
+ expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+ const blob=URL.createObjectURL.mock.calls[0][0];
+ expect(blob.type).toBe("text/csv");
+ expect(await readCsvBlob(blob)).toBe('source,currency,amount,memo\n"expense","USD","25.00","Feed, ""monthly"""');
+ expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:synthetic");
+ expect(toast.success).toHaveBeenCalledWith("CSV export prepared for download");
+});
+test("failed export clears prior manifest without losing expense filters or claiming success", async()=>{
+ mockExpenseRead({records:[{id:"feed",data:{vendor:"Visible feed",category:"feed"}}],expense_report:{status:"ready",groups:[{currency:"USD",expense_amount_cents:2500}],expense_rows:[{id:"feed",category:"feed",currency:"USD",amount_cents:2500}]}});
+ api.post.mockResolvedValueOnce({data:{status:"quickbooks_export_ready",filename:"first.csv",row_count:0,columns:[],rows:[],totals:[]}}).mockRejectedValueOnce(new Error("Synthetic export failed"));
+ render(<MemoryRouter><Expenses /></MemoryRouter>);await screen.findByTestId("expenses-list");
+ fireEvent.click(screen.getByTestId("expenses-filter-feed"));
+ fireEvent.change(screen.getByPlaceholderText("Search vendor, category, notes…"),{target:{value:"Visible"}});
+ fireEvent.click(screen.getByTestId("export-quickbooks"));await screen.findByTestId("quickbooks-export-manifest");
+ URL.createObjectURL.mockClear();toast.success.mockClear();
+ fireEvent.click(screen.getByTestId("export-quickbooks"));
+ await waitFor(()=>expect(toast.error).toHaveBeenCalledWith("Could not prepare CSV export"));
+ expect(screen.queryByTestId("quickbooks-export-manifest")).not.toBeInTheDocument();
+ expect(screen.getByTestId("expense-row-feed")).toHaveTextContent("Visible feed");
+ expect(screen.getByPlaceholderText("Search vendor, category, notes…")).toHaveValue("Visible");
+ expect(URL.createObjectURL).not.toHaveBeenCalled();expect(toast.success).not.toHaveBeenCalled();
+});
+test("unavailable expense read remains an honest error with manual-only export explanation", async()=>{
+ api.get.mockRejectedValue(new Error("Synthetic expense read failed"));
+ render(<MemoryRouter><Expenses /></MemoryRouter>);
+ expect(await screen.findByText("Expenses unavailable")).toBeInTheDocument();
+ expect(screen.queryByText("No expenses tracked")).not.toBeInTheDocument();
+ expect(screen.getByText(/Direct QuickBooks connection and synchronization are not available/)).toBeInTheDocument();
+ expect(api.post).not.toHaveBeenCalled();
+});
+test.each(["horse_owner","parent","trainer"])("ordinary %s gains no financial scope from export copy",role=>{
+ useAuth.mockReturnValue({user:{id:"denied",barn_id:"barn-a",role,minor_status:"adult"}});
+ render(<MemoryRouter><Expenses /></MemoryRouter>);
+ expect(api.get).not.toHaveBeenCalled();expect(api.post).not.toHaveBeenCalled();
+ expect(screen.queryByRole("button",{name:"Export CSV"})).not.toBeInTheDocument();
+});
+test("missing current facility cannot read or prepare an export",()=>{
+ activeBarn.get.mockReturnValue(null);useAuth.mockReturnValue({user:{id:"manager-a",role:"barn_manager",minor_status:"adult"}});
+ render(<MemoryRouter><Expenses /></MemoryRouter>);
+ expect(api.get).not.toHaveBeenCalled();expect(api.post).not.toHaveBeenCalled();
+ expect(screen.queryByTestId("export-quickbooks")).not.toBeInTheDocument();
 });

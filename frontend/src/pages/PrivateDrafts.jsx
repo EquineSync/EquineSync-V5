@@ -51,7 +51,7 @@ export const privateDraftHome = (adapter, subject, record, role) => {
   if (adapter.startsWith('workspace_invite')) return '/add-people';
   if (['trainer_package','trainer_package_refund'].includes(adapter)) return '/billing';
   if (adapter === 'provider_finance') return '/service-provider/invoices';
-  if (adapter === 'lesson_action') return '/lessons';
+  if (adapter === 'lesson_action' || adapter === 'lesson_completion') return '/lessons';
   if (adapter === 'training_action') return '/training';
   if (adapter === 'rider_financial_identity') return '/riders';
   if (adapter === 'trainer_financial_operations') return '/billing/trainer-agreements';

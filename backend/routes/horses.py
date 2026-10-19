@@ -52,7 +52,7 @@ class HorseIn(BaseModel):
     allergies: Optional[List[str]] = []
     emergency_notes: Optional[str] = None
     insurance: Optional[str] = None
-    wellness_score: Optional[int] = 85
+    wellness_score: Optional[int] = Field(default=None, ge=-(1 << 63), le=(1 << 63) - 1)
     status: Optional[str] = "active"
     training_goals: Optional[str] = None
     feed_plan: Optional[str] = None

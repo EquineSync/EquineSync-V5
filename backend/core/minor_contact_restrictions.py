@@ -80,76 +80,98 @@ def public_view(row: Dict[str, Any], *, include_reason: bool) -> Dict[str, Any]:
     return out
 
 
+async def _fence_current_guardian(store, guardian_id, student_id):
+    from core.student_contact_authority import fence
+    links = await store[GUARDIAN_LINK_COLLECTION].find({
+        "guardian_user_id": guardian_id, "student_profile_id": str(student_id), "status": GUARDIAN_LINK_ACTIVE,
+    }).to_list(501)
+    if not links:
+        raise HTTPException(403, "Only an active guardian of this student may change a contact restriction.")
+    if len(links) > 500:
+        raise HTTPException(409, "The current guardian source needs review before this change can be made.")
+    for link in links:
+        await fence(store, GUARDIAN_LINK_COLLECTION, link)
+
+
 async def create_restriction(db, *, guardian_user: Dict[str, Any], student_profile_id: str, scope: str,
                              adult_user_id: Optional[str] = None, reason: Optional[str] = None,
                              new_id, request=None) -> Dict[str, Any]:
+    from core.student_contact_authority import mutate
     gid = str(guardian_user.get("id") or "")
     if not await is_active_guardian_of(db, gid, student_profile_id):
         raise HTTPException(403, "Only an active guardian of this student may record a contact restriction.")
     student = await _find_one(db[STUDENT_PROFILE_COLLECTION], {"id": str(student_profile_id)})
     if not student:
         raise HTTPException(404, "Student profile not found.")
-    if scope not in SCOPES:
-        raise HTTPException(422, "scope must be adult or organization.")
-    if scope == SCOPE_ADULT:
-        if not adult_user_id:
-            raise HTTPException(422, "adult_user_id is required for an adult-scope restriction.")
-        if str(adult_user_id) == gid:
-            raise HTTPException(422, "A guardian cannot restrict themselves.")
-        adult = await _find_one(db.users, {"id": str(adult_user_id)}, {"_id": 0, "id": 1})
-        if not adult:
-            raise HTTPException(404, "Adult user not found.")
-        duplicate = await _find_one(db[COLLECTION], {
-            "student_profile_id": str(student_profile_id), "scope": SCOPE_ADULT,
-            "adult_user_id": str(adult_user_id), "status": STATUS_ACTIVE})
-    else:
-        adult_user_id = None
-        duplicate = await _find_one(db[COLLECTION], {
-            "student_profile_id": str(student_profile_id), "scope": SCOPE_ORGANIZATION, "status": STATUS_ACTIVE})
-    if duplicate:
-        return await acknowledge_noop(db, COLLECTION, duplicate)
-    row = {
-        "id": new_id(),
-        "student_profile_id": str(student_profile_id),
-        "guardian_user_id": gid,
-        "scope": scope,
-        "adult_user_id": str(adult_user_id) if adult_user_id else None,
-        "barn_id": student.get("barn_id"),
-        "reason": (reason or "").strip() or None,
-        "status": STATUS_ACTIVE,
-        "created_at": _now(),
-        "withdrawn_at": None,
-        "withdrawn_by": None,
-    }
-    await final_insert(db, COLLECTION, row)
-    await audit.record(
-        action="minor_contact_restriction.created", user=guardian_user, request=request,
-        resource_type="minor_contact_restriction", resource_id=row["id"],
-        metadata={"student_profile_id": row["student_profile_id"], "scope": scope,
-                  "adult_user_id": row["adult_user_id"], "barn_id": row["barn_id"]},
-    )
+    identity, stamp = new_id(), _now()
+
+    async def apply(store, current_student):
+        await _fence_current_guardian(store, gid, student_profile_id)
+        if scope not in SCOPES:
+            raise HTTPException(422, "scope must be adult or organization.")
+        target = str(adult_user_id) if adult_user_id else None
+        if scope == SCOPE_ADULT:
+            if not target:
+                raise HTTPException(422, "adult_user_id is required for an adult-scope restriction.")
+            if target == gid:
+                raise HTTPException(422, "A guardian cannot restrict themselves.")
+            if not await _find_one(store.users, {"id": target}, {"_id": 0, "id": 1}):
+                raise HTTPException(404, "Adult user not found.")
+        else:
+            target = None
+        query = {"student_profile_id": str(student_profile_id), "scope": scope, "status": STATUS_ACTIVE}
+        if scope == SCOPE_ADULT:
+            query["adult_user_id"] = target
+        duplicate = await _find_one(store[COLLECTION], query)
+        if duplicate:
+            return await acknowledge_noop(store, COLLECTION, duplicate), False
+        row = {
+            "id": identity, "student_profile_id": str(student_profile_id), "guardian_user_id": gid,
+            "scope": scope, "adult_user_id": target, "barn_id": current_student.get("barn_id"),
+            "reason": (reason or "").strip() or None, "status": STATUS_ACTIVE, "created_at": stamp,
+            "withdrawn_at": None, "withdrawn_by": None,
+        }
+        await final_insert(store, COLLECTION, row)
+        return row, True
+
+    row, created = await mutate(db, actor=guardian_user, barn_id=student.get("barn_id"),
+        student_id=str(student_profile_id), apply=apply, project_result=lambda result: result[0], actor_scope='guardian')
+    if created:
+        await audit.record(action="minor_contact_restriction.created", user=guardian_user, request=request,
+            resource_type="minor_contact_restriction", resource_id=row["id"],
+            metadata={"student_profile_id": row["student_profile_id"], "scope": scope,
+                      "adult_user_id": row["adult_user_id"], "barn_id": row["barn_id"]})
     return row
 
 
 async def withdraw_restriction(db, *, guardian_user: Dict[str, Any], restriction_id: str,
                                request=None) -> Dict[str, Any]:
-    row = await _find_one(db[COLLECTION], {"id": str(restriction_id)})
-    if not row:
+    from core.student_contact_authority import mutate
+    existing = await _find_one(db[COLLECTION], {"id": str(restriction_id)})
+    if not existing:
         raise HTTPException(404, "Restriction not found.")
-    gid = str(guardian_user.get("id") or "")
-    if not await is_active_guardian_of(db, gid, row["student_profile_id"]):
+    gid, stamp = str(guardian_user.get("id") or ""), _now()
+    if not await is_active_guardian_of(db, gid, existing["student_profile_id"]):
         raise HTTPException(403, "Only an active guardian of this student may withdraw a contact restriction.")
-    if row.get("status") == STATUS_WITHDRAWN:
-        return await acknowledge_noop(db, COLLECTION, row)
-    update = {"status": STATUS_WITHDRAWN, "withdrawn_at": _now(), "withdrawn_by": gid}
-    await access_update(db, COLLECTION, {"id": row["id"]}, {"$set": update}, final_result={**row,**update})
-    row.update(update)
-    await audit.record(
-        action="minor_contact_restriction.withdrawn", user=guardian_user, request=request,
-        resource_type="minor_contact_restriction", resource_id=row["id"],
-        metadata={"student_profile_id": row["student_profile_id"], "scope": row.get("scope"),
-                  "adult_user_id": row.get("adult_user_id"), "barn_id": row.get("barn_id")},
-    )
+
+    async def apply(store, student):
+        row = await _find_one(store[COLLECTION], {"id": str(restriction_id), "student_profile_id": student["id"]})
+        if not row:
+            raise HTTPException(404, "Restriction not found.")
+        await _fence_current_guardian(store, gid, row["student_profile_id"])
+        if row.get("status") == STATUS_WITHDRAWN:
+            return await acknowledge_noop(store, COLLECTION, row), False
+        update = {"status": STATUS_WITHDRAWN, "withdrawn_at": stamp, "withdrawn_by": gid}
+        await access_update(store, COLLECTION, {"id": str(restriction_id)}, {"$set": update}, final_result={**row, **update})
+        return {**row, **update}, True
+
+    row, changed = await mutate(db, actor=guardian_user, barn_id=existing.get("barn_id"),
+        student_id=existing["student_profile_id"], apply=apply, project_result=lambda result: result[0], actor_scope='guardian')
+    if changed:
+        await audit.record(action="minor_contact_restriction.withdrawn", user=guardian_user, request=request,
+            resource_type="minor_contact_restriction", resource_id=row["id"],
+            metadata={"student_profile_id": row["student_profile_id"], "scope": row.get("scope"),
+                      "adult_user_id": row.get("adult_user_id"), "barn_id": row.get("barn_id")})
     return row
 
 
