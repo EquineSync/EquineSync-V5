@@ -161,7 +161,8 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   useEffect(() => {
     if (!context || !enabled) return undefined;
     return context.register(registrationId.current, { label, dirty: () => dirty.current,
-      flush, discard, submit: () => callbacks.current.onSubmit?.(), canSubmit: () => callbacks.current.canSubmit !== false });
+      flush, discard, submit: () => callbacks.current.onSubmit?.(),
+      canSubmit: () => typeof callbacks.current.canSubmit === "function" ? callbacks.current.canSubmit() !== false : callbacks.current.canSubmit !== false });
   }, [context, enabled, label, flush, discard, canSubmit]);
   const guardLeave = useCallback((action) => context?.requestLeave ? context.requestLeave(action) : action(), [context]);
   const guardLocalLeave = useCallback((action) => context?.requestLeave ? context.requestLeave(action, registrationId.current) : action(), [context]);

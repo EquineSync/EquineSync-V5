@@ -29,8 +29,8 @@ function Form({ resetToken = 0, initialValue = { text: "" } }) {
 }
 beforeEach(() => { mockSessions.length = 0; mockOpen = async () => ({ restored: false }); });
 
-function ReplyLeaveForm({ canReply = false, leave }) {
-  const draft = useParticipantReply({ root: "root", parent: "original", sourceVersion: "original-source", readCurrent: true, canReply });
+function ReplyLeaveForm({ canReply = false, readCurrent = true, leave }) {
+  const draft = useParticipantReply({ root: "root", parent: "original", sourceVersion: "original-source", readCurrent, canReply });
   return <><input aria-label="Restored reply" value={draft.form.body} readOnly />
     <button onClick={() => draft.recovery.guardLeave(leave).catch(() => {})}>Leave reply</button></>;
 }
@@ -71,6 +71,22 @@ test("an open reply leave guard withdraws submit when its current context become
   expect(screen.getByDisplayValue("Separate private input")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled();
   expect(leave).not.toHaveBeenCalled(); expect(api.post).not.toHaveBeenCalled();
+});
+test("an open leave guard withdraws the pending receipt action during current-read refresh and keeps the draft", async () => {
+  const value = { form: { body: "Retained original pending input", attachment_ids: [] }, pendingCreate: { request_id: "original-request", state: "unknown" } };
+  mockOpen = async () => ({ restored: true, value });
+  api.get = jest.fn(); api.post = jest.fn(); const leave = jest.fn();
+  const view = render(<InputRecoveryProvider><ReplyLeaveForm leave={leave} /></InputRecoveryProvider>);
+  await screen.findByDisplayValue(value.form.body);
+  fireEvent.click(screen.getByRole("button", { name: "Leave reply" }));
+  expect(screen.getByRole("button", { name: "Submit changes" })).toBeEnabled();
+  view.rerender(<InputRecoveryProvider><ReplyLeaveForm readCurrent={false} leave={leave} /></InputRecoveryProvider>);
+  expect(screen.getByRole("button", { name: "Submit changes" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled();
+  expect(screen.getByDisplayValue(value.form.body)).toBeInTheDocument();
+  expect(api.get).not.toHaveBeenCalled(); expect(api.post).not.toHaveBeenCalled(); expect(leave).not.toHaveBeenCalled();
+  view.rerender(<InputRecoveryProvider><ReplyLeaveForm leave={leave} /></InputRecoveryProvider>);
+  expect(screen.getByRole("button", { name: "Submit changes" })).toBeEnabled();
 });
 test("an unresolved billing confirmation can be privately flushed but cannot be discarded", async () => {
   render(<Form initialValue={{ text: "", pendingConfirmation: { request_id: "existing-request", state: "unknown" } }} />);
