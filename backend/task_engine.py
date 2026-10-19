@@ -1297,9 +1297,9 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
         since = iso(now_utc() - timedelta(days=days))
         barn_id = await resolve_read_facility_barn_id(db, user, account_id=account_id)
-        completions = await db.task_completions.count_documents(
-            {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "voided": {"$ne": True},
-             "completed_at": {"$gte": since}}
+        from core import recovery_turnout
+        completions, source_integrity = await recovery_turnout.completion_summary(
+            db, {**user, "barn_id": barn_id}, since,
         )
         overdue = 0
         live = await db.tasks.find(
@@ -1330,6 +1330,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         return {
             "window_days": days,
             "completions": completions,
+            "source_integrity": source_integrity,
             "currently_overdue": overdue,
             "by_event_category": by_event_category,
         }
