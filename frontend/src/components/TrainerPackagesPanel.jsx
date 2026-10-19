@@ -179,7 +179,7 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
                   <div className="text-equine-silver/85">{s.package_name} <span className="text-equine-platinum/55">· {money(s.price)}</span></div>
                   <div className="flex items-center gap-2">
                     {purchasesCurrent ? <>
-                    <span className="text-equine-platinum/65">{s.financial_projection?.hold ? "Needs review" : s.lesson_credits_remaining ?? 0}/{s.lesson_credits_total ?? 0} credits left</span>
+                    <span className="text-[color:var(--es-text)]">{s.financial_projection?.hold ? "Needs review" : s.lesson_credits_remaining ?? 0}/{s.lesson_credits_total ?? 0} credits left</span>
                     <StatusPill tone={PURCHASE_TONE[s.status] || "neutral"}>{purchaseLabel(s)}</StatusPill>
                     </> : <span className="text-equine-platinum/65">Current balance unavailable</span>}
                     {purchasesCurrent && s.status === "active" && !s.financial_projection?.hold && (s.lesson_credits_remaining ?? 0) > 0 && s.stripe_payment_intent_id && (
