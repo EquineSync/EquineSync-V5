@@ -102,3 +102,37 @@ test('generic input removal cannot prune preparation or dispatch controls into a
  expect(await f.session.journal.draftIds()).toContain(binding.draft_id);expect(await f.session.journal.participantControls(binding.draft_id)).toHaveLength(3);
  await expect(inspectParticipantPreparation(f.session,value())).rejects.toThrow();expect(f.state.posts).toBe(0);await f.session.seal();
 });
+
+
+// Exact reviewer regression cases retained without weakening their assertions.
+test.each(['different-body','same-body-distinct-writer'])('peer: late same-journal offline sibling %s must hold prepared continuation before a POST',async kind=>{
+ const f=fixture();await prepare(f);
+ const sibling=new ProtectedDraftSession({api:{...f.api,put:async()=>{throw new Error('Peer-controlled offline sibling');}}});
+ await sibling.open(descriptor,'owner','barn');
+ const other={form:{body:kind==='same-body-distinct-writer'?value().form.body:'PEER LATE OFFLINE INPUT',attachment_ids:[]},pendingCreate:null};
+ await sibling.write(other);await sibling.mirror();
+ const before=await f.session.journal.list(binding.draft_id);
+ expect(before.some(r=>!r.acknowledged&&!r.completed&&!r.conflict_archive&&r.write_id!==f.session.record.write_id)).toBe(true);
+ let failed=false;try{await send(f);}catch{failed=true;}
+ const after=await f.session.journal.list(binding.draft_id);
+ console.info('PEER_LATE_SIBLING_RESULT',JSON.stringify({kind,dispatchRejected:failed,domainPOSTs:f.state.posts,beforeRecords:before.length,afterRecords:after.length,rawSiblingRetained:after.some(r=>!r.acknowledged&&!r.completed&&!r.conflict_archive&&r.write_id!==f.session.record.write_id)}));
+ await f.session.seal();await sibling.seal();
+ expect(failed).toBe(true);expect(f.state.posts).toBe(0);
+ expect(after.some(r=>!r.acknowledged&&!r.completed&&!r.conflict_archive)).toBe(true);
+});
+
+
+// Exact reviewer account-await race retained.
+test('peer: sibling committed during account source verification must hold at atomic dispatch admission',async()=>{
+ const f=fixture();await prepare(f);let injected=false,sibling;const prior=f.api.get.getMockImplementation();
+ f.api.get.mockImplementation(async(path,...rest)=>{const response=await prior(path,...rest);
+  if(path===`/recovery-drafts/${binding.draft_id}`&&!injected){injected=true;
+   sibling=new ProtectedDraftSession({api:{...f.api,put:async()=>{throw new Error('Peer late-await offline sibling');}}});
+   await sibling.open(descriptor,'owner','barn');await sibling.write({form:{body:'PEER DURING FINAL SOURCE AWAIT',attachment_ids:[]},pendingCreate:null});await sibling.mirror();
+  }return response;});
+ let rejected=false;try{await send(f);}catch{rejected=true;}
+ const remaining=await f.session.journal.list(binding.draft_id);
+ console.info('PEER_ATOMIC_RAW_RESULT',JSON.stringify({injected,dispatchRejected:rejected,domainPOSTs:f.state.posts,pendingSiblingRetained:remaining.some(r=>!r.acknowledged&&!r.completed&&!r.conflict_archive&&r.write_id!==f.session.record.write_id)}));
+ await f.session.seal();if(sibling)await sibling.seal();
+ expect(injected).toBe(true);expect(rejected).toBe(true);expect(f.state.posts).toBe(0);
+});

@@ -29,14 +29,16 @@ export default function useParticipantReply({ root, parent, sourceVersion, readC
     onLock: () => { generation.current += 1; actionLock.current = null; setForm(empty()); setPending(null); setPreparation("none"); setBusy(false); setError(""); },
   });
   const savedValue = JSON.stringify({form,pendingCreate});
+  const {ready: recoveryReady, inspectPreparedReply} = recovery;
   useEffect(() => {
     let alive=true;
     if(pendingCreate?.state!=="prepared"){setPreparation("none");return undefined;}
-    if(!readCurrent||!recovery.ready){setPreparation("held");return undefined;}
+    if(!readCurrent||!recoveryReady){setPreparation("held");return undefined;}
+    if(busy){setPreparation("checking");return undefined;}
     setPreparation("checking");
-    recovery.inspectPreparedReply(JSON.parse(savedValue)).then(result=>{if(alive)setPreparation(result.state);}).catch(()=>{if(alive)setPreparation("held");});
+    inspectPreparedReply(JSON.parse(savedValue)).then(result=>{if(alive)setPreparation(result.state);}).catch(()=>{if(alive)setPreparation("held");});
     return ()=>{alive=false;};
-  }, [savedValue, pendingCreate?.state, readCurrent, recovery.ready, recovery.inspectPreparedReply]);
+  }, [savedValue, pendingCreate?.state, readCurrent, recoveryReady, inspectPreparedReply, busy]);
   const finish = async (receipt, current, preparedValue) => {
     completedReply(receipt, root, parent);
     const cleaned = await recovery.complete(preparedValue ? {participantPreparation:preparedValue} : undefined);
