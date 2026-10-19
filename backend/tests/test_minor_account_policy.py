@@ -19,6 +19,10 @@ import asyncio
 import os
 from datetime import date
 from typing import Any, Dict, List, Optional
+from uuid import uuid4
+
+import httpx
+from bson import ObjectId
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
 os.environ.setdefault("DB_NAME", "equinesync_test")
@@ -335,29 +339,61 @@ def test_create_student_profile_allows_13_to_17():
     assert len(db.student_profiles.rows) == 1
 
 
-def test_guardian_link_forces_full_scope_even_if_narrower_requested():
-    db = _FakeDB()
-    db.student_profiles.rows.append({
+def _atomic_guardian_app(db):
+    """Real Mongo transactions; the actor remains this module's router fixture."""
+    async def get_current_user():
+        return _staff()
+
+    async def mailer_send(*_args, **_kwargs):
+        raise AssertionError("These policy checks must not deliver external mail")
+
+    app = FastAPI()
+    app.include_router(build_student_guardians_router(
+        db=db, get_current_user=get_current_user, mailer_send=mailer_send,
+        base_url_from_request=lambda _request: "https://example.test",
+        new_id=lambda: uuid4().hex), prefix="/api")
+    return app
+
+
+async def _atomic_guardian_seed(db, *, status):
+    # Canonical writer authority is backed by actual fixture rows, not a
+    # pretend transaction or a bypass of actor/facility admission.
+    await db.barns.insert_one({"id": "primary", "status": "active"})
+    await db.users.insert_many([
+        {**_staff(), "account_status": "active"},
+        {"id": "guardian-1", "barn_id": "primary", "role": "parent", "account_status": "active"},
+    ])
+    await db.student_profiles.insert_one({
         "id": "student-1", "barn_id": "primary", "display_name": "Teen Rider",
         "birthdate": _age_birthdate(15), "minor_status": MINOR_STATUS_MINOR_13_TO_17,
-        "status": "draft",
+        "status": status,
     })
-    db.users.rows.append({"id": "guardian-1", "barn_id": "primary", "role": "parent"})
-    client = _sg_client(db, _staff())
 
-    resp = client.post("/api/student-profiles/student-1/guardian-links", json={
-        "guardian_user_id": "guardian-1",
-        "authority_scopes": ["COMMUNICATION"],  # attempt to narrow -- should be ignored
-    })
-    assert resp.status_code == 200, resp.text
-    assert "_id" not in resp.json() and resp.json()["id"] == db.guardian_links.rows[0]["id"]  # F-19-1
-    link = db.guardian_links.rows[0]
-    assert "COMMUNICATION" in link["authority_scopes"]
-    assert "ACCOUNT_CREATION" in link["authority_scopes"]
-    assert "BILLING_PAYMENT" in link["authority_scopes"]
-    assert len(link["authority_scopes"]) == len(
-        __import__("core.minor_safety", fromlist=["GUARDIAN_AUTHORITY_SCOPES"]).GUARDIAN_AUTHORITY_SCOPES
-    )
+
+def test_guardian_link_forces_full_scope_even_if_narrower_requested():
+    from test_care_editor_recovery import run_db
+
+    async def check(db):
+        await _atomic_guardian_seed(db, status="draft")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_atomic_guardian_app(db)), base_url="http://test") as client:
+            resp = await client.post("/api/student-profiles/student-1/guardian-links", json={
+                "guardian_user_id": "guardian-1",
+                "authority_scopes": ["COMMUNICATION"],  # narrowing must still be ignored
+            })
+        assert resp.status_code == 200, resp.text
+        link = await db.guardian_links.find_one({})
+        assert await db.guardian_links.count_documents({}) == 1
+        assert isinstance(link["_id"], ObjectId)
+        assert "_id" not in resp.json() and resp.json()["id"] == link["id"]
+        assert "COMMUNICATION" in link["authority_scopes"]
+        assert "ACCOUNT_CREATION" in link["authority_scopes"]
+        assert "BILLING_PAYMENT" in link["authority_scopes"]
+        assert len(link["authority_scopes"]) == len(
+            __import__("core.minor_safety", fromlist=["GUARDIAN_AUTHORITY_SCOPES"]).GUARDIAN_AUTHORITY_SCOPES
+        )
+        assert (await db.student_profiles.find_one({"id": "student-1"}))["guardian_safeguarding_version"] == 1
+
+    run_db(check)
 
 
 def test_issue_login_blocked_without_guardian_consent():
@@ -425,28 +461,31 @@ def test_issue_login_rejects_already_linked_student():
 
 
 def test_guardian_consent_response_is_the_row_without_the_mongo_id():
-    """Directive 19 finding F-19-1: the consent row was written and the
-    response was HTTP 500 because the inserted dict carried Mongo's _id."""
-    db = _FakeDB()
-    db.student_profiles.rows.append({
-        "id": "student-1", "barn_id": "primary", "display_name": "Teen Rider",
-        "birthdate": _age_birthdate(15), "minor_status": MINOR_STATUS_MINOR_13_TO_17,
-        "status": "guardian_pending",
-    })
-    db.users.rows.append({"id": "guardian-1", "barn_id": "primary", "role": "parent"})
-    db.guardian_links.rows.append({
-        "id": "link-1", "barn_id": "primary", "student_profile_id": "student-1",
-        "guardian_user_id": "guardian-1", "status": GUARDIAN_LINK_ACTIVE,
-        "authority_scopes": ["ACCOUNT_CREATION"],
-    })
-    client = _sg_client(db, _staff())
-    resp = client.post("/api/student-profiles/student-1/guardian-consents", json={
-        "guardian_user_id": "guardian-1", "workflow": "account_creation",
-        "scope_reference": "student_profile:student-1:account_creation", "policy_version": "v1",
-    })
-    assert resp.status_code == 200, resp.text
-    body = resp.json()
-    assert "_id" not in body and body["status"] == "granted" and body["id"] == db.guardian_workflow_consents.rows[0]["id"]
+    """F-19-1: committed real ObjectId must not escape in the response DTO."""
+    from test_care_editor_recovery import run_db
+
+    async def check(db):
+        await _atomic_guardian_seed(db, status="guardian_pending")
+        await db.guardian_links.insert_one({
+            "id": "link-1", "barn_id": "primary", "student_profile_id": "student-1",
+            "guardian_user_id": "guardian-1", "status": GUARDIAN_LINK_ACTIVE,
+            "authority_scopes": ["ACCOUNT_CREATION"],
+        })
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_atomic_guardian_app(db)), base_url="http://test") as client:
+            resp = await client.post("/api/student-profiles/student-1/guardian-consents", json={
+                "guardian_user_id": "guardian-1", "workflow": "account_creation",
+                "scope_reference": "student_profile:student-1:account_creation", "policy_version": "v1",
+            })
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        stored = await db.guardian_workflow_consents.find_one({})
+        assert await db.guardian_workflow_consents.count_documents({}) == 1
+        assert isinstance(stored["_id"], ObjectId)
+        assert "_id" not in body and body["status"] == "granted" and body["id"] == stored["id"]
+        assert body == {key: value for key, value in stored.items() if key != "_id"}
+        assert (await db.student_profiles.find_one({"id": "student-1"}))["guardian_safeguarding_version"] == 1
+
+    run_db(check)
 
 
 def test_issue_login_sends_the_address_verification_so_the_minor_can_sign_in():
