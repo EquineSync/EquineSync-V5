@@ -707,6 +707,8 @@ class RecoveryStore:
         configuration()
         if adapter not in {"ai_review", "ai_care_handoff", "owner_update_edit", "owner_update_review", "participant_reply"}:
             fail(422, "recovery_adapter_unknown", "Discovery is not registered for this form.")
+        if adapter == "participant_reply" and subject_id is None:
+            fail(422, "recovery_context_required", "Choose a current conversation before reviewing its saved replies.")
         # Participant recovery is contextual metadata only. A prior completed
         # own reply can retain its original request/version without granting a
         # fresh send. Current authority is checked even on an empty page.

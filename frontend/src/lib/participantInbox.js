@@ -1,7 +1,7 @@
 // UI projection/transport only. The server owns audience, lineage and authority.
 export const PARTICIPANT_MESSAGING_ROLES = ["horse_owner", "parent", "rider"];
 export const OPERATIONAL_MESSAGING_ROLES = ["admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"];
-const identity = value => typeof value === "string" && value.length > 0 && value.length <= 256;
+const identity = value => typeof value === "string" && value.length > 0 && Array.from(value).length <= 256;
 const version = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 const unavailable = () => { throw new Error("The current conversation could not be verified. Refresh Messages."); };
 

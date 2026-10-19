@@ -210,3 +210,11 @@ test("declined save-before-leave cannot switch away from an unresolved saved rep
  expect(screen.queryByRole("button", { name: "Continue saved reply 2" })).toBeNull(); expect(screen.getByLabelText("Your reply")).toHaveValue("Private original pending input");
  expect(mockComplete).not.toHaveBeenCalled(); expect(api.post).not.toHaveBeenCalled();
 });
+
+
+test.each([129,256])("a valid %i-codepoint astral root remains readable without rejecting the whole Inbox page", async count => {
+ const root = "🐴".repeat(count); thread = dto(root); listResult = { scope: "ordinary_addressed", state: "loaded", items: [dto("another-authorized-root"), thread], next_cursor: null };
+ mount("/messaging?"+new URLSearchParams({ conversation: root }));
+ expect(await screen.findByText("Authorized private content")).toBeVisible(); expect(screen.queryByRole("button", { name: "Retry Messages" })).toBeNull();
+ expect(api.get).toHaveBeenCalledWith("/messages/conversation", expect.objectContaining({ params: { conversation_id: root } })); expect(api.post).not.toHaveBeenCalled();
+});
