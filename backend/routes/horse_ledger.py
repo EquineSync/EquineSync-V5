@@ -450,6 +450,23 @@ async def build_owner_safe_transfer_care_summary(db, horse: Dict[str, Any]) -> D
     })
 
 
+def _has_recorded_summary_value(value: Any) -> bool:
+    """Section presence only; empty wrappers do not establish recorded care.
+
+    Zero and False are recorded values, unlike missing or blank input. This
+    does not determine clinical status, care completion or record freshness.
+    """
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, dict):
+        return any(_has_recorded_summary_value(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_has_recorded_summary_value(item) for item in value)
+    return True
+
+
 async def build_owner_full_care_summary(db, horse: Dict[str, Any]) -> Dict[str, Any]:
     """FD-2026-09-09-28: the owner's care summary is the full care profile,
     not the owner-safe projection (which ``build_owner_safe_transfer_care_summary``
@@ -2512,7 +2529,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         def _card(key, label, struct):
             # FD-28: nothing is hidden from the owner; an empty section
             # means nothing has been recorded yet.
-            if struct is None:
+            if not _has_recorded_summary_value(struct):
                 return {"key": key, "label": label, "status": "not_recorded",
                         "message": "Nothing recorded yet."}
             return {"key": key, "label": label, "status": "up_to_date",
