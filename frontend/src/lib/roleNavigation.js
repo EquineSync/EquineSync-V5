@@ -173,9 +173,9 @@ export const OWNER_NAVIGATION = [
       item("/my-horses/care", "Daily Care", "health"),
       item("/arena-schedule", "Barn Schedule", "calendar"),
       item("/my-lessons", "My Lessons", "training"),
-      item(dashboardFor("owner"), "Training Notes", "training"),
-      item(dashboardFor("owner"), "Health", "health"),
-      item(dashboardFor("owner"), "Requests", "requests"),
+      item("/my-horses/training", "Training Notes", "training"),
+      item("/my-horses/health", "Health", "health"),
+      item("/my-horses/requests", "Requests", "requests"),
       // F-27-5 (1 Oct 2026): the owner's invoices, Pay flow, provider invoices
       // and client requests live on the Owner Portal, not the dashboard.
       item("/owner-portal", "Billing", "billing"),
@@ -197,11 +197,11 @@ export const INDIVIDUAL_OWNER_NAVIGATION = [
     items: [
       item("/my-horses", "My Horses", "heart", { end: true }),
       item("/my-horses/care", "Daily Care", "health"),
-      item(dashboardFor("owner"), "Training Notes", "training"),
-      item(dashboardFor("owner"), "Health", "health"),
+      item("/my-horses/training", "Training Notes", "training"),
+      item("/my-horses/health", "Health", "health"),
       item(dashboardFor("owner"), "Schedule", "calendar"),
       item("/my-lessons", "My Lessons", "training"),
-      item(dashboardFor("owner"), "Requests", "requests"),
+      item("/my-horses/requests", "Requests", "requests"),
       item("/billing/subscription", "Membership", "billing"),
       item("/community-help", "Community Help", "clipboard"),
       item("/owner-documents", "Documents", "documents"),
