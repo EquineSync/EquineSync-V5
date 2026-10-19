@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 let mockActor, mockRestore, mockReady, mockRecoveryOptions, mockReviewed, mockRetained;
 const mockGuardLeave = jest.fn(action => action());
-const mockPreserve = jest.fn(), mockComplete = jest.fn();
+const mockPreserve = jest.fn(), mockComplete = jest.fn(), mockDispatch = jest.fn(), mockInspect = jest.fn();
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockActor }) }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, activeBarn: { get: () => mockActor?.barn_id }, SESSION_INVALIDATED_EVENT: "test-session-invalidated" }));
 jest.mock("../lib/recoveryLifecycle", () => ({ sealRecovery: jest.fn() }));
@@ -13,7 +13,7 @@ jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: opti
   const React = require("react"); mockRecoveryOptions = options;
   const [opened, setOpened] = React.useState(!mockRestore);
   React.useEffect(() => { if (mockRestore) options.onRestore(mockRestore); setOpened(true); }, []);
-  return { guardLocalLeave: mockGuardLeave, completionReviewed: mockReviewed, retainedCopies: mockRetained, ready: mockReady && opened, status: mockReady ? "ready" : "preparing", preserve: mockPreserve, complete: mockComplete };
+  return { guardLocalLeave: mockGuardLeave, completionReviewed: mockReviewed, retainedCopies: mockRetained, ready: mockReady && opened, status: mockReady ? "ready" : "preparing", preserve: mockPreserve, complete: mockComplete, dispatchPreparedReply: mockDispatch, inspectPreparedReply: mockInspect };
 } }));
 import ParticipantInbox from "./ParticipantInbox";
 import { api } from "../lib/api";
@@ -28,7 +28,7 @@ function mount(path = "/messaging?conversation=root") { return render(<MemoryRou
 beforeEach(() => {
  jest.clearAllMocks(); mockGuardLeave.mockImplementation(action => action()); mockActor = { id: "owner", role: "horse_owner", barn_id: "barn" }; mockRestore = null; mockReady = true; mockRecoveryOptions = undefined; mockReviewed = false; mockRetained = false;
  Object.defineProperty(globalThis, "crypto", { configurable: true, value: webcrypto });
- mockPreserve.mockResolvedValue(true); mockComplete.mockResolvedValue(true);
+ mockPreserve.mockResolvedValue(true); mockComplete.mockResolvedValue(true); mockDispatch.mockResolvedValue(true); mockInspect.mockResolvedValue({state:"prepared"});
  thread = dto(); descriptors = []; listResult = { scope: "ordinary_addressed", state: "loaded", items: [dto()], next_cursor: null };
  getDetail = () => Promise.resolve({ data: thread }); getDrafts = () => Promise.resolve({ data: { drafts: descriptors, has_more: false, next_after: null } });
  api.get.mockImplementation((url, config) => {
@@ -57,7 +57,7 @@ test("one deliberate reply maps completed/result and retains exact immutable pay
  await waitFor(() => expect(mockComplete).toHaveBeenCalledTimes(1));
  expect(api.post).toHaveBeenCalledTimes(1); expect(api.post).toHaveBeenCalledWith("/messages/conversation/replies", { request_id: expect.any(String), parent_message_id: "root", expected_context_version: V, body: "An explicit adult reply", attachment_ids: [] }, expect.objectContaining({ params: { conversation_id: "root" }, _expectedUser: "owner", _expectedBarn: "barn" }));
  expect(mockPreserve.mock.calls[0][0].pendingCreate.request_id).toBe(api.post.mock.calls[0][1].request_id);
- expect(mockPreserve).toHaveBeenCalledWith({ form: { body: "An explicit adult reply", attachment_ids: [] }, pendingCreate: { request_id: expect.any(String), state: "unknown" } });
+ expect(mockPreserve).toHaveBeenCalledWith({ form: { body: "An explicit adult reply", attachment_ids: [] }, pendingCreate: { request_id: expect.any(String), state: "prepared" } }, { accountAcknowledgement: true, participantPreparation: true });
 });
 test.each([undefined, 403, 404, 409, 503])("uncertain reply result %s retains original action and only GET checks, never POST replay", async status => {
  api.post.mockRejectedValue(status ? { response: { status } } : new Error("response lost")); mount(); await enter("Keep exact private input");
