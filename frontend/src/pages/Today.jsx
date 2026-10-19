@@ -4,7 +4,7 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { api } from "../lib/api";
 import {
   enqueueComplete, enqueueSkip, enqueueBulkComplete,
-  subscribeSyncState,
+  subscribeSyncState, getPendingForTask,
 } from "../lib/taskSync";
 import { PageHeader, Empty } from "../components/Primitives";
 import { Check, Sparkles, Layers } from "lucide-react";
@@ -19,6 +19,7 @@ import CareWatch from "../components/CareWatch";
 import PendingWrites from "../components/PendingWrites";
 import LastSyncedBadge from "../components/today/LastSyncedBadge";
 import TodayGroup from "../components/today/TodayGroup";
+import OperationalResources from "../components/OperationalResources";
 
 /**
  * Today — the unified operational hub. State + composition only; visual
@@ -86,8 +87,9 @@ export default function Today() {
         if (item.state === "synced") { synced += 1; continue; }
         const ids = item.kind === "bulk" ? (item.task_ids || []) : [item.task_id];
         for (const tid of ids) {
-          if (item.state === "failed") map[tid] = "failed";
-          else if (item.state === "syncing" && map[tid] !== "failed") map[tid] = "syncing";
+          if (item.state === "held") map[tid] = "held";
+          else if (item.state === "failed" && map[tid] !== "held") map[tid] = "failed";
+          else if (item.state === "syncing" && !["failed", "held"].includes(map[tid])) map[tid] = "syncing";
           else if (!map[tid]) map[tid] = "queued";
         }
       }
@@ -130,9 +132,10 @@ export default function Today() {
     if (scope.locked || submissions.current.has(task.id)) return false;
     submissions.current.add(task.id); const current = scope.capture();
     try {
-      await enqueueComplete(task.id, { outcome: "done", ...options });
+      if (["turnout_out", "turnout_in"].includes(task.category) && getPendingForTask(task.id).length) { toast.error("Check this turnout’s saved outcome before making another record."); return false; }
+      await enqueueComplete(task.id, { outcome: "done", ...options, ...(["turnout_out", "turnout_in"].includes(task.category) ? { turnout: true } : {}) });
       if (!current()) return false;
-      applyOptimistic(task.id, "completed");
+      if (!["turnout_out", "turnout_in"].includes(task.category)) applyOptimistic(task.id, "completed");
       toast.success(`${task.title}: completion saved for synchronization`, { duration: 2200 });
       return true;
     } catch { if (current()) toast.error("The completion could not be saved. Keep this page open and try again."); return false; }
@@ -143,9 +146,10 @@ export default function Today() {
     if (scope.locked || submissions.current.has(task.id)) return false;
     submissions.current.add(task.id); const current = scope.capture();
     try {
-      await enqueueSkip(task.id, { refused: false, reason: "Skipped from Today" });
+      if (["turnout_out", "turnout_in"].includes(task.category) && getPendingForTask(task.id).length) { toast.error("Check this turnout’s saved outcome before making another record."); return false; }
+      await enqueueSkip(task.id, { refused: false, reason: "Skipped from Today", ...(["turnout_out", "turnout_in"].includes(task.category) ? { turnout: true } : {}) });
       if (!current()) return false;
-      applyOptimistic(task.id, "skipped");
+      if (!["turnout_out", "turnout_in"].includes(task.category)) applyOptimistic(task.id, "skipped");
       toast(`${task.title}: skip saved for synchronization`, { duration: 2200 });
       return true;
     } catch { if (current()) toast.error("The skip could not be saved. Keep this page open and try again."); return false; }
@@ -165,9 +169,12 @@ export default function Today() {
     const ids = Array.from(selected); if (ids.some(id => submissions.current.has(id))) return;
     ids.forEach(id => submissions.current.add(id)); const current = scope.capture();
     try {
-      await enqueueBulkComplete(ids, { shared_note: "Bulk completed via Today view" });
+      const turnoutRows = GROUP_ORDER.flatMap(key => data.groups[key] || []).filter(task => ids.includes(task.id) && ["turnout_out", "turnout_in"].includes(task.category));
+      if (turnoutRows.some(task => getPendingForTask(task.id).length)) throw new Error("Review the existing turnout outcome first");
+      await enqueueBulkComplete(ids, { shared_note: "Bulk completed via Today view", turnout_task_ids: GROUP_ORDER.flatMap(key => data.groups[key] || []).filter(task => ids.includes(task.id) && ["turnout_out", "turnout_in"].includes(task.category)).map(task => task.id) });
       if (!current()) return;
-      ids.forEach(id => applyOptimistic(id, "completed"));
+      const turnoutIds = new Set(GROUP_ORDER.flatMap(key => data.groups[key] || []).filter(task => ["turnout_out", "turnout_in"].includes(task.category)).map(task => task.id));
+      ids.filter(id => !turnoutIds.has(id)).forEach(id => applyOptimistic(id, "completed"));
       toast.success(`${ids.length} completions saved for synchronization`, { duration: 2200 });
       setSelected(new Set()); setBulkMode(false);
     } catch { if (current()) toast.error("The selected completions could not be saved. Your selection is still here."); }
@@ -228,6 +235,7 @@ export default function Today() {
         <Link to="/medications" className="btn-secondary min-h-[44px] inline-flex items-center">Medications</Link>
         <Link to="/turnout" className="btn-secondary min-h-[44px] inline-flex items-center">Turnout &amp; bring-in</Link>
       </nav>
+      <OperationalResources user={scope.user} barnId={scope.barnId} locked={scope.locked} />
 
       {/* Filter / bulk toolbar — chips bumped to ≥44px tap-zone for one-handed mobile use */}
       <div className="sticky top-[64px] z-10 -mx-5 lg:mx-0 px-5 lg:px-0 py-3 mb-5 bg-equine-black/85 backdrop-blur-md border-b border-equine-hairline">

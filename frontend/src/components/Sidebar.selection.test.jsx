@@ -12,7 +12,8 @@ jest.mock("./Logo", () => ({ Logo: () => <span>EquineSync</span> }));
 beforeEach(() => api.get.mockResolvedValue({ data: [] }));
 
 test.each([
-  ["horse_owner", "/dashboard/owner", "My Horse"],
+  ["horse_owner", "/my-horses", "My Horses"],
+  ["horse_owner", "/my-horses/care", "Daily Care"],
   ["rider", "/my-lessons", "Schedule"],
   ["parent", "/my-lessons", "Rider Overview"],
   ["groom", "/today", "Horse Checks"],
@@ -23,6 +24,20 @@ test.each([
   const current = screen.getAllByRole("link").filter(link => link.getAttribute("aria-current") === "page");
   expect(current).toHaveLength(1);
   expect(current[0]).toHaveTextContent(label);
+  expect(current[0]).toHaveAttribute("href", path);
+  expect(document.querySelectorAll(".nav-active-rail")).toHaveLength(1);
+});
+
+test.each([
+  ["/my-horses", "My Horses"],
+  ["/my-horses/care", "Daily Care"],
+])("an individual horse owner has one current entry at %s", (path, label) => {
+  mockActor = { id: "synthetic-private-owner", role: "horse_owner", workspace: "private", plan_code: "individual_owner" };
+  render(<MemoryRouter initialEntries={[path]}><Sidebar /></MemoryRouter>);
+  const current = screen.getAllByRole("link").filter(link => link.getAttribute("aria-current") === "page");
+  expect(current).toHaveLength(1);
+  expect(current[0]).toHaveTextContent(label);
+  expect(current[0]).toHaveAttribute("href", path);
   expect(document.querySelectorAll(".nav-active-rail")).toHaveLength(1);
 });
 

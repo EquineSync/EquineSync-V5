@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from core.account_route_context import account_barn_filter
 from core import limited_trial
@@ -69,10 +69,24 @@ class HorsePassportIn(BaseModel):
     notes: Optional[str] = None
 
 
+# The same finite identity slice is displayed by the G1 correction form and
+# accepted by both the direct route and the recoverable editor command. Care,
+# ownership, access, and lifecycle changes retain their own authority paths.
+IDENTITY_FIELDS = ("name", "breed", "color", "age", "height_hands", "microchip_number", "tattoo_number", "registry_numbers", "date_of_birth", "sex")
+
+
 class HorseCorrectionIn(BaseModel):
     reason: str
     updates: Dict[str, Any] = Field(default_factory=dict)
     evidence_url: Optional[str] = None
+
+    @field_validator("updates")
+    @classmethod
+    def identity_updates_only(cls, value):
+        refused = sorted(key for key in value if key not in IDENTITY_FIELDS)
+        if refused:
+            raise ValueError("Only identity fields can be corrected here: " + ", ".join(refused))
+        return value
 
 
 class HorseMergeIn(BaseModel):
@@ -302,8 +316,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         _active=Depends(enforce_active_facility),
     ):
         horse = await _managed_horse(horse_id, user)
-        blocked = {"id", "barn_id", "_id"}
-        updates = {key: value for key, value in (body.updates or {}).items() if key not in blocked}
+        updates = dict(body.updates)
         if not (body.reason or "").strip():
             raise HTTPException(422, "A reason is required for a correction")
         correction = {
@@ -378,8 +391,6 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             "payload": merge,
         })
         return clean(merge)
-
-    IDENTITY_FIELDS = ("name", "breed", "color", "age", "height_hands", "microchip_number", "tattoo_number", "registry_numbers", "date_of_birth", "sex")
 
     @router.get(
         "/horses/{horse_id}/identity",

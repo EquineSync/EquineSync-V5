@@ -1,9 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ArrowRight, ClipboardList, Plus, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
-import { api, fmtDate } from "../lib/api";
+import { activeBarn, api, fmtDate } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
+import { useAuth } from "../context/AuthContext";
+import { canManageWaitlist, canReadWaitlist } from "../lib/operationalResources";
+import { useOperationalContext } from "../hooks/useOperationalRecovery";
 
 const STATUSES = ["new", "contacted", "offered", "scheduled", "closed"];
 const PRIORITY_TONE = { high: "critical", normal: "info", low: "neutral" };
@@ -19,26 +22,48 @@ const ADD_FIELDS = [
 ];
 
 export default function Waitlist() {
+  const { user } = useAuth() || {};
+  const barn = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id || null;
+  const delegated = Array.isArray(user?.delegated_capabilities) ? [...user.delegated_capabilities].sort() : [];
+  return <WaitlistWorkspace key={JSON.stringify([user?.id, barn, user?.role, user?.platform_role, user?.disabled, user?.status, user?.account_status, delegated])} />;
+}
+
+function WaitlistWorkspace() {
   const [records, setRecords] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [addOpen, setAddOpen] = useState(false);
   const [savingId, setSavingId] = useState(null);
 
+  const requestEpoch = useRef(0);
+  const mutations = useRef(new Set());
+  const scope = useOperationalContext(() => {
+    requestEpoch.current += 1; mutations.current.clear();
+    setRecords([]); setAddOpen(false); setSavingId(null); setLoading(false);
+  });
+  const { capture, requestConfig, lock, locked } = scope;
+  const permitted = !locked && Boolean(scope.barnId) && canReadWaitlist(scope.user);
+  const canManage = permitted && canManageWaitlist(scope.user);
   const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+    if (!permitted) { setLoading(false); return; }
+    const current = capture(); const epoch = ++requestEpoch.current;
+    if (!current()) return;
+    const accepts = () => current() && epoch === requestEpoch.current;
+    setLoading(true); setError(null); setRecords([]);
     try {
-      const r = await api.get("/feature-modules/waitlist");
-      setRecords(r.data.records || []);
+      const r = await api.get("/feature-modules/waitlist", requestConfig);
+      if (accepts()) setRecords(r.data.records || []);
     } catch (err) {
-      setError(err?.response?.data?.detail || "Could not load waitlist.");
+      if (!accepts()) return;
+      if ([401, 403, 404].includes(err?.response?.status)) lock();
+      else setError(err?.response?.data?.detail || "Could not load waitlist.");
     } finally {
-      setLoading(false);
+      if (accepts()) setLoading(false);
     }
-  }, []);
+  }, [permitted, capture, requestConfig, lock]);
 
   useEffect(() => { load(); }, [load]);
+  useEffect(() => { if (!canManage) setAddOpen(false); }, [canManage]);
 
   const grouped = useMemo(() => {
     const out = Object.fromEntries(STATUSES.map((status) => [status, []]));
@@ -56,28 +81,26 @@ export default function Waitlist() {
     return out;
   }, [records]);
 
-  const updateStatus = async (record, status) => {
-    setSavingId(record.id);
+  const changeRecord = async (record, status = null) => {
+    if (!canManage || mutations.current.has(record.id)) return;
+    const current = capture(); if (!current()) return;
+    mutations.current.add(record.id); setSavingId(record.id);
     try {
-      await api.patch(`/feature-modules/waitlist/records/${record.id}`, { data: { status } });
-      toast.success("Waitlist updated");
+      if (status) await api.patch(`/feature-modules/waitlist/records/${record.id}`, { data: { status } }, requestConfig);
+      else await api.delete(`/feature-modules/waitlist/records/${record.id}`, requestConfig);
+      if (!current()) return;
+      toast.success(status ? "Waitlist updated" : "Archived");
       load();
     } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not update status");
+      if (!current()) return;
+      if ([401, 403, 404].includes(err?.response?.status)) lock();
+      else toast.error(err?.response?.data?.detail || "Could not update this prospect.");
     } finally {
-      setSavingId(null);
+      if (current()) { mutations.current.delete(record.id); setSavingId(null); }
     }
   };
 
-  const archiveRecord = async (record) => {
-    try {
-      await api.delete(`/feature-modules/waitlist/records/${record.id}`);
-      toast.success("Archived");
-      load();
-    } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not archive entry");
-    }
-  };
+  if (!permitted) return <div data-testid="waitlist-access-changed" role="status">Current waitlist access is unavailable. Reopen it from an authorized workspace. Any saved private draft remains held.</div>;
 
   return (
     <div data-testid="waitlist-page">
@@ -90,12 +113,14 @@ export default function Waitlist() {
             <button onClick={load} className="btn-secondary inline-flex items-center gap-2" data-testid="waitlist-refresh">
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
-            <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="waitlist-add">
+            {canManage && <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2 min-h-[44px]" data-testid="waitlist-add">
               <Plus className="w-4 h-4" /> Add prospect
-            </button>
+            </button>}
           </div>
         }
       />
+
+      {!canManage && <p role="status" className="text-[12px] text-equine-inkMuted mb-4">You have view-only access to this waitlist.</p>}
 
       {loading ? (
         <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading waitlist…</div></Card>
@@ -111,10 +136,12 @@ export default function Waitlist() {
         <Empty>
           <ClipboardList strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No prospects waiting</div>
-          <div className="text-[13px] text-equine-platinum/60 mb-4">Add the first inquiry and keep the pipeline visible.</div>
-          <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="waitlist-empty-add">
-            <Plus className="w-4 h-4" /> Add first prospect
-          </button>
+          {canManage && <>
+            <div className="text-[13px] text-equine-platinum/60 mb-4">Add the first inquiry and keep the pipeline visible.</div>
+            <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2 min-h-[44px]" data-testid="waitlist-empty-add">
+              <Plus className="w-4 h-4" /> Add first prospect
+            </button>
+          </>}
         </Empty>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">
@@ -142,12 +169,12 @@ export default function Waitlist() {
                         <div>Target {fmtDate(data.target_date)}</div>
                       </div>
                       {data.notes && <div className="mt-3 text-[12.5px] text-equine-ink leading-relaxed">{data.notes}</div>}
-                      <div className="hairline mt-3 pt-3 flex items-center justify-between gap-2">
+                      {canManage && <div className="hairline mt-3 pt-3 flex items-center justify-between gap-2">
                         {status !== "closed" ? (
                           <button
                             type="button"
-                            onClick={() => updateStatus(record, nextStatus)}
-                            className="text-[12px] text-equine-navy hover:text-equine-lilac inline-flex items-center gap-1"
+                            onClick={() => changeRecord(record, nextStatus)}
+                            className="text-[12px] text-equine-navy hover:text-equine-lilac inline-flex items-center gap-1 min-h-[44px]"
                             data-testid={`waitlist-advance-${record.id}`}
                           >
                             Move to {nextStatus} <ArrowRight className="w-3 h-3" />
@@ -155,13 +182,13 @@ export default function Waitlist() {
                         ) : <span className="text-[11px] text-equine-inkSoft">Completed pipeline</span>}
                         <button
                           type="button"
-                          onClick={() => archiveRecord(record)}
-                          className="text-[12px] text-equine-clay hover:text-equine-ink"
+                          onClick={() => changeRecord(record)}
+                          className="text-[12px] text-equine-clay hover:text-equine-ink min-h-[44px]"
                           data-testid={`waitlist-archive-${record.id}`}
                         >
                           Archive
                         </button>
-                      </div>
+                      </div>}
                     </div>
                   );
                 })}
@@ -171,7 +198,7 @@ export default function Waitlist() {
         </div>
       )}
 
-      <QuickAddSheet
+      {canManage && <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
         title="Add waitlist prospect"
@@ -183,7 +210,7 @@ export default function Waitlist() {
         submitLabel="Save prospect"
         testidPrefix="waitlist-add"
         onCreated={load}
-      />
+      />}
     </div>
   );
 }

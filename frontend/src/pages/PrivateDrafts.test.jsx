@@ -84,3 +84,12 @@ test('owner and administration drafts open permitted mounted editors',()=>{
   expect(privateDraftHome('quick_add_document_scans')).toBe('/mobile-readiness');
   expect(privateDraftHome('quick_add_unknown')).toBeNull();
 });
+
+test('turnout catalogue names the actual editor and retains exact occurrence/source', async () => {
+  const source = 'a'.repeat(64);
+  expect(privateDraftHome('engine_turnout', 'previous turnout', source)).toBe(`/turnout?recoverTask=previous%20turnout&recoverSource=${source}`);
+  api.get.mockResolvedValue({ data: { items: [{ ...row, adapter: 'engine_turnout', subject_id: 'previous turnout', record_id: source, state: 'active', can_restore: false }] } });
+  mount(); await screen.findByRole('heading', { name: 'Turnout record' });
+  expect(screen.getByRole('link', { name: 'Open editor' })).toHaveAttribute('href', `/turnout?recoverTask=previous%20turnout&recoverSource=${source}`);
+  expect(api.post).not.toHaveBeenCalled();
+});

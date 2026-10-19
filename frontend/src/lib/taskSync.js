@@ -27,26 +27,35 @@ const _legacyShape = (x) => ({
 
 export const enqueueComplete = (
   task_id,
-  { outcome = "done", payload_actual = {}, notes, media_ids = [], evidence_attachments = [], client_completion_id = newClientCompletionId(), completed_at = new Date().toISOString(), turnout_source_version } = {},
+  { outcome = "done", payload_actual = {}, notes, media_ids = [], evidence_attachments = [], client_completion_id = newClientCompletionId(), completed_at = new Date().toISOString(), turnout_source_version, turnout = false } = {},
 ) => {
   return wq.enqueue("task_complete", {
     path: `/tasks/${task_id}/complete`,
     body: { client_completion_id, outcome, payload_actual, media_ids, evidence_attachments,
             notes: notes || null, completed_at, ...(turnout_source_version ? { turnout_source_version } : {}) },
-    meta: { task_id },
+    meta: { task_id, ...(turnout ? { turnout: true } : {}) },
   });
 };
 
-export const enqueueSkip = (task_id, { refused = false, reason, notes, client_completion_id = newClientCompletionId(), turnout_source_version } = {}) => {
+export const enqueueSkip = (task_id, { refused = false, reason, notes, client_completion_id = newClientCompletionId(), turnout_source_version, turnout = false } = {}) => {
   return wq.enqueue("task_skip", {
     path: `/tasks/${task_id}/skip`,
     body: { client_completion_id, refused, reason: reason || null, notes: notes || null, ...(turnout_source_version ? { turnout_source_version } : {}) },
-    meta: { task_id },
+    meta: { task_id, ...(turnout ? { turnout: true } : {}) },
   });
 };
 
-export const enqueueBulkComplete = (task_ids, { shared_note } = {}) => {
+export const enqueueBulkComplete = (task_ids, { shared_note, turnout_task_ids = [] } = {}) => {
   if (!task_ids.length) return null;
+  const turnoutIds = new Set(turnout_task_ids.filter(id => task_ids.includes(id)));
+  if (turnoutIds.size) {
+    // Each turnout gets its existing exact-receipt reconciliation surface.
+    // Non-turnout selections retain the existing bulk command and retries.
+    const otherIds = task_ids.filter(id => !turnoutIds.has(id));
+    const commands = otherIds.length ? [enqueueBulkComplete(otherIds, { shared_note })] : [];
+    for (const id of turnoutIds) commands.push(enqueueComplete(id, { notes: shared_note, turnout: true }));
+    return commands[0];
+  }
   const items = task_ids.map((tid) => ({
     task_id: tid, client_completion_id: newClientCompletionId(), outcome: "done", completed_at: new Date().toISOString(),
   }));
@@ -73,6 +82,6 @@ export const retryFailed = wq.retryFailed;
 export const clearSynced = wq.clearSynced;
 
 export const reconcileTurnoutForTask = async taskId => {
-  const pending = getPendingForTask(taskId).filter(item => item.body?.turnout_source_version);
+  const pending = getPendingForTask(taskId).filter(item => item.body?.turnout_source_version || item.meta?.turnout);
   for (const item of pending) await wq.reconcileTurnout(item.id);
 };

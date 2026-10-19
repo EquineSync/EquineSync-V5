@@ -63,6 +63,7 @@ _SAFE_METADATA_KEYS = {
 _MESSAGE_RESPONSE_PRIVATE_FIELDS = {
     "send_command_key",
     "student_profile_id",
+    "student_profile_ids",
     "participant_user_ids",
     "guardian_user_ids",
     "minor_recipient_policy",

@@ -57,7 +57,12 @@ def _client(db: _RichDB, user: Dict[str, Any], monkeypatch) -> TestClient:
     return TestClient(app)
 
 
-READS = ["/api/tasks", "/api/tasks/today", "/api/tasks/conflicts", "/api/task-templates", "/api/tasks/analytics/summary", "/api/tasks/t-1/completion-receipts/receipt-1"]
+READS = [
+    "/api/tasks", "/api/tasks/today", "/api/tasks/conflicts",
+    "/api/task-templates", "/api/tasks/analytics/summary",
+    "/api/tasks/t-1/completion-receipts/receipt-1",
+    "/api/tasks/t-1/void-receipts/operation-1",
+]
 
 
 @pytest.mark.parametrize("user", [OLIVE, RIDER, PARENT])

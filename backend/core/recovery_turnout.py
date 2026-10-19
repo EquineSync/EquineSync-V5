@@ -26,6 +26,8 @@ def source_version(task):
 
 async def current_task(db, user, task_id, *, session=None):
     options = {"session": session} if session is not None else {}
+    if not user.get('id') or user.get('disabled') or any(str(user.get(key) or '').lower() in {'disabled', 'suspended', 'deleted'} for key in ('status', 'account_status')):
+        raise HTTPException(403, 'Turnout access unavailable')
     barn_scope.require_barn_staff(user)
     task = await db.tasks.find_one({'id': task_id, 'tenant_id': 'default', 'barn_id': resolve_barn_id(user)}, {'_id': 0}, **options)
     if not task or task.get('category') not in CATEGORIES:
@@ -116,6 +118,20 @@ async def confirmed(db, task, receipts, expected_id=None, *, session=None):
     return event_applied(task, receipt, events)
 
 
+async def receipt_state(db, task, receipt, active, *, session=None):
+    if not receipt.get('voided') and await confirmed(db, task, active, receipt.get('client_completion_id'), session=session):
+        return 'recorded'
+    options = {'session': session} if session is not None else {}
+    if (receipt.get('voided') and receipt.get('voided_reason') == 'duplicate_concurrent_completion'
+        and receipt.get('turnout_duplicate_of') and len(active) == 1
+        and receipt['turnout_duplicate_of'] == active[0]['id'] and await confirmed(db, task, active, session=session)):
+        events = await db.task_events.find({'task_id': task['id'], 'barn_id': task['barn_id'], 'tenant_id': 'default',
+            'payload_snapshot.completion_id': receipt['id'], 'event_type': 'task.duplicate_recorded'}, {'_id': 0}, **options).to_list(length=2)
+        if len(events) == 1 and events[0]['id'] == receipt.get('turnout_duplicate_event_id') and events[0].get('actor_user_id') == receipt.get('completed_by_user_id') and events[0]['payload_snapshot'].get('canonical_completion_id') == active[0]['id']:
+            return 'duplicate_recorded'
+    return 'held'
+
+
 async def active_receipts(db, task, *, session=None):
     options = {"session": session} if session is not None else {}
     return await db.task_completions.find({'task_id': task['id'], 'tenant_id': 'default',
@@ -164,3 +180,31 @@ async def decorate(db, user, tasks):
             task['execution'] = matches[0] if exact else None
         visible.append(task)
     return visible
+
+
+async def completion_summary(db, user, since):
+    """Keep turnout summary counts on the same canonical rule as task reads.
+
+    This does not redefine other task types or convert event-history counts
+    into actual duration. Ambiguous historical receipts stay in storage and
+    are disclosed separately instead of certifying another completed task.
+    """
+    scope = {'tenant_id': 'default', 'barn_id': resolve_barn_id(user)}
+    rows = await db.task_completions.find(
+        {**scope, 'voided': {'$ne': True}, 'completed_at': {'$gte': since}},
+        {'_id': 0, 'id': 1, 'task_id': 1, 'turnout_record_version': 1},
+    ).to_list(length=None)
+    task_ids = list({row.get('task_id') for row in rows if row.get('task_id')})
+    tasks = await db.tasks.find(
+        {**scope, 'id': {'$in': task_ids}, 'category': {'$in': list(CATEGORIES)}},
+        {'_id': 0},
+    ).to_list(length=None) if task_ids else []
+    turnout_ids = {task['id'] for task in tasks}
+    turnout_rows = [row for row in rows if row.get('task_id') in turnout_ids or 'turnout_record_version' in row]
+    discovered = await decorate(db, user, tasks)
+    accepted = {task['execution']['id'] for task in discovered if task.get('execution')}
+    excluded = [row for row in turnout_rows if row.get('id') not in accepted]
+    return len(rows) - len(excluded), {
+        'turnout_receipts_excluded': len(excluded),
+        'turnout_tasks_needing_review': len({row['task_id'] for row in excluded if row.get('task_id')}),
+    }

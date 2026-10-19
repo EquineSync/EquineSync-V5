@@ -657,10 +657,11 @@ class TaskEngine:
 
     # -- completion ------------------------------------------------------
     async def complete_task(self, task_id: str, body: CompleteBody, user: dict,
-                            tenant_id: str = DEFAULT_TENANT_ID) -> dict:
-        if body.turnout_source_version is not None:
+                            tenant_id: str = DEFAULT_TENANT_ID, *, turnout_review=None) -> dict:
+        category_row = await self.db.tasks.find_one({"id": task_id, "tenant_id": tenant_id, "barn_id": resolve_barn_id(user)}, {"category": 1})
+        if body.turnout_source_version is not None or (category_row or {}).get("category") in {"turnout_out", "turnout_in"}:
             from core.turnout_recording import record
-            return await record(self, task_id, body, user, tenant_id)
+            return await record(self, task_id, body, user, tenant_id, review=turnout_review)
         barn_id = resolve_barn_id(user)
         task = await self.db.tasks.find_one(
             {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id}, {"_id": 0},
@@ -748,8 +749,12 @@ class TaskEngine:
         return await self.complete_task(task_id, comp, user, tenant_id)
 
     async def void_completion(self, task_id: str, reason: str, user: dict,
-                              tenant_id: str = DEFAULT_TENANT_ID) -> dict:
+                              tenant_id: str = DEFAULT_TENANT_ID, *, client_void_id=None, expected_completion_id=None) -> dict:
         barn_id = resolve_barn_id(user)
+        category_row = await self.db.tasks.find_one({"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id}, {"category": 1})
+        if (category_row or {}).get("category") in {"turnout_out", "turnout_in"}:
+            from core.turnout_recording import void
+            return await void(self, task_id, reason, user, tenant_id, client_void_id=client_void_id, expected_completion_id=expected_completion_id)
         canonical = await self.db.task_completions.find_one(
             {"task_id": task_id, "voided": {"$ne": True},
              "tenant_id": tenant_id, "barn_id": barn_id},
@@ -924,6 +929,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                          start: Optional[str] = None,
                          end: Optional[str] = None,
                          horse_id: Optional[str] = None,
+                         task_id: Optional[str] = None,
                          category: Optional[str] = None,
                          assignee_user_id: Optional[str] = None,
                          status_: Optional[str] = Query(None, alias="status"),
@@ -932,6 +938,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
         barn_id = await resolve_read_facility_barn_id(db, user, account_id=account_id)
         q: Dict[str, Any] = {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id}
+        if task_id:
+            q["id"] = task_id
         if start or end:
             q["scheduled_at"] = {}
             if start:
@@ -966,7 +974,13 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             "barn_id": resolve_barn_id(user), "client_completion_id": completion_id, "completed_by_user_id": user["id"]}, {"_id": 0})
         if not completion:
             raise HTTPException(404, "This recorded outcome is not available yet. Keep the original saved action for review.")
-        return {"state": "recorded" if await recovery_turnout.confirmed(db, current, await recovery_turnout.active_receipts(db, current), completion_id) else "held", "completion": completion}
+        return {"state": await recovery_turnout.receipt_state(db, current, completion, await recovery_turnout.active_receipts(db, current)), "completion": completion}
+
+    @router.get("/tasks/{task_id}/void-receipts/{operation_id}")
+    async def turnout_void_receipt(task_id: str, operation_id: str, user=Depends(get_current_user)):
+        barn_scope.require_barn_staff(user)
+        from core.turnout_recording import read_void_receipt
+        return await read_void_receipt(db, task_id, operation_id, user)
 
     @router.get("/tasks/conflicts")
     async def list_schedule_conflicts(user=Depends(get_current_user), account_id: Optional[str] = None):
@@ -1200,7 +1214,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                    _active=Depends(enforce_active_facility)):
         barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
         reason = (body or {}).get("reason") if isinstance(body, dict) else None
-        return await engine.void_completion(task_id, reason or "voided", user)
+        return await engine.void_completion(task_id, reason or "voided", user, client_void_id=(body or {}).get("client_void_id"), expected_completion_id=(body or {}).get("expected_completion_id"))
 
     @router.post("/tasks/{task_id}/reassign")
     async def reassign(task_id: str, body: ReassignBody, user=Depends(get_current_user),
@@ -1283,9 +1297,9 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
         since = iso(now_utc() - timedelta(days=days))
         barn_id = await resolve_read_facility_barn_id(db, user, account_id=account_id)
-        completions = await db.task_completions.count_documents(
-            {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "voided": {"$ne": True},
-             "completed_at": {"$gte": since}}
+        from core import recovery_turnout
+        completions, source_integrity = await recovery_turnout.completion_summary(
+            db, {**user, "barn_id": barn_id}, since,
         )
         overdue = 0
         live = await db.tasks.find(
@@ -1316,6 +1330,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         return {
             "window_days": days,
             "completions": completions,
+            "source_integrity": source_integrity,
             "currently_overdue": overdue,
             "by_event_category": by_event_category,
         }
