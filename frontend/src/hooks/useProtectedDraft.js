@@ -8,7 +8,7 @@ import { registerRecoveryLifecycle } from "../lib/recoveryLifecycle";
 
 // value contains only the adapter's registered raw fields. onSubmit must
 // return true only after its own validation/confirmation and known outcome.
-export default function useProtectedDraft({ adapter, subjectId = null, recordId = null, sourceVersion = null, resetToken = 0, enabled = true, reviewCompletion = false, value, onRestore, onSubmit, label = "This form", dirty: dirtyOverride, onDiscard, onLock }) {
+export default function useProtectedDraft({ adapter, subjectId = null, recordId = null, sourceVersion = null, resetToken = 0, enabled = true, reviewCompletion = false, value, onRestore, onSubmit, canSubmit = true, label = "This form", dirty: dirtyOverride, onDiscard, onLock }) {
   const auth = useAuth();
   const user = auth?.user;
   const context = useInputRecovery();
@@ -16,8 +16,8 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   if (!registrationId.current) registrationId.current = `draft-hook-${Math.random().toString(36).slice(2)}`;
   const session = useRef(null);
   const opened = useRef(null);
-  const callbacks = useRef({ value, onRestore, onSubmit, onDiscard, dirtyOverride, onLock });
-  callbacks.current = { value, onRestore, onSubmit, onDiscard, dirtyOverride, onLock };
+  const callbacks = useRef({ value, onRestore, onSubmit, canSubmit, onDiscard, dirtyOverride, onLock });
+  callbacks.current = { value, onRestore, onSubmit, canSubmit, onDiscard, dirtyOverride, onLock };
   const baseline = useRef(JSON.stringify(value));
   const lastWritten = useRef(null);
   const participantHandoff = useRef(null);
@@ -161,8 +161,8 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   useEffect(() => {
     if (!context || !enabled) return undefined;
     return context.register(registrationId.current, { label, dirty: () => dirty.current,
-      flush, discard, submit: () => callbacks.current.onSubmit?.() });
-  }, [context, enabled, label, flush, discard]);
+      flush, discard, submit: () => callbacks.current.onSubmit?.(), canSubmit: () => callbacks.current.canSubmit !== false });
+  }, [context, enabled, label, flush, discard, canSubmit]);
   const guardLeave = useCallback((action) => context?.requestLeave ? context.requestLeave(action) : action(), [context]);
   const guardLocalLeave = useCallback((action) => context?.requestLeave ? context.requestLeave(action, registrationId.current) : action(), [context]);
   const loadConflicts = useCallback(async () => {
