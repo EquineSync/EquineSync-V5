@@ -73,8 +73,8 @@ def build_router(*, db, get_current_user):
         return await respond(response, store.open(user, body.model_dump(mode="json")))
 
     @router.get("")
-    async def discover_recovery(response: Response, adapter: str = Query(...), after: Optional[UUID] = Query(None), user=Depends(get_current_user)):
-        return await respond(response, store.discover(user, adapter, str(after) if after else None))
+    async def discover_recovery(response: Response, adapter: str = Query(...), after: Optional[UUID] = Query(None), subject_id: Optional[str] = Query(None, min_length=1, max_length=256), user=Depends(get_current_user)):
+        return await respond(response, store.discover(user, adapter, str(after) if after else None, subject_id=subject_id))
 
     @router.get("/catalogue")
     async def catalogue_recovery(response: Response, state: Literal["active", "discarded"] = "active", after: Optional[UUID] = None, user=Depends(get_current_user)):

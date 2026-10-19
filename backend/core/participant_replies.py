@@ -318,10 +318,12 @@ async def authorize_recovery(db,user,context):
 
 
 def register_reply_routes(router,db,get_current_user):
+    @router.post('/messages/conversation/replies',status_code=201)
     @router.post('/messages/conversations/{conversation_id}/replies',status_code=201)
     async def participant_reply(conversation_id:str,body:ReplyIn,user=Depends(get_current_user)):
         return JSONResponse(await send(db,user,conversation_id,body.model_dump()),status_code=201,headers=inbox.PRIVATE_HEADERS)
 
+    @router.get('/messages/conversation/reply-receipts')
     @router.get('/messages/conversations/{conversation_id}/reply-receipts/{request_id}')
     async def participant_reply_receipt(conversation_id:str,request_id:str,user=Depends(get_current_user)):
         return JSONResponse(await get_receipt(db,user,conversation_id,request_id),headers=inbox.PRIVATE_HEADERS)

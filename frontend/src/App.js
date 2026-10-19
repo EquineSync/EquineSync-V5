@@ -33,7 +33,7 @@ import Medications from "./pages/Medications";
 import Feed from "./pages/Feed";
 import Billing from "./pages/Billing";
 import BillingDrafts from "./pages/BillingDrafts";
-import Messaging from "./pages/Messaging";
+import MessagingEntry from "./pages/MessagingEntry";
 import OwnerPortal from "./pages/OwnerPortal";
 import LessonPackages from "./pages/LessonPackages";
 import OwnerDocuments from "./pages/OwnerDocuments";
@@ -423,7 +423,7 @@ function App() {
               <Route path="/staff-tasks" element={<Navigate to="/today" replace />} />
               <Route path="/handoff-reports" element={permit(<HandoffReports />, ROLE_GROUPS.admin)} />
               <Route path="/time-clock" element={permit(<TimeClock />, ROLE_GROUPS.admin)} />
-              <Route path="/messaging" element={permit(<Messaging />, BN17D_DIRECT_ROUTE_ROLES.operationalMessaging)} />
+              <Route path="/messaging" element={<MessagingEntry />} />
               <Route path="/group-messaging" element={<Navigate to="/messaging" replace />} />
               <Route path="/owner-updates" element={<Navigate to="/review-queue" replace />} />
               <Route path="/forms-signatures" element={permit(<FormsSignatures />, ROLE_GROUPS.communication)} />
