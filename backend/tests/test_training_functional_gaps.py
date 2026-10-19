@@ -1,6 +1,7 @@
 """Synthetic route regressions for the source-matched family workflow audit.
 
-No provider, real database, message, payment or AI model is used.
+Most cases use in-process fakes; one mounted case uses synthetic fixtures in
+an isolated loopback MongoDB. No provider, message, payment or AI model is used.
 """
 from copy import deepcopy
 
