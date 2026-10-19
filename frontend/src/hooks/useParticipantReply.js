@@ -21,7 +21,13 @@ export default function useParticipantReply({ root, parent, sourceVersion, readC
   useEffect(() => () => { generation.current += 1; }, []);
   const recovery = useProtectedDraft({ adapter: "participant_reply", subjectId: root, recordId: parent, sourceVersion,
     reviewCompletion: true, value: { form, pendingCreate }, label: "Conversation reply", onSubmit: () => submitRef.current?.(),
-    canSubmit: canReply || Boolean(pendingCreate),
+    canSubmit: () => {
+      if (actionLock.current || busy || !readCurrent || !recovery.ready) return false;
+      if (pendingCreate && (pendingCreate.state !== "prepared" || preparation !== "prepared")) {
+        return typeof pendingCreate.request_id === "string" && pendingCreate.request_id.trim().length > 0;
+      }
+      return canReply && !recorded;
+    },
     onRestore: saved => {
       if (typeof saved?.form?.body !== "string" || !Array.isArray(saved.form.attachment_ids)) { setError("The retained reply needs review. Its private copy has not been changed."); return; }
       setForm(saved.form); setPending(saved.pendingCreate || null); setPreparation("none");
