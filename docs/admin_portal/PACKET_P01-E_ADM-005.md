@@ -13,8 +13,13 @@ Status: BUILT 15 Oct 2026; Codex REWORK R-420-01..05 and N-420-01 at cfe76c4
   states instead of a binary not-effected; the provider request pinned and
   replayed unchanged; local completion and the ledger idempotent by operation
   markers; the operation resolved before mutable preconditions; an unknown
-  audit verification shown as unknown); in Codex delta review. Packet row:
-  APG-00_FIXTURES.md §3 (P01-E, medium / high).
+  audit verification shown as unknown); further Codex rounds R-420-D07..D11
+  applied 16-17 Oct; Codex technically APPROVED 8cb55cd (18 Oct 2026,
+  reviews/codex_pr420_approval_8cb55cd_2026-10-18/); squash-merged to main
+  19 Oct 2026 03:25:57Z as d77dac9 (parent d93b644; tree 31a89aac identical to
+  the approved head). Founder acceptance of P01-E: NOT RECORDED. D-08
+  classification addendum (D-08a) approved 18 Oct 2026: see "Classification
+  addendum" below. Packet row: APG-00_FIXTURES.md §3 (P01-E, medium / high).
 
 Problem (APG-00 findings):
   S12    core/audit.py `record` fails open: an Assist read returned customer
@@ -292,7 +297,15 @@ Scope:
       OUTSIDE_P01E_ROUTERS (5) routes on routers this packet does not wire:
                                provider-invoices run, pulse visibility-policy
                                PUT, trainer-package resync, minor-contact
-                               restrictions create / withdraw.
+                               restrictions create / withdraw. Correction (18
+                               Oct 2026, decisions/founder_decisions_2026-10-18/
+                               outside_p01e_followups.md): the inventory
+                               comment calls all five privileged, but pulse
+                               visibility-policy is facility-manager scoped and
+                               the two minor-contact mutations are active-
+                               guardian scoped; the code comment is corrected
+                               in P01-E2 and no permission is broadened to
+                               match the label.
       A test pins that the sets are disjoint, that every classified path is
       mounted, that every route on the admin-portal router (editor URLs
       included) and every /api/admin route on the other five routers is
@@ -589,6 +602,51 @@ Regression: the suites that exercise the wrapped routes (assist P01-A/P01-B,
   suites gained a fixture beside their own (two capture the fail-closed tier
   in the same shape as before; seven install the store). No existing
   assertion was changed.
+
+Classification addendum (D-08a, Founder-approved 18 Oct 2026; APG_DECISION_LOG.md
+  row D-08a; table decisions/founder_decisions_2026-10-18/
+  audit_route_classifications_approved.csv, 77 rows):
+  The 77 routes this packet left unresolved now have approved audit classes:
+    ROUTINE_READ (3)         GET /api/admin/billing/fee-tiers,
+                             GET /api/admin/billing/barn-platform-fee,
+                             GET /api/admin/retention/policy — static / default
+                             configuration, no customer-specific records; may
+                             answer during audit-write failure behind the
+                             existing degraded indication and failure count.
+    FAIL_CLOSED_READ (45)    a sanitised access audit persisted before any
+                             customer, financial, support, security or
+                             operational receipt data is disclosed; the
+                             aggregate CSV export under a stricter export rule.
+    FAIL_CLOSED_ACTION (29)  intent persisted before the mutation, the outcome
+                             linked by a stable action identity, safe before /
+                             after evidence, uncertainty reconciled; aliases on
+                             the same action contract; a retry never repeats an
+                             effect; receipt GETs may reconcile stored
+                             acknowledgements or audit metadata, never replay
+                             the domain effect.
+  These are additional classifications; the classes this packet already
+  implemented are unchanged. Audit class is separate from permission: the
+  table's permission notes are reconciled into the D-02 / D-05 permission
+  matrix **before** P01-E2 implements any class — a design / records step that
+  is an explicit entry requirement of P01-E2, produced and reviewed (Codex)
+  before P01-E2 starts, so the schedule cannot defer it; runtime role
+  enforcement of that matrix stays with P01-H, later in the order. Production
+  bans and customer / guardian consent checks still apply; audit-failure
+  policy never grants permission, and an audit class is not a permission.
+  Implementation: packet P01-E2 (ADM-005 part 2), positioned after P01-D in the
+  build order with the reviewed matrix reconciliation above as its entry
+  requirement; it moves the 77 entries out of UNRESOLVED in core/audit_policy.py
+  with exact route-inventory coverage, persisted-audit read-back tests,
+  disclosure / action refusal tests, normal-path tests, alias consistency and
+  no-effect-replay tests, and corrects the OUTSIDE_P01E_ROUTERS comment. The
+  five outside-router routes stay outside this packet, with the ownership
+  role and the authority boundary identified in outside_p01e_followups.md;
+  their scoped packet ids remain to be assigned; the guardian protective-
+  create failure policy is an open domain review.
+  Correction: not every unresolved route attempts an audit write today, so the
+  failure count captures failed attempts, not all unaudited activity.
+  Classification acceptance does not complete ADM-005; P01-E2's acceptance,
+  this packet's Founder acceptance and the gate remain separate.
 
 Data change: none (new audit rows: `<action>.intent`, `job.*`; new metadata
   keys action_id / phase / external_started_at; new ledger field

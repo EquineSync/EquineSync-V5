@@ -175,6 +175,15 @@ Backend (`backend/tests/test_admin_audit_durability_p01e.py`, the real routers o
 - Job rows for the automatic passes are a record of each pass (F-06-1); they are not a heartbeat claim for the Jobs integration (deferred under ADM-009).
 - Permission gates are unchanged; D-02 / D-05 are untouched.
 
+## Merge
+
+| Item | Value |
+|---|---|
+| Codex technical approval | `8cb55cd4e5708449669a081ec59c133d6befb643` on `main` `d93b6448bfac8cf84a5bf74ae2d78936a88944ed`, 18 Oct 2026 (pack `reviews/codex_pr420_approval_8cb55cd_2026-10-18/`, 32/32 checksums, 33 members, stored from the reviewer's resident copy); approved tree `31a89aacd124aacede5854f84e84a08a7df837df`. Earlier approval of `3b2ff03` (pack `reviews/codex_pr420_approval_3b2ff03_2026-10-17/`) did not carry across the later rebases, each of which was re-reviewed |
+| Founder GitHub approval | on `8cb55cd` (`prspoon23`) |
+| Merge | squash auto-merge pinned to `8cb55cd`, armed 19 Oct 2026 03:25Z after the pack, head, base, tree and checks were rechecked; merged 19 Oct 2026 03:25:57Z as **`d77dac9250a908d187d63b98ca1925b13ac68c80`** (parent `d93b644`); merged tree `31a89aac…` = the approved tree; `git diff 8cb55cd d77dac9` empty |
+| Path to the merge | `3b2ff03` (approved) → `54dbe8f` (rebased, no change) → `7c10df3` + `eb77426` (rebuilt as one squashed commit after #419 with the two shared records reconciled; records commit) → `b13a08b` (rebased after #437) → `8cb55cd` (rebased after #445 / #447 / #449; `core/editor_commands.py` merged with both sides); each head returned to Codex before arming |
+
 ## Not implied
 
 Founder acceptance of P01-E, ADM-005 completion, APG-01 closure, D-02 / D-05 / D-01c, staging verification, production promotion.

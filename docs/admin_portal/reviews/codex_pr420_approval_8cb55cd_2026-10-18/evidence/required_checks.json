@@ -1,0 +1,22 @@
+{
+  "strict": true,
+  "contexts": [
+    "Backend suite is collectable",
+    "Backend known-failure non-regression gate",
+    "Frontend build"
+  ],
+  "checks": [
+    {
+      "context": "Backend suite is collectable",
+      "app_id": 15368
+    },
+    {
+      "context": "Backend known-failure non-regression gate",
+      "app_id": 15368
+    },
+    {
+      "context": "Frontend build",
+      "app_id": 15368
+    }
+  ]
+}

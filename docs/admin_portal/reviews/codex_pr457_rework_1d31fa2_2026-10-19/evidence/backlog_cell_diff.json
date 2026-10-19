@@ -1,0 +1,122 @@
+{
+  "ADM-005": {
+    "status": {
+      "before": "In progress: P01-E built 15 Oct 2026 under D-08 (accepted with amendments 15 Oct; row in records PR #419): core/audit.py gains a fail-closed tier (record_required; required_action with an intent row before the action and a linked outcome row sharing one action_id, external_started marking the side-effect moment so a later exception is 'uncertain'; a lost outcome row is reported on the response as audit_outcome_recorded false, never read as 'nothing happened'); process-local audit health on /admin/portal/health and an audit-degraded banner with the failure count in the admin shell; core/audit_route.py records every per-surface 403 as an awaited permission.denied row (F-06-4); core/audit_policy.py names every route on the admin-portal router (the 26 #406 editor adapters included) and every /api/admin route on the five other wired routers as fail-closed read (4 Assist reads), fail-closed action (18: money, messaging, critical incl. the F-06-1 dunning tick and email pass, the two editor aliases of suspend / disable, and operation reconcile), routine read (13, each checked against its payload; alerts moved out because it names customers) or unresolved (77, behaviour unchanged, each awaiting a Founder classification), plus 5 routes on routers P01-E does not wire; a test refuses any unclassified privileged route. Codex REWORK R-420-01..05 + N-420-01 applied 16 Oct: the five money actions carry a caller-chosen operation_id (core/operations.py: one row per operation, Stripe idempotency key and marker, a lost reply is a 502 uncertain receipt, a retry is refused until reconciled, reconcile finds the effect by marker or completes from the stored reference, a succeeded operation replays its receipt). Codex delta REWORK R-420-D01..D06 applied 16 Oct: the claim is an acknowledged compare-and-set with an attempt history and durable context / pinned provider request before any effect; reconciliation yields succeeded / in_flight / provider_failed / not_effected / insufficient_evidence from paged, status-aware provider evidence and never treats absence of evidence as absence of effect; local completion is idempotent by per-operation markers with $inc and the ledger is found by operation id; the operation is resolved before mutable balance checks and no-ops keep their identity; an unknown audit verification is shown as unknown; a local write is inside the effect boundary (suspend, disable, provider void, legal holds); the editor adapters carry audit_action_id / audit_outcome / audit_outcome_recorded through the acknowledgement, receipt and proof readback and the hook shows the gap; the banner describes a process-local observation with unknown and stale states. F-P01E-1: the credit route called a Stripe method that does not exist on stripe-python 15; fixed. Codex delta-2 REWORK R-420-D01..D04 (narrowed), D07..D09 applied 16 Oct: every claim is a compare-and-set on a lease version minting an owner token and every later ownership-sensitive write is fenced by it; a stored or direct provider result is judged by target, amount and status (pending \u2192 uncertain 202, failed \u2192 provider_failed 409, mismatch or missing field \u2192 uncertain 502, nothing applied); the binding is pinned once and a retry that no longer fits it is refused; the derived status is written by a checked retry against the total it was derived from; receipts are JSON-safe with deterministic ledger ids; the reconciliation's audit identity is taken after its audit context and persisted. Codex delta-3 REWORK R-420-D03/D08/D10 applied 16 Oct: the credit request is built from the pinned binding including currency and evidence is checked for it; each attempt and each reconciliation declares its exact audit action id on the operation row before any effect or evidence read, claims move the previous summary to history, saves and GET repairs are fenced on that identity and the lease version, no recovery by a broader match; the branding exception is anchored to a whole machine key. Codex delta-4 REWORK R-420-D08 (narrowed) applied 17 Oct: a GET never persists an absent outcome row as a confirmed loss; only a found row settles the verification, only the action's own handle asserts a loss. Codex delta-5 REWORK R-420-D11 applied 17 Oct: the editor receipt path follows the same rule (proof read-back and refresh settle only on a found row; a command carries its verified status onto a receipt a concurrent read completed). The automatic dunning tick and email pass leave job rows. Codex technically APPROVED 3b2ff03 on 17 Oct; rebased onto main after #419 (squashed; HANDOFF and this row reconciled) and returned for final-head review (PACKET_P01-E_ADM-005.md). Not an outbox; the passes have no operation identity; health is per process; the unresolved list and F-06-5 reads stay as named",
+      "after": "In progress: P01-E built 15 Oct 2026 under D-08 (accepted with amendments 15 Oct; row in records PR #419): core/audit.py gains a fail-closed tier (record_required; required_action with an intent row before the action and a linked outcome row sharing one action_id, external_started marking the side-effect moment so a later exception is 'uncertain'; a lost outcome row is reported on the response as audit_outcome_recorded false, never read as 'nothing happened'); process-local audit health on /admin/portal/health and an audit-degraded banner with the failure count in the admin shell; core/audit_route.py records every per-surface 403 as an awaited permission.denied row (F-06-4); core/audit_policy.py names every route on the admin-portal router (the 26 #406 editor adapters included) and every /api/admin route on the five other wired routers as fail-closed read (4 Assist reads), fail-closed action (18: money, messaging, critical incl. the F-06-1 dunning tick and email pass, the two editor aliases of suspend / disable, and operation reconcile), routine read (13, each checked against its payload; alerts moved out because it names customers) or unresolved (77, behaviour unchanged, each awaiting a Founder classification), plus 5 routes on routers P01-E does not wire; a test refuses any unclassified privileged route. Codex REWORK R-420-01..05 + N-420-01 applied 16 Oct: the five money actions carry a caller-chosen operation_id (core/operations.py: one row per operation, Stripe idempotency key and marker, a lost reply is a 502 uncertain receipt, a retry is refused until reconciled, reconcile finds the effect by marker or completes from the stored reference, a succeeded operation replays its receipt). Codex delta REWORK R-420-D01..D06 applied 16 Oct: the claim is an acknowledged compare-and-set with an attempt history and durable context / pinned provider request before any effect; reconciliation yields succeeded / in_flight / provider_failed / not_effected / insufficient_evidence from paged, status-aware provider evidence and never treats absence of evidence as absence of effect; local completion is idempotent by per-operation markers with $inc and the ledger is found by operation id; the operation is resolved before mutable balance checks and no-ops keep their identity; an unknown audit verification is shown as unknown; a local write is inside the effect boundary (suspend, disable, provider void, legal holds); the editor adapters carry audit_action_id / audit_outcome / audit_outcome_recorded through the acknowledgement, receipt and proof readback and the hook shows the gap; the banner describes a process-local observation with unknown and stale states. F-P01E-1: the credit route called a Stripe method that does not exist on stripe-python 15; fixed. Codex delta-2 REWORK R-420-D01..D04 (narrowed), D07..D09 applied 16 Oct: every claim is a compare-and-set on a lease version minting an owner token and every later ownership-sensitive write is fenced by it; a stored or direct provider result is judged by target, amount and status (pending \u2192 uncertain 202, failed \u2192 provider_failed 409, mismatch or missing field \u2192 uncertain 502, nothing applied); the binding is pinned once and a retry that no longer fits it is refused; the derived status is written by a checked retry against the total it was derived from; receipts are JSON-safe with deterministic ledger ids; the reconciliation's audit identity is taken after its audit context and persisted. Codex delta-3 REWORK R-420-D03/D08/D10 applied 16 Oct: the credit request is built from the pinned binding including currency and evidence is checked for it; each attempt and each reconciliation declares its exact audit action id on the operation row before any effect or evidence read, claims move the previous summary to history, saves and GET repairs are fenced on that identity and the lease version, no recovery by a broader match; the branding exception is anchored to a whole machine key. Codex delta-4 REWORK R-420-D08 (narrowed) applied 17 Oct: a GET never persists an absent outcome row as a confirmed loss; only a found row settles the verification, only the action's own handle asserts a loss. Codex delta-5 REWORK R-420-D11 applied 17 Oct: the editor receipt path follows the same rule (proof read-back and refresh settle only on a found row; a command carries its verified status onto a receipt a concurrent read completed). The automatic dunning tick and email pass leave job rows. Codex technically APPROVED 3b2ff03 on 17 Oct; rebased onto main after #419 (squashed; HANDOFF and this row reconciled) and returned for final-head review (PACKET_P01-E_ADM-005.md). Not an outbox; the passes have no operation identity; health is per process; the unresolved list and F-06-5 reads stay as named P01-E merged to main 19 Oct 2026 as d77dac9 (Codex APPROVED 8cb55cd, 18 Oct; tree identical). D-08a (18 Oct 2026): the 77 unresolved routes have Founder-approved audit classes (3 routine reads, 45 fail-closed reads, 29 fail-closed actions; decisions/founder_decisions_2026-10-18/); implementation and failure-path evidence = packet P01-E2 (ADM-005 part 2), not started, positioned after P01-D; the five outside-router routes are tracked separately with named owners; permission reconciliation under D-02 / D-05 (P01-H). Classification acceptance does not complete ADM-005."
+    },
+    "technical_review_status": {
+      "before": "P01-E: REWORK R-420-01..05 at cfe76c4, delta REWORK R-420-D01..D06 at 1a48bc3 delta-2 REWORK R-420-D01..D04/D07..D09 at b7d1026 delta-3 REWORK R-420-D03/D08/D10 at 8e12688 delta-4 REWORK R-420-D08 at e0fa08c and delta-5 REWORK R-420-D11 at f906789 (Codex), corrections applied 16-17 Oct; APPROVED at 3b2ff03 (Codex final-head, 17 Oct); rebased after #419, final-head review of the rebased head PENDING",
+      "after": "P01-E: REWORK R-420-01..05 at cfe76c4, delta REWORK R-420-D01..D06 at 1a48bc3 delta-2 REWORK R-420-D01..D04/D07..D09 at b7d1026 delta-3 REWORK R-420-D03/D08/D10 at 8e12688 delta-4 REWORK R-420-D08 at e0fa08c and delta-5 REWORK R-420-D11 at f906789 (Codex), corrections applied 16-17 Oct; APPROVED at 3b2ff03 (Codex, 17 Oct), re-reviewed at each rebased head and APPROVED at 8cb55cd (Codex final-head, 18 Oct); merged d77dac9, tree identical. P01-E2: NOT_REVIEWED"
+    },
+    "founder_acceptance_status": {
+      "before": "NOT_RECORDED",
+      "after": "P01-E: NOT_RECORDED (merge is not acceptance). D-08a audit classes approved 18 Oct 2026 as implementation policy, not packet acceptance"
+    },
+    "evidence_reference": {
+      "before": "",
+      "after": "reviews/codex_pr420_approval_8cb55cd_2026-10-18/; decisions/founder_decisions_2026-10-18/"
+    },
+    "verified_build_sha": {
+      "before": "",
+      "after": "8cb55cd (P01-E; merged as d77dac9)"
+    }
+  },
+  "ADM-006": {
+    "status": {
+      "before": "Complete: APG-00 PASSED 2026-10-13",
+      "after": "Complete: APG-00 PASSED 2026-10-13 D-02 accepted with limits 18 Oct 2026: server-side enforcement of the capability map on every privileged endpoint, removal of the barn-role double gate, financial roles limited to super-admin and billing-admin (billing-admin at zero under D-04), critical actions super-admin-only under D-05, no ops_admin \u2014 implemented as packet P01-H, positioned after P01-D and P01-E2 in the build order; recording the decision is not enforcement."
+    }
+  },
+  "ADM-008": {
+    "status": {
+      "before": "Decision recorded: D-06 accepted with amendments 15 Oct 2026 (net recurring value after recurring discounts; trials and cancelled excluded; past-due separate; per-cycle normalisation, half-up per subscription, summed; currencies separate; explicit zero never falls back; catalog fallback by plan and cycle as a separate estimate; missing amount/cycle/currency/discount disclosed as unknown; both surfaces share one contract; D-01c still required before publication). P01-F is second in the accepted build order after P01-E; the \u00a72 fixtures are revised first; not started",
+      "after": "Decision recorded: D-06 accepted with amendments 15 Oct 2026 (net recurring value after recurring discounts; trials and cancelled excluded; past-due separate; per-cycle normalisation, half-up per subscription, summed; currencies separate; explicit zero never falls back; catalog fallback by plan and cycle as a separate estimate; missing amount/cycle/currency/discount disclosed as unknown; both surfaces share one contract; D-01c still required before publication). P01-F is second in the accepted build order after P01-E; the \u00a72 fixtures are revised first; not started D-01 accepted with amendments and D-01c accepted (amended; field and backfill planning only) 18 Oct 2026: P01-F also updates the entity map and the independent fixtures before any customer-labelled total, reports workspace and income-recipient counts separately until the income-to-workspace mapping exists, and carries the near-term derived / coverage population work with the \"Provisional \u2014 derived exclusions; classification incomplete\" label; the field, history and migration work is ADM-054 (APG-06)."
+    }
+  },
+  "ADM-016": {
+    "status": {
+      "before": "Planned",
+      "after": "Planned D-05 accepted 18 Oct 2026 as procedure design: each critical action gets a named procedure (Founder, environment, targets, reason / authority, previewed effects, explicit confirmation bound to one action id; prerequisites rechecked; D-03 step-up; D-08 intent / outcome; before / after evidence; uncertain results handled); per-action boundaries in decisions/founder_decisions_2026-10-18/; new critical portal actions stay blocked until each procedure and its tests are reviewed and accepted."
+    }
+  },
+  "ADM-017": {
+    "status": {
+      "before": "Planned",
+      "after": "Planned D-14 accepted 18 Oct 2026: grant restoration is ADM-053 / P03-GRANT; this item stays verification, invitations and session recovery."
+    }
+  },
+  "ADM-021": {
+    "status": {
+      "before": "Planned",
+      "after": "Planned D-09 partially resolved 18 Oct 2026: Founder-only support, no backup currently named; coverage days / hours, time zone and response commitments remain outstanding and are not to be invented; this item and staffed alert escalation are not complete on that basis; the pilot runbook's response wording is reconciled only once actual coverage is supplied."
+    }
+  },
+  "ADM-031": {
+    "status": {
+      "before": "Planned",
+      "after": "Planned D-04 accepted 18 Oct 2026 as the Founder-only initial money policy (zero execution limit for every other role until a recorded delegation; refund bounded by the original payment's verified remaining value; voids only on eligible unpaid obligations; corrective credits bounded, no goodwill allowance; reason, exact target, step-up, persisted intent, stable operation id and truthful reconciliation required; unknown financial state blocks); the monetary controls are implemented here, role denials coordinated with P01-H."
+    }
+  },
+  "ADM-053": {
+    "added": {
+      "\ufefftask_id": "ADM-053",
+      "phase": "1",
+      "priority": "P1",
+      "area": "Account recovery",
+      "title": "Restore a revoked horse-ledger grant under owner consent (P03-GRANT)",
+      "accountable_role": "Founder",
+      "dependencies": "ADM-016;ADM-017",
+      "source_reuse_or_reference": "docs/HORSE_LEDGER_ACCESS.md (owner-issued ledger_view grants); FD-2026-09-09-08 (lessee grants); ADM-016 preview and controlled execution contract",
+      "acceptance_criteria": "A restoration requires current-owner consent to the exact grantee, grant category, scope and expiry with ownership and eligibility revalidated; the revoked or expired grant and its history are preserved and a new linked grant is issued rather than the revocation rewritten; expired lessee entitlement and removed-custodian access are never resurrected; general ledger and lessee grants keep their distinct barn and membership rules; support can diagnose and prepare, execution is Founder-only initially; the first support scenario stays read-only until this packet is accepted.",
+      "ai_implementation_role": "Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)",
+      "ai_review_role": "Codex (assigned reviewer; technical review, not a human approver)",
+      "founder_checkpoint": "Verify stated behavior, evidence and limits; accept or return for rework",
+      "execution_packet": "Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass",
+      "status": "Planned (D-14 accepted 18 Oct 2026: assignment to this packet; policy in decisions/founder_decisions_2026-10-18/)",
+      "verification_status": "Not run",
+      "estimate": "Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity",
+      "gate_id": "APG-03",
+      "gate_name": "Controlled support and first daily console",
+      "prerequisite_gates": "APG-02",
+      "section_review_ids": "RV-A;RV-B;RV-C;RV-I;RV-04;RV-09;RV-10;RV-08",
+      "gate_review_rule": "Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization",
+      "technical_review_status": "NOT_REVIEWED",
+      "founder_acceptance_status": "NOT_RECORDED",
+      "evidence_reference": "",
+      "verified_build_sha": "",
+      "verified_environment": "",
+      "release_authorization_status": "NOT_RECORDED"
+    }
+  },
+  "ADM-054": {
+    "added": {
+      "\ufefftask_id": "ADM-054",
+      "phase": "3",
+      "priority": "P1",
+      "area": "Metrics platform",
+      "title": "Population classification field, history and backfill (D-01c)",
+      "accountable_role": "Founder",
+      "dependencies": "ADM-008;ADM-034",
+      "source_reuse_or_reference": "APG-00_ENTITY_MAP.md; seed and provenance markers; SR-04 / SR-05 (one audit row per changed record)",
+      "acceptance_criteria": "Explicit population classifications (customer, internal_staff, founder, uat, demo, synthetic, unknown) on people and on the workspace / practice entities counted in metrics, classified independently; unverified legacy classification is unknown, never customer; only the documented trusted provisioning path assigns customer; synthetic shared-environment records can never become eligible by override; every change retains actor, reason, evidence, before / after, policy version and effective time; a reviewed dry-run diff, exact scope and reconciliation / rollback plan precede any production apply, which is separately authorised; financial history is never deleted by classification.",
+      "ai_implementation_role": "Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)",
+      "ai_review_role": "Codex (assigned reviewer; technical review, not a human approver)",
+      "founder_checkpoint": "Verify stated behavior, evidence and limits; accept or return for rework",
+      "execution_packet": "Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass",
+      "status": "Planned (D-01c accepted 18 Oct 2026, field and backfill planning only; the near-term derived / coverage work is in ADM-008 / P01-F)",
+      "verification_status": "Not run",
+      "estimate": "Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity",
+      "gate_id": "APG-06",
+      "gate_name": "Business metric assurance",
+      "prerequisite_gates": "APG-03;APG-04",
+      "section_review_ids": "RV-A;RV-C;RV-D;RV-05;RV-07;RV-10;RV-08",
+      "gate_review_rule": "Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization",
+      "technical_review_status": "NOT_REVIEWED",
+      "founder_acceptance_status": "NOT_RECORDED",
+      "evidence_reference": "",
+      "verified_build_sha": "",
+      "verified_environment": "",
+      "release_authorization_status": "NOT_RECORDED"
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "checks": "Artifact conversion checks only; no new application tests, runtime queries, deployments or repository edits",
+  "source_head": "8cb55cd4e5708449669a081ec59c133d6befb643",
+  "source_policy_sha256": "c99685f3c1b46ebeef27d48b37e6425221862b5d5356c0f526142ccf233f11e6",
+  "approved_route_count": 77,
+  "class_counts": {
+    "ROUTINE_READ": 3,
+    "FAIL_CLOSED_READ": 45,
+    "FAIL_CLOSED_ACTION": 29
+  },
+  "exact_source_inventory_match": true,
+  "unchanged_route_classes_rationales_permission_notes_and_sources": true,
+  "outside_route_count": 5,
+  "outside_inventory_exact": true,
+  "support_hours_still_open": true,
+  "repository_records_updated": false,
+  "original_recommendation_preserved": true,
+  "original_zip_sha256": "9e9696712b93790a81958d2b0b4322f163f98090b137c68c949c52b2fbbd8257"
+}

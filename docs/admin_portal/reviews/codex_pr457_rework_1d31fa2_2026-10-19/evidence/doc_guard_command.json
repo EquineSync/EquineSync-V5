@@ -1,0 +1,13 @@
+{
+  "command": [
+    "/Users/rianray/EquineSync-V5/.venv/bin/python",
+    "-m",
+    "pytest",
+    "-q",
+    "backend/tests/test_service_register_and_stead.py",
+    "--junitxml=/tmp/equinesync-pr457-1d31fa2/review_pack/evidence/doc_guards.xml"
+  ],
+  "cwd": "/tmp/equinesync-pr457-1d31fa2/source",
+  "exit_code": 0,
+  "environment": "Clean inherited allowlist PATH HOME TMPDIR LANG; no runtime credentials forwarded. Document/source-only tests."
+}
