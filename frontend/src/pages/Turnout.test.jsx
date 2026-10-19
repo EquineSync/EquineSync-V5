@@ -195,3 +195,26 @@ test("a skipped status without a canonical receipt remains review work, never a 
   expect(screen.queryByTestId("turnout-complete-one")).not.toBeInTheDocument();
   expect(screen.queryByTestId("turnout-skip-one")).not.toBeInTheDocument();
 });
+
+test('catalogue recovery opens its exact prior occurrence outside today without changing today counts', async () => {
+  mockRows = [];
+  const previous = { ...task('previous'), scheduled_at: '2026-10-17T18:00:00Z' };
+  api.get.mockImplementation(url => Promise.resolve({ data: url.includes('task_id=previous') ? { items: [previous] } : url === '/horses' ? [{ id: 'h1', name: 'Margarita' }] : { items: [] } }));
+  render(<MemoryRouter initialEntries={[`/turnout?recoverTask=previous&recoverSource=${'a'.repeat(64)}`]}><Turnout /></MemoryRouter>);
+  await screen.findByRole('form', { name: 'Record actual turnout move' });
+  expect(mockRecoveryOptions.subjectId).toBe('previous'); expect(mockRecoveryOptions.recordId).toBe('a'.repeat(64));
+  expect(screen.getByRole('button', { name: 'Save completed move' })).toBeDisabled();
+  await act(async () => mockRecoveryOptions.onRestore({ form: { mode: 'exception', results: {}, determination: 'unfinished original', action: 'left inside', reason: '', note: '' }, submission: null }));
+  expect(screen.getByLabelText('Determination')).toHaveValue('unfinished original');
+  expect(screen.getByText('0 of 0 moves confirmed')).toBeInTheDocument();
+  expect(enqueueComplete).not.toHaveBeenCalled(); expect(enqueueSkip).not.toHaveBeenCalled();
+});
+
+test.each(['source_changed', 'missing'])('catalogue recovery holds %s occurrence without opening a new draft', async condition => {
+  const previous = { ...task('previous'), turnout_source_version: 'b'.repeat(64) };
+  api.get.mockImplementation(url => Promise.resolve({ data: url.includes('task_id=previous') ? { items: condition === 'missing' ? [] : [previous] } : url === '/horses' ? [] : { items: [] } }));
+  render(<MemoryRouter initialEntries={[`/turnout?recoverTask=previous&recoverSource=${'a'.repeat(64)}`]}><Turnout /></MemoryRouter>);
+  await screen.findByText(/original turnout occurrence or instructions changed/);
+  expect(useProtectedDraft).not.toHaveBeenCalled();
+  expect(enqueueComplete).not.toHaveBeenCalled(); expect(enqueueSkip).not.toHaveBeenCalled();
+});

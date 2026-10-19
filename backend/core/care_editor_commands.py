@@ -108,7 +108,7 @@ def register(router, db, get_current_user, name, action, execute, model=dict, pr
         version = hashlib.sha256(json.dumps(snapshot, sort_keys=True, separators=(',', ':'), default=str).encode()).hexdigest()
         if version != base_version:
             raise HTTPException(409, {'code': 'care_source_conflict', 'message': 'The record changed before this action could be applied. Check its saved action.'})
-        token = _guard.set({'rows': guarded_rows(snapshot, context)})
+        token = _guard.set({'rows': guarded_rows(snapshot, context), 'command': {'adapter': adapter, 'action': action, 'request_id': request_id, 'context': context, 'base_version': base_version}})
         try: return await execute(parsed, request, user, context, base_version, request_id)
         finally: _guard.reset(token)
     register_editor_command(router, db=db, get_current_user=get_current_user, adapter=adapter, action=action, model=model,
@@ -137,6 +137,26 @@ def identity_value(collection, row):
         return str(row.get('horse_id'))
     if collection == 'horse_owner_visibility_templates': return str(row.get('barn_id'))
     return str(row.get('id') or row.get('horse_id') or row.get('barn_id'))
+
+
+def current_command():
+    """Server registration metadata only; never read command authority from data."""
+    return (_guard.get() or {}).get('command')
+
+
+def guarded_source(collection, row):
+    """Expose a registered editor's exact row baseline to a domain transaction.
+
+    Reading does not consume the guard, so transaction callback retries retain
+    the same user-reviewed source. Legacy callers receive their current row.
+    """
+    rows = (_guard.get() or {}).get('rows', {})
+    key = (collection, identity_value(collection, row or {}))
+    expected = rows.get(key, row)
+    clean = lambda value: {k: v for k, v in (value or {}).items() if k != '_id'}
+    if clean(expected) != clean(row):
+        raise HTTPException(409, {'code': 'care_source_conflict', 'message': 'The reviewed source changed. Keep the original action held.'})
+    return expected
 
 
 async def update_one(db, collection, query, updates, *, upsert=False):

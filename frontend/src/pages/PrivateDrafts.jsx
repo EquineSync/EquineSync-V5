@@ -6,13 +6,14 @@ import { Card, PageHeader } from '../components/Primitives';
 import PrivateCustodyControls from '../components/PrivateCustodyControls';
 import { registerRecoveryLifecycle } from '../lib/recoveryLifecycle';
 
-const label = (adapter, subject) => adapter === 'onboarding_barn' ? 'Facility profile'
+const label = (adapter, subject) => adapter === 'engine_turnout' ? 'Turnout record' : adapter === 'onboarding_barn' ? 'Facility profile'
   : adapter === 'onboarding_staff' ? 'Team invitations'
     : adapter === 'onboarding_csv' ? `${(subject || 'Records').replace(/_/g, ' ')} CSV import`
       : adapter.startsWith('onboarding_') ? `${(subject || 'Facility').replace(/[_-]/g, ' ')} setup`
         : adapter.replace(/^role_profile_/, '').replace(/_/g, ' ');
 export const privateDraftHome = (adapter, subject, record, role) => {
   const encoded = encodeURIComponent(subject || ''), target = record ? `&record=${encodeURIComponent(record)}` : '';
+  if (adapter === 'engine_turnout') return subject && record ? `/turnout?recoverTask=${encoded}&recoverSource=${encodeURIComponent(record)}` : '/turnout';
   const horseHome = ["horse_owner", "parent", "rider"].includes(role) ? `/owner/horses/${encoded}` : `/horses/${encoded}`;
   if (adapter.startsWith('care_editor_')) {
     const name = adapter.slice('care_editor_'.length);

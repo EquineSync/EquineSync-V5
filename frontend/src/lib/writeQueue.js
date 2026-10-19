@@ -72,6 +72,7 @@ const canonical = (value) => {
   if (value && typeof value === "object") return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]));
   return value;
 };
+export const isTurnoutCommand = item => Boolean(item.body?.turnout_source_version || item.meta?.turnout);
 const commandSignature = (item) => {
   const { queued_at: _queued, ...body } = item.body;
   return JSON.stringify(canonical({ kind: item.kind, method: item.method, path: item.path, body }));
@@ -94,7 +95,7 @@ export const load = (context = currentContext) => {
     // Only an explicit exact-receipt 404 may reopen this narrow lane for a
     // manual retry. A later uncertain attempt holds it again. Other held
     // conflicts retain the existing terminal behavior across tabs.
-    const missingIndex = item.body?.turnout_source_version
+    const missingIndex = isTurnoutCommand(item)
       ? events.map(r => r.change.state === "failed" && r.change.turnoutReceiptMissing === true).lastIndexOf(true) : -1;
     const held = heldIndex >= 0 && missingIndex <= heldIndex ? events[heldIndex] : null;
     const result = { ...item, ...(synced || held || events[events.length - 1])?.change };
@@ -168,11 +169,12 @@ const attemptItem = async (item, context) => {
     const method = (item.method || "post").toLowerCase();
     const res = await api[method](item.path, item.body, { _expectedUser: context.userId, _expectedBarn: context.barnId, headers: { "X-Active-Barn": context.barnId } });
     const data = res?.data || {};
-    if (item.body?.turnout_source_version && (res?.status !== 200 || data.completion?.voided
-      || data.completion?.client_completion_id !== item.body.client_completion_id
-      || data.task?.client_completion_id !== item.body.client_completion_id
-      || !["completed", "skipped"].includes(data.task?.status))) {
-      throw new Error("The original turnout application was not confirmed by its exact response.");
+    if (isTurnoutCommand(item)) {
+      const receipt = data.submission_receipt || data.completion;
+      const applied = !receipt?.voided && receipt?.client_completion_id === item.body.client_completion_id && data.task?.client_completion_id === item.body.client_completion_id;
+      const duplicate = !item.body.turnout_source_version && data.duplicate_note_appended && receipt?.voided && receipt?.voided_reason === "duplicate_concurrent_completion"
+        && receipt?.client_completion_id === item.body.client_completion_id && receipt?.turnout_duplicate_of === data.completion?.id && data.task?.client_completion_id === data.completion?.client_completion_id;
+      if (res?.status !== 200 || !["completed", "skipped"].includes(data.task?.status) || (!applied && !duplicate)) throw new Error("The original turnout application was not confirmed by its exact response.");
     }
     if (res?.status === 202 && data.conflict) {
       item.state = "held";
@@ -187,7 +189,7 @@ const attemptItem = async (item, context) => {
     }
   } catch (err) {
     const status = err?.response?.status;
-    if (item.body?.turnout_source_version && (!status || status >= 500 || status === 408)) {
+    if (isTurnoutCommand(item) && (!status || status >= 500 || status === 408)) {
       item.state = "held";
       item.error = "The original turnout outcome needs confirmation. Check its saved receipt before retrying.";
       item.errorStatus = status || null;
@@ -269,11 +271,13 @@ export const enqueue = (kind, { method = "post", path, body = {}, meta = {} }) =
 export const reconcileTurnout = async id => {
   const context = currentContext;
   const item = load(context).find(row => row.id === id);
-  if (!context || !item?.body?.turnout_source_version || item.commandCopies || !["task_complete", "task_skip"].includes(item.kind)) return false;
+  if (!context || !isTurnoutCommand(item || {}) || item.commandCopies || !["task_complete", "task_skip"].includes(item.kind)) return false;
   try {
     const { data } = await api.get(`/tasks/${encodeURIComponent(item.meta.task_id)}/completion-receipts/${encodeURIComponent(item.body.client_completion_id)}`, { _expectedUser: context.userId, _expectedBarn: context.barnId });
     if (!sameContext(context, currentContext)) return false;
-    if (data?.state !== "recorded" || data?.completion?.voided || data?.completion?.client_completion_id !== item.body.client_completion_id) throw new Error("The original outcome remains held for review.");
+    const duplicate = !item.body.turnout_source_version && data?.state === "duplicate_recorded" && data?.completion?.voided && data?.completion?.voided_reason === "duplicate_concurrent_completion";
+    if ((data?.state !== "recorded" || data?.completion?.voided) && !duplicate) throw new Error("The original outcome remains held for review.");
+    if (data?.completion?.client_completion_id !== item.body.client_completion_id) throw new Error("A different command receipt cannot confirm this action.");
     append({ type: "event", id, change: { state: "synced", syncedAt: new Date().toISOString(), error: null, result: { id: data.completion.id } } }, context);
     return true;
   } catch (error) {
