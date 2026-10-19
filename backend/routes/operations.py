@@ -19,7 +19,8 @@ from typing import Any, Dict, List, Optional
 from core.finance_editor_commands import proven_update
 from fastapi import APIRouter, Depends, HTTPException, Request
 from core import field_reliability as _fr
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+from core.training_projection import owner_training_summary
 
 from core.minor_communication import (
     apply_message_minor_recipient_rules,
@@ -102,6 +103,18 @@ async def _stamp_trainer_identity(db, user: Dict[str, Any], doc: Dict[str, Any])
 
 # ---------------- Models ----------------
 
+def _lesson_start(value: str) -> str:
+    """Validate an appointment timestamp without changing existing zone semantics."""
+    try:
+        datetime.fromisoformat(value.replace("Z", "+00:00"))
+        # fromisoformat also accepts a bare date, which is not a lesson time.
+        if "T" not in value and " " not in value:
+            raise ValueError()
+    except (TypeError, ValueError):
+        raise ValueError("start_time must be an ISO-8601 date and time")
+    return value
+
+
 class LessonIn(BaseModel):
     rider_id: str
     student_profile_id: Optional[str] = None
@@ -110,12 +123,15 @@ class LessonIn(BaseModel):
     horse_id: Optional[str] = None
     trainer_id: Optional[str] = None
     start_time: str
-    duration_min: int = 60
+    # The same existing limits govern rescheduling and schedule proposals.
+    duration_min: int = Field(default=60, strict=True, ge=1, le=480)
     focus: Optional[str] = None
     notes: Optional[str] = None
     completed: bool = False
     safety_stop: Optional[bool] = False
     suitability_status: Optional[str] = None
+
+    _validate_start = field_validator("start_time")(_lesson_start)
 
 
 class TrainingSessionIn(BaseModel):
@@ -181,8 +197,10 @@ class LessonRescheduleIn(BaseModel):
     """Founder finding 27 Sep 2026: a lesson may move at any time until the
     trainer marks it complete, including after its start time."""
     start_time: str
-    duration_min: Optional[int] = None
+    duration_min: Optional[int] = Field(default=None, strict=True, ge=1, le=480)
     reason: Optional[str] = None
+
+    _validate_start = field_validator("start_time")(_lesson_start)
 
 
 class LessonReopenIn(BaseModel):
@@ -994,7 +1012,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             if horse_id and horse_id not in own:
                 return []
             extra = {"horse_id": horse_id or {"$in": own}, "owner_visible": True}
-        return await list_collection("training", barn_filter(user, extra), sort_field="date")
+        rows = await list_collection("training", barn_filter(user, extra), sort_field="date")
+        if not barn_scope.is_barn_staff(user):
+            return [owner_training_summary(row) for row in rows]
+        return rows
 
     @router.post("/training", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def create_training(body: TrainingSessionIn, request: Request, user=Depends(get_current_user)):
