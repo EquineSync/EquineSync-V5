@@ -1,0 +1,11 @@
+{
+  "only_started_own_process": true,
+  "port": 28017,
+  "dbpath": "/tmp/equinesync-pr420-8cb55cd/mongo_disposable",
+  "replica_set": "esPayerFix",
+  "existing_27017_not_modified": true,
+  "pid": 67243,
+  "test_exit_code": 0,
+  "own_process_stopped": true,
+  "mongo_exit_code": 0
+}

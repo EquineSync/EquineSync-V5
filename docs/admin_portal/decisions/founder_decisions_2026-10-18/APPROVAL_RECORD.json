@@ -1,0 +1,48 @@
+{
+  "record_date": "2026-10-18",
+  "date_context": "America/Chicago; no exact approval time asserted",
+  "approval_source": "Founder message in this conversation",
+  "approval_message_verbatim": "Founder decisions approved. Redraft as approved to share with Claude",
+  "support_message_verbatim": "Founder only at this time",
+  "prior_source_snapshot": {
+    "head": "8cb55cd4e5708449669a081ec59c133d6befb643",
+    "base": "d93b6448bfac8cf84a5bf74ae2d78936a88944ed",
+    "current_runtime_reverification_claimed": false
+  },
+  "approved_by_reference_sources": [
+    {
+      "filename": "EquineSync_Founder_Decision_Recommendations_2026-10-18.md",
+      "sha256": "0855fa9ae25e622b578fc40e45fbb3e809de9d7915e49859cbb6da630b34d450"
+    },
+    {
+      "filename": "EquineSync_Founder_Decision_Proposal_Pack_2026-10-18.zip",
+      "sha256": "9e9696712b93790a81958d2b0b4322f163f98090b137c68c949c52b2fbbd8257"
+    }
+  ],
+  "statuses": {
+    "D-01": "APPROVED_WITH_AMENDMENTS",
+    "D-01b": "APPROVED_DEFERRAL",
+    "D-01c": "APPROVED_WITH_AMENDMENTS_PLANNING_ONLY",
+    "D-02": "APPROVED_WITH_LIMITS",
+    "D-04": "APPROVED_INITIAL_POLICY",
+    "D-05": "APPROVED_PROCEDURE_DESIGN",
+    "D-09": "PARTIALLY_RESOLVED_STAFFING_APPROVED_COVERAGE_OPEN",
+    "D-14": "APPROVED_PACKET_ASSIGNMENT",
+    "D-08_ADDENDUM": "APPROVED_77_AUDIT_CLASSES_IMPLEMENTATION_POLICY"
+  },
+  "already_recorded_decisions_preserved": [
+    "D-03",
+    "D-06",
+    "D-08"
+  ],
+  "outside_router_followups": {
+    "count": 5,
+    "included_in_77": false,
+    "separate_scoped_packets_required": true,
+    "protective_create_domain_failure_policy_open": true
+  },
+  "scope": "Policy approval and implementation planning within the full approved record; not blanket live execution or packet/gate acceptance.",
+  "repository_records_updated_by_this_conversion": false,
+  "application_files_changed": false,
+  "editorial_conversion": "Changed approval framing, headings, class/status labels and recording instructions. Preserved policy body, 77 class assignments/rationales/source references and five outside-route follow-up boundaries."
+}

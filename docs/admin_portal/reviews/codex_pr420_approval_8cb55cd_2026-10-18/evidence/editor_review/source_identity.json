@@ -1,0 +1,30 @@
+{
+  "old_base": "d9b00bf39f48f499bfff5544c597d6c385a0a635",
+  "old_head": "b13a08bd6c34b803526f643dd299df1834448031",
+  "base": "d93b6448bfac8cf84a5bf74ae2d78936a88944ed",
+  "head": "8cb55cd4e5708449669a081ec59c133d6befb643",
+  "head_tree": "31a89aacd124aacede5854f84e84a08a7df837df",
+  "previously_tested_preview_tree": "579e110e015277c6a331cf63eee64c9bea78d110",
+  "path": "backend/core/editor_commands.py",
+  "merge_base": "d93b6448bfac8cf84a5bf74ae2d78936a88944ed",
+  "authored_overlaps_with_new_main": [
+    "backend/core/editor_commands.py"
+  ],
+  "blob_sha256": {
+    "old_base": "235ce57fae938beabef6d6077f55af8f0a3a895ec83fd533c102ced18dfe7289",
+    "old_head": "89416fc52bec7e60049a369aa701d1811a2cd25006b437a1ce9c9d15c782ceeb",
+    "base": "510b1f4ecd26375f475ab88847b18d712c4b6b097632bbea32db03dc159c0850",
+    "head": "19e4f3ddeeac955d0c4b39e273d086f2caab8055be06ccfacd9f616af3e69b50",
+    "preview": "89416fc52bec7e60049a369aa701d1811a2cd25006b437a1ce9c9d15c782ceeb"
+  },
+  "prior_pr_patch_id": "101f7026ada84053da555dd1c5badda7816091a5",
+  "current_pr_patch_id": "101f7026ada84053da555dd1c5badda7816091a5",
+  "pr_patch_identical": true,
+  "main_patch_id": "37f21bdd5edc9068dd4a5254099cb42dfb493606",
+  "replayed_main_patch_id": "37f21bdd5edc9068dd4a5254099cb42dfb493606",
+  "main_patch_identical": true,
+  "independent_merge_file_exit": 0,
+  "independent_three_way_merge_equals_head": true,
+  "old_head_equals_previous_preview_editor_blob": true,
+  "application_tests_run_by_this_subreview": false
+}

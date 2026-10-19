@@ -1,0 +1,7 @@
+Read-only GitHub CLI retrieval on 18 October 2026 America/Chicago.
+Run: 39182192356
+Head: 8cb55cd4e5708449669a081ec59c133d6befb643
+Job: 117837107049 (Backend known-failure non-regression gate)
+Command: gh run view 39182192356 --repo rianray2012-coder/EquineSync-V5 --job 117837107049 --log
+Filtered raw pytest summary:
+2026-10-19T01:00:50.0043294Z 4619 passed, 1327 deselected, 4 warnings in 656.65s (0:10:56)

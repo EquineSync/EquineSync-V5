@@ -1,0 +1,12 @@
+{
+  "head": "8cb55cd4e5708449669a081ec59c133d6befb643",
+  "files_equal_git": {
+    "backend/core/editor_commands.py": true,
+    "backend/core/admin_editor_commands.py": true,
+    "backend/core/audit.py": true,
+    "backend/core/audit_route.py": true,
+    "backend/core/audit_policy.py": true,
+    "frontend/src/hooks/useRegisteredEditor.js": true,
+    "frontend/src/pages/admin/AdminLayout.jsx": true
+  }
+}
