@@ -53,9 +53,10 @@ export default function ResetPassword() {
     } catch (err) {
       if (!current()) return;
       const responseStatus = err?.response?.status;
-      if (responseStatus === 400 || responseStatus === 422) {
+      if (responseStatus === 400 || responseStatus === 422 || responseStatus === 429) {
         const detail = err?.response?.data?.detail;
-        setError(typeof detail === "string" ? detail : "Review this reset link and password before continuing.");
+        setError(responseStatus === 429 ? "Too many reset attempts. Wait a moment, then try again."
+          : typeof detail === "string" ? detail : "Review this reset link and password before continuing.");
         setStatus("error");
         setSubmitting(false);
         dispatching.current = null;

@@ -65,6 +65,24 @@ test("definite rejection reports only safe string detail with no success", async
   await waitFor(() => expect(screen.getByTestId("reset-submit")).toBeEnabled());
 });
 
+test("rate-limit refusal preserves input and permits only a deliberate retry", async () => {
+  api.post.mockRejectedValueOnce({ response: { status: 429, data: { detail: "untrusted provider detail" } } }); open();
+  fireEvent.submit(screen.getByTestId("reset-form"));
+  expect(await screen.findByTestId("reset-error")).toHaveTextContent("Too many reset attempts. Wait a moment, then try again.");
+  expect(screen.getByTestId("reset-error")).not.toHaveTextContent("could not be confirmed");
+  expect(screen.getByTestId("reset-error")).not.toHaveTextContent("untrusted provider detail");
+  expect(screen.queryByTestId("reset-success")).not.toBeInTheDocument();
+  expect(screen.getByTestId("reset-password-input")).toHaveValue("synthetic-new-password");
+  expect(screen.getByTestId("reset-confirm-input")).toHaveValue("synthetic-new-password");
+  await waitFor(() => expect(screen.getByTestId("reset-submit")).toBeEnabled());
+  expect(api.post).toHaveBeenCalledTimes(1);
+  api.post.mockResolvedValueOnce({ data: { ok: true } });
+  fireEvent.submit(screen.getByTestId("reset-form"));
+  expect(await screen.findByTestId("reset-success")).toBeInTheDocument();
+  expect(api.post).toHaveBeenCalledTimes(2);
+  expect(api.post.mock.calls[1]).toEqual(api.post.mock.calls[0]);
+});
+
 test("an old link response cannot claim completion for a newly opened link or auto-submit it", async () => {
   let finish;
   api.post.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })); open();
