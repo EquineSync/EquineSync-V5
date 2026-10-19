@@ -30,7 +30,7 @@ test("facility disciplines remain raw and restore without saving", async () => {
 });
 test("invalid CRUD number remains raw and cannot become zero or NaN", async () => {
   render(<CrudStep kind="inventory" onAnyChange={jest.fn()} />); change("inventory-name", "Hay"); change("inventory-category", "hay"); change("inventory-quantity", "1e-"); expect(draft("onboarding_crud").value.form.quantity).toBe("1e-");
-  fireEvent.click(screen.getByTestId("inventory-add")); await screen.findByText("On hand must be a number"); expect(api.post).not.toHaveBeenCalled(); expect(screen.getByTestId("inventory-quantity")).toHaveValue("1e-");
+  fireEvent.click(screen.getByTestId("inventory-add")); await screen.findByText("On hand must be a finite decimal number or left unknown."); expect(api.post).not.toHaveBeenCalled(); expect(screen.getByTestId("inventory-quantity")).toHaveValue("1e-");
 });
 test("roster read failure is not presented as an empty roster or working waiver consent", async () => {
   api.get.mockRejectedValue(new Error("Denied")); render(<OwnersStep onAnyChange={jest.fn()} />); await screen.findByText("The current roster could not be loaded."); expect(screen.queryByText("No records yet.")).not.toBeInTheDocument(); expect(screen.queryByText("Liability waiver signed")).not.toBeInTheDocument();

@@ -12,7 +12,7 @@ async function show(data) {
   render(<MemoryRouter><Inventory /></MemoryRouter>);
   return within(await screen.findByTestId("inventory-row-item-1"));
 }
-test.each([["missing", {}], ["null", { quantity: null }], ["empty", { quantity: "" }], ["whitespace", { quantity: " " }], ["invalid", { quantity: "unknown" }], ["boolean", { quantity: false }], ["array", { quantity: [] }]])("%s current quantity remains unknown without a low-stock claim", async (_label, data) => {
+test.each([["missing", {}], ["null", { quantity: null }], ["empty", { quantity: "" }], ["whitespace", { quantity: " " }], ["invalid", { quantity: "unknown" }], ["boolean", { quantity: false }], ["array", { quantity: [] }], ["hex", { quantity: "0x10" }], ["binary", { quantity: "0b10" }], ["octal", { quantity: "0o10" }], ["underscore", { quantity: "1_000" }], ["unicode digits", { quantity: "١٢" }]])("%s current quantity remains unknown without a low-stock claim", async (_label, data) => {
   const row = await show({ low_stock: true, reorder_at: 3, ...data });
   expect(row.getByText("Unknown", { exact: true })).toBeInTheDocument();
   expect(row.queryByText("low stock", { exact: true })).not.toBeInTheDocument();

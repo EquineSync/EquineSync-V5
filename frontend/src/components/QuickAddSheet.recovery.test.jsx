@@ -2,6 +2,7 @@ import React from "react";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import QuickAddSheet from "./QuickAddSheet";
 import { api } from "../lib/api";
+import { parseStockQuantityInput } from "../lib/inventoryStock";
 const mockPreserve = jest.fn(), mockUpdate = jest.fn(), mockComplete = jest.fn();
 let mockOptions;
 jest.mock("../lib/api", () => ({ api: { post: jest.fn(), get:jest.fn() } }));
@@ -76,4 +77,23 @@ test('submitted input is frozen while a response is pending and while its outcom
   await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(1));expect(screen.getByLabelText('Name')).toBeDisabled();
   await import('@testing-library/react').then(({act})=>act(async()=>reject(new Error('response lost'))));
   await screen.findByTestId('owners-add-error');expect(screen.getByLabelText('Name')).toBeDisabled();expect(screen.getByLabelText('Name')).toHaveValue('Private name');
+});
+
+
+test.each(["0x10", "0b10", "0o10", "1_000"])("inventory raw %s is retained and blocked before numeric conversion", async value => {
+  render(<QuickAddSheet {...props} endpoint="/inventory" fields={[{ key: "quantity", label: "On hand", type: "number", parseNumber: parseStockQuantityInput }]} />);
+  fireEvent.change(screen.getByLabelText("On hand"), { target: { value } });
+  fireEvent.click(screen.getByText("Add"));
+  expect(await screen.findByText(/finite decimal number/)).toBeInTheDocument();
+  expect(screen.getByLabelText("On hand")).toHaveValue(value);
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test.each([["", null], ["0", 0], ["1e2", 100]])("inventory input %s keeps its explicit stock meaning in the submitted command", async (value, expected) => {
+  api.post.mockResolvedValue({ data: { id: "stock-1" } });
+  render(<QuickAddSheet {...props} endpoint="/inventory" fields={[{ key: "quantity", label: "On hand", type: "number", parseNumber: parseStockQuantityInput }]} />);
+  if (value) fireEvent.change(screen.getByLabelText("On hand"), { target: { value } });
+  fireEvent.click(screen.getByText("Add"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(api.post.mock.calls[0][1].quantity).toBe(expected);
 });

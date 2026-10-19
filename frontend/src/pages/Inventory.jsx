@@ -5,14 +5,14 @@ import { api, fmtQuantity } from "../lib/api";
 import { Card, PageHeader, StatusPill, Empty } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 import SoftWarning from "../components/SoftWarning";
-import { hasKnownStockQuantity, stockQuantityParts, hasLowStockEvidence } from "../lib/inventoryStock";
+import { hasKnownStockQuantity, stockQuantityParts, hasLowStockEvidence, parseStockQuantityInput } from "../lib/inventoryStock";
 
 const CATEGORIES = ["grain", "hay", "bedding", "supplements", "medical", "blankets", "tack", "other"];
 
 const ADD_FIELDS = [
   { key: "category", label: "Category", kind: "select", opts: CATEGORIES, required: true },
   { key: "name", label: "Item", placeholder: "Feed or supplement name", required: true, full: true },
-  { key: "quantity", label: "On hand", type: "number", placeholder: "Quantity" },
+  { key: "quantity", label: "On hand", type: "number", placeholder: "Quantity", parseNumber: parseStockQuantityInput },
   { key: "unit", label: "Unit", placeholder: "lbs / bales / count" },
   { key: "reorder_at", label: "Reorder at", type: "number", placeholder: "Reorder quantity" },
   { key: "vendor", label: "Vendor", placeholder: "Vendor name" },
