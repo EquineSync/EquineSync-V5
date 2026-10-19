@@ -1,0 +1,18 @@
+audit.record_required failed (fail-closed) action=admin.user.suspend
+Traceback (most recent call last):
+  File "/tmp/equinesync-pr420-1a48bc3/source/backend/core/audit.py", line 315, in record_required
+    result = await (_db if _db is not None else db).audit_log.insert_one(entry)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/equinesync-pr420-1a48bc3/evidence/ui/repro_confirmed_missing_audit_receipt.py", line 18, in insert_one
+    raise RuntimeError('synthetic outcome-store failure')
+RuntimeError: synthetic outcome-store failure
+audit outcome row lost (action already performed) action=admin.user.suspend action_id=4dcfeaaef87c4f63b8f97897ba8efaf8
+audit.record_required failed (fail-closed) action=admin.facility.disabled
+Traceback (most recent call last):
+  File "/tmp/equinesync-pr420-1a48bc3/source/backend/core/audit.py", line 315, in record_required
+    result = await (_db if _db is not None else db).audit_log.insert_one(entry)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/equinesync-pr420-1a48bc3/evidence/ui/repro_confirmed_missing_audit_receipt.py", line 18, in insert_one
+    raise RuntimeError('synthetic outcome-store failure')
+RuntimeError: synthetic outcome-store failure
+audit outcome row lost (action already performed) action=admin.facility.disabled action_id=a48dd29ef33c4b8cb79ead9f2cacd128

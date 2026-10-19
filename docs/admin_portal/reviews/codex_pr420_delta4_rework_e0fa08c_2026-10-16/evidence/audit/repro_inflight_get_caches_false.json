@@ -1,0 +1,78 @@
+[
+  {
+    "scenario": "attempt",
+    "paused_before_outcome_insert_state": "intent",
+    "declared_summary": {
+      "audit_action_id": "8f37700ef8d14d14920aa7b3b75e413d",
+      "audit_outcome_recorded": null
+    },
+    "early_GET_summary": {
+      "audit_action_id": "8f37700ef8d14d14920aa7b3b75e413d",
+      "audit_outcome_recorded": false
+    },
+    "direct_response_recorded": true,
+    "outcome_row_confirmed_in_store": true,
+    "final_summary_write_dropped": {
+      "audit_action_id": "8f37700ef8d14d14920aa7b3b75e413d",
+      "audit_intent_recorded": true,
+      "audit_outcome": "success",
+      "audit_outcome_recorded": true,
+      "operation_id": "inflight-get-attempt"
+    },
+    "later_GET_summaries": [
+      {
+        "audit_action_id": "8f37700ef8d14d14920aa7b3b75e413d",
+        "audit_outcome_recorded": false
+      },
+      {
+        "audit_action_id": "8f37700ef8d14d14920aa7b3b75e413d",
+        "audit_outcome_recorded": false
+      }
+    ],
+    "later_GET_audit_reads": 0,
+    "replay_summary": {
+      "audit_action_id": "8f37700ef8d14d14920aa7b3b75e413d",
+      "audit_outcome_recorded": false
+    },
+    "stored_state": "succeeded",
+    "provider_calls": 1
+  },
+  {
+    "scenario": "reconcile",
+    "paused_before_outcome_insert_state": "succeeded",
+    "declared_summary": {
+      "audit_action_id": "96f2c1cb9f9641faa8ba33b2987928f4",
+      "audit_outcome_recorded": null
+    },
+    "early_GET_summary": {
+      "audit_action_id": "96f2c1cb9f9641faa8ba33b2987928f4",
+      "audit_outcome_recorded": false
+    },
+    "direct_response_recorded": true,
+    "outcome_row_confirmed_in_store": true,
+    "final_summary_write_dropped": {
+      "audit_action_id": "96f2c1cb9f9641faa8ba33b2987928f4",
+      "audit_intent_recorded": true,
+      "audit_outcome": "success",
+      "audit_outcome_recorded": true,
+      "operation_id": "inflight-get-reconcile"
+    },
+    "later_GET_summaries": [
+      {
+        "audit_action_id": "96f2c1cb9f9641faa8ba33b2987928f4",
+        "audit_outcome_recorded": false
+      },
+      {
+        "audit_action_id": "96f2c1cb9f9641faa8ba33b2987928f4",
+        "audit_outcome_recorded": false
+      }
+    ],
+    "later_GET_audit_reads": 0,
+    "replay_summary": {
+      "audit_action_id": "96f2c1cb9f9641faa8ba33b2987928f4",
+      "audit_outcome_recorded": false
+    },
+    "stored_state": "succeeded",
+    "provider_calls": 1
+  }
+]

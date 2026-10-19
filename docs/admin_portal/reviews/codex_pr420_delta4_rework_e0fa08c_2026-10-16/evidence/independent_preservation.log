@@ -1,0 +1,40 @@
+........                                                                 [100%]
+=============================== warnings summary ===============================
+../../../../Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12: PendingDeprecationWarning: Please use `import python_multipart` instead.
+    import multipart
+
+../../../../tmp/equinesync-pr420-e0fa08c/source/backend/tests/test_admin_audit_durability_p01e.py:864
+  /tmp/equinesync-pr420-e0fa08c/source/backend/tests/test_admin_audit_durability_p01e.py:864: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+../../../../tmp/equinesync-pr420-e0fa08c/source/backend/tests/test_admin_audit_durability_p01e.py:967
+  /tmp/equinesync-pr420-e0fa08c/source/backend/tests/test_admin_audit_durability_p01e.py:967: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+../../../../tmp/equinesync-pr420-e0fa08c/source/backend/tests/test_admin_audit_durability_p01e.py:1017
+  /tmp/equinesync-pr420-e0fa08c/source/backend/tests/test_admin_audit_durability_p01e.py:1017: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+../../../../tmp/equinesync-pr420-e0fa08c/source/backend/tests/test_admin_audit_durability_p01e.py:1240
+  /tmp/equinesync-pr420-e0fa08c/source/backend/tests/test_admin_audit_durability_p01e.py:1240: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+../../../../tmp/equinesync-pr420-e0fa08c/source/backend/tests/test_admin_audit_durability_p01e.py:1294
+  /tmp/equinesync-pr420-e0fa08c/source/backend/tests/test_admin_audit_durability_p01e.py:1294: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+../../../../tmp/equinesync-pr420-e0fa08c/source/backend/tests/test_admin_audit_durability_p01e.py:1352
+  /tmp/equinesync-pr420-e0fa08c/source/backend/tests/test_admin_audit_durability_p01e.py:1352: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+../../../../tmp/equinesync-pr420-e0fa08c/source/backend/tests/test_admin_audit_durability_p01e.py:1618
+  /tmp/equinesync-pr420-e0fa08c/source/backend/tests/test_admin_audit_durability_p01e.py:1618: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+../../../../tmp/equinesync-pr420-e0fa08c/source/backend/tests/test_admin_audit_durability_p01e.py:1678
+  /tmp/equinesync-pr420-e0fa08c/source/backend/tests/test_admin_audit_durability_p01e.py:1678: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+8 passed, 9 warnings in 3.58s

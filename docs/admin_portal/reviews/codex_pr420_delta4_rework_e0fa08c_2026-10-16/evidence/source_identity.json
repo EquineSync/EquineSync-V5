@@ -1,0 +1,79 @@
+{
+  "head": "e0fa08c6a7e9abd6818849f9d2fae26c36cd2d2a",
+  "base": "799ad7ee747024ecc43840abfb7991921e7324f1",
+  "previous_reviewed_head_rebased": "3bdaec115b78f4906b18f3c965f0834a3a285fde",
+  "head_tree": "0105d9514700e5575c6379c54b05e903212525c2",
+  "base_tree": "8bc225c991dc5bd7a6ca3e453a7f9024100b8879",
+  "captured_utc": "2026-10-17T03:46:46.901941+00:00",
+  "authored_files": [
+    "backend/core/audit.py",
+    "backend/core/operations.py",
+    "backend/routes/admin_billing_actions.py",
+    "backend/tests/test_admin_audit_durability_p01e.py",
+    "backend/tests/test_refund_void_credit_authority.py",
+    "docs/admin_portal/APG_BACKLOG.csv",
+    "docs/admin_portal/HANDOFF.md",
+    "docs/admin_portal/PACKET_P01-E_ADM-005.md",
+    "docs/admin_portal/evidence/P01-E/P01-E_BUILD_RECORD_2026-10-15.md",
+    "scripts/check_brand_spelling.py",
+    "scripts/tests/test_brand_spelling.py"
+  ],
+  "snapshot_files": [
+    {
+      "path": "backend/core/audit.py",
+      "sha256": "279ed1f02573776fe1ecda4fdb6847353769b25b69e0d08e20ae47b44d464100",
+      "matches_git_head": true
+    },
+    {
+      "path": "backend/core/operations.py",
+      "sha256": "6853922386c6d5374103eed6a0b3608e9d9283fe8f04e6f1320d62a0ffc6666b",
+      "matches_git_head": true
+    },
+    {
+      "path": "backend/routes/admin_billing_actions.py",
+      "sha256": "4915ddb36775845be3470c3d3a2cf70ab8a3f8456e6f27d4ba494ecaafee31b8",
+      "matches_git_head": true
+    },
+    {
+      "path": "backend/tests/test_admin_audit_durability_p01e.py",
+      "sha256": "de49ed7746f563112f4183d98e7de942ad66c6882359c8a65816d5d3ed442a61",
+      "matches_git_head": true
+    },
+    {
+      "path": "backend/tests/test_refund_void_credit_authority.py",
+      "sha256": "237f4f2651a2ce31057c94b218313e9eebfcbe1865b17554d41f269e6b698c89",
+      "matches_git_head": true
+    },
+    {
+      "path": "docs/admin_portal/APG_BACKLOG.csv",
+      "sha256": "4d41a7100c58072463455e3fd409c578bcde9e3046a333e9de882d66b10be1da",
+      "matches_git_head": true
+    },
+    {
+      "path": "docs/admin_portal/HANDOFF.md",
+      "sha256": "e591c6b77195cc3212a0d95b79c4ce1c5a61168405751916b9d10aa346ba4bb6",
+      "matches_git_head": true
+    },
+    {
+      "path": "docs/admin_portal/PACKET_P01-E_ADM-005.md",
+      "sha256": "77f20e7500b9e30f9f7652d33aea40f5455c4953c7559fcfe102cd30102ef8d9",
+      "matches_git_head": true
+    },
+    {
+      "path": "docs/admin_portal/evidence/P01-E/P01-E_BUILD_RECORD_2026-10-15.md",
+      "sha256": "ad663210c471c1f7b290d1bb29ea504777df7f1384262f331ba1741dd51bc1fb",
+      "matches_git_head": true
+    },
+    {
+      "path": "scripts/check_brand_spelling.py",
+      "sha256": "28cf7d4ad18ee6fc4067ac7e2c26cd057498c8ccfc7dd976157d9f6ab55999ad",
+      "matches_git_head": true
+    },
+    {
+      "path": "scripts/tests/test_brand_spelling.py",
+      "sha256": "40d54b42b6a260f171fa7567a988252758f62f786b3d44e94106491d7ed31268",
+      "matches_git_head": true
+    }
+  ],
+  "builder_worktree_tracked_status": ""
+}

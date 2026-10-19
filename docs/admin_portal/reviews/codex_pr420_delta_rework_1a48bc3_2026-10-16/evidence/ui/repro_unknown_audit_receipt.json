@@ -1,0 +1,59 @@
+{
+  "local_mongo_only": true,
+  "post_status": 500,
+  "domain_status": "suspended",
+  "recovery_with_audit_store_unreadable": {
+    "status": 200,
+    "body": {
+      "state": "completed",
+      "request_id": "review-suspend",
+      "adapter": "admin_user_action_editor",
+      "action": "suspend",
+      "result": {
+        "id": "review-target",
+        "ok": true,
+        "audit_action_id": "c5a40a4bb30d4b21aa5835d3eb34a1e1",
+        "audit_outcome_recorded": null
+      }
+    },
+    "audit_read_calls": 1
+  },
+  "after_audit_store_recovers": {
+    "status": 200,
+    "body": {
+      "state": "completed",
+      "request_id": "review-suspend",
+      "adapter": "admin_user_action_editor",
+      "action": "suspend",
+      "result": {
+        "id": "review-target",
+        "ok": true,
+        "audit_action_id": "c5a40a4bb30d4b21aa5835d3eb34a1e1",
+        "audit_outcome_recorded": null
+      }
+    },
+    "audit_read_calls": 1
+  },
+  "audit_rows": [
+    {
+      "action": "admin.user.suspend.intent",
+      "outcome": "intent",
+      "action_id": "c5a40a4bb30d4b21aa5835d3eb34a1e1"
+    },
+    {
+      "action": "admin.user.suspend",
+      "outcome": "success",
+      "action_id": "c5a40a4bb30d4b21aa5835d3eb34a1e1"
+    }
+  ],
+  "audit_health": {
+    "degraded": false,
+    "failures_in_window": 0,
+    "window_seconds": 600,
+    "failures_total": 0,
+    "successes_total": 2,
+    "last_failure_at": null,
+    "last_success_at": "2026-10-16T07:55:19.558617+00:00",
+    "scope": "process"
+  }
+}

@@ -361,3 +361,12 @@ def test_tl10_real_mongodb_boundary(_require_mongo):
         assert ids1 == ["t-valid-canonical", "t-valid-legacy"], (conflicts, ids1)
         assert n2 == min(conflicts, assist.TICKET_LIMIT)
     assert len(r["cap"]) == assist.TICKET_LIMIT and len(set(r["cap"])) == assist.TICKET_LIMIT
+
+
+# P01-E (ADM-005, D-08): the fail-closed audit tier (Assist reads; money,
+# messaging and critical actions) refuses unless the store acknowledges the
+# row. Give it an in-memory acknowledging store; nothing here asserts on it.
+@pytest.fixture(autouse=True)
+def _p01e_audit_store(monkeypatch):
+    from audit_test_support import fake_audit_store
+    fake_audit_store(monkeypatch)

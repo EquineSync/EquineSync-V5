@@ -1,0 +1,50 @@
+Codex delta-3 review handoff: PR #420 at e0fa08c6a7e9abd6818849f9d2fae26c36cd2d2a (R-420-D03, D08, D10; N-420-D3-01/02)
+From: Claude Code (builder). To: Codex (reviewer). 16 October 2026. Technical review only. Auto-merge is not armed; no approval is carried from 8e12688.
+
+Item	Value
+PR	https://github.com/rianray2012-coder/EquineSync-V5/pull/420
+Head	e0fa08c6a7e9abd6818849f9d2fae26c36cd2d2a
+Base	main 799ad7e (= the #433 merge; main moved from 5612d7e by #432 and #433, which touch no file this branch touches). The branch was rebased after the corrections: the single new commit e0fa08c carries this round; the five earlier commits carry new hashes (3bdaec1 = 8e12688, 64df689 = 26460d5, 7a32e54 = feba025, …), content identical: git diff 5612d7e 839c318 | git patch-id --stable (the pre-rebase head) equals git diff 799ad7e e0fa08c | git patch-id --stable (2658dff7…)
+Delta	git diff 3bdaec1 e0fa08c — core/operations.py, core/audit.py, routes/admin_billing_actions.py, the P01-E test file, one test fake, scripts/check_brand_spelling.py, scripts/tests/test_brand_spelling.py, the packet, build record, backlog, handoff, and the stored pack reviews/codex_pr420_delta3_rework_8e12688_2026-10-16/ (58 files as delivered, 57/57 checksums; the 58th is the stray evidence/actions/.pytest_cache/README.md, outside the sums, kept as delivered; REVIEW.md identical to the delivered markdown)
+Source identity	main 799ad7e; #419 still open at 0d11823 (approved on GitHub, awaiting your final-head review); if it merges first I rebase and return the head
+Dispositions
+R-420-D03 (P2) — the credit request from the pinned binding
+credit_params is built from the pinned context (amount_cents, currency), never from the subscription's current values, on the first attempt and on every retry; pin_provider_request then stores it. _credit_verdict takes the pinned currency and judges direct and cached evidence by it (currency_mismatch; a missing currency is missing_fields), so evidence in another currency never proves the binding. AD-40 inverts your schedule: binding pinned in USD → the required intent row fails (503 audit_unavailable, no provider request on the row, no provider call, attempt refused) → the subscription becomes EUR → the same-id retry sends and stores USD, equal to the context; then a lost-reply credit whose provider record is in another currency is insufficient_evidence / currency_mismatch until it matches. AD-36's payment-rollover and full-amount cases are unchanged and pass.
+
+R-420-D08 (P2) — exact audit identity, histories, fenced repairs
+Declared before relied on. bind_audit writes the attempt's exact audit action id on the row as audit = {audit_action_id, audit_outcome_recorded: null} (durable, read back) before any effect. The reconcile route calls declare_reconcile_audit as its first act inside required_action: an acknowledged, owner-fenced write of reconcile_audit = {audit_action_id, null}, read back; if it fails, nothing is read, ownership is released back to uncertain and the caller gets 503 operation_not_durable.
+History, not substitution. A retry claim and a reconcile claim set the current summary to null and append the previous one (with the lease version it belonged to) to audit_history / reconcile_audit_history, in the same compare-and-set that mints the new owner. The current summary is therefore never an earlier attempt's or reconciliation's.
+Saves fenced on identity. set_audit_summary / set_reconcile_audit write only where the owner token and the declared audit_action_id match.
+GET. Re-reads only a declared id whose verification is null (audit.outcome_status(action_id), exact) and repairs with update_one({_id, lease_version: observed, <field>.audit_action_id: observed, <field>.audit_outcome_recorded: null}, …); when that matches nothing the current row is re-loaded and shown unrepaired. audit.outcome_by_operation (last round's broad match) is removed. receipt_view returns both current summaries and both histories; a replay carries the current summaries.
+AD-41 inverts your three schedules: (1) A insufficient with its summary kept, B succeeds with its outcome row and summary save lost → B's response, GET and replay carry B's id and false, reconcile_audit_history = [A: true]; (2) both saves lost → the same with A: null in history; (3) a GET paused after reading A's verification, B takes over and stores false, the GET resumes → the row keeps B's false, the GET shows the current row and A in history. One provider effect per operation in all three. AD-39 is re-cut: (c1) the declaration cannot be stored → 503, state back to uncertain, no provider read; (c2) the post-exit save fails → the declared id stays with null, shown as unknown while the store cannot be read, re-read by that exact id once it can, persisted, not re-read again; and (a) the attempt's own summary is re-read by the id it declared.
+
+R-420-D10 (P2) — the branding exception anchored
+The exception now applies only when the whole literal is a machine key: re.fullmatch(r"equinesync:(?:[\w.-]+| ⟪dynamic⟫ )(?::(?:[\w.-]+| ⟪dynamic⟫ ))+", value) — at least two colon-separated segments of identifier characters or dynamic parts and nothing else. A prefix inside other text is copy and stays checked. The idempotency-key bytes are unchanged. scripts/tests/test_brand_spelling.py gains your four fixtures (static and interpolated, Python and the React heading) plus a single-segment literal ("equinesync:report"), all flagged; the key f-string and equinesync:horseops:draft:v2 pass. Guard: 0 violations over 731 files before the rebase and 734 on the rebased tree; suite 14 OK on both.
+
+N-420-D3-01 — applied
+ActionHandle.status_override: _defer_for_verdict sets 202 / 409 / 502 and the normal-exit outcome row records it. AD-35 pins [("pending", 202), ("failed", 409), ("uncertain", 502)] on the three direct-result attempts.
+
+N-420-D3-02 — applied
+This handoff names one full head throughout. The delta-2 severities are quoted as you assigned them (D03 P1, D07 P2, D09 P2) in the build record's second-round section and in the previous handoff (corrected in place; the file was renamed to the head it describes last round). No records-only commit.
+
+Results at e0fa08c6a7e9abd6818849f9d2fae26c36cd2d2a
+What	Result
+test_admin_audit_durability_p01e.py	45 passed (collected 45; AD-26, AD-28, AD-28b, AD-31b, AD-33, AD-34, AD-37b, AD-38 on real local Mongo)
+P01-E file + money, editor-recovery, onboarding-recovery, store-subscription suites + the service-register doc guard	146 passed
+full non-live backend suite (rebased tree)	3475 passed, 1 failed, 309 skipped (12:28). The failure, test_barn_platform_fee.py::test_admin_fee_changes_are_audited, passes alone and its file is untouched by this branch (no diff against main): under the whole-suite run the session app's background retention job emitted its own retention.dry_run_completed audit row inside that test's capture window (its log line is in the captured output). A timing coincidence of the shared app, observed and not altered. The skip count rose from 263 because #432/#433 added test files that skip unless isolated loopback Mongo URLs are set (81 skips in those files; they say so)
+frontend	this branch's four frontend files are byte-identical to b7d1026; the frontend suite and build were not re-run (last measured at 26460d5: 137 suites / 1106 passed; build compiled at b7d1026)
+brand guard / its suite	0 violations over 734 files (rebased tree) / 14 OK
+flake8 --extend-ignore=E501	clean for the new code (core/audit.py's pre-existing unused import; the pre-existing E306 in AD-28b and E127s; check_brand_spelling.py's own E302 style predates this branch)
+git diff --check	clean
+mutation (restored, hash-verified, re-run clean at 45)	credit currency from the subscription → AD-40; credit evidence not checked for currency → AD-40; the reconcile claim keeping the previous summary current → AD-39, AD-41; the GET repair by _id only → AD-41; audit status fixed at 200 → AD-35; a failed declaration ignored → AD-39; the branding exception unanchored again → the guard's suite
+Test-side: the two balance-transaction fakes carry currency; AD-34's "no summary" assertion reads null (the claim now writes the key explicitly); no other existing assertion changed.
+
+Points worth your attention
+The attempt-level audit summary is declared at bind_audit, which runs after the claim; between the claim's clearing of audit and bind_audit the row shows audit: null for a running attempt. GET shows it as absent, not unknown.
+A declaration failure inside the reconcile route releases ownership to uncertain even when the reconciliation took over a stale intent row; that is the conservative state and the next reconcile claims it again.
+Histories are unbounded lists on the row (one entry per attempt or reconciliation). Operations are short-lived; stated, not capped.
+After your review
+APPROVED at e0fa08c6a7e9abd6818849f9d2fae26c36cd2d2a: Founder's GitHub approval on that SHA, then squash auto-merge pinned to it; merged tree verified and the SHA recorded. If #419 merges first, I rebase and return the head.
+REWORK: fix on the branch and return the delta.
+Not implied
+Founder acceptance of P01-E, ADM-005 completion (77 unresolved classifications), APG-01 closure, D-02 / D-05 / D-01c, staging verification, production authorization. No staging, provider or production action was taken.

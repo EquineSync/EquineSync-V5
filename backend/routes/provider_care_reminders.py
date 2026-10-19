@@ -26,6 +26,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import audit
+from core.audit_route import AuditedRoute, remember_user
 from core import provider_care_reminders as pcr
 from core.minor_communication import resolve_delivery_recipients
 from core.permissions import has_platform_role
@@ -68,7 +69,9 @@ def _day(value: Optional[str], field: str) -> Optional[date]:
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
-    router = APIRouter(tags=["provider-care-reminders"])
+    # P01-E (D-08, F-06-4): 403s leave an awaited permission.denied row.
+    get_current_user = remember_user(get_current_user)
+    router = APIRouter(tags=["provider-care-reminders"], route_class=AuditedRoute)
 
     async def _gate(user, request: Request, resource_id: Optional[str] = None):
         if not is_provider_user(user):
@@ -222,9 +225,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def run_now(request: Request, user=Depends(get_current_user)):
         if not has_platform_role(user, "super_admin", "platform_admin", "billing_admin", "ops_admin"):
             raise HTTPException(403, "Platform authority required.")
-        result = await pcr.run_reminder_pass(db, deliver=_deliver)
-        await audit.record(action="admin.care_reminders.run", user=user, request=request, resource_type="provider_care_schedule", resource_id="pass", metadata=result)
-        return result
+        # P01-E (D-08): messaging. Intent before the pass; outcome carries the counts.
+        async with audit.required_action(
+            action="admin.care_reminders.run", user=user, request=request,
+            resource_type="provider_care_schedule", resource_id="pass", metadata={},
+        ) as act:
+            act.external_started()
+            result = await pcr.run_reminder_pass(db, deliver=_deliver)
+            act.note(**(result if isinstance(result, dict) else {}))
+        return {**result, **act.summary()}
 
     router.deliver = _deliver  # for the lifespan loop
     from core.provider_editor_commands import register_create

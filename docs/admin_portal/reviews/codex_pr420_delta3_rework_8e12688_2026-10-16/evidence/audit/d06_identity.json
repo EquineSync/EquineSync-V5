@@ -1,0 +1,32 @@
+[
+  {
+    "path": "frontend/src/hooks/useRegisteredEditor.js",
+    "unchanged": true,
+    "sha256": "8e802fc47dc865fa337a363734756915b7090e8470dcafeaab69d54df80b0651"
+  },
+  {
+    "path": "frontend/src/hooks/useRegisteredEditor.audit.test.jsx",
+    "unchanged": true,
+    "sha256": "e3afe87c56bdbfae0cf3a494a7d3d5e54e1b9a8700806ce05df2b14e6d9ad979"
+  },
+  {
+    "path": "frontend/src/pages/admin/AdminLayout.jsx",
+    "unchanged": true,
+    "sha256": "8498b3a489cc6b9df04f848eec6110dacff00aa44e47bb30e691745e6d1ae661"
+  },
+  {
+    "path": "frontend/src/pages/admin/AdminLayout.auditDegraded.test.jsx",
+    "unchanged": true,
+    "sha256": "fd102cf60dc4cd3473ddd354d743a76d3656f682df476bbaf4dcdd93d2b5d914"
+  },
+  {
+    "path": "backend/core/editor_commands.py",
+    "unchanged": true,
+    "sha256": "608ebb3bfd3ef03fd456a29ba2fb1751cc4c51791261bc2837ad42d405a80fc3"
+  },
+  {
+    "path": "backend/core/admin_editor_commands.py",
+    "unchanged": true,
+    "sha256": "54dd26e404422f99f67711132ef3f1c2c8846de4a2da1b295fe3e3f822ccd332"
+  }
+]

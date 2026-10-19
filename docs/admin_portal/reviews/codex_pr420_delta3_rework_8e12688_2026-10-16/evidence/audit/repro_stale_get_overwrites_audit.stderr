@@ -1,0 +1,29 @@
+JWT_SECRET is missing or insecure in development; using an EPHEMERAL secret generated for this process only. Sessions will be invalidated on restart. Set JWT_SECRET in backend/.env for stable dev sessions.
+operation stale-audit-get uncertain after effect started
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr420-8e12688/source/backend/core/operations.py", line 467, in operation
+    yield op
+  File "/private/tmp/equinesync-pr420-8e12688/source/backend/routes/admin_billing_actions.py", line 1048, in credit_subscription
+    txn = client.v1.customers.balance_transactions.create(
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/equinesync-pr420-8e12688/source/backend/tests/test_admin_audit_durability_p01e.py", line 599, in _create
+    raise TimeoutError("synthetic lost provider response after committed credit")
+TimeoutError: synthetic lost provider response after committed credit
+operation stale-audit-get: reconcile audit not persisted
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr420-8e12688/source/backend/core/operations.py", line 559, in set_reconcile_audit
+    result = await db[COLLECTION].update_one({"_id": operation_id, "owner_token": owner_token},
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/equinesync-pr420-8e12688/evidence/audit/repro_stale_get_overwrites_audit.py", line 15, in drop_first
+    dropped.append(True);raise RuntimeError('first summary write loss')
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+RuntimeError: first summary write loss
+audit.record_required failed (fail-closed) action=admin.billing.credit.reconcile
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr420-8e12688/source/backend/core/audit.py", line 315, in record_required
+    result = await (_db if _db is not None else db).audit_log.insert_one(entry)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/equinesync-pr420-8e12688/source/backend/tests/test_admin_audit_durability_p01e.py", line 124, in insert_one
+    raise RuntimeError("audit store down")
+RuntimeError: audit store down
+audit outcome row lost (action already performed) action=admin.billing.credit.reconcile action_id=a882c48d3ad648beb5dbcdb997580953

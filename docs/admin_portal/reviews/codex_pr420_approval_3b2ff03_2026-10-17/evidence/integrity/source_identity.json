@@ -1,0 +1,36 @@
+{
+  "head": "3b2ff03c14963f80d48e3d438d509074e1698cde",
+  "parents": [
+    "f90678981fa43d7e9f7bde7a743207aa8a21e813"
+  ],
+  "one_commit_no_rebase": true,
+  "base": "a97a1c07018a88bad728a7d1f2ac6a7ad3f3e3b4",
+  "commit_count_since_previous": 1,
+  "authored_files": [
+    "backend/core/admin_editor_commands.py",
+    "backend/core/editor_commands.py",
+    "backend/tests/test_admin_audit_durability_p01e.py",
+    "docs/admin_portal/APG_BACKLOG.csv",
+    "docs/admin_portal/HANDOFF.md",
+    "docs/admin_portal/PACKET_P01-E_ADM-005.md",
+    "docs/admin_portal/evidence/P01-E/P01-E_BUILD_RECORD_2026-10-15.md",
+    "frontend/src/hooks/useRegisteredEditor.audit.test.jsx",
+    "frontend/src/hooks/useRegisteredEditor.js"
+  ],
+  "snapshot_file_matches": {
+    "backend/core/admin_editor_commands.py": true,
+    "backend/core/editor_commands.py": true,
+    "backend/tests/test_admin_audit_durability_p01e.py": true,
+    "docs/admin_portal/APG_BACKLOG.csv": true,
+    "docs/admin_portal/HANDOFF.md": true,
+    "docs/admin_portal/PACKET_P01-E_ADM-005.md": true,
+    "docs/admin_portal/evidence/P01-E/P01-E_BUILD_RECORD_2026-10-15.md": true,
+    "frontend/src/hooks/useRegisteredEditor.audit.test.jsx": true,
+    "frontend/src/hooks/useRegisteredEditor.js": true
+  },
+  "policy_byte_identical": true,
+  "brand_byte_identical": {
+    "scripts/check_brand_spelling.py": true,
+    "scripts/tests/test_brand_spelling.py": true
+  }
+}

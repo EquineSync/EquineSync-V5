@@ -1,0 +1,9 @@
+audit.outcome_status read failed action_id=c5a40a4bb30d4b21aa5835d3eb34a1e1
+Traceback (most recent call last):
+  File "/tmp/equinesync-pr420-1a48bc3/source/backend/core/audit.py", line 453, in outcome_status
+    row = await (_db if _db is not None else db).audit_log.find_one(
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/equinesync-pr420-1a48bc3/evidence/ui/repro_unknown_audit_receipt.py", line 20, in find_one
+    if self.read_fails:raise RuntimeError('synthetic audit read failure')
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+RuntimeError: synthetic audit read failure

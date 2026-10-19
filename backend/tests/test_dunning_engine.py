@@ -642,3 +642,12 @@ def test_dispatcher_sends_dunning_email_and_pulls_queue():
     assert "dunning_suspended_fee" not in db.subscriptions.rows[0].get("pending_emails", [])
     log_row = db.subscription_email_log.rows[0]
     assert log_row["status"] == "sent"
+
+
+# P01-E (ADM-005, D-08): the fail-closed audit tier (Assist reads; money,
+# messaging and critical actions) refuses unless the store acknowledges the
+# row. Give it an in-memory acknowledging store; nothing here asserts on it.
+@pytest.fixture(autouse=True)
+def _p01e_audit_store(monkeypatch):
+    from audit_test_support import fake_audit_store
+    fake_audit_store(monkeypatch)

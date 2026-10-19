@@ -1,0 +1,46 @@
+[
+  {
+    "fail_reconciliation_outcome": false,
+    "reconcile_status": 200,
+    "reconcile_audit": {
+      "audit_action_id": "7f003af68da844ea9f3bd5cf3705dd14",
+      "audit_outcome": null,
+      "audit_outcome_recorded": null
+    },
+    "stored_get_audit": {
+      "audit_action_id": "464624a43dc64641a9660cd02476e051",
+      "audit_outcome": "ABSENT",
+      "audit_outcome_recorded": "ABSENT"
+    },
+    "replayed_audit": {
+      "audit_action_id": "ABSENT",
+      "audit_outcome": "ABSENT",
+      "audit_outcome_recorded": "ABSENT"
+    },
+    "reconciliation_outcome_rows": 1,
+    "provider_calls": 1,
+    "audit_health_degraded": false
+  },
+  {
+    "fail_reconciliation_outcome": true,
+    "reconcile_status": 200,
+    "reconcile_audit": {
+      "audit_action_id": "dbfe57f691f043cfabd23da79d95f77c",
+      "audit_outcome": null,
+      "audit_outcome_recorded": null
+    },
+    "stored_get_audit": {
+      "audit_action_id": "725e1446db0d4c5eba22732645f058c1",
+      "audit_outcome": "ABSENT",
+      "audit_outcome_recorded": "ABSENT"
+    },
+    "replayed_audit": {
+      "audit_action_id": "ABSENT",
+      "audit_outcome": "ABSENT",
+      "audit_outcome_recorded": "ABSENT"
+    },
+    "reconciliation_outcome_rows": 0,
+    "provider_calls": 1,
+    "audit_health_degraded": true
+  }
+]

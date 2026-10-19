@@ -1,0 +1,28 @@
+[
+  {
+    "provider_state": "pending",
+    "omitted_fields": [],
+    "HTTP_status": 202,
+    "response_outcome": "pending",
+    "audit_outcome": "pending",
+    "audit_status_code": 202
+  },
+  {
+    "provider_state": "failed",
+    "omitted_fields": [],
+    "HTTP_status": 409,
+    "response_outcome": "failed",
+    "audit_outcome": "failed",
+    "audit_status_code": 409
+  },
+  {
+    "provider_state": "succeeded",
+    "omitted_fields": [
+      "amount"
+    ],
+    "HTTP_status": 502,
+    "response_outcome": "uncertain",
+    "audit_outcome": "uncertain",
+    "audit_status_code": 502
+  }
+]

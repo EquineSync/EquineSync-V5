@@ -1,0 +1,10 @@
+{"case": "cached_credit_validation", "ledger_rows": 1, "provider_calls": 1, "provider_reads": 3, "statuses": [502, 200, 200, 200], "verdicts": ["insufficient_evidence", "insufficient_evidence", "succeeded"]}
+{"case": "direct_refund_pending", "ledger_rows": 1, "provider_calls": 1, "statuses": [202, 409], "verdict": "in_flight"}
+{"case": "direct_refund_failed", "ledger_rows": 0, "provider_calls": 1, "statuses": [409, 409], "verdict": "provider_failed"}
+{"case": "pinned_refund_binding", "local_totals": {"pi_new": 0, "pi_x": 1000}, "provider_calls": 2, "provider_effects": 1, "provider_pi": "pi_x", "statuses": [502, 200]}
+{"case": "pinned_credit_currency_drift_DEFECT", "ledger_rows": 1, "operation_state": "succeeded", "pinned_currency": "usd", "provider_calls": 1, "provider_currency": "eur", "provider_effects": 1, "statuses": [503, 200]}
+{"case": "real_mongo_refund_status_CAS", "final_status": "refunded", "ledger_rows": 2, "provider_calls": 2, "refunded": 5000, "status_before_resume": "refunded", "statuses": [200, 200, 200]}
+{"case": "local_mongo_cleanup", "databases": ["es_onboarding_recovery_bffccfe393324a7fbf2f003024179484"], "remaining": [], "verified_removed": true}
+{"case": "real_mongo_normal_receipt", "ledger_rows": 1, "operation_state": "succeeded", "provider_calls": 1, "provider_effects": 1, "receipt_internal_id_present": false, "statuses": [200, 200, 200]}
+{"case": "local_mongo_cleanup", "databases": ["es_onboarding_recovery_9b5a0d90059d4297a9416beb0563a33c"], "remaining": [], "verified_removed": true}
+{"case": "direct_refund_succeeded_missing", "ledger_rows": 1, "provider_calls": 1, "statuses": [502, 409], "verdict": "uncertain"}

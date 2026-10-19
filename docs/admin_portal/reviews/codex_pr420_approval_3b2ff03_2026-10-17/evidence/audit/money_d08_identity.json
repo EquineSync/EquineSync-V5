@@ -1,0 +1,20 @@
+[
+  {
+    "file": "backend/routes/admin_billing_actions.py",
+    "old_sha256": "c2749b5fba4eeea07a82a3ea5b9fce81ce1b022435928d44bc59d7d04e225ca4",
+    "current_sha256": "c2749b5fba4eeea07a82a3ea5b9fce81ce1b022435928d44bc59d7d04e225ca4",
+    "identical": true
+  },
+  {
+    "file": "backend/core/operations.py",
+    "old_sha256": "6853922386c6d5374103eed6a0b3608e9d9283fe8f04e6f1320d62a0ffc6666b",
+    "current_sha256": "6853922386c6d5374103eed6a0b3608e9d9283fe8f04e6f1320d62a0ffc6666b",
+    "identical": true
+  },
+  {
+    "file": "backend/core/audit.py",
+    "old_sha256": "279ed1f02573776fe1ecda4fdb6847353769b25b69e0d08e20ae47b44d464100",
+    "current_sha256": "279ed1f02573776fe1ecda4fdb6847353769b25b69e0d08e20ae47b44d464100",
+    "identical": true
+  }
+]

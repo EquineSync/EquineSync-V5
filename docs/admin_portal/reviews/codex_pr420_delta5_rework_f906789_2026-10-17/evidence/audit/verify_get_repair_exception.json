@@ -1,0 +1,53 @@
+[
+  {
+    "commit_before_raise": false,
+    "GET_status": 200,
+    "GET_summary": {
+      "audit_action_id": "e17a04682fc742d58235a8968942f54c",
+      "audit_outcome_recorded": true,
+      "audit_outcome": "success"
+    },
+    "stored_summary_after_exception": {
+      "audit_action_id": "e17a04682fc742d58235a8968942f54c",
+      "audit_outcome_recorded": null
+    },
+    "later_GET_summary": {
+      "audit_action_id": "e17a04682fc742d58235a8968942f54c",
+      "audit_outcome_recorded": true,
+      "audit_outcome": "success"
+    },
+    "repair_predicate": {
+      "_id": "get-repair-false",
+      "lease_version": 1,
+      "audit.audit_action_id": "e17a04682fc742d58235a8968942f54c",
+      "audit.audit_outcome_recorded": null
+    },
+    "provider_calls": 1
+  },
+  {
+    "commit_before_raise": true,
+    "GET_status": 200,
+    "GET_summary": {
+      "audit_action_id": "705ddc13af5347399f95e5de5b811fe2",
+      "audit_outcome_recorded": true,
+      "audit_outcome": "success"
+    },
+    "stored_summary_after_exception": {
+      "audit_action_id": "705ddc13af5347399f95e5de5b811fe2",
+      "audit_outcome_recorded": true,
+      "audit_outcome": "success"
+    },
+    "later_GET_summary": {
+      "audit_action_id": "705ddc13af5347399f95e5de5b811fe2",
+      "audit_outcome_recorded": true,
+      "audit_outcome": "success"
+    },
+    "repair_predicate": {
+      "_id": "get-repair-true",
+      "lease_version": 1,
+      "audit.audit_action_id": "705ddc13af5347399f95e5de5b811fe2",
+      "audit.audit_outcome_recorded": null
+    },
+    "provider_calls": 1
+  }
+]

@@ -1,0 +1,17 @@
+{
+  "command": [
+    "git",
+    "-c",
+    "core.whitespace=cr-at-eol",
+    "diff",
+    "--check",
+    "cfe76c441df75365e88e5f2e2cc3fda907ff000c",
+    "1a48bc365730c73cf12b0f6604d24782b7e07f72",
+    "--",
+    ".",
+    ":!docs/admin_portal/reviews"
+  ],
+  "exit_code": 0,
+  "stdout": "",
+  "stderr": ""
+}

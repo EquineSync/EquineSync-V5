@@ -1,0 +1,402 @@
+{
+  "original_resident_path": "/tmp/equinesync-pr420-8e12688/review_pack",
+  "stored_path": "/tmp/equinesync-pr420-e0fa08c/source/docs/admin_portal/reviews/codex_pr420_delta3_rework_8e12688_2026-10-16",
+  "comparison_limit": "Compared resident original review_pack and its delivery_verification.json; did not rehydrate output ZIP.",
+  "delivery_verification": {
+    "zip": "/Users/rianray/Documents/Codex/2026-10-13/hel/outputs/EquineSync_PR420_Codex_Delta3_REWORK_8e12688_2026-10-16.zip",
+    "review": "/Users/rianray/Documents/Codex/2026-10-13/hel/outputs/EquineSync_PR420_Codex_Delta3_REWORK_8e12688_2026-10-16.md",
+    "followup": "/Users/rianray/Documents/Codex/2026-10-13/hel/outputs/Claude_Code_PR420_Delta3_REWORK_8e12688_Next_Steps_2026-10-16.md",
+    "checksums_verified": 57,
+    "zip_members": 58,
+    "zip_bytes": 134715,
+    "zip_sha256": "aeb43e310b6d6c81c262d6c559b6894fba88cda384167c657490b762f520571d",
+    "markdown_matches_pack": true,
+    "head": "8e126880f12f3cbfb1c3d40a558e48314940d497",
+    "github_snapshot_utc": "2026-10-16T19:55:55.580259+00:00",
+    "checks": [
+      {
+        "name": "Backend suite is collectable",
+        "state": "SUCCESS"
+      },
+      {
+        "name": "Backend known-failure non-regression gate",
+        "state": "SUCCESS"
+      },
+      {
+        "name": "Frontend component tests",
+        "state": "SUCCESS"
+      },
+      {
+        "name": "Frontend build",
+        "state": "SUCCESS"
+      },
+      {
+        "name": "Vercel",
+        "state": "SUCCESS"
+      },
+      {
+        "name": "Vercel Preview Comments",
+        "state": "SUCCESS"
+      }
+    ]
+  },
+  "manifest_count": 57,
+  "stored_files_count": 58,
+  "resident_original_files_count": 58,
+  "manifest_results": [
+    {
+      "path": "CLAUDE_FOLLOWUP.md",
+      "matches": true
+    },
+    {
+      "path": "README.md",
+      "matches": true
+    },
+    {
+      "path": "REVIEW.md",
+      "matches": true
+    },
+    {
+      "path": "evidence/actions/.pytest_cache/README.md",
+      "matches": true
+    },
+    {
+      "path": "evidence/actions/ACTION_REVIEW.md",
+      "matches": true
+    },
+    {
+      "path": "evidence/actions/action_delta_pytest.txt",
+      "matches": true
+    },
+    {
+      "path": "evidence/actions/action_probe_results.jsonl",
+      "matches": true
+    },
+    {
+      "path": "evidence/actions/action_probe_summary.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/actions/missing_field_corrected_pytest.txt",
+      "matches": true
+    },
+    {
+      "path": "evidence/actions/test_action_delta.py",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/AUDIT_DELTA_REVIEW.md",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/ad39.log",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/d06_identity.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/repro_direct_audit_status.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/repro_direct_audit_status.py",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/repro_direct_audit_status.stderr",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/repro_repeated_reconcile_audit.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/repro_repeated_reconcile_audit.py",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/repro_repeated_reconcile_audit.stderr",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/repro_stale_get_overwrites_audit.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/repro_stale_get_overwrites_audit.py",
+      "matches": true
+    },
+    {
+      "path": "evidence/audit/repro_stale_get_overwrites_audit.stderr",
+      "matches": true
+    },
+    {
+      "path": "evidence/authored_delta.patch",
+      "matches": true
+    },
+    {
+      "path": "evidence/authored_whitespace.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/backend_focused.log",
+      "matches": true
+    },
+    {
+      "path": "evidence/backend_focused.xml",
+      "matches": true
+    },
+    {
+      "path": "evidence/backend_focused_metadata.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/backlog_cells.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/github_state.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/integrity/REVIEW_NOTES.md",
+      "matches": true
+    },
+    {
+      "path": "evidence/integrity/audit_collection.txt",
+      "matches": true
+    },
+    {
+      "path": "evidence/integrity/audit_collection_metadata.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/integrity/brand_exception_repro.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/integrity/brand_exception_summary.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/integrity/brand_fixtures/backend/copy/new_dynamic.py",
+      "matches": true
+    },
+    {
+      "path": "evidence/integrity/brand_fixtures/backend/copy/new_heading.py",
+      "matches": true
+    },
+    {
+      "path": "evidence/integrity/brand_fixtures/backend/keys/new_idempotency.py",
+      "matches": true
+    },
+    {
+      "path": "evidence/integrity/brand_fixtures/frontend/src/pages/NewDynamic.jsx",
+      "matches": true
+    },
+    {
+      "path": "evidence/integrity/brand_fixtures/frontend/src/pages/NewHeading.jsx",
+      "matches": true
+    },
+    {
+      "path": "evidence/integrity/brand_suite.txt",
+      "matches": true
+    },
+    {
+      "path": "evidence/integrity/current_brand_scan.txt",
+      "matches": true
+    },
+    {
+      "path": "evidence/integrity/pack_integrity.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/integrity/probe_brand_exception.py",
+      "matches": true
+    },
+    {
+      "path": "evidence/integrity/rebase_proof.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/module_list.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/owner_fencing.log",
+      "matches": true
+    },
+    {
+      "path": "evidence/owner_fencing.xml",
+      "matches": true
+    },
+    {
+      "path": "evidence/owner_fencing_metadata.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/pack_content_guard.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/preservation.log",
+      "matches": true
+    },
+    {
+      "path": "evidence/preservation.xml",
+      "matches": true
+    },
+    {
+      "path": "evidence/preservation_metadata.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/provider_documentation.md",
+      "matches": true
+    },
+    {
+      "path": "evidence/run_backend_checks.py",
+      "matches": true
+    },
+    {
+      "path": "evidence/source_identity.json",
+      "matches": true
+    },
+    {
+      "path": "evidence/test_owner_fencing_review.py",
+      "matches": true
+    },
+    {
+      "path": "evidence/test_preservation_review.py",
+      "matches": true
+    }
+  ],
+  "manifest_bytes_identical": true,
+  "stored_extras_outside_manifest_and_manifest_file": [],
+  "extra_vs_resident_original": [],
+  "missing_vs_resident_original": [],
+  "different_bytes": [],
+  "review_matches_resident_sent_markdown": true,
+  "all_original_files": {
+    "README.md": "fcbf838f5b401d57d5145a6c91cb6cbe922989638647227f7f8eef751f918ea0",
+    "CLAUDE_FOLLOWUP.md": "5f9c4969f14aaa83d4a31b1acc9cf82b8729bb258b1bcd7aec5c368ac1163efa",
+    "REVIEW.md": "754685d93f80f8e5d12bfddb38ff9f86b61a771fc9786938a360b094cd1e0c2d",
+    "SHA256SUMS": "746a3dd3d390c078eaa2a4444c6720131c9beaf18b680307368e125f48d12380",
+    "evidence/test_preservation_review.py": "f0e837470fc26f8b964248afaf8abb4760267dace88d29d60666f0cf2dd0b8bd",
+    "evidence/source_identity.json": "38763c004c9141731adacaf8e8f1d641fb941558c233d19889082238c0f00233",
+    "evidence/pack_content_guard.json": "5ebd90ba6aa94902667112d0ae92cf1e482fe29c14fdaf477e8befbeb383332c",
+    "evidence/provider_documentation.md": "350dd1932310b9ee6b328bc1a2085bcb7e467381feb56aed1c3fd9205dad180d",
+    "evidence/github_state.json": "5ba1eabec4e72f9a5b54a6f5fe897450eee3e44f8556f062903b2e3d1a85cec6",
+    "evidence/owner_fencing.log": "eb6229e958207db69a2ee4ca68638fb2166895a27de9096d8f0f8b41c3792d20",
+    "evidence/backend_focused.log": "a3cb699ffa1f309cdd0221e1c56c2e721ff326b2ea7f88627fb22941949be803",
+    "evidence/preservation.xml": "86ff124e0d89ef2663d73ed213cf87b9db2ccdd14601bc321f7be648651aefc3",
+    "evidence/run_backend_checks.py": "686c40fd8a6d379354570416749789595d5cd8dba06a52e89d6177503d9f6ae6",
+    "evidence/backend_focused.xml": "9d66f8287688034b65bcc0afe6d6261b2e84d015939c09315a32ac6df4c2a0ca",
+    "evidence/owner_fencing_metadata.json": "53d4f4006ef489005e07b4e9ea594073af3168267d3c4670fb65ea0f0813a8f3",
+    "evidence/preservation.log": "79cc45bb8071961976a9e1b91d65e759da01f46ad66dcd3360088810d3d7d312",
+    "evidence/test_owner_fencing_review.py": "8e8f9b8e96fb738892ae0c74434990b7eacd580c7163c78979bc8a0ddafe70ab",
+    "evidence/preservation_metadata.json": "28d307c2e3580dfd8759de9b2b562b43e854f5cc6d51b8103c79660d65d7a515",
+    "evidence/authored_whitespace.json": "cbe39ff4cdb40f209619ab18ac3e7663b6ce3ab28d19be9c89c70ad528aba405",
+    "evidence/backend_focused_metadata.json": "1e7b8aa1ca7fadb1293106a712f1f173085a3940264ba568c54e9d333d20f1be",
+    "evidence/backlog_cells.json": "c592bcffd540d6a8d169713de0bf2533124ceca2ecd0cd91fa6b1d917313611d",
+    "evidence/module_list.json": "052b7e16cda81600edfe061d4374eb971ca42b53dbf81fe9db67bc867f8e3417",
+    "evidence/authored_delta.patch": "d3abdf54731fa876844bda7bc00c32dda6118fac2e1d3e4e3bb838040b0f0296",
+    "evidence/owner_fencing.xml": "b95b6fa0499cf65f0deb63ffce94391266ad0ba86c8e259d6cba04d2ea277a02",
+    "evidence/audit/repro_direct_audit_status.json": "3fb5825cd6e210f7d76e3abbf5f98df560b76f44c1a7c7818521cff32822ac88",
+    "evidence/audit/d06_identity.json": "a2f17a88b8fe30e183cd23c891e936a8d7dac9104f9f500a896506b115b7c0fe",
+    "evidence/audit/repro_direct_audit_status.py": "177857864c149e323881a32d4427956f389a239e21284e79aab83ac3ebe902f6",
+    "evidence/audit/repro_repeated_reconcile_audit.json": "2b40aae35e7a92a0850e8d0afb469567010db9570afa5ffe7be7b2ae042b3259",
+    "evidence/audit/repro_stale_get_overwrites_audit.py": "2f2850d601b66f98c0341ba10c136946a2c5cc2fc671ae77f12ad49e116c2649",
+    "evidence/audit/repro_direct_audit_status.stderr": "4f64082696d60fe656ba5e783a42de92bae2b509b946aa0947a0b7b555df2734",
+    "evidence/audit/repro_repeated_reconcile_audit.stderr": "91d4d6bacfafa193c8017508bdae7dfe447fbb1b4f4e526f58804148972d2396",
+    "evidence/audit/AUDIT_DELTA_REVIEW.md": "cbe861393cf7b6df4bacfcff2583c9bd3b955e0b4886b0f82129ce9866cacb94",
+    "evidence/audit/ad39.log": "504b83f21d26c210ceb2ef0c1fc15eff4e26d70bedfd6a56b81fde9a79253de9",
+    "evidence/audit/repro_stale_get_overwrites_audit.json": "24deea519bf4e218dc542e1cec7e9f5eadaf9d03452259edf3b5f0f199bf0026",
+    "evidence/audit/repro_repeated_reconcile_audit.py": "a5e703b15810b4f43a84ca84906b4ab21e68f43d07cb78a8c60989dad4aa5762",
+    "evidence/audit/repro_stale_get_overwrites_audit.stderr": "e42fc3ec0eb39672547a3d0b6360c7f05d5c00ea56cffa46b01fd271e08845a8",
+    "evidence/actions/action_probe_summary.json": "dff9939268ac83643b475d4fc9a0078b9bb0c5073cbc1da708a70adb991e9b3e",
+    "evidence/actions/missing_field_corrected_pytest.txt": "11dd3e4d1047236deb67ba11c9f3efc720c28e4055a09a0a5b6f373be66940a4",
+    "evidence/actions/test_action_delta.py": "44481746cf62b3c03d3f24a1c37d297d7e7cf4b3fc8bb1357b32b248176c149f",
+    "evidence/actions/ACTION_REVIEW.md": "d0cf64ff49fcdd7197852ef41e0bde304182e28ac72a503fd99a807322f8c336",
+    "evidence/actions/action_delta_pytest.txt": "c6ba94e9dd3fe4a0bc7fb984526ed14a4b2ef691b7f5c01eda78358e624e63ad",
+    "evidence/actions/action_probe_results.jsonl": "78fcec27d70cda58690f8748f8cde53b09a1506ff007843674577d6d7067a38b",
+    "evidence/integrity/rebase_proof.json": "5e738c3f3dadbcded679e15f234c77e49b8c0ac3161cf17be59f2eb63f218260",
+    "evidence/integrity/audit_collection_metadata.json": "7977f672a5ee57c92753cd7ec5bc51804324ed93f982379b3cfd5dfcdeb257c2",
+    "evidence/integrity/current_brand_scan.txt": "6b2ff6e45074be4cedab20fa6e6e365be0b6f0ad1cea31c34abd19145328b3da",
+    "evidence/integrity/probe_brand_exception.py": "d2a1384fc6344159c338d2e396953d0adbef8495fc0b2241d9817f2c7a505a2a",
+    "evidence/integrity/brand_exception_summary.json": "483fff4dafcac5ce22030dda91fc67062f401d741119307730f8c5f9826146a0",
+    "evidence/integrity/brand_exception_repro.json": "c0822d26d1bb8bcb99151dd0dd991e8ae73daed99be90702f4991471f5d3a790",
+    "evidence/integrity/REVIEW_NOTES.md": "c2329e248db4069d033091fc781502d9fe6465f7fb7982958475c629fe560b7e",
+    "evidence/integrity/audit_collection.txt": "dde32ba10f68b08f62cc4ec9989262307984aecd2ccb45418383b0ed9b17b04d",
+    "evidence/integrity/brand_suite.txt": "21a0374cce609f8405ff973d1a6f536333a440919da0230c6dda71130850609e",
+    "evidence/integrity/pack_integrity.json": "827c23f649de7906647ace5a513ee314488ef4a8c0f0ba37b39f6abcd66271cb",
+    "evidence/integrity/brand_fixtures/backend/keys/new_idempotency.py": "329ae30aac503eaff5e72e91b05afc262cc47096d70f2321c85d66b03e3983b2",
+    "evidence/integrity/brand_fixtures/backend/copy/new_heading.py": "a436cd122dcf185bf0b3cfb5b9aeeee96d0daf798112febe8fa36bcb073a8a3e",
+    "evidence/integrity/brand_fixtures/backend/copy/new_dynamic.py": "c0520b04a2c3f243e7c2e25dec21b4bbeca27fa2ca381edc8499c423f4eff194",
+    "evidence/integrity/brand_fixtures/frontend/src/pages/NewHeading.jsx": "598ec40a41fcf94e9fc4b5c949ed77c59a0c35400baa304aa0d1317e1b3f4579",
+    "evidence/integrity/brand_fixtures/frontend/src/pages/NewDynamic.jsx": "7a1c0e1c3dc07ba7203ed05c5bae49d26dda7ecca09900c0abbb3a08a5c69726",
+    "evidence/actions/.pytest_cache/README.md": "73fd6fccdd802c419a6b2d983d6c3173b7da97558ac4b589edec2dfe443db9ad"
+  },
+  "all_stored_files": {
+    "README.md": "fcbf838f5b401d57d5145a6c91cb6cbe922989638647227f7f8eef751f918ea0",
+    "CLAUDE_FOLLOWUP.md": "5f9c4969f14aaa83d4a31b1acc9cf82b8729bb258b1bcd7aec5c368ac1163efa",
+    "REVIEW.md": "754685d93f80f8e5d12bfddb38ff9f86b61a771fc9786938a360b094cd1e0c2d",
+    "SHA256SUMS": "746a3dd3d390c078eaa2a4444c6720131c9beaf18b680307368e125f48d12380",
+    "evidence/test_preservation_review.py": "f0e837470fc26f8b964248afaf8abb4760267dace88d29d60666f0cf2dd0b8bd",
+    "evidence/source_identity.json": "38763c004c9141731adacaf8e8f1d641fb941558c233d19889082238c0f00233",
+    "evidence/pack_content_guard.json": "5ebd90ba6aa94902667112d0ae92cf1e482fe29c14fdaf477e8befbeb383332c",
+    "evidence/provider_documentation.md": "350dd1932310b9ee6b328bc1a2085bcb7e467381feb56aed1c3fd9205dad180d",
+    "evidence/github_state.json": "5ba1eabec4e72f9a5b54a6f5fe897450eee3e44f8556f062903b2e3d1a85cec6",
+    "evidence/owner_fencing.log": "eb6229e958207db69a2ee4ca68638fb2166895a27de9096d8f0f8b41c3792d20",
+    "evidence/backend_focused.log": "a3cb699ffa1f309cdd0221e1c56c2e721ff326b2ea7f88627fb22941949be803",
+    "evidence/preservation.xml": "86ff124e0d89ef2663d73ed213cf87b9db2ccdd14601bc321f7be648651aefc3",
+    "evidence/run_backend_checks.py": "686c40fd8a6d379354570416749789595d5cd8dba06a52e89d6177503d9f6ae6",
+    "evidence/backend_focused.xml": "9d66f8287688034b65bcc0afe6d6261b2e84d015939c09315a32ac6df4c2a0ca",
+    "evidence/owner_fencing_metadata.json": "53d4f4006ef489005e07b4e9ea594073af3168267d3c4670fb65ea0f0813a8f3",
+    "evidence/preservation.log": "79cc45bb8071961976a9e1b91d65e759da01f46ad66dcd3360088810d3d7d312",
+    "evidence/test_owner_fencing_review.py": "8e8f9b8e96fb738892ae0c74434990b7eacd580c7163c78979bc8a0ddafe70ab",
+    "evidence/preservation_metadata.json": "28d307c2e3580dfd8759de9b2b562b43e854f5cc6d51b8103c79660d65d7a515",
+    "evidence/authored_whitespace.json": "cbe39ff4cdb40f209619ab18ac3e7663b6ce3ab28d19be9c89c70ad528aba405",
+    "evidence/backend_focused_metadata.json": "1e7b8aa1ca7fadb1293106a712f1f173085a3940264ba568c54e9d333d20f1be",
+    "evidence/backlog_cells.json": "c592bcffd540d6a8d169713de0bf2533124ceca2ecd0cd91fa6b1d917313611d",
+    "evidence/module_list.json": "052b7e16cda81600edfe061d4374eb971ca42b53dbf81fe9db67bc867f8e3417",
+    "evidence/authored_delta.patch": "d3abdf54731fa876844bda7bc00c32dda6118fac2e1d3e4e3bb838040b0f0296",
+    "evidence/owner_fencing.xml": "b95b6fa0499cf65f0deb63ffce94391266ad0ba86c8e259d6cba04d2ea277a02",
+    "evidence/audit/repro_direct_audit_status.json": "3fb5825cd6e210f7d76e3abbf5f98df560b76f44c1a7c7818521cff32822ac88",
+    "evidence/audit/d06_identity.json": "a2f17a88b8fe30e183cd23c891e936a8d7dac9104f9f500a896506b115b7c0fe",
+    "evidence/audit/repro_direct_audit_status.py": "177857864c149e323881a32d4427956f389a239e21284e79aab83ac3ebe902f6",
+    "evidence/audit/repro_repeated_reconcile_audit.json": "2b40aae35e7a92a0850e8d0afb469567010db9570afa5ffe7be7b2ae042b3259",
+    "evidence/audit/repro_stale_get_overwrites_audit.py": "2f2850d601b66f98c0341ba10c136946a2c5cc2fc671ae77f12ad49e116c2649",
+    "evidence/audit/repro_direct_audit_status.stderr": "4f64082696d60fe656ba5e783a42de92bae2b509b946aa0947a0b7b555df2734",
+    "evidence/audit/repro_repeated_reconcile_audit.stderr": "91d4d6bacfafa193c8017508bdae7dfe447fbb1b4f4e526f58804148972d2396",
+    "evidence/audit/AUDIT_DELTA_REVIEW.md": "cbe861393cf7b6df4bacfcff2583c9bd3b955e0b4886b0f82129ce9866cacb94",
+    "evidence/audit/ad39.log": "504b83f21d26c210ceb2ef0c1fc15eff4e26d70bedfd6a56b81fde9a79253de9",
+    "evidence/audit/repro_stale_get_overwrites_audit.json": "24deea519bf4e218dc542e1cec7e9f5eadaf9d03452259edf3b5f0f199bf0026",
+    "evidence/audit/repro_repeated_reconcile_audit.py": "a5e703b15810b4f43a84ca84906b4ab21e68f43d07cb78a8c60989dad4aa5762",
+    "evidence/audit/repro_stale_get_overwrites_audit.stderr": "e42fc3ec0eb39672547a3d0b6360c7f05d5c00ea56cffa46b01fd271e08845a8",
+    "evidence/actions/action_probe_summary.json": "dff9939268ac83643b475d4fc9a0078b9bb0c5073cbc1da708a70adb991e9b3e",
+    "evidence/actions/missing_field_corrected_pytest.txt": "11dd3e4d1047236deb67ba11c9f3efc720c28e4055a09a0a5b6f373be66940a4",
+    "evidence/actions/test_action_delta.py": "44481746cf62b3c03d3f24a1c37d297d7e7cf4b3fc8bb1357b32b248176c149f",
+    "evidence/actions/ACTION_REVIEW.md": "d0cf64ff49fcdd7197852ef41e0bde304182e28ac72a503fd99a807322f8c336",
+    "evidence/actions/action_delta_pytest.txt": "c6ba94e9dd3fe4a0bc7fb984526ed14a4b2ef691b7f5c01eda78358e624e63ad",
+    "evidence/actions/action_probe_results.jsonl": "78fcec27d70cda58690f8748f8cde53b09a1506ff007843674577d6d7067a38b",
+    "evidence/integrity/rebase_proof.json": "5e738c3f3dadbcded679e15f234c77e49b8c0ac3161cf17be59f2eb63f218260",
+    "evidence/integrity/audit_collection_metadata.json": "7977f672a5ee57c92753cd7ec5bc51804324ed93f982379b3cfd5dfcdeb257c2",
+    "evidence/integrity/current_brand_scan.txt": "6b2ff6e45074be4cedab20fa6e6e365be0b6f0ad1cea31c34abd19145328b3da",
+    "evidence/integrity/probe_brand_exception.py": "d2a1384fc6344159c338d2e396953d0adbef8495fc0b2241d9817f2c7a505a2a",
+    "evidence/integrity/brand_exception_summary.json": "483fff4dafcac5ce22030dda91fc67062f401d741119307730f8c5f9826146a0",
+    "evidence/integrity/brand_exception_repro.json": "c0822d26d1bb8bcb99151dd0dd991e8ae73daed99be90702f4991471f5d3a790",
+    "evidence/integrity/REVIEW_NOTES.md": "c2329e248db4069d033091fc781502d9fe6465f7fb7982958475c629fe560b7e",
+    "evidence/integrity/audit_collection.txt": "dde32ba10f68b08f62cc4ec9989262307984aecd2ccb45418383b0ed9b17b04d",
+    "evidence/integrity/brand_suite.txt": "21a0374cce609f8405ff973d1a6f536333a440919da0230c6dda71130850609e",
+    "evidence/integrity/pack_integrity.json": "827c23f649de7906647ace5a513ee314488ef4a8c0f0ba37b39f6abcd66271cb",
+    "evidence/integrity/brand_fixtures/backend/keys/new_idempotency.py": "329ae30aac503eaff5e72e91b05afc262cc47096d70f2321c85d66b03e3983b2",
+    "evidence/integrity/brand_fixtures/backend/copy/new_heading.py": "a436cd122dcf185bf0b3cfb5b9aeeee96d0daf798112febe8fa36bcb073a8a3e",
+    "evidence/integrity/brand_fixtures/backend/copy/new_dynamic.py": "c0520b04a2c3f243e7c2e25dec21b4bbeca27fa2ca381edc8499c423f4eff194",
+    "evidence/integrity/brand_fixtures/frontend/src/pages/NewHeading.jsx": "598ec40a41fcf94e9fc4b5c949ed77c59a0c35400baa304aa0d1317e1b3f4579",
+    "evidence/integrity/brand_fixtures/frontend/src/pages/NewDynamic.jsx": "7a1c0e1c3dc07ba7203ed05c5bae49d26dda7ecca09900c0abbb3a08a5c69726",
+    "evidence/actions/.pytest_cache/README.md": "73fd6fccdd802c419a6b2d983d6c3173b7da97558ac4b589edec2dfe443db9ad"
+  }
+}

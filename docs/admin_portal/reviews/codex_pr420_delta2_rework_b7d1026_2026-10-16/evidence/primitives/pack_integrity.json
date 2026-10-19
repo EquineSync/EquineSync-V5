@@ -1,0 +1,295 @@
+{
+  "checksums": [
+    {
+      "file": "CLAUDE_FOLLOWUP.md",
+      "ok": true
+    },
+    {
+      "file": "README.md",
+      "ok": true
+    },
+    {
+      "file": "REVIEW.md",
+      "ok": true
+    },
+    {
+      "file": "evidence/actions/delta_actions_pytest.txt",
+      "ok": true
+    },
+    {
+      "file": "evidence/actions/stripe_sdk_shape.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/actions/test_delta_actions.py",
+      "ok": true
+    },
+    {
+      "file": "evidence/authored_delta.patch",
+      "ok": true
+    },
+    {
+      "file": "evidence/authored_whitespace.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/backend_focused.log",
+      "ok": true
+    },
+    {
+      "file": "evidence/backend_focused.xml",
+      "ok": true
+    },
+    {
+      "file": "evidence/backend_focused_metadata.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/backend_focused_project_env.log",
+      "ok": true
+    },
+    {
+      "file": "evidence/backend_focused_project_env.xml",
+      "ok": true
+    },
+    {
+      "file": "evidence/backend_focused_project_env_metadata.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/github_state.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/operation_claims.log",
+      "ok": true
+    },
+    {
+      "file": "evidence/operation_claims_metadata.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/primitives/delta_primitives.txt",
+      "ok": true
+    },
+    {
+      "file": "evidence/primitives/pack_integrity.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/primitives/test_delta_primitives.py",
+      "ok": true
+    },
+    {
+      "file": "evidence/provider_documentation.md",
+      "ok": true
+    },
+    {
+      "file": "evidence/reviewer_probes.log",
+      "ok": true
+    },
+    {
+      "file": "evidence/reviewer_probes.xml",
+      "ok": true
+    },
+    {
+      "file": "evidence/reviewer_probes_metadata.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/run_backend_checks.py",
+      "ok": true
+    },
+    {
+      "file": "evidence/source_identity.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/test_operation_claim_review.py",
+      "ok": true
+    },
+    {
+      "file": "evidence/ui/jest.log",
+      "ok": true
+    },
+    {
+      "file": "evidence/ui/repro_confirmed_missing_audit_receipt.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/ui/repro_confirmed_missing_audit_receipt.py",
+      "ok": true
+    },
+    {
+      "file": "evidence/ui/repro_confirmed_missing_audit_receipt.stderr",
+      "ok": true
+    },
+    {
+      "file": "evidence/ui/repro_unknown_audit_receipt.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/ui/repro_unknown_audit_receipt.py",
+      "ok": true
+    },
+    {
+      "file": "evidence/ui/repro_unknown_audit_receipt.stderr",
+      "ok": true
+    },
+    {
+      "file": "evidence/ui/useRegisteredEditor.audit.review.test.jsx",
+      "ok": true
+    }
+  ],
+  "delivery_candidates": [
+    "/Users/rianray/Documents/Codex/2026-10-13/hel/outputs/EquineSync_PR420_Codex_Delta_REWORK_1a48bc3_2026-10-16.zip",
+    "/Users/rianray/Documents/Codex/2026-10-13/hel/outputs/EquineSync_PR420_Codex_Delta_REWORK_1a48bc3_2026-10-16.md"
+  ],
+  "zip_comparisons": [
+    {
+      "file": "CLAUDE_FOLLOWUP.md",
+      "equal": true
+    },
+    {
+      "file": "README.md",
+      "equal": true
+    },
+    {
+      "file": "REVIEW.md",
+      "equal": true
+    },
+    {
+      "file": "SHA256SUMS",
+      "equal": true
+    },
+    {
+      "file": "evidence/actions/delta_actions_pytest.txt",
+      "equal": true
+    },
+    {
+      "file": "evidence/actions/stripe_sdk_shape.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/actions/test_delta_actions.py",
+      "equal": true
+    },
+    {
+      "file": "evidence/authored_delta.patch",
+      "equal": true
+    },
+    {
+      "file": "evidence/authored_whitespace.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/backend_focused.log",
+      "equal": true
+    },
+    {
+      "file": "evidence/backend_focused.xml",
+      "equal": true
+    },
+    {
+      "file": "evidence/backend_focused_metadata.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/backend_focused_project_env.log",
+      "equal": true
+    },
+    {
+      "file": "evidence/backend_focused_project_env.xml",
+      "equal": true
+    },
+    {
+      "file": "evidence/backend_focused_project_env_metadata.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/github_state.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/operation_claims.log",
+      "equal": true
+    },
+    {
+      "file": "evidence/operation_claims_metadata.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/primitives/delta_primitives.txt",
+      "equal": true
+    },
+    {
+      "file": "evidence/primitives/pack_integrity.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/primitives/test_delta_primitives.py",
+      "equal": true
+    },
+    {
+      "file": "evidence/provider_documentation.md",
+      "equal": true
+    },
+    {
+      "file": "evidence/reviewer_probes.log",
+      "equal": true
+    },
+    {
+      "file": "evidence/reviewer_probes.xml",
+      "equal": true
+    },
+    {
+      "file": "evidence/reviewer_probes_metadata.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/run_backend_checks.py",
+      "equal": true
+    },
+    {
+      "file": "evidence/source_identity.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/test_operation_claim_review.py",
+      "equal": true
+    },
+    {
+      "file": "evidence/ui/jest.log",
+      "equal": true
+    },
+    {
+      "file": "evidence/ui/repro_confirmed_missing_audit_receipt.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/ui/repro_confirmed_missing_audit_receipt.py",
+      "equal": true
+    },
+    {
+      "file": "evidence/ui/repro_confirmed_missing_audit_receipt.stderr",
+      "equal": true
+    },
+    {
+      "file": "evidence/ui/repro_unknown_audit_receipt.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/ui/repro_unknown_audit_receipt.py",
+      "equal": true
+    },
+    {
+      "file": "evidence/ui/repro_unknown_audit_receipt.stderr",
+      "equal": true
+    },
+    {
+      "file": "evidence/ui/useRegisteredEditor.audit.review.test.jsx",
+      "equal": true
+    }
+  ],
+  "review_byte_equal": true
+}

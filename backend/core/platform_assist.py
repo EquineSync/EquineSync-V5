@@ -109,8 +109,12 @@ def _is_minor_data(user: Optional[Dict[str, Any]]) -> bool:
 
 async def record_access(db, operator: Dict[str, Any], *, scope: str, target_kind: str, target_id: Optional[str],
                         reason: str, request=None, includes_minor_data: bool = False,
-                        extra: Optional[Dict[str, Any]] = None) -> None:
-    await audit.record(
+                        extra: Optional[Dict[str, Any]] = None, required: bool = False) -> None:
+    """Write the ``admin.assist.read.<scope>`` row. With ``required`` (P01-E, D-08: the
+    customer-data reads) the store must acknowledge the row first, or
+    ``audit.AuditUnavailable`` (503) is raised and the caller returns nothing."""
+    write = audit.record_required if required else audit.record
+    await write(
         action=f"admin.assist.read.{scope}", user=operator, request=request,
         resource_type=target_kind, resource_id=target_id, outcome="success", status_code=200,
         metadata={"reason": reason, "decision": DECISION, "includes_minor_data": includes_minor_data,

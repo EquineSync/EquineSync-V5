@@ -1,0 +1,82 @@
+[
+  {
+    "scenario": "previous_summary_retained",
+    "first_reconciliation": {
+      "verdict": "insufficient_evidence",
+      "audit_action_id": "140484801fcb4ea59f36876667119727",
+      "recorded": true
+    },
+    "final_reconciliation": {
+      "verdict": "succeeded",
+      "audit_action_id": "25d58dca446d44329ef1e98df1c79d34",
+      "recorded": false
+    },
+    "GET_state": "succeeded",
+    "GET_reconcile_audit": {
+      "audit_action_id": "140484801fcb4ea59f36876667119727",
+      "audit_intent_recorded": true,
+      "audit_outcome": "success",
+      "audit_outcome_recorded": true,
+      "operation_id": "audit-reconcile-later"
+    },
+    "replay_reconcile_audit": {
+      "audit_action_id": "140484801fcb4ea59f36876667119727",
+      "audit_intent_recorded": true,
+      "audit_outcome": "success",
+      "audit_outcome_recorded": true,
+      "operation_id": "audit-reconcile-later"
+    },
+    "provider_calls": 1,
+    "stored_reconciliation_outcomes": [
+      {
+        "id": "140484801fcb4ea59f36876667119727",
+        "result": "insufficient",
+        "outcome": "success"
+      }
+    ],
+    "summary_writes": {
+      "writes": 2,
+      "dropped": 1
+    }
+  },
+  {
+    "scenario": "first_matching_outcome_recovered",
+    "first_reconciliation": {
+      "verdict": "insufficient_evidence",
+      "audit_action_id": "d0140ba58b8d4e42a9183ee9f851e966",
+      "recorded": true
+    },
+    "final_reconciliation": {
+      "verdict": "succeeded",
+      "audit_action_id": "d2c1d6c7d8844ba1b23bbcf0c1fe0270",
+      "recorded": false
+    },
+    "GET_state": "succeeded",
+    "GET_reconcile_audit": {
+      "audit_action_id": "d0140ba58b8d4e42a9183ee9f851e966",
+      "audit_outcome": "success",
+      "audit_outcome_recorded": true,
+      "operation_id": "audit-reconcile-all",
+      "recovered_from": "audit_store"
+    },
+    "replay_reconcile_audit": {
+      "audit_action_id": "d0140ba58b8d4e42a9183ee9f851e966",
+      "audit_outcome": "success",
+      "audit_outcome_recorded": true,
+      "operation_id": "audit-reconcile-all",
+      "recovered_from": "audit_store"
+    },
+    "provider_calls": 1,
+    "stored_reconciliation_outcomes": [
+      {
+        "id": "d0140ba58b8d4e42a9183ee9f851e966",
+        "result": "insufficient",
+        "outcome": "success"
+      }
+    ],
+    "summary_writes": {
+      "writes": 2,
+      "dropped": 2
+    }
+  }
+]

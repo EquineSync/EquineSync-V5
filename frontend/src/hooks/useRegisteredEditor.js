@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import { api } from "../lib/api";
 import useProtectedDraft from "./useProtectedDraft";
 import { operationError, useOperationalContext } from "./useOperationalRecovery";
@@ -16,6 +17,10 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
   const [error, setError] = useState("");
   const [epoch, setEpoch] = useState(0);
   const [restored, setRestored] = useState(false);
+  // P01-E (D-08, R-420-03): a completed command whose outcome-audit row was not
+  // confirmed is still completed; the gap is shown, never hidden and never repaired
+  // by repeating the action.
+  const [auditNotice, setAuditNotice] = useState(null);
   const formBaseline = useRef(JSON.stringify(form));
   const gate = useRef(false);
   const pendingRef = useRef(null);
@@ -71,6 +76,26 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
       throw new Error("This action is still awaiting a verified receipt. Check again without submitting another action.");
     }
     const result = receipt.result;
+    // R-420-D06: three distinct facts about the audit of a completed command.
+    //   false → the outcome row is confirmed missing; null (key present) → its
+    //   verification is unknown (unverified or still pending: the audit store
+    //   could not be read, or the outcome row was not yet visible); absent →
+    //   the command is not an audited action and nothing is claimed.
+    const hasAuditStatus = Object.prototype.hasOwnProperty.call(result, "audit_outcome_recorded");
+    const unknownAudit = hasAuditStatus && result.audit_outcome_recorded === null;
+    if (result.audit_outcome_recorded === false || result.audit_outcome === "uncertain" || unknownAudit) {
+      const id = result.audit_action_id || "unknown";
+      const notice = { action: attempt.action, request_id: attempt.request_id, audit_action_id: result.audit_action_id || null,
+        outcome: result.audit_outcome || null,
+        recorded: result.audit_outcome_recorded === true ? true : result.audit_outcome_recorded === false ? false : null,
+        message: result.audit_outcome === "uncertain"
+          ? `The ${attempt.action} action's outcome is uncertain: it may have taken effect. Do not repeat it; check the record (audit action ${id}).`
+          : unknownAudit
+            ? `The ${attempt.action} action completed, but whether its audit outcome was recorded is not yet verified: the audit evidence is pending or the audit store could not be read (audit action ${id}). The effect stands; do not repeat it; the verification is pending: check the receipt later.`
+            : `The ${attempt.action} action completed, but its audit outcome row was not confirmed (audit action ${id}). The effect stands; the audit gap is recorded.` };
+      if (current()) setAuditNotice(notice);
+      try { toast.warning(notice.message); } catch { /* toasts are a convenience, never the record */ }
+    } else if (current()) setAuditNotice(null);
     const retained = Boolean(retainOnSuccess?.(result, attempt.action));
     if (retained) {
       const snapshot = retainedSnapshot ? await retainedSnapshot(value(null), receipt, attempt) : value(null);
@@ -131,6 +156,6 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
     } finally { if (current()) { gate.current = false; setBusy(false); } }
   };
   return { ...scope, capture, locked, recovery, requestConfig: scope.requestConfig,
-    pending: Boolean(pendingCreate), pendingAttempt: pendingCreate, busy, error, execute, check, setError,
+    pending: Boolean(pendingCreate), pendingAttempt: pendingCreate, busy, error, execute, check, setError, auditNotice,
     guardLeave: recovery.guardLeave, disabled: locked || busy || Boolean(pendingCreate) || !recovery.ready || baseVersion === REVIEW_REQUIRED };
 }

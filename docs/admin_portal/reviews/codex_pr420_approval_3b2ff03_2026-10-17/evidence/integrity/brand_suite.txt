@@ -1,0 +1,19 @@
+test_accessible_and_tooltip_copy_cannot_use_machine_exceptions (test_brand_spelling.BrandGuardMutationTests.test_accessible_and_tooltip_copy_cannot_use_machine_exceptions) ... ok
+test_blocks_literal_interpolation_and_non_database_fallbacks_cannot_hide_brand (test_brand_spelling.BrandGuardMutationTests.test_blocks_literal_interpolation_and_non_database_fallbacks_cannot_hide_brand) ... ok
+test_canonical_copy_addresses_machine_ids_and_historical_resource_names_pass (test_brand_spelling.BrandGuardMutationTests.test_canonical_copy_addresses_machine_ids_and_historical_resource_names_pass) ... ok
+test_colon_namespaced_machine_keys_pass_but_copy_after_a_colon_does_not (test_brand_spelling.BrandGuardMutationTests.test_colon_namespaced_machine_keys_pass_but_copy_after_a_colon_does_not) ... ok
+test_email_attribute_and_html_entity_mutations_fail (test_brand_spelling.BrandGuardMutationTests.test_email_attribute_and_html_entity_mutations_fail) ... ok
+test_embedded_html_and_python_string_concatenation (test_brand_spelling.BrandGuardMutationTests.test_embedded_html_and_python_string_concatenation) ... ok
+test_fixture_and_comment_only_sources_do_not_create_false_positives (test_brand_spelling.BrandGuardMutationTests.test_fixture_and_comment_only_sources_do_not_create_false_positives) ... ok
+test_new_email_and_export_surfaces_are_discovered (test_brand_spelling.BrandGuardMutationTests.test_new_email_and_export_surfaces_are_discovered) ... ok
+test_new_nested_frontend_source_is_discovered_in_all_supported_languages (test_brand_spelling.BrandGuardMutationTests.test_new_nested_frontend_source_is_discovered_in_all_supported_languages) ... ok
+test_public_and_native_display_metadata_are_enforced (test_brand_spelling.BrandGuardMutationTests.test_public_and_native_display_metadata_are_enforced) ... ok
+test_source_parse_errors_fail_closed (test_brand_spelling.BrandGuardMutationTests.test_source_parse_errors_fail_closed) ... ok
+test_split_wordmarks_and_js_concatenation_are_checked (test_brand_spelling.BrandGuardMutationTests.test_split_wordmarks_and_js_concatenation_are_checked) ... ok
+test_unicode_separators_and_ascii_dot_are_not_a_workaround (test_brand_spelling.BrandGuardMutationTests.test_unicode_separators_and_ascii_dot_are_not_a_workaround) ... ok
+test_urls_do_not_hide_neighboring_incorrect_copy (test_brand_spelling.BrandGuardMutationTests.test_urls_do_not_hide_neighboring_incorrect_copy) ... ok
+
+----------------------------------------------------------------------
+Ran 14 tests in 0.784s
+
+OK

@@ -1,0 +1,36 @@
+{
+  "base": {
+    "count": 5,
+    "findings": [
+      {
+        "file": "backend/copy/new_dynamic.py",
+        "line": 2,
+        "message": "Python string: 'equinesync'; use EquineSync"
+      },
+      {
+        "file": "backend/copy/new_heading.py",
+        "line": 1,
+        "message": "Python string: 'equinesync'; use EquineSync"
+      },
+      {
+        "file": "backend/keys/new_idempotency.py",
+        "line": 2,
+        "message": "Python string: 'equinesync'; use EquineSync"
+      },
+      {
+        "file": "frontend/src/pages/NewDynamic.jsx",
+        "line": 1,
+        "message": "JavaScript string: 'equinesync'; use EquineSync"
+      },
+      {
+        "file": "frontend/src/pages/NewHeading.jsx",
+        "line": 1,
+        "message": "JavaScript string: 'equinesync'; use EquineSync"
+      }
+    ]
+  },
+  "head": {
+    "count": 5,
+    "findings": []
+  }
+}

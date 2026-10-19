@@ -74,6 +74,11 @@ def bad_spellings(value: str, *, machine: bool = False) -> list[str]:
         # Namespace/header/storage identifiers are not display names. Require
         # punctuation or an underscore continuation, never just wrong-case text.
         value = re.sub(r"\b(?:[\w-]+\.)?equinesync[._][\w.-]+\b", "⟪identifier⟫", value)
+        # A colon-namespaced machine key (idempotency keys, storage keys): the
+        # whole literal is the key — at least two colon-separated segments of
+        # identifier characters or dynamic parts, nothing else. A prefix inside
+        # other text is copy and stays checked.
+        if re.fullmatch(r"equinesync:(?:[\w.-]+| ⟪dynamic⟫ )(?::(?:[\w.-]+| ⟪dynamic⟫ ))+", value): value = "⟪namespaced key⟫"
         value = re.sub(r"\bx-equinesync-[\w-]+\b", "⟪header⟫", value)
     return sorted({m.group() for m in BRAND.finditer(value) if m.group() != CANONICAL})
 

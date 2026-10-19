@@ -1,0 +1,1 @@
+export const X = ({name}) => { const heading = `equinesync:${name} is ready`; return <h1>{heading}</h1>; };
