@@ -959,6 +959,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
 
     @router.get("/tasks/{task_id}/completion-receipts/{completion_id}")
     async def turnout_receipt(task_id: str, completion_id: str, user=Depends(get_current_user)):
+        barn_scope.require_barn_staff(user)
         from core import recovery_turnout
         current = await recovery_turnout.current_task(db, user, task_id)
         completion = await db.task_completions.find_one({"task_id": task_id, "tenant_id": DEFAULT_TENANT_ID,
