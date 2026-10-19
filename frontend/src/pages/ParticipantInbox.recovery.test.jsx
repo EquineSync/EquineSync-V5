@@ -82,6 +82,7 @@ test('sole writer account save, reload and own send cannot create a false separa
  await waitFor(()=>expect(screen.queryByText('Private draft conflict') || screen.queryByRole('button',{name:'Start another reply'})).toBeTruthy());
  console.info('CONTROLLED RECOVERY ORDER',JSON.stringify(state.events));
  expect(screen.queryByText('Private draft conflict')).not.toBeInTheDocument();
+ expect(screen.queryByText(/This saved reply needs current conversation review/)).not.toBeInTheDocument();
  expect(state.privateValue).toEqual({_recovery_completed:true});
  expect(state.events.indexOf('pending-mirror-ack')).toBeLessThan(state.events.indexOf('domain-commit'));
  expect(api.delete).not.toHaveBeenCalled();

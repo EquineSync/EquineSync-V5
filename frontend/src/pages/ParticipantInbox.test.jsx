@@ -155,8 +155,32 @@ test("verified completed own copy permits only explicit current-parent new edito
  mockReviewed = true; descriptors = [{ draft_id: "completed", subject_id: "root", record_id: "root", source_version: V, completed_reply: true }];
  thread = dto("root", { context_version: V2, messages: [...dto().messages, { id: "reply-1", parent_message_id: "root", author: { name: "Owner", is_self: true }, subject: "Plan", body: "Recorded reply", created_at: "2026-10-19T02:00:00Z", state: "stored", attachments: [] }] });
  mount(); await screen.findByRole("button", { name: "Start another reply" }); expect(mockRecoveryOptions).toMatchObject({ recordId: "root", sourceVersion: V, reviewCompletion: true });
+ expect(screen.getByText(/Your earlier reply is recorded/)).toBeVisible();
+ expect(screen.queryByText(/This saved reply needs current conversation review/)).toBeNull();
  expect(api.post).not.toHaveBeenCalled(); await userEvent.click(screen.getByRole("button", { name: "Start another reply" }));
  await waitFor(() => expect(mockRecoveryOptions).toMatchObject({ recordId: "reply-1", sourceVersion: V2 })); expect(api.post).not.toHaveBeenCalled(); expect(mockComplete).not.toHaveBeenCalled();
+});
+test("an unresolved stale copy still requires conversation review and cannot send", async () => {
+ descriptors = [{ draft_id: "stale", subject_id: "root", record_id: "root", source_version: V }];
+ mockRestore = { form: { body: "Keep this unresolved private input", attachment_ids: [] }, pendingCreate: null };
+ thread = dto("root", { context_version: V2, messages: [...dto().messages, { id: "reply-1", parent_message_id: "root", author: { name: "Owner", is_self: true }, subject: "Plan", body: "A different recorded reply", created_at: "2026-10-19T02:00:00Z", state: "stored", attachments: [] }] });
+ mount(); await screen.findByDisplayValue("Keep this unresolved private input");
+ expect(screen.getByText(/This saved reply needs current conversation review/)).toBeVisible();
+ expect(screen.getByLabelText("Your reply")).toBeDisabled();
+ expect(screen.queryByText(/Your earlier reply is recorded/)).toBeNull();
+ expect(screen.queryByRole("button", { name: "Start another reply" })).toBeNull();
+ expect(api.post).not.toHaveBeenCalled(); expect(mockComplete).not.toHaveBeenCalled();
+});
+test.each([["unreviewed", false, false], ["retained", true, true]])("a completed binding with %s copies keeps review held without claiming the reply was unsent", async (_kind, reviewed, retained) => {
+ mockReviewed = reviewed; mockRetained = retained;
+ descriptors = [{ draft_id: "completed-held", subject_id: "root", record_id: "root", source_version: V, completed_reply: true }];
+ thread = dto("root", { context_version: V2, messages: [...dto().messages, { id: "reply-1", parent_message_id: "root", author: { name: "Owner", is_self: true }, subject: "Plan", body: "A recorded reply", created_at: "2026-10-19T02:00:00Z", state: "stored", attachments: [] }] });
+ mount(); await screen.findByText(/Retained private copies still need review before another reply/);
+ expect(screen.queryByText(/it has not been sent or moved/)).toBeNull();
+ expect(screen.getByLabelText("Your reply")).toBeDisabled();
+ expect(screen.queryByRole("button", { name: "Start another reply" })).toBeNull();
+ if (retained) expect(screen.getByRole("button", { name: "Review retained copies" })).toBeVisible();
+ expect(api.post).not.toHaveBeenCalled(); expect(mockComplete).not.toHaveBeenCalled();
 });
 test.each(["pending", "retained"])("%s private branch cannot be bypassed by completion metadata", async kind => {
  mockReviewed = true; mockRetained = kind === "retained"; descriptors = [{ draft_id: "completed", subject_id: "root", record_id: "root", source_version: V2, completed_reply: true }];
