@@ -180,3 +180,31 @@ async def decorate(db, user, tasks):
             task['execution'] = matches[0] if exact else None
         visible.append(task)
     return visible
+
+
+async def completion_summary(db, user, since):
+    """Keep turnout summary counts on the same canonical rule as task reads.
+
+    This does not redefine other task types or convert event-history counts
+    into actual duration. Ambiguous historical receipts stay in storage and
+    are disclosed separately instead of certifying another completed task.
+    """
+    scope = {'tenant_id': 'default', 'barn_id': resolve_barn_id(user)}
+    rows = await db.task_completions.find(
+        {**scope, 'voided': {'$ne': True}, 'completed_at': {'$gte': since}},
+        {'_id': 0, 'id': 1, 'task_id': 1, 'turnout_record_version': 1},
+    ).to_list(length=None)
+    task_ids = list({row.get('task_id') for row in rows if row.get('task_id')})
+    tasks = await db.tasks.find(
+        {**scope, 'id': {'$in': task_ids}, 'category': {'$in': list(CATEGORIES)}},
+        {'_id': 0},
+    ).to_list(length=None) if task_ids else []
+    turnout_ids = {task['id'] for task in tasks}
+    turnout_rows = [row for row in rows if row.get('task_id') in turnout_ids or 'turnout_record_version' in row]
+    discovered = await decorate(db, user, tasks)
+    accepted = {task['execution']['id'] for task in discovered if task.get('execution')}
+    excluded = [row for row in turnout_rows if row.get('id') not in accepted]
+    return len(rows) - len(excluded), {
+        'turnout_receipts_excluded': len(excluded),
+        'turnout_tasks_needing_review': len({row['task_id'] for row in excluded if row.get('task_id')}),
+    }
