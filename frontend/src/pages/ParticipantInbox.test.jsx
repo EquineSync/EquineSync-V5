@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 let mockActor, mockRestore, mockReady, mockRecoveryOptions, mockReviewed, mockRetained;
+const mockGuardLeave = jest.fn(action => action());
 const mockPreserve = jest.fn(), mockComplete = jest.fn();
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockActor }) }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, activeBarn: { get: () => mockActor?.barn_id }, SESSION_INVALIDATED_EVENT: "test-session-invalidated" }));
@@ -12,7 +13,7 @@ jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: opti
   const React = require("react"); mockRecoveryOptions = options;
   const [opened, setOpened] = React.useState(!mockRestore);
   React.useEffect(() => { if (mockRestore) options.onRestore(mockRestore); setOpened(true); }, []);
-  return { completionReviewed: mockReviewed, retainedCopies: mockRetained, ready: mockReady && opened, status: mockReady ? "ready" : "preparing", preserve: mockPreserve, complete: mockComplete };
+  return { guardLocalLeave: mockGuardLeave, completionReviewed: mockReviewed, retainedCopies: mockRetained, ready: mockReady && opened, status: mockReady ? "ready" : "preparing", preserve: mockPreserve, complete: mockComplete };
 } }));
 import ParticipantInbox from "./ParticipantInbox";
 import { api } from "../lib/api";
@@ -25,7 +26,7 @@ const deferred = () => { let resolve, reject; const promise = new Promise((a, b)
 let thread, descriptors, listResult, getDetail, getDrafts;
 function mount(path = "/messaging?conversation=root") { return render(<MemoryRouter initialEntries={[path]}><ParticipantInbox /></MemoryRouter>); }
 beforeEach(() => {
- jest.clearAllMocks(); mockActor = { id: "owner", role: "horse_owner", barn_id: "barn" }; mockRestore = null; mockReady = true; mockRecoveryOptions = undefined; mockReviewed = false; mockRetained = false;
+ jest.clearAllMocks(); mockGuardLeave.mockImplementation(action => action()); mockActor = { id: "owner", role: "horse_owner", barn_id: "barn" }; mockRestore = null; mockReady = true; mockRecoveryOptions = undefined; mockReviewed = false; mockRetained = false;
  Object.defineProperty(globalThis, "crypto", { configurable: true, value: webcrypto });
  mockPreserve.mockResolvedValue(true); mockComplete.mockResolvedValue(true);
  thread = dto(); descriptors = []; listResult = { scope: "ordinary_addressed", state: "loaded", items: [dto()], next_cursor: null };
@@ -170,4 +171,42 @@ test.each(["empty", "context_required", "partial_page"])("list state %s is truth
 test("session invalidation removes loaded conversation and private editor immediately", async () => {
  mount(); await enter("Private unsent"); fireEvent(window, new Event("test-session-invalidated"));
  expect(screen.queryByText("Authorized private content")).toBeNull(); expect(screen.queryByLabelText("Your reply")).toBeNull(); expect(api.post).not.toHaveBeenCalled();
+});
+
+
+test("unresolved separate same-root descriptor cannot be bypassed by reviewing a completed copy", async () => {
+ mockReviewed = true; descriptors = [
+  { draft_id: "completed", subject_id: "root", record_id: "root", source_version: V2, completed_reply: true },
+  { draft_id: "unresolved", subject_id: "root", record_id: "root", source_version: V },
+ ]; mount(); await screen.findByRole("button", { name: "Continue saved reply 1" });
+ await userEvent.click(screen.getByRole("button", { name: "Continue saved reply 1" }));
+ await screen.findByLabelText("Your reply"); expect(screen.queryByRole("button", { name: "Start another reply" })).toBeNull();
+ expect(api.post).not.toHaveBeenCalled(); expect(mockComplete).not.toHaveBeenCalled();
+});
+
+
+test("all completed saved copies require individual branch review before explicit current-version editor", async () => {
+ mockReviewed = true; const V3 = "c".repeat(64); descriptors = [
+  { draft_id: "completed-first", subject_id: "root", record_id: "root", source_version: V, completed_reply: true },
+  { draft_id: "completed-second", subject_id: "root", record_id: "reply-1", source_version: V2, completed_reply: true },
+ ]; thread = dto("root", { context_version: V3, messages: [...dto().messages,
+  { id: "reply-1", parent_message_id: "root", author: { name: "Owner", is_self: true }, subject: "Plan", body: "First recorded reply", created_at: "2026-10-19T02:00:00Z", state: "stored", attachments: [] },
+  { id: "reply-2", parent_message_id: "reply-1", author: { name: "Owner", is_self: true }, subject: "Plan", body: "Second recorded reply", created_at: "2026-10-19T03:00:00Z", state: "stored", attachments: [] },
+ ] }); mount(); await screen.findByRole("button", { name: "Continue saved reply 1" });
+ await userEvent.click(screen.getByRole("button", { name: "Continue saved reply 1" })); await screen.findByRole("button", { name: "Review other saved replies" });
+ expect(screen.queryByRole("button", { name: "Start another reply" })).toBeNull();
+ await userEvent.click(screen.getByRole("button", { name: "Review other saved replies" })); expect(mockGuardLeave).toHaveBeenCalledTimes(1);
+ await userEvent.click(screen.getByRole("button", { name: "Continue saved reply 2" }));
+ await userEvent.click(await screen.findByRole("button", { name: "Start another reply" }));
+ await waitFor(() => expect(mockRecoveryOptions).toMatchObject({ recordId: "reply-2", sourceVersion: V3 })); expect(api.post).not.toHaveBeenCalled(); expect(mockComplete).not.toHaveBeenCalled();
+});
+test("declined save-before-leave cannot switch away from an unresolved saved reply", async () => {
+ mockGuardLeave.mockImplementation(() => false); descriptors = [
+  { draft_id: "one", subject_id: "root", record_id: "root", source_version: V },
+  { draft_id: "two", subject_id: "root", record_id: "root", source_version: V2 },
+ ]; mockRestore = { form: { body: "Private original pending input", attachment_ids: ["kept-file"] }, pendingCreate: { request_id: "original-command", state: "unknown" } };
+ mount(); await userEvent.click(await screen.findByRole("button", { name: "Continue saved reply 1" })); await screen.findByDisplayValue("Private original pending input");
+ await userEvent.click(screen.getByRole("button", { name: "Review other saved replies" })); expect(mockGuardLeave).toHaveBeenCalledTimes(1);
+ expect(screen.queryByRole("button", { name: "Continue saved reply 2" })).toBeNull(); expect(screen.getByLabelText("Your reply")).toHaveValue("Private original pending input");
+ expect(mockComplete).not.toHaveBeenCalled(); expect(api.post).not.toHaveBeenCalled();
 });
