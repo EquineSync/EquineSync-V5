@@ -118,7 +118,7 @@ export const useEngineTasksToday = (categories, { confirmedOnly = false } = {}) 
     submissions.current.add(task.id);
     try {
       if (getPendingForTask(task.id).some(item => item.state !== "synced")) return false;
-      const id = await enqueue(task.id, opts);
+      const id = await enqueue(task.id, { ...opts, ...(task.category === "turnout_out" || task.category === "turnout_in" ? { turnout: true } : {}) });
       if (!current()) return false;
       if (!id) throw new Error("The record could not be saved on this device. Keep this form open.");
       setOptimistic(previous => ({ ...previous, [task.id]: status }));

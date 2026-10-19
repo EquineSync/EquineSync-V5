@@ -22,7 +22,7 @@ export default function PendingWrites({ kinds = [], horseId = null, testid = "pe
             <span className="uppercase tracking-[0.14em] text-[10.5px] mr-2">{stateLabel(x.state)}</span>
             {x.meta?.label || x.kind.replace(/_/g, " ")}
             {x.state === "failed" && x.error ? ` — ${x.error}` : ""}
-            {x.state === "held" ? x.body?.turnout_source_version ? " — original outcome needs confirmation" : " — a matching record exists; staff will review" : ""}
+            {x.state === "held" ? (x.body?.turnout_source_version || x.meta?.turnout) ? " — original outcome needs confirmation" : " — a matching record exists; staff will review" : ""}
           </span>
           {x.state === "failed" && (
             <span className="flex gap-2 shrink-0">
@@ -30,8 +30,8 @@ export default function PendingWrites({ kinds = [], horseId = null, testid = "pe
               <button type="button" onClick={() => dismiss(x.id)} className="underline underline-offset-2">Dismiss</button>
             </span>
           )}
-          {x.state === "held" && x.body?.turnout_source_version && <button type="button" onClick={() => reconcileTurnout(x.id)} className="underline underline-offset-2 shrink-0">Check saved outcome</button>}
-          {x.state === "held" && !x.body?.turnout_source_version && (
+          {x.state === "held" && (x.body?.turnout_source_version || x.meta?.turnout) && <button type="button" onClick={() => reconcileTurnout(x.id)} className="underline underline-offset-2 shrink-0">Check saved outcome</button>}
+          {x.state === "held" && !(x.body?.turnout_source_version || x.meta?.turnout) && (
             <button type="button" onClick={() => dismiss(x.id)} className="underline underline-offset-2 shrink-0">OK</button>
           )}
         </div>

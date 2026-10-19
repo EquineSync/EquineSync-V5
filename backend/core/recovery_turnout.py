@@ -26,6 +26,8 @@ def source_version(task):
 
 async def current_task(db, user, task_id, *, session=None):
     options = {"session": session} if session is not None else {}
+    if not user.get('id') or user.get('disabled') or any(str(user.get(key) or '').lower() in {'disabled', 'suspended', 'deleted'} for key in ('status', 'account_status')):
+        raise HTTPException(403, 'Turnout access unavailable')
     barn_scope.require_barn_staff(user)
     task = await db.tasks.find_one({'id': task_id, 'tenant_id': 'default', 'barn_id': resolve_barn_id(user)}, {'_id': 0}, **options)
     if not task or task.get('category') not in CATEGORIES:
@@ -114,6 +116,20 @@ async def confirmed(db, task, receipts, expected_id=None, *, session=None):
     events = await db.task_events.find({'task_id': task['id'], 'barn_id': task['barn_id'],
         'tenant_id': 'default', 'payload_snapshot.completion_id': receipt['id']}, {'_id': 0}, **options).to_list(length=2) if receipt.get('turnout_record_version') else []
     return event_applied(task, receipt, events)
+
+
+async def receipt_state(db, task, receipt, active, *, session=None):
+    if not receipt.get('voided') and await confirmed(db, task, active, receipt.get('client_completion_id'), session=session):
+        return 'recorded'
+    options = {'session': session} if session is not None else {}
+    if (receipt.get('voided') and receipt.get('voided_reason') == 'duplicate_concurrent_completion'
+        and receipt.get('turnout_duplicate_of') and len(active) == 1
+        and receipt['turnout_duplicate_of'] == active[0]['id'] and await confirmed(db, task, active, session=session)):
+        events = await db.task_events.find({'task_id': task['id'], 'barn_id': task['barn_id'], 'tenant_id': 'default',
+            'payload_snapshot.completion_id': receipt['id'], 'event_type': 'task.duplicate_recorded'}, {'_id': 0}, **options).to_list(length=2)
+        if len(events) == 1 and events[0]['id'] == receipt.get('turnout_duplicate_event_id') and events[0].get('actor_user_id') == receipt.get('completed_by_user_id') and events[0]['payload_snapshot'].get('canonical_completion_id') == active[0]['id']:
+            return 'duplicate_recorded'
+    return 'held'
 
 
 async def active_receipts(db, task, *, session=None):

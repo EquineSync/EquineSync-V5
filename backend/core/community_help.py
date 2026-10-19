@@ -572,6 +572,9 @@ async def supersede_pending_reports(db, *, task: Dict[str, Any], completion: Dic
     never one to supersede. Returns the ids of the reports closed."""
     if str(completion.get("client_completion_id") or "").startswith(COMMUNITY_COMPLETION_PREFIX):
         return []
+    if task.get("category") in {"turnout_out", "turnout_in"}:
+        from core.turnout_recording import reconcile_reports
+        return await reconcile_reports(db, task, completion, actor, now)
     barn_id = task.get("barn_id")
     pending = await db[REPORTS_COLLECTION].find(
         {"barn_id": barn_id, "task_id": task.get("id"), "status": REPORT_PENDING}, {"_id": 0},
