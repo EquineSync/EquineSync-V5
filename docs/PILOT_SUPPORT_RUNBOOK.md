@@ -31,7 +31,7 @@ No cohort provider is required; outside-provider payments are proven separately 
 
 ## 3. Severity ladder
 
-Coverage (D-09, Founder, 19 Oct 2026): support is Founder-only with no backup currently named; coverage is **Monday to Sunday, 8:00 am to 7:00 pm Central Time**. Response commitments: **urgent requests within 2 hours; every other severity within 24 hours.** How those clocks run for a request that arrives outside coverage hours is not yet defined by the Founder (open point under ADM-021); do not promise a time for it. This is not a 24/7 service. The Founder intends to hire a support team after launch, after which faster responses are expected; that is an intent, not a commitment.
+Coverage (D-09, Founder, 19 Oct 2026): support is Founder-only with no backup currently named; coverage is **Monday to Sunday, 8:00 am to 7:00 pm Central Time**. Response commitments: **urgent requests within 2 hours; every other severity within 24 hours.** A request that arrives outside coverage hours (Founder, 19 Oct 2026, verbatim): "Urgent requests outside coverage hours: respond within 2 hours of 8am, and non-urgent during the following business day." — that is, an urgent request is answered by 10:00 am Central on the next coverage day, a non-urgent one during the following business day. This is not a 24/7 service. The Founder intends to hire a support team after launch, after which faster responses are expected; that is an intent, not a commitment.
 
 | Severity | Meaning | First response | Founder told |
 | --- | --- | --- | --- |
