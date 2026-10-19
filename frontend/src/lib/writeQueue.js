@@ -89,8 +89,15 @@ export const load = (context = currentContext) => {
     const events = rows.filter((r) => r.type === "event" && r.id === id).sort((a, b) => a.order - b.order || a.eventId.localeCompare(b.eventId));
     // A known server receipt must never be downgraded by a competing tab's
     // timeout. Held conflicts also stay visible until explicitly dismissed.
-    const terminal = events.filter((r) => r.change.state === "synced").pop() || events.filter((r) => r.change.state === "held").pop();
-    const result = { ...item, ...(terminal || events[events.length - 1])?.change };
+    const synced = events.filter((r) => r.change.state === "synced").pop();
+    const heldIndex = events.map(r => r.change.state).lastIndexOf("held");
+    // Only an explicit exact-receipt 404 may reopen this narrow lane for a
+    // manual retry. A later uncertain attempt holds it again. Other held
+    // conflicts retain the existing terminal behavior across tabs.
+    const missingIndex = item.body?.turnout_source_version
+      ? events.map(r => r.change.state === "failed" && r.change.turnoutReceiptMissing === true).lastIndexOf(true) : -1;
+    const held = heldIndex >= 0 && missingIndex <= heldIndex ? events[heldIndex] : null;
+    const result = { ...item, ...(synced || held || events[events.length - 1])?.change };
     if (new Set(commands.map(commandSignature)).size > 1) return { ...result, state: "held", error: "Separate inputs use this submission id. Review the retained copies before continuing.", commandCopies: commands };
     return result;
   }).sort((a, b) => a.enqueuedAt.localeCompare(b.enqueuedAt));
@@ -161,6 +168,12 @@ const attemptItem = async (item, context) => {
     const method = (item.method || "post").toLowerCase();
     const res = await api[method](item.path, item.body, { _expectedUser: context.userId, _expectedBarn: context.barnId, headers: { "X-Active-Barn": context.barnId } });
     const data = res?.data || {};
+    if (item.body?.turnout_source_version && (res?.status !== 200 || data.completion?.voided
+      || data.completion?.client_completion_id !== item.body.client_completion_id
+      || data.task?.client_completion_id !== item.body.client_completion_id
+      || !["completed", "skipped"].includes(data.task?.status))) {
+      throw new Error("The original turnout application was not confirmed by its exact response.");
+    }
     if (res?.status === 202 && data.conflict) {
       item.state = "held";
       item.conflictId = data.sync_conflict_id || null;
@@ -174,7 +187,11 @@ const attemptItem = async (item, context) => {
     }
   } catch (err) {
     const status = err?.response?.status;
-    if (isNonRetryableStatus(status)) {
+    if (item.body?.turnout_source_version && (!status || status >= 500 || status === 408)) {
+      item.state = "held";
+      item.error = "The original turnout outcome needs confirmation. Check its saved receipt before retrying.";
+      item.errorStatus = status || null;
+    } else if (isNonRetryableStatus(status)) {
       item.state = "failed";
       item.error = detailText(err?.response?.data?.detail) || `HTTP ${status}`;
       item.errorStatus = status;
@@ -244,6 +261,27 @@ export const enqueue = (kind, { method = "post", path, body = {}, meta = {} }) =
   append({ type: "command", id: item.id, item });
   processQueue().catch(() => {});
   return item.id;
+};
+
+// An uncertain source-bound turnout write is never automatically replayed.
+// This explicit read can confirm the original command or enable its existing
+// manual retry only after the server reports no matching receipt.
+export const reconcileTurnout = async id => {
+  const context = currentContext;
+  const item = load(context).find(row => row.id === id);
+  if (!context || !item?.body?.turnout_source_version || item.commandCopies || !["task_complete", "task_skip"].includes(item.kind)) return false;
+  try {
+    const { data } = await api.get(`/tasks/${encodeURIComponent(item.meta.task_id)}/completion-receipts/${encodeURIComponent(item.body.client_completion_id)}`, { _expectedUser: context.userId, _expectedBarn: context.barnId });
+    if (!sameContext(context, currentContext)) return false;
+    if (data?.state !== "recorded" || data?.completion?.voided || data?.completion?.client_completion_id !== item.body.client_completion_id) throw new Error("The original outcome remains held for review.");
+    append({ type: "event", id, change: { state: "synced", syncedAt: new Date().toISOString(), error: null, result: { id: data.completion.id } } }, context);
+    return true;
+  } catch (error) {
+    if (!sameContext(context, currentContext)) return false;
+    const missing = error?.response?.status === 404;
+    append({ type: "event", id, change: { state: missing ? "failed" : "held", turnoutReceiptMissing: missing, error: missing ? "No matching turnout receipt was found. Review the original record before an explicit retry." : "The original turnout outcome remains unconfirmed. Check its saved receipt again.", errorStatus: error?.response?.status || null } }, context);
+    return false;
+  }
 };
 
 export const getPending = (predicate = () => true) =>

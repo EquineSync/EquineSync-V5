@@ -18,7 +18,7 @@ beforeEach(() => {
   wq.__setStorageForTests(storageAdapter);
   wq.setWriteQueueContext({ id: "author", barn_id: "barn" });
   wq.clearAll();
-  api.post.mockReset(); api.patch.mockReset();
+  api.post.mockReset(); api.patch.mockReset(); api.get = jest.fn();
 });
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -259,4 +259,57 @@ test("queue requires a real facility scope and retains prior work while scope is
   wq.setWriteQueueContext({ id: "author", barn_id: "active", primary_barn_id: "barn" });
   expect(wq.load()).toEqual([]);
   expect(Object.keys(store).some((key) => key.includes(":primary:"))).toBe(false);
+});
+
+test("uncertain source-bound turnout is held until exact receipt discovery and never automatically replayed", async () => {
+  api.post.mockRejectedValueOnce(new Error("Reply lost after possible commit"));
+  const id = wq.enqueue("task_complete", { path: "/tasks/turnout/complete", body: { client_completion_id: "stable-turnout", turnout_source_version: "a".repeat(64), outcome: "done" }, meta: { task_id: "turnout" } });
+  await flush(); expect(wq.load().find(item => item.id === id).state).toBe("held");
+  await wq.processQueue(); expect(api.post).toHaveBeenCalledTimes(1);
+  api.get = jest.fn().mockResolvedValue({ data: { state: "held", completion: { client_completion_id: "stable-turnout", voided: false } } });
+  expect(await wq.reconcileTurnout(id)).toBe(false); expect(wq.load().find(item => item.id === id).state).toBe("held");
+  api.get.mockResolvedValue({ data: { state: "recorded", completion: { id: "canonical", client_completion_id: "stable-turnout", voided: false } } });
+  expect(await wq.reconcileTurnout(id)).toBe(true); expect(wq.load().find(item => item.id === id).state).toBe("synced");
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("missing turnout receipt permits only an explicit retry with the original command identity", async () => {
+  api.post.mockRejectedValueOnce(new Error("offline"));
+  const body = { client_completion_id: "same-turnout", turnout_source_version: "a".repeat(64), completed_at: "2026-10-19T12:00:00Z", outcome: "done" };
+  const id = wq.enqueue("task_complete", { path: "/tasks/turnout/complete", body, meta: { task_id: "turnout" } }); await flush();
+  api.get = jest.fn().mockRejectedValue(httpError(404, "No matching outcome"));
+  await wq.reconcileTurnout(id); expect(wq.load().find(item => item.id === id).state).toBe("failed");
+  await wq.processQueue(); expect(api.post).toHaveBeenCalledTimes(1);
+  api.post.mockResolvedValueOnce({ status: 200, data: { completion: { id: "one", client_completion_id: "same-turnout", voided: false }, task: { client_completion_id: "same-turnout", status: "completed" } } });
+  wq.retryFailed(); await flush(); expect(api.post).toHaveBeenCalledTimes(2);
+  expect(api.post.mock.calls[1][1]).toEqual(body);
+});
+
+
+test("a source-bound success response with a different or voided command stays held", async () => {
+  api.post.mockResolvedValueOnce({ status: 200, data: { completion: { client_completion_id: "other", voided: false }, task: { client_completion_id: "other", status: "completed" } } });
+  const id = wq.enqueue("task_complete", { path: "/tasks/turnout/complete", body: { client_completion_id: "exact-command", turnout_source_version: "a".repeat(64) }, meta: { task_id: "turnout" } }); await flush();
+  expect(wq.load().find(row => row.id === id).state).toBe("held");
+  await wq.processQueue(); expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("a later uncertain turnout retry holds again despite an earlier explicit missing receipt", async () => {
+  api.post.mockRejectedValue(new Error("unconfirmed"));
+  const id = wq.enqueue("task_complete", { path: "/tasks/turnout/complete", body: { client_completion_id: "held-again", turnout_source_version: "a".repeat(64) }, meta: { task_id: "turnout" } }); await flush();
+  api.get.mockRejectedValue(httpError(404, "missing")); await wq.reconcileTurnout(id);
+  wq.retryFailed(); await flush();
+  expect(wq.load().find(row => row.id === id).state).toBe("held");
+  await wq.processQueue(); expect(api.post).toHaveBeenCalledTimes(2);
+});
+
+test("late missing-receipt reads cannot downgrade a known saved turnout outcome", async () => {
+  api.post.mockRejectedValue(new Error("uncertain"));
+  const id = wq.enqueue("task_complete", { path: "/tasks/turnout/complete", body: { client_completion_id: "receipt-wins", turnout_source_version: "a".repeat(64) }, meta: { task_id: "turnout" } }); await flush();
+  let rejectRead; api.get.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectRead = reject; }));
+  const oldRead = wq.reconcileTurnout(id);
+  api.get.mockResolvedValueOnce({ data: { state: "recorded", completion: { id: "saved", client_completion_id: id, voided: false } } });
+  expect(await wq.reconcileTurnout(id)).toBe(true);
+  rejectRead(httpError(404, "old missing")); await oldRead;
+  expect(wq.load().find(row => row.id === id).state).toBe("synced");
+  wq.retryFailed(); await flush(); expect(api.post).toHaveBeenCalledTimes(1);
 });
