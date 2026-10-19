@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, EmailStr, StrictInt, field_validator
+from pydantic import BaseModel, EmailStr, FiniteFloat, StrictInt, field_validator
 
 from core.onboarding_import_kinds import (
     DEFERRED_IMPORT_KINDS,
@@ -30,6 +30,7 @@ from core.tenancy import BARN_PROFILE_FIELDS, find_barn_doc, write_barn_profile
 from core import audit
 from core import onboarding_commands as commands
 from core import csv_import_receipts as csv_receipts
+from core.inventory_stock import confirmed_quantity, inventory_read_projection
 
 
 ONBOARDING_STEPS: List[Dict[str, Any]] = [
@@ -111,7 +112,18 @@ class InventoryIn(BaseModel):
     category: str
     name: str
     unit: str = "lbs"
-    quantity: float = 0
+    quantity: Optional[FiniteFloat] = None
+
+    @field_validator("quantity", mode="before")
+    @classmethod
+    def preserve_unknown_quantity(cls, value):
+        if value is None or isinstance(value, str) and not value.strip():
+            return None
+        quantity = confirmed_quantity(value)
+        if quantity is None:
+            raise ValueError("Quantity must be a finite decimal number or left unknown")
+        return quantity
+
     reorder_at: Optional[float] = 0
     vendor: Optional[str] = None
     cost_per_unit: Optional[float] = 0
@@ -530,12 +542,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
     @router.get("/inventory")
     async def list_inventory(user=Depends(get_current_user)):
         items = await list_collection("inventory", barn_filter(user))
-        for it in items:
-            it["low_stock"] = (
-                (it.get("reorder_at") or 0) > 0
-                and (it.get("quantity") or 0) <= (it.get("reorder_at") or 0)
-            )
-        return items
+        return [inventory_read_projection(item) for item in items]
 
     @router.post("/inventory")
     async def create_inventory(body: InventoryIn, user=Depends(get_current_user)):

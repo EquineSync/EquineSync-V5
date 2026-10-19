@@ -769,39 +769,102 @@ def _capacity_breached(data: Dict[str, Any]) -> bool:
     return bool(limit and count > limit)
 
 
-def _classify_arena_conflicts(data: Dict[str, Any], existing_records: List[Dict[str, Any]]) -> Dict[str, Any]:
+def _arena_count(data: Dict[str, Any], primary: str, alternate: str) -> Optional[int]:
+    value = data.get(primary)
+    if value is None:
+        value = data.get(alternate)
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str) and value.strip().isdigit():
+        try:
+            value = int(value.strip())
+        except ValueError:
+            return None
+    return value if isinstance(value, int) and value >= 0 else None
+
+
+def _arena_peak_capacity(data, overlapping_rows, start, end):
+    """Count only simultaneous occupancy inside the proposed half-open interval.
+
+    The caller still owns authorization/overlap overrides. This is a conflict
+    calculation, not an atomic reservation or a new capacity policy.
+    """
+    limits = [_arena_count(row, "capacity_limit", "arena_capacity")
+              for row in [data, *(r.get("data") or {} for r in overlapping_rows)]]
+    limits = [limit for limit in limits if limit]
+    if not limits:
+        return None
+    limit = min(limits)
+    unknown = False
+    events = {}
+    intervals = [(data, start, end)] + [
+        (row.get("data") or {}, max(start, _minutes((row.get("data") or {}).get("start_time"))),
+         min(end, _minutes((row.get("data") or {}).get("end_time"))))
+        for row in overlapping_rows
+    ] if start is not None and end is not None and start < end else []
+    if not intervals:
+        unknown = True
+    for row, begins, ends in intervals:
+        count = _arena_count(row, "capacity_count", "participant_count")
+        if count is None:
+            unknown = True
+            continue
+        events[begins] = events.get(begins, 0) + count
+        events[ends] = events.get(ends, 0) - count
+    current = peak = 0
+    for minute in sorted(events):
+        # Summing deltas at a boundary releases endings before counting starts;
+        # adjacent reservations therefore never count as simultaneous work.
+        current += events[minute]
+        peak = max(peak, current)
+    return {"limit": limit, "peak_count": peak, "unknown_count": unknown,
+            "requires_review": unknown or peak > limit}
+
+
+def _classify_arena_conflicts(data: Dict[str, Any], existing_records: List[Dict[str, Any]], *, exclude_record_id=None) -> Dict[str, Any]:
     start = _minutes(data.get("start_time"))
     end = _minutes(data.get("end_time"))
     overlaps = []
+    overlapping_rows = []
     for row in existing_records:
         row_data = row.get("data") or {}
+        if ((exclude_record_id is not None and row.get("id") == exclude_record_id)
+                or row.get("archived_at")
+                or str(row.get("status") or "").lower() in {"cancelled", "canceled", "declined", "rejected"}
+                or str(row_data.get("status") or "").lower() in {"cancelled", "canceled", "declined", "rejected"}):
+            continue
         if row_data.get("date") != data.get("date"):
             continue
         if str(row_data.get("arena_name") or "").strip().lower() != str(data.get("arena_name") or "").strip().lower():
             continue
         if _overlaps(start, end, _minutes(row_data.get("start_time")), _minutes(row_data.get("end_time"))):
             overlaps.append({"id": row.get("id"), "title": row_data.get("title"), "status": row_data.get("status")})
+            overlapping_rows.append(row)
 
     allowed_overlap = _allowed_overlap_mode(data.get("booking_mode") or data.get("overlap_policy"))
-    capacity_breached = _capacity_breached(data)
+    capacity = _arena_peak_capacity(data, overlapping_rows, start, end)
+    capacity_breached = _capacity_breached(data) or bool(capacity and capacity["requires_review"])
+    capacity_details = {"capacity": capacity} if capacity else {}
     override_reason = str(data.get("conflict_override_reason") or "").strip()
 
     if not overlaps and not capacity_breached:
-        return {"state": "clear", "overlaps": [], "requires_review": False}
+        return {"state": "clear", "overlaps": [], "requires_review": False, **capacity_details}
     if override_reason:
         return {
             "state": "override_accepted",
             "overlaps": overlaps,
             "requires_review": False,
             "override_reason": override_reason[:500],
+            **capacity_details,
         }
     if allowed_overlap and not capacity_breached:
-        return {"state": "allowed_overlap", "overlaps": overlaps, "requires_review": False}
+        return {"state": "allowed_overlap", "overlaps": overlaps, "requires_review": False, **capacity_details}
     return {
         "state": "review_required",
         "overlaps": overlaps,
         "requires_review": True,
         "reason": "exclusive_or_capacity_conflict",
+        **capacity_details,
     }
 
 
@@ -1652,18 +1715,14 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             data = _normalize_handoff_report_data(data)
         _validate_record(mod, data)
         conflict = None
-        if module_key == "arena-schedule":
-            existing_records = await db[mod["collection"]].find(
-                {"barn_id": barn_id, "archived_at": {"$exists": False}},
-                {"_id": 0},
-            ).to_list(500)
-            conflict = _classify_arena_conflicts(data, existing_records)
-            if conflict["requires_review"]:
-                raise HTTPException(409, {"code": "calendar_conflict_review_required", **conflict})
-            data = {**data, "conflict_state": conflict["state"], "conflict_details": conflict}
         doc = _base_doc(user=user, new_id=new_id, data=data)
         if financial_automation:doc["financial_context"] = True
-        await db[mod["collection"]].insert_one(doc)
+        if module_key == "arena-schedule":
+            from core import arena_admission
+            doc = await arena_admission.create(db, doc)
+            conflict = doc["data"]["conflict_details"]
+        else:
+            await db[mod["collection"]].insert_one(doc)
         clean = _clean_doc(doc)
         if module_key == "handoff-reports":
             await _sync_handoff_links(db, new_id=new_id, user=user, record=clean)
@@ -1703,26 +1762,18 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             data = _normalize_handoff_report_data(data)
         _validate_record(mod, data)
         conflict = None
-        if module_key == "arena-schedule":
-            existing_records = await db[mod["collection"]].find(
-                {
-                    "barn_id": user.get("barn_id") or DEFAULT_BARN_ID,
-                    "id": {"$ne": record_id},
-                    "archived_at": {"$exists": False},
-                },
-                {"_id": 0},
-            ).to_list(500)
-            conflict = _classify_arena_conflicts(data, existing_records)
-            if conflict["requires_review"]:
-                raise HTTPException(409, {"code": "calendar_conflict_review_required", **conflict})
-            data = {**data, "conflict_state": conflict["state"], "conflict_details": conflict}
         write_scope = {"id": record_id, "barn_id": existing["barn_id"]}
         if module_key == automation_access.MODULE:
             write_scope = automation_access.query(user, write_scope)
-        await commands.cas_fields(db[mod["collection"]], write_scope, existing,
-            {"data": data, "updated_at": _now_iso(), "updated_by": user["id"],
-             **({"financial_context": True} if financial_automation else {})})
-        updated = await db[mod["collection"]].find_one(source_query, {"_id": 0})
+        fields = {"data": data, "updated_at": _now_iso(), "updated_by": user["id"],
+                  **({"financial_context": True} if financial_automation else {})}
+        if module_key == "arena-schedule":
+            from core import arena_admission
+            updated = await arena_admission.update(db, existing, fields)
+            conflict = updated["data"]["conflict_details"]
+        else:
+            await commands.cas_fields(db[mod["collection"]], write_scope, existing, fields)
+            updated = await db[mod["collection"]].find_one(source_query, {"_id": 0})
         if module_key == automation_access.MODULE and (not updated or not automation_access.visible(user, updated)):
             raise HTTPException(409, "The record changed while this action was being submitted.")
         if module_key == "handoff-reports":
@@ -1759,9 +1810,13 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         write_scope = {"id": record_id, "barn_id": existing["barn_id"]}
         if module_key == automation_access.MODULE:
             write_scope = automation_access.query(user, write_scope)
-        await commands.cas_fields(db[mod["collection"]], write_scope, existing,
-            {"archived_at": _now_iso(), "updated_at": _now_iso(), "updated_by": user["id"]})
-        archived = await db[mod["collection"]].find_one({"id": record_id}, {"_id": 0})
+        fields = {"archived_at": _now_iso(), "updated_at": _now_iso(), "updated_by": user["id"]}
+        if module_key == "arena-schedule":
+            from core import arena_admission
+            archived = await arena_admission.update(db, existing, fields)
+        else:
+            await commands.cas_fields(db[mod["collection"]], write_scope, existing, fields)
+            archived = await db[mod["collection"]].find_one({"id": record_id}, {"_id": 0})
         await write_audit(
             action="record_archived",
             user=user,

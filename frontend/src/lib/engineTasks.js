@@ -2,10 +2,11 @@
  * Shared hook + presenters for engine-backed task views.
  * Used by Feed.jsx, Medications.jsx, and any future category-specific page.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
+import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import {
-  enqueueComplete, enqueueSkip, subscribeSyncState,
+  enqueueComplete, enqueueSkip, getPendingForTask, reconcileTurnoutForTask, subscribeSyncState,
 } from "./taskSync";
 
 // Map a sync-queue snapshot to `{ task_id: state }` and the count of synced items.
@@ -16,8 +17,9 @@ const summarizeQueue = (q) => {
     if (item.state === "synced") { syncedCount += 1; continue; }
     const ids = item.kind === "bulk" ? (item.task_ids || []) : [item.task_id];
     for (const tid of ids) {
-      if (item.state === "failed") map[tid] = "failed";
-      else if (item.state === "syncing" && map[tid] !== "failed") map[tid] = "syncing";
+      if (item.state === "held") map[tid] = "held";
+      else if (item.state === "failed" && map[tid] !== "held") map[tid] = "failed";
+      else if (item.state === "syncing" && !["failed", "held"].includes(map[tid])) map[tid] = "syncing";
       else if (!map[tid]) map[tid] = "queued";
     }
   }
@@ -33,7 +35,7 @@ const todayBounds = () => {
 };
 
 /** Window into engine tasks for one or more categories on a given date. */
-export const useEngineTasksToday = (categories) => {
+export const useEngineTasksToday = (categories, { confirmedOnly = false } = {}) => {
   const cats = useMemo(
     () => (Array.isArray(categories) ? categories : [categories]),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -45,71 +47,104 @@ export const useEngineTasksToday = (categories) => {
   const [optimistic, setOptimistic] = useState({});
   const [queueState, setQueueState] = useState({});
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [readError, setReadError] = useState(false);
+  const submissions = useRef(new Set());
+  const scope = useOperationalContext(() => {
+    setTasks([]); setHorses({}); setOptimistic({}); setQueueState({});
+    setError(""); setReadError(false); setLoading(false); submissions.current.clear();
+  });
+  const { capture, requestConfig, locked } = scope;
 
   const reload = useCallback(async () => {
+    const current = capture(); if (!current()) return;
     setLoading(true);
     try {
       const { start, end } = todayBounds();
       const fetched = await Promise.all(
         cats.map((c) =>
-          api.get(`/tasks?category=${c}&start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`)
+          api.get(`/tasks?category=${c}&start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`, requestConfig)
         ),
       );
       const merged = [];
       fetched.forEach((r) => merged.push(...(r.data.items || [])));
       merged.sort((a, b) => a.scheduled_at.localeCompare(b.scheduled_at));
-      setTasks(merged);
-      const hr = await api.get("/horses");
+      if (!current()) return;
+      const hr = await api.get("/horses", requestConfig);
+      if (!current()) return;
+      setTasks(merged); setError(""); setReadError(false);
+      setOptimistic(previous => Object.fromEntries(Object.entries(previous).filter(([id, status]) => !merged.some(task => task.id === id && task.status === status))));
       const map = {};
       (hr.data || []).forEach((h) => { map[h.id] = h; });
       setHorses(map);
+    } catch {
+      if (current()) {
+        setReadError(true);
+        setError(`${confirmedOnly ? "Turnout" : "Care"} plan could not be refreshed. Displayed work may be out of date. Try again before recording a move.`);
+      }
     } finally {
-      setLoading(false);
+      if (current()) setLoading(false);
     }
-  }, [cats]);
+  }, [cats, capture, requestConfig, confirmedOnly]);
 
   useEffect(() => { reload(); }, [reload]);
 
   // Listen for queue completions and refresh data when something syncs.
   useEffect(() => {
-    let lastSynced = 0;
+    const seen = new Set();
     return subscribeSyncState((q) => {
+      if (!capture()()) return;
       const { map, syncedCount } = summarizeQueue(q);
       setQueueState(map);
-      if (syncedCount > lastSynced) {
-        lastSynced = syncedCount;
-        reload();
-      }
+      let newlySynced = false;
+      if (syncedCount) q.filter(item => item.state === "synced").forEach(item => {
+        const id = item.id || `${item.task_id}:${item.action}:${item.syncedAt || ""}`;
+        if (!seen.has(id)) { seen.add(id); newlySynced = true; }
+      });
+      if (newlySynced) reload();
     });
-  }, [reload]);
+  }, [reload, capture]);
 
   const decoratedTasks = useMemo(() => {
     return tasks.map((t) => {
       const override = optimistic[t.id];
-      return override ? { ...t, status: override } : t;
+      return override && !confirmedOnly ? { ...t, status: override } : t;
     });
-  }, [tasks, optimistic]);
+  }, [tasks, optimistic, confirmedOnly]);
 
-  const complete = useCallback((task, opts = {}) => {
-    setOptimistic((s) => ({ ...s, [task.id]: "completed" }));
-    enqueueComplete(task.id, opts);
-  }, []);
+  const submit = useCallback(async (task, opts, enqueue, status) => {
+    const current = capture();
+    if (!current() || submissions.current.has(task.id)) return false;
+    submissions.current.add(task.id);
+    try {
+      if (getPendingForTask(task.id).some(item => item.state !== "synced")) return false;
+      const id = await enqueue(task.id, opts);
+      if (!current()) return false;
+      if (!id) throw new Error("The record could not be saved on this device. Keep this form open.");
+      setOptimistic(previous => ({ ...previous, [task.id]: status }));
+      setError(""); return true;
+    } catch (failure) {
+      if (current()) setError(failure.message || "The record could not be saved. Keep this form open.");
+      return false;
+    } finally { submissions.current.delete(task.id); }
+  }, [capture]);
+  const complete = useCallback((task, opts = {}) => submit(task, opts, enqueueComplete, "completed"), [submit]);
+  const skip = useCallback((task, opts = {}) => submit(task, opts, enqueueSkip, "skipped"), [submit]);
 
-  const skip = useCallback((task, opts = {}) => {
-    setOptimistic((s) => ({ ...s, [task.id]: "skipped" }));
-    enqueueSkip(task.id, opts);
-  }, []);
-
-  const syncStateForTask = useCallback((id) => queueState[id], [queueState]);
+  const syncStateForTask = useCallback((id) => queueState[id] || (optimistic[id] && !tasks.some(task => task.id === id && task.status === optimistic[id]) ? "queued" : undefined), [queueState, optimistic, tasks]);
 
   return {
     tasks: decoratedTasks,
     horses,
     loading,
+    error,
+    readError,
+    locked,
     complete,
     skip,
     reload,
     syncStateForTask,
+    checkTurnout: reconcileTurnoutForTask,
   };
 };
 

@@ -80,7 +80,7 @@ def test_service_create_lost_receipt_and_decision_cas_have_single_effect(monkeyp
         assert await db.arena_schedule_blocks.count_documents({'data.source_request_id':srid})==1
     scenario(run)
 
-def test_arena_approval_crash_repairs_projection_without_reapproving(monkeypatch):
+def test_arena_approval_outage_rolls_back_request_and_reservation(monkeypatch):
     from routes import operations
     from unittest.mock import AsyncMock
     from fastapi import HTTPException
@@ -90,19 +90,21 @@ def test_arena_approval_crash_repairs_projection_without_reapproving(monkeypatch
         c._transport.app.include_router(router,prefix='/api');monkeypatch.setattr(operations.audit,'record',AsyncMock())
         await db.service_requests.insert_one({'id':'request','barn_id':'barn','status':'pending','type':'arena_use','arena_name':'Indoor','requested_date':'2026-10-30','requested_time':'09:00','rental_duration':'1_hour'})
         adapter='service_decision_notice';source=(await c.get('/api/editor-sources/'+adapter,params={'subject_id':'barn'})).json()['source_version']
-        cls=type(db.arena_schedule_blocks);original=cls.update_one
+        cls=type(db.arena_schedule_blocks);original=cls.insert_one
         async def crash(collection,*args,**kwargs):
             if collection.name=='arena_schedule_blocks':raise HTTPException(503,'Injected projection outage')
             return await original(collection,*args,**kwargs)
-        monkeypatch.setattr(cls,'update_one',crash)
+        monkeypatch.setattr(cls,'insert_one',crash)
         result=await c.post('/api/editor-commands/'+adapter+'/approve',json=envelope(adapter,{'target_id':'request'},source));assert result.status_code==503,result.text
-        assert (await db.service_requests.find_one({'id':'request'}))['arena_projection']['state']=='pending'
-        monkeypatch.setattr(cls,'update_one',original)
+        row=await db.service_requests.find_one({'id':'request'})
+        assert row['status']=='pending' and 'arena_projection' not in row and 'recovery_decision' not in row
+        monkeypatch.setattr(cls,'insert_one',original)
         receipt=await c.get('/api/editor-commands/'+adapter+'/approve/request-00000001');assert receipt.status_code==200,receipt.text
-        assert receipt.json()['state']=='completed' and receipt.json()['result']['status']=='approved'
-        assert await db.arena_schedule_blocks.count_documents({'data.source_request_id':'request'})==1
-        assert (await c.get('/api/editor-commands/'+adapter+'/approve/request-00000001')).json()['state']=='completed'
-        assert await db.arena_schedule_blocks.count_documents({})==1
+        # A receipt read never retries an uncertain action. This injected
+        # transaction aborted; its claimed command remains honestly pending.
+        assert receipt.json()['state']=='pending'
+        assert await db.arena_schedule_blocks.count_documents({})==0
+        assert (await c.get('/api/editor-commands/'+adapter+'/approve/request-00000001')).json()['state']=='pending'
     scenario(run)
 
 

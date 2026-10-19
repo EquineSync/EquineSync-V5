@@ -1,17 +1,18 @@
 import React, { useEffect, useState, useCallback } from "react";
 import { Plus, Trash2, AlertTriangle, Package } from "lucide-react";
 import { toast } from "sonner";
-import { api, quantityParts, fmtQuantity } from "../lib/api";
+import { api, fmtQuantity } from "../lib/api";
 import { Card, PageHeader, StatusPill, Empty } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 import SoftWarning from "../components/SoftWarning";
+import { hasKnownStockQuantity, stockQuantityParts, hasLowStockEvidence, parseStockQuantityInput } from "../lib/inventoryStock";
 
 const CATEGORIES = ["grain", "hay", "bedding", "supplements", "medical", "blankets", "tack", "other"];
 
 const ADD_FIELDS = [
   { key: "category", label: "Category", kind: "select", opts: CATEGORIES, required: true },
   { key: "name", label: "Item", placeholder: "Feed or supplement name", required: true, full: true },
-  { key: "quantity", label: "On hand", type: "number", placeholder: "Quantity" },
+  { key: "quantity", label: "On hand", type: "number", placeholder: "Quantity", parseNumber: parseStockQuantityInput },
   { key: "unit", label: "Unit", placeholder: "lbs / bales / count" },
   { key: "reorder_at", label: "Reorder at", type: "number", placeholder: "Reorder quantity" },
   { key: "vendor", label: "Vendor", placeholder: "Vendor name" },
@@ -52,7 +53,8 @@ export default function Inventory() {
     return acc;
   }, {});
 
-  const lowStockCount = items.filter((i) => i.low_stock).length;
+  const lowStockCount = items.filter(hasLowStockEvidence).length;
+  const unknownStockCount = items.filter((item) => !hasKnownStockQuantity(item.quantity)).length;
 
   // Soft duplicate-detection: a similar name + same category already exists.
   // Informational only — never blocks the add. Helps prevent the
@@ -86,6 +88,11 @@ export default function Inventory() {
               <div className="hidden sm:flex items-center gap-2 px-3 py-2 rounded-full bg-equine-amber/12 border border-equine-amber/30 text-equine-amber text-[12px]" data-testid="inventory-low-stock-badge">
                 <AlertTriangle className="w-3.5 h-3.5" />
                 {lowStockCount} low stock
+              </div>
+            )}
+            {unknownStockCount > 0 && (
+              <div className="text-[12px] text-equine-platinum/70" data-testid="inventory-unknown-stock-badge">
+                {unknownStockCount} {unknownStockCount === 1 ? "quantity unknown" : "quantities unknown"}
               </div>
             )}
             <button
@@ -134,16 +141,16 @@ export default function Inventory() {
                     </div>
                     <div className="text-right">
                       <div className="font-display text-xl text-equine-ivory leading-none">
-                        {quantityParts(it.quantity, it.unit).quantity}
+                        {stockQuantityParts(it.quantity, it.unit).quantity}
                         {" "}
-                        <span className="text-[11px] text-equine-platinum/50 ml-1" data-testid={`inventory-unit-${it.id}`}>{quantityParts(it.quantity, it.unit).unit}</span>
+                        <span className="text-[11px] text-equine-platinum/50 ml-1" data-testid={`inventory-unit-${it.id}`}>{stockQuantityParts(it.quantity, it.unit).unit}</span>
                       </div>
                       {it.ai_assisted && (
                         <div className="mt-1" title={`Saved from AI draft ${it.source_draft_job_id || ""} after ${String(it.reviewer_role || "staff").replace(/_/g, " ")} review`}>
                           <StatusPill tone="info" dot data-testid={`inventory-ai-provenance-${it.id}`}>AI-assisted · reviewed</StatusPill>
                         </div>
                       )}
-                      {it.low_stock && (
+                      {hasLowStockEvidence(it) && (
                         <div className="mt-1">
                           <StatusPill tone="warning" dot>low stock</StatusPill>
                         </div>
