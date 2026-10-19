@@ -1,6 +1,6 @@
 // Local preparation is not a domain receipt. A supported send needs one
 // atomic local dispatch permit AND an exact current account-branch ACK.
-import {encryptDraft,decryptDraft,recoveryId} from './protectedDraftJournal';
+import {encryptDraft,decryptDraft,recoveryId,isolatedParticipantRecord} from './protectedDraftJournal';
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const fail=()=>{throw new Error('The saved reply preparation needs review. Its private copies have not been changed.');};
 const uuid=value=>typeof value==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
@@ -53,7 +53,7 @@ async function localPreparation(session,value){
  const raw=await session.journal.list(session.id);ensure(session);
  const prepared=[];
  for(const r of raw)if(!r.completed&&r.write_id===identity.write_id&&r.revision===identity.revision&&await cipherDigest(r)===identity.cipher_digest)prepared.push(r);
- if(prepared.length!==1||!same(await decryptDraft(session.key,session.binding,prepared[0]),value))fail();
+ if(prepared.length!==1||!isolatedParticipantRecord(raw,prepared[0])||!same(await decryptDraft(session.key,session.binding,prepared[0]),value))fail();
  if(raw.some(r=>r.completed&&r.write_id===identity.write_id))fail();
  return {origin,head,dispatch,identity,record:prepared[0]};
 }
@@ -71,7 +71,7 @@ export async function admitParticipantDispatch(session,value,current){
  const local=await inspectParticipantPreparation(session,value);if(local.state!=='prepared'||!current())fail();
  await session.synchronize();ensure(session);if(!current())fail();await accountPrepared(session,local);if(!current())fail();
  const keys=ids(session,local.identity.request_id),dispatch=await control(session,keys.dispatch,'dispatch',local.identity),head=await control(session,keys.head,'head',local.identity,'dispatch_intent');
- if(!current()||!await session.journal.admitParticipantDispatch(local.origin,local.head,dispatch,head))fail();
+ if(!current()||!await session.journal.admitParticipantDispatch(local.origin,local.head,dispatch,head,local.record))fail();
  // A failure/cancellation after this append is conservative unknown, even if
  // no HTTP send happened. Another tab never receives this dispatch permit.
  if(!current())fail();

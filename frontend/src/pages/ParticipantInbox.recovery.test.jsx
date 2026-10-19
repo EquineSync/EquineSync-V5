@@ -158,3 +158,16 @@ test('a private ACK failure before any reply POST remains truthfully not-sent af
  expect(screen.queryByText(/original action needs confirmation/)).not.toBeInTheDocument();
  expect(api.post.mock.calls.filter(([path])=>path==='/messages/conversation/replies')).toHaveLength(0);
 });
+
+// The account witness may fail after the atomic local intent already committed.
+// Its visible phase must not keep claiming no dispatch was recorded.
+test('a malformed dispatch ACK settles as original-outcome review, not a never-dispatched preparation',async()=>{
+ const state=server();await savedReload(state);state.badBranchAck=true;
+ fireEvent.click(screen.getByRole('button',{name:'Send reply'}));
+ await screen.findByText(/Reply preparation needs review/);
+ expect(api.post.mock.calls.filter(([path])=>path==='/messages/conversation/replies')).toHaveLength(0);
+ expect([...globalThis.indexedDB.records.values()].some(record=>record.id.includes(':pd:'))).toBe(true);
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Check original reply'})).toBeEnabled());
+ expect(screen.queryByText(/No dispatch recorded in this verified journal/)).not.toBeInTheDocument();
+ expect(screen.getByText(/original action needs confirmation/)).toBeInTheDocument();
+});

@@ -37,6 +37,19 @@ export const matchesDiscardReceipt = (record, receipt) => Boolean(
   Number.isSafeInteger(receipt.discarded_revision) && receipt.discarded_revision >= receipt.snapshot_revision
 );
 
+// A prepared reply may use only its exact current encrypted input. Another
+// unfinished raw writer remains a separate copy even when visible text matches.
+export const isolatedParticipantRecord = (records, prepared) => {
+  if (!prepared?.draft_id) return false;
+  const raw = records.filter(record => record.draft_id === prepared.draft_id);
+  const matches = raw.filter(record => record.id === prepared.id && record.write_id === prepared.write_id
+    && record.revision === prepared.revision && sameCiphertext(record, prepared));
+  if (matches.length !== 1 || matches[0].completed || matches[0].conflict_archive) return false;
+  const completedIds = new Set(raw.filter(record => record.completed && !record.conflict_archive).map(record => record.record_id));
+  return raw.every(record => record === matches[0] || record.completed || record.acknowledged
+    || record.conflict_archive || completedIds.has(record.id));
+};
+
 // No payload, key, token or signed URL is stored outside the authenticated
 // ciphertext. Resolve writes on transaction completion, never request success.
 export const createDraftJournal = (indexedDB = globalThis.indexedDB) => {
@@ -127,12 +140,12 @@ export const createDraftJournal = (indexedDB = globalThis.indexedDB) => {
         store.put(origin); store.put(head); done(true);
       };
     }),
-    admitParticipantDispatch: (origin, head, dispatch, nextHead) => transaction("readwrite", (store, done) => {
+    admitParticipantDispatch: (origin, head, dispatch, nextHead, prepared) => transaction("readwrite", (store, done) => {
       const req = store.getAll();
       req.onsuccess = () => {
         const records = req.result.filter((r) => r.control_for_draft_id === origin.control_for_draft_id);
         const same = (a,b) => a && b && a.id === b.id && a.write_id === b.write_id && a.revision === b.revision && sameCiphertext(a,b);
-        if (records.length !== 2 || !same(records.find(r => r.id === origin.id),origin) || !same(records.find(r => r.id === head.id),head) || records.some(r => r.id === dispatch.id)) { done(false); return; }
+        if (!isolatedParticipantRecord(req.result,prepared) || records.length !== 2 || !same(records.find(r => r.id === origin.id),origin) || !same(records.find(r => r.id === head.id),head) || records.some(r => r.id === dispatch.id)) { done(false); return; }
         store.put(dispatch); store.put(nextHead); done(true);
       };
     }),
