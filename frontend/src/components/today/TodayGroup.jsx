@@ -15,7 +15,7 @@ import TaskCard from "./TaskCard";
 const TodayGroup = ({
   groupKey, items, horses, onComplete, onSkip,
   onSelectToggle, selectedSet, bulkMode, syncStateForTask,
-  onSelectGroup,
+  onSelectGroup, onFeedReviewChange,
 }) => {
   const meta = GROUP_META[groupKey];
   const [open, setOpen] = useState(!meta.collapsed);
@@ -90,6 +90,7 @@ const TodayGroup = ({
                 selected={selectedSet.has(t.id)}
                 bulkMode={bulkMode}
                 syncStateForTask={syncStateForTask}
+                onFeedReviewChange={onFeedReviewChange}
               />
             ))}
           </div>

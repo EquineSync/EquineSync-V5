@@ -4,9 +4,11 @@ import { Check, UtensilsCrossed, Clock, CheckCircle2 } from "lucide-react";
 import { fmtTime } from "../lib/api";
 import { useEngineTasksToday, horseLabel, bucketByTimeOfDay } from "../lib/engineTasks";
 import FeedTaskInstructions from "../components/FeedTaskInstructions";
+import useFeedInstructionReview from "../hooks/useFeedInstructionReview";
 
 const FeedRow = ({ task, horses, onComplete, onSkip, syncState }) => {
   const done = task.status === "completed" || task.status === "skipped";
+  const feedReview = useFeedInstructionReview(task);
 
   return (
     <div data-testid={`feed-row-${task.id}`} className="py-3 hairline">
@@ -40,7 +42,8 @@ const FeedRow = ({ task, horses, onComplete, onSkip, syncState }) => {
             </button>
             <button
               data-testid={`feed-complete-${task.id}`}
-              onClick={() => onComplete(task)}
+              disabled={!feedReview.ready}
+              onClick={() => { if(feedReview.capture()())onComplete(task); }}
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-equine-navy text-white text-[12px] hover:bg-equine-navyLift active:scale-95 transition-all"
             >
               <Check className="w-3.5 h-3.5" strokeWidth={2.5} /> Mark
@@ -48,7 +51,7 @@ const FeedRow = ({ task, horses, onComplete, onSkip, syncState }) => {
           </div>
         )}
       </div>
-      <FeedTaskInstructions task={task} horses={horses}/>
+      <FeedTaskInstructions task={task} horses={horses} onReviewChange={feedReview.update}/>
     </div>
   );
 };
