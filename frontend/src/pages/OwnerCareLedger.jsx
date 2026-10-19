@@ -27,6 +27,7 @@ import StallRestPanel from "../components/StallRestPanel";
 import CarePlanChangesPanel from "../components/CarePlanChangesPanel";
 import ProviderDocumentsList from "../components/ProviderDocumentsList";
 import OwnerCareDetails, { OwnerCareSection } from "../components/OwnerCareDetails";
+import CuratedTimeline from "../components/CuratedTimeline";
 import { ownerHorsePurpose } from "../lib/ownerHorsePurposes";
 
 const CARE_STATUS_COPY = {
@@ -234,7 +235,14 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       </section>
 
       <TrainingSummarySection summary={data.training_summary} />
+      <Link to={`${location.pathname}${location.search}#care-history`} className="inline-flex items-center min-h-11 underline">View recent care activity</Link>
       <OwnerCareDetails sections={data.visible_sections} />
+      <section id="care-history" aria-labelledby="care-history-title" className="rounded-xl border border-equine-hairline bg-equine-card p-5 space-y-3">
+        <h2 id="care-history-title" className="font-display text-3xl">Recent care activity</h2>
+        <p>{data.visible_sections?.identity?.name || "Selected horse"}</p>
+        <p className="text-sm text-equine-inkMuted">Recent recorded care milestones. Current care instructions are shown separately above.</p>
+        <CuratedTimeline horseId={horseId} ownerView limit={40}/>
+      </section>
       </>}
       {purpose?.key === "training" && <section className="space-y-4" data-testid="owner-purpose-training">
         <p className="text-sm text-equine-inkMuted">Recent shared training, returned lesson and plan summaries, and recorded riding instructions. This is not a complete training history.</p>
