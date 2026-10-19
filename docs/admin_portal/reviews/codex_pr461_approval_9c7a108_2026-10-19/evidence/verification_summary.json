@@ -1,0 +1,49 @@
+{
+  "d2_id_probe": "primary rerun identical",
+  "d2_discount_probe": "primary rerun identical",
+  "d2_surfaces_fixture": "primary rerun identical",
+  "d2_surfaces_probe": "primary rerun identical",
+  "observed_at_utc": "2026-10-19T13:22:31.420208+00:00",
+  "head": "9c7a108ccfdf061668b7fa902d51ffb5c876c36c",
+  "base": "9d6f2972effd4c02c215e8f4c012ec774c60c539",
+  "state": "OPEN",
+  "mergeable": "MERGEABLE",
+  "merge_state": "BLOCKED",
+  "review_decision": "REVIEW_REQUIRED",
+  "auto_merge": null,
+  "required_checks": [
+    {
+      "bucket": "pass",
+      "name": "Backend suite is collectable",
+      "state": "SUCCESS"
+    },
+    {
+      "bucket": "pass",
+      "name": "Backend known-failure non-regression gate",
+      "state": "SUCCESS"
+    },
+    {
+      "bucket": "pass",
+      "name": "Frontend build",
+      "state": "SUCCESS"
+    }
+  ],
+  "backend": {
+    "name": "pytest",
+    "errors": "0",
+    "failures": "0",
+    "skipped": "0",
+    "tests": "130",
+    "time": "29.370",
+    "timestamp": "2026-10-19T08:16:55.852232-05:00",
+    "hostname": "Mac.lan"
+  },
+  "jest": {
+    "numPassedTests": 16,
+    "numFailedTests": 0,
+    "numPendingTests": 0,
+    "numPassedTestSuites": 3,
+    "numFailedTestSuites": 0
+  },
+  "all_six_checks_passed": true
+}

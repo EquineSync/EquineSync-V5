@@ -11,9 +11,14 @@ Status: BUILT 19 Oct 2026 on a branch from main 1639dfb, second in the Founder's
   advisory N-461-01 (19 Oct, at d403303) applied the same day (section "Codex
   R-461 corrections" below); Codex delta REWORK R-461-D01..D03 and notes
   N-461-D01 (at 77e2f1f) applied the same day (section "Codex R-461-D
-  corrections" below); awaiting Codex delta review; auto-merge off. Not
-  Founder acceptance, not ADM-008 completion, not APG-01 closure, not a
-  staging or production action, not a backfill.
+  corrections" below). Codex APPROVED 9c7a108 (delta-2, 19 Oct;
+  reviews/codex_pr461_approval_9c7a108_2026-10-19/; notes N-461-D2-01..03
+  non-blocking, applied below); squash-merged 19 Oct 2026 13:41:17Z as
+  5bccfb6 (parent 9d6f297; tree 73db0501 identical to the approved head).
+  **Founder ACCEPTED P01-F on 19 Oct 2026 (D-23)** within the reviewed scope
+  and documented limitations; ADM-008 is complete within that scope. Not
+  APG-01 closure, not a staging or production action, not a backfill, not
+  publication of the totals as trusted metrics (D-06 (7)).
   Packet row: APG-00_FIXTURES.md §3 (P01-F, medium / money).
 
 Problem (APG-00 findings; ADM-008):
@@ -185,9 +190,10 @@ Codex R-461-D corrections (delta REWORK at 77e2f1f, 19 Oct 2026; applied the sam
   R-461-D01 The resync's expanded customer object was written into
     stripe_customer_id (and propagated to account_subscriptions), breaking the
     string-id lookup and the billing detail route. _ref_id normalises every
-    expandable reference to its id string at the persistence sites (checkout,
-    created, updated in both branches, the invoice and payment-intent
-    mirrors); the expanded object stays transient as discount evidence.
+    expandable reference to its id string at the six
+    persistence sites (checkout, created, updated in both branches, the two
+    invoice mirrors; the payment-intent branch only looks a customer up); the
+    expanded object stays transient as discount evidence.
     Regressions: PR-RS (the id persisted, no customer field leaks), PR-D01
     (string and expanded inputs; existing-row, bootstrap and created paths;
     real account synchronisation; string-id lookup; billing detail 200 after
@@ -199,9 +205,9 @@ Codex R-461-D corrections (delta REWORK at 77e2f1f, 19 Oct 2026; applied the sam
     coupon. Subscription-level and item-level discounts on the one item stack
     and stay unknown (stacked_scopes). Regressions: PR-17 (inheritance
     control; subscription overrides customer; the inapplicable-coupon case
-    nets 10,000; item overrides customer; customer scope not needed when a
-    subscription discount exists), PR-8 corrected (subscription + customer is
-    precedence, not stacking).
+    nets 10,000; customer scope not needed when a subscription discount
+    exists), PR-8 corrected (subscription + customer is precedence, not
+    stacking). The item case was narrowed under N-461-D2-01 (below).
   R-461-D03 Count labels state their grain: population coverage counts
     subscription rows classified through each row's billing workspace (not
     workspaces or customers); zero and unknown counts are shown under an
@@ -216,6 +222,22 @@ Codex R-461-D corrections (delta REWORK at 77e2f1f, 19 Oct 2026; applied the sam
     workspace comment and the "each to its coupon" comment corrected;
     F-P01F-4 distinguishes removing an applied discount from deleting the
     coupon definition.
+
+Codex delta-2 notes (APPROVED at 9c7a108, 19 Oct 2026; applied in the records
+touch that records D-23):
+  N-461-D2-01 An item-level discount does not establish that the customer's
+    discount is ineffective; Stripe documents customer inheritance against
+    the subscription-level discount only. With no subscription-level discount
+    the customer scope must be observed; an item discount together with a
+    customer discount is unknown (item_and_customer_unresolved); an item
+    discount alone applies; an unobserved customer stays unknown. PR-17's
+    item case replaced by that boundary with the three controls. No general
+    stacking was implemented.
+  N-461-D2-02 Six stripe_customer_id persistence sites, not seven (the
+    payment-intent branch is a lookup); wording corrected here and in the
+    build record.
+  N-461-D2-03 The fixtures' population-coverage line reads "all 27
+    subscription rows, classified through their billing workspaces".
 
 Acceptance cases → tests:
   backend/tests/test_recurring_revenue_p01f.py (67 collected, 67 passed
