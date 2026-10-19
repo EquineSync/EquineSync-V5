@@ -145,3 +145,26 @@ test("known zero and false care values remain visible while arbitrary notes stay
   expect(screen.queryByText('STAFF NOTE MARKER')).not.toBeInTheDocument();
   expect(screen.queryByText('PRIVATE TRAINER NOTE')).not.toBeInTheDocument();
 });
+
+test.each(['admin', 'barn_manager'])("%s preview returns to its authorized horse home", async (role) => {
+  mockActor = {...mockActor, id:'staff-preview', role};
+  show(); await screen.findByText('Synthetic feed');
+  expect(screen.getByRole('link', {name:'Back to Horses'})).toHaveAttribute('href', '/horses');
+  expect(screen.getByTestId('feature-home-title')).toHaveAttribute('href', '/horses');
+  expect(screen.queryByRole('link', {name:'Back to My Horses'})).not.toBeInTheDocument();
+});
+
+test.each(['admin', 'barn_manager'])("%s denied preview retains an authorized safe return", async (role) => {
+  mockActor = {...mockActor, id:'staff-preview', role};
+  api.get.mockRejectedValue({response:{status:404}});
+  show(); await screen.findByRole('alert');
+  expect(screen.getByRole('link', {name:'Back to Horses'})).toHaveAttribute('href', '/horses');
+  expect(screen.queryByRole('link', {name:'Back to My Horses'})).not.toBeInTheDocument();
+});
+
+test("owner care context still returns to its own care roster", async () => {
+  render(<MemoryRouter initialEntries={['/owner/horses/Juniper?from=care']}><Routes><Route path="/owner/horses/:horseId" element={<OwnerCareLedger />} /></Routes></MemoryRouter>);
+  await screen.findByText('Synthetic feed');
+  expect(screen.getByRole('link', {name:'Back to My Horses'})).toHaveAttribute('href', '/my-horses/care');
+  expect(screen.getByTestId('feature-home-title')).toHaveAttribute('href', '/my-horses');
+});

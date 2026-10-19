@@ -131,9 +131,12 @@ export default function OwnerCareLedger() {
 }
 
 function OwnerCareLedgerBody({ horseId }) {
+  const { user } = useAuth();
   const location = useLocation();
   const origin = new URLSearchParams(location.search).get("from");
-  const backTo = origin === "care" ? "/my-horses/care" : "/my-horses";
+  const staffPreview = ["admin", "barn_manager"].includes(user?.role);
+  const backTo = staffPreview ? "/horses" : origin === "care" ? "/my-horses/care" : "/my-horses";
+  const backLabel = staffPreview ? "Back to Horses" : "Back to My Horses";
   const [data, setData] = useState(null);
   const [err, setErr]   = useState(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -164,7 +167,7 @@ function OwnerCareLedgerBody({ horseId }) {
   }, [refetch]);
   useEffect(() => { if (data && new URLSearchParams(location.search).get("careDraft") === "transfer") setTransferOpen(true); }, [data, location.search]);
 
-  if (err)   return <div className="p-6 text-equine-inkMuted space-y-4" data-testid="owner-care-error"><p role="alert">{err}</p><Link to={backTo} className="underline">Back to My Horses</Link><button type="button" onClick={refetch} className="btn-secondary">Try again</button></div>;
+  if (err)   return <div className="p-6 text-equine-inkMuted space-y-4" data-testid="owner-care-error"><p role="alert">{err}</p><Link to={backTo} className="underline">{backLabel}</Link><button type="button" onClick={refetch} className="btn-secondary">Try again</button></div>;
   if (!data) return <div className="p-6 text-equine-inkMuted" data-testid="owner-care-loading">Loading…</div>;
 
   const statusCopy = CARE_STATUS_COPY[data.care_status] || { label: "Status unavailable", message: "Current care status could not be confirmed. Ask the barn to review it." };
@@ -172,10 +175,12 @@ function OwnerCareLedgerBody({ horseId }) {
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="owner-care-ledger">
       {requestNotice && <p role="status">{requestNotice}</p>}
-      <Link to={backTo} className="inline-block underline underline-offset-4 min-h-[44px] py-2">Back to My Horses</Link>
+      <Link to={backTo} className="inline-block underline underline-offset-4 min-h-[44px] py-2">{backLabel}</Link>
       <header className="space-y-2">
         <div className="label-eyebrow">Care ledger</div>
-        <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver"><FeatureHomeTitle>Your horse's care</FeatureHomeTitle></h1>
+        <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver">{staffPreview
+          ? <Link to="/horses" title="Open this feature's home" data-testid="feature-home-title" className="rounded-sm hover:underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4">Your horse's care</Link>
+          : <FeatureHomeTitle>Your horse's care</FeatureHomeTitle>}</h1>
       </header>
 
       {/* care_status banner */}
