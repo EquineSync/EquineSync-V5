@@ -74,6 +74,12 @@ def _trainer_owned_filter(user: Dict[str, Any]) -> Dict[str, Any]:
     return barn_filter(user, {"$or": [{"trainer_id": user.get("id")}, {"trainer_user_id": user.get("id")}]})
 
 
+def _current_participant_record(row: Optional[Dict[str, Any]]) -> bool:
+    """Retired participant records cannot authorize a new substitution."""
+    return bool(row and not row.get("deleted_at") and not row.get("archived_at")
+                and str(row.get("status") or "").lower() not in {"deleted", "archived", "inactive"})
+
+
 async def _require_same_barn_trainer(db, user: Dict[str, Any], trainer_id: str) -> Dict[str, Any]:
     trainer = await db.users.find_one(
         barn_filter(user, {"id": trainer_id, "role": "trainer"}),
@@ -185,6 +191,8 @@ class LessonSubstitutionIn(BaseModel):
     substitute_trainer_id: Optional[str] = None
     substitute_horse_id: Optional[str] = None
     substitute_rider_id: Optional[str] = None
+    guardian_guard_scope_reference: Optional[str] = None
+    guardian_state_token: Optional[str] = None
     reason: str
 
 
@@ -529,7 +537,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not rider_id:
             return None
         rider = await db.riders.find_one(barn_filter(user, {"id": rider_id}), {"_id": 0})
-        if not rider:
+        if not _current_participant_record(rider):
             raise HTTPException(404, "Rider not found")
         return rider
 
@@ -747,7 +755,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         return clean(await db.safety_stops.find_one(scope, {"_id": 0}))
 
     @router.post("/lessons/{lesson_id}/substitute", dependencies=[Depends(require_capability("training:write", get_current_user))])
-    async def substitute_lesson(lesson_id: str, body: LessonSubstitutionIn, user=Depends(get_current_user)):
+    async def substitute_lesson(lesson_id: str, body: LessonSubstitutionIn, request: Request, user=Depends(get_current_user)):
         scope = await _session_scope(user, lesson_id)
         existing = await db.lessons.find_one(scope, {"_id": 0})
         if not existing:
@@ -763,6 +771,32 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             if body.substitute_trainer_id else None
         )
         await _enforce_safety_stop(user=user, horse=substitute_horse, rider=substitute_rider)
+        # A substitution is a new participation decision. The original
+        # rider's guardian evidence cannot authorize a replacement minor;
+        # later horse/trainer changes must also recheck a retained substitute.
+        effective_rider_id = (body.substitute_rider_id or existing.get("substitute_rider_id")
+                              or existing.get("rider_id"))
+        effective_rider = substitute_rider or await _require_same_barn_rider(user, effective_rider_id)
+        if not effective_rider:
+            raise HTTPException(409, "The current lesson participant needs review before substitution.")
+        students = await _students_for_subjects(
+            user=user,
+            student_profile_id=(existing.get("student_profile_id")
+                                if effective_rider_id == existing.get("rider_id") else None),
+            rider=effective_rider,
+        )
+        if not all(_current_participant_record(student) for student in students):
+            raise HTTPException(404, "Rider not found")
+        guard_scope = _guarded_scope_reference(
+            WORKFLOW_LESSON_READY, students, body.guardian_guard_scope_reference,
+            f"lesson:{lesson_id}:substitution",
+        )
+        gate = await _enforce_guarded_students(
+            students=students, workflow=WORKFLOW_LESSON_READY,
+            scope_reference=guard_scope, policy_version="lesson-ready-v1",
+            expected_state_token=body.guardian_state_token,
+            action="lesson.substitute", request=request, user=user,
+        )
         now = _iso(_now_utc())
         updates = {
             "substitution_state": "substituted",
@@ -770,6 +804,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "substituted_at": now,
             "substituted_by_user_id": user["id"],
             "updated_at": now,
+            # Preserve the original assignment/guard separately from the
+            # authority actually checked for this substitution transition.
+            "substitution_guardian_guard_scope_reference": guard_scope,
+            "substitution_guardian_guard_policy_version": "lesson-ready-v1",
+            "substitution_guardian_guard_state_token": gate.get("state_token"),
         }
         if substitute_trainer:
             updates["substitute_trainer_id"] = substitute_trainer["id"]
