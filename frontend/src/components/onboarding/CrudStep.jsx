@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
-import { stockQuantityLabel, hasLowStockEvidence } from "../../lib/inventoryStock";
+import { stockQuantityLabel, hasLowStockEvidence, parseStockQuantityInput } from "../../lib/inventoryStock";
 import { toast } from "sonner";
 import { Plus, Trash2 } from "lucide-react";
 import { Field, Select } from "./FormPrimitives";
@@ -102,7 +102,10 @@ const CrudStep = ({ kind, onAnyChange }) => {
       const value = form[f.key];
       if (f.required && !value?.trim?.()) { editor.setError(`${f.label} is required`); return; }
       if (value === undefined || value === "" || (kind === "inventory" && f.key === "quantity" && String(value).trim() === "")) continue;
-      if (f.type === "number") {
+      if (kind === "inventory" && f.key === "quantity") {
+        try { payload[f.key] = parseStockQuantityInput(value); }
+        catch (error) { editor.setError(error.message); return; }
+      } else if (f.type === "number") {
         if (!Number.isFinite(Number(value))) { editor.setError(`${f.label} must be a number`); return; }
         payload[f.key] = Number(value);
       } else payload[f.key] = f.kind === "csv" ? value.split(",").map(s => s.trim()).filter(Boolean) : value;

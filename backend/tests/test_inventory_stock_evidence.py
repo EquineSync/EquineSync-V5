@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from routes.onboarding import build_router, InventoryIn
 from pydantic import ValidationError
 
-@pytest.mark.parametrize("quantity,expected", [(None, None), (False, None), ([], None), ("", None), (" ", None), ("unknown", None), (0, True), (2, True), (8, False)])
+@pytest.mark.parametrize("quantity,expected", [(None, None), (False, None), ([], None), ("", None), (" ", None), ("unknown", None), ("0x10", None), ("0b10", None), ("0o10", None), ("1_000", None), ("١٢", None), (0, True), (2, True), (8, False)])
 def test_read_projection_does_not_turn_unknown_stock_into_low_stock(quantity, expected):
     observed = []
     actor = {"id": "manager-1", "role": "barn_manager", "barn_id": "barn-1"}
@@ -22,7 +22,7 @@ def test_read_projection_does_not_turn_unknown_stock_into_low_stock(quantity, ex
         response = client.get("/api/inventory")
     assert response.status_code == 200, response.text
     row = response.json()[0]
-    assert row["quantity"] == quantity
+    assert row["quantity"] == (None if expected is None else quantity)
     assert row["low_stock"] is expected
     assert observed == [("inventory", {"barn_id": "barn-1"})]
     assert source["quantity"] == quantity
@@ -38,7 +38,7 @@ def test_missing_current_stock_is_unknown_but_explicit_zero_is_retained():
     assert InventoryIn(category="hay", name="Reviewed hay", quantity=0).quantity == 0
 
 
-@pytest.mark.parametrize("value", [False, "not a number", float("nan"), float("inf")])
+@pytest.mark.parametrize("value", [False, "not a number", "0x10", "0b10", "0o10", "1_000", "١٢", float("nan"), float("inf")])
 def test_inventory_input_refuses_nonfinite_or_invalid_current_stock(value):
     with pytest.raises(ValidationError):
         InventoryIn(category="hay", name="Reviewed hay", quantity=value)
@@ -109,10 +109,39 @@ def test_csv_blank_stock_and_zero_remain_distinct_after_review_and_commit():
     assert [(row["quantity"], row["low_stock"]) for row in rows] == [(None, None), (0, True)]
 
 
-@pytest.mark.parametrize("value", ["pending", "NaN", "Infinity"])
+@pytest.mark.parametrize("value", ["pending", "NaN", "Infinity", "0x10", "0b10", "0o10", "1_000", "١٢"])
 def test_csv_invalid_quantity_is_review_error_not_silent_zero(value):
     from test_csv_import_expansion import FakeDb, _app, _preview
     db = FakeDb(); client = _app(db)
     preview = _preview(client, "inventory", f"name,quantity\nUnconfirmed stock,{value}\n")
     assert preview["row_reviews"][0]["status"] == "error"
     assert db.inventory.rows == []
+
+
+@pytest.mark.parametrize("text,expected", [("0", 0), ("-1.5", -1.5), (".5", .5), ("1.", 1), ("1e3", 1000), ("1E-2", .01), (" +2.5e+1 ", 25)])
+def test_schema_decimal_scientific_grammar_matches_current_read_and_csv(text, expected):
+    from core.inventory_stock import confirmed_quantity
+    from core.onboarding_import_kinds import _build_inventory, ImportContext
+    assert confirmed_quantity(text) == expected
+    assert InventoryIn(category="hay", name="Hay", quantity=text).quantity == expected
+    ctx = ImportContext(user={}, barn_id="barn", settings={"new_id": lambda: "item-1"})
+    assert _build_inventory({"name": "Hay", "quantity": text}, ctx).doc["quantity"] == expected
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_historical_nonfinite_stock_has_safe_unknown_readback_without_changing_source(bad):
+    import math
+    actor = {"id": "manager-1", "role": "barn_manager", "barn_id": "barn-1"}
+    original = {"id": "legacy-1", "barn_id": "barn-1", "name": "Legacy stock", "quantity": bad, "reorder_at": 3, "cost_per_unit": bad}
+    async def user(): return actor
+    async def read(collection, query): return [original]
+    app = FastAPI()
+    app.include_router(build_router(db=None, get_current_user=user, require_setup_role=lambda _: None, roles=[], list_collection=read, clean=lambda doc: doc, new_id=lambda: "unused"), prefix="/api")
+    with TestClient(app) as client:
+        response = client.get("/api/inventory")
+    assert response.status_code == 200, response.text
+    row = response.json()[0]
+    assert row["quantity"] is None and row["low_stock"] is None and row["cost_per_unit"] is None
+    assert not math.isfinite(original["quantity"])
+    assert not math.isfinite(original["cost_per_unit"])
+    assert original["reorder_at"] == 3

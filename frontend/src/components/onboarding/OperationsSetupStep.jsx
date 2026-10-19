@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
-import { stockQuantityLabel } from "../../lib/inventoryStock";
+import { stockQuantityLabel, parseStockQuantityInput } from "../../lib/inventoryStock";
 import { toast } from "sonner";
 import { Card } from "../Primitives";
 import { CheckCircle2, Eye, Package, Plus, Trash2, Wrench } from "lucide-react";
@@ -95,7 +95,10 @@ function QuickModuleEditor({ mod, onAnyChange }) {
       const value = form[field.key];
       if (field.required && !value?.trim?.()) { editor.setError(`${field.label} required`); return; }
       if (value === undefined || value === "" || (mod.key === "supply-inventory" && field.key === "quantity" && String(value).trim() === "")) continue;
-      if (field.type === "number") {
+      if (mod.key === "supply-inventory" && field.key === "quantity") {
+        try { data[field.key] = parseStockQuantityInput(value); }
+        catch (error) { editor.setError(error.message); return; }
+      } else if (field.type === "number") {
         if (!Number.isFinite(Number(value))) { editor.setError(`${field.label} must be a number`); return; }
         data[field.key] = Number(value);
       } else data[field.key] = value;
