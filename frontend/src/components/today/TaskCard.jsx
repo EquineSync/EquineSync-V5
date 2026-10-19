@@ -30,9 +30,10 @@ const TaskCard = ({
   const startRef = useRef({ x: 0, t: 0, active: false });
   const completed = task.status === "completed" || task.status === "skipped";
   const feedReview = useFeedInstructionReview(task);
+  const updateFeedReview = feedReview.update;
   const reportFeedReview = useCallback(state=>{
-    feedReview.update(state);onFeedReviewChange?.(task.id,state);
-  },[feedReview.update,onFeedReviewChange,task.id]);
+    updateFeedReview(state);onFeedReviewChange?.(task.id,state);
+  },[updateFeedReview,onFeedReviewChange,task.id]);
 
   const files = usePrivateAttachments({ adapter: "care_editor_task_evidence", subjectId: task.id, sourceVersion: "everyday-editor:v1", enabled: !completed });
   const editor = useCareEditor({ name: "task_evidence", subjectId: task.id, form: { files: evidence },
