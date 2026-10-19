@@ -25,7 +25,7 @@ const DASHBOARDS = {
       ["My Horse", "Choose a linked horse to view the care information currently available to your account.", Heart],
       ["Daily Care", "View current care instructions and the recorded care status for your horse.", ShieldCheck],
       ["Requests", "Open your horse's care page to ask the barn a question or request a change.", ClipboardList],
-      ["Documents", "Open Documents from the side menu to review records shared with you.", FileText],
+      ["Documents", "Open Documents to review requests and recorded status shared with you. Legal signature sending remains unavailable unless separately enabled by the barn.", FileText],
       ["Messages", "Barn-approved conversations stay attached to your account context.", MessageSquare],
     ],
   },
