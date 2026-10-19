@@ -62,45 +62,68 @@ Rules (ADM-010 acceptance: "no test fixture contains real private customer data"
 | `FX-W-PRIVATE` | `acct_owner_*` private workspace of `FX-U-CUST-OWNER`, lazy `barns` row with `account_type: "individual_owner"` |
 | `FX-H-1` | horse in `FX-B-1`, `owner_id` = `FX-U-CUST-OWNER` (exposes E-07-5) |
 
-### Subscriptions and billing (expected normalised MRR in cents; independent of code)
+### Subscriptions and billing (expected normalised recurring value in cents; independent of code)
 
-Inside the isolated harness, rows marked "eligible" below have `population: "customer"` (simulated). All amounts are USD. The harness catalog is a fixture row, not the production `plans` collection: `FX-PLAN-1` with `tier_code: "fx_plan_1"` and `monthly_price_cents: 4999`, `currency: "usd"`.
+Revised 19 Oct 2026 for **D-06 as accepted with amendments (15 Oct 2026)** and **D-01c (18 Oct 2026)**; the proposal-era table (half-up rounding, trial and past-due treatment and the catalog flag as proposals; an override of `population: "customer"` on provenance rows) is superseded. Contract: `backend/core/recurring_revenue.py` (P01-F).
 
-| Fixture | Cycle | Amount source | Status | Expected monthly-equivalent | Counted in proposed MRR |
-|---|---|---|---|---|---|
-| `FX-S-MONTHLY` | monthly | `amount_cents` 9999 | active | 9999 | yes |
-| `FX-S-SIX` | six_month | `amount_cents` 74999 (Advanced Barn, FD-2026-09-14-01) | active | 12500 (74999/6 = 12499.83, rounded half-up) | yes |
-| `FX-S-ANNUAL` | annual | `amount_cents` 149900 | active | 12492 (149900/12 = 12491.67) | yes |
-| `FX-S-TRIAL` | monthly | 9999 | trialing | 9999 | **no** (trial excluded: plan Section 5) |
-| `FX-S-PASTDUE` | monthly | 9999 | past_due | 9999 | shown **separately** as past-due recurring value |
-| `FX-S-HALF` | six_month | `amount_cents` 74991 | active | 12499 under proposed half-up (74991/6 = 12498.5); current code `round()` gives 12498 (half-to-even, `admin_billing.py:124`) | yes; distinguishes the D-06 rounding policy from current behaviour |
-| `FX-S-NOAMOUNT` | monthly | `amount_cents` absent; `plan_tier_code: "fx_plan_1"` → harness catalog `FX-PLAN-1` `monthly_price_cents` 4999 USD | active | 4999 (4999 ÷ 1), labelled "catalog fallback" | yes, flagged |
-| `FX-S-UNKNOWNCYCLE` | missing | 5000 | active | **unknown**, not 0 | excluded and disclosed |
-| `FX-S-CANCELLED` | monthly | 9999 | canceled | 0 | no |
-| `FX-S-UAT` | monthly | 9999 | active, owner `FX-U-UAT` (`population: "uat"`) | 9999 | **no** (excluded population) |
-| `FX-S-SYNTH` | monthly | 9999 | active, `population: "synthetic"` (as in a shared environment) | 9999 | **no** (excluded population; proves the shared-environment rule) |
-| `FX-S-STORE-SANDBOX` | six_month | store, `store_environment: "Sandbox"` | active | 12500 | **no** (sandbox) |
-| `FX-S-PAID-LOCKED` | monthly | provider says active; local `status: "canceled"` | mismatch | n/a | diagnostic fixture for ADM-018 |
-| `FX-S-DUP` | two active rows for one `account_id` | | active ×2 | n/a | duplicate-plan fixture for ADM-018 |
+**Where simulated eligibility lives (D-01c supersedes the R-02 override).** A row that carries `fixture_provenance` is a synthetic record and is excluded by the production rule wherever it is stored; no classification overrides that, so a fixture row written to **any** database (staging, the isolated harness database, anything) has `population: "synthetic"` and contributes 0. Simulated eligible customers therefore exist only as **in-memory rows** in the in-process harness (`backend/tests/test_recurring_revenue_p01f.py`): the real route code runs over a fake database whose rows are Python dicts that are never written to any database, carry `fixture_id` as their record of origin, carry no `fixture_provenance` (so the production rule sees them as it would see a customer row) and carry `population: "customer"` (simulated) unless the case says otherwise. The real-database harness keeps its guard (it runs only with `APP_ENV=test` and a `DB_NAME` starting `equinesync_test`, creates and drops its own database, and asserts before each run that every row carries `fixture_provenance`) and proves exclusion only: EX-1 … EX-4 below.
 
-**Independent expected totals** (proposed D-06 policy; harness only):
+Fields the contract reads on a `subscriptions` row: `status`, `billing_cycle`, `amount_cents`, `currency`, `recurring_discount_cents` (the recurring discount per billing period, explicit 0 when none applies; written by the Stripe webhook projection from P01-F on), `provider_livemode` (the provider object's live-mode flag, written by the same projection), `store_environment`, `plan_tier_code`, `population`, plus the owner's and workspace's `population` and seed / provenance markers. The harness catalog is a fixture row, not the production `plans` collection: `FX-PLAN-1` with `tier_code: "fx_plan_1"`, `monthly_price_cents: 4999`, `six_month_price_cents: 24999`, `annual_price_cents: 49990`; the catalog's currency is USD by construction (`CATALOG_CURRENCY`). Every provider-shaped row below carries `provider_livemode: true` unless the case says otherwise; every store-shaped row carries `store_environment`.
 
-| Total | Members | Cents |
+| Fixture | Cycle | `amount_cents` | `recurring_discount_cents` | `currency` | Status | Expected verdict (basis; monthly-equivalent) |
+|---|---|---|---|---|---|---|
+| `FX-S-MONTHLY` | monthly | 9999 | 0 | usd | active | actual; 9999 |
+| `FX-S-SIX` | six_month | 74999 (Advanced Barn, FD-2026-09-14-01) | 0 | usd | active | actual; 12500 (74999 ÷ 6 = 12499.83) |
+| `FX-S-ANNUAL` | annual | 149900 | 0 | usd | active | actual; 12492 (149900 ÷ 12 = 12491.67) |
+| `FX-S-HALF` | six_month | 74991 | 0 | usd | active | actual; **12499** (74991 ÷ 6 = 12498.5, half-up; half-to-even would give 12498) |
+| `FX-S-DISCOUNT` | monthly | 9999 | 2000 | usd | active | actual; **7999** (net of the recurring discount) |
+| `FX-S-DISC-ANNUAL` | annual | 149900 | 29980 (a 20 % forever coupon) | usd | active | actual; **9993** ((149900 − 29980) ÷ 12 = 9993.33) |
+| `FX-S-DISC-UNKNOWN` | monthly | 9999 | **absent** | usd | active | **unknown** (`discount_unknown`): missing discount information is not "no discount" |
+| `FX-S-ZERO` | monthly | **0** | absent | absent | active | **zero**: an explicit zero is known, needs no currency or discount, and never falls back |
+| `FX-S-ZERO-PLAN` | monthly | **0**; `plan_tier_code: "fx_plan_1"` (a catalog price exists) | 0 | usd | active | **zero**: the catalog price is never used for an explicit zero |
+| `FX-S-NOAMOUNT` | monthly | absent; `plan_tier_code: "fx_plan_1"` | absent | absent | active | **catalog_estimate; 4999** USD (plan and cycle: monthly), outside the actual subtotal |
+| `FX-S-NOAMOUNT-SIX` | six_month | absent; `plan_tier_code: "fx_plan_1"` | absent | absent | active | **catalog_estimate; 4167** USD (24999 ÷ 6 = 4166.5, half-up; the cycle's own price, not monthly) |
+| `FX-S-NOAMOUNT-NOPLAN` | monthly | absent; `plan_tier_code: "fx_plan_none"` | absent | absent | active | **unknown** (`plan_unknown`) |
+| `FX-S-NOCURRENCY` | monthly | 9999 | 0 | **absent** | active | **unknown** (`currency_missing`): missing currency is not USD |
+| `FX-S-EUR` | monthly | 8999 | 0 | **eur** | active | actual; 8999 **in the EUR bucket**, never added to USD |
+| `FX-S-UNKNOWNCYCLE` | **absent** | 5000 | 0 | usd | active | **unknown** (`cycle_missing`) |
+| `FX-S-QUARTERLY` | quarterly | 5000 | 0 | usd | active | **unknown** (`cycle_unrecognised`) |
+| `FX-S-LIVEMODE-UNKNOWN` | monthly | 9999 | 0 | usd | active; **no** `provider_livemode` | **unknown** (`livemode_unknown`): missing live-mode evidence is unknown, not live (D-01c) |
+| `FX-S-TRIAL` | monthly | 9999 | 0 | usd | trialing | **excluded** (trialing) |
+| `FX-S-PASTDUE` | monthly | 9999 | 0 | usd | past_due | actual; 9999 in the **past-due** bucket (separate, never in the active subtotal) |
+| `FX-S-PASTDUE-EST` | annual | absent; `plan_tier_code: "fx_plan_1"` | absent | absent | past_due | catalog_estimate; 4166 USD (49990 ÷ 12 = 4165.83) in the past-due bucket |
+| `FX-S-CANCELLED` | monthly | 9999 | 0 | usd | canceled | **excluded** (cancelled) |
+| `FX-S-UNPAID` | monthly | 9999 | 0 | usd | unpaid | **excluded** and disclosed under its status (`other_status.unpaid`) |
+| `FX-S-UAT` | monthly | 9999 | 0 | usd | active; owner `FX-U-UAT`, `population: "uat"` | **excluded** (population `uat`) |
+| `FX-S-SYNTH` | monthly | 9999 | 0 | usd | active; `population: "synthetic"` (as in every shared environment) | **excluded** (population `synthetic`) |
+| `FX-S-POP-UNKNOWN` | monthly | 9999 | 0 | usd | active; `population: "unknown"` | **population unknown**: not in any subtotal; its known value (9999 USD) stays visible as population-unknown money |
+| `FX-S-DERIVED` | monthly | 9999 | 0 | usd | active; **no** `population` field on the row, its owner `FX-U-CUST-OWNER` or its workspace; no seed or provenance marker | included as **derived**; actual; 9999 (the near-term D-01c rule, labelled provisional) |
+| `FX-S-STORE-SANDBOX` | six_month | 74999 (store) | 0 | usd | active; `store_environment: "Sandbox"` | **excluded** (sandbox) |
+| `FX-S-PAID-LOCKED` | monthly | provider says active; local `status: "canceled"` | | | mismatch | diagnostic fixture for ADM-018; not a P01-F input |
+| `FX-S-DUP` | two active rows for one `account_id` | | | | active ×2 | duplicate-plan fixture for ADM-018; not a P01-F input |
+
+**Independent expected totals** (D-06 as accepted; the 27 P01-F rows above, the two ADM-018 diagnostic fixtures excluded; in-process harness only):
+
+| Total | Members | Cents / count |
 |---|---|---|
-| Eligible explicit-amount MRR | MONTHLY 9999 + SIX 12500 + ANNUAL 12492 + HALF 12499 | **47,490** |
-| Catalog-fallback contribution | NOAMOUNT 4999 | **4,999** |
-| **Normalised active MRR (headline)** | 47,490 + 4,999 | **52,489** |
-| of which flagged "catalog fallback" | NOAMOUNT | 4,999 (1 subscription) |
-| Past-due recurring value (shown separately, not in headline) | PASTDUE | **9,999** |
-| Excluded and disclosed as unknown | UNKNOWNCYCLE | count 1, value not summed |
-| Excluded, not counted | TRIAL, CANCELLED, UAT, SYNTH, STORE-SANDBOX | 0 |
-| Diagnostic only (not MRR inputs) | PAID-LOCKED, DUP | n/a |
+| USD active, **actual** (the headline subtotal supported by actual amounts) | MONTHLY 9999 + SIX 12500 + ANNUAL 12492 + HALF 12499 + DISCOUNT 7999 + DISC-ANNUAL 9993 + DERIVED 9999 | **75,481** (7 subscriptions) |
+| USD active, **estimated** (catalog fallback, separate; list price, not net) | NOAMOUNT 4999 + NOAMOUNT-SIX 4167 | **9,166** (2) |
+| EUR active, actual | EUR 8999 | **8,999** (1); reported separately, never summed with USD |
+| Active, explicit zero | ZERO, ZERO-PLAN | count **2**, value 0, no fallback |
+| Active, **unknown** (counted, never summed) | DISC-UNKNOWN (`discount_unknown`), NOAMOUNT-NOPLAN (`plan_unknown`), NOCURRENCY (`currency_missing`), UNKNOWNCYCLE (`cycle_missing`), QUARTERLY (`cycle_unrecognised`), LIVEMODE-UNKNOWN (`livemode_unknown`) | count **6**, one reason each |
+| USD past-due, actual (separate) | PASTDUE | **9,999** (1) |
+| USD past-due, estimated (separate) | PASTDUE-EST | **4,166** (1) |
+| Excluded by status | TRIAL (trialing 1), CANCELLED (cancelled 1), UNPAID (`other_status.unpaid` 1) | 3 |
+| Excluded, sandbox | STORE-SANDBOX | 1 |
+| Excluded, population | UAT (`uat` 1), SYNTH (`synthetic` 1) | 2 |
+| Population unknown | POP-UNKNOWN | count 1; population-unknown value USD **9,999** |
+| Population coverage (all 27 rows) | included classified **23**, included derived **1** (DERIVED), excluded **2**, unknown **1** | labelled "Provisional — derived exclusions; classification incomplete" |
 
-Applying the current helper's half-to-even rounding (`admin_billing.py:124`) to this proposed eligible cohort yields 52,488 cents (FX-S-HALF gives 12498). This is a controlled calculation, not the output of any existing dashboard. The existing surfaces also differ in normalisation, status and exclusion rules, and were not exercised. The one-cent difference is intended: it shows which rounding policy an implementation applies.
+Both surfaces return these numbers from the same contract: the KPI `mrr_cents` is the USD active actual subtotal (75,481) with the full summary beside it; the billing overview returns the same summary. A surface reporting 84,647 (actual + estimate), 75,480 (half-to-even on HALF), 85,480 (trialing included), 85,480 (NOCURRENCY read as USD), 85,480 (DISC-UNKNOWN read as no discount) or 85,480 (LIVEMODE-UNKNOWN read as live) is applying a superseded rule; each fixture isolates one such rule, and the harness asserts the per-row verdict as well as the totals so that two wrong rules cannot cancel out.
 
-**Exclusion tests (operational rule unchanged):** EX-1, in the harness, the same rows with `population: "synthetic"` contribute **0** to every total. EX-2, `FX-S-UAT` and `FX-S-SYNTH` contribute 0. EX-3, if the harness is started with a `DB_NAME` that is not a test database, it refuses before writing.
+**Exclusion tests (operational rule unchanged; real-database harness):** EX-1, the same 27 rows written with `fixture_provenance` and `population: "synthetic"` contribute **0** to every subtotal and appear as `excluded.population.synthetic`. EX-2, a row carrying `fixture_provenance` **and** `population: "customer"` is **unknown** (a conflict), never included: no override makes a synthetic record eligible (D-01c). EX-3, if the harness is started with a `DB_NAME` that is not a test database, it refuses before writing. EX-4, a row with a seed marker (`uat_seed`) on its owner is excluded as `uat`; an owner holding a platform role with no classification makes the row population-unknown, not excluded and not included.
 
-The rounding policy (half-up per subscription, then summed), the trial and past-due treatment, and the catalog-fallback flag are proposals within D-06.
+**Producer note (P01-F).** From P01-F the Stripe webhook projection writes `currency`, `recurring_discount_cents` (0 when the provider object carries no discount; the recurring amount when it carries one expanded coupon that is `forever`, or `repeating` and not yet ended; absent, so unknown, when the discount is unexpanded, stacked, in a currency the row does not use, or otherwise not derivable; 0 for a `once` coupon, which is not recurring) and `provider_livemode` on every row it creates or updates. Rows written before P01-F lack these fields and are reported as unknown until the next webhook event or an operator resync re-projects them; P01-F performs no backfill (a production write under SR-04 / SR-05 is separately authorised). Store rows carry `currency` and `store_environment` from their writer and no discount information, so a store subscription is unknown (`discount_unknown`) until its writer records an offer state; that is disclosed, not assumed away.
 
 ### Tickets
 
@@ -120,7 +143,7 @@ One active writer. Each packet has its own branch and worktree, review session a
 | P01-C | ADM-003 (part 1) | `AdminLogin` completes the MFA challenge; `?redirect=` honoured; tests | APG-00 | small / high |
 | P01-D | ADM-003 (part 2) | Server-side: platform role requires MFA enrolment (D-03); step-up primitive | P01-C, D-03 | medium / high |
 | P01-E | ADM-005 | Durable audit policy for privileged reads/actions; dunning tick and email-pass audited; denials audited | P01-A, D-08 | medium / high |
-| P01-F | ADM-008 | One normalised MRR function shared by both surfaces; `plan_tier_code` mapping; fixture totals from section 2 | ADM-007, D-06 | medium / money |
+| P01-F | ADM-008 | One normalised recurring-value contract shared by both surfaces (`core/recurring_revenue.py`); `plan_tier_code` mapping; fixture totals from section 2. **BUILT 19 Oct 2026** under D-06 (amended) and D-01 / D-01c: `PACKET_P01-F_ADM-008.md`; Codex review pending | ADM-007, D-06, D-01, D-01c | medium / money |
 | P01-G | ADM-009 | Failed queries show unavailable/partial; configured is distinct from observed in integrations | ADM-001 | medium / medium |
 | P01-I (F-P01A-1) | ADM-002 follow-up | Horse-view minor-owner flag and audit classification correct (owner lookup gains `minor_status`); secrets still excluded | P01-A merged; required before APG-01 closes and before ADM-011 | small / minors + audit |
 | P03-GRANT (proposed; owner D-14) | new APG-03 row, or ADM-017 extension per D-14 | Restore a revoked horse-ledger grant through a grant policy (who may restore, owner consent) on the ADM-016 action contract | ADM-013, ADM-016, D-14 | medium / access |
