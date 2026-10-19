@@ -54,6 +54,7 @@ USER_SECRET_FIELDS = frozenset({
     "mfa_recovery_hashes",
     "mfa_trusted_devices",
     "session_version",
+    "password_reset_session_version",
     "_editor_command_proofs",
 })
 

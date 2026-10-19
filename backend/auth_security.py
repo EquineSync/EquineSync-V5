@@ -13,6 +13,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional
 
 from fastapi import HTTPException, Request, Response
+from core.session_epochs import access_revoked, epoch, proof_epoch
 
 JWT_EXP_HOURS = int(os.environ.get("JWT_EXP_HOURS", "4"))
 REFRESH_EXP_DAYS = int(os.environ.get("REFRESH_EXP_DAYS", "30"))
@@ -32,13 +33,14 @@ def _iso(dt: datetime) -> str:
 
 # ---------- refresh-token storage ----------
 
-async def issue_refresh_token(db, user_id: str, *, user_agent: Optional[str] = None,
+async def issue_refresh_token(db, user_id: str, *, session_version: int, user_agent: Optional[str] = None,
                               ip: Optional[str] = None) -> str:
     """Mint a new refresh token, store its hash, return the raw value to caller."""
     raw = secrets.token_urlsafe(48)
     doc = {
         "id": secrets.token_urlsafe(12),
         "user_id": user_id,
+        "session_version": epoch(session_version),
         "token_hash": _hash_token(raw),
         "created_at": _iso(_now()),
         "expires_at": _iso(_now() + timedelta(days=REFRESH_EXP_DAYS)),
@@ -52,22 +54,29 @@ async def issue_refresh_token(db, user_id: str, *, user_agent: Optional[str] = N
 
 
 async def consume_refresh_token(db, raw: str) -> dict:
-    """Validate + single-use rotate a refresh token.
+    """Validate a refresh proof and retain its authenticated epoch snapshot.
 
-    Raises 401 on any failure. On success, marks the old token revoked
-    (with a pointer to the new one) and returns the user.
+    The router owns the existing rotation writes. A late successor must retain
+    this proof's epoch, so it cannot acquire post-reset authority.
     """
     th = _hash_token(raw)
     rec = await db.refresh_tokens.find_one({"token_hash": th}, {"_id": 0})
     if not rec or rec.get("revoked"):
         raise HTTPException(401, "Invalid refresh token")
-    expires_at = datetime.fromisoformat(rec["expires_at"])
-    if expires_at < _now():
-        raise HTTPException(401, "Refresh token expired")
+    try:
+        expires_at = datetime.fromisoformat(rec["expires_at"])
+        if expires_at.tzinfo is None or expires_at < _now():
+            raise ValueError()
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(401, "Invalid refresh token") from None
     user = await db.users.find_one({"id": rec["user_id"]}, {"_id": 0, "password_hash": 0})
     if not user:
         raise HTTPException(401, "User not found")
-    return {"record": rec, "user": user}
+    try:
+        authenticated_epoch = proof_epoch(user, rec)
+    except ValueError:
+        raise HTTPException(401, "Session ended") from None
+    return {"record": rec, "user": user, "session_version": authenticated_epoch}
 
 
 async def revoke_refresh_token(db, raw: str):
@@ -80,15 +89,14 @@ SESSION_VERSION_CLAIM = "sv"
 
 def session_revoked(user: dict, payload: dict) -> bool:
     """G1 A12 (V5F-014): "sign out everywhere" bumps the user's
-    session_version; an access token minted under an older version is
+    session_version; an access token minted under a different version is
     refused on its next request, not at expiry. A counter, not a
     timestamp, so a sign-in in the same second as the revocation is still
     told apart. A legacy token without the claim counts as version 0, so
     it is refused only once the user has actually signed out everywhere.
-    Shared by both JWT dependencies (core.auth and the auth router's
-    factory) so the rule has one home."""
-    current = int(user.get("session_version") or 0)
-    return current > int(payload.get(SESSION_VERSION_CLAIM) or 0)
+    Explicit malformed epochs and non-access-purpose JWTs fail closed. Shared
+    by both JWT dependencies (core.auth and the auth router's factory)."""
+    return access_revoked(user, payload)
 
 
 async def revoke_all_user_refresh_tokens(db, user_id: str):
