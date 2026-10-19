@@ -1057,14 +1057,14 @@ def build_router(db) -> APIRouter:
         # a generic {"stage", "restricted"} so the frontend can render a
         # staged dunning banner without exposing subscription internals.
         user["dunning_status"] = await dunning_status_for(db, user)
-        out = await user_safe_with_context(db, user)
         # P01-D (D-03): the admin shell learns the state of this sign-in's
-        # privileged session (a verdict code, never the secret or the row).
+        # privileged session (a verdict code, never the secret or the row;
+        # the raw verdict itself is a secret field and is stripped).
         verdict = privileged_session.verdict_of(user)
         if verdict is not None:
-            out["privileged_session"] = {"ok": bool(verdict.get("ok")), "code": verdict.get("code"),
-                                         "step_up_at": verdict.get("step_up_at"), "auth_time": verdict.get("auth_time")}
-        return out
+            user["privileged_session"] = {"ok": bool(verdict.get("ok")), "code": verdict.get("code"),
+                                          "step_up_at": verdict.get("step_up_at"), "auth_time": verdict.get("auth_time")}
+        return await user_safe_with_context(db, user)
 
     # ---------------- password reset ----------------
 

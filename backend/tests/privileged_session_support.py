@@ -24,15 +24,54 @@ if str(BACKEND) not in sys.path:
 from core import privileged_session as ps  # noqa: E402
 
 
+class _FreshVerdict(dict):
+    """An ok verdict whose timestamps are current at every read. A fabricated
+    platform user is a stand-in for the authentication layer, which evaluates
+    the session on every request; a dict literal evaluated once at import
+    would age past the 10-minute step-up window during a long run and refuse
+    every sensitive action for a reason the test never set up. The production
+    rules (`step_up_fresh`, the idle and absolute windows) are not touched."""
+
+    _LIVE = ("auth_time", "mfa_proven_at", "step_up_at", "last_activity_at")
+
+    def __init__(self, data: Dict[str, Any], fresh: tuple):
+        super().__init__(data)
+        self._fresh = fresh
+
+    def _value(self, key: str, fallback):
+        if key in self._fresh:
+            return datetime.now(timezone.utc).isoformat()
+        return fallback
+
+    def __getitem__(self, key):
+        return self._value(key, super().__getitem__(key))
+
+    def get(self, key, default=None):
+        return self._value(key, super().get(key, default))
+
+    def __deepcopy__(self, memo):
+        return _FreshVerdict(dict(super().items()), self._fresh)
+
+    def __copy__(self):
+        return _FreshVerdict(dict(super().items()), self._fresh)
+
+
 def proven_verdict(*, sid: Optional[str] = None, step_up: bool = True, now: Optional[datetime] = None,
                    path: Optional[str] = None) -> Dict[str, Any]:
-    """An ok verdict: enrolled, MFA proven on this session, step-up fresh.
-    ``sid`` None keeps activity writes off (no database behind a fake user)."""
+    """An ok verdict: enrolled, MFA proven on this session, step-up fresh (at
+    the time of each read; see _FreshVerdict). ``sid`` None keeps activity
+    writes off (no database behind a fake user). ``now`` pins the timestamps
+    instead, for a test that reasons about age."""
+    pinned = now is not None
     now = now or datetime.now(timezone.utc)
     stamp = now.isoformat()
-    return {"ok": True, "code": None, "sid": sid, "amr": ["pwd", "otp"], "auth_time": stamp,
+    data = {"ok": True, "code": None, "sid": sid, "amr": ["pwd", "otp"], "auth_time": stamp,
             "mfa_proven_at": stamp, "step_up_at": stamp if step_up else None, "last_activity_at": stamp,
             "path": path}
+    if pinned:
+        return data
+    fresh = tuple(k for k in _FreshVerdict._LIVE if not (k == "step_up_at" and not step_up))
+    return _FreshVerdict(data, fresh)
 
 
 def refused_verdict(code: str) -> Dict[str, Any]:
