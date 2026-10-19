@@ -5,6 +5,10 @@ import { Card } from "./Primitives";
 
 const GUIDANCE = {
   owner: {
+    records: "Open your horse's care record to check dated updates, recorded care status and recent activity. This home does not measure what changed since your last visit.",
+    followUp: "Review Requests for your horse and ask the barn about anything unclear. This home does not decide which items can wait or mark care complete.",
+    visibility: "Your current horse and facility access controls the records you can open. A missing or empty record is not proof that care is complete. Contact the barn if expected information is missing.",
+    firstWeek: "Start by checking your facility in the profile menu, opening a linked horse and reviewing care and shared documents. Ask the barn about missing links or records.",
     title: "Your Horse's Records",
     items: [
       { to: "/my-horses", label: "Open my horses", body: "Choose a horse linked to your account to open its records.", Icon: Heart },
@@ -12,6 +16,10 @@ const GUIDANCE = {
     ],
   },
   guardian: {
+    records: "Open your rider's lessons and shared documents to check the latest recorded dates and status. This home does not measure what changed since your last visit.",
+    followUp: "Use Messages to read conversations already shared with you; reply only when the conversation offers that action. This home does not decide which items can wait or send a message.",
+    visibility: "Your current rider relationship and facility access control the records you can open. Shared information does not replace guardian consent or signed documents.",
+    firstWeek: "Start by checking your facility in the profile menu, confirming your linked riders and reviewing their lesson schedule and shared documents. Ask the barn about missing links or records.",
     title: "Your Rider's Records",
     items: [
       { to: "/my-lessons", label: "View rider lessons", body: "Open the lessons and schedule linked to your riders.", Icon: CalendarDays },
@@ -19,6 +27,10 @@ const GUIDANCE = {
     ],
   },
   rider: {
+    records: "Open your lessons and shared documents to check the latest recorded dates and status. This home does not measure what changed since your last visit.",
+    followUp: "Use Messages to read conversations already shared with you; reply only when the conversation offers that action. This home does not decide which items can wait or send a message.",
+    visibility: "Your current rider relationship and facility access control the records you can open. Rider progress does not replace guardian consent or signed documents.",
+    firstWeek: "Start by checking your facility in the profile menu, confirming your linked lessons and reviewing the schedule and shared documents. Ask the barn about missing links or records.",
     title: "Your Lesson Records",
     items: [
       { to: "/my-lessons", label: "View my lessons", body: "Open the lessons and schedule linked to your rider profile.", Icon: CalendarDays },
@@ -26,6 +38,13 @@ const GUIDANCE = {
     ],
   },
 };
+
+const GUIDANCE_TOPICS = [
+  ["care_status", "Current records", "records"],
+  ["request_path", "Questions and follow-up", "followUp"],
+  ["visibility_boundary", "Access and sharing", "visibility"],
+  ["first_week", "Getting started", "firstWeek"],
+];
 
 export default function OwnerWellbeingPanel({ profile = "owner", testid = "owner-wellbeing-panel" }) {
   const guidance = GUIDANCE[profile] || GUIDANCE.owner;
@@ -53,6 +72,14 @@ export default function OwnerWellbeingPanel({ profile = "owner", testid = "owner
             </Link>
           );
         })}
+      </div>
+      <div className="mt-5 grid grid-cols-1 md:grid-cols-2 gap-4">
+        {GUIDANCE_TOPICS.map(([id, title, field]) => (
+          <section key={id} data-testid={`personal-guidance-${id}`} className="space-y-2">
+            <h3 className="font-medium text-equine-ink">{title}</h3>
+            <p className="text-sm leading-relaxed text-[color:var(--es-text)]">{guidance[field]}</p>
+          </section>
+        ))}
       </div>
     </Card>
   );
