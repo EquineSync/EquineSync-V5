@@ -39,6 +39,7 @@ from core.minor_safety import (
     requires_guardian,
 )
 from core.tenancy import barn_filter, resolve_barn_id
+from core.inventory_stock import confirmed_quantity
 
 # Shared with routes/care.py so an imported dosage passes the same rule as a
 # typed one.
@@ -465,13 +466,17 @@ def _build_inventory(row: Dict[str, str], ctx: ImportContext) -> RowResult:
     if not name:
         return RowResult(STATUS_ERROR, [MISSING_IDENTITY])
     category = (row.get("category") or "supplies").lower().replace(" ", "_")
+    raw_quantity = row.get("quantity")
+    quantity = confirmed_quantity(raw_quantity)
+    if str(raw_quantity or "").strip() and quantity is None:
+        return RowResult(STATUS_ERROR, ["Quantity must be a finite number or left blank for unknown stock."])
     doc = {
         "id": ctx.settings["new_id"](),
         "barn_id": ctx.barn_id,
         "category": category,
         "name": name,
         "unit": row.get("unit") or "lbs",
-        "quantity": _maybe_float(row.get("quantity")) or 0,
+        "quantity": quantity,
         "reorder_at": _maybe_float(row.get("reorder_at")) or 0,
         "vendor": row.get("vendor") or None,
         "cost_per_unit": _maybe_float(row.get("cost_per_unit")) or 0,

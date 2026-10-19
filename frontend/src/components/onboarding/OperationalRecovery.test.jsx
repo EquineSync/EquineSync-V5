@@ -11,10 +11,10 @@ import { CsvImportPanel, OwnersStep, HorsesStep, RidersStep } from "./RecordsSte
 import OperationsSetupStep from "./OperationsSetupStep";
 import StaffStep from "./StaffStep";
 jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "manager", barn_id: "barn" } }) }));
-jest.mock("../../lib/api", () => ({ activeBarn: { get: () => null }, api: { get: jest.fn(), post: jest.fn(), delete: jest.fn() }, track: jest.fn() }));
+jest.mock("../../lib/api", () => ({ ...jest.requireActual("../../lib/api"), activeBarn: { get: () => null }, api: { get: jest.fn(), post: jest.fn(), delete: jest.fn() }, track: jest.fn() }));
 jest.mock("../../hooks/useProtectedDraft", () => ({ __esModule: true, default: jest.fn() }));
 jest.mock("../../lib/useSubscriptionUsage", () => ({ useSubscriptionUsage: () => ({ usage: null, refresh: jest.fn() }) }));
-jest.mock("./FormPrimitives", () => ({ Field: ({ label, value, onChange, testid, type }) => <label>{label}<input data-testid={testid} type={type} value={value || ""} onChange={e => onChange(e.target.value)} /></label>, Select: ({ label, value, onChange, options, testid }) => <label>{label}<select data-testid={testid} value={value} onChange={e => onChange(e.target.value)}><option value="" />{options.map(o => <option key={o.v} value={o.v}>{o.l}</option>)}</select></label> }));
+jest.mock("./FormPrimitives", () => ({ Field: ({ label, value, onChange, testid, type }) => <label>{label}<input data-testid={testid} type={type} value={value ?? ""} onChange={e => onChange(e.target.value)} /></label>, Select: ({ label, value, onChange, options, testid }) => <label>{label}<select data-testid={testid} value={value} onChange={e => onChange(e.target.value)}><option value="" />{options.map(o => <option key={o.v} value={o.v}>{o.l}</option>)}</select></label> }));
 let recovery, latest;
 const change = (id, value) => fireEvent.change(screen.getByTestId(id), { target: { value } });
 const draft = (adapter, subject) => [...latest].reverse().find(o => o.adapter === adapter && (!subject || o.subjectId === subject));
@@ -88,4 +88,28 @@ test("known failed invitation email is reported without claiming the invitation 
   api.post.mockResolvedValue({ data: { state: "completed", result: { id: "invite-1", mail_status: "error" } } });
   render(<MemoryRouter><StaffStep onAnyChange={jest.fn()} /></MemoryRouter>); change("staff-email", "person@example.test"); fireEvent.click(screen.getByTestId("staff-invite"));
   await screen.findByText(/Invitation recorded\. Email sending failed/); expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+
+test("inventory unknown readback stays unknown and a recovered explicit zero remains visible", async () => {
+  api.get.mockResolvedValue({ data: [{ id: "hay-1", category: "hay", name: "Reviewed hay", quantity: null, unit: "bales", low_stock: true }] });
+  render(<CrudStep kind="inventory" onAnyChange={jest.fn()} />);
+  await screen.findByText("hay · Reviewed hay · Unknown bales");
+  act(() => draft("onboarding_crud", "inventory").onRestore({ form: { category: "hay", name: "Zero stock", quantity: 0 } }));
+  expect(screen.getByTestId("inventory-quantity")).toHaveValue("0");
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("blank inventory input is omitted, while explicit zero is included in the reviewed create command", async () => {
+  api.post.mockResolvedValue({ data: { state: "completed", result: { id: "new-hay" } } });
+  render(<CrudStep kind="inventory" onAnyChange={jest.fn()} />);
+  change("inventory-name", "Unknown stock"); change("inventory-category", "hay"); change("inventory-quantity", "  ");
+  fireEvent.click(screen.getByTestId("inventory-add"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(api.post.mock.calls[0][1].data).not.toHaveProperty("quantity");
+  await waitFor(() => expect(screen.getByTestId("inventory-name")).toHaveValue(""));
+  change("inventory-name", "Confirmed zero"); change("inventory-category", "hay"); change("inventory-quantity", "0");
+  fireEvent.click(screen.getByTestId("inventory-add"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  expect(api.post.mock.calls[1][1].data.quantity).toBe(0);
 });
