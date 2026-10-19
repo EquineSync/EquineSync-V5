@@ -6,6 +6,7 @@ import { Check, X, AlertTriangle, Clock, CheckCircle2, Paperclip } from "lucide-
 import { fmtTime } from "../../lib/api";
 import { CATEGORY_META } from "../../lib/todayMeta";
 import { SyncDot } from "./SyncBadges";
+import FeedTaskInstructions from "../FeedTaskInstructions";
 
 /**
  * TaskCard — swipe right/left on touch, button on desktop. Bulk-select
@@ -194,6 +195,7 @@ const TaskCard = ({
             ) : null}
           </div>
         </div>
+        <FeedTaskInstructions task={task} horses={horses}/>
         {!completed && !bulkMode && <div className="mt-2"><CareEditorStatus editor={editor} />
           {(attachmentError || files.error) && <div role="alert">{attachmentError || files.error}</div>}
           {files.files.filter(file => !evidence.some(selectedFile => selectedFile.attachment_id === file.attachment_id)).map(file => <button type="button" key={file.attachment_id} className="underline text-sm mr-3" onClick={() => setEvidence(previous => [...previous, file])}>Use retained file: {file.name}</button>)}

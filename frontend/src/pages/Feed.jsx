@@ -1,14 +1,12 @@
 import React from "react";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
-import { Check, UtensilsCrossed, Clock, AlertTriangle, CheckCircle2 } from "lucide-react";
-import { fmtTime, fmtQuantity } from "../lib/api";
+import { Check, UtensilsCrossed, Clock, CheckCircle2 } from "lucide-react";
+import { fmtTime } from "../lib/api";
 import { useEngineTasksToday, horseLabel, bucketByTimeOfDay } from "../lib/engineTasks";
+import FeedTaskInstructions from "../components/FeedTaskInstructions";
 
 const FeedRow = ({ task, horses, onComplete, onSkip, syncState }) => {
   const done = task.status === "completed" || task.status === "skipped";
-  const payload = task.payload || {};
-  const detail = [payload.feed_type, payload.amount && fmtQuantity(payload.amount, payload.unit)]
-    .filter(Boolean).join(" · ");
 
   return (
     <div data-testid={`feed-row-${task.id}`} className="py-3 hairline">
@@ -20,7 +18,7 @@ const FeedRow = ({ task, horses, onComplete, onSkip, syncState }) => {
         <div className="flex-1 min-w-0">
           <div className="text-[14px] text-equine-ink truncate">{horseLabel(task, horses)}</div>
           <div className="text-[12px] text-equine-inkMuted truncate">
-            {task.title}{detail && ` — ${detail}`}
+            {task.title}
           </div>
         </div>
         {syncState && (
@@ -50,11 +48,7 @@ const FeedRow = ({ task, horses, onComplete, onSkip, syncState }) => {
           </div>
         )}
       </div>
-      {payload.supplements?.length > 0 && (
-        <div className="ml-9 mt-1.5 text-[11.5px] text-equine-amber inline-flex items-center gap-1.5">
-          <AlertTriangle className="w-3 h-3" /> {payload.supplements.join(", ")}
-        </div>
-      )}
+      <FeedTaskInstructions task={task} horses={horses}/>
     </div>
   );
 };
