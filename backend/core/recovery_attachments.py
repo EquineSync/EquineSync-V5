@@ -254,7 +254,7 @@ async def raw_file(db,draft_id,attachment_id):
 
 async def prepare_message_attachment(db,user,draft_id,attachment_id):
     row,key,item=await manifest(db,user,draft_id,attachment_id)
-    if row['adapter']!='message_composer':fail(403,'attachment_target_denied','This file is not a message attachment.')
+    if row['adapter'] not in {'message_composer','participant_reply'}:fail(403,'attachment_target_denied','This file is not a message attachment.')
     if item['state']!='ready':fail(409,'attachment_incomplete','Preserve all attachment bytes before sending.')
     metadata=json.loads(decrypt(key,draft_id,attachment_id,'manifest',item['manifest']))
     if metadata['type'] not in {'application/pdf','image/jpeg','image/png'}:fail(422,'attachment_type','Messages accept PDF, JPEG or PNG files.')
@@ -265,6 +265,8 @@ async def prepare_message_attachment(db,user,draft_id,attachment_id):
            'filename':metadata['name'],'mime_type':metadata['type'],'byte_size':metadata['size'],'sha256':metadata['sha256'],
            'private_draft_id':draft_id,'private_attachment_id':attachment_id,'storage_provider':'protected_recovery',
            'status':'uploaded','message_id':None,'created_at':now()}
+    if row['adapter']=='participant_reply':
+        value.update(inbox_root_id=row['subject_id'],inbox_parent_id=row['record_id'],inbox_context_version=row['source_version'])
     await db.message_attachments.update_one({'_id':identity},{'$setOnInsert':value},upsert=True)
     existing=await db.message_attachments.find_one({'_id':identity})
     if existing.get('message_id'):fail(409,'attachment_already_sent','This attachment already belongs to a sent message. Check that message before sending again.')

@@ -8,6 +8,7 @@ headers — new callers should use /api/tasks/today directly.
 from __future__ import annotations
 
 from datetime import date, datetime, timezone, timedelta
+import math
 from typing import Optional
 from fastapi import APIRouter, Depends, Response
 
@@ -19,6 +20,41 @@ from core.trainer_billing_authority import program_bound
 
 def _now_utc() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _wellness_summary(rows, total_horses):
+    """A facility average requires recorded scores across the bounded roster.
+
+    Missing scores are not zero. Count/read disagreement or an over-bound
+    roster is held rather than presenting a sample as the facility average.
+    The existing score calculation and average rounding are unchanged.
+    """
+    scores, missing, invalid = [], 0, 0
+    for row in rows:
+        score = row.get("wellness_score")
+        if score is None:
+            missing += 1
+        elif (isinstance(score, bool) or not isinstance(score, (int, float))
+              or not math.isfinite(score) or not 0 <= score <= 100):
+            invalid += 1
+        else:
+            scores.append(score)
+    complete = len(rows) == total_horses and total_horses <= 1000
+    if not complete or invalid:
+        status = "review_required"
+    elif not total_horses:
+        status = "empty"
+    elif not scores:
+        status = "not_recorded"
+    elif missing:
+        status = "partial"
+    else:
+        status = "ready"
+    projection = {"status": status, "total_horses": total_horses,
+                  "observed_horses": len(rows), "recorded_scores": len(scores),
+                  "unrecorded_scores": missing, "invalid_scores": invalid,
+                  "roster_complete": complete}
+    return (round(sum(scores) / len(scores)) if status == "ready" else None), projection
 
 
 async def _billing_summary(db, barn_id, *, as_of=None, now=None):
@@ -117,8 +153,8 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         overdue_invoices = billing["overdue_invoice_count"]
         overdue_amount = None if billing["overdue_cents"] is None else billing["overdue_cents"] / 100
 
-        wellness_list = await db.horses.find({"barn_id": barn_id}, {"_id": 0, "wellness_score": 1}).to_list(1000)
-        avg_wellness = round(sum(h.get("wellness_score", 0) for h in wellness_list) / max(1, len(wellness_list))) if wellness_list else 0
+        wellness_list = await db.horses.find({"barn_id": barn_id}, {"_id": 0, "wellness_score": 1}).to_list(1001)
+        avg_wellness, wellness_summary = _wellness_summary(wellness_list, total_horses)
 
         return {
             "total_horses": total_horses,
@@ -135,6 +171,7 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
             "open_incidents": open_incidents,
             "lessons_today": lessons_today,
             "avg_wellness": avg_wellness,
+            "wellness_summary": wellness_summary,
             "_source": "engine",
         }
 

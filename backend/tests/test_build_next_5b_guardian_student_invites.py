@@ -77,12 +77,13 @@ def test_guardian_invite_reuses_pending_invites_and_does_not_return_token_hash()
 
 
 def test_existing_guardian_link_path_checks_membership_without_duplicate_user_creation():
-    helper = ROUTE_SRC.split("async def _user_has_barn_access", 1)[1].split("async def _audit_minor_event", 1)[0]
+    helper = ROUTE_SRC.split("async def _guardian_target_memberships", 1)[1].split("async def _audit_minor_event", 1)[0]
     section = _function_section("create_guardian_link")
 
     assert "db.users.find_one" in helper
-    assert "db.account_memberships.find_one" in helper
-    assert "membership_status" in helper
+    assert "require_active(user)" in helper
+    assert "current_facility_memberships(db, user, barn_id)" in helper
+    assert "bool(await _guardian_target_memberships(db, user_id, barn_id))" in helper
     assert "_user_has_barn_access(db, guardian_user_id, barn_id)" in section
     assert "db.users.insert_one" not in section
     assert "db.users.update_one" not in section
@@ -96,8 +97,9 @@ def test_guardian_link_requires_guardian_safe_role_or_membership():
 
     assert 'GUARDIAN_USER_ROLES = {"parent", "horse_owner"}' in ROUTE_SRC
     assert 'GUARDIAN_MEMBERSHIP_RELATIONSHIPS = {"parent", "owner"}' in ROUTE_SRC
-    assert "user_role in GUARDIAN_USER_ROLES" in helper
-    assert '"relationship_type": {"$in": sorted(GUARDIAN_MEMBERSHIP_RELATIONSHIPS)}' in helper
+    assert 'membership.get("role") in GUARDIAN_USER_ROLES' in helper
+    assert 'membership.get("relationship_type") in GUARDIAN_MEMBERSHIP_RELATIONSHIPS' in helper
+    assert "_guardian_target_memberships(db, user_id, barn_id)" in helper
     assert "_user_is_guardian_candidate(db, guardian_user_id, barn_id)" in section
     assert 'raise HTTPException(status_code=403, detail="Guardian user is not eligible")' in section
 

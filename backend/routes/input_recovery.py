@@ -3,7 +3,7 @@ from typing import Optional, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import model_validator, BaseModel, ConfigDict, Field
 from pymongo.errors import PyMongoError
 
 from core.input_recovery import MAX_BYTES, RecoveryStore, fail
@@ -12,10 +12,18 @@ from core.input_recovery import MAX_BYTES, RecoveryStore, fail
 class OpenRecovery(BaseModel):
     model_config = ConfigDict(extra="forbid")
     adapter: str = Field(..., min_length=1, max_length=60)
-    subject_id: Optional[str] = Field(None, max_length=200)
-    record_id: Optional[str] = Field(None, max_length=200)
+    subject_id: Optional[str] = Field(None, max_length=256)
+    record_id: Optional[str] = Field(None, max_length=256)
     source_version: Optional[str] = Field(None, max_length=200)
     draft_id: Optional[UUID] = None
+
+    @model_validator(mode="after")
+    def preserve_existing_context_bounds(self):
+        # Only the new participant adapter binds the existing256-char message
+        # identifiers. All prior adapter context limits remain200.
+        if self.adapter != "participant_reply" and any(value is not None and len(value)>200 for value in (self.subject_id,self.record_id)):
+            raise ValueError("Recovery context identifier exceeds the supported length")
+        return self
 
 
 class SaveRecovery(BaseModel):

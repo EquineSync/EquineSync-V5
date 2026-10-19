@@ -45,6 +45,7 @@ function LessonsWorkspace() {
   const [addOpen, setAddOpen] = useState(false);
   const [action, setAction] = useState(null);
   const [menuFor, setMenuFor] = useState(null);
+  const [purchaseRefreshVersion, setPurchaseRefreshVersion] = useState(0);
   // A package-purchase notification links here with the rider; open the
   // schedule sheet for them at once (founder finding 27 Sep 2026).
   const [searchParams] = useSearchParams();
@@ -53,12 +54,18 @@ function LessonsWorkspace() {
 
   const scope=useOperationalContext(()=>{setLessons([]);setRiders([]);setHorses([]);setStaff([]);setStops([]);setAddOpen(false);setAction(null);setMenuFor(null);});
   const {capture,requestConfig}=scope;
-  const listGeneration=useRef(0), stopGeneration=useRef(0), actionGate=useRef(false);
-  const [acting,setActing]=useState(false);
+  const listGeneration=useRef(0), stopGeneration=useRef(0);
   const load=useCallback(async()=>{const current=capture(),generation=++listGeneration.current;
-    try{const r=await api.get("/lessons",requestConfig);if(current()&&generation===listGeneration.current)setLessons(r.data);}
-    catch(err){if(current()&&generation===listGeneration.current)toast.error(err?.response?.data?.detail || "Could not load lessons");}
+    try{const r=await api.get("/lessons",requestConfig);if(current()&&generation===listGeneration.current){setLessons(r.data);return r.data;}}
+    catch(err){if(current()&&generation===listGeneration.current)toast.error(typeof err?.response?.data?.detail === "string" ? err.response.data.detail : "Could not load lessons");}
   },[capture,requestConfig]);
+  const refreshDelivery=useCallback(()=>{
+    if(!capture()()) return Promise.resolve(undefined);
+    // Re-read purchase balances after a confirmed action or receipt/status
+    // check. Keep the package and refund editors mounted; never infer credits.
+    setPurchaseRefreshVersion(version=>version+1);
+    return load();
+  },[capture,load]);
   const loadStops=useCallback(async()=>{const current=capture(),generation=++stopGeneration.current;
     try{const r=await api.get("/safety-stops",requestConfig);if(current()&&generation===stopGeneration.current)setStops(r.data || []);}
     catch{if(current()&&generation===stopGeneration.current)setStops([]);}
@@ -152,37 +159,6 @@ function LessonsWorkspace() {
   // so no trainer could ever spend a package credit. One click, no sheet.
   // Undo a completion marked on the wrong lesson: the lesson returns to
   // scheduled and the package credit it spent is restored.
-  const reopenLesson = async (lesson) => {
-    if(scope.locked || !capture()() || actionGate.current)return;
-    actionGate.current=true;setActing(true);const current=capture();
-    try {
-      await api.post(`/lessons/${lesson.id}/reopen`, {},requestConfig);
-      if(!current())return;
-      toast.success("Completion undone · lesson is scheduled again");
-      load();
-    } catch (err) {
-      if(current())toast.error(err?.response?.data?.detail || "Could not undo the completion");
-    }finally{if(current()){actionGate.current=false;setActing(false);}}
-  };
-
-  const completeLesson = async (lesson) => {
-    if(scope.locked || actionGate.current)return;
-    actionGate.current=true;setActing(true);const current=capture();
-    try {
-      const { data } = await api.post(`/lessons/${lesson.id}/complete`, {},requestConfig);
-      if(!current())return;
-      const spent = data?.package_credit_decremented || data?.lesson_credits_remaining != null;
-      toast.success(spent
-        ? `Lesson complete · package credit used${data?.lesson_credits_remaining != null ? ` (${data.lesson_credits_remaining} left)` : ""}`
-        : "Lesson marked complete", { action: { label: "Undo", onClick: () => reopenLesson(lesson) } });
-      load();
-    } catch (err) {
-      if(current())toast.error(err?.response?.data?.detail || "Could not mark the lesson complete");
-    }finally{if(current()){actionGate.current=false;setActing(false);}}
-  };
-
-
-
   if(scope.locked)return <p role="status">This workspace is locked. Sign in again to continue.</p>;
   return (
     <div data-testid="lessons-page">
@@ -205,7 +181,7 @@ function LessonsWorkspace() {
 
       <ScheduleChangeProposalPanel lessons={lessons} />
 
-      {isTrainer && <TrainerPackagesPanel className="mb-6" />}
+      {isTrainer && <TrainerPackagesPanel className="mb-6" purchaseRefreshVersion={purchaseRefreshVersion} />}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <Card className="lg:col-span-2">
@@ -242,19 +218,10 @@ function LessonsWorkspace() {
                   </div>
                 </div>
                 {underStop && <StatusPill tone="critical" data-testid={`lesson-safety-stop-badge-${l.id}`}>safety stop</StatusPill>}
-                <StatusPill tone={inactive ? "critical" : l.completed ? "success" : "info"}>{inactive ? "cancelled" : l.completed ? "done" : "scheduled"}</StatusPill>
+                <StatusPill tone={inactive ? "critical" : l.completed && !["held","review_required","unconfirmed"].includes(l.completion_state?.allocation || l.package_allocation_state) ? "success" : "info"}>{inactive ? "cancelled" : l.completed ? ["held","review_required","unconfirmed"].includes(l.completion_state?.allocation || l.package_allocation_state) ? "delivery recorded · package use needs review" : "done" : l.completion_review ? l.completion_review.code === "lesson_coverage_review_required" ? "completion not recorded · coverage review needed" : "completion not recorded · review needed" : "scheduled"}</StatusPill>
                 {!inactive && !l.completed && (
                   <div className="relative flex flex-wrap items-center justify-end gap-2 basis-full sm:basis-auto">
-                    <button
-                      type="button"
-                      disabled={acting || scope.locked}
-                      onClick={() => completeLesson(l)}
-                      className="btn-secondary text-[12px] !py-2 !px-3 inline-flex items-center gap-1.5"
-                      data-testid={`lesson-complete-${l.id}`}
-                      title="Mark this lesson delivered; a package credit for this rider and trainer is spent if one is active"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" /> Mark complete
-                    </button>
+                    <LessonDeliveryAction lesson={l} action="complete" refresh={refreshDelivery} />
                     <button
                       type="button"
                       onClick={() => setAction({ type: "reschedule", lesson: l })}
@@ -307,18 +274,10 @@ function LessonsWorkspace() {
                     )}
                   </div>
                 )}
+                {inactive && <LessonDeliveryAction lesson={l} action={l.completed ? "reopen" : "complete"} refresh={refreshDelivery} inactive />}
                 {!inactive && l.completed && (
                   <div className="flex items-center gap-2 basis-full sm:basis-auto justify-end">
-                    <button
-                      type="button"
-                      disabled={acting || scope.locked}
-                      onClick={() => reopenLesson(l)}
-                      className="btn-secondary text-[12px] !py-2 !px-3 inline-flex items-center gap-1.5"
-                      data-testid={`lesson-reopen-${l.id}`}
-                      title="Undo the completion; the package credit it spent is restored"
-                    >
-                      <Undo2 className="w-3.5 h-3.5" /> Undo
-                    </button>
+                    <LessonDeliveryAction lesson={l} action="reopen" refresh={refreshDelivery} />
                   </div>
                 )}
               </div>
@@ -578,3 +537,45 @@ const SafetyStopsCard = ({ stops, canLift, onLifted }) => {
     </Card>
   );
 };
+
+// This adapter preserves only the confirmed-click command locator and its exact
+// lesson source privately. Agreement/package authority is checked at the domain
+// transaction boundary; the editor never exposes or claims to review terms.
+function LessonDeliveryAction({ lesson, action, refresh, inactive = false }) {
+  const [form, setForm] = useState({});
+  const [refreshRequired,setRefreshRequired] = useState(false);
+  const editor = useFinanceEditor({ adapter:"lesson_completion", subjectId:lesson.id, recordId:lesson.id,
+    form, setForm, emptyForm:{}, label:`Lesson ${action === "complete" ? "completion" : "undo"}`,
+    onSuccess:async()=>{ setRefreshRequired(true); const current=await refresh();
+      if(!Array.isArray(current) || !current.some(row=>row.id===lesson.id)) throw new Error("Current lesson status unavailable");
+      setRefreshRequired(false); },
+    onRestore:saved=>{ if(saved.baseVersion === "review-required-after-rejected-payment") refresh(); },
+  });
+  const review = action === "complete" && lesson.completion_review;
+  const allocationHeld = action === "reopen" && ["held","review_required","unconfirmed"].includes(lesson.completion_state?.allocation || lesson.package_allocation_state);
+  const refreshStatus = async () => {
+    if(editor.pending) await editor.check();
+    else {
+      const source=await editor.refreshSource(true); const current=await refresh();
+      if(source && Array.isArray(current) && current.some(row=>row.id===lesson.id)) setRefreshRequired(false);
+      return;
+    }
+    await refresh();
+  };
+  if(inactive && !editor.pending && !editor.error && !refreshRequired) return null;
+  return <div className="space-y-2 max-w-lg" data-testid={`lesson-delivery-${lesson.id}`}>
+    {review && <p role="status">{review.code === "lesson_coverage_review_required" ? "Completion not recorded — coverage review needed. Ask the assigned trainer to review the included lesson coverage before a purchased credit is used." : typeof review.message === "string" ? review.message : "Completion not recorded — lesson source review needed."}</p>}
+    {allocationHeld && <p role="status">Delivery recorded — package use needs review before undo.</p>}
+    {refreshRequired && <p role="status">Action recorded — refresh the lesson status before another action.</p>}
+    {editor.pending && <p role="status">Result not confirmed. Refresh status to check the saved action; it will not be submitted again.</p>}
+    {!inactive && <button type="button" disabled={editor.disabled || Boolean(review) || allocationHeld || refreshRequired}
+      onClick={()=>editor.execute(action,{target_id:lesson.id,payload:{}})}
+      className="btn-secondary text-[12px] !py-2 !px-3 inline-flex items-center gap-1.5"
+      data-testid={`lesson-${action === "complete" ? "complete" : "reopen"}-${lesson.id}`}
+      title={action === "complete" ? "Record delivery after current coverage checks" : "Undo this completion and restore its exact purchased credit, if any"}>
+      {action === "complete" ? <><CheckCircle2 className="w-3.5 h-3.5" /> Mark complete</> : <><Undo2 className="w-3.5 h-3.5" /> Undo</>}
+    </button>}
+    {(editor.pending || review || allocationHeld || editor.error || refreshRequired) && <button type="button" className="btn-secondary text-[12px]" disabled={editor.busy || editor.locked} onClick={refreshStatus}>Refresh status</button>}
+    <FinanceRecovery editor={editor} />
+  </div>;
+}

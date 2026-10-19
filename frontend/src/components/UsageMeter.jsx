@@ -25,7 +25,9 @@ function _resolveMeter(usage, kind) {
   if (!entry) return null;
   const limit = entry.limit;
   if (limit == null || !Number.isFinite(limit) || limit <= 0) return null;
-  const used = Number(entry.used) || 0;
+  // The API returns counts, not estimates. Unknown is not an observed zero.
+  if (!Number.isInteger(entry.used) || entry.used < 0) return null;
+  const used = entry.used;
   const pct = Math.min(2, used / limit); // cap at 200% for layout sanity
   let tone, ringClass, barClass;
   if (used >= limit) {
@@ -41,8 +43,11 @@ function _resolveMeter(usage, kind) {
 // Concierge-warm copy per decision #2a.
 function _thresholdCopy(kind, used, limit) {
   const noun = kind === "horses" ? "horses" : "staff seats";
-  if (used >= limit) {
-    return `You're over your plan limit on ${noun}. Upgrading takes 60 seconds.`;
+  if (used > limit) {
+    return `You're over your plan limit on ${noun}.`;
+  }
+  if (used === limit) {
+    return `You're at your plan limit on ${noun}.`;
   }
   return `Approaching plan capacity on ${noun} — consider upgrading to keep room to grow.`;
 }

@@ -16,6 +16,7 @@ from typing import Any, Dict, List
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import pytest
 
 os.environ.setdefault("MONGO_URL", "mongodb" + "://127.0.0.1:27017/?serverSelectionTimeoutMS=3000")
 os.environ.setdefault("DB_NAME", "test_database")
@@ -35,6 +36,24 @@ TEEN_MESSAGE = {
     "to_user_id": "teen-1", "subject": "Show entry", "body": "Entries close Friday",
     "participant_user_ids": ["teen-1", "aunt-1"], "guardian_user_ids": ["aunt-1"], "student_profile_id": "sp-teen",
 }
+
+
+@pytest.fixture(autouse=True)
+def policy_unit_storage_seam(monkeypatch):
+    """Keep these existing FakeDB cases as policy/router units only.
+
+    The fake has no Mongo sessions or BSON identities. It cannot demonstrate
+    atomicity, canonical JWT context or authority fences. Those execute on
+    actual loopback Mongo in test_guardian_authority_fences.py. Production
+    mutate() retains its transaction-required, no-fallback behavior.
+    """
+    async def apply_policy(db, *, actor, barn_id, student_id, apply, **kwargs):
+        student = await db.student_profiles.find_one({'id': student_id, 'barn_id': barn_id})
+        return await apply(db, student)
+    async def storage_fence(*args, **kwargs):
+        return None
+    monkeypatch.setattr('core.student_contact_authority.mutate', apply_policy)
+    monkeypatch.setattr('core.student_contact_authority.fence', storage_fence)
 
 
 def _capture(monkeypatch) -> List[Dict[str, Any]]:

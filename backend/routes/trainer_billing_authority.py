@@ -9,6 +9,7 @@ from core import trainer_billing_authority as tba
 from core.tenancy import barn_filter, resolve_barn_id
 from core import barn_scope
 from core.trainer_program_commands import authority_lock
+from core.lesson_coverage_safety import agreement_write
 
 
 class Strict(BaseModel):
@@ -122,7 +123,7 @@ def build_router(*, db, get_current_user):
             raise HTTPException(404, 'Agreement unavailable')
         await tba.require_program_owner(db, user, row['program_id'])
         async with authority_lock(db, user, row['program_id'], action='revoke_authority', request_id=body.request_id):
-            result = await db[tba.AGREEMENTS].update_one({'_id': agreement_id, 'revision': body.revision, 'status': 'active'},
+            result = await agreement_write(db, user, row['trainer_user_id'], 'update_one', {'_id': agreement_id, 'revision': body.revision, 'status': 'active'},
                 {'$set': {'status': 'revoked', 'revoked_by': user['id'], 'revoked_at': tba.now(), 'revocation_reason': body.reason}, '$inc': {'revision': 1}})
             if not result.matched_count:
                 raise HTTPException(409, 'Agreement changed; reload before ending authority')

@@ -85,6 +85,18 @@ def register(router, db, get_current_user, group, namespace):
 async def update_one(db, collection, query, updates, *, final_result=None, **kwargs):
     if final_result is not None: updates = proven_update(updates, final_result)
     from core import care_editor_commands as ce
+    if getattr(db, '_student_contact_transaction', None) is True:
+        # A retrying transaction must retain the originally reviewed baseline.
+        # ce.update_one consumes rows.pop(), so use its non-consuming source
+        # check and exact filter while the session-bound store supplies Mongo.
+        before = await db[collection].find_one(query)
+        if before is None:
+            raise HTTPException(409, 'This authority record changed before the action could be saved.')
+        expected = ce.guarded_source(collection, before)
+        result = await db[collection].update_one(ce.snapshot_filter(query, expected, updates), updates, **kwargs)
+        if result.matched_count != 1:
+            raise HTTPException(409, 'This authority record changed before the action could be saved.')
+        return result
     # Only registered access commands carry the reviewed raw-input baseline.
     if ce._guard.get() is None:
         return await db[collection].update_one(query, updates, **kwargs)

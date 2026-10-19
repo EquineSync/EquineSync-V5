@@ -7,6 +7,7 @@ from pydantic import BaseModel
 from core import finance_editor_commands as commands
 from core.editor_commands import COLLECTION
 from tests.test_trainer_billing_authority import scenario
+from tests.test_pc05_coverage_safety import api, ctx
 
 
 def command(version, **data):
@@ -70,31 +71,31 @@ def test_unsupported_dependency_arguments_fail_registration_instead_of_bypass():
         commands._register_action(router,None,lambda:None,'finance_catalog','test',router.routes[0])
 
 
-def test_real_mongo_lesson_consumption_and_reopen_cannot_double_spend_or_bypass_financial_claim(monkeypatch):
-    async def run(c,db,actors,holder):
-        import httpx
-        from fastapi import FastAPI
-        from core.helpers import clean,new_id
-        from routes.operations import build_router
-        async def current():return actors['trainer']
-        app=FastAPI();app.include_router(build_router(db=db,get_current_user=current,list_collection=None,clean=clean,new_id=new_id),prefix='/api')
-        monkeypatch.setattr('routes.operations.audit.record',AsyncMock())
-        lesson={'id':'lesson','barn_id':'barn','trainer_id':'trainer','rider_id':'rider','start_time':'2026-10-14T10:00:00Z','completed':False}
-        await db.lessons.insert_one(deepcopy(lesson))
-        await db.trainer_package_purchases.insert_one({'id':'purchase','barn_id':'barn','trainer_user_id':'trainer','rider_id':'rider','status':'active','lesson_credits_total':2,'lesson_credits_remaining':2,'activated_at':'2026-01-01'})
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://test') as client:
-            responses=await asyncio.gather(*[client.post('/api/lessons/lesson/complete',json={}) for _ in range(2)])
-            assert sorted(r.status_code for r in responses)==[200,409]
-            assert (await db.trainer_package_purchases.find_one({'id':'purchase'}))['lesson_credits_remaining']==1
-            responses=await asyncio.gather(*[client.post('/api/lessons/lesson/reopen',json={'reason':'Correct completion'}) for _ in range(2)])
-            assert sorted(r.status_code for r in responses)==[200,409]
-            assert (await db.trainer_package_purchases.find_one({'id':'purchase'}))['lesson_credits_remaining']==2
-            await db.trainer_package_purchases.update_one({'id':'purchase'},{'$set':{'financial_effect':{'id':'pending-refund'}}})
-            response=await client.post('/api/lessons/lesson/complete',json={})
-            assert response.status_code==409
-            assert (await db.trainer_package_purchases.find_one({'id':'purchase'}))['lesson_credits_remaining']==2
-            assert (await db.lessons.find_one({'id':'lesson'}))['package_allocation_state']=='held'
-    asyncio.run(scenario(run,monkeypatch))
+def test_real_mongo_lesson_consumption_and_reopen_cannot_double_spend_or_bypass_financial_claim(ctx):
+    # Normal assembled authentication and real Mongo transaction fixture. The
+    # unrelated catalog adapter cases retain their prior focused route harness.
+    from concurrent.futures import ThreadPoolExecutor
+    c=ctx;db=c['db'];lesson=c['lesson']();path=f"/lessons/{lesson['id']}"
+    db.trainer_package_purchases.update_one({'id':c['purchase']},{'$set':{'lesson_credits_total':2,'lesson_credits_remaining':2}})
+    def race(action,payload):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures=[pool.submit(c['call'],'POST',path+'/'+action,payload) for _ in range(2)]
+            return [future.result(timeout=10) for future in futures]
+    responses=race('complete',{})
+    assert sorted(r.status_code for r in responses)==[200,409],[r.text for r in responses]
+    assert db.trainer_package_purchases.find_one({'id':c['purchase']})['lesson_credits_remaining']==1
+    responses=race('reopen',{'reason':'Correct completion'})
+    assert sorted(r.status_code for r in responses)==[200,409],[r.text for r in responses]
+    assert db.trainer_package_purchases.find_one({'id':c['purchase']})['lesson_credits_remaining']==2
+    db.trainer_package_purchases.update_one({'id':c['purchase']},{'$set':{'financial_effect':{'id':'pending-refund'}}})
+    response=c['call']('POST',path+'/complete',{})
+    assert response.status_code==409
+    assert db.trainer_package_purchases.find_one({'id':c['purchase']})['lesson_credits_remaining']==2
+    # Current boundary is atomic. Historical genuine held allocations and
+    # uncertain postcommit receipts have separate PC05 controls.
+    saved=db.lessons.find_one({'id':lesson['id']})
+    assert saved['completed'] is False and not saved.get('package_credit_purchase_id')
+    assert db.lesson_training_events.count_documents({'record_id':lesson['id'],'event_type':'lesson.completed'})==1
 
 
 def test_shared_program_adapter_mounts_one_source_endpoint(monkeypatch):
