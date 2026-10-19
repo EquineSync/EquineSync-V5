@@ -248,9 +248,11 @@ const REPORTING_COPY = {
   disabled_pending_verification: "Provider reports are not yet available.",
 };
 
-const ProviderReportsCard = ({ state }) => {
+export const ProviderReportsCard = ({ state }) => {
   const [families, setFamilies] = useState([]);
   const [busy, setBusy] = useState(null);
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
   const granted = state === "granted";
   const {capture,requestConfig}=useOperationalContext(()=>setFamilies([]));
 
@@ -266,11 +268,12 @@ const ProviderReportsCard = ({ state }) => {
     const key = `${family.key}:${format}`;
     setBusy(key);
     try {
-      const r = await api.post(`/service-provider/reports/${family.key}/export`, { format }, {...requestConfig, responseType: "blob" });
+      const filters = { ...(startDate ? { start_date: startDate } : {}), ...(endDate ? { end_date: endDate } : {}) };
+      const r = await api.post(`/service-provider/reports/${family.key}/export`, { format, ...(Object.keys(filters).length ? { filters } : {}) }, {...requestConfig, responseType: "blob" });
       if(!current())return;
       const filename = filenameFromDisposition(r.headers, `${family.key}-report.${format}`);
       downloadBlob(r.data, filename, r.headers?.["content-type"] || "application/octet-stream");
-      toast.success(`${family.label} ${format.toUpperCase()} downloaded`);
+      toast.success(`${family.label} ${format.toUpperCase()} downloaded.${r.headers?.["x-equinesync-coverage"] === "partial_due_to_source_cap" ? " Partial report: up to 2,000 matching records per source. Narrow the date range for a more specific selection." : " Review file context for selection and coverage."}`);
     } catch (err) {
       let detail = err?.response?.data?.detail;
       if (err?.response?.data instanceof Blob) {
@@ -293,6 +296,11 @@ const ProviderReportsCard = ({ state }) => {
           {granted ? "Included in Premium" : labelFor(state)}
         </StatusPill>
       </div>
+      {granted && <div>
+        <label>Report start date <input type="date" value={startDate} disabled={Boolean(busy)} onChange={(event) => setStartDate(event.target.value)} /></label>
+        <label>Report end date <input type="date" value={endDate} disabled={Boolean(busy)} onChange={(event) => setEndDate(event.target.value)} /></label>
+        <p>Dates follow each report's recorded date. The horse roster is not date filtered.</p>
+      </div>}
       {!granted && (
         <div
           className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted"
