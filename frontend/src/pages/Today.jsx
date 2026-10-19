@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState, useCallback, useRef } from "react";
+import { Link } from "react-router-dom";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { api } from "../lib/api";
 import {
@@ -221,6 +222,12 @@ export default function Today() {
           </div>
         }
       />
+
+      <nav aria-label="Care task views" className="flex flex-wrap gap-2 mb-4">
+        <Link to="/feed" className="btn-secondary min-h-[44px] inline-flex items-center">Feeding</Link>
+        <Link to="/medications" className="btn-secondary min-h-[44px] inline-flex items-center">Medications</Link>
+        <Link to="/turnout" className="btn-secondary min-h-[44px] inline-flex items-center">Turnout &amp; bring-in</Link>
+      </nav>
 
       {/* Filter / bulk toolbar — chips bumped to ≥44px tap-zone for one-handed mobile use */}
       <div className="sticky top-[64px] z-10 -mx-5 lg:mx-0 px-5 lg:px-0 py-3 mb-5 bg-equine-black/85 backdrop-blur-md border-b border-equine-hairline">
