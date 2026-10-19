@@ -9,6 +9,7 @@ from core import billing_responsibility as br, billing_access
 from core.tenancy import barn_filter, resolve_barn_id
 from core.minor_safety import load_verified_guardian_linked_students, minor_status_for_student
 from core.rider_access import rider_is_adult
+from core.lesson_coverage_safety import agreement_write
 
 PROGRAMS = 'trainer_billing_programs'
 AGREEMENTS = 'trainer_billing_agreements'
@@ -247,13 +248,13 @@ async def _create_binding(db, user, payload):
                 'trainer_user_id': user['id'], 'name': raw['program_name'], 'issuer_kind': 'trainer_program',
                 'version': 1, 'status': 'pending_binding', 'created_at': now(), 'creation_basis': 'trainer_explicit_own_program_review'})
         if agreement:
-            changed = await db[AGREEMENTS].update_one({'_id': agreement_id, 'revision': agreement['revision'], 'status': 'active'},
+            changed = await agreement_write(db, user, user['id'], 'update_one', {'_id': agreement_id, 'revision': agreement['revision'], 'status': 'active'},
                 {'$push': {'versions': version}, '$inc': {'revision': 1}})
             if changed.matched_count != 1:
                 await db[RECEIPTS].update_one({'_id': key, 'state': 'processing'}, {'$set': {'state': 'rejected', 'reason': 'Agreement changed before this proposal was recorded'}})
                 raise HTTPException(409, 'Agreement changed; reload before proposing this amendment')
         else:
-            await db[AGREEMENTS].insert_one({'_id': agreement_id, 'id': agreement_id, 'barn_id': resolve_barn_id(user),
+            await agreement_write(db, user, user['id'], 'insert_one', {'_id': agreement_id, 'id': agreement_id, 'barn_id': resolve_barn_id(user),
                 'program_id': program_id, 'trainer_user_id': user['id'], 'status': 'active', 'revision': 1,
                 'versions': [version], 'created_at': now()})
         if not prog:
@@ -290,7 +291,7 @@ async def respond(db, user, agreement_id, number, accept):
         fields.update({'versions.$[v].accepted_by': user['id'], 'versions.$[v].accepted_source_hash': version['source_hash']})
     from core.trainer_program_commands import authority_lock
     async with authority_lock(db, user, agreement['program_id'], action='respond_agreement'):
-        result = await db[AGREEMENTS].update_one({'_id': agreement_id, 'revision': agreement['revision'], 'status': 'active'},
+        result = await agreement_write(db, user, agreement['trainer_user_id'], 'update_one', {'_id': agreement_id, 'revision': agreement['revision'], 'status': 'active'},
             {'$set': fields, '$inc': {'revision': 1}}, array_filters=[{'v.version': number, 'v.status': 'pending'}])
         if not result.matched_count:
             raise HTTPException(409, 'Agreement changed; reload before responding')

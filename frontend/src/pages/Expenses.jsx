@@ -35,7 +35,6 @@ export default function Expenses() {
 function ScopedExpenses() {
   const [records, setRecords] = useState([]);
   const [expenseReport, setExpenseReport] = useState(null);
-  const [readinessItems, setReadinessItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [addOpen, setAddOpen] = useState(false);
@@ -47,25 +46,21 @@ function ScopedExpenses() {
   const request = useRef(0);
   const exporting = useRef(false);
   const { user, barnId, requestConfig, capture, locked } = useOperationalContext(() => {
-    setRecords([]); setExpenseReport(null); setReadinessItems([]); setQuickBooksManifest(null); setAddOpen(false); setLoading(false);
+    setRecords([]); setExpenseReport(null); setQuickBooksManifest(null); setAddOpen(false); setLoading(false);
   });
   const permitted = Boolean(user?.id && barnId && !isMinorAccount(user) && ROLE_GROUPS.financial.includes(user?.role));
   const load = useCallback(async () => {
     if (!permitted || locked) return;
     const current = capture(); const sequence = ++request.current;
     const accepts = () => current() && sequence === request.current;
-    setRecords([]); setExpenseReport(null); setReadinessItems([]); setQuickBooksManifest(null);
+    setRecords([]); setExpenseReport(null); setQuickBooksManifest(null);
     setLoading(true);
     setError(null);
     try {
-      const [moduleRes, readinessRes] = await Promise.all([
-        api.get("/feature-modules/expenses", requestConfig),
-        api.get("/integrations/placeholders", requestConfig),
-      ]);
+      const moduleRes = await api.get("/feature-modules/expenses", requestConfig);
       if (!accepts()) return;
       setRecords(moduleRes.data.records || []);
       setExpenseReport(moduleRes.data.expense_report || null);
-      setReadinessItems((readinessRes.data || []).filter((p) => p.provider === "quickbooks"));
     } catch {
       if (accepts()) setError("Could not load current expenses.");
     } finally {
@@ -104,18 +99,6 @@ function ScopedExpenses() {
   }, [expenseReport]);
   const expensePositions = useMemo(() => new Map((Array.isArray(expenseReport?.expense_rows) ? expenseReport.expense_rows : []).filter(row => row && typeof row === "object").map(row => [row.id, row])), [expenseReport]);
 
-  const prepareQuickBooks = async () => {
-    if (!permitted || locked) return;
-    const current = capture();
-    try {
-      const r = await api.post("/integrations/quickbooks/prepare", {}, requestConfig);
-      if (!current()) return;
-      toast.success(r.data.message || "QuickBooks configuration ready");
-    } catch {
-      if (current()) toast.error("Could not prepare QuickBooks");
-    }
-  };
-
   const exportQuickBooks = async () => {
     if (!permitted || locked || exporting.current) return;
     const current = capture(); exporting.current = true;
@@ -138,9 +121,9 @@ function ScopedExpenses() {
       a.download = manifest.filename || `equinesync-quickbooks-export-${new Date().toISOString().slice(0, 10)}.csv`;
       a.click();
       URL.revokeObjectURL(url);
-      toast.success("QuickBooks export prepared");
+      toast.success("CSV export prepared for download");
     } catch {
-      if (current()) toast.error("Could not prepare QuickBooks export");
+      if (current()) toast.error("Could not prepare CSV export");
     } finally {
       if (current()) { exporting.current = false; setExportingQuickBooks(false); }
     }
@@ -189,17 +172,13 @@ function ScopedExpenses() {
             <div className="flex items-start gap-3 flex-1">
               <Receipt className="w-4 h-4 text-equine-lilac mt-0.5 flex-shrink-0" />
               <div>
-                <div className="text-equine-ink text-[14px]">QuickBooks-ready export</div>
+                <div className="text-equine-ink text-[14px]">Accounting CSV export</div>
                 <div className="text-[12.5px] text-equine-inkMuted mt-1">
-                  Expense export and invoice sync are scaffolded behind the integration abstraction until credentials are available.
+                  Prepare a CSV of expenses and issued invoices for manual review. Direct QuickBooks connection and synchronization are not available in this release.
                 </div>
-                {readinessItems[0] && <div className="text-[11.5px] text-equine-inkSoft mt-2">{readinessItems[0].ready_for.join(" · ")}</div>}
               </div>
             </div>
             <div className="flex flex-wrap gap-2">
-              <button type="button" onClick={prepareQuickBooks} className="btn-secondary text-[12px] py-2 px-4" data-testid="prepare-quickbooks">
-                Prepare QuickBooks
-              </button>
               <button
                 type="button"
                 onClick={exportQuickBooks}
@@ -218,7 +197,7 @@ function ScopedExpenses() {
         <Card hover={false} className="mb-6" data-testid="quickbooks-export-manifest">
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <div>
-              <div className="label-eyebrow-muted mb-1">Latest QuickBooks export</div>
+              <div className="label-eyebrow-muted mb-1">Latest CSV export</div>
               <div className="font-display text-2xl text-equine-ink">{quickBooksManifest.filename}</div>
               <div className="text-[12.5px] text-equine-inkMuted">
                 {quickBooksManifest.row_count} row(s)
@@ -228,7 +207,7 @@ function ScopedExpenses() {
                 <span className="block">Invoice and expense totals are separate; no combined profit or payment total.</span>
               </div>
             </div>
-            <StatusPill tone="success">{quickBooksManifest.status.replace(/_/g, " ")}</StatusPill>
+            <StatusPill tone="success">CSV ready</StatusPill>
           </div>
         </Card>
       )}

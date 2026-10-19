@@ -98,6 +98,8 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
         ).to_list(50)
         if len(rows) != len(set(attachment_ids)):
             raise HTTPException(422, "An attachment was not found, not finished uploading, or already sent")
+        if any(r.get("inbox_root_id") for r in rows):
+            raise HTTPException(422, "This attachment belongs to a protected participant reply.")
         doc["attachments"] = [{"id": r["id"], "filename": r["filename"], "mime_type": r["mime_type"], "byte_size": r["byte_size"]} for r in rows]
     recipient_ids = set(doc.get("participant_user_ids") or [])
     if doc.get("to_user_id"):

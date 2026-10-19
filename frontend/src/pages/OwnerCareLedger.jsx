@@ -14,7 +14,7 @@ import useCareEditor from "../hooks/useCareEditor";
 import CareEditorStatus from "../components/CareEditorStatus";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams, useLocation } from "react-router-dom";
-import { api, activeBarn, fmtDate, fmtTime } from "../lib/api";
+import { api, activeBarn, fmtDate, fmtTime, fmtDateTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
@@ -97,6 +97,12 @@ const TrainingSummarySection = ({ summary }) => {
         ))}
         {training.map((row) => (
           <div key={row.id} data-testid={`owner-training-log-${row.id}`} className="rounded border border-equine-silver/10 bg-equine-silver/5 p-3">
+            {row.cancelled === true && (
+              <div className="text-[12px] text-equine-clay mb-1" data-testid={`owner-training-log-cancelled-${row.id}`}>
+                <span>Cancelled</span>
+                {row.cancelled_at && <> · <time dateTime={row.cancelled_at}>{/^\d{4}-\d{2}-\d{2}$/.test(row.cancelled_at) ? fmtDate(row.cancelled_at) : fmtDateTime(row.cancelled_at)}</time></>}
+              </div>
+            )}
             <div className="text-[13px] text-equine-silver/85">
               {[row.discipline || "Training update", row.date].filter(Boolean).join(" · ")}
             </div>

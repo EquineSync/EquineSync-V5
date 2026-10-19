@@ -20,7 +20,9 @@ from pydantic import BaseModel, EmailStr, Field
 from core import audit
 from core.auth import hash_pwd
 from core.auth_tokens import PURPOSE_EMAIL_VERIFY, issue_token
+from core.communication_commands import require_active
 from core.config import email_verify_ttl_hours, is_production
+from core.message_recipients import current_facility_memberships
 from core.minor_safety import (
     AUTHORITY_SCOPE_ACCOUNT_CREATION,
     AUTHORITY_SCOPE_RELATIONSHIP_ADMINISTRATION,
@@ -246,50 +248,38 @@ async def _guard_student_workflow(
     )
 
 
-async def _user_has_barn_access(db, user_id: str, barn_id: str) -> bool:
-    user = await db.users.find_one({"id": user_id}, {"_id": 0, "barn_id": 1})
+async def _guardian_target_memberships(db, user_id: str, barn_id: str):
+    """Current new-link target eligibility, not existing guardian STOP rights.
+
+    Canonical explicit memberships override stale home mirrors. The existing
+    no-row compatibility fallback remains owned by account_context.
+    """
+    user = await db.users.find_one({"id": user_id}, {"_id": 0})
     if not user:
-        return False
-    if (user.get("barn_id") or "primary") == barn_id:
-        return True
-    membership = await db.account_memberships.find_one(
-        {
-            "user_id": user_id,
-            "barn_id": barn_id,
-            "membership_status": "active",
-        },
-        {"_id": 0, "id": 1},
-    )
-    return bool(membership)
+        return []
+    require_active(user)
+    # The canonical no-row compatibility default must not invent the
+    # parent/owner role that BN5-B requires for new guardian eligibility.
+    if not str(user.get("role") or "").strip() and not await db.account_memberships.find_one({"user_id": user_id}, {"_id": 1}):
+        return []
+    return await current_facility_memberships(db, user, barn_id)
+
+
+async def _user_has_barn_access(db, user_id: str, barn_id: str) -> bool:
+    return bool(await _guardian_target_memberships(db, user_id, barn_id))
 
 
 async def _user_is_guardian_candidate(db, user_id: str, barn_id: str) -> bool:
     """Return whether a user can be linked as a guardian for this barn.
 
-    BN5-B accepts a launch user mirror role of parent/horse_owner, or a future
-    account_memberships role/relationship that explicitly represents
-    parent/owner access in this barn. Staff/trainers with mere barn access must
-    not satisfy the minor guardian gate.
+    Preserve BN5-B parent/horse_owner roles and parent/owner relationships,
+    using the same current target membership as the barn-access check.
+    Mere staff/trainer access cannot satisfy the minor guardian gate.
     """
-    user = await db.users.find_one({"id": user_id}, {"_id": 0, "barn_id": 1, "role": 1})
-    if not user:
-        return False
-    user_role = (user.get("role") or "").strip().lower()
-    if (user.get("barn_id") or "primary") == barn_id and user_role in GUARDIAN_USER_ROLES:
-        return True
-    membership = await db.account_memberships.find_one(
-        {
-            "user_id": user_id,
-            "barn_id": barn_id,
-            "membership_status": "active",
-            "$or": [
-                {"role": {"$in": sorted(GUARDIAN_USER_ROLES)}},
-                {"relationship_type": {"$in": sorted(GUARDIAN_MEMBERSHIP_RELATIONSHIPS)}},
-            ],
-        },
-        {"_id": 0, "id": 1},
-    )
-    return bool(membership)
+    memberships = await _guardian_target_memberships(db, user_id, barn_id)
+    return any(membership.get("role") in GUARDIAN_USER_ROLES
+               or membership.get("relationship_type") in GUARDIAN_MEMBERSHIP_RELATIONSHIPS
+               for membership in memberships)
 
 
 async def _audit_minor_event(
@@ -574,8 +564,45 @@ def build_router(
         }
         # Directive 19 finding F-19-1: Motor adds ``_id`` to the dict it inserts;
         # insert a copy so the row we return (and audit) stays JSON-serialisable.
-        await db.guardian_links.insert_one(dict(link))
-        await _touch_guardian_safeguarding_version(db, barn_id, student_id)
+        from core.student_contact_authority import mutate, fence, unique
+        async def apply(store, current_student):
+            current_guardian_id = guardian_user_id
+            if invite_id:
+                invite = await unique(store, 'invites', {'id': invite_id, 'barn_id': barn_id})
+                if invite.get('role') != GUARDIAN_INVITE_ROLE or invite.get('status') != 'accepted' or not invite.get('accepted_user_id'):
+                    raise HTTPException(409, 'Guardian invite is not accepted')
+                if student_id not in (invite.get('intended_student_profile_ids') or []):
+                    raise HTTPException(403, 'Invite is not linked to this student')
+                current_guardian_id = invite['accepted_user_id']
+                await fence(store, 'invites', invite)
+            if current_guardian_id != guardian_user_id:
+                raise HTTPException(409, 'The accepted guardian changed. Review the current invite.')
+            if not await _user_has_barn_access(store, current_guardian_id, barn_id):
+                raise HTTPException(404, 'Guardian user not found')
+            if not await _user_is_guardian_candidate(store, current_guardian_id, barn_id):
+                raise HTTPException(403, 'Guardian user is not eligible')
+            await fence(store, 'users', await unique(store, 'users', {'id': current_guardian_id}))
+            memberships = await store.account_memberships.find({'user_id': current_guardian_id}).to_list(101)
+            if len(memberships) > 100:
+                raise HTTPException(409, 'The guardian membership source needs review.')
+            for membership in memberships:
+                await fence(store, 'account_memberships', membership)
+            duplicate = await store.guardian_links.find_one({'barn_id': barn_id, 'student_profile_id': student_id,
+                'guardian_user_id': current_guardian_id, 'status': {'$ne': 'revoked'}}, {'_id': 0})
+            if duplicate:
+                return duplicate
+            scopes = body.authority_scopes
+            if requires_guardian(current_student.get('minor_status')) and scopes is not None:
+                if sorted({value.strip().upper() for value in scopes}) != _default_authority_scopes():
+                    scopes = None
+            value = {**link, 'authority_scopes': _normalize_authority_scopes(scopes),
+                     'consent_status': CONSENT_GRANTED if requires_guardian(current_student.get('minor_status')) else 'not_required'}
+            await store.guardian_links.insert_one(dict(value))
+            return value
+        created_id = link['id']
+        link = await mutate(db, actor=user, barn_id=barn_id, student_id=student_id, apply=apply)
+        if link['id'] != created_id:
+            return link
         await _audit_minor_event(
             db=db,
             action="student_guardian.link_created",
@@ -636,8 +663,16 @@ def build_router(
             "created_at": now,
             "updated_at": now,
         }
-        await db[GUARDIAN_WORKFLOW_CONSENT_COLLECTION].insert_one(dict(consent))  # F-19-1
-        await _touch_guardian_safeguarding_version(db, barn_id, student_id)
+        from core.student_contact_authority import mutate, fence, unique
+        async def apply(store, current_student):
+            current_link = await unique(store, 'guardian_links', {'barn_id': barn_id, 'student_profile_id': student_id,
+                'guardian_user_id': body.guardian_user_id, 'status': GUARDIAN_LINK_ACTIVE})
+            if required_scope not in {str(value).strip().upper() for value in current_link.get('authority_scopes') or []}:
+                raise HTTPException(409, 'Guardian authority is incomplete')
+            await fence(store, 'guardian_links', current_link)
+            await store[GUARDIAN_WORKFLOW_CONSENT_COLLECTION].insert_one(dict(consent))
+            return consent
+        await mutate(db, actor=user, barn_id=barn_id, student_id=student_id, apply=apply)
         gate = await _guard_student_workflow(
             db=db,
             student=student,
@@ -803,14 +838,19 @@ def build_router(
         now = _iso(_now_utc())
         restriction = {"reason": body.reason.strip(), "evidence_reference": (body.evidence_reference or "").strip() or None,
                        "set_by_user_id": user.get("id"), "set_by_name": user.get("full_name"), "set_at": now}
-        await access_update(db, "guardian_links",
-            {"id": link_id, "barn_id": barn_id, "student_profile_id": student_id},
-            {"$set": {"restricted_scopes": scopes, "restricted_workflows": workflows, "disputed": bool(body.disputed),
-                      "restriction": restriction, "updated_at": now},
-             "$push": {"restriction_history": {**restriction, "restricted_scopes": scopes, "restricted_workflows": workflows, "disputed": bool(body.disputed), "action": "restricted"}},
-             "$inc": {"version": 1}},
-        )
-        await _touch_guardian_safeguarding_version(db, barn_id, student_id, access_result={"id":link_id,"status":existing.get("status")})
+        from core.student_contact_authority import mutate, unique
+        async def apply(store, current_student):
+            current = await unique(store, 'guardian_links', {'id': link_id, 'barn_id': barn_id, 'student_profile_id': student_id})
+            if current.get('status') != GUARDIAN_LINK_ACTIVE:
+                raise HTTPException(409, 'Only an active relationship can be restricted')
+            await access_update(store, "guardian_links",
+                {"id": link_id, "barn_id": barn_id, "student_profile_id": student_id},
+                {"$set": {"restricted_scopes": scopes, "restricted_workflows": workflows, "disputed": bool(body.disputed),
+                          "restriction": restriction, "updated_at": now},
+                 "$push": {"restriction_history": {**restriction, "restricted_scopes": scopes, "restricted_workflows": workflows, "disputed": bool(body.disputed), "action": "restricted"}},
+                 "$inc": {"version": 1}})
+            return {'id': link_id, 'status': current.get('status')}
+        await mutate(db, actor=user, barn_id=barn_id, student_id=student_id, apply=apply)
         gate = guardian_minor_workflow_gate(
             workflow=WORKFLOW_LESSON_READY, students=[student],
             guardian_links=await _active_guardian_links(db, barn_id, student_id), workflow_consents=[],
@@ -834,13 +874,16 @@ def build_router(
         if not (body.reason or "").strip():
             raise HTTPException(status_code=422, detail="Say why the restriction is lifted")
         now = _iso(_now_utc())
-        await access_update(db, "guardian_links",
-            {"id": link_id, "barn_id": barn_id, "student_profile_id": student_id},
-            {"$set": {"restricted_scopes": [], "restricted_workflows": [], "disputed": False, "restriction": None, "updated_at": now},
-             "$push": {"restriction_history": {"action": "lifted", "reason": body.reason.strip(), "set_by_user_id": user.get("id"), "set_by_name": user.get("full_name"), "set_at": now}},
-             "$inc": {"version": 1}},
-        )
-        await _touch_guardian_safeguarding_version(db, barn_id, student_id, access_result={"id":link_id,"status":existing.get("status")})
+        from core.student_contact_authority import mutate, unique
+        async def apply(store, current_student):
+            current = await unique(store, 'guardian_links', {'id': link_id, 'barn_id': barn_id, 'student_profile_id': student_id})
+            await access_update(store, "guardian_links",
+                {"id": link_id, "barn_id": barn_id, "student_profile_id": student_id},
+                {"$set": {"restricted_scopes": [], "restricted_workflows": [], "disputed": False, "restriction": None, "updated_at": now},
+                 "$push": {"restriction_history": {"action": "lifted", "reason": body.reason.strip(), "set_by_user_id": user.get("id"), "set_by_name": user.get("full_name"), "set_at": now}},
+                 "$inc": {"version": 1}})
+            return {'id': link_id, 'status': current.get('status')}
+        await mutate(db, actor=user, barn_id=barn_id, student_id=student_id, apply=apply)
         gate = guardian_minor_workflow_gate(
             workflow=WORKFLOW_LESSON_READY, students=[student],
             guardian_links=await _active_guardian_links(db, barn_id, student_id), workflow_consents=[],
@@ -869,32 +912,36 @@ def build_router(
         if not existing:
             raise HTTPException(status_code=404, detail="Guardian relationship not found")
         now = _iso(_now_utc())
-        await db.guardian_links.update_one(
-            {"id": link_id, "barn_id": barn_id, "student_profile_id": student_id},
-            {
-                "$set": {
-                    "status": "revoked",
-                    "revoked_at": now,
-                    "revoked_by_user_id": user.get("id"),
-                    "revocation_reason_present": bool(body and body.reason),
-                    "updated_at": now,
+        from core.student_contact_authority import mutate, unique
+        async def apply(store, current_student):
+            current = await unique(store, 'guardian_links', {'id': link_id, 'barn_id': barn_id, 'student_profile_id': student_id})
+            await store.guardian_links.update_one(
+                {"id": link_id, "barn_id": barn_id, "student_profile_id": student_id},
+                {
+                    "$set": {
+                        "status": "revoked",
+                        "revoked_at": now,
+                        "revoked_by_user_id": user.get("id"),
+                        "revocation_reason_present": bool(body and body.reason),
+                        "updated_at": now,
+                    },
+                    "$inc": {"version": 1},
                 },
-                "$inc": {"version": 1},
-            },
-        )
-        await db[GUARDIAN_WORKFLOW_CONSENT_COLLECTION].update_many(
-            {
-                "barn_id": barn_id,
-                "student_profile_id": student_id,
-                "guardian_user_id": existing.get("guardian_user_id"),
-                "status": CONSENT_GRANTED,
-            },
-            {
-                "$set": {"status": "revoked", "revoked_at": now, "updated_at": now},
-                "$inc": {"version": 1},
-            },
-        )
-        await _touch_guardian_safeguarding_version(db, barn_id, student_id)
+            )
+            await store[GUARDIAN_WORKFLOW_CONSENT_COLLECTION].update_many(
+                {
+                    "barn_id": barn_id,
+                    "student_profile_id": student_id,
+                    "guardian_user_id": current.get("guardian_user_id"),
+                    "status": CONSENT_GRANTED,
+                },
+                {
+                    "$set": {"status": "revoked", "revoked_at": now, "updated_at": now},
+                    "$inc": {"version": 1},
+                },
+            )
+            return {'id': link_id, 'status': 'revoked'}
+        await mutate(db, actor=user, barn_id=barn_id, student_id=student_id, apply=apply)
         gate = guardian_minor_workflow_gate(
             workflow=WORKFLOW_LESSON_READY,
             students=[student],

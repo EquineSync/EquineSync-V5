@@ -32,7 +32,7 @@ test("facility dashboard shows authoritative2057 service balance and zero past d
   expect(screen.getByTestId("alert-billing")).toHaveAttribute("href", "/billing");
   expect(screen.queryByText(/\$2,157/)).not.toBeInTheDocument();
   expect(screen.getByTestId("tile-feed")).toHaveTextContent("2");
-  expect(api.get).toHaveBeenCalledWith("/dashboard/summary");
+  expect(api.get).toHaveBeenCalledWith("/dashboard/summary", { _expectedUser: "manager", _expectedBarn: "barn-a" });
 });
 
 test("overdue has its own authoritative amount and count", async () => {

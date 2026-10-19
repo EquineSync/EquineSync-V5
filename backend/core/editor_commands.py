@@ -17,6 +17,13 @@ COLLECTION = "registered_editor_command_receipts"
 NO_EFFECT_CODE = "invoice_claim_not_acquired"
 
 
+class LessonCompletionNotApplied(HTTPException):
+    """Server-only witness after confirmed transaction abort, never raw detail."""
+    def __init__(self, proof, detail):
+        super().__init__(409, detail)
+        self.proof = proof
+
+
 class ManualPaymentNotApplied(Exception):
     """Server-only witness for the allowlisted manual-payment claim denial."""
     def __init__(self, proof):
@@ -56,6 +63,9 @@ def receipt_view(row):
     elif row["state"] == "rejected" and row.get("rejection_code") == NO_EFFECT_CODE:
         out.update(rejection_code=NO_EFFECT_CODE, requires_source_review=True,
                    message="This payment was not recorded by this action. Review the current saved information before trying again.")
+    elif row["state"] == "rejected" and row.get("rejection_code") == "lesson_completion_not_applied" and row.get("adapter") == "lesson_completion":
+        out.update(rejection_code="lesson_completion_not_applied", requires_source_review=True,
+                   message=row.get("rejection_message") or "Completion not recorded. Review the current lesson before another action.")
     else:
         out["message"] = "This action is not yet confirmed. Check its receipt; do not repeat it."
     return out
@@ -161,6 +171,19 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
         # rerun; all other post-claim failures (including HTTP409) stay unknown.
         try:
             result = await execute(parsed, request, user, context, body.base_version, body.request_id)
+        except LessonCompletionNotApplied as error:
+            expected = {"actor_id": user["id"], "barn_id": key["barn_id"], "request_id": body.request_id,
+                        "lesson_id": context.get("record_id"), "action": action, "effect": "not_recorded"}
+            if adapter != "lesson_completion" or action not in {"complete", "reopen"} or any(error.proof.get(k) != v for k,v in expected.items()):
+                raise HTTPException(409, "The lesson outcome still requires receipt review.") from error
+            safe_proof = validate_projection(expected)
+            await db[COLLECTION].update_one({"_id": row["_id"], "state": "pending", "fingerprint": fingerprint},
+                {"$set": {"state": "rejected", "rejection_code": "lesson_completion_not_applied", "no_effect_proof": safe_proof,
+                          "rejection_message": error.detail.get("message"), "rejected_at": datetime.now(timezone.utc).isoformat()}})
+            saved = await db[COLLECTION].find_one(key)
+            if not saved or saved.get("state") != "rejected" or saved.get("no_effect_proof") != safe_proof:
+                raise HTTPException(409, "The rejection acknowledgement is unconfirmed. Check the saved action.")
+            return receipt_view(saved)
         except ManualPaymentNotApplied as error:
             proof = error.proof
             expected = {"actor_id": user["id"], "barn_id": key["barn_id"], "request_id": body.request_id,
