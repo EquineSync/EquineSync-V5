@@ -1,0 +1,29 @@
+{
+  "cwd": "/private/tmp/equinesync-pr458-1bf21f3/source/backend",
+  "interpreter": "/Users/rianray/EquineSync-V5/.venv/bin/python",
+  "pytest_args": [
+    "tests/test_service_register_and_stead.py",
+    "tests/test_gate7_pilot_support_runbook.py",
+    "tests/test_store_subscriptions_lifecycle.py",
+    "-q",
+    "--junitxml=/private/tmp/equinesync-pr458-1bf21f3/review_pack/evidence/focused_tests.xml"
+  ],
+  "environment": {
+    "inherited_environment": false,
+    "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+    "HOME": "/private/tmp/equinesync-pr458-1bf21f3",
+    "TMPDIR": "/tmp",
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "DB_NAME": "codex_pr458_1bf21f3_review",
+    "SCHEDULER_ENABLED": "false",
+    "ENABLE_SCHEDULER": "false"
+  },
+  "exit_code": 0,
+  "totals": {
+    "tests": 20,
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0
+  },
+  "scope_limit": "Existing local guard/runbook/fake-provider regressions, not live service or new runtime behavior evidence. Full backend/frontend suites and RF19 artifact suite not rerun locally."
+}
