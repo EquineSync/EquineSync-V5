@@ -31,12 +31,16 @@ No cohort provider is required; outside-provider payments are proven separately 
 
 ## 3. Severity ladder
 
+Coverage (D-09, Founder, 19 Oct 2026): support is Founder-only with no backup currently named; coverage is **Monday to Sunday, 8:00 am to 7:00 pm Central Time**. Response commitments: **urgent requests within 2 hours; every other severity within 24 hours.** How those clocks run for a request that arrives outside coverage hours is not yet defined by the Founder (open point under ADM-021); do not promise a time for it. This is not a 24/7 service. The Founder intends to hire a support team after launch, after which faster responses are expected; that is an intent, not a commitment.
+
 | Severity | Meaning | First response | Founder told |
 | --- | --- | --- | --- |
-| `urgent` | Safety, privacy, payment, legal-send, access-boundary, or data-loss impact; a participant cannot use the platform at all; a minor's or guardian's data may be exposed | within 1 hour during the pilot day; the same evening otherwise | immediately |
-| `high` | A core workflow (sign-in, horse ledger, tasks, invoices, roster) fails for a facility or role with no workaround | within 4 hours | same day |
-| `medium` | A workflow fails with a workaround, or a non-core feature fails | within 1 business day | in the weekly report |
-| `low` | Cosmetic, copy, or a feature request | within 3 business days | in the weekly report |
+| `urgent` | Safety, privacy, payment, legal-send, access-boundary, or data-loss impact; a participant cannot use the platform at all; a minor's or guardian's data may be exposed | within 2 hours (D-09; the pilot wording was "within 1 hour during the pilot day; the same evening otherwise") | immediately |
+| `high` | A core workflow (sign-in, horse ledger, tasks, invoices, roster) fails for a facility or role with no workaround | within 24 hours (D-09; was "within 4 hours") | same day |
+| `medium` | A workflow fails with a workaround, or a non-core feature fails | within 24 hours (D-09; was "within 1 business day") | in the weekly report |
+| `low` | Cosmetic, copy, or a feature request | within 24 hours (D-09; was "within 3 business days") | in the weekly report |
+
+Amended 19 Oct 2026 by Founder decision D-09 (`docs/admin_portal/APG_DECISION_LOG.md`, section A2); the previous pilot targets are kept in the table for the record and no longer apply.
 
 When in doubt, classify up to the safer severity. A participant's chosen severity is a starting point; the owner re-classifies on triage and notes why. Safety, privacy, payment, legal-send, access-boundary, and minors' data are always `urgent` regardless of how the participant filed them.
 

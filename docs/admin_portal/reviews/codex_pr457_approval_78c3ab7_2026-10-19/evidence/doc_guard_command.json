@@ -1,0 +1,13 @@
+{
+  "command": [
+    "/Users/rianray/EquineSync-V5/.venv/bin/python",
+    "-m",
+    "pytest",
+    "-q",
+    "backend/tests/test_service_register_and_stead.py",
+    "--junitxml=/tmp/equinesync-pr457-78c3ab7/review_pack/evidence/doc_guards.xml"
+  ],
+  "cwd": "/tmp/equinesync-pr457-78c3ab7/source",
+  "exit_code": 0,
+  "environment": "Only PATH HOME TMPDIR LANG inherited; no runtime credentials forwarded."
+}
