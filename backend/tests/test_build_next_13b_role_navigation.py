@@ -155,7 +155,7 @@ def test_staff_navigation_excludes_admin_and_financial_surfaces():
         assert text not in staff
 
 
-def test_owner_navigation_is_horse_first_and_uses_safe_placeholders_for_future_tools():
+def test_owner_navigation_is_horse_first_with_current_purpose_paths():
     src = _read(ROLE_NAV)
     owner = _section(src, "OWNER_NAVIGATION")
     individual_owner = _section(src, "INDIVIDUAL_OWNER_NAVIGATION")
@@ -168,7 +168,9 @@ def test_owner_navigation_is_horse_first_and_uses_safe_placeholders_for_future_t
     for section in [owner, individual_owner]:
         assert section.index('"My Horse"') < section.index('"Daily Care"')
         assert '"Requests"' in section
-        assert 'dashboardFor("owner")' in section          # the helper was renamed from roleHome
+        for purpose, label in [("training", "Training Notes"), ("health", "Health"), ("requests", "Requests")]:
+            assert f'item("/my-horses/{purpose}", "{label}"' in section
+            assert f'item(dashboardFor("owner"), "{label}"' not in section
         assert '"/billing"' not in section
         assert '"/admin' not in section
         assert '"/staff"' not in section
