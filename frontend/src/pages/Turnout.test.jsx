@@ -18,7 +18,7 @@ import useProtectedDraft from "../hooks/useProtectedDraft";
 import { newClientCompletionId, enqueueComplete, enqueueSkip, getPendingForTask, reconcileTurnoutForTask } from "../lib/taskSync";
 import Turnout from "./Turnout";
 const task = (id, status = "planned") => ({ id, category: "turnout_out", title: "Night turnout", status,
-  turnout_source_version: "a".repeat(64), execution: status === "completed" ? { outcome: "done", payload_actual: { horse_results: [{ horse_id: "h1", moved: true, gear_outcome: "as_instructed" }] } } : null, scheduled_at: "2026-10-19T18:00:00Z", linked_horse_ids: ["h1"], payload: { paddock: "Pasture A", group: "Night group", gear: ["Fly mask"], bring_in_instruction: "Before morning feed" } });
+  turnout_source_version: "a".repeat(64), execution: status === "completed" ? { outcome: "done", payload_actual: { horse_results: [{ horse_id: "h1", moved: true, gear_outcome: "as_instructed" }] } } : status === "skipped" ? { outcome: "skipped" } : null, scheduled_at: "2026-10-19T18:00:00Z", linked_horse_ids: ["h1"], payload: { paddock: "Pasture A", group: "Night group", gear: ["Fly mask"], bring_in_instruction: "Before morning feed" } });
 const view = () => <MemoryRouter><Turnout /></MemoryRouter>;
 beforeEach(() => {
   mockActor = { id: "staff", barn_id: "barn", role: "barn_manager" };
@@ -183,4 +183,15 @@ test("a different queued body sharing the saved identity cannot erase the privat
   fireEvent.click(screen.getByRole("button", { name: "Check saved action" }));
   await screen.findByText(/No matching recorded outcome was confirmed/);
   expect(mockRecovery.complete).not.toHaveBeenCalled(); expect(enqueueSkip).not.toHaveBeenCalled();
+});
+
+
+test("a skipped status without a canonical receipt remains review work, never a recorded exception", async () => {
+  mockRows = [{ ...task("one", "skipped"), execution: null }]; render(view());
+  await screen.findByText("Recorded task needs review — actual move outcome unavailable");
+  expect(screen.getByText("0 of 1 moves confirmed")).toBeInTheDocument();
+  expect(screen.getByText("0 exceptions · 1 remaining")).toBeInTheDocument();
+  expect(screen.queryByText("Not completed — exception recorded")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("turnout-complete-one")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("turnout-skip-one")).not.toBeInTheDocument();
 });

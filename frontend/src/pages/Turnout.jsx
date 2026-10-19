@@ -120,7 +120,7 @@ const gearConfirmed = task => {
   const results = task.execution?.payload_actual?.horse_results;
   return ids.length > 0 && Array.isArray(results) && results.length === ids.length && ids.every(id => results.filter(result => result?.horse_id === id && result.moved === true && ["as_instructed", "substitute", "not_required"].includes(result.gear_outcome)).length === 1);
 };
-const exceptionRecorded = task => task.status === "skipped" || ["partial", "issue", "refused", "skipped"].includes(task.execution?.outcome);
+const exceptionRecorded = task => ["partial", "issue", "refused", "skipped"].includes(task.execution?.outcome);
 const syncLabel = state => state === "failed" ? "Not saved to server" : state === "held" ? "Needs review" : "Awaiting server confirmation";
 const TurnoutRow = ({ task, horses, onComplete, onSkip, onCheck, syncState, readBlocked }) => {
   const [record, setRecord] = useState(null);
@@ -143,7 +143,7 @@ const TurnoutRow = ({ task, horses, onComplete, onSkip, onCheck, syncState, read
         {syncState ? <p data-testid={`turnout-sync-${task.id}`} role="status" className="text-sm mt-2">{syncLabel(syncState)}. <Link to="/today" className="underline">Review pending changes in Today</Link>.{["held", "failed"].includes(syncState) && <button type="button" className="btn-secondary block mt-2" onClick={() => onCheck(task.id)}>Check saved turnout outcome</button>}</p>
           : skipped ? <p className="text-sm mt-2 text-equine-clay">{task.execution?.outcome === "partial" ? "Partially completed — exception recorded" : task.execution?.outcome === "issue" ? "Issue recorded — completion needs review" : "Not completed — exception recorded"}</p>
           : completed ? gearConfirmed(task) ? <p className="text-sm mt-2 inline-flex gap-1 items-center"><CheckCircle2 aria-hidden="true" className="w-4 h-4 text-equine-sage" /> Move and gear confirmation recorded</p> : <p className="text-sm mt-2">Move recorded — gear details unavailable</p>
-          : task.status === "completed" ? <p className="text-sm mt-2">Recorded task needs review — actual move outcome unavailable</p>
+          : ["completed", "skipped"].includes(task.status) ? <p className="text-sm mt-2">Recorded task needs review — actual move outcome unavailable</p>
           : task.status === "cancelled" ? <p className="text-sm mt-2">Cancelled — no move recorded</p>
           : !record && <div className="flex flex-wrap gap-2 mt-2">
             <button type="button" data-testid={`turnout-complete-${task.id}`} disabled={readBlocked} onClick={() => setRecord("move")} className="btn-primary min-h-[44px]">{isOut ? "Record out" : "Record in"}</button>
