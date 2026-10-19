@@ -120,8 +120,9 @@ def test_owner_and_trainer_panels_render_expected_contract_markers():
     trainer_panel = _read(TRAINER_PANEL)
 
     _assert_personal_guidance_contract(owner_panel)
-    assert "This home does not measure what changed since your last visit" in owner_panel
-    assert "does not decide which items can wait" in owner_panel
+    assert "check the dates, recorded status and recent activity" in owner_panel
+    assert "recorded replies and request status" in owner_panel
+    assert "decision that needs your response" in owner_panel
     assert "missing or empty record is not proof that care is complete" in owner_panel
 
     assert "TRAINER_WORKFLOW_SIGNALS" in trainer_panel

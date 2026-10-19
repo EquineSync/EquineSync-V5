@@ -17,8 +17,8 @@ test.each([
     const title=screen.getByRole('heading',{name:heading});
     expect(title.closest('section').textContent.length).toBeGreaterThan(80);
   }
-  expect(screen.getByTestId('personal-guidance-care_status')).toHaveTextContent('does not measure what changed since your last visit');
-  expect(screen.getByTestId('personal-guidance-request_path')).toHaveTextContent('does not decide which items can wait');
+  expect(screen.getByTestId('personal-guidance-care_status')).toHaveTextContent(/check.*dates.*status/i);
+  expect(screen.getByTestId('personal-guidance-request_path')).toHaveTextContent(profile === 'owner' ? 'recorded replies and request status' : 'conversations already shared with you');
   expect(screen.getByTestId('personal-guidance-visibility_boundary')).toHaveTextContent(/current.*access/i);
   expect(screen.getByTestId('personal-guidance-first_week')).toHaveTextContent(/profile menu/);
   expect(screen.queryByText(/North Star|provider-required|connect daily digest|Add governed|gated-read-only|Wellbeing Trust Map/i)).not.toBeInTheDocument();
@@ -30,7 +30,8 @@ test.each([
 test('owner guidance never treats absent data or this home as completed care',()=>{
   open('owner');
   expect(screen.getByTestId('personal-guidance-visibility_boundary')).toHaveTextContent('missing or empty record is not proof that care is complete');
-  expect(screen.getByTestId('personal-guidance-request_path')).toHaveTextContent('does not decide which items can wait or mark care complete');
+  expect(screen.getByTestId('personal-guidance-request_path')).toHaveTextContent('decision that needs your response');
+  expect(screen.getByTestId('personal-guidance-request_path')).not.toHaveTextContent(/mark care complete|safe to ignore|all clear/i);
   expect(screen.getByTestId('personal-guidance-first_week')).toHaveTextContent('linked horse');
   expect(screen.getByTestId('personal-guidance-first_week')).toHaveTextContent('Ask the barn about missing links or records');
 });
