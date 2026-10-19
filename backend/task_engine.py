@@ -978,6 +978,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
 
     @router.get("/tasks/{task_id}/void-receipts/{operation_id}")
     async def turnout_void_receipt(task_id: str, operation_id: str, user=Depends(get_current_user)):
+        barn_scope.require_barn_staff(user)
         from core.turnout_recording import read_void_receipt
         return await read_void_receipt(db, task_id, operation_id, user)
 
