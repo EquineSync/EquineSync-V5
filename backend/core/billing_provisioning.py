@@ -46,6 +46,11 @@ CYCLE_STRIPE_RECURRING = {
 }
 # Months per period, for monthly-equivalent maths (admin MRR, savings copy).
 CYCLE_MONTHS = {"monthly": 1, "six_month": 6, "annual": 12}
+# The catalog is priced in one currency: `ensure_stripe_catalog` creates its
+# Prices in USD and `price_catalog_mismatch` flags any other. P01-F (D-06):
+# a catalog-fallback estimate is reported in this currency; a row's missing
+# currency is never read as USD.
+CATALOG_CURRENCY = "usd"
 
 
 def plan_price_cents(tier: dict[str, Any], cycle: str) -> Optional[int]:

@@ -61,16 +61,20 @@ def _iso(dt: datetime) -> str:
 
 
 def _mint_user(db, role: str, *, role_status: str = "active",
-               barn_id: str = "primary"):
+               barn_id: str = "primary", platform_role: str | None = None):
     email = f"15e_{role}_{uuid.uuid4().hex[:8]}@test.com"
     pwd = "TestPass123!"
     pwd_hash = bcrypt.hashpw(pwd.encode(), bcrypt.gensalt()).decode()
     uid = f"u_15e_{uuid.uuid4().hex[:8]}"
-    db.users.insert_one({
+    doc = {
         "id": uid, "email": email, "full_name": f"Test {role}",
         "role": role, "password_hash": pwd_hash, "barn_id": barn_id,
         "role_status": role_status,
-    })
+    }
+    if platform_role:
+        # Audit X3 (2 Oct 2026): the billing reads are platform-role gated.
+        doc["platform_role"] = platform_role
+    db.users.insert_one(doc)
     r = requests.post(f"{API}/auth/login",
                       json={"email": email, "password": pwd}, timeout=15)
     assert r.status_code == 200, r.text
@@ -91,6 +95,10 @@ def _seed_sub(db, *, barn_id="primary", owner_user_id=None,
         "status": status,
         "billing_cycle": cycle,
         "amount_cents": amount_cents,
+        # P01-F (D-06): the evidence an actual value needs under the contract.
+        "currency": "usd",
+        "recurring_discount_cents": 0,
+        "provider_livemode": True,
         "trial_end": trial_end,
         "current_period_start": _iso(_now() - timedelta(days=10)),
         "current_period_end": current_period_end or _iso(_now() + timedelta(days=20)),
@@ -134,11 +142,12 @@ def test_every_endpoint_rejects_barn_manager(db):
 # Overview
 # ---------------------------------------------------------------------------
 
-def test_overview_math_committed_vs_active_mrr(db):
-    """Decision #4c — overview must report BOTH Committed MRR (active +
-    trialing + past_due) and Active MRR (active + past_due). Trial-only
-    subs count toward committed but not active."""
-    tok, _ = _mint_user(db, "admin")
+def test_overview_math_active_and_past_due_recurring(db):
+    """P01-F (D-06, supersedes Decision #4c's "committed MRR"): the overview
+    reports the active subtotal supported by actual amounts (USD) and the
+    past-due subtotal separately; a trialing subscription is excluded and a
+    cancelled one is not counted; the superseded trial-inclusive number is gone."""
+    tok, _ = _mint_user(db, "admin", platform_role="billing_admin")
     s1 = _seed_sub(db, tier="starter", status="active", cycle="monthly",
                    amount_cents=4900)
     s2 = _seed_sub(db, tier="professional", status="active", cycle="annual",
@@ -146,20 +155,28 @@ def test_overview_math_committed_vs_active_mrr(db):
     s3 = _seed_sub(db, tier="starter", status="trialing", cycle="monthly",
                    amount_cents=4900,
                    trial_end=_iso(_now() + timedelta(days=3)))
-    _seed_sub(db, tier="professional", status="canceled", cycle="monthly",
-              amount_cents=14_900)
+    s4 = _seed_sub(db, tier="professional", status="canceled", cycle="monthly",
+                   amount_cents=14_900)
+    s5 = _seed_sub(db, tier="starter", status="past_due", cycle="monthly",
+                   amount_cents=2000)
 
     try:
         r = requests.get(f"{API}/admin/billing/overview",
                          headers=_h(tok), timeout=15)
         assert r.status_code == 200, r.text
         body = r.json()
-        # Committed = s1 + s2 (annual/12) + s3 = 4900 + 12665 + 4900 = 22465
-        assert body["mrr"]["committed_monthly_cents"] >= 22465
-        # Active = s1 + s2 (no trialing) = 4900 + 12665 = 17565
+        rr = body["recurring_revenue"]
+        usd = rr["currencies"]["usd"]
+        # Active = s1 + s2 (annual/12) = 4900 + 12665 = 17565, at least.
         assert body["mrr"]["active_monthly_cents"] >= 17565
-        # Committed > Active because s3 is trialing
-        assert body["mrr"]["committed_monthly_cents"] > body["mrr"]["active_monthly_cents"]
+        assert body["mrr"]["active_monthly_cents"] == usd["active"]["actual_cents"]
+        # Past-due is separate and never inside the active subtotal.
+        assert body["mrr"]["past_due_monthly_cents"] >= 2000
+        assert body["mrr"]["past_due_monthly_cents"] == usd["past_due"]["actual_cents"]
+        assert "committed_monthly_cents" not in body["mrr"]
+        assert body["mrr"]["currency"] == "usd"
+        assert rr["label"] == "Provisional — derived exclusions; classification incomplete"
+        assert rr["excluded"]["trialing"] >= 1 and rr["excluded"]["cancelled"] >= 1
         # Trial ending in 7 days includes s3
         assert body["trials_ending_7d"] >= 1
         # Totals shape
@@ -167,7 +184,7 @@ def test_overview_math_committed_vs_active_mrr(db):
         assert "by_tier" in body["totals"]
         assert body["stuck"]["threshold_minutes"] == 10
     finally:
-        for s in (s1, s2, s3):
+        for s in (s1, s2, s3, s4, s5):
             db.subscriptions.delete_one({"stripe_subscription_id": s})
 
 
@@ -563,7 +580,7 @@ def test_overview_mrr_falls_back_to_plan_catalog_when_amount_cents_missing(db):
     Uses isolated tier codes (`tier_15e_*`) to avoid mutating the shared
     `starter` / `professional` rows that 15.B tests assume.
     """
-    tok, _ = _mint_user(db, "admin")
+    tok, _ = _mint_user(db, "admin", platform_role="billing_admin")
     # Isolated plan rows — unique tier codes that don't collide with
     # whatever 15.B / seed scripts wrote.
     db.plans.insert_one({
@@ -588,6 +605,9 @@ def test_overview_mrr_falls_back_to_plan_catalog_when_amount_cents_missing(db):
         "status": "active",
         "billing_cycle": "monthly",
         # NO amount_cents — this is what _h_subscription_updated produces.
+        # P01-F: the projection does write live-mode evidence; without it the
+        # contract reports unknown rather than an estimate.
+        "provider_livemode": True,
         "stripe_price_id": "price_starter_monthly",
         "current_period_start": _iso(_now() - timedelta(days=5)),
         "current_period_end":   _iso(_now() + timedelta(days=25)),
@@ -602,6 +622,7 @@ def test_overview_mrr_falls_back_to_plan_catalog_when_amount_cents_missing(db):
         "plan_tier_code": "tier_15e_a",
         "status": "active",
         "billing_cycle": "annual",
+        "provider_livemode": True,
         "stripe_price_id": "price_pro_annual",
         "current_period_start": _iso(_now() - timedelta(days=5)),
         "current_period_end":   _iso(_now() + timedelta(days=360)),
@@ -619,6 +640,9 @@ def test_overview_mrr_falls_back_to_plan_catalog_when_amount_cents_missing(db):
             "fallback failed: amount_cents=None should resolve via plan catalog"
         assert match["amount_cents"] is None, \
             "test row must lack amount_cents to validate the fallback"
+        # P01-F (D-06): the fallback is a catalog estimate, named as one.
+        assert match["recurring"]["basis"] == "catalog_estimate"
+        assert match["recurring"]["currency"] == "usd"
 
         r = requests.get(f"{API}/admin/billing/subscriptions?tier=tier_15e_a",
                          headers=_h(tok), timeout=15)
@@ -628,12 +652,14 @@ def test_overview_mrr_falls_back_to_plan_catalog_when_amount_cents_missing(db):
         assert match["monthly_equivalent_cents"] == 12665, \
             f"annual fallback failed: got {match['monthly_equivalent_cents']}"
 
-        # Overview math also reflects the fallback (>= the two rows' MRR).
+        # Overview math carries the fallback as a separate estimated
+        # contribution (P01-F / D-06), outside the actual subtotal.
         r = requests.get(f"{API}/admin/billing/overview",
                          headers=_h(tok), timeout=15)
-        committed = r.json()["mrr"]["committed_monthly_cents"]
-        assert committed >= 4900 + 12665, \
-            f"committed MRR fallback failed: got {committed}"
+        usd_active = r.json()["recurring_revenue"]["currencies"]["usd"]["active"]
+        assert usd_active["estimated_cents"] >= 4900 + 12665, \
+            f"estimated contribution missing: got {usd_active}"
+        assert usd_active["estimated_count"] >= 2
     finally:
         db.subscriptions.delete_one({"stripe_subscription_id": sid_realistic})
         db.subscriptions.delete_one({"stripe_subscription_id": sid_pro_annual})

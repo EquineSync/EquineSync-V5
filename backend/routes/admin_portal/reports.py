@@ -163,9 +163,11 @@ def register(router, ctx) -> None:
             return out
 
         async def _by_tier():
+            # P01-F (ADM-008): the explicit plan field is `plan_tier_code`
+            # (every subscription writer uses it); `tier` was never written.
             out: Dict[str, int] = {}
             pipeline = [
-                {"$group": {"_id": "$tier", "n": {"$sum": 1}}},
+                {"$group": {"_id": "$plan_tier_code", "n": {"$sum": 1}}},
             ]
             async for row in db.subscriptions.aggregate(pipeline):
                 out[str(row.get("_id") or "unknown")] = int(row.get("n") or 0)

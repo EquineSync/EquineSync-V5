@@ -129,16 +129,16 @@ export default function AdminBillingDashboard() {
           testid="metric-active-subs"
         />
         <MetricCard
-          label="Committed MRR"
-          value={formatCents(overview?.mrr?.committed_monthly_cents)}
-          subtext="Active + trialing + past_due"
-          testid="metric-committed-mrr"
+          label="Active recurring (USD, actual)"
+          value={formatCents(overview?.mrr?.active_monthly_cents)}
+          subtext={recurringSubtext(overview?.recurring_revenue, "active")}
+          testid="metric-active-mrr"
         />
         <MetricCard
-          label="Active MRR"
-          value={formatCents(overview?.mrr?.active_monthly_cents)}
-          subtext="Cash-collecting only"
-          testid="metric-active-mrr"
+          label="Past-due recurring (USD, actual)"
+          value={formatCents(overview?.mrr?.past_due_monthly_cents)}
+          subtext={recurringSubtext(overview?.recurring_revenue, "past_due")}
+          testid="metric-past-due-mrr"
         />
         <MetricCard
           label="Trials ending in 7 days"
@@ -147,6 +147,13 @@ export default function AdminBillingDashboard() {
           testid="metric-trials-ending"
         />
       </div>
+      {overview?.recurring_revenue && (
+        <div data-testid="admin-billing-recurring-detail" className="-mt-6 mb-10 text-[11px] text-equine-inkSoft space-y-0.5">
+          <div data-testid="admin-billing-recurring-label" className="font-medium text-equine-inkMuted">{overview.recurring_revenue.label}</div>
+          <div>{overview.mrr?.definition}</div>
+          <div>{recurringCoverage(overview.recurring_revenue)}</div>
+        </div>
+      )}
 
       {/* ============ STUCK QUEUES ============ */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 mb-10" data-testid="admin-billing-stuck">
@@ -247,7 +254,7 @@ export default function AdminBillingDashboard() {
                     </StatusPill>
                   </td>
                   <td className="px-2 py-3 text-equine-inkMuted" data-testid={`admin-billing-source-${s.subscription_id}`}>{sourceLabel(s)}</td>
-                  <td className="px-2 py-3 text-right tabular-nums">{formatCents(s.monthly_equivalent_cents)}</td>
+                  <td className="px-2 py-3 text-right tabular-nums" data-testid={`admin-billing-recurring-${s.subscription_id}`}>{formatRecurring(s)}</td>
                   <td className="px-2 py-3 text-equine-inkMuted">
                     {fmtDate(s.current_period_end)}
                   </td>
@@ -296,6 +303,42 @@ export default function AdminBillingDashboard() {
 // =============================================================================
 // Subcomponents
 // =============================================================================
+
+// P01-F (D-06): a row's monthly-equivalent is shown with its basis. Unknown is
+// the word "unknown" with its reasons, never a dash that reads like zero; a
+// catalog estimate is marked as one.
+function formatRecurring(sub) {
+  const r = sub?.recurring;
+  const basis = r?.basis;
+  if (!r || basis === "unknown" || sub?.monthly_equivalent_cents == null) {
+    const why = Array.isArray(r?.unknown_reasons) && r.unknown_reasons.length ? ` (${r.unknown_reasons.join(", ")})` : "";
+    return `unknown${why}`;
+  }
+  const cur = (r.currency || "").toUpperCase();
+  const shown = cur && cur !== "USD" ? `${(sub.monthly_equivalent_cents / 100).toFixed(2)} ${cur}` : formatCents(sub.monthly_equivalent_cents);
+  if (basis === "catalog_estimate") return `${shown} (est.)`;
+  return shown;
+}
+
+function recurringSubtext(summary, bucket) {
+  if (!summary) return " ";
+  const usd = summary.currencies?.usd?.[bucket] || {};
+  const unknown = summary.unknown?.[bucket] ?? 0;
+  const zero = summary.zero?.[bucket] ?? 0;
+  return `${usd.actual_count ?? 0} actual · est. ${formatCents(usd.estimated_cents ?? 0)} (${usd.estimated_count ?? 0}, separate) · ${zero} zero · ${unknown} unknown`;
+}
+
+function recurringCoverage(summary) {
+  const ex = summary.excluded || {};
+  const pop = summary.population || {};
+  const others = Object.keys(summary.currencies || {}).filter((c) => c !== "usd").sort();
+  const otherText = others.length
+    ? ` Other currencies, never added to USD: ${others.map((c) => `${c.toUpperCase()} active ${((summary.currencies[c]?.active?.actual_cents ?? 0) / 100).toFixed(2)} (${summary.currencies[c]?.active?.actual_count ?? 0})`).join("; ")}.`
+    : "";
+  const popUnknown = Object.entries(summary.population_unknown_value || {});
+  const popText = popUnknown.length ? ` Unknown-population value, not in any subtotal: ${popUnknown.map(([c, v]) => `${(v / 100).toFixed(2)} ${c.toUpperCase()}`).join(", ")}.` : "";
+  return `Excluded: trialing ${ex.trialing ?? 0}, cancelled ${ex.cancelled ?? 0}, other status ${Object.values(ex.other_status || {}).reduce((a, b) => a + b, 0)}, sandbox ${ex.sandbox ?? 0}, test mode ${ex.test_mode ?? 0}, population ${Object.values(ex.population || {}).reduce((a, b) => a + b, 0)}. Population coverage: ${pop.included_classified ?? 0} classified, ${pop.included_derived ?? 0} derived, ${pop.excluded ?? 0} excluded, ${pop.unknown ?? 0} unknown.${otherText}${popText}`;
+}
 
 function MetricCard({ label, value, subtext, testid }) {
   return (
@@ -426,7 +469,7 @@ function SubscriptionDetailDrawer({ subscriptionId, onClose }) {
                 </StatusPill>
               </Detail>
               <Detail label="Cycle" value={data.subscription.billing_cycle} />
-              <Detail label="MRR" value={formatCents(data.subscription.monthly_equivalent_cents)} />
+              <Detail label="Monthly-equivalent" value={formatRecurring(data.subscription)} />
               <Detail label="Period end" value={fmtDate(data.subscription.current_period_end)} />
               <Detail label="Trial end" value={fmtDate(data.subscription.trial_end)} />
               <Detail label="Source" value={sourceLabel(data.subscription)} />

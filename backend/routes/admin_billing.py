@@ -26,11 +26,20 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from core.audit import record as audit_record
-from core.billing_provisioning import CYCLE_MONTHS
+from core.recurring_revenue import (  # P01-F
+    CATALOG_CURRENCY, CONTRACT_VERSION, PROVISIONAL_LABEL, SUBSCRIPTION_FIELDS,
+    classify_subscription, compute_recurring_revenue, headline_cents, load_plans_by_tier,
+)
 from core.store_subscriptions import is_store_subscription, manage_through_for, subscription_provider
 from core.permissions import require, require_capability, require_platform_role
 
 # Statuses that imply revenue-committed subscriptions (committed MRR).
+# P01-F (D-06): the recurring-value definition both admin surfaces report.
+MRR_DEFINITION = ("active subscriptions' net recurring value (after recurring discounts), "
+                  "monthly-equivalent, half-up per subscription, actual amounts only, per currency; "
+                  "trials and cancelled excluded; past-due separate; catalog estimates separate; "
+                  "unknown disclosed, never summed")
+
 COMMITTED_STATUSES = ("active", "trialing", "past_due")
 # Statuses that imply cash-collecting subscriptions today (active MRR).
 ACTIVE_STATUSES = ("active", "past_due")
@@ -84,55 +93,39 @@ def _stuck_threshold_minutes() -> int:
         return DEFAULT_STUCK_MINUTES
 
 
-def _monthly_equivalent_cents(
-    sub: Dict[str, Any],
-    plans_by_tier: Optional[Dict[str, Dict[str, Any]]] = None,
-) -> int:
-    """Normalise a subscription row to monthly-equivalent cents for MRR math.
+def _monthly_equivalent_cents(sub: Dict[str, Any],
+                              plans_by_tier: Optional[Dict[str, Dict[str, Any]]] = None) -> int:
+    """Legacy helper (pre-P01-F signature, kept for `test_six_month_billing_cycle`).
 
-    Resolution order (round-2 blocker #2):
-      1. ``subscriptions.amount_cents`` when present (15.B / future
-         handlers MAY populate it; currently they do not).
-      2. **Fallback** — read the canonical unit price from the
-         ``plans`` catalog via ``(plan_tier_code, billing_cycle)``. This
-         is what real production rows resolve through because 15.B's
-         `_h_subscription_updated` only stores `stripe_price_id`, not
-         the dollar amount.
-
-    Annual cycle → divided by 12, six-month → divided by 6
-    (``core.billing_provisioning.CYCLE_MONTHS``). Returns 0 only when both
-    sources are missing or the cycle is unrecognised.
+    P01-F: delegates to the one contract in `core/recurring_revenue.py` for the
+    value and the catalog fallback, and keeps this helper's historical
+    "0 when unknown" return. No admin surface reads it any more: the surfaces
+    report an unknown row as unknown (`None` with its reasons), never 0.
+    Rows passed here carry no currency / discount / live-mode evidence, so the
+    contract is asked for the value basis only (`_value_only=True`).
     """
-    amount = sub.get("amount_cents")
-    if not isinstance(amount, (int, float)) or amount <= 0:
-        amount = None
+    verdict = _contract_value(sub, plans_by_tier)
+    if verdict["basis"] in ("actual", "zero", "catalog_estimate"):
+        return int(verdict["monthly_equivalent_cents"])
+    return 0
 
-    cycle = (sub.get("billing_cycle") or "").lower()
-    months = CYCLE_MONTHS.get(cycle)
-    if not months:
-        return 0
 
-    if amount is None and plans_by_tier:
-        plan = plans_by_tier.get(sub.get("plan_tier_code") or "")
-        if plan:
-            amount = plan.get(f"{cycle}_price_cents")
-        if not isinstance(amount, (int, float)) or amount <= 0:
-            amount = None
-
-    if amount is None:
-        return 0
-    return int(round(amount / months))
+def _contract_value(sub: Dict[str, Any], plans_by_tier: Optional[Dict[str, Dict[str, Any]]]) -> Dict[str, Any]:
+    """The per-row value of the shared contract with the evidence this legacy
+    caller cannot supply (currency, discount, live mode) treated as the
+    catalog's: used only by `_monthly_equivalent_cents` above."""
+    legacy = dict(sub)
+    legacy.setdefault("currency", CATALOG_CURRENCY)
+    legacy.setdefault("recurring_discount_cents", 0)
+    legacy.setdefault("provider_livemode", True)
+    legacy.setdefault("status", "active")
+    return classify_subscription(legacy, plans_by_tier)
 
 
 async def _load_plans_by_tier(db) -> Dict[str, Dict[str, Any]]:
-    """Tiny helper — load the seeded plan catalog into ``{tier_code: plan}``
-    for synchronous MRR resolution. Cached per-request only; if you call
-    this in hot paths, hoist into a TTL cache."""
-    plans = await db.plans.find(
-        {}, {"_id": 0, "tier_code": 1,
-             "monthly_price_cents": 1, "six_month_price_cents": 1, "annual_price_cents": 1},
-    ).to_list(length=100)
-    return {p["tier_code"]: p for p in plans if p.get("tier_code")}
+    """Load the seeded plan catalog into ``{tier_code: plan}`` through the
+    shared contract's projection (P01-F). Per-request only."""
+    return await load_plans_by_tier(db)
 
 
 def _public_sub(sub: Dict[str, Any], *, owner_email: Optional[str] = None,
@@ -147,6 +140,7 @@ def _public_sub(sub: Dict[str, Any], *, owner_email: Optional[str] = None,
     identifier.
     """
     provider = subscription_provider(sub)
+    verdict = classify_subscription(sub, plans_by_tier)
     return {
         "subscription_id": sub.get("stripe_subscription_id") or sub.get("id"),
         "billing_provider": provider,
@@ -165,7 +159,13 @@ def _public_sub(sub: Dict[str, Any], *, owner_email: Optional[str] = None,
         "status": sub.get("status"),
         "billing_cycle": sub.get("billing_cycle"),
         "amount_cents": sub.get("amount_cents"),
-        "monthly_equivalent_cents": _monthly_equivalent_cents(sub, plans_by_tier),
+        "currency": sub.get("currency"),
+        # P01-F (D-06): the shared contract's verdict for this row. The value is
+        # None when the row's recurring value is unknown; `recurring` names the
+        # basis (actual / zero / catalog_estimate / unknown) and the reasons.
+        "monthly_equivalent_cents": verdict["monthly_equivalent_cents"],
+        "recurring": {"basis": verdict["basis"], "currency": verdict["currency"],
+                      "unknown_reasons": verdict["unknown_reasons"], "contract": CONTRACT_VERSION},
         "current_period_start": sub.get("current_period_start"),
         "current_period_end": sub.get("current_period_end"),
         "trial_end": sub.get("trial_end"),
@@ -212,13 +212,13 @@ def build_router(*, db, get_current_user):
         # in addition to amount_cents because MRR falls back to the plan
         # catalog when amount_cents is absent (which is the production
         # default — 15.B handlers don't write amount_cents).
-        cursor = db.subscriptions.find(
-            {}, {"_id": 0, "status": 1, "amount_cents": 1,
-                 "billing_cycle": 1, "trial_end": 1, "plan_tier_code": 1})
+        # P01-F (D-06): one projection (the contract's) and one calculation
+        # shared with the portal KPI. Population is derived per row from the
+        # owner and workspace (D-01c near-term rule).
+        cursor = db.subscriptions.find({}, SUBSCRIPTION_FIELDS)
         subs = await cursor.to_list(length=100_000)
+        recurring, _rows = await compute_recurring_revenue(db, subs=subs, plans_by_tier=plans_by_tier)
 
-        committed_cents = 0
-        active_cents = 0
         status_counts: Dict[str, int] = {}
         tier_counts: Dict[str, int] = {}
         now = datetime.now(timezone.utc)
@@ -231,11 +231,6 @@ def build_router(*, db, get_current_user):
             tier = s.get("plan_tier_code")
             if tier:
                 tier_counts[tier] = tier_counts.get(tier, 0) + 1
-            mec = _monthly_equivalent_cents(s, plans_by_tier)
-            if status in COMMITTED_STATUSES:
-                committed_cents += mec
-            if status in ACTIVE_STATUSES:
-                active_cents += mec
             if status == "trialing":
                 te = s.get("trial_end")
                 if te:
@@ -263,11 +258,19 @@ def build_router(*, db, get_current_user):
                 "by_tier": tier_counts,
             },
             "mrr": {
-                # Optimistic — every committed paying customer counts.
-                "committed_monthly_cents": committed_cents,
-                # Conservative — only cash-collecting customers count.
-                "active_monthly_cents": active_cents,
+                # P01-F (D-06): the subtotal supported by actual amounts, USD,
+                # active subscriptions only; past-due separately. Estimates,
+                # unknown rows, other currencies and population coverage are
+                # in `recurring_revenue`. The former `committed_monthly_cents`
+                # (active + trialing + past_due) is superseded: trials are
+                # excluded and past-due is never in the active subtotal.
+                "active_monthly_cents": headline_cents(recurring, CATALOG_CURRENCY, "active"),
+                "past_due_monthly_cents": headline_cents(recurring, CATALOG_CURRENCY, "past_due"),
+                "currency": CATALOG_CURRENCY,
+                "definition": MRR_DEFINITION,
+                "label": PROVISIONAL_LABEL,
             },
+            "recurring_revenue": recurring,
             "trials_ending_7d": trials_ending_7d,
             "stuck": {
                 "billing_events": stuck_events_count,

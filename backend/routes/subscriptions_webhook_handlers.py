@@ -155,6 +155,109 @@ def _ts_to_iso(ts: Optional[int]) -> Optional[str]:
     return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
 
 
+def _recurring_money_fields(obj: dict, *, now_ts: Optional[float] = None) -> dict:
+    """P01-F (D-06 / D-01c): the recurring-value evidence the admin contract
+    (`core/recurring_revenue.py`) reads, projected from a Stripe subscription
+    object. Only fields the object establishes are returned; nothing is
+    guessed, and a field the object cannot establish is left for the contract
+    to report as unknown:
+
+      currency                  items[0].price.currency (lower-cased)
+      provider_livemode         obj.livemode when it is a boolean
+      recurring_discount_cents  0 when the object says it carries no discount
+                                (``discounts`` empty, or legacy ``discount``
+                                null); for exactly one expanded coupon: its
+                                per-period amount while it recurs (``forever``,
+                                or ``repeating`` and not yet ended) and 0 for
+                                ``once`` or an ended coupon; **None** (unknown)
+                                when the discounts are unexpanded ids, stacked,
+                                in a currency the price does not use, or not
+                                derivable. Omitted entirely when the object has
+                                no discount keys at all.
+      recurring_discount_basis  how that number was established.
+    """
+    import time as _time
+    from decimal import Decimal, ROUND_HALF_UP
+
+    out: dict = {}
+    items = (obj.get("items") or {}).get("data") or [{}]
+    price = (items[0] or {}).get("price") or {}
+    currency = price.get("currency")
+    if isinstance(currency, str) and currency.strip():
+        currency = currency.strip().lower()
+        out["currency"] = currency
+    else:
+        currency = None
+    livemode = obj.get("livemode")
+    if isinstance(livemode, bool):
+        out["provider_livemode"] = livemode
+
+    if "discounts" not in obj and "discount" not in obj:
+        return out
+    listed = obj.get("discounts")
+    candidates = list(listed) if isinstance(listed, list) else []
+    legacy = obj.get("discount")
+    if isinstance(legacy, dict):
+        if not candidates:
+            candidates = [legacy]
+        elif len(candidates) == 1 and isinstance(candidates[0], str) and candidates[0] == legacy.get("id"):
+            candidates = [legacy]
+    if not candidates:
+        out["recurring_discount_cents"] = 0
+        out["recurring_discount_basis"] = "none"
+        return out
+    if len(candidates) > 1:
+        out["recurring_discount_cents"] = None
+        out["recurring_discount_basis"] = "unknown:stacked"
+        return out
+    disc = candidates[0]
+    if not isinstance(disc, dict):
+        out["recurring_discount_cents"] = None
+        out["recurring_discount_basis"] = "unknown:unexpanded"
+        return out
+    coupon = disc.get("coupon")
+    if not isinstance(coupon, dict):
+        out["recurring_discount_cents"] = None
+        out["recurring_discount_basis"] = "unknown:coupon_unexpanded"
+        return out
+    duration = coupon.get("duration")
+    end = disc.get("end")
+    now = _time.time() if now_ts is None else now_ts
+    if duration == "once" or (duration == "repeating" and isinstance(end, (int, float)) and end <= now):
+        out["recurring_discount_cents"] = 0
+        out["recurring_discount_basis"] = f"coupon:{duration}:not_recurring"
+        return out
+    if duration not in ("forever", "repeating"):
+        out["recurring_discount_cents"] = None
+        out["recurring_discount_basis"] = f"unknown:duration_{duration}"
+        return out
+    gross = price.get("unit_amount")
+    amount_off = coupon.get("amount_off")
+    percent_off = coupon.get("percent_off")
+    if isinstance(amount_off, int) and not isinstance(amount_off, bool):
+        coupon_currency = (coupon.get("currency") or "").strip().lower()
+        if currency is None or coupon_currency != currency:
+            out["recurring_discount_cents"] = None
+            out["recurring_discount_basis"] = "unknown:amount_off_currency"
+            return out
+        cents = amount_off
+    elif isinstance(percent_off, (int, float)) and not isinstance(percent_off, bool):
+        if not isinstance(gross, int) or isinstance(gross, bool):
+            out["recurring_discount_cents"] = None
+            out["recurring_discount_basis"] = "unknown:gross_missing"
+            return out
+        cents = int((Decimal(gross) * Decimal(str(percent_off)) / Decimal(100)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    else:
+        out["recurring_discount_cents"] = None
+        out["recurring_discount_basis"] = "unknown:coupon_shape"
+        return out
+    if isinstance(gross, int) and not isinstance(gross, bool):
+        cents = min(max(cents, 0), gross)
+    out["recurring_discount_cents"] = cents
+    out["recurring_discount_basis"] = f"coupon:{duration}"
+    return out
+
+
 def _summary(*parts: Any) -> str:
     """Build a billing_events.summary string from a small list of safe parts.
     Caps at SUMMARY_MAX_CHARS. Never accepts a raw payload dict.
@@ -466,7 +569,10 @@ def _safe_stripe_retrieve(retriever_fn):
 
 
 def _retrieve_stripe_subscription(stripe_subscription_id: str):
-    return stripe_client().v1.subscriptions.retrieve(stripe_subscription_id)
+    # P01-F: expand the discounts so the recurring discount can be established
+    # (a webhook payload carries discount ids only; a resync through this
+    # retrieve is the path that resolves them).
+    return stripe_client().v1.subscriptions.retrieve(stripe_subscription_id, params={"expand": ["discounts"]})
 
 
 def _retrieve_stripe_invoice(stripe_invoice_id: str):
@@ -542,6 +648,8 @@ async def _h_checkout_session_completed(db, event):
         "created_at": _now_iso(),
         "updated_at": _now_iso(),
         "last_event_at": _now_iso(),
+        # P01-F: currency, live mode and recurring discount for the admin contract.
+        **_recurring_money_fields(stripe_sub),
     }
     await db.subscriptions.insert_one(sub_doc)
     await db.barns.update_one(
@@ -604,6 +712,7 @@ async def _h_subscription_created(db, event):
     }
     if raw_amount is not None:
         set_doc["amount_cents"] = raw_amount
+    set_doc.update(_recurring_money_fields(obj))  # P01-F
     await db.subscriptions.update_one(
         {"stripe_subscription_id": stripe_subscription_id},
         {
@@ -693,6 +802,7 @@ async def _h_subscription_updated(db, event):
         }
         if raw_amount is not None:
             set_doc["amount_cents"] = raw_amount
+        set_doc.update(_recurring_money_fields(obj))  # P01-F
         await db.subscriptions.update_one(
             {"stripe_subscription_id": stripe_subscription_id},
             {
@@ -740,6 +850,7 @@ async def _h_subscription_updated(db, event):
     }
     if new_raw_amount is not None:
         set_doc["amount_cents"] = new_raw_amount
+    set_doc.update(_recurring_money_fields(obj))  # P01-F
     await db.subscriptions.update_one(
         {"stripe_subscription_id": stripe_subscription_id}, {"$set": set_doc},
     )

@@ -32,6 +32,52 @@ const formatTs = (iso) => {
   } catch { return String(iso); }
 };
 
+// P01-F (D-06 / D-01c): what the headline leaves out, stated beside it. The
+// headline is the USD active subtotal supported by actual amounts; estimates,
+// unknown rows, other currencies, past-due and population coverage are
+// disclosed here, and every number carries the provisional label. A null
+// summary means the read failed (the card already shows "unavailable").
+const formatCurrencyCents = (cents, currency) => {
+  if (cents === null || cents === undefined) return UNAVAILABLE;
+  try {
+    return (Number(cents) / 100).toLocaleString("en-US", { style: "currency", currency: String(currency || "USD").toUpperCase(), minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  } catch { return `${(Number(cents) / 100).toFixed(2)} ${String(currency || "").toUpperCase()}`; }
+};
+
+const RecurringDetail = ({ summary }) => {
+  if (!summary) return null;
+  const currencies = summary.currencies || {};
+  const usd = currencies.usd || { active: {}, past_due: {} };
+  const unknown = summary.unknown || { active: 0, past_due: 0, reasons: {} };
+  const excluded = summary.excluded || {};
+  const population = summary.population || {};
+  const others = Object.keys(currencies).filter((c) => c !== "usd").sort();
+  const reasons = Object.entries(unknown.reasons || {}).map(([k, n]) => `${k} ${n}`).join(", ");
+  const populationExcluded = Object.entries(excluded.population || {}).map(([k, n]) => `${k} ${n}`).join(", ");
+  return (
+    <div data-testid="admin-kpi-mrr-detail" className="mt-3 text-[11px] text-equinesync-graphite/60 space-y-0.5">
+      <div data-testid="admin-kpi-mrr-label" className="font-medium text-equinesync-graphite/70">{summary.label}</div>
+      <div>
+        Active: {usd.active?.actual_count ?? 0} actual; estimated {formatCurrencyCents(usd.active?.estimated_cents ?? 0, "usd")} ({usd.active?.estimated_count ?? 0}, catalog list price, not in the headline); {summary.zero?.active ?? 0} at zero; <span data-testid="admin-kpi-mrr-unknown">{unknown.active ?? 0} unknown</span>{reasons ? ` (${reasons})` : ""}.
+      </div>
+      <div>
+        Past-due (separate): {formatCurrencyCents(usd.past_due?.actual_cents ?? 0, "usd")} actual ({usd.past_due?.actual_count ?? 0}); estimated {formatCurrencyCents(usd.past_due?.estimated_cents ?? 0, "usd")} ({usd.past_due?.estimated_count ?? 0}); {unknown.past_due ?? 0} unknown.
+      </div>
+      {others.length > 0 && (
+        <div data-testid="admin-kpi-mrr-currencies">
+          Other currencies (never added to USD): {others.map((c) => `${c.toUpperCase()} active ${formatCurrencyCents(currencies[c]?.active?.actual_cents ?? 0, c)} (${currencies[c]?.active?.actual_count ?? 0})`).join("; ")}.
+        </div>
+      )}
+      <div>
+        Excluded: trialing {excluded.trialing ?? 0}, cancelled {excluded.cancelled ?? 0}, other status {Object.values(excluded.other_status || {}).reduce((a, b) => a + b, 0)}, sandbox {excluded.sandbox ?? 0}, test mode {excluded.test_mode ?? 0}, population {Object.values(excluded.population || {}).reduce((a, b) => a + b, 0)}{populationExcluded ? ` (${populationExcluded})` : ""}.
+      </div>
+      <div data-testid="admin-kpi-mrr-population">
+        Population coverage: {population.included_classified ?? 0} classified, {population.included_derived ?? 0} derived, {population.excluded ?? 0} excluded, {population.unknown ?? 0} unknown{Object.keys(summary.population_unknown_value || {}).length > 0 ? ` (unknown-population value ${Object.entries(summary.population_unknown_value).map(([c, v]) => formatCurrencyCents(v, c)).join(", ")}, not in any subtotal)` : ""}.
+      </div>
+    </div>
+  );
+};
+
 const Card = ({ icon: Icon, label, value, trend, accent = false, testid }) => (
   <div
     data-testid={testid}
@@ -166,11 +212,12 @@ export default function AdminKpiCards({ kpis, loading, error }) {
       <Card
         testid="admin-kpi-mrr"
         icon={DollarSign}
-        label="MRR (active)"
+        label="Recurring revenue (active, actual, USD)"
         value={formatMrr(kpis.mrr_cents)}
         accent
       />
     </div>
+      <RecurringDetail summary={kpis.recurring_revenue} />
       <div data-testid="admin-kpi-freshness" className="mt-3 text-[11px] text-equinesync-graphite/50">
         Coverage {coverage?.observed ?? "?"}/{coverage?.expected ?? "?"} · data through {formatTs(kpis._data_through)}
       </div>
