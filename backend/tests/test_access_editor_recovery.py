@@ -142,6 +142,12 @@ def test_contact_withdraw_cannot_target_another_student(_require_mongo):
  run_db(check)
 
 
+async def contact_effects(db):
+    """Canonical contact/guardian state; receipts may reconcile independently."""
+    return {name: await db[name].find({}).sort("_id", 1).to_list(100)
+            for name in ("users", "barns", "student_profiles", "guardian_links", "minor_contact_restrictions")}
+
+
 class ReceiptLossDb:
     """Fail the acknowledgement after the canonical domain effects persisted."""
     def __init__(self, db): self.db=db; self.armed=True
@@ -156,7 +162,9 @@ class ReceiptLossDb:
                     raise RuntimeError('synthetic acknowledgement failure after domain completion')
                 return await coll.update_one(query,update,**kwargs)
         return ReceiptCollection()
-    def __getattr__(self,name):return self[name]
+    def __getattr__(self,name):
+        if name in {"client", "name"}:return getattr(self.db,name)
+        return self[name]
 
 
 @pytest.mark.requires_mongo
@@ -173,13 +181,20 @@ def test_access_final_effect_recovers_lost_acknowledgement(_require_mongo,name,a
         response=await client.post(path,json=body);assert response.status_code==500,response.text
         assert (await db.registered_editor_command_receipts.find_one({}))['state']=='pending'
         notices=await db.notifications.count_documents({})
+        domain_before_recovery=await contact_effects(db) if name in {'access_guardian','access_contact'} else None
         recovered=await client.get(path+'/access-lost-final-ack');assert recovered.status_code==200,recovered.text
         assert recovered.json()['state']=='completed',recovered.text
         assert 'Synthetic' not in recovered.text and 'reason' not in recovered.text
         assert (await client.get(path+'/access-lost-final-ack')).json()==recovered.json()
         assert (await client.post(path,json=body)).json()==recovered.json()
         assert await db.notifications.count_documents({})==notices
-        if name=='access_guardian':assert (await db.student_profiles.find_one({'id':'student'}))['guardian_safeguarding_version']==1
+        if name in {'access_guardian','access_contact'}:
+            unchanged=await contact_effects(db)==domain_before_recovery
+            assert unchanged, 'Receipt reads/replay must not repeat committed contact authority effects'
+            assert (await db.student_profiles.find_one({'id':'student'}))['guardian_safeguarding_version']==1
+            assert not wrapped.armed, 'Acknowledgement loss must occur after committed domain completion'
+        if name=='access_guardian':assert (await db.guardian_links.find_one({'id':'guardian'}))['restricted_scopes']==['LESSON_PARTICIPATION']
+        if name=='access_contact':assert await db.minor_contact_restrictions.count_documents({'status':'active','student_profile_id':'student'})==1
         user['barn_id']='other'
         assert (await client.get(path+'/access-lost-final-ack')).status_code==404
  run_db(check)
@@ -215,7 +230,7 @@ def test_access_partial_effect_never_becomes_completed_from_first_write(_require
  async def check(db):
     await access_seed(db)
     if phase=='last_notice':await db.users.insert_one({'id':'second-lead','barn_id':'barn','role':'barn_manager'})
-    count=0
+    count=0; guardian_failure_hits=[]
     class FailingDb:
         def __getitem__(self,name):
             coll=db[name]
@@ -223,14 +238,29 @@ def test_access_partial_effect_never_becomes_completed_from_first_write(_require
                 def __getattr__(self,key):return getattr(coll,key)
                 async def update_one(self,query,update,**kwargs):
                     nonlocal count
-                    hit=(phase=='horse' and name=='horses') or (phase=='guardian_version' and name=='student_profiles')
+                    # Guardian changes are now atomic. Fail their final proof
+                    # write after both link and safeguarding revision changed
+                    # inside the same transaction, then require full rollback.
+                    guardian_final=(phase=='guardian_version' and name=='student_profiles'
+                                    and any(key.startswith('access_command_proofs.') for key in update.get('$set',{})))
+                    hit=(phase=='horse' and name=='horses') or guardian_final
                     if name=='notifications':
                         count+=1
                         hit=hit or (phase=='first_notice') or (phase=='last_notice' and count==2)
-                    if hit:raise RuntimeError('synthetic partial domain effect failure')
+                    if hit:
+                        if guardian_final:
+                            session=kwargs.get('session');assert session is not None
+                            inside=await db.guardian_links.find_one({'id':'guardian'},session=session)
+                            assert inside['restricted_scopes']==['LESSON_PARTICIPATION']
+                            inside_student=await db.student_profiles.find_one({'id':'student'},session=session)
+                            assert inside_student['guardian_safeguarding_version']==1
+                            guardian_failure_hits.append('after_link_and_version_before_commit')
+                        raise RuntimeError('synthetic partial domain effect failure')
                     return await coll.update_one(query,update,**kwargs)
             return Collection()
-        def __getattr__(self,name):return self[name]
+        def __getattr__(self,name):
+            if name in {"client", "name"}:return getattr(db,name)
+            return self[name]
     if phase=='guardian_version':name,action,subject,uid,role,data,prefix=COMMANDS[2]
     elif phase=='horse':name,action,subject,uid,role,data,prefix=COMMANDS[4]
     else:name,action,subject,uid,role,data,prefix=COMMANDS[7]
@@ -239,14 +269,18 @@ def test_access_partial_effect_never_becomes_completed_from_first_write(_require
         source=(await client.get(prefix+'/editor-sources/'+adapter,params={'subject_id':subject})).json()['source_version']
         path=prefix+'/editor-commands/'+adapter+'/'+action
         body={'request_id':'access-partial-effect','context':{'subject_id':subject,'record_id':None,'source_version':SOURCE_VERSION},'base_version':source,'data':data}
+        before_contact=await contact_effects(db) if phase=='guardian_version' else None
         result=await client.post(path,json=body);assert result.status_code==500,result.text
         recovered=await client.get(path+'/access-partial-effect');assert recovered.status_code==200,recovered.text
         assert recovered.json()['state']=='pending',recovered.text
         assert (await client.post(path,json=body)).json()['state']=='pending'
         if phase=='horse':assert (await db.horse_access_grants.find_one({}))['status']=='editor_pending'
         if phase=='guardian_version':
-            assert (await db.guardian_links.find_one({'id':'guardian'}))['restricted_scopes']==['LESSON_PARTICIPATION']
-            assert not (await db.student_profiles.find_one({'id':'student'})).get('guardian_safeguarding_version')
+            assert guardian_failure_hits==['after_link_and_version_before_commit']
+            unchanged=await contact_effects(db)==before_contact
+            assert unchanged, 'Aborted guardian transaction must restore link, revision, actor and facility fences'
+            assert await db.notifications.count_documents({})==0
+            assert (await db.registered_editor_command_receipts.find_one({}))['state']=='pending'
         if phase=='last_notice':assert await db.notifications.count_documents({})==1
  run_db(check)
 
@@ -339,12 +373,23 @@ def test_all_remaining_access_final_effects_recover_without_new_decisions(_requi
         adapter='care_editor_'+name
         source=await client.get(prefix+'/editor-sources/'+adapter,params={'subject_id':subject});assert source.status_code==200,source.text
         path=prefix+'/editor-commands/'+adapter+'/'+action
-        response=await client.post(path,json={'request_id':'remaining-final-effect','context':{'subject_id':subject,'record_id':None,'source_version':SOURCE_VERSION},'base_version':source.json()['source_version'],'data':data})
+        body={'request_id':'remaining-final-effect','context':{'subject_id':subject,'record_id':None,'source_version':SOURCE_VERSION},'base_version':source.json()['source_version'],'data':data}
+        response=await client.post(path,json=body)
         assert response.status_code==500,response.text
+        domain_before_recovery=await contact_effects(db) if name in {'access_guardian','access_contact'} else None
         original_notices=await db.notifications.count_documents({})
         result=await client.get(path+'/remaining-final-effect');assert result.status_code==200,result.text
         assert result.json()['state']=='completed',result.text
         assert (await client.get(path+'/remaining-final-effect')).json()==result.json()
+        if name in {'access_guardian','access_contact'}:
+            assert (await client.post(path,json=body)).json()==result.json()
+            unchanged=await contact_effects(db)==domain_before_recovery
+            assert unchanged, 'Receipt recovery/replay must preserve exactly one committed authority effect'
+            assert (await db.student_profiles.find_one({'id':'student'}))['guardian_safeguarding_version']==1
+            assert not wrapped.armed
+            if name=='access_contact':
+                assert await db.minor_contact_restrictions.count_documents({})==1
+                assert (await db.minor_contact_restrictions.find_one({'id':'restriction'}))['status']=='withdrawn'
         assert await db.notifications.count_documents({})==original_notices
  run_db(check)
 
