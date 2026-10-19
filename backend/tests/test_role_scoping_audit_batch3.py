@@ -6,6 +6,7 @@ timeline is the owner view of your own horse for anyone who is not staff.
 """
 from __future__ import annotations
 
+import ast
 import os
 import sys
 from pathlib import Path
@@ -56,7 +57,7 @@ def _client(db: _RichDB, user: Dict[str, Any], monkeypatch) -> TestClient:
     return TestClient(app)
 
 
-READS = ["/api/tasks", "/api/tasks/today", "/api/tasks/conflicts", "/api/task-templates", "/api/tasks/analytics/summary"]
+READS = ["/api/tasks", "/api/tasks/today", "/api/tasks/conflicts", "/api/task-templates", "/api/tasks/analytics/summary", "/api/tasks/t-1/completion-receipts/receipt-1"]
 
 
 @pytest.mark.parametrize("user", [OLIVE, RIDER, PARENT])
@@ -92,8 +93,20 @@ def test_a_horse_timeline_is_the_owner_view_of_your_own_horse(monkeypatch):
 
 
 def test_every_task_route_carries_a_gate():
-    src = (BACKEND / "task_engine.py").read_text()
-    router = src[src.index("def build_router("):src.index("async def seed_starter_templates")]
-    handlers = router.count("    @router.")
-    gated = router.count("barn_scope.require_barn_staff(user)") + router.count("barn_scope.require_barn_lead(user)") + router.count("barn_scope.is_barn_staff(user)")
-    assert handlers == 18 and gated >= handlers
+    module = ast.parse((BACKEND / "task_engine.py").read_text())
+    router = next(node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == "build_router")
+    handlers = [node for node in router.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
+        isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Attribute)
+        and isinstance(decorator.func.value, ast.Name) and decorator.func.value.id == "router"
+        for decorator in node.decorator_list
+    )]
+    # Every handler must carry its own gate. A second gate on one route cannot
+    # compensate for a missing gate elsewhere; adding a guarded route is valid.
+    assert handlers, "The task router must expose guarded handlers"
+    ungated = [handler.name for handler in handlers if not any(
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name) and node.func.value.id == "barn_scope"
+        and node.func.attr in {"require_barn_staff", "require_barn_lead", "is_barn_staff"}
+        for node in ast.walk(handler)
+    )]
+    assert not ungated, f"Task routes without explicit role gates: {ungated}"
