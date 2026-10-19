@@ -1,0 +1,271 @@
+........................................................................ [ 59%]
+...................................FFFF.F..F.FFFF                        [100%]
+=================================== FAILURES ===================================
+_ BrandGuardMutationTests.test_accessible_and_tooltip_copy_cannot_use_machine_exceptions _
+
+self = <test_brand_spelling.BrandGuardMutationTests testMethod=test_accessible_and_tooltip_copy_cannot_use_machine_exceptions>
+
+    def test_accessible_and_tooltip_copy_cannot_use_machine_exceptions(self):
+        files = {
+            "frontend/src/new/Image.jsx": 'export const X = () => <img src="/Equine Sync Legacy.jpeg" alt="Equine Sync Legacy.jpeg"/>;',
+            "frontend/src/new/Tooltip.jsx": 'export const X = () => <button title={"equinesync-api"}>Open</button>;',
+            "frontend/src/new/Accessible.jsx": 'export const X = () => <button aria-label="Equine-Sync home">Open</button>;',
+        }
+>       self.check_fixture(files, files)
+
+scripts/tests/test_brand_spelling.py:63: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+scripts/tests/test_brand_spelling.py:29: in check_fixture
+    self.assertTrue(any(f.file == name and ("parse failed" in f.message if parse_failure else "use EquineSync" in f.message) for f in findings), messages or f"Missed {name}")
+E   AssertionError: False is not true : frontend: Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423
+_ BrandGuardMutationTests.test_blocks_literal_interpolation_and_non_database_fallbacks_cannot_hide_brand _
+
+self = <test_brand_spelling.BrandGuardMutationTests testMethod=test_blocks_literal_interpolation_and_non_database_fallbacks_cannot_hide_brand>
+
+    def test_blocks_literal_interpolation_and_non_database_fallbacks_cannot_hide_brand(self):
+        files = {
+            "frontend/src/new/Template.js": "export const text = `Equine-${'Sync'}`;",
+            "backend/new/template.py": 'body = f"Equine-{\'Sync\'}"\n',
+            "backend/new/non_database_set.py": 'titles = {"equinesync"}\n',
+            "backend/new/filename_copy.py": 'title = "EQUINESYNC welcome.csv"\n',
+            "backend/new/fallback.py": 'title = supplied_title or "equinesync"\n',
+            "frontend/public/new/blocks.html": '<p>Join</p><p>Equine-Sync</p><p>today</p>',
+            "frontend/src/new/Blocks.jsx": 'export const X = () => <div><p>Join</p><p>Equine-Sync</p><p>today</p></div>;',
+            "frontend/public/new/wordmark.svg": '<svg><text>Equine-Sync</text></svg>',
+        }
+>       self.check_fixture(files, files)
+
+scripts/tests/test_brand_spelling.py:116: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+scripts/tests/test_brand_spelling.py:29: in check_fixture
+    self.assertTrue(any(f.file == name and ("parse failed" in f.message if parse_failure else "use EquineSync" in f.message) for f in findings), messages or f"Missed {name}")
+E   AssertionError: False is not true : backend/new/fallback.py: Python string: 'equinesync'; use EquineSync
+E   backend/new/filename_copy.py: Python string: 'EQUINESYNC'; use EquineSync
+E   backend/new/non_database_set.py: Python string: 'equinesync'; use EquineSync
+E   backend/new/template.py: Python string: 'Equine-Sync'; use EquineSync
+E   frontend: Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423
+E   frontend/public/new/blocks.html: HTML text node: 'Equine-Sync'; use EquineSync
+E   frontend/public/new/blocks.html: HTML text: 'Equine-Sync'; use EquineSync
+E   frontend/public/new/wordmark.svg: HTML text node: 'Equine-Sync'; use EquineSync
+E   frontend/public/new/wordmark.svg: HTML text: 'Equine-Sync'; use EquineSync
+_ BrandGuardMutationTests.test_canonical_copy_addresses_machine_ids_and_historical_resource_names_pass _
+
+self = <test_brand_spelling.BrandGuardMutationTests testMethod=test_canonical_copy_addresses_machine_ids_and_historical_resource_names_pass>
+
+        def test_canonical_copy_addresses_machine_ids_and_historical_resource_names_pass(self):
+            files = {
+                "frontend/src/new/Valid.jsx": '''import oldAsset from "../assets/Equine Sync Legacy.jpeg";
+    // Historical Equine-Sync spelling in a source comment is not displayed copy.
+    export const X = () => <div className="bg-equinesync-graphite"><span>Equine</span>
+    <span>Sync</span><img src={oldAsset} alt="EquineSync"/><a href="https://www.equine-sync.com">https://www.equine-sync.com</a><p>Contact support@equine-sync.com</p></div>;
+    const id = "equinesync.push.device_id";
+    const service = "equinesync-web";
+    const inputClass = "placeholder-equinesync-frost/30";
+    const download = "equinesync-report.csv";''',
+                "backend/new/valid.py": '''"""Historical Equine Sync module description."""
+    # Equine-Sync is a comment.
+    name = "EquineSync"
+    body = "EquineSync <support@equine-sync.com> https://equine-sync.com"
+    metadata = {"equinesync_invoice_id": "test"}
+    logger_name = "equinesync.invoice"
+    ALLOWED_API_HOSTS = {"equinesync-api-app-development.onrender.com"}
+    REFUSED_DB_NAMES = {"equinesync_production", "equinesync", "equinesync_app"}
+    product_id = "com.equinesync.app.basic"
+    filename = "equinesync-report.csv"
+    ''',
+                "frontend/public/new/index.html": '<!-- Equine-Sync historical comment --><h1>EquineSync</h1><a href="https://equine-sync.com">equine-sync.com</a>',
+                "frontend/capacitor.config.json": '{"appName":"EquineSync","appId":"com.equinesync.app","server":{"hostname":"www.equine-sync.com"}}',
+            }
+>           self.check_fixture(files)
+
+scripts/tests/test_brand_spelling.py:159: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+scripts/tests/test_brand_spelling.py:32: in check_fixture
+    self.assertEqual(findings, [], messages)
+E   AssertionError: Lists differ: [Finding(file='frontend', line=1, message=[85 chars]23')] != []
+E   
+E   First list contains 1 additional elements.
+E   First extra element 0:
+E   Finding(file='frontend', line=1, message='Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423')
+E   
+E   + []
+E   - [Finding(file='frontend',
+E   -          line=1,
+E   -          message='Babel extraction failed; run npm ci in frontend. '
+E   -                  'node:internal/modules/cjs/loader:1423')] : frontend: Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423
+_ BrandGuardMutationTests.test_colon_namespaced_machine_keys_pass_but_copy_after_a_colon_does_not _
+
+self = <test_brand_spelling.BrandGuardMutationTests testMethod=test_colon_namespaced_machine_keys_pass_but_copy_after_a_colon_does_not>
+
+    def test_colon_namespaced_machine_keys_pass_but_copy_after_a_colon_does_not(self):
+        allowed = {
+            "backend/core/new/keys.py": 'def key(action, operation_id):\n    return f"equinesync:{action}:{operation_id}"\n\nKEY = "equinesync:horseops:draft:v2"\n',
+        }
+        self.check_fixture(allowed)
+        rejected = {
+            "backend/core/new/copy_after_colon.py": 'heading = "equinesync: your barn"\n',
+            "backend/core/new/wrong_case_key.py": 'KEY = "Equinesync:report:v1"\n',
+            # a key-like prefix inside copy is copy (static and interpolated, Python and JavaScript)
+            "backend/copy/new_heading.py": 'heading = "equinesync:your barn is ready"\n',
+            "backend/copy/new_dynamic.py": 'def subject(name):\n    return f"equinesync:{name} is ready"\n',
+            "frontend/src/pages/NewHeading.jsx": 'const heading = "equinesync:your barn is ready"; export const X = () => <h1>{heading}</h1>;',
+            "frontend/src/pages/NewDynamic.jsx": 'export const X = ({name}) => { const heading = `equinesync:${name} is ready`; return <h1>{heading}</h1>; };',
+            "backend/copy/single_segment.py": 'label = "equinesync:report"\n',
+        }
+>       self.check_fixture(rejected, rejected)
+
+scripts/tests/test_brand_spelling.py:80: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+scripts/tests/test_brand_spelling.py:29: in check_fixture
+    self.assertTrue(any(f.file == name and ("parse failed" in f.message if parse_failure else "use EquineSync" in f.message) for f in findings), messages or f"Missed {name}")
+E   AssertionError: False is not true : backend/copy/new_dynamic.py: Python string: 'equinesync'; use EquineSync
+E   backend/copy/new_heading.py: Python string: 'equinesync'; use EquineSync
+E   backend/copy/single_segment.py: Python string: 'equinesync'; use EquineSync
+E   backend/core/new/copy_after_colon.py: Python string: 'equinesync'; use EquineSync
+E   backend/core/new/wrong_case_key.py: Python string: 'Equinesync'; use EquineSync
+E   frontend: Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423
+__ BrandGuardMutationTests.test_embedded_html_and_python_string_concatenation __
+
+self = <test_brand_spelling.BrandGuardMutationTests testMethod=test_embedded_html_and_python_string_concatenation>
+
+    def test_embedded_html_and_python_string_concatenation(self):
+        files = {
+            "frontend/src/new/email.js": 'export const copy = "<span>Equine-</span><span>Sync</span>";',
+            "backend/new/email.py": 'body = "Equine" + "-" + "Sync"\n',
+        }
+>       self.check_fixture(files, files)
+
+scripts/tests/test_brand_spelling.py:103: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+scripts/tests/test_brand_spelling.py:29: in check_fixture
+    self.assertTrue(any(f.file == name and ("parse failed" in f.message if parse_failure else "use EquineSync" in f.message) for f in findings), messages or f"Missed {name}")
+E   AssertionError: False is not true : backend/new/email.py: Python string: 'Equine-Sync'; use EquineSync
+E   frontend: Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423
+_ BrandGuardMutationTests.test_new_nested_frontend_source_is_discovered_in_all_supported_languages _
+
+self = <test_brand_spelling.BrandGuardMutationTests testMethod=test_new_nested_frontend_source_is_discovered_in_all_supported_languages>
+
+    def test_new_nested_frontend_source_is_discovered_in_all_supported_languages(self):
+        files = {
+            "frontend/src/features/brand/new/deep/Unseen.jsx": "export const X = () => <h1>Equine-Sync</h1>;",
+            "frontend/src/pages/admin/new/Unseen.tsx": "export const X = (): any => <h1>Equinesync</h1>;",
+            "frontend/src/features/newCopy.ts": 'export const heading: string = "EQUINESYNC";',
+            "frontend/src/features/newCopy.js": 'export const heading = `Equine Sync`;',
+        }
+>       self.check_fixture(files, files)
+
+scripts/tests/test_brand_spelling.py:42: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+scripts/tests/test_brand_spelling.py:29: in check_fixture
+    self.assertTrue(any(f.file == name and ("parse failed" in f.message if parse_failure else "use EquineSync" in f.message) for f in findings), messages or f"Missed {name}")
+E   AssertionError: False is not true : frontend: Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423
+_________ BrandGuardMutationTests.test_source_parse_errors_fail_closed _________
+
+self = <test_brand_spelling.BrandGuardMutationTests testMethod=test_source_parse_errors_fail_closed>
+
+    def test_source_parse_errors_fail_closed(self):
+        files = {"frontend/src/new/Broken.jsx": 'export const Broken = () => <h1>',
+                 "backend/new/broken.py": 'def broken(:\n'}
+>       findings, _ = self.check_fixture(files, files, parse_failure=True)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+scripts/tests/test_brand_spelling.py:164: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+scripts/tests/test_brand_spelling.py:29: in check_fixture
+    self.assertTrue(any(f.file == name and ("parse failed" in f.message if parse_failure else "use EquineSync" in f.message) for f in findings), messages or f"Missed {name}")
+E   AssertionError: False is not true : backend/new/broken.py: parse failed: invalid syntax (broken.py, line 1)
+E   frontend: Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423
+_ BrandGuardMutationTests.test_split_wordmarks_and_js_concatenation_are_checked _
+
+self = <test_brand_spelling.BrandGuardMutationTests testMethod=test_split_wordmarks_and_js_concatenation_are_checked>
+
+    def test_split_wordmarks_and_js_concatenation_are_checked(self):
+        files = {
+            "frontend/src/new/Split.jsx": 'export const X = () => <div><span>Equine-</span><span>Sync</span></div>;',
+            "frontend/src/new/Space.jsx": 'export const X = () => <div><span>Equine</span>{" "}<span>Sync</span></div>;',
+            "frontend/src/new/Concat.js": 'export const heading = "Equine" + "-" + "Sync";',
+        }
+>       self.check_fixture(files, files)
+
+scripts/tests/test_brand_spelling.py:55: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+scripts/tests/test_brand_spelling.py:29: in check_fixture
+    self.assertTrue(any(f.file == name and ("parse failed" in f.message if parse_failure else "use EquineSync" in f.message) for f in findings), messages or f"Missed {name}")
+E   AssertionError: False is not true : frontend: Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423
+_ BrandGuardMutationTests.test_unicode_separators_and_ascii_dot_are_not_a_workaround _
+
+self = <test_brand_spelling.BrandGuardMutationTests testMethod=test_unicode_separators_and_ascii_dot_are_not_a_workaround>
+
+    def test_unicode_separators_and_ascii_dot_are_not_a_workaround(self):
+        files = {f"frontend/src/new/Brand{i}.jsx": f'export const X = () => <h1>{brand}</h1>;'
+                 for i, brand in enumerate(["Equine\u2011Sync", "Equine\u200bSync", "Equine\u00a0Sync", "Equine.Sync", "equinesync", "EQUINE_SYNC"])}
+>       self.check_fixture(files, files)
+
+scripts/tests/test_brand_spelling.py:47: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+scripts/tests/test_brand_spelling.py:29: in check_fixture
+    self.assertTrue(any(f.file == name and ("parse failed" in f.message if parse_failure else "use EquineSync" in f.message) for f in findings), messages or f"Missed {name}")
+E   AssertionError: False is not true : frontend: Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423
+___ BrandGuardMutationTests.test_urls_do_not_hide_neighboring_incorrect_copy ___
+
+self = <test_brand_spelling.BrandGuardMutationTests testMethod=test_urls_do_not_hide_neighboring_incorrect_copy>
+
+    def test_urls_do_not_hide_neighboring_incorrect_copy(self):
+        files = {
+            "frontend/src/new/address.jsx": 'export const X = () => <p>Equine-Sync https://equine-sync.com support@equine-sync.com</p>;',
+            "backend/new/address.py": 'body = "Visit https://equine-sync.com for Equine Sync"\n',
+        }
+>       self.check_fixture(files, files)
+
+scripts/tests/test_brand_spelling.py:133: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+scripts/tests/test_brand_spelling.py:29: in check_fixture
+    self.assertTrue(any(f.file == name and ("parse failed" in f.message if parse_failure else "use EquineSync" in f.message) for f in findings), messages or f"Missed {name}")
+E   AssertionError: False is not true : backend/new/address.py: Python string: 'Equine Sync'; use EquineSync
+E   frontend: Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423
+--------------------------- Captured stderr teardown ---------------------------
+2026-10-19 08:57:05,402 INFO core.lifespan shutting down: closing database client
+---------------------------- Captured log teardown -----------------------------
+INFO     core.lifespan:lifespan.py:841 shutting down: closing database client
+=============================== warnings summary ===============================
+backend/tests/test_recurring_revenue_p01f.py::test_rr_per_fixture_verdict[FX-S-ANNUAL]
+  /private/tmp/equinesync-pr464-8b34090/source/backend/core/lifespan.py:162: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+backend/tests/test_recurring_revenue_p01f.py::test_rr_per_fixture_verdict[FX-S-ANNUAL]
+backend/tests/test_recurring_revenue_p01f.py::test_rr_per_fixture_verdict[FX-S-ANNUAL]
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/applications.py:4495: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    return self.router.on_event(event_type)
+
+backend/tests/test_recurring_revenue_p01f.py::test_rr_per_fixture_verdict[FX-S-ANNUAL]
+  /private/tmp/equinesync-pr464-8b34090/source/backend/core/lifespan.py:839: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("shutdown")
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED scripts/tests/test_brand_spelling.py::BrandGuardMutationTests::test_accessible_and_tooltip_copy_cannot_use_machine_exceptions
+FAILED scripts/tests/test_brand_spelling.py::BrandGuardMutationTests::test_blocks_literal_interpolation_and_non_database_fallbacks_cannot_hide_brand
+FAILED scripts/tests/test_brand_spelling.py::BrandGuardMutationTests::test_canonical_copy_addresses_machine_ids_and_historical_resource_names_pass
+FAILED scripts/tests/test_brand_spelling.py::BrandGuardMutationTests::test_colon_namespaced_machine_keys_pass_but_copy_after_a_colon_does_not
+FAILED scripts/tests/test_brand_spelling.py::BrandGuardMutationTests::test_embedded_html_and_python_string_concatenation
+FAILED scripts/tests/test_brand_spelling.py::BrandGuardMutationTests::test_new_nested_frontend_source_is_discovered_in_all_supported_languages
+FAILED scripts/tests/test_brand_spelling.py::BrandGuardMutationTests::test_source_parse_errors_fail_closed
+FAILED scripts/tests/test_brand_spelling.py::BrandGuardMutationTests::test_split_wordmarks_and_js_concatenation_are_checked
+FAILED scripts/tests/test_brand_spelling.py::BrandGuardMutationTests::test_unicode_separators_and_ascii_dot_are_not_a_workaround
+FAILED scripts/tests/test_brand_spelling.py::BrandGuardMutationTests::test_urls_do_not_hide_neighboring_incorrect_copy
+10 failed, 111 passed, 4 warnings in 40.56s

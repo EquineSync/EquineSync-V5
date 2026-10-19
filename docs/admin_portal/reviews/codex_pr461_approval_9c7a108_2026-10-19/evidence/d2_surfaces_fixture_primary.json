@@ -1,0 +1,283 @@
+{
+  "eur_past_due_resolved": {
+    "contract": "D-06 (accepted with amendments 15 Oct 2026); population per D-01c (18 Oct 2026); R-461 corrections 19 Oct 2026",
+    "label": "Provisional \u2014 derived exclusions; classification incomplete",
+    "count_grain": "subscription rows; population classified through each row's billing workspace; zero and unknown counts span all currencies and rows without a currency",
+    "subscriptions_total": 1,
+    "currencies": {
+      "eur": {
+        "active": {
+          "actual_cents": 0,
+          "actual_count": 0,
+          "estimated_cents": 0,
+          "estimated_count": 0
+        },
+        "past_due": {
+          "actual_cents": 12345,
+          "actual_count": 1,
+          "estimated_cents": 0,
+          "estimated_count": 0
+        }
+      }
+    },
+    "zero": {
+      "active": 0,
+      "past_due": 0
+    },
+    "unknown": {
+      "active": 0,
+      "past_due": 0,
+      "reasons": {}
+    },
+    "conditional_label": "value of rows whose population or live mode is unknown, by currency, bucket and basis; never summed into a subtotal",
+    "conditional_value": {},
+    "excluded": {
+      "trialing": 0,
+      "cancelled": 0,
+      "other_status": {},
+      "sandbox": 0,
+      "test_mode": 0,
+      "population": {}
+    },
+    "population": {
+      "included": 1,
+      "excluded": 0,
+      "unknown": 0,
+      "not_evaluated": 0,
+      "unknown_reasons": {}
+    },
+    "live": {
+      "live": 1,
+      "excluded": 0,
+      "unknown": 0
+    }
+  },
+  "eur_unknown_discount": {
+    "contract": "D-06 (accepted with amendments 15 Oct 2026); population per D-01c (18 Oct 2026); R-461 corrections 19 Oct 2026",
+    "label": "Provisional \u2014 derived exclusions; classification incomplete",
+    "count_grain": "subscription rows; population classified through each row's billing workspace; zero and unknown counts span all currencies and rows without a currency",
+    "subscriptions_total": 1,
+    "currencies": {},
+    "zero": {
+      "active": 0,
+      "past_due": 0
+    },
+    "unknown": {
+      "active": 1,
+      "past_due": 0,
+      "reasons": {
+        "discount_unknown": 1
+      }
+    },
+    "conditional_label": "value of rows whose population or live mode is unknown, by currency, bucket and basis; never summed into a subtotal",
+    "conditional_value": {},
+    "excluded": {
+      "trialing": 0,
+      "cancelled": 0,
+      "other_status": {},
+      "sandbox": 0,
+      "test_mode": 0,
+      "population": {}
+    },
+    "population": {
+      "included": 1,
+      "excluded": 0,
+      "unknown": 0,
+      "not_evaluated": 0,
+      "unknown_reasons": {}
+    },
+    "live": {
+      "live": 1,
+      "excluded": 0,
+      "unknown": 0
+    }
+  },
+  "currency_missing": {
+    "contract": "D-06 (accepted with amendments 15 Oct 2026); population per D-01c (18 Oct 2026); R-461 corrections 19 Oct 2026",
+    "label": "Provisional \u2014 derived exclusions; classification incomplete",
+    "count_grain": "subscription rows; population classified through each row's billing workspace; zero and unknown counts span all currencies and rows without a currency",
+    "subscriptions_total": 1,
+    "currencies": {},
+    "zero": {
+      "active": 0,
+      "past_due": 0
+    },
+    "unknown": {
+      "active": 1,
+      "past_due": 0,
+      "reasons": {
+        "currency_missing": 1
+      }
+    },
+    "conditional_label": "value of rows whose population or live mode is unknown, by currency, bucket and basis; never summed into a subtotal",
+    "conditional_value": {},
+    "excluded": {
+      "trialing": 0,
+      "cancelled": 0,
+      "other_status": {},
+      "sandbox": 0,
+      "test_mode": 0,
+      "population": {}
+    },
+    "population": {
+      "included": 1,
+      "excluded": 0,
+      "unknown": 0,
+      "not_evaluated": 0,
+      "unknown_reasons": {}
+    },
+    "live": {
+      "live": 1,
+      "excluded": 0,
+      "unknown": 0
+    }
+  },
+  "eur_explicit_zero": {
+    "contract": "D-06 (accepted with amendments 15 Oct 2026); population per D-01c (18 Oct 2026); R-461 corrections 19 Oct 2026",
+    "label": "Provisional \u2014 derived exclusions; classification incomplete",
+    "count_grain": "subscription rows; population classified through each row's billing workspace; zero and unknown counts span all currencies and rows without a currency",
+    "subscriptions_total": 1,
+    "currencies": {},
+    "zero": {
+      "active": 1,
+      "past_due": 0
+    },
+    "unknown": {
+      "active": 0,
+      "past_due": 0,
+      "reasons": {}
+    },
+    "conditional_label": "value of rows whose population or live mode is unknown, by currency, bucket and basis; never summed into a subtotal",
+    "conditional_value": {},
+    "excluded": {
+      "trialing": 0,
+      "cancelled": 0,
+      "other_status": {},
+      "sandbox": 0,
+      "test_mode": 0,
+      "population": {}
+    },
+    "population": {
+      "included": 1,
+      "excluded": 0,
+      "unknown": 0,
+      "not_evaluated": 0,
+      "unknown_reasons": {}
+    },
+    "live": {
+      "live": 1,
+      "excluded": 0,
+      "unknown": 0
+    }
+  },
+  "one_workspace_two_subscriptions": {
+    "contract": "D-06 (accepted with amendments 15 Oct 2026); population per D-01c (18 Oct 2026); R-461 corrections 19 Oct 2026",
+    "label": "Provisional \u2014 derived exclusions; classification incomplete",
+    "count_grain": "subscription rows; population classified through each row's billing workspace; zero and unknown counts span all currencies and rows without a currency",
+    "subscriptions_total": 2,
+    "currencies": {
+      "eur": {
+        "active": {
+          "actual_cents": 12345,
+          "actual_count": 1,
+          "estimated_cents": 0,
+          "estimated_count": 0
+        },
+        "past_due": {
+          "actual_cents": 12345,
+          "actual_count": 1,
+          "estimated_cents": 0,
+          "estimated_count": 0
+        }
+      }
+    },
+    "zero": {
+      "active": 0,
+      "past_due": 0
+    },
+    "unknown": {
+      "active": 0,
+      "past_due": 0,
+      "reasons": {}
+    },
+    "conditional_label": "value of rows whose population or live mode is unknown, by currency, bucket and basis; never summed into a subtotal",
+    "conditional_value": {},
+    "excluded": {
+      "trialing": 0,
+      "cancelled": 0,
+      "other_status": {},
+      "sandbox": 0,
+      "test_mode": 0,
+      "population": {}
+    },
+    "population": {
+      "included": 2,
+      "excluded": 0,
+      "unknown": 0,
+      "not_evaluated": 0,
+      "unknown_reasons": {}
+    },
+    "live": {
+      "live": 2,
+      "excluded": 0,
+      "unknown": 0
+    }
+  },
+  "eur_conditional_past_due": {
+    "contract": "D-06 (accepted with amendments 15 Oct 2026); population per D-01c (18 Oct 2026); R-461 corrections 19 Oct 2026",
+    "label": "Provisional \u2014 derived exclusions; classification incomplete",
+    "count_grain": "subscription rows; population classified through each row's billing workspace; zero and unknown counts span all currencies and rows without a currency",
+    "subscriptions_total": 1,
+    "currencies": {},
+    "zero": {
+      "active": 0,
+      "past_due": 0
+    },
+    "unknown": {
+      "active": 0,
+      "past_due": 1,
+      "reasons": {
+        "population_no_evidence": 1
+      }
+    },
+    "conditional_label": "value of rows whose population or live mode is unknown, by currency, bucket and basis; never summed into a subtotal",
+    "conditional_value": {
+      "eur": {
+        "active": {
+          "actual_cents": 0,
+          "actual_count": 0,
+          "estimated_cents": 0,
+          "estimated_count": 0
+        },
+        "past_due": {
+          "actual_cents": 12345,
+          "actual_count": 1,
+          "estimated_cents": 0,
+          "estimated_count": 0
+        }
+      }
+    },
+    "excluded": {
+      "trialing": 0,
+      "cancelled": 0,
+      "other_status": {},
+      "sandbox": 0,
+      "test_mode": 0,
+      "population": {}
+    },
+    "population": {
+      "included": 0,
+      "excluded": 0,
+      "unknown": 1,
+      "not_evaluated": 0,
+      "unknown_reasons": {
+        "no_evidence": 1
+      }
+    },
+    "live": {
+      "live": 1,
+      "excluded": 0,
+      "unknown": 0
+    }
+  }
+}

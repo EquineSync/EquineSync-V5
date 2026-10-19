@@ -1,0 +1,54 @@
+{
+  "file": "/tmp/equinesync-pr461-9c7a108/source/backend/routes/subscriptions_webhook_handlers.py",
+  "dict_key_occurrences": [
+    {
+      "function": "_h_checkout_session_completed",
+      "line": 741,
+      "value": "_ref_id(session.get('customer'))",
+      "normalized": true
+    },
+    {
+      "function": "_h_subscription_created",
+      "line": 805,
+      "value": "_ref_id(obj.get('customer'))",
+      "normalized": true
+    },
+    {
+      "function": "_h_subscription_updated",
+      "line": 945,
+      "value": "_ref_id(obj.get('customer'))",
+      "normalized": true
+    },
+    {
+      "function": "_h_subscription_updated",
+      "line": 894,
+      "value": "_ref_id(obj.get('customer'))",
+      "normalized": true
+    },
+    {
+      "function": "_resolve_invoice_barn",
+      "line": 1048,
+      "value": "cust",
+      "normalized": false
+    },
+    {
+      "function": "_upsert_subscription_invoice",
+      "line": 1063,
+      "value": "_ref_id(invoice_obj.get('customer'))",
+      "normalized": true
+    },
+    {
+      "function": "_h_invoice_payment_failed",
+      "line": 1164,
+      "value": "_ref_id(obj.get('customer'))",
+      "normalized": true
+    },
+    {
+      "function": "_h_payment_intent",
+      "line": 1220,
+      "value": "cust",
+      "normalized": false
+    }
+  ],
+  "normalized_persistence_sites": 6
+}

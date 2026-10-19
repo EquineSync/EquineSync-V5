@@ -64,12 +64,16 @@ Local results after the corrections (19 Oct): `test_recurring_revenue_p01f.py` *
 
 | Finding | Correction | Regression |
 |---|---|---|
-| R-461-D01 expanded customer persisted as the customer id | `_ref_id` normalises every expandable reference to its id string at all seven `stripe_customer_id` writes; the expanded object stays transient | PR-RS (id persisted, no field leak), PR-D01 (string and expanded inputs on the existing-row, bootstrap and created paths; real account synchronisation; string-id lookup; billing detail renders after the resync) |
+| R-461-D01 expanded customer persisted as the customer id | `_ref_id` normalises every expandable reference to its id string at the six `stripe_customer_id` persistence sites (the payment-intent branch is a lookup, not a write; N-461-D2-02); the expanded object stays transient | PR-RS (id persisted, no field leak), PR-D01 (string and expanded inputs on the existing-row, bootstrap and created paths; real account synchronisation; string-id lookup; billing detail renders after the resync) |
 | R-461-D02 customer discount applied despite a subscription discount | provider precedence before applicability: the customer scope is effective only when the subscription carries no discount of its own; subscription + item on the one item is `stacked_scopes` (unknown) | PR-17, PR-8 corrected |
 | R-461-D03 count labels at the wrong grain | population coverage labelled as subscription rows classified through the billing workspace; zero / unknown moved to an all-currencies disclosure; `count_grain` on the summary | RR-C; KPI and billing grain-label cases |
 | N-461-D01 | fixtures half-even counterexample 65,481; the d403303 sections above marked historical; stale comments corrected; F-P01F-4 reworded | — |
 
 Local results after the D corrections (19 Oct): `test_recurring_revenue_p01f.py` **67 passed**; P01-F + P01-G + six-month + store source model + Directive 23 in one run **135 passed**; the two P01-F frontend suites **12 passed** (7 + 5); guards and the live-API suites re-run as recorded in the handoff.
+
+## Codex delta-2 approval and notes (19 Oct 2026)
+
+Codex APPROVED `9c7a108` (`reviews/codex_pr461_approval_9c7a108_2026-10-19/`); squash-merged as `5bccfb6` (tree `73db0501` identical). Founder accepted P01-F the same day (D-23). Notes applied in the records touch recording D-23: N-461-D2-01 (an item-level discount together with a customer discount is unknown, `item_and_customer_unresolved`; PR-17's item case replaced by that boundary with observed-empty, observed-nonempty and unobserved customer controls), N-461-D2-02 (six persistence sites), N-461-D2-03 (fixtures grain wording).
 
 ## What the numbers mean
 

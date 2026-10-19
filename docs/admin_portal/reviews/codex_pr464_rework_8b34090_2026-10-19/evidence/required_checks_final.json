@@ -1,0 +1,1 @@
+[{"bucket":"pass","name":"Backend suite is collectable","state":"SUCCESS"},{"bucket":"pending","name":"Backend known-failure non-regression gate","state":"IN_PROGRESS"},{"bucket":"pass","name":"Frontend build","state":"SUCCESS"}]

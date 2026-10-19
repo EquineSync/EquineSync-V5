@@ -1,0 +1,124 @@
+{
+  "environment": {
+    "PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+    "HOME": "/tmp/equinesync-pr461-9c7a108",
+    "TMPDIR": "/tmp",
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "DB_NAME": "codex_pr461_9c7a108_review",
+    "MONGO_URL": "mongodb://127.0.0.1:27017",
+    "APP_ENV": "test",
+    "SCHEDULER_ENABLED": "false",
+    "ENABLE_SCHEDULER": "false"
+  },
+  "backend": {
+    "cwd": "/tmp/equinesync-pr461-9c7a108/source/backend",
+    "argv": [
+      "/Users/rianray/EquineSync-V5/.venv/bin/python",
+      "-m",
+      "pytest",
+      "tests/test_recurring_revenue_p01f.py",
+      "tests/test_admin_portal_observed_vs_zero_p01g.py",
+      "tests/test_six_month_billing_cycle.py",
+      "tests/test_store_subscription_source_model.py",
+      "tests/test_service_register_and_stead.py",
+      "-m",
+      "not live",
+      "-q",
+      "--junitxml=/tmp/equinesync-pr461-9c7a108/review_pack/evidence/focused_backend.xml"
+    ],
+    "exit_code": 0,
+    "result": "130 passed; no skipped; 4 deprecation warnings",
+    "log": "focused_backend.log"
+  },
+  "frontend": {
+    "cwd": "/tmp/equinesync-pr461-9c7a108/source/frontend",
+    "additional_environment": {
+      "CI": "true"
+    },
+    "argv": [
+      "/usr/local/bin/npm",
+      "test",
+      "--",
+      "--watchAll=false",
+      "--ci",
+      "--runInBand",
+      "--runTestsByPath",
+      "src/pages/admin/AdminKpiCards.recurring.test.jsx",
+      "src/pages/admin/AdminKpiCards.unavailable.test.jsx",
+      "src/pages/AdminBillingDashboard.recurring.test.jsx",
+      "--json",
+      "--outputFile=/tmp/equinesync-pr461-9c7a108/review_pack/evidence/focused_jest.json"
+    ],
+    "exit_code": 0,
+    "result": "3 suites; 16 passed; 0 skipped",
+    "log": "focused_jest.log"
+  },
+  "probes": [
+    {
+      "argv": [
+        "/Users/rianray/EquineSync-V5/.venv/bin/python",
+        "/tmp/equinesync-pr461-9c7a108/review_pack/evidence/d2_id_probe.py"
+      ],
+      "stdout": "d2_id_probe_primary.json",
+      "exit_code": 0,
+      "scope": "12 persistence cases and 9 helper controls; local SDK transport; no network"
+    },
+    {
+      "argv": [
+        "/Users/rianray/EquineSync-V5/.venv/bin/python",
+        "/tmp/equinesync-pr461-9c7a108/review_pack/evidence/d2_discount_probe.py"
+      ],
+      "stdout": "d2_discount_probe_primary.json",
+      "exit_code": 0,
+      "scope": "9 offline receipts; includes observed latent helper behavior, not 9 Stripe confirmations"
+    },
+    {
+      "argv": [
+        "/Users/rianray/EquineSync-V5/.venv/bin/python",
+        "/tmp/equinesync-pr461-9c7a108/review_pack/evidence/d2_contract_probe.py"
+      ],
+      "stdout": "d2_contract_probe.json",
+      "exit_code": 0,
+      "scope": "independent classification, unknown facts, conditional money, complete inventories, joins and fixture sum"
+    },
+    {
+      "argv": [
+        "/Users/rianray/EquineSync-V5/.venv/bin/python",
+        "/tmp/equinesync-pr461-9c7a108/review_pack/evidence/d2_surfaces_fixture.py"
+      ],
+      "stdout": "d2_surfaces_fixture_primary.json",
+      "exit_code": 0
+    },
+    {
+      "argv": [
+        "/usr/local/bin/node",
+        "/tmp/equinesync-pr461-9c7a108/review_pack/evidence/d2_surfaces_probe.cjs",
+        "/tmp/equinesync-pr461-9c7a108/review_pack/evidence/d2_surfaces_fixture_primary.json"
+      ],
+      "stdout": "d2_surfaces_probe_primary.json",
+      "exit_code": 0
+    },
+    {
+      "argv": [
+        "/Users/rianray/EquineSync-V5/.venv/bin/python",
+        "/tmp/equinesync-pr461-9c7a108/review_pack/evidence/d2_surfaces_assert.py"
+      ],
+      "output": "d2_surfaces_assertions.json",
+      "exit_code": 0,
+      "scope": "6 scenarios"
+    }
+  ],
+  "github": {
+    "operations": "read-only pr view, pr checks --required, and main-ref lookup",
+    "snapshot": "verification_summary.json"
+  },
+  "not_run": [
+    "full backend suite",
+    "whole frontend suite",
+    "local frontend production build",
+    "builder local-API batch",
+    "live provider requests",
+    "staging or production probes"
+  ],
+  "source_identity": "identity_and_integrity.json"
+}

@@ -1,0 +1,3232 @@
+{
+  "head": "8b340900acf3f64c087393edf41cb282207ceffd",
+  "base": "5bccfb62364ec4c9e3d41bde605de7b0a491707a",
+  "source": "/tmp/equinesync-pr464-8b34090/source",
+  "handler_sha256": "864c55508719acf4c7c8e7ff3fd52368912b03fc1fc358df8f97b8fd9b80bb54",
+  "case_count": 64,
+  "cases": {
+    "modern_source_coupon__customer_single__original_other_product_sub": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 0,
+        "recurring_discount_basis": "none",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 10000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "modern_source_coupon__customer_single__sub_wins": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 1000,
+        "recurring_discount_basis": "coupon:forever:subscription",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 9000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "modern_source_coupon__customer_single__customer_inherited": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 2000,
+        "recurring_discount_basis": "coupon:forever:customer",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 8000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "modern_source_coupon__customer_single__item_customer_unknown": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": null,
+        "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "unknown",
+        "monthly_equivalent_cents": null,
+        "currency": "usd",
+        "unknown_reasons": [
+          "discount_unknown"
+        ]
+      }
+    },
+    "modern_source_coupon__customer_single__item_observed_empty_customer": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 1000,
+        "recurring_discount_basis": "coupon:forever:item",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 9000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "modern_source_coupon__customer_single__legacy_sub_other_product": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 0,
+        "recurring_discount_basis": "none",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 10000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "modern_source_coupon__customer_single__legacy_sub_empty_item_customer": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": null,
+        "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "unknown",
+        "monthly_equivalent_cents": null,
+        "currency": "usd",
+        "unknown_reasons": [
+          "discount_unknown"
+        ]
+      }
+    },
+    "modern_source_coupon__customer_list__original_other_product_sub": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 0,
+        "recurring_discount_basis": "none",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 10000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "modern_source_coupon__customer_list__sub_wins": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 1000,
+        "recurring_discount_basis": "coupon:forever:subscription",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 9000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "modern_source_coupon__customer_list__customer_inherited": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 2000,
+        "recurring_discount_basis": "coupon:forever:customer",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 8000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "modern_source_coupon__customer_list__item_customer_unknown": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": null,
+        "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "unknown",
+        "monthly_equivalent_cents": null,
+        "currency": "usd",
+        "unknown_reasons": [
+          "discount_unknown"
+        ]
+      }
+    },
+    "modern_source_coupon__customer_list__item_observed_empty_customer": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 1000,
+        "recurring_discount_basis": "coupon:forever:item",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 9000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "modern_source_coupon__customer_list__legacy_sub_other_product": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 0,
+        "recurring_discount_basis": "none",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 10000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "modern_source_coupon__customer_list__legacy_sub_empty_item_customer": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": null,
+        "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "unknown",
+        "monthly_equivalent_cents": null,
+        "currency": "usd",
+        "unknown_reasons": [
+          "discount_unknown"
+        ]
+      }
+    },
+    "modern_source_coupon__item_customer_unobserved_id": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": null,
+        "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "unknown",
+        "monthly_equivalent_cents": null,
+        "currency": "usd",
+        "unknown_reasons": [
+          "discount_unknown"
+        ]
+      }
+    },
+    "modern_source_coupon__sub_customer_unobserved_id": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 1000,
+        "recurring_discount_basis": "coupon:forever:subscription",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 9000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "modern_source_coupon__item_customer_unobserved_missing_key": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": null,
+        "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "unknown",
+        "monthly_equivalent_cents": null,
+        "currency": "usd",
+        "unknown_reasons": [
+          "discount_unknown"
+        ]
+      }
+    },
+    "modern_source_coupon__sub_customer_unobserved_missing_key": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 1000,
+        "recurring_discount_basis": "coupon:forever:subscription",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 9000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "modern_source_coupon__item_customer_unobserved_absent": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": null,
+        "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "unknown",
+        "monthly_equivalent_cents": null,
+        "currency": "usd",
+        "unknown_reasons": [
+          "discount_unknown"
+        ]
+      }
+    },
+    "modern_source_coupon__sub_customer_unobserved_absent": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 1000,
+        "recurring_discount_basis": "coupon:forever:subscription",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 9000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "modern_source_coupon__item_coupon_id": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": null,
+        "recurring_discount_basis": "unknown:item_coupon_unexpanded",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "unknown",
+        "monthly_equivalent_cents": null,
+        "currency": "usd",
+        "unknown_reasons": [
+          "discount_unknown"
+        ]
+      }
+    },
+    "modern_source_coupon__customer_coupon_id": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": null,
+        "recurring_discount_basis": "unknown:customer_coupon_unexpanded",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "unknown",
+        "monthly_equivalent_cents": null,
+        "currency": "usd",
+        "unknown_reasons": [
+          "discount_unknown"
+        ]
+      }
+    },
+    "modern_source_coupon__sub_coupon_id_blocks_customer": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": null,
+        "recurring_discount_basis": "unknown:subscription_coupon_unexpanded",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "unknown",
+        "monthly_equivalent_cents": null,
+        "currency": "usd",
+        "unknown_reasons": [
+          "discount_unknown"
+        ]
+      }
+    },
+    "modern_source_coupon__sub_item_stack_unknown": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": null,
+        "recurring_discount_basis": "unknown:stacked_scopes",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "unknown",
+        "monthly_equivalent_cents": null,
+        "currency": "usd",
+        "unknown_reasons": [
+          "discount_unknown"
+        ]
+      }
+    },
+    "modern_source_coupon__item_once": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 0,
+        "recurring_discount_basis": "none",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 10000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "modern_source_coupon__item_ended": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 0,
+        "recurring_discount_basis": "none",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 10000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "modern_source_coupon__item_ends_now": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 0,
+        "recurring_discount_basis": "none",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 10000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "modern_source_coupon__item_future_end": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 1000,
+        "recurring_discount_basis": "coupon:repeating:item",
+        "recurring_discount_end": "2026-10-19T12:01:00+00:00"
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 9000,
+        "currency": "usd",
+        "unknown_reasons": []
+      },
+      "valuation_after_end": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 10000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "modern_source_coupon__sub_ended_still_blocks_customer": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 0,
+        "recurring_discount_basis": "none",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 10000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "modern_source_coupon__item_ended_plus_customer_unknown": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": null,
+        "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "unknown",
+        "monthly_equivalent_cents": null,
+        "currency": "usd",
+        "unknown_reasons": [
+          "discount_unknown"
+        ]
+      }
+    },
+    "legacy_flat_coupon__customer_single__original_other_product_sub": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 0,
+        "recurring_discount_basis": "none",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 10000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "legacy_flat_coupon__customer_single__sub_wins": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 1000,
+        "recurring_discount_basis": "coupon:forever:subscription",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 9000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "legacy_flat_coupon__customer_single__customer_inherited": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 2000,
+        "recurring_discount_basis": "coupon:forever:customer",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 8000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "legacy_flat_coupon__customer_single__item_customer_unknown": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": null,
+        "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "unknown",
+        "monthly_equivalent_cents": null,
+        "currency": "usd",
+        "unknown_reasons": [
+          "discount_unknown"
+        ]
+      }
+    },
+    "legacy_flat_coupon__customer_single__item_observed_empty_customer": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 1000,
+        "recurring_discount_basis": "coupon:forever:item",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 9000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "legacy_flat_coupon__customer_single__legacy_sub_other_product": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 0,
+        "recurring_discount_basis": "none",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 10000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "legacy_flat_coupon__customer_single__legacy_sub_empty_item_customer": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": null,
+        "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "unknown",
+        "monthly_equivalent_cents": null,
+        "currency": "usd",
+        "unknown_reasons": [
+          "discount_unknown"
+        ]
+      }
+    },
+    "legacy_flat_coupon__customer_list__original_other_product_sub": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 0,
+        "recurring_discount_basis": "none",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 10000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "legacy_flat_coupon__customer_list__sub_wins": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 1000,
+        "recurring_discount_basis": "coupon:forever:subscription",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 9000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "legacy_flat_coupon__customer_list__customer_inherited": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 2000,
+        "recurring_discount_basis": "coupon:forever:customer",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 8000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "legacy_flat_coupon__customer_list__item_customer_unknown": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": null,
+        "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "unknown",
+        "monthly_equivalent_cents": null,
+        "currency": "usd",
+        "unknown_reasons": [
+          "discount_unknown"
+        ]
+      }
+    },
+    "legacy_flat_coupon__customer_list__item_observed_empty_customer": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 1000,
+        "recurring_discount_basis": "coupon:forever:item",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 9000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "legacy_flat_coupon__customer_list__legacy_sub_other_product": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 0,
+        "recurring_discount_basis": "none",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 10000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "legacy_flat_coupon__customer_list__legacy_sub_empty_item_customer": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": null,
+        "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "unknown",
+        "monthly_equivalent_cents": null,
+        "currency": "usd",
+        "unknown_reasons": [
+          "discount_unknown"
+        ]
+      }
+    },
+    "legacy_flat_coupon__item_customer_unobserved_id": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": null,
+        "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "unknown",
+        "monthly_equivalent_cents": null,
+        "currency": "usd",
+        "unknown_reasons": [
+          "discount_unknown"
+        ]
+      }
+    },
+    "legacy_flat_coupon__sub_customer_unobserved_id": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 1000,
+        "recurring_discount_basis": "coupon:forever:subscription",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 9000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "legacy_flat_coupon__item_customer_unobserved_missing_key": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": null,
+        "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "unknown",
+        "monthly_equivalent_cents": null,
+        "currency": "usd",
+        "unknown_reasons": [
+          "discount_unknown"
+        ]
+      }
+    },
+    "legacy_flat_coupon__sub_customer_unobserved_missing_key": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 1000,
+        "recurring_discount_basis": "coupon:forever:subscription",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 9000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "legacy_flat_coupon__item_customer_unobserved_absent": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": null,
+        "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "unknown",
+        "monthly_equivalent_cents": null,
+        "currency": "usd",
+        "unknown_reasons": [
+          "discount_unknown"
+        ]
+      }
+    },
+    "legacy_flat_coupon__sub_customer_unobserved_absent": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 1000,
+        "recurring_discount_basis": "coupon:forever:subscription",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 9000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "legacy_flat_coupon__item_coupon_id": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": null,
+        "recurring_discount_basis": "unknown:item_coupon_unexpanded",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "unknown",
+        "monthly_equivalent_cents": null,
+        "currency": "usd",
+        "unknown_reasons": [
+          "discount_unknown"
+        ]
+      }
+    },
+    "legacy_flat_coupon__customer_coupon_id": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": null,
+        "recurring_discount_basis": "unknown:customer_coupon_unexpanded",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "unknown",
+        "monthly_equivalent_cents": null,
+        "currency": "usd",
+        "unknown_reasons": [
+          "discount_unknown"
+        ]
+      }
+    },
+    "legacy_flat_coupon__sub_coupon_id_blocks_customer": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": null,
+        "recurring_discount_basis": "unknown:subscription_coupon_unexpanded",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "unknown",
+        "monthly_equivalent_cents": null,
+        "currency": "usd",
+        "unknown_reasons": [
+          "discount_unknown"
+        ]
+      }
+    },
+    "legacy_flat_coupon__sub_item_stack_unknown": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": null,
+        "recurring_discount_basis": "unknown:stacked_scopes",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "unknown",
+        "monthly_equivalent_cents": null,
+        "currency": "usd",
+        "unknown_reasons": [
+          "discount_unknown"
+        ]
+      }
+    },
+    "legacy_flat_coupon__item_once": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 0,
+        "recurring_discount_basis": "none",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 10000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "legacy_flat_coupon__item_ended": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 0,
+        "recurring_discount_basis": "none",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 10000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "legacy_flat_coupon__item_ends_now": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 0,
+        "recurring_discount_basis": "none",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 10000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "legacy_flat_coupon__item_future_end": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 1000,
+        "recurring_discount_basis": "coupon:repeating:item",
+        "recurring_discount_end": "2026-10-19T12:01:00+00:00"
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 9000,
+        "currency": "usd",
+        "unknown_reasons": []
+      },
+      "valuation_after_end": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 10000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "legacy_flat_coupon__sub_ended_still_blocks_customer": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": 0,
+        "recurring_discount_basis": "none",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "actual",
+        "monthly_equivalent_cents": 10000,
+        "currency": "usd",
+        "unknown_reasons": []
+      }
+    },
+    "legacy_flat_coupon__item_ended_plus_customer_unknown": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": null,
+        "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "unknown",
+        "monthly_equivalent_cents": null,
+        "currency": "usd",
+        "unknown_reasons": [
+          "discount_unknown"
+        ]
+      }
+    },
+    "item_discount_id_empty_customer": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": null,
+        "recurring_discount_basis": "unknown:item_discount_unexpanded",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "unknown",
+        "monthly_equivalent_cents": null,
+        "currency": "usd",
+        "unknown_reasons": [
+          "discount_unknown"
+        ]
+      }
+    },
+    "item_discount_id_customer_discount": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": null,
+        "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "unknown",
+        "monthly_equivalent_cents": null,
+        "currency": "usd",
+        "unknown_reasons": [
+          "discount_unknown"
+        ]
+      }
+    },
+    "item_customer_discount_id": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": null,
+        "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "unknown",
+        "monthly_equivalent_cents": null,
+        "currency": "usd",
+        "unknown_reasons": [
+          "discount_unknown"
+        ]
+      }
+    },
+    "sub_discount_id_blocks_customer": {
+      "projection": {
+        "currency": "usd",
+        "provider_livemode": true,
+        "recurring_discount_cents": null,
+        "recurring_discount_basis": "unknown:subscription_discount_unexpanded",
+        "recurring_discount_end": null
+      },
+      "valuation": {
+        "subscription_id": "sub_review",
+        "status": "active",
+        "bucket": "active",
+        "disposition": "counted",
+        "population": {
+          "state": "included",
+          "basis": "classified",
+          "kind": "customer"
+        },
+        "live": {
+          "state": "live",
+          "reason": null
+        },
+        "basis": "unknown",
+        "monthly_equivalent_cents": null,
+        "currency": "usd",
+        "unknown_reasons": [
+          "discount_unknown"
+        ]
+      }
+    }
+  },
+  "differential": {
+    "input_count": 588,
+    "changed_count": 60,
+    "changes": [
+      {
+        "grid_id": [
+          false,
+          0,
+          1,
+          1
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": 1000,
+          "recurring_discount_basis": "coupon:forever:item",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          false,
+          0,
+          1,
+          2
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": 1000,
+          "recurring_discount_basis": "coupon:forever:item",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          false,
+          0,
+          1,
+          3
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": 1000,
+          "recurring_discount_basis": "coupon:forever:item",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          false,
+          0,
+          1,
+          4
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": 1000,
+          "recurring_discount_basis": "coupon:forever:item",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          false,
+          0,
+          1,
+          5
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": 1000,
+          "recurring_discount_basis": "coupon:forever:item",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          false,
+          0,
+          2,
+          1
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": 0,
+          "recurring_discount_basis": "none",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          false,
+          0,
+          2,
+          2
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": 0,
+          "recurring_discount_basis": "none",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          false,
+          0,
+          2,
+          3
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": 0,
+          "recurring_discount_basis": "none",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          false,
+          0,
+          2,
+          4
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": 0,
+          "recurring_discount_basis": "none",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          false,
+          0,
+          2,
+          5
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": 0,
+          "recurring_discount_basis": "none",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          false,
+          0,
+          3,
+          1
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_discount_unexpanded",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          false,
+          0,
+          3,
+          2
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_discount_unexpanded",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          false,
+          0,
+          3,
+          3
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_discount_unexpanded",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          false,
+          0,
+          3,
+          4
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_discount_unexpanded",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          false,
+          0,
+          3,
+          5
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_discount_unexpanded",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          false,
+          0,
+          4,
+          1
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_coupon_unexpanded",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          false,
+          0,
+          4,
+          2
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_coupon_unexpanded",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          false,
+          0,
+          4,
+          3
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_coupon_unexpanded",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          false,
+          0,
+          4,
+          4
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_coupon_unexpanded",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          false,
+          0,
+          4,
+          5
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_coupon_unexpanded",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          false,
+          0,
+          5,
+          1
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": 0,
+          "recurring_discount_basis": "none",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          false,
+          0,
+          5,
+          2
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": 0,
+          "recurring_discount_basis": "none",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          false,
+          0,
+          5,
+          3
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": 0,
+          "recurring_discount_basis": "none",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          false,
+          0,
+          5,
+          4
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": 0,
+          "recurring_discount_basis": "none",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          false,
+          0,
+          5,
+          5
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": 0,
+          "recurring_discount_basis": "none",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          false,
+          0,
+          6,
+          1
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:stacked",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          false,
+          0,
+          6,
+          2
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:stacked",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          false,
+          0,
+          6,
+          3
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:stacked",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          false,
+          0,
+          6,
+          4
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:stacked",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          false,
+          0,
+          6,
+          5
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:stacked",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          true,
+          0,
+          1,
+          1
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": 1000,
+          "recurring_discount_basis": "coupon:forever:item",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          true,
+          0,
+          1,
+          2
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": 1000,
+          "recurring_discount_basis": "coupon:forever:item",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          true,
+          0,
+          1,
+          3
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": 1000,
+          "recurring_discount_basis": "coupon:forever:item",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          true,
+          0,
+          1,
+          4
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": 1000,
+          "recurring_discount_basis": "coupon:forever:item",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          true,
+          0,
+          1,
+          5
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": 1000,
+          "recurring_discount_basis": "coupon:forever:item",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          true,
+          0,
+          2,
+          1
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": 0,
+          "recurring_discount_basis": "none",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          true,
+          0,
+          2,
+          2
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": 0,
+          "recurring_discount_basis": "none",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          true,
+          0,
+          2,
+          3
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": 0,
+          "recurring_discount_basis": "none",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          true,
+          0,
+          2,
+          4
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": 0,
+          "recurring_discount_basis": "none",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          true,
+          0,
+          2,
+          5
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": 0,
+          "recurring_discount_basis": "none",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          true,
+          0,
+          3,
+          1
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_discount_unexpanded",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          true,
+          0,
+          3,
+          2
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_discount_unexpanded",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          true,
+          0,
+          3,
+          3
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_discount_unexpanded",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          true,
+          0,
+          3,
+          4
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_discount_unexpanded",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          true,
+          0,
+          3,
+          5
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_discount_unexpanded",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          true,
+          0,
+          4,
+          1
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_coupon_unexpanded",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          true,
+          0,
+          4,
+          2
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_coupon_unexpanded",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          true,
+          0,
+          4,
+          3
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_coupon_unexpanded",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          true,
+          0,
+          4,
+          4
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_coupon_unexpanded",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          true,
+          0,
+          4,
+          5
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_coupon_unexpanded",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          true,
+          0,
+          5,
+          1
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": 0,
+          "recurring_discount_basis": "none",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          true,
+          0,
+          5,
+          2
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": 0,
+          "recurring_discount_basis": "none",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          true,
+          0,
+          5,
+          3
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": 0,
+          "recurring_discount_basis": "none",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          true,
+          0,
+          5,
+          4
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": 0,
+          "recurring_discount_basis": "none",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          true,
+          0,
+          5,
+          5
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": 0,
+          "recurring_discount_basis": "none",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          true,
+          0,
+          6,
+          1
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:stacked",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          true,
+          0,
+          6,
+          2
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:stacked",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          true,
+          0,
+          6,
+          3
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:stacked",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:customer_discounts_unobserved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          true,
+          0,
+          6,
+          4
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:stacked",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+          "recurring_discount_end": null
+        }
+      },
+      {
+        "grid_id": [
+          true,
+          0,
+          6,
+          5
+        ],
+        "before": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:stacked",
+          "recurring_discount_end": null
+        },
+        "after": {
+          "currency": "usd",
+          "provider_livemode": true,
+          "recurring_discount_cents": null,
+          "recurring_discount_basis": "unknown:item_and_customer_unresolved",
+          "recurring_discount_end": null
+        }
+      }
+    ],
+    "unexpected_changes": 0,
+    "prior_source": "/tmp/equinesync-pr461-9c7a108/source",
+    "prior_head": "9c7a108ccfdf061668b7fa902d51ffb5c876c36c"
+  },
+  "network_attempts": [],
+  "database_calls": 0,
+  "limits": [
+    "Synthetic pure helper inputs; no observed Stripe response or invoice.",
+    "No database, staging, deployment, backfill or provider mutation.",
+    "Current candidate modules imported; prior helper AST-loaded for differential grid.",
+    "Does not validate arbitrary stacking or broaden current provider expansion coverage."
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "note": "Primary documentation read for semantic scope; no live Stripe operation. Pinned SDK comments corroborate, but input reachability remains unestablished as stated in REVIEW.md.",
+  "sources": [
+    {
+      "url": "https://docs.stripe.com/api/subscriptions/create",
+      "claim": "Empty or unspecified subscription-level discounts inherit the customer discount."
+    },
+    {
+      "url": "https://docs.stripe.com/api/subscription_items/object",
+      "claim": "Item discounts apply before subscription discounts."
+    }
+  ],
+  "sdk_version": "15.1.0",
+  "api_version": "2026-04-22.dahlia"
+}

@@ -1,0 +1,154 @@
+{
+  "customer_business_synthetic_row_conflict": {
+    "disposition": "conditional",
+    "headline": 0,
+    "population": {
+      "basis": "conflict",
+      "kind": "synthetic",
+      "state": "unknown"
+    }
+  },
+  "customer_person_founder_business": {
+    "disposition": "excluded_population",
+    "headline": 0,
+    "population": {
+      "basis": "classified",
+      "kind": "founder",
+      "state": "excluded"
+    }
+  },
+  "customer_row_founder_business": {
+    "disposition": "excluded_population",
+    "headline": 0,
+    "population": {
+      "basis": "classified",
+      "kind": "founder",
+      "state": "excluded"
+    }
+  },
+  "exhaustive_inventories": {
+    "100000": {
+      "actual_cents": 999900000,
+      "rows": 100000
+    },
+    "100001": {
+      "actual_cents": 999909999,
+      "rows": 100001
+    }
+  },
+  "founder_person_customer_business": {
+    "disposition": "counted",
+    "headline": 9999,
+    "population": {
+      "basis": "classified",
+      "kind": "customer",
+      "state": "included"
+    }
+  },
+  "independent_fixture_sum": {
+    "cents": [
+      9999,
+      12500,
+      12492,
+      12499,
+      7999,
+      9993
+    ],
+    "half_even_counterexample": 65481,
+    "total": 65482
+  },
+  "independent_unknowns": {
+    "conditional_label": "value of rows whose population or live mode is unknown, by currency, bucket and basis; never summed into a subtotal",
+    "conditional_value": {
+      "usd": {
+        "active": {
+          "actual_cents": 12000,
+          "actual_count": 2,
+          "estimated_cents": 4999,
+          "estimated_count": 1
+        },
+        "past_due": {
+          "actual_cents": 5000,
+          "actual_count": 1,
+          "estimated_cents": 0,
+          "estimated_count": 0
+        }
+      }
+    },
+    "contract": "D-06 (accepted with amendments 15 Oct 2026); population per D-01c (18 Oct 2026); R-461 corrections 19 Oct 2026",
+    "count_grain": "subscription rows; population classified through each row's billing workspace; zero and unknown counts span all currencies and rows without a currency",
+    "currencies": {},
+    "excluded": {
+      "cancelled": 0,
+      "other_status": {},
+      "population": {},
+      "sandbox": 0,
+      "test_mode": 0,
+      "trialing": 0
+    },
+    "label": "Provisional \u2014 derived exclusions; classification incomplete",
+    "live": {
+      "excluded": 0,
+      "live": 4,
+      "unknown": 1
+    },
+    "population": {
+      "excluded": 0,
+      "included": 0,
+      "not_evaluated": 0,
+      "unknown": 5,
+      "unknown_reasons": {
+        "classified_unknown": 5
+      }
+    },
+    "subscriptions_total": 5,
+    "unknown": {
+      "active": 4,
+      "past_due": 1,
+      "reasons": {
+        "livemode_unknown": 1,
+        "plan_missing": 1,
+        "population_classified_unknown": 5
+      }
+    },
+    "zero": {
+      "active": 0,
+      "past_due": 0
+    }
+  },
+  "join_and_catalog_exhaustion": {
+    "catalog_count": 1001,
+    "workspace_count": 1001,
+    "workspace_query_sizes": [
+      1000,
+      1
+    ]
+  },
+  "missing_business": {
+    "disposition": "conditional",
+    "headline": 0,
+    "population": {
+      "basis": "workspace_missing",
+      "kind": "unresolved",
+      "state": "unknown"
+    }
+  },
+  "row_customer_without_workspace_classification": {
+    "disposition": "conditional",
+    "headline": 0,
+    "population": {
+      "basis": "row_label_only",
+      "kind": "unresolved",
+      "state": "unknown"
+    }
+  },
+  "unclassified_business": {
+    "disposition": "conditional",
+    "headline": 0,
+    "population": {
+      "basis": "no_evidence",
+      "kind": "unclassified",
+      "state": "unknown"
+    }
+  }
+}

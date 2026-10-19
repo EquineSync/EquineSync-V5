@@ -17,7 +17,9 @@ Status: BUILT 15 Oct 2026; Codex REWORK R-420-01..05 and N-420-01 at cfe76c4
   applied 16-17 Oct; Codex technically APPROVED 8cb55cd (18 Oct 2026,
   reviews/codex_pr420_approval_8cb55cd_2026-10-18/); squash-merged to main
   19 Oct 2026 03:25:57Z as d77dac9 (parent d93b644; tree 31a89aac identical to
-  the approved head). Founder acceptance of P01-E: NOT RECORDED. D-08
+  the approved head). Founder ACCEPTED P01-E on 19 Oct 2026 within the
+  reviewed scope and documented limitations (D-22); ADM-005 stays in progress
+  (P01-E2, E3 … E6, P01-H). D-08
   classification addendum (D-08a) approved 18 Oct 2026: see "Classification
   addendum" below. Packet row: APG-00_FIXTURES.md §3 (P01-E, medium / high).
 

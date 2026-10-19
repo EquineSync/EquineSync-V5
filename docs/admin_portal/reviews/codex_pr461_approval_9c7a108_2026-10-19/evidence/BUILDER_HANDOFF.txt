@@ -1,0 +1,40 @@
+Codex delta-2 review handoff — PR #461 (P01-F), REWORK R-461-D01..D03 applied, head `9c7a108ccfdf061668b7fa902d51ffb5c876c36c`
+
+Date: 19 October 2026. Builder: Claude Code. Auto-merge **off**. Delta review requested of this exact head.
+
+| Identity | Value |
+|---|---|
+| PR | https://github.com/rianray2012-coder/EquineSync-V5/pull/461 |
+| Reviewed head (delta REWORK) | `77e2f1f6617649103a7c231998589a30bce0665f` |
+| New head | `9c7a108ccfdf061668b7fa902d51ffb5c876c36c` (one commit on top of `77e2f1f`; tree `73db0501…`) |
+| Base / main | `9d6f2972effd4c02c215e8f4c012ec774c60c539` (unchanged) |
+| Delta pack stored | `docs/admin_portal/reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/` (27 / 27 checksums; `REVIEW.md` byte-identical to the delivered markdown; resident copy `/private/tmp/equinesync-pr461-77e2f1f/review_pack`) |
+| Records | `PACKET_P01-F_ADM-008.md` section "Codex R-461-D corrections"; build record section of the same name (the `d403303` sections now marked historical); `APG-00_FIXTURES.md` §2; backlog ADM-008; HANDOFF |
+
+## Dispositions
+
+| Finding | Correction | Regression |
+|---|---|---|
+| **R-461-D01** expanded customer persisted as `stripe_customer_id` | `_ref_id` normalises every expandable reference to its id string at all seven `stripe_customer_id` writes in `routes/subscriptions_webhook_handlers.py` (checkout session, subscription created, subscription updated bootstrap and existing-row, invoice and payment-intent mirrors). The expanded object remains transient discount evidence. | `test_pr_rs_…` now asserts the persisted id and that no customer field (a sentinel in email / metadata) leaks; **`test_pr_d01_expanded_customer_is_persisted_as_its_id_on_every_path`**: string and expanded Customer inputs; existing-row resync (real `resync_subscription_from_stripe` through a client fake with the pinned signature), bootstrap (`_h_subscription_updated` with no local row) and `_h_subscription_created`; **real** `sync_account_subscription_by_id` (no monkeypatch) with `account_subscriptions` checked; `find_one` by the id string; the real billing detail route (`GET /api/admin/billing/subscriptions/{id}`) returns 200 after the resync with no sentinel in the body |
+| **R-461-D02** customer discount applied despite a subscription discount | Provider precedence decided before applicability: the effective scopes are subscription-level + item-level when either carries a discount (the customer scope is then not read and need not be observed); the customer scope is effective only when both are empty (and must then be observed). Subscription-level and item-level discounts on the one item → `unknown:stacked_scopes`. Your case (subscription coupon restricted to `prod_other` + 20 % customer coupon) now yields 0 / `none` and nets **10,000**. | **`test_pr_17_customer_discount_is_inherited_only_without_a_subscription_discount`** (inheritance control; subscription overrides customer; the inapplicable-coupon case nets 10,000 through the contract; item overrides customer; customer scope not needed with a subscription discount; unobserved customer still unknown without one); `test_pr_8_…` corrected (subscription + customer is precedence, not stacking; subscription + item is `stacked_scopes`) |
+| **R-461-D03** count labels at the wrong grain | Both surfaces: population coverage is labelled "subscription rows, classified through each row's billing workspace; not a count of workspaces or customers" and reads "N billed to a classified customer"; zero and unknown counts moved out of the USD lines into "All currencies and rows without a currency (subscription rows)" (KPI) / "All currencies (subscription rows)" (billing tile); the summary carries `count_grain`. Monetary buckets unchanged. | **`test_rr_c_counts_are_per_subscription_row_and_span_all_currencies`** (two subscriptions on one workspace → included 2; EUR explicit zero, EUR unknown discount and a currency-less row counted); KPI `count labels carry their grain…` and billing `count labels carry their grain…` (one workspace with several subscriptions, EUR-only zero, EUR-only unknown discount, missing currency); the EUR past-due and conditional-value cases preserved |
+| **N-461-D01** | fixtures line: half-even counterexample 65,481; build record "Change set" and "Acceptance → tests" marked historical at `d403303`; `admin_billing.py` owner-and-workspace comment and the producer's "each to its coupon" comment corrected (item expansion bounded); F-P01F-4 distinguishes removing / changing an applied discount from deleting the coupon definition. | — |
+
+## Measured results (builder's runs, 19 Oct, after the D corrections)
+
+| Run | Result |
+|---|---|
+| `backend/tests/test_recurring_revenue_p01f.py` (67 collected) | 67 passed (EX-1 / EX-2 on local Mongo) |
+| P01-F + P01-G + six-month + store source model + Directive 23, one run | 135 passed |
+| service-register / mascot guard + route-lock guard + brand-spelling tests | 25 passed |
+| Live-API suites against a local uvicorn on local Mongo: admin7a, 15b, directive23, admin2 + the two rewritten 15e cases | 128 passed; `test_subscription_detail_joins_invoices_events_emails` (untouched, barn-role user) 403 as before |
+| Frontend: `AdminKpiCards.recurring` (7), `AdminBillingDashboard.recurring` (5) and the three untouched admin suites that had timed out under load, run in band | 40 passed; the full admin batch earlier showed 102 / 105 with those three failing only under parallel load (15–26 s suite times) |
+| `scripts/check_brand_spelling.py --root .` | 810 files, 0 violations |
+| whitespace (`core.whitespace=cr-at-eol`, review archives excluded) | clean |
+| backlog | 54 unique tasks, CRLF, 27 columns, complete gate membership |
+
+## Merge conditions (standing process)
+
+Review this exact head. If approved, I recheck head / base / main and required checks, arm `gh pr merge 461 --squash --auto --match-head-commit <sha>`, and the Founder approves on GitHub last. If main moves first I rebase and return the new head with patch-id proof; approval never carries forward. After merge: verify the merged tree equals the approved head; record the SHA; store the approval pack with the next substantive records touch.
+
+Not Founder acceptance of P01-F, not ADM-008 completion, not APG-01 closure, not ADM-054, not a staging capture or any live action.

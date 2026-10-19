@@ -671,10 +671,18 @@ def test_pr_17_customer_discount_is_inherited_only_without_a_subscription_discou
     row = {"status": "active", "billing_cycle": "monthly", "amount_cents": 10000, "provider_livemode": True, **out}
     pop = {"state": "included", "basis": "classified", "kind": "customer"}
     assert rr.classify_subscription(row, population=pop, now=NOW)["monthly_equivalent_cents"] == 10000
-    # An item-level discount likewise overrides the customer's.
+    # An item-level discount does not establish that the customer's is ineffective
+    # (N-461-D2-01): the combination is unknown; alone, the item discount applies;
+    # with the customer scope unobserved it is unknown.
     out = _fields(_obj(item_discounts=[_disc(_coupon(percent_off=10), id="di_item")], customer=customer20,
                        unit_amount=10000))
+    assert out["recurring_discount_cents"] is None
+    assert out["recurring_discount_basis"] == "unknown:item_and_customer_unresolved"
+    out = _fields(_obj(item_discounts=[_disc(_coupon(percent_off=10), id="di_item")], unit_amount=10000))
     assert out["recurring_discount_cents"] == 1000 and out["recurring_discount_basis"] == "coupon:forever:item"
+    out = _fields(_obj(item_discounts=[_disc(_coupon(percent_off=10), id="di_item")], customer="cus_1",
+                       unit_amount=10000))
+    assert out["recurring_discount_basis"] == "unknown:customer_discounts_unobserved"
     # With a subscription discount present the customer scope need not be observed.
     out = _fields(_obj(discounts=[_disc(_coupon(percent_off=10))], customer="cus_1", unit_amount=10000))
     assert out["recurring_discount_cents"] == 1000

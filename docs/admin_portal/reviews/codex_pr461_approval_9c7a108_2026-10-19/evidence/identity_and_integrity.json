@@ -1,0 +1,468 @@
+{
+  "head": "9c7a108ccfdf061668b7fa902d51ffb5c876c36c",
+  "previous": "77e2f1f6617649103a7c231998589a30bce0665f",
+  "base": "9d6f2972effd4c02c215e8f4c012ec774c60c539",
+  "tree": "73db0501d577d28bd75b61c290d5ac98bdc5e74a",
+  "changed_files": [
+    {
+      "path": "backend/core/recurring_revenue.py",
+      "sha256": "693e6088ccfddd45518858edc184aad65a28d6330ae96a4b90597c13018ab548",
+      "matches_git": true
+    },
+    {
+      "path": "backend/routes/admin_billing.py",
+      "sha256": "47067faf9aef8af2c87f89195d0cebc7f816facaa0d84b1eddf96af16a86f671",
+      "matches_git": true
+    },
+    {
+      "path": "backend/routes/subscriptions_webhook_handlers.py",
+      "sha256": "9e454d5e7f5d9651d87bbb0794e2f3bcad7d3fa356d14c3d2eee7283d5692142",
+      "matches_git": true
+    },
+    {
+      "path": "backend/tests/test_recurring_revenue_p01f.py",
+      "sha256": "79f8bd85e96c22eda4d8b9af4b1aa09868c24a55cf3147d9fdb24eb2e4290118",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/APG-00_FIXTURES.md",
+      "sha256": "e4d60c8f38087e40d52cfcf5a4659b06302ac2eb283aca5d1c9d6d44b489ae7b",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/APG_BACKLOG.csv",
+      "sha256": "9a4782c4276d0081c64bdd0834963de54568211f6a38ee2df761dfa1de0e25b0",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/HANDOFF.md",
+      "sha256": "3c85fcf2a5f53aa16d38772737983ab0000a0a858dd5ae0d147302d4e6f3a96d",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/PACKET_P01-F_ADM-008.md",
+      "sha256": "a8283ea253581089ad96ffaf5457a0211e63b5dc5635ec147f872661d49c8e63",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/evidence/P01-F/P01-F_BUILD_RECORD_2026-10-19.md",
+      "sha256": "7744bf64881c794877ea61ff25274e3c7e9590fea1d880d02d36a26479407cf9",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/evidence/P01-F/SHA256SUMS.txt",
+      "sha256": "16be944d4759e89cfdb762b7442453c24678ea4447330feecd4baa4ae59b2a94",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/CLAUDE_FOLLOWUP.md",
+      "sha256": "4eb1f54a8c3e5fe8598c718e6f989eac48db4af126e91d2f26077b145f818819",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/README.md",
+      "sha256": "3f970ff354b46d8eeb40cd493ac44c40be63a3e05be6262d74a9f424e094e82b",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/REVIEW.md",
+      "sha256": "2362a3c896ef36e3a61a48ff86c463af28da90e98328db1cc6d919307ab1b7cc",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/SHA256SUMS",
+      "sha256": "f8eca62059ba12f9b0a429079dd65970952e2ef62de08c5265d730b580a72c90",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/evidence/authored_delta.patch",
+      "sha256": "0641df57b0e2412d703641df6fdee7ccd27b03a277ace4260ef21052cf0dffe4",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/evidence/check_commands.json",
+      "sha256": "8bee222411924de586113d82ca379418c12e37ddd61c2833c8e78f41316ac6fe",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/evidence/delta_contract_probe.json",
+      "sha256": "6645c2be217b2dc19f1725654e8852643df7ed52fb17af7496fc73859cd6c317",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/evidence/delta_contract_probe.py",
+      "sha256": "b52811dfe562f4ea4d0d262edafe978bb0a69ecbb1c75d3ba52b86f1f5b471d2",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/evidence/delta_contract_probe_primary.json",
+      "sha256": "6645c2be217b2dc19f1725654e8852643df7ed52fb17af7496fc73859cd6c317",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/evidence/delta_contract_review.md",
+      "sha256": "7d493c2ee02dd3299905dd624585fde974d4c8fff19c9af3be58e6e2f6ebec34",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/evidence/delta_producer_probe.json",
+      "sha256": "ce87611a9606255a2c1ecfedeaf98d9fac1472d30665d16bc63d5227e7a8832b",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/evidence/delta_producer_probe.py",
+      "sha256": "603a7597e0a49855424763ea6f1965320d6cc553d135155243f2253f5ca02742",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/evidence/delta_producer_probe_primary.json",
+      "sha256": "ce87611a9606255a2c1ecfedeaf98d9fac1472d30665d16bc63d5227e7a8832b",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/evidence/delta_producer_review.md",
+      "sha256": "6fda3b75865c14d14b314a27de0d2c1a544167fd3e9f20060ce8b396a45e6df5",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/evidence/delta_surfaces_fixture.json",
+      "sha256": "84fc2d1e4b69e1db3ee7f245274fc067d7891c12e0f22add52cd94ff09c6810a",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/evidence/delta_surfaces_fixture.py",
+      "sha256": "30bdca3c1f85c9397628bb85ff0ec43d89470304b62bb86f1926954170db12f4",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/evidence/delta_surfaces_probe.cjs",
+      "sha256": "44f778acf8e1a1af41c9f46c90bc598f13ea1047f2f59d884383ae81720991fc",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/evidence/delta_surfaces_probe.json",
+      "sha256": "e4bce6027c075e3047ed286f7f8da2fb2ef9ab214160650bbabf22e53bf29abc",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/evidence/delta_surfaces_probe_primary.json",
+      "sha256": "e4bce6027c075e3047ed286f7f8da2fb2ef9ab214160650bbabf22e53bf29abc",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/evidence/delta_surfaces_review.md",
+      "sha256": "2541d956206661e3cf4783ffc6980c02e7b334deb09f75e3f05d5f8a03c7d926",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/evidence/files.json",
+      "sha256": "ae89b0d0350161ec1df504d72db63b0d04c60aeaf3019360f2401312638541cf",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/evidence/focused_backend.log",
+      "sha256": "729ce4a6bf38ade57a21e74126961f90bf106b9845df72bf880e83b3eeaace46",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/evidence/focused_backend.xml",
+      "sha256": "477c0c5a2da75db537a339d51f50a46b682c05012b00f1a24c79f7f6671af1c7",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/evidence/focused_jest.json",
+      "sha256": "99e4dd970c762a2aa0fc174c46d3e021f69b817dc9fc7021ca0ca7fd6317b65b",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/evidence/focused_jest.log",
+      "sha256": "17a77df0409aaa66396833dd1b0da74f8c2afdec4a4cd0f02a5a73dfda6520a8",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/evidence/github_final.json",
+      "sha256": "129ed313324db103a2775dfeb86262ac117ac48cd78c977bf354ce6c4a2eb3e8",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/evidence/identity_and_integrity.json",
+      "sha256": "173b41a0bc17f2c87384f11c366fc7279cd0323ad6464e90e8154ccca899d9ba",
+      "matches_git": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/evidence/reproduction_assertions.json",
+      "sha256": "031171f93e7d0e37ebd4282deac94e4f13c86c913c6f90b6166f48a6070b0589",
+      "matches_git": true
+    },
+    {
+      "path": "frontend/src/pages/AdminBillingDashboard.jsx",
+      "sha256": "2f6d396a118f1e3c89a11e070bf2da4e85f9a69d286d04b6849a4440e09ffb3b",
+      "matches_git": true
+    },
+    {
+      "path": "frontend/src/pages/AdminBillingDashboard.recurring.test.jsx",
+      "sha256": "909ad0f8280863601b0307c79289188e33aa4ee4b4011bb58063e03cbc07b763",
+      "matches_git": true
+    },
+    {
+      "path": "frontend/src/pages/admin/AdminKpiCards.jsx",
+      "sha256": "afa4e10e3d04c132c471d8932c0dd8d3c8218736e4ccc1cfd7bb0867f7cae780",
+      "matches_git": true
+    },
+    {
+      "path": "frontend/src/pages/admin/AdminKpiCards.recurring.test.jsx",
+      "sha256": "80726cd58770235aa75e32c8f689ccb923e65974357cf048a058a61ab6a9a7c5",
+      "matches_git": true
+    }
+  ],
+  "stored_delta_pack": {
+    "count": 27,
+    "all_match": true,
+    "files": [
+      {
+        "path": "CLAUDE_FOLLOWUP.md",
+        "matches": true
+      },
+      {
+        "path": "README.md",
+        "matches": true
+      },
+      {
+        "path": "REVIEW.md",
+        "matches": true
+      },
+      {
+        "path": "evidence/authored_delta.patch",
+        "matches": true
+      },
+      {
+        "path": "evidence/check_commands.json",
+        "matches": true
+      },
+      {
+        "path": "evidence/delta_contract_probe.json",
+        "matches": true
+      },
+      {
+        "path": "evidence/delta_contract_probe.py",
+        "matches": true
+      },
+      {
+        "path": "evidence/delta_contract_probe_primary.json",
+        "matches": true
+      },
+      {
+        "path": "evidence/delta_contract_review.md",
+        "matches": true
+      },
+      {
+        "path": "evidence/delta_producer_probe.json",
+        "matches": true
+      },
+      {
+        "path": "evidence/delta_producer_probe.py",
+        "matches": true
+      },
+      {
+        "path": "evidence/delta_producer_probe_primary.json",
+        "matches": true
+      },
+      {
+        "path": "evidence/delta_producer_review.md",
+        "matches": true
+      },
+      {
+        "path": "evidence/delta_surfaces_fixture.json",
+        "matches": true
+      },
+      {
+        "path": "evidence/delta_surfaces_fixture.py",
+        "matches": true
+      },
+      {
+        "path": "evidence/delta_surfaces_probe.cjs",
+        "matches": true
+      },
+      {
+        "path": "evidence/delta_surfaces_probe.json",
+        "matches": true
+      },
+      {
+        "path": "evidence/delta_surfaces_probe_primary.json",
+        "matches": true
+      },
+      {
+        "path": "evidence/delta_surfaces_review.md",
+        "matches": true
+      },
+      {
+        "path": "evidence/files.json",
+        "matches": true
+      },
+      {
+        "path": "evidence/focused_backend.log",
+        "matches": true
+      },
+      {
+        "path": "evidence/focused_backend.xml",
+        "matches": true
+      },
+      {
+        "path": "evidence/focused_jest.json",
+        "matches": true
+      },
+      {
+        "path": "evidence/focused_jest.log",
+        "matches": true
+      },
+      {
+        "path": "evidence/github_final.json",
+        "matches": true
+      },
+      {
+        "path": "evidence/identity_and_integrity.json",
+        "matches": true
+      },
+      {
+        "path": "evidence/reproduction_assertions.json",
+        "matches": true
+      }
+    ]
+  },
+  "resident_identity": [
+    {
+      "path": "README.md",
+      "equal": true
+    },
+    {
+      "path": "CLAUDE_FOLLOWUP.md",
+      "equal": true
+    },
+    {
+      "path": "REVIEW.md",
+      "equal": true
+    },
+    {
+      "path": "SHA256SUMS",
+      "equal": true
+    },
+    {
+      "path": "evidence/check_commands.json",
+      "equal": true
+    },
+    {
+      "path": "evidence/delta_producer_probe.json",
+      "equal": true
+    },
+    {
+      "path": "evidence/focused_backend.log",
+      "equal": true
+    },
+    {
+      "path": "evidence/delta_producer_probe_primary.json",
+      "equal": true
+    },
+    {
+      "path": "evidence/delta_surfaces_probe_primary.json",
+      "equal": true
+    },
+    {
+      "path": "evidence/identity_and_integrity.json",
+      "equal": true
+    },
+    {
+      "path": "evidence/delta_surfaces_fixture.json",
+      "equal": true
+    },
+    {
+      "path": "evidence/delta_surfaces_fixture.py",
+      "equal": true
+    },
+    {
+      "path": "evidence/focused_jest.log",
+      "equal": true
+    },
+    {
+      "path": "evidence/delta_surfaces_probe.cjs",
+      "equal": true
+    },
+    {
+      "path": "evidence/delta_contract_review.md",
+      "equal": true
+    },
+    {
+      "path": "evidence/delta_contract_probe_primary.json",
+      "equal": true
+    },
+    {
+      "path": "evidence/delta_producer_review.md",
+      "equal": true
+    },
+    {
+      "path": "evidence/delta_contract_probe.py",
+      "equal": true
+    },
+    {
+      "path": "evidence/delta_producer_probe.py",
+      "equal": true
+    },
+    {
+      "path": "evidence/delta_surfaces_probe.json",
+      "equal": true
+    },
+    {
+      "path": "evidence/files.json",
+      "equal": true
+    },
+    {
+      "path": "evidence/delta_surfaces_review.md",
+      "equal": true
+    },
+    {
+      "path": "evidence/focused_jest.json",
+      "equal": true
+    },
+    {
+      "path": "evidence/delta_contract_probe.json",
+      "equal": true
+    },
+    {
+      "path": "evidence/focused_backend.xml",
+      "equal": true
+    },
+    {
+      "path": "evidence/github_final.json",
+      "equal": true
+    },
+    {
+      "path": "evidence/authored_delta.patch",
+      "equal": true
+    },
+    {
+      "path": "evidence/reproduction_assertions.json",
+      "equal": true
+    }
+  ],
+  "build_record_checksum": {
+    "count": 1,
+    "all_match": true,
+    "files": [
+      {
+        "path": "P01-F_BUILD_RECORD_2026-10-19.md",
+        "matches": true
+      }
+    ]
+  },
+  "backlog": {
+    "rows": 54,
+    "unique_ids": 54,
+    "columns": 27,
+    "crlf": true,
+    "missing_gate_membership": []
+  },
+  "authored_whitespace": {
+    "exit_code": 0,
+    "output": ""
+  },
+  "captured_at_utc": "2026-10-19T13:18:38.232326+00:00"
+}
