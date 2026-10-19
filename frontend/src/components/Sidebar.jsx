@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from "react";
-import { NavLink } from "react-router-dom";
+import { Link, matchPath, useLocation } from "react-router-dom";
 import {
   LayoutDashboard, UserCircle2, Users, GraduationCap,
   Stethoscope, Receipt, AlertTriangle, MessageSquare, BarChart3,
@@ -47,6 +47,13 @@ export default function Sidebar({ onNavigate }) {
   const canReview = REVIEW_ROLES.includes(user?.role);
   const [pendingCount, setPendingCount] = useState(0);
   const navSections = getRoleNavigation(user);
+  const { pathname } = useLocation();
+  // Prefer the most specific destination; aliases of one destination share
+  // its first canonical entry rather than claiming several current pages.
+  const activeItem = navSections.flatMap(section => section.items).reduce((current, entry) => {
+    if (!matchPath({ path: entry.to, end: Boolean(entry.end) }, pathname)) return current;
+    return !current || entry.to.length > current.to.length ? entry : current;
+  }, null);
 
   const refreshPending = useCallback(() => {
     if (!canReview) return;
@@ -82,14 +89,15 @@ export default function Sidebar({ onNavigate }) {
             <div className="px-3 pb-2 text-[9.5px] tracking-[0.28em] uppercase text-equine-lavender/70 font-semibold">{sec.label}</div>
             {sec.items.map((item) => {
               const Icon = ICONS[item.icon] || LayoutDashboard;
+              const isActive = item === activeItem;
               return (
-                <NavLink
+                <Link
                   key={`${sec.label}:${item.label}:${item.to}`}
                   to={item.to}
-                  end={item.end}
+                  aria-current={isActive ? "page" : undefined}
                   onClick={onNavigate}
                   data-testid={`nav-${item.label.toLowerCase().replace(/[^a-z]+/g, '-')}`}
-                  className={({ isActive }) =>
+                  className={
                     `relative group flex items-center gap-3.5 px-3.5 py-2.5 rounded-xl mb-0.5 transition-all duration-200 tap-44 ${
                       isActive
                         ? "nav-active-rail bg-gradient-to-r from-equine-lilac/20 via-equine-lilac/8 to-transparent text-white border border-white/10"
@@ -97,8 +105,6 @@ export default function Sidebar({ onNavigate }) {
                     }`
                   }
                 >
-                  {({ isActive }) => (
-                    <>
                       <Icon strokeWidth={1.5} className={`w-[18px] h-[18px] transition-colors ${isActive ? "text-equine-lavender" : "group-hover:text-equine-lavender/90"}`} />
                       <span className="text-[13.5px] tracking-wide flex-1">{item.label}</span>
                       {item.reviewBadge && pendingCount > 0 && (
@@ -110,9 +116,7 @@ export default function Sidebar({ onNavigate }) {
                         </span>
                       )}
                       {isActive && <span className="w-1 h-1 rounded-full bg-equine-lavender shadow-[0_0_10px_rgba(194,205,236,0.9)]" />}
-                    </>
-                  )}
-                </NavLink>
+                </Link>
               );
             })}
           </div>

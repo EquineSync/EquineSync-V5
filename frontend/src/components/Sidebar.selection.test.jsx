@@ -1,0 +1,33 @@
+import React from "react";
+import { render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import Sidebar from "./Sidebar";
+import { api } from "../lib/api";
+
+let mockActor;
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockActor }) }));
+jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn(() => Promise.resolve({ data: [] })) } }));
+jest.mock("./ProfileMenu", () => () => <button>Profile</button>);
+jest.mock("./Logo", () => ({ Logo: () => <span>EquineSync</span> }));
+beforeEach(() => api.get.mockResolvedValue({ data: [] }));
+
+test.each([
+  ["horse_owner", "/dashboard/owner", "My Horse"],
+  ["rider", "/my-lessons", "Schedule"],
+  ["parent", "/my-lessons", "Rider Overview"],
+  ["groom", "/today", "Horse Checks"],
+  ["barn_manager", "/billing/responsibilities", "Billing responsibilities"],
+])("%s has one current sidebar entry at %s", (role, path, label) => {
+  mockActor = { id: "synthetic", role, barn_id: "barn", billing_capabilities: { manage_responsibilities: true } };
+  render(<MemoryRouter initialEntries={[path]}><Sidebar /></MemoryRouter>);
+  const current = screen.getAllByRole("link").filter(link => link.getAttribute("aria-current") === "page");
+  expect(current).toHaveLength(1);
+  expect(current[0]).toHaveTextContent(label);
+  expect(document.querySelectorAll(".nav-active-rail")).toHaveLength(1);
+});
+
+test("a path with a matching text prefix is not a current route", () => {
+  mockActor = { id: "synthetic", role: "barn_manager", barn_id: "barn" };
+  render(<MemoryRouter initialEntries={["/billing-history-unrelated"]}><Sidebar /></MemoryRouter>);
+  expect(screen.getAllByRole("link").filter(link => link.getAttribute("aria-current") === "page")).toHaveLength(0);
+});
