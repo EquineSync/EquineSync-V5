@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Iterable, List
 
+from core.source_boundary_checks import own_request_note_is_bounded
+
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -158,13 +160,16 @@ def build_rf7_owner_client_portal_hardening(root: Path = ROOT) -> Dict[str, obje
             and _contains_all(
                 owner_care_ledger,
                 [
-                    "api.post(`/horse-ledger/${horseId}/owner-service-requests`",
-                    "read(`/horse-ledger/${horseId}/owner-summary`)",
+                    "api.post(`/horse-ledger/${encodeURIComponent(horseId)}/owner-service-requests`",
+                    "read(`/horse-ledger/${encodeURIComponent(horseId)}/owner-summary`)",
+                    "const read=useCareRead(",
+                    "if (r.data?.horse_id !== horseId)",
                 ],
             )
+            and own_request_note_is_bounded(owner_care_ledger)
             else "blocked",
-            evidence="Owner summaries and owner-care requests remain on the hardened HorseOps owner ledger contract rather than raw barn operational records.",
-            next_action="RF18 should verify no owner surface renders raw alert internals, staff notes, audit rows, or hidden handling fields.",
+            evidence="Owner summaries and owner-care requests retain encoded horse identity, a current scoped reader and the bounded returned own-request note; raw operational records are not the source contract.",
+            next_action="Verify current horse/owner scope and deny raw alert/audit/private training data. FD-28 permits the manager note on the owner's own returned request.",
         ),
         RF7Row(
             key="owner_portal_backlog_feeds_use_stable_clauses",

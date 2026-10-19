@@ -3,7 +3,7 @@ import {webcrypto} from 'crypto';
 import {TextEncoder,TextDecoder} from 'util';
 import {act,fireEvent,render,screen,waitFor} from '@testing-library/react';
 import {MemoryRouter} from 'react-router-dom';
-import {recoveryIndexedDb} from '../testSupport/recoveryIndexedDb';
+import {recoveryIndexedDb} from '../testSupport/recoveryIndexedDb.test.fixture';
 import {decryptDraft,importDraftKey,ProtectedDraftSession} from '../lib/protectedDraftJournal';
 let mockActor={id:'owner',role:'horse_owner',barn_id:'barn'};
 jest.mock('../context/AuthContext',()=>({useAuth:()=>({user:mockActor})}));

@@ -2,7 +2,7 @@ import {webcrypto} from 'crypto';
 import {TextEncoder,TextDecoder} from 'util';
 import {ProtectedDraftSession,encryptDraft} from './protectedDraftJournal';
 import {createParticipantPreparation,inspectParticipantPreparation,admitParticipantDispatch} from './participantReplyDispatch';
-import {recoveryIndexedDb} from '../testSupport/recoveryIndexedDb';
+import {recoveryIndexedDb} from '../testSupport/recoveryIndexedDb.test.fixture';
 Object.defineProperty(globalThis,'crypto',{value:webcrypto,configurable:true});globalThis.TextEncoder=TextEncoder;globalThis.TextDecoder=TextDecoder;
 const copy=v=>JSON.parse(JSON.stringify(v));
 const descriptor={adapter:'participant_reply',subject_id:'root',record_id:'root',source_version:'a'.repeat(64)};
