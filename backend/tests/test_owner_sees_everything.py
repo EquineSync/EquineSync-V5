@@ -86,8 +86,15 @@ class _RichCursor:
 
 
 class _RichColl(_Coll):
-    async def find_one(self, query, projection=None):
-        return next((copy.deepcopy(row) for row in self.rows if _matches(row, query)), None)
+    async def find_one(self, query, projection=None, *, sort=None, session=None):
+        # Read-only Motor options used by the current lesson coverage reader.
+        # This fake cannot satisfy an atomic writer's transaction contract.
+        assert session is None, "The in-memory fixture does not model transactions"
+        cursor = self.find(query, projection)
+        if sort:
+            cursor = cursor.sort(sort)
+        rows = await cursor.to_list(1)
+        return rows[0] if rows else None
 
     async def create_index(self, keys, unique=False, **kwargs):
         if unique:
