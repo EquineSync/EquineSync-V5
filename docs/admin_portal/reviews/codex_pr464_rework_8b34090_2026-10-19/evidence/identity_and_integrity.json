@@ -1,0 +1,224 @@
+{
+  "head": "8b340900acf3f64c087393edf41cb282207ceffd",
+  "base": "5bccfb62364ec4c9e3d41bde605de7b0a491707a",
+  "tree": "83442d2a7ef820d81ddd52f398fb11728499dc71",
+  "parent": "5bccfb62364ec4c9e3d41bde605de7b0a491707a",
+  "exact_git_blobs": [
+    {
+      "path": "backend/routes/subscriptions_webhook_handlers.py",
+      "sha256": "864c55508719acf4c7c8e7ff3fd52368912b03fc1fc358df8f97b8fd9b80bb54"
+    },
+    {
+      "path": "backend/tests/test_recurring_revenue_p01f.py",
+      "sha256": "471b5a6f55a4be6872da6bc4d05665f55d07b4412788f5dfc7a33f9bcdcfa6e1"
+    },
+    {
+      "path": "docs/admin_portal/APG-00_FIXTURES.md",
+      "sha256": "52bafa841fd1371a727988a042a75745e1affa9410a9b4569d499a13e7a60113"
+    },
+    {
+      "path": "docs/admin_portal/APG_BACKLOG.csv",
+      "sha256": "72510c10eebdc59bf8f388025784041bea6cc1c683f8b1b6eea00fe6b48c042a"
+    },
+    {
+      "path": "docs/admin_portal/APG_DECISION_LOG.md",
+      "sha256": "bb85f42ee7e97d9855572da590fbb224619574397633eea59e66be23ceccae3d"
+    },
+    {
+      "path": "docs/admin_portal/HANDOFF.md",
+      "sha256": "16361a3ddc8806e3f5ed8ba91b1ebf670cccc8fca25980aa8847bbe381be5cde"
+    },
+    {
+      "path": "docs/admin_portal/PACKET_P01-E_ADM-005.md",
+      "sha256": "3ae803a844fd967dddce57c5b1a78594ce328a2acdcdf3963cc5b636167d8c91"
+    },
+    {
+      "path": "docs/admin_portal/PACKET_P01-F_ADM-008.md",
+      "sha256": "afc58155b0400c748bc676dddd5158c4fb784d88dd867805fcdb3b4c6f60f23e"
+    },
+    {
+      "path": "docs/admin_portal/evidence/P01-F/P01-F_BUILD_RECORD_2026-10-19.md",
+      "sha256": "102ab6d504869e4bb7d0870a14bf77d0dc8acf6d66268944cb09f71a0674a448"
+    },
+    {
+      "path": "docs/admin_portal/evidence/P01-F/SHA256SUMS.txt",
+      "sha256": "7d861cfabc3f603fd0973b209b3113e4d2fedae74466b39e096dfbce8e7c0f96"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/CLAUDE_FOLLOWUP.md",
+      "sha256": "c7cf9004e7411cc9178136c05402c100d7118f5bb641b47daa754cf080d9a015"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/README.md",
+      "sha256": "0b04f415a54dfc6c604b90118bfebab5b39950480fc573261aec04c2802264d8"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/REVIEW.md",
+      "sha256": "71cc9b69f9f495cc015f831949f0310363f1321ba5eb941e8fc6bb21405506e6"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/SHA256SUMS",
+      "sha256": "a74ff7956eb5f524b0b199cf2cec324177856d7a2242328d7357e0fbe7dd3f09"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/BUILDER_HANDOFF.txt",
+      "sha256": "537bc026a2ab3a0633b62b7e90e0e6f868b7d00f14d65209f87a6621fcf94cdf"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/authored_delta.patch",
+      "sha256": "44ae497a0dec168ada60011a3dcd48ab8d7a29e0b165bc4544845de0597300d4"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/check_commands.json",
+      "sha256": "ac18f48f6a8bde2fe199428592d1904666fcf49623907d2e77ef0b375168881b"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/d2_contract_probe.json",
+      "sha256": "a2f486c7182c9d5b8950d3a16a727d0508d88fb99d9ef0525d32e22781e2e144"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/d2_contract_probe.py",
+      "sha256": "8b394c299dc0ad7a60a6c572928d1dd94ecec541991c3eaf7f89962c6ef84fec"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/d2_discount_probe.json",
+      "sha256": "cdc4862878f4ebdcd9e0bbad4af247dc223e067b5cda3bfeaa141767998e15b9"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/d2_discount_probe.py",
+      "sha256": "f68b63109e5718fc5e606a40a38fce0b9d3815189d8244b30eb63defcf1ad333"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/d2_discount_probe_primary.json",
+      "sha256": "cdc4862878f4ebdcd9e0bbad4af247dc223e067b5cda3bfeaa141767998e15b9"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/d2_discount_review.md",
+      "sha256": "3b4d15677070fb7b2f877d5ef0eb43c3741da2838e1a17cf217a18437e2f60be"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/d2_id_original_probe.py",
+      "sha256": "bfc963ba871fe4282e779bd0b300f844d2620eff992f17f252c6d35a2df4c883"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/d2_id_probe.json",
+      "sha256": "1136f1c8261620477e540bf5dcdd0121f538dc0c99ca54ce20f864d96f609236"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/d2_id_probe.py",
+      "sha256": "9a9541a4e9eafee9f8fca6eacb6bb5d9e6f872f3659f082a27ee3397463ed1c8"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/d2_id_probe_primary.json",
+      "sha256": "1136f1c8261620477e540bf5dcdd0121f538dc0c99ca54ce20f864d96f609236"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/d2_id_review.md",
+      "sha256": "43b5f81442daf43c809c33c51ea0c333a071de72119b952386e0b8021df12454"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/d2_id_write_inventory.json",
+      "sha256": "7df2399a9d31f22f5e816770ac1ae1bd5ef6297e4881573805823851136be51b"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/d2_surfaces_assert.py",
+      "sha256": "00b44d8c7c01de3f2c7b78ccec4db933dabf9cf7ad14eaa57c32ce57bc1678a9"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/d2_surfaces_assertions.json",
+      "sha256": "755ff84c98b8678d590f359bc134d25ce9e60aa7e547d97cd1591234ab0e14f2"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/d2_surfaces_fixture.json",
+      "sha256": "02a66fb9455c0dff0ee0ef36c45376c6ccf4d3c8bfa31f0df5d834d3579d8843"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/d2_surfaces_fixture.py",
+      "sha256": "bc17131166ab3ff5b77def73924e2f2e6867144915145c477ed3293fa5937322"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/d2_surfaces_fixture_primary.json",
+      "sha256": "02a66fb9455c0dff0ee0ef36c45376c6ccf4d3c8bfa31f0df5d834d3579d8843"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/d2_surfaces_probe.cjs",
+      "sha256": "540e41447c53fb3d624a915f8ed14a8f2dfa802b452a0ba943ce12a9f71803b6"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/d2_surfaces_probe.json",
+      "sha256": "2e96c41db89adee65f8a2fff40ba68975fb8fba745dc989935a442b060468fdd"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/d2_surfaces_probe_primary.json",
+      "sha256": "2e96c41db89adee65f8a2fff40ba68975fb8fba745dc989935a442b060468fdd"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/d2_surfaces_review.md",
+      "sha256": "aae8ea5e208595ec4ec76d0155903dc1a6564d3f28b9de68973ecf148913810a"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/files.json",
+      "sha256": "f8c94a014f086cda1fd42ffa4a70f7fb68bd65fbb1968493356efdbe931ca979"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/focused_backend.log",
+      "sha256": "39a75a9c7a44bd91917cbfc0d7ecd55530831c8c3309709a23819bf10c853e51"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/focused_backend.xml",
+      "sha256": "2c35d994ca236850ac2f90e9935e7e2cb4f3ca2f1b9067fd1a7e4684ab2adda1"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/focused_jest.json",
+      "sha256": "90e33857b6dca7b93524acc699dfee7443386a6a5440898f4877149e93ea8e7f"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/focused_jest.log",
+      "sha256": "cbd583176db854a858121743537834c24734ba00e13f6e190db2509efa09a839"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/identity_and_integrity.json",
+      "sha256": "644ca485d78137a6a3dd80dd53466d8d066fca40e323e33653054ae11c2be859"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/main_final.txt",
+      "sha256": "762fbad72b9c9af0f4f8ac55b958e096cecfc6bc13d76b958a5cc781c177d7a9"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/pr_final.json",
+      "sha256": "65768c65683ad7da6a3e28e2ff9a140954c2284641523f75217bb75b24e74918"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/pr_required_checks_final.json",
+      "sha256": "fba61bf97828bc395208fd355a3a36f9d6b8e461851977b320feb8987c4d07da"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/primary_sources.json",
+      "sha256": "fe79a4cdd8b9a676bb57b900b13c46ed1c09b5130823622f7e6b51a80297d88d"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr461_approval_9c7a108_2026-10-19/evidence/verification_summary.json",
+      "sha256": "2d20d4d265d965b550a141ad539b7706ed1a4786b2a5050697797aff947eae20"
+    }
+  ],
+  "stored_pack_checksums": 38,
+  "stored_pack_members": 39,
+  "all_stored_pack_members_byte_identical": true,
+  "build_record_checksum_ok": true,
+  "backlog": {
+    "rows": 54,
+    "columns": 27,
+    "utf8_bom": true,
+    "crlf": true,
+    "gate_membership": "complete",
+    "changed_rows": [
+      "ADM-005",
+      "ADM-008"
+    ]
+  },
+  "authored_whitespace": {
+    "exit_code": 0,
+    "output": ""
+  },
+  "captured_at_utc": "2026-10-19T13:57:27.101365+00:00"
+}

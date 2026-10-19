@@ -1,0 +1,193 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="10" skipped="0" tests="121" time="40.551" timestamp="2026-10-19T08:56:24.859678-05:00" hostname="Mac.lan"><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_per_fixture_verdict[FX-S-ANNUAL]" time="21.622" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_per_fixture_verdict[FX-S-CANCELLED]" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_per_fixture_verdict[FX-S-DISC-ANNUAL]" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_per_fixture_verdict[FX-S-DISC-UNKNOWN]" time="0.005" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_per_fixture_verdict[FX-S-DISCOUNT]" time="0.002" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_per_fixture_verdict[FX-S-EUR]" time="0.002" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_per_fixture_verdict[FX-S-HALF]" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_per_fixture_verdict[FX-S-LIVEMODE-UNKNOWN]" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_per_fixture_verdict[FX-S-MONTHLY]" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_per_fixture_verdict[FX-S-NOAMOUNT]" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_per_fixture_verdict[FX-S-NOAMOUNT-NOPLAN]" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_per_fixture_verdict[FX-S-NOAMOUNT-SIX]" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_per_fixture_verdict[FX-S-NOCURRENCY]" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_per_fixture_verdict[FX-S-PASTDUE]" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_per_fixture_verdict[FX-S-PASTDUE-EST]" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_per_fixture_verdict[FX-S-POP-UNKNOWN]" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_per_fixture_verdict[FX-S-QUARTERLY]" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_per_fixture_verdict[FX-S-SIX]" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_per_fixture_verdict[FX-S-STORE-SANDBOX]" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_per_fixture_verdict[FX-S-SYNTH]" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_per_fixture_verdict[FX-S-TRIAL]" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_per_fixture_verdict[FX-S-UAT]" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_per_fixture_verdict[FX-S-UNCLASSIFIED]" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_per_fixture_verdict[FX-S-UNKNOWNCYCLE]" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_per_fixture_verdict[FX-S-UNPAID]" time="0.002" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_per_fixture_verdict[FX-S-ZERO]" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_per_fixture_verdict[FX-S-ZERO-PLAN]" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_t_summary_equals_independent_totals" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_live_and_population_facts_are_reported_per_row" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_g_no_evidence_is_unknown_never_customer" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_g_purchaser_and_row_label_never_decide_the_business" time="0.000" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_g_three_directions_through_the_loader" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_c_counts_are_per_subscription_row_and_span_all_currencies" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_x_unknown_population_does_not_hide_other_unknowns_or_merge_buckets" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_d_portal_kpi_returns_headline_and_summary" time="0.075" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_o_billing_overview_returns_the_same_summary" time="0.070" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_s_subscription_projection_carries_the_verdict" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_r_rounding_is_half_up_per_subscription_then_summed" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_z_explicit_zero_never_falls_back_and_needs_no_evidence" time="0.000" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_u_failed_read_is_unavailable_not_zero" time="0.605" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_n_a_stored_repeating_discount_past_its_end_no_longer_applies" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_b_the_inventory_is_exhausted_not_capped" time="4.074" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_rr_l_legacy_helper_keeps_its_pinned_answers_and_no_surface_reads_it" time="0.003" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_pr_1_no_discount_keys_anywhere_says_nothing_about_discounts" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_pr_2_every_scope_observed_and_empty_is_an_explicit_zero" time="0.002" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_pr_3_an_unobserved_scope_is_unknown_not_zero" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_pr_4_the_pinned_api_shape_and_the_legacy_shape_both_resolve" time="0.007" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_pr_5_repeating_amount_off_until_it_ends_records_the_end" time="0.002" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_pr_6_once_coupon_is_not_recurring" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_pr_7_unexpanded_references_are_unknown" time="0.000" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_pr_8_stacked_applicable_coupons_are_unknown" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_pr_17_customer_discount_is_inherited_only_without_a_subscription_discount" time="0.009" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_pr_9_amount_off_in_another_currency_is_unknown" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_pr_10_legacy_object_resolves_a_matching_id" time="0.003" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_pr_11_live_mode_and_currency_only_when_established" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_pr_12_item_level_discounts_are_a_scope_of_their_own" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_pr_13_product_restrictions_decide_applicability" time="0.003" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_pr_14_quantity_and_multiple_items_are_unknown_not_guessed" time="0.000" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_pr_15_a_customer_level_discount_applies_to_the_subscription" time="0.000" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_pr_16_the_contract_treats_the_producers_unknown_as_unknown" time="0.000" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_pr_h_subscription_updated_writes_the_fields_on_the_row" time="0.015" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_pr_d01_expanded_customer_is_persisted_as_its_id_on_every_path" time="0.093" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_pr_rs_resync_resolves_the_pinned_shape_with_the_declared_expansions" time="0.005" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_ex_3_harness_refuses_a_non_test_database" time="0.001" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_ex_1_provenance_rows_contribute_zero_everywhere" time="0.256" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_ex_2_a_classified_customer_workspace_with_provenance_is_unknown_never_included" time="0.214" /><testcase classname="backend.tests.test_recurring_revenue_p01f" name="test_ex_4_purchaser_markers_and_platform_roles_do_not_decide_the_business" time="0.001" /><testcase classname="backend.tests.test_admin_portal_observed_vs_zero_p01g" name="test_oz1_all_reads_succeed_is_fully_covered" time="0.084" /><testcase classname="backend.tests.test_admin_portal_observed_vs_zero_p01g" name="test_oz2_a_failed_count_is_null_and_named_not_zero" time="0.145" /><testcase classname="backend.tests.test_admin_portal_observed_vs_zero_p01g" name="test_oz3_a_failed_mrr_read_is_null_not_zero" time="0.125" /><testcase classname="backend.tests.test_admin_portal_observed_vs_zero_p01g" name="test_oz4_a_partial_result_is_not_cached_but_a_full_one_is" time="0.079" /><testcase classname="backend.tests.test_admin_portal_observed_vs_zero_p01g" name="test_oz5_usage_report_failed_count_is_null" time="0.072" /><testcase classname="backend.tests.test_admin_portal_observed_vs_zero_p01g" name="test_oz6_subscriptions_report_failed_distribution_is_null_not_empty" time="0.500" /><testcase classname="backend.tests.test_admin_portal_observed_vs_zero_p01g" name="test_oz7_facilities_report_failed_totals_are_null" time="0.081" /><testcase classname="backend.tests.test_admin_portal_observed_vs_zero_p01g" name="test_oz8_stripe_configured_with_a_failed_observation_is_unavailable_not_healthy" time="0.123" /><testcase classname="backend.tests.test_admin_portal_observed_vs_zero_p01g" name="test_oz9_stripe_configured_with_nothing_observed_is_configured_unobserved" time="0.164" /><testcase classname="backend.tests.test_admin_portal_observed_vs_zero_p01g" name="test_oz10_stripe_healthy_needs_an_observation_and_no_attention" time="0.247" /><testcase classname="backend.tests.test_admin_portal_observed_vs_zero_p01g" name="test_oz11_stripe_not_configured_is_not_configured_whatever_was_observed" time="0.209" /><testcase classname="backend.tests.test_admin_portal_observed_vs_zero_p01g" name="test_oz12_webhooks_configured_comes_from_the_signing_secret_and_resend_and_jobs_are_never_healthy" time="0.163" /><testcase classname="backend.tests.test_admin_portal_observed_vs_zero_p01g" name="test_oz13_a_slug_whose_status_computation_fails_is_listed_as_unavailable_not_dropped" time="0.532" /><testcase classname="backend.tests.test_admin_portal_observed_vs_zero_p01g" name="test_oz14_health_label_truth_table[False-True-True-False-not_configured]" time="0.001" /><testcase classname="backend.tests.test_admin_portal_observed_vs_zero_p01g" name="test_oz14_health_label_truth_table[False-False-False-True-not_configured]" time="0.001" /><testcase classname="backend.tests.test_admin_portal_observed_vs_zero_p01g" name="test_oz14_health_label_truth_table[True-False-True-False-unavailable]" time="0.002" /><testcase classname="backend.tests.test_admin_portal_observed_vs_zero_p01g" name="test_oz14_health_label_truth_table[True-False-False-True-unavailable]" time="0.001" /><testcase classname="backend.tests.test_admin_portal_observed_vs_zero_p01g" name="test_oz14_health_label_truth_table[True-True-True-True-attention]" time="0.001" /><testcase classname="backend.tests.test_admin_portal_observed_vs_zero_p01g" name="test_oz14_health_label_truth_table[True-True-False-True-attention]" time="0.001" /><testcase classname="backend.tests.test_admin_portal_observed_vs_zero_p01g" name="test_oz14_health_label_truth_table[True-True-False-False-configured_unobserved]" time="0.002" /><testcase classname="backend.tests.test_admin_portal_observed_vs_zero_p01g" name="test_oz14_health_label_truth_table[True-True-True-False-healthy]" time="0.001" /><testcase classname="backend.tests.test_admin_portal_observed_vs_zero_p01g" name="test_oz14b_disabled_label_for_jobs" time="0.000" /><testcase classname="backend.tests.test_admin_portal_observed_vs_zero_p01g" name="test_oz15_a_row_finalized_by_the_webhook_handler_is_seen_as_a_valid_observation" time="0.478" /><testcase classname="backend.tests.test_admin_portal_observed_vs_zero_p01g" name="test_oz16_retry_statuses_come_from_the_producer_constants" time="0.001" /><testcase classname="backend.tests.test_admin_portal_observed_vs_zero_p01g" name="test_oz17_all_reads_failed_has_no_data_through_but_a_generated_at" time="0.358" /><testcase classname="backend.tests.test_admin_portal_observed_vs_zero_p01g" name="test_oz18_partial_and_empty_but_successful_results_keep_a_data_through" time="0.279" /><testcase classname="backend.tests.test_admin_portal_observed_vs_zero_p01g" name="test_oz19_a_cache_hit_keeps_the_cached_observations_timestamps" time="0.235" /><testcase classname="backend.tests.test_admin_portal_observed_vs_zero_p01g" name="test_oz19b_metric_set_meta_rules" time="0.003" /><testcase classname="backend.tests.test_admin_portal_observed_vs_zero_p01g" name="test_oz20_subscription_health_failed_counts_are_null_and_named" time="0.251" /><testcase classname="backend.tests.test_service_register_and_stead" name="test_register_records_r2_atlas_and_supabase_as_approved_but_unused" time="0.003" /><testcase classname="backend.tests.test_service_register_and_stead" name="test_register_carries_the_decided_retention_table_and_slas" time="0.001" /><testcase classname="backend.tests.test_service_register_and_stead" name="test_rf14_reads_the_register_and_the_decision_docs_point_to_it" time="0.006" /><testcase classname="backend.tests.test_service_register_and_stead" name="test_stead_note_records_supersession_until_an_accession_exists" time="0.035" /><testcase classname="backend.tests.test_service_register_and_stead" name="test_repository_holds_no_stead_component" time="2.253" /><testcase classname="backend.tests.test_service_register_and_stead" name="test_accession_record_is_byte_exact_and_stable" time="0.038" /><testcase classname="backend.tests.test_service_register_and_stead" name="test_accession_cli_writes_the_record_and_touches_nothing_else" time="0.714" /><testcase classname="backend.tests.test_admin_portal_route_lock_guard" name="test_no_admin_portal_route_decorator_is_unlocked" time="0.453" /><testcase classname="backend.tests.test_admin_portal_route_lock_guard" name="test_no_locked_route_is_orphaned" time="0.003" /><testcase classname="backend.tests.test_admin_portal_route_lock_guard" name="test_route_lock_total_count_matches_founder_decision" time="0.001" /><testcase classname="backend.tests.test_admin_portal_route_lock_guard" name="test_every_admin_portal_decorator_lives_in_a_surface_module" time="0.001" /><testcase classname="scripts.tests.test_brand_spelling.BrandGuardMutationTests" name="test_accessible_and_tooltip_copy_cannot_use_machine_exceptions" time="0.116"><failure message="AssertionError: False is not true : frontend: Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423">self = &lt;test_brand_spelling.BrandGuardMutationTests testMethod=test_accessible_and_tooltip_copy_cannot_use_machine_exceptions&gt;
+
+    def test_accessible_and_tooltip_copy_cannot_use_machine_exceptions(self):
+        files = {
+            "frontend/src/new/Image.jsx": 'export const X = () =&gt; &lt;img src="/Equine Sync Legacy.jpeg" alt="Equine Sync Legacy.jpeg"/&gt;;',
+            "frontend/src/new/Tooltip.jsx": 'export const X = () =&gt; &lt;button title={"equinesync-api"}&gt;Open&lt;/button&gt;;',
+            "frontend/src/new/Accessible.jsx": 'export const X = () =&gt; &lt;button aria-label="Equine-Sync home"&gt;Open&lt;/button&gt;;',
+        }
+&gt;       self.check_fixture(files, files)
+
+scripts/tests/test_brand_spelling.py:63: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+scripts/tests/test_brand_spelling.py:29: in check_fixture
+    self.assertTrue(any(f.file == name and ("parse failed" in f.message if parse_failure else "use EquineSync" in f.message) for f in findings), messages or f"Missed {name}")
+E   AssertionError: False is not true : frontend: Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423</failure></testcase><testcase classname="scripts.tests.test_brand_spelling.BrandGuardMutationTests" name="test_blocks_literal_interpolation_and_non_database_fallbacks_cannot_hide_brand" time="0.149"><failure message="AssertionError: False is not true : backend/new/fallback.py: Python string: 'equinesync'; use EquineSync&#10;backend/new/filename_copy.py: Python string: 'EQUINESYNC'; use EquineSync&#10;backend/new/non_database_set.py: Python string: 'equinesync'; use EquineSync&#10;backend/new/template.py: Python string: 'Equine-Sync'; use EquineSync&#10;frontend: Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423&#10;frontend/public/new/blocks.html: HTML text node: 'Equine-Sync'; use EquineSync&#10;frontend/public/new/blocks.html: HTML text: 'Equine-Sync'; use EquineSync&#10;frontend/public/new/wordmark.svg: HTML text node: 'Equine-Sync'; use EquineSync&#10;frontend/public/new/wordmark.svg: HTML text: 'Equine-Sync'; use EquineSync">self = &lt;test_brand_spelling.BrandGuardMutationTests testMethod=test_blocks_literal_interpolation_and_non_database_fallbacks_cannot_hide_brand&gt;
+
+    def test_blocks_literal_interpolation_and_non_database_fallbacks_cannot_hide_brand(self):
+        files = {
+            "frontend/src/new/Template.js": "export const text = `Equine-${'Sync'}`;",
+            "backend/new/template.py": 'body = f"Equine-{\'Sync\'}"\n',
+            "backend/new/non_database_set.py": 'titles = {"equinesync"}\n',
+            "backend/new/filename_copy.py": 'title = "EQUINESYNC welcome.csv"\n',
+            "backend/new/fallback.py": 'title = supplied_title or "equinesync"\n',
+            "frontend/public/new/blocks.html": '&lt;p&gt;Join&lt;/p&gt;&lt;p&gt;Equine-Sync&lt;/p&gt;&lt;p&gt;today&lt;/p&gt;',
+            "frontend/src/new/Blocks.jsx": 'export const X = () =&gt; &lt;div&gt;&lt;p&gt;Join&lt;/p&gt;&lt;p&gt;Equine-Sync&lt;/p&gt;&lt;p&gt;today&lt;/p&gt;&lt;/div&gt;;',
+            "frontend/public/new/wordmark.svg": '&lt;svg&gt;&lt;text&gt;Equine-Sync&lt;/text&gt;&lt;/svg&gt;',
+        }
+&gt;       self.check_fixture(files, files)
+
+scripts/tests/test_brand_spelling.py:116: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+scripts/tests/test_brand_spelling.py:29: in check_fixture
+    self.assertTrue(any(f.file == name and ("parse failed" in f.message if parse_failure else "use EquineSync" in f.message) for f in findings), messages or f"Missed {name}")
+E   AssertionError: False is not true : backend/new/fallback.py: Python string: 'equinesync'; use EquineSync
+E   backend/new/filename_copy.py: Python string: 'EQUINESYNC'; use EquineSync
+E   backend/new/non_database_set.py: Python string: 'equinesync'; use EquineSync
+E   backend/new/template.py: Python string: 'Equine-Sync'; use EquineSync
+E   frontend: Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423
+E   frontend/public/new/blocks.html: HTML text node: 'Equine-Sync'; use EquineSync
+E   frontend/public/new/blocks.html: HTML text: 'Equine-Sync'; use EquineSync
+E   frontend/public/new/wordmark.svg: HTML text node: 'Equine-Sync'; use EquineSync
+E   frontend/public/new/wordmark.svg: HTML text: 'Equine-Sync'; use EquineSync</failure></testcase><testcase classname="scripts.tests.test_brand_spelling.BrandGuardMutationTests" name="test_canonical_copy_addresses_machine_ids_and_historical_resource_names_pass" time="0.107"><failure message="AssertionError: Lists differ: [Finding(file='frontend', line=1, message=[85 chars]23')] != []&#10;&#10;First list contains 1 additional elements.&#10;First extra element 0:&#10;Finding(file='frontend', line=1, message='Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423')&#10;&#10;+ []&#10;- [Finding(file='frontend',&#10;-          line=1,&#10;-          message='Babel extraction failed; run npm ci in frontend. '&#10;-                  'node:internal/modules/cjs/loader:1423')] : frontend: Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423">self = &lt;test_brand_spelling.BrandGuardMutationTests testMethod=test_canonical_copy_addresses_machine_ids_and_historical_resource_names_pass&gt;
+
+        def test_canonical_copy_addresses_machine_ids_and_historical_resource_names_pass(self):
+            files = {
+                "frontend/src/new/Valid.jsx": '''import oldAsset from "../assets/Equine Sync Legacy.jpeg";
+    // Historical Equine-Sync spelling in a source comment is not displayed copy.
+    export const X = () =&gt; &lt;div className="bg-equinesync-graphite"&gt;&lt;span&gt;Equine&lt;/span&gt;
+    &lt;span&gt;Sync&lt;/span&gt;&lt;img src={oldAsset} alt="EquineSync"/&gt;&lt;a href="https://www.equine-sync.com"&gt;https://www.equine-sync.com&lt;/a&gt;&lt;p&gt;Contact support@equine-sync.com&lt;/p&gt;&lt;/div&gt;;
+    const id = "equinesync.push.device_id";
+    const service = "equinesync-web";
+    const inputClass = "placeholder-equinesync-frost/30";
+    const download = "equinesync-report.csv";''',
+                "backend/new/valid.py": '''"""Historical Equine Sync module description."""
+    # Equine-Sync is a comment.
+    name = "EquineSync"
+    body = "EquineSync &lt;support@equine-sync.com&gt; https://equine-sync.com"
+    metadata = {"equinesync_invoice_id": "test"}
+    logger_name = "equinesync.invoice"
+    ALLOWED_API_HOSTS = {"equinesync-api-app-development.onrender.com"}
+    REFUSED_DB_NAMES = {"equinesync_production", "equinesync", "equinesync_app"}
+    product_id = "com.equinesync.app.basic"
+    filename = "equinesync-report.csv"
+    ''',
+                "frontend/public/new/index.html": '&lt;!-- Equine-Sync historical comment --&gt;&lt;h1&gt;EquineSync&lt;/h1&gt;&lt;a href="https://equine-sync.com"&gt;equine-sync.com&lt;/a&gt;',
+                "frontend/capacitor.config.json": '{"appName":"EquineSync","appId":"com.equinesync.app","server":{"hostname":"www.equine-sync.com"}}',
+            }
+&gt;           self.check_fixture(files)
+
+scripts/tests/test_brand_spelling.py:159: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+scripts/tests/test_brand_spelling.py:32: in check_fixture
+    self.assertEqual(findings, [], messages)
+E   AssertionError: Lists differ: [Finding(file='frontend', line=1, message=[85 chars]23')] != []
+E   
+E   First list contains 1 additional elements.
+E   First extra element 0:
+E   Finding(file='frontend', line=1, message='Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423')
+E   
+E   + []
+E   - [Finding(file='frontend',
+E   -          line=1,
+E   -          message='Babel extraction failed; run npm ci in frontend. '
+E   -                  'node:internal/modules/cjs/loader:1423')] : frontend: Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423</failure></testcase><testcase classname="scripts.tests.test_brand_spelling.BrandGuardMutationTests" name="test_colon_namespaced_machine_keys_pass_but_copy_after_a_colon_does_not" time="0.103"><failure message="AssertionError: False is not true : backend/copy/new_dynamic.py: Python string: 'equinesync'; use EquineSync&#10;backend/copy/new_heading.py: Python string: 'equinesync'; use EquineSync&#10;backend/copy/single_segment.py: Python string: 'equinesync'; use EquineSync&#10;backend/core/new/copy_after_colon.py: Python string: 'equinesync'; use EquineSync&#10;backend/core/new/wrong_case_key.py: Python string: 'Equinesync'; use EquineSync&#10;frontend: Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423">self = &lt;test_brand_spelling.BrandGuardMutationTests testMethod=test_colon_namespaced_machine_keys_pass_but_copy_after_a_colon_does_not&gt;
+
+    def test_colon_namespaced_machine_keys_pass_but_copy_after_a_colon_does_not(self):
+        allowed = {
+            "backend/core/new/keys.py": 'def key(action, operation_id):\n    return f"equinesync:{action}:{operation_id}"\n\nKEY = "equinesync:horseops:draft:v2"\n',
+        }
+        self.check_fixture(allowed)
+        rejected = {
+            "backend/core/new/copy_after_colon.py": 'heading = "equinesync: your barn"\n',
+            "backend/core/new/wrong_case_key.py": 'KEY = "Equinesync:report:v1"\n',
+            # a key-like prefix inside copy is copy (static and interpolated, Python and JavaScript)
+            "backend/copy/new_heading.py": 'heading = "equinesync:your barn is ready"\n',
+            "backend/copy/new_dynamic.py": 'def subject(name):\n    return f"equinesync:{name} is ready"\n',
+            "frontend/src/pages/NewHeading.jsx": 'const heading = "equinesync:your barn is ready"; export const X = () =&gt; &lt;h1&gt;{heading}&lt;/h1&gt;;',
+            "frontend/src/pages/NewDynamic.jsx": 'export const X = ({name}) =&gt; { const heading = `equinesync:${name} is ready`; return &lt;h1&gt;{heading}&lt;/h1&gt;; };',
+            "backend/copy/single_segment.py": 'label = "equinesync:report"\n',
+        }
+&gt;       self.check_fixture(rejected, rejected)
+
+scripts/tests/test_brand_spelling.py:80: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+scripts/tests/test_brand_spelling.py:29: in check_fixture
+    self.assertTrue(any(f.file == name and ("parse failed" in f.message if parse_failure else "use EquineSync" in f.message) for f in findings), messages or f"Missed {name}")
+E   AssertionError: False is not true : backend/copy/new_dynamic.py: Python string: 'equinesync'; use EquineSync
+E   backend/copy/new_heading.py: Python string: 'equinesync'; use EquineSync
+E   backend/copy/single_segment.py: Python string: 'equinesync'; use EquineSync
+E   backend/core/new/copy_after_colon.py: Python string: 'equinesync'; use EquineSync
+E   backend/core/new/wrong_case_key.py: Python string: 'Equinesync'; use EquineSync
+E   frontend: Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423</failure></testcase><testcase classname="scripts.tests.test_brand_spelling.BrandGuardMutationTests" name="test_email_attribute_and_html_entity_mutations_fail" time="0.008" /><testcase classname="scripts.tests.test_brand_spelling.BrandGuardMutationTests" name="test_embedded_html_and_python_string_concatenation" time="0.107"><failure message="AssertionError: False is not true : backend/new/email.py: Python string: 'Equine-Sync'; use EquineSync&#10;frontend: Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423">self = &lt;test_brand_spelling.BrandGuardMutationTests testMethod=test_embedded_html_and_python_string_concatenation&gt;
+
+    def test_embedded_html_and_python_string_concatenation(self):
+        files = {
+            "frontend/src/new/email.js": 'export const copy = "&lt;span&gt;Equine-&lt;/span&gt;&lt;span&gt;Sync&lt;/span&gt;";',
+            "backend/new/email.py": 'body = "Equine" + "-" + "Sync"\n',
+        }
+&gt;       self.check_fixture(files, files)
+
+scripts/tests/test_brand_spelling.py:103: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+scripts/tests/test_brand_spelling.py:29: in check_fixture
+    self.assertTrue(any(f.file == name and ("parse failed" in f.message if parse_failure else "use EquineSync" in f.message) for f in findings), messages or f"Missed {name}")
+E   AssertionError: False is not true : backend/new/email.py: Python string: 'Equine-Sync'; use EquineSync
+E   frontend: Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423</failure></testcase><testcase classname="scripts.tests.test_brand_spelling.BrandGuardMutationTests" name="test_fixture_and_comment_only_sources_do_not_create_false_positives" time="0.008" /><testcase classname="scripts.tests.test_brand_spelling.BrandGuardMutationTests" name="test_new_email_and_export_surfaces_are_discovered" time="0.007" /><testcase classname="scripts.tests.test_brand_spelling.BrandGuardMutationTests" name="test_new_nested_frontend_source_is_discovered_in_all_supported_languages" time="0.079"><failure message="AssertionError: False is not true : frontend: Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423">self = &lt;test_brand_spelling.BrandGuardMutationTests testMethod=test_new_nested_frontend_source_is_discovered_in_all_supported_languages&gt;
+
+    def test_new_nested_frontend_source_is_discovered_in_all_supported_languages(self):
+        files = {
+            "frontend/src/features/brand/new/deep/Unseen.jsx": "export const X = () =&gt; &lt;h1&gt;Equine-Sync&lt;/h1&gt;;",
+            "frontend/src/pages/admin/new/Unseen.tsx": "export const X = (): any =&gt; &lt;h1&gt;Equinesync&lt;/h1&gt;;",
+            "frontend/src/features/newCopy.ts": 'export const heading: string = "EQUINESYNC";',
+            "frontend/src/features/newCopy.js": 'export const heading = `Equine Sync`;',
+        }
+&gt;       self.check_fixture(files, files)
+
+scripts/tests/test_brand_spelling.py:42: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+scripts/tests/test_brand_spelling.py:29: in check_fixture
+    self.assertTrue(any(f.file == name and ("parse failed" in f.message if parse_failure else "use EquineSync" in f.message) for f in findings), messages or f"Missed {name}")
+E   AssertionError: False is not true : frontend: Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423</failure></testcase><testcase classname="scripts.tests.test_brand_spelling.BrandGuardMutationTests" name="test_public_and_native_display_metadata_are_enforced" time="0.010" /><testcase classname="scripts.tests.test_brand_spelling.BrandGuardMutationTests" name="test_source_parse_errors_fail_closed" time="0.088"><failure message="AssertionError: False is not true : backend/new/broken.py: parse failed: invalid syntax (broken.py, line 1)&#10;frontend: Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423">self = &lt;test_brand_spelling.BrandGuardMutationTests testMethod=test_source_parse_errors_fail_closed&gt;
+
+    def test_source_parse_errors_fail_closed(self):
+        files = {"frontend/src/new/Broken.jsx": 'export const Broken = () =&gt; &lt;h1&gt;',
+                 "backend/new/broken.py": 'def broken(:\n'}
+&gt;       findings, _ = self.check_fixture(files, files, parse_failure=True)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+scripts/tests/test_brand_spelling.py:164: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+scripts/tests/test_brand_spelling.py:29: in check_fixture
+    self.assertTrue(any(f.file == name and ("parse failed" in f.message if parse_failure else "use EquineSync" in f.message) for f in findings), messages or f"Missed {name}")
+E   AssertionError: False is not true : backend/new/broken.py: parse failed: invalid syntax (broken.py, line 1)
+E   frontend: Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423</failure></testcase><testcase classname="scripts.tests.test_brand_spelling.BrandGuardMutationTests" name="test_split_wordmarks_and_js_concatenation_are_checked" time="0.107"><failure message="AssertionError: False is not true : frontend: Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423">self = &lt;test_brand_spelling.BrandGuardMutationTests testMethod=test_split_wordmarks_and_js_concatenation_are_checked&gt;
+
+    def test_split_wordmarks_and_js_concatenation_are_checked(self):
+        files = {
+            "frontend/src/new/Split.jsx": 'export const X = () =&gt; &lt;div&gt;&lt;span&gt;Equine-&lt;/span&gt;&lt;span&gt;Sync&lt;/span&gt;&lt;/div&gt;;',
+            "frontend/src/new/Space.jsx": 'export const X = () =&gt; &lt;div&gt;&lt;span&gt;Equine&lt;/span&gt;{" "}&lt;span&gt;Sync&lt;/span&gt;&lt;/div&gt;;',
+            "frontend/src/new/Concat.js": 'export const heading = "Equine" + "-" + "Sync";',
+        }
+&gt;       self.check_fixture(files, files)
+
+scripts/tests/test_brand_spelling.py:55: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+scripts/tests/test_brand_spelling.py:29: in check_fixture
+    self.assertTrue(any(f.file == name and ("parse failed" in f.message if parse_failure else "use EquineSync" in f.message) for f in findings), messages or f"Missed {name}")
+E   AssertionError: False is not true : frontend: Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423</failure></testcase><testcase classname="scripts.tests.test_brand_spelling.BrandGuardMutationTests" name="test_unicode_separators_and_ascii_dot_are_not_a_workaround" time="0.102"><failure message="AssertionError: False is not true : frontend: Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423">self = &lt;test_brand_spelling.BrandGuardMutationTests testMethod=test_unicode_separators_and_ascii_dot_are_not_a_workaround&gt;
+
+    def test_unicode_separators_and_ascii_dot_are_not_a_workaround(self):
+        files = {f"frontend/src/new/Brand{i}.jsx": f'export const X = () =&gt; &lt;h1&gt;{brand}&lt;/h1&gt;;'
+                 for i, brand in enumerate(["Equine\u2011Sync", "Equine\u200bSync", "Equine\u00a0Sync", "Equine.Sync", "equinesync", "EQUINE_SYNC"])}
+&gt;       self.check_fixture(files, files)
+
+scripts/tests/test_brand_spelling.py:47: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+scripts/tests/test_brand_spelling.py:29: in check_fixture
+    self.assertTrue(any(f.file == name and ("parse failed" in f.message if parse_failure else "use EquineSync" in f.message) for f in findings), messages or f"Missed {name}")
+E   AssertionError: False is not true : frontend: Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423</failure></testcase><testcase classname="scripts.tests.test_brand_spelling.BrandGuardMutationTests" name="test_urls_do_not_hide_neighboring_incorrect_copy" time="0.126"><failure message="AssertionError: False is not true : backend/new/address.py: Python string: 'Equine Sync'; use EquineSync&#10;frontend: Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423">self = &lt;test_brand_spelling.BrandGuardMutationTests testMethod=test_urls_do_not_hide_neighboring_incorrect_copy&gt;
+
+    def test_urls_do_not_hide_neighboring_incorrect_copy(self):
+        files = {
+            "frontend/src/new/address.jsx": 'export const X = () =&gt; &lt;p&gt;Equine-Sync https://equine-sync.com support@equine-sync.com&lt;/p&gt;;',
+            "backend/new/address.py": 'body = "Visit https://equine-sync.com for Equine Sync"\n',
+        }
+&gt;       self.check_fixture(files, files)
+
+scripts/tests/test_brand_spelling.py:133: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+scripts/tests/test_brand_spelling.py:29: in check_fixture
+    self.assertTrue(any(f.file == name and ("parse failed" in f.message if parse_failure else "use EquineSync" in f.message) for f in findings), messages or f"Missed {name}")
+E   AssertionError: False is not true : backend/new/address.py: Python string: 'Equine Sync'; use EquineSync
+E   frontend: Babel extraction failed; run npm ci in frontend. node:internal/modules/cjs/loader:1423</failure></testcase></testsuite></testsuites>

@@ -211,10 +211,12 @@ def _recurring_money_fields(obj: dict, *, now_ts: Optional[float] = None) -> dic
                                 scopes were observed on the object: the
                                 subscription-level ``discounts`` (or legacy
                                 ``discount``) and the single item's ``discounts``
-                                always; the expanded customer's ``discount`` only
-                                when the subscription carries no discount of its
-                                own (provider precedence: a customer discount is
-                                inherited, not a fallback); every effective
+                                always; the expanded customer's ``discount``
+                                whenever the subscription carries no
+                                subscription-level discount (provider precedence:
+                                a customer discount is inherited, not a fallback;
+                                an item-level discount together with a customer
+                                discount is unknown); every effective
                                 reference is expanded to a coupon whose
                                 applicability to this price can be decided
                                 (``applies_to.products``), the subscription has
@@ -274,19 +276,24 @@ def _recurring_money_fields(obj: dict, *, now_ts: Optional[float] = None) -> dic
         return unknown("item_discounts_unobserved")
 
     # Provider precedence (R-461-D02): a customer-level discount is inherited
-    # only by a subscription that carries no discount of its own, at the
-    # subscription or item level. A subscription that carries one (whether or
-    # not it applies to this price) does not fall back to the customer's.
-    # Subscription-level and item-level discounts on the same (single) item
-    # stack; that combination is not valued here.
-    if sub_refs or item_refs:
-        if sub_refs and item_refs:
+    # only by a subscription that carries no subscription-level discount of
+    # its own. A subscription that carries one (whether or not it applies to
+    # this price) does not fall back to the customer's. Subscription-level and
+    # item-level discounts on the same (single) item stack; that combination
+    # is not valued here. An item-level discount does not establish that the
+    # customer's discount is ineffective (Codex N-461-D2-01): with an item
+    # discount the customer scope must be observed, and if the customer also
+    # carries a discount the combination is unknown.
+    if sub_refs:
+        if item_refs:
             return unknown("stacked_scopes")
-        effective = [("subscription", r) for r in sub_refs] + [("item", r) for r in item_refs]
+        effective = [("subscription", r) for r in sub_refs]
     else:
         if cust_state == "unobserved":
             return unknown("customer_discounts_unobserved")
-        effective = [("customer", r) for r in cust_refs]
+        if item_refs and cust_refs:
+            return unknown("item_and_customer_unresolved")
+        effective = [("item", r) for r in item_refs] + [("customer", r) for r in cust_refs]
 
     product = price.get("product")
     product_id = product.get("id") if isinstance(product, dict) else (product if isinstance(product, str) else None)

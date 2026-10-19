@@ -1,0 +1,331 @@
+{
+  "eur_past_due_resolved": {
+    "summary": {
+      "contract": "D-06 (accepted with amendments 15 Oct 2026); population per D-01c (18 Oct 2026); R-461 corrections 19 Oct 2026",
+      "label": "Provisional — derived exclusions; classification incomplete",
+      "count_grain": "subscription rows; population classified through each row's billing workspace; zero and unknown counts span all currencies and rows without a currency",
+      "subscriptions_total": 1,
+      "currencies": {
+        "eur": {
+          "active": {
+            "actual_cents": 0,
+            "actual_count": 0,
+            "estimated_cents": 0,
+            "estimated_count": 0
+          },
+          "past_due": {
+            "actual_cents": 12345,
+            "actual_count": 1,
+            "estimated_cents": 0,
+            "estimated_count": 0
+          }
+        }
+      },
+      "zero": {
+        "active": 0,
+        "past_due": 0
+      },
+      "unknown": {
+        "active": 0,
+        "past_due": 0,
+        "reasons": {}
+      },
+      "conditional_label": "value of rows whose population or live mode is unknown, by currency, bucket and basis; never summed into a subtotal",
+      "conditional_value": {},
+      "excluded": {
+        "trialing": 0,
+        "cancelled": 0,
+        "other_status": {},
+        "sandbox": 0,
+        "test_mode": 0,
+        "population": {}
+      },
+      "population": {
+        "included": 1,
+        "excluded": 0,
+        "unknown": 0,
+        "not_evaluated": 0,
+        "unknown_reasons": {}
+      },
+      "live": {
+        "live": 1,
+        "excluded": 0,
+        "unknown": 0
+      }
+    },
+    "kpi_text": "Provisional — derived exclusions; classification incomplete USD active (counted): 0 actual; estimated $0.00 (0, catalog list price, not in the headline). USD past-due (separate): $0.00 actual (0); estimated $0.00 (0). All currencies and rows without a currency (subscription rows): active 0 at zero, 0 unknown ; past-due 0 at zero, 0 unknown. Other currencies, counted separately and never added to USD: EUR: active €0.00 actual (0), est. €0.00 (0); past-due €123.45 actual (1), est. €0.00 (0). Unknown facts (0 across 0 subscriptions): none. Live mode: 1 live, 0 excluded, 0 unknown. Excluded: trialing 0, cancelled 0, other status 0, sandbox 0, test mode 0, population 0. Population coverage (subscription rows, classified through each row&#x27;s billing workspace; not a count of workspaces or customers): 1 billed to a classified customer, 0 excluded, 0 unknown.",
+    "billing": {
+      "active": "USD: 0 actual · est. $0.00 (0, separate). All currencies (subscription rows): 0 zero · 0 unknown",
+      "past_due": "USD: 0 actual · est. $0.00 (0, separate). All currencies (subscription rows): 0 zero · 0 unknown",
+      "coverage": "Excluded: trialing 0, cancelled 0, other status 0, sandbox 0, test mode 0, population 0. Unknown facts: none. Live mode: 1 live, 0 excluded, 0 unknown. Population coverage (subscription rows, classified through each row's billing workspace; not a count of workspaces or customers): 1 billed to a classified customer, 0 excluded, 0 unknown. Other currencies, counted separately and never added to USD: EUR: active 0.00 EUR actual (0), est. 0.00 EUR (0); past-due 123.45 EUR actual (1), est. 0.00 EUR (0)."
+    }
+  },
+  "eur_unknown_discount": {
+    "summary": {
+      "contract": "D-06 (accepted with amendments 15 Oct 2026); population per D-01c (18 Oct 2026); R-461 corrections 19 Oct 2026",
+      "label": "Provisional — derived exclusions; classification incomplete",
+      "count_grain": "subscription rows; population classified through each row's billing workspace; zero and unknown counts span all currencies and rows without a currency",
+      "subscriptions_total": 1,
+      "currencies": {},
+      "zero": {
+        "active": 0,
+        "past_due": 0
+      },
+      "unknown": {
+        "active": 1,
+        "past_due": 0,
+        "reasons": {
+          "discount_unknown": 1
+        }
+      },
+      "conditional_label": "value of rows whose population or live mode is unknown, by currency, bucket and basis; never summed into a subtotal",
+      "conditional_value": {},
+      "excluded": {
+        "trialing": 0,
+        "cancelled": 0,
+        "other_status": {},
+        "sandbox": 0,
+        "test_mode": 0,
+        "population": {}
+      },
+      "population": {
+        "included": 1,
+        "excluded": 0,
+        "unknown": 0,
+        "not_evaluated": 0,
+        "unknown_reasons": {}
+      },
+      "live": {
+        "live": 1,
+        "excluded": 0,
+        "unknown": 0
+      }
+    },
+    "kpi_text": "Provisional — derived exclusions; classification incomplete USD active (counted): 0 actual; estimated $0.00 (0, catalog list price, not in the headline). USD past-due (separate): $0.00 actual (0); estimated $0.00 (0). All currencies and rows without a currency (subscription rows): active 0 at zero, 1 unknown ; past-due 0 at zero, 0 unknown. Unknown facts (1 across 1 subscriptions): discount_unknown 1. Live mode: 1 live, 0 excluded, 0 unknown. Excluded: trialing 0, cancelled 0, other status 0, sandbox 0, test mode 0, population 0. Population coverage (subscription rows, classified through each row&#x27;s billing workspace; not a count of workspaces or customers): 1 billed to a classified customer, 0 excluded, 0 unknown.",
+    "billing": {
+      "active": "USD: 0 actual · est. $0.00 (0, separate). All currencies (subscription rows): 0 zero · 1 unknown",
+      "past_due": "USD: 0 actual · est. $0.00 (0, separate). All currencies (subscription rows): 0 zero · 0 unknown",
+      "coverage": "Excluded: trialing 0, cancelled 0, other status 0, sandbox 0, test mode 0, population 0. Unknown facts: discount_unknown 1. Live mode: 1 live, 0 excluded, 0 unknown. Population coverage (subscription rows, classified through each row's billing workspace; not a count of workspaces or customers): 1 billed to a classified customer, 0 excluded, 0 unknown."
+    }
+  },
+  "currency_missing": {
+    "summary": {
+      "contract": "D-06 (accepted with amendments 15 Oct 2026); population per D-01c (18 Oct 2026); R-461 corrections 19 Oct 2026",
+      "label": "Provisional — derived exclusions; classification incomplete",
+      "count_grain": "subscription rows; population classified through each row's billing workspace; zero and unknown counts span all currencies and rows without a currency",
+      "subscriptions_total": 1,
+      "currencies": {},
+      "zero": {
+        "active": 0,
+        "past_due": 0
+      },
+      "unknown": {
+        "active": 1,
+        "past_due": 0,
+        "reasons": {
+          "currency_missing": 1
+        }
+      },
+      "conditional_label": "value of rows whose population or live mode is unknown, by currency, bucket and basis; never summed into a subtotal",
+      "conditional_value": {},
+      "excluded": {
+        "trialing": 0,
+        "cancelled": 0,
+        "other_status": {},
+        "sandbox": 0,
+        "test_mode": 0,
+        "population": {}
+      },
+      "population": {
+        "included": 1,
+        "excluded": 0,
+        "unknown": 0,
+        "not_evaluated": 0,
+        "unknown_reasons": {}
+      },
+      "live": {
+        "live": 1,
+        "excluded": 0,
+        "unknown": 0
+      }
+    },
+    "kpi_text": "Provisional — derived exclusions; classification incomplete USD active (counted): 0 actual; estimated $0.00 (0, catalog list price, not in the headline). USD past-due (separate): $0.00 actual (0); estimated $0.00 (0). All currencies and rows without a currency (subscription rows): active 0 at zero, 1 unknown ; past-due 0 at zero, 0 unknown. Unknown facts (1 across 1 subscriptions): currency_missing 1. Live mode: 1 live, 0 excluded, 0 unknown. Excluded: trialing 0, cancelled 0, other status 0, sandbox 0, test mode 0, population 0. Population coverage (subscription rows, classified through each row&#x27;s billing workspace; not a count of workspaces or customers): 1 billed to a classified customer, 0 excluded, 0 unknown.",
+    "billing": {
+      "active": "USD: 0 actual · est. $0.00 (0, separate). All currencies (subscription rows): 0 zero · 1 unknown",
+      "past_due": "USD: 0 actual · est. $0.00 (0, separate). All currencies (subscription rows): 0 zero · 0 unknown",
+      "coverage": "Excluded: trialing 0, cancelled 0, other status 0, sandbox 0, test mode 0, population 0. Unknown facts: currency_missing 1. Live mode: 1 live, 0 excluded, 0 unknown. Population coverage (subscription rows, classified through each row's billing workspace; not a count of workspaces or customers): 1 billed to a classified customer, 0 excluded, 0 unknown."
+    }
+  },
+  "eur_explicit_zero": {
+    "summary": {
+      "contract": "D-06 (accepted with amendments 15 Oct 2026); population per D-01c (18 Oct 2026); R-461 corrections 19 Oct 2026",
+      "label": "Provisional — derived exclusions; classification incomplete",
+      "count_grain": "subscription rows; population classified through each row's billing workspace; zero and unknown counts span all currencies and rows without a currency",
+      "subscriptions_total": 1,
+      "currencies": {},
+      "zero": {
+        "active": 1,
+        "past_due": 0
+      },
+      "unknown": {
+        "active": 0,
+        "past_due": 0,
+        "reasons": {}
+      },
+      "conditional_label": "value of rows whose population or live mode is unknown, by currency, bucket and basis; never summed into a subtotal",
+      "conditional_value": {},
+      "excluded": {
+        "trialing": 0,
+        "cancelled": 0,
+        "other_status": {},
+        "sandbox": 0,
+        "test_mode": 0,
+        "population": {}
+      },
+      "population": {
+        "included": 1,
+        "excluded": 0,
+        "unknown": 0,
+        "not_evaluated": 0,
+        "unknown_reasons": {}
+      },
+      "live": {
+        "live": 1,
+        "excluded": 0,
+        "unknown": 0
+      }
+    },
+    "kpi_text": "Provisional — derived exclusions; classification incomplete USD active (counted): 0 actual; estimated $0.00 (0, catalog list price, not in the headline). USD past-due (separate): $0.00 actual (0); estimated $0.00 (0). All currencies and rows without a currency (subscription rows): active 1 at zero, 0 unknown ; past-due 0 at zero, 0 unknown. Unknown facts (0 across 0 subscriptions): none. Live mode: 1 live, 0 excluded, 0 unknown. Excluded: trialing 0, cancelled 0, other status 0, sandbox 0, test mode 0, population 0. Population coverage (subscription rows, classified through each row&#x27;s billing workspace; not a count of workspaces or customers): 1 billed to a classified customer, 0 excluded, 0 unknown.",
+    "billing": {
+      "active": "USD: 0 actual · est. $0.00 (0, separate). All currencies (subscription rows): 1 zero · 0 unknown",
+      "past_due": "USD: 0 actual · est. $0.00 (0, separate). All currencies (subscription rows): 0 zero · 0 unknown",
+      "coverage": "Excluded: trialing 0, cancelled 0, other status 0, sandbox 0, test mode 0, population 0. Unknown facts: none. Live mode: 1 live, 0 excluded, 0 unknown. Population coverage (subscription rows, classified through each row's billing workspace; not a count of workspaces or customers): 1 billed to a classified customer, 0 excluded, 0 unknown."
+    }
+  },
+  "one_workspace_two_subscriptions": {
+    "summary": {
+      "contract": "D-06 (accepted with amendments 15 Oct 2026); population per D-01c (18 Oct 2026); R-461 corrections 19 Oct 2026",
+      "label": "Provisional — derived exclusions; classification incomplete",
+      "count_grain": "subscription rows; population classified through each row's billing workspace; zero and unknown counts span all currencies and rows without a currency",
+      "subscriptions_total": 2,
+      "currencies": {
+        "eur": {
+          "active": {
+            "actual_cents": 12345,
+            "actual_count": 1,
+            "estimated_cents": 0,
+            "estimated_count": 0
+          },
+          "past_due": {
+            "actual_cents": 12345,
+            "actual_count": 1,
+            "estimated_cents": 0,
+            "estimated_count": 0
+          }
+        }
+      },
+      "zero": {
+        "active": 0,
+        "past_due": 0
+      },
+      "unknown": {
+        "active": 0,
+        "past_due": 0,
+        "reasons": {}
+      },
+      "conditional_label": "value of rows whose population or live mode is unknown, by currency, bucket and basis; never summed into a subtotal",
+      "conditional_value": {},
+      "excluded": {
+        "trialing": 0,
+        "cancelled": 0,
+        "other_status": {},
+        "sandbox": 0,
+        "test_mode": 0,
+        "population": {}
+      },
+      "population": {
+        "included": 2,
+        "excluded": 0,
+        "unknown": 0,
+        "not_evaluated": 0,
+        "unknown_reasons": {}
+      },
+      "live": {
+        "live": 2,
+        "excluded": 0,
+        "unknown": 0
+      }
+    },
+    "kpi_text": "Provisional — derived exclusions; classification incomplete USD active (counted): 0 actual; estimated $0.00 (0, catalog list price, not in the headline). USD past-due (separate): $0.00 actual (0); estimated $0.00 (0). All currencies and rows without a currency (subscription rows): active 0 at zero, 0 unknown ; past-due 0 at zero, 0 unknown. Other currencies, counted separately and never added to USD: EUR: active €123.45 actual (1), est. €0.00 (0); past-due €123.45 actual (1), est. €0.00 (0). Unknown facts (0 across 0 subscriptions): none. Live mode: 2 live, 0 excluded, 0 unknown. Excluded: trialing 0, cancelled 0, other status 0, sandbox 0, test mode 0, population 0. Population coverage (subscription rows, classified through each row&#x27;s billing workspace; not a count of workspaces or customers): 2 billed to a classified customer, 0 excluded, 0 unknown.",
+    "billing": {
+      "active": "USD: 0 actual · est. $0.00 (0, separate). All currencies (subscription rows): 0 zero · 0 unknown",
+      "past_due": "USD: 0 actual · est. $0.00 (0, separate). All currencies (subscription rows): 0 zero · 0 unknown",
+      "coverage": "Excluded: trialing 0, cancelled 0, other status 0, sandbox 0, test mode 0, population 0. Unknown facts: none. Live mode: 2 live, 0 excluded, 0 unknown. Population coverage (subscription rows, classified through each row's billing workspace; not a count of workspaces or customers): 2 billed to a classified customer, 0 excluded, 0 unknown. Other currencies, counted separately and never added to USD: EUR: active 123.45 EUR actual (1), est. 0.00 EUR (0); past-due 123.45 EUR actual (1), est. 0.00 EUR (0)."
+    }
+  },
+  "eur_conditional_past_due": {
+    "summary": {
+      "contract": "D-06 (accepted with amendments 15 Oct 2026); population per D-01c (18 Oct 2026); R-461 corrections 19 Oct 2026",
+      "label": "Provisional — derived exclusions; classification incomplete",
+      "count_grain": "subscription rows; population classified through each row's billing workspace; zero and unknown counts span all currencies and rows without a currency",
+      "subscriptions_total": 1,
+      "currencies": {},
+      "zero": {
+        "active": 0,
+        "past_due": 0
+      },
+      "unknown": {
+        "active": 0,
+        "past_due": 1,
+        "reasons": {
+          "population_no_evidence": 1
+        }
+      },
+      "conditional_label": "value of rows whose population or live mode is unknown, by currency, bucket and basis; never summed into a subtotal",
+      "conditional_value": {
+        "eur": {
+          "active": {
+            "actual_cents": 0,
+            "actual_count": 0,
+            "estimated_cents": 0,
+            "estimated_count": 0
+          },
+          "past_due": {
+            "actual_cents": 12345,
+            "actual_count": 1,
+            "estimated_cents": 0,
+            "estimated_count": 0
+          }
+        }
+      },
+      "excluded": {
+        "trialing": 0,
+        "cancelled": 0,
+        "other_status": {},
+        "sandbox": 0,
+        "test_mode": 0,
+        "population": {}
+      },
+      "population": {
+        "included": 0,
+        "excluded": 0,
+        "unknown": 1,
+        "not_evaluated": 0,
+        "unknown_reasons": {
+          "no_evidence": 1
+        }
+      },
+      "live": {
+        "live": 1,
+        "excluded": 0,
+        "unknown": 0
+      }
+    },
+    "kpi_text": "Provisional — derived exclusions; classification incomplete USD active (counted): 0 actual; estimated $0.00 (0, catalog list price, not in the headline). USD past-due (separate): $0.00 actual (0); estimated $0.00 (0). All currencies and rows without a currency (subscription rows): active 0 at zero, 0 unknown ; past-due 0 at zero, 1 unknown. Unknown facts (1 across 1 subscriptions): population_no_evidence 1. Live mode: 1 live, 0 excluded, 0 unknown. Not counted (population or live mode unknown), value of rows whose population or live mode is unknown, by currency, bucket and basis; never summed into a subtotal: EUR: active €0.00 actual (0), est. €0.00 (0); past-due €123.45 actual (1), est. €0.00 (0). Excluded: trialing 0, cancelled 0, other status 0, sandbox 0, test mode 0, population 0. Population coverage (subscription rows, classified through each row&#x27;s billing workspace; not a count of workspaces or customers): 0 billed to a classified customer, 0 excluded, 1 unknown (no_evidence 1).",
+    "billing": {
+      "active": "USD: 0 actual · est. $0.00 (0, separate). All currencies (subscription rows): 0 zero · 0 unknown",
+      "past_due": "USD: 0 actual · est. $0.00 (0, separate). All currencies (subscription rows): 0 zero · 1 unknown",
+      "coverage": "Excluded: trialing 0, cancelled 0, other status 0, sandbox 0, test mode 0, population 0. Unknown facts: population_no_evidence 1. Live mode: 1 live, 0 excluded, 0 unknown. Population coverage (subscription rows, classified through each row's billing workspace; not a count of workspaces or customers): 0 billed to a classified customer, 0 excluded, 1 unknown (no_evidence 1). Not counted (population or live mode unknown), value of rows whose population or live mode is unknown, by currency, bucket and basis; never summed into a subtotal: EUR: active 0.00 EUR actual (0), est. 0.00 EUR (0); past-due 123.45 EUR actual (1), est. 0.00 EUR (0)."
+    }
+  }
+}

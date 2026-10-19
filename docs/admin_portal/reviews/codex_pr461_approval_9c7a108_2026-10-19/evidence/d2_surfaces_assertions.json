@@ -1,0 +1,8 @@
+{
+  "eur_past_due_resolved": "passed",
+  "eur_unknown_discount": "passed",
+  "currency_missing": "passed",
+  "eur_explicit_zero": "passed",
+  "one_workspace_two_subscriptions": "passed",
+  "eur_conditional_past_due": "passed"
+}
