@@ -152,7 +152,9 @@ function ReplyEditor({ root, binding, readCurrent, canReply, onCompleted, comple
     {draft.form.attachment_ids.length > 0 && <p role="status">This saved reply includes retained files. Keep this draft; file review is not available in this form yet.</p>}
     <label className="block">Your reply<textarea className="block w-full rounded-lg border p-3 mt-2 text-[color:var(--es-text)] bg-white" rows={5} maxLength={4000} value={draft.form.body}
       disabled={draft.busy || draft.pending || !canReply || !draft.recovery.ready} onChange={e => draft.setForm(old => ({ ...old, body: e.target.value }))} /></label>
-    {draft.pending ? <><p role="status">The original action needs confirmation. Checking it will not send another reply.</p><button type="button" className="btn-secondary min-h-11" disabled={draft.busy} onClick={draft.check}>Check original reply</button></> : canReply && <button className="btn-primary min-h-11" disabled={draft.busy || !draft.recovery.ready || !draft.form.body.trim() || draft.form.attachment_ids.length > 0 || draft.recorded}>{draft.busy ? "Saving reply…" : "Send reply"}</button>}
+    {draft.pending ? <>
+      {draft.preparation === "prepared" ? <><p role="status">No dispatch recorded in this verified journal. Your original prepared reply is retained.</p><button type="button" className="btn-primary min-h-11" disabled={draft.busy || !canReply || !draft.recovery.ready} onClick={draft.submit}>Send prepared reply</button></> : <p role="status">The original action needs confirmation. Checking it will not send another reply.</p>}
+      <button type="button" className="btn-secondary min-h-11" disabled={draft.busy} onClick={draft.check}>Check original reply</button></> : canReply && <button className="btn-primary min-h-11" disabled={draft.busy || !draft.recovery.ready || !draft.form.body.trim() || draft.form.attachment_ids.length > 0 || draft.recorded}>{draft.busy ? "Saving reply…" : "Send reply"}</button>}
     <p className="text-sm">Your text is privately recoverable. Restoring a draft does not send it. Sending records a reply here; it does not confirm delivery or acknowledgment.</p>
   </form>;
 }

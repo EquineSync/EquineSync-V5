@@ -62,7 +62,7 @@ export const createDraftJournal = (indexedDB = globalThis.indexedDB) => {
   return {
     draftIds: () => transaction("readonly", (store, done) => {
       const req = store.getAll();
-      req.onsuccess = () => done([...new Set(req.result.map((r) => r.draft_id))]);
+      req.onsuccess = () => done([...new Set(req.result.map((r) => r.draft_id || r.control_for_draft_id).filter((id) => typeof id === "string" && id))]);
     }),
     removeDiscarded: (receipt) => transaction("readwrite", (store, done) => {
       let removed = 0;
@@ -112,6 +112,29 @@ export const createDraftJournal = (indexedDB = globalThis.indexedDB) => {
           remaining -= 1; if (!remaining) finish();
         };
       }
+    }),
+    // Participant dispatch controls are encrypted side records in the same
+    // store, not raw input or domain completion receipts. Generic input
+    // archive/discard paths cannot prune their history.
+    participantControls: (draftId) => transaction("readonly", (store, done) => {
+      const req = store.getAll();
+      req.onsuccess = () => done(req.result.filter((r) => r.control_for_draft_id === draftId));
+    }),
+    createParticipantOrigin: (origin, head) => transaction("readwrite", (store, done) => {
+      const req = store.getAll();
+      req.onsuccess = () => {
+        if (req.result.some((r) => r.control_for_draft_id === origin.control_for_draft_id)) { done(false); return; }
+        store.put(origin); store.put(head); done(true);
+      };
+    }),
+    admitParticipantDispatch: (origin, head, dispatch, nextHead) => transaction("readwrite", (store, done) => {
+      const req = store.getAll();
+      req.onsuccess = () => {
+        const records = req.result.filter((r) => r.control_for_draft_id === origin.control_for_draft_id);
+        const same = (a,b) => a && b && a.id === b.id && a.write_id === b.write_id && a.revision === b.revision && sameCiphertext(a,b);
+        if (records.length !== 2 || !same(records.find(r => r.id === origin.id),origin) || !same(records.find(r => r.id === head.id),head) || records.some(r => r.id === dispatch.id)) { done(false); return; }
+        store.put(dispatch); store.put(nextHead); done(true);
+      };
     }),
     remove: (id) => transaction("readwrite", (store) => store.delete(id)),
     finish: (draftId, record) => transaction("readwrite", (store) => store.put({ ...record, id: `${draftId}:completed:${record.write_id}`, draft_id: draftId, completed: true, record_id: record.id })),
