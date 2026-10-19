@@ -37,7 +37,9 @@ Acceptance evidence (minimum):
     opaque references); before / after evidence; a lost acknowledgement is
     uncertain and reconciled; concurrent writes do not interleave; the active
     facility-manager, facility-context and disabled-facility checks are pinned
-    and a platform role is refused.
+    and a platform role alone, without the required facility-manager
+    authority, is refused (a valid facility manager who also holds a platform
+    role is not denied for holding it).
 
 Not implied: completion of ADM-005 or of this route's audit by the existence of
   this packet; any new role permission; live execution of the action; packet

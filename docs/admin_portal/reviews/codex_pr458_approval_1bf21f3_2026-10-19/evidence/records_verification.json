@@ -1,0 +1,30 @@
+{
+  "head": "1bf21f315d3119eee8a512bfa3a4b1b59ff371d0",
+  "base": "f2e898ffd6ba99a8ef45273b8f9bcc2cf5a8e6a0",
+  "changed_files": 25,
+  "authored_files": 10,
+  "runtime_diff_empty": true,
+  "prior_merge_tree_equal": true,
+  "backlog_rows": 54,
+  "gate_membership_valid": true,
+  "backlog_delta_cells": {
+    "ADM-005": [
+      "status"
+    ],
+    "ADM-021": [
+      "status"
+    ]
+  },
+  "backlog_crlf_preserved": true,
+  "gate_register_unchanged": true,
+  "previous_decisions_unchanged": true,
+  "decision_pack_checksums": 9,
+  "stored_approval_checksums": 14,
+  "stored_approval_members": 15,
+  "resident_pack_byte_identical": true,
+  "delivered_zip_status": "iCloud dataless placeholder; byte comparison not completed",
+  "out_of_hours_quote_exact_in_decision_log_and_runbook": true,
+  "backlog_paraphrases_rule_and_references_verbatim_decision": true,
+  "authored_whitespace_clean": true,
+  "authored_conflict_markers_absent": true
+}
