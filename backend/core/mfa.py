@@ -12,10 +12,13 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import logging
 import secrets
 import struct
 import time
 from typing import List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 STEP_SECONDS = 30
 DIGITS = 6
@@ -135,8 +138,12 @@ async def restore_recovery(users, user_id: str, code: str, *, enrolled_at: Optio
         res = await users.update_one(_generation_query(user_id, enrolled_at, secret),
                                      {"$addToSet": {"mfa_recovery_hashes": h}})
     except Exception:
+        logger.exception("mfa.restore_recovery: could not give a claimed code back (user %s)", user_id)
         return False
-    return int(getattr(res, "modified_count", 0) or 0) == 1
+    restored = int(getattr(res, "modified_count", 0) or 0) == 1
+    if not restored:
+        logger.warning("mfa.restore_recovery: a claimed code was not restored (user %s; generation changed or already present)", user_id)
+    return restored
 
 
 def otpauth_qr_svg(uri: str) -> str:

@@ -472,4 +472,60 @@ nine fixed on the branch, one declined:
     the central path check in enforce) are kept on purpose: R-465-01 asked for
     the handler gate before any effect and for alias / shared-entry coverage,
     which the central check provides; the source guard holds both in line.
+
+Second substitute round (20 Oct 2026; Codex still unavailable). Two review
+agents with fresh context (a correctness reviewer and a silent-failure
+hunter) read the HR delta `3ce5645..3117bc3` with the design, not the
+builder's conclusions. Their findings and dispositions (AR-):
+  AR-1 FIXED (both reviewers; structural): the reset's guarantee rested on
+    comparing clocks across hosts (the API host stamps auth_time and refresh
+    created_at; the barrier came from the database server; HR-1 had only
+    swapped the operator's laptop for the database clock), and a replaced
+    authenticator left every other session alive. Now every session row
+    records the account's session_version and the factor generation
+    (mfa_generation) at sign-in, and every refresh token records the
+    session_version; `evaluate` refuses an older-version row (revoked,
+    session_version) or a row proven with a superseded factor (revoked,
+    factor_replaced); `consume_refresh_token` refuses an older-version
+    refresh token (a row issued before the field existed is not judged; its
+    next rotation writes the current version). The reset's cleanup and its
+    verification are scoped by version, not by time; the time barrier stays
+    as a second guard and its docstring now says what it is. `mfa_confirm`
+    on a replacement (`privileged_session.factor_replaced`) moves the
+    replacing session to the new generation and ends every other session
+    and every other refresh token of the account. PD-25, PD-26.
+  AR-2 FIXED: the reset's audit row has the shape core/audit.build_entry
+    writes (ts, actor_email, barn_id, ip, request_id), so the portal viewer
+    sorts and filters it; clock_source and the barrier are in its metadata;
+    PD-13.
+  AR-3 FIXED: a resume requires the same --operator and --ticket as the
+    recorded operation (exit 7 otherwise, printing whose it is), so a new
+    loss is never folded into an old operation's audit row; the RESUME and
+    DONE lines name the operator, ticket, reason, clock source, and how many
+    post-reset sign-ins were deliberately left open; PD-22b (c).
+  AR-4 FIXED: an unexpected exception after the factor write is recorded on
+    the operation (state incomplete, last_error) and exits 6 like any other
+    failure, never a bare traceback; a failed "refused" marker returns 6
+    with a warning instead of leaving a resumable row; marker failures are
+    printed; a server reply without a clock warns like a failed read.
+  AR-5 FIXED: a recovery code claimed for a step-up that then fails for any
+    reason (not only an HTTP refusal) is given back, the outcome is audited
+    (auth.mfa.step_up_failure with recovery_code_restored), and an
+    unrestored code is named in the 403; a failed restore is logged; the
+    sign-in path restores and audits likewise when the session cannot be
+    issued after the claim; the disable path audits its unknown-claim 503.
+  AR-6 FIXED: state_at_sign_in applies the session barrier, so a sign-in
+    response never says ok for a session the verdict would revoke.
+  AR-7 FIXED: PD-18 strips comments and docstrings (tokenizer) and requires
+    the step-up call to precede the handler's first await; /api/seed is the
+    named exemption (it resolves credentials and audits the attempt first;
+    run_seed is its only effect). PD-22 (f) is labelled as the sequential
+    case it is.
+  AR-8 FIXED: MfaCard words a failure by what happened (no response: the
+    code may already have been spent, check the count; 5xx: try again; only
+    401 / 422 say "did not match"), keeps the card and the once-shown codes
+    on screen when a status reload fails, and explains a code that expired
+    while the step-up ran; MfaCard.test.jsx.
+  AR-9 NOTED (first reviewer, cosmetic): the disable flow shows the step-up
+    form and then the disable form; unchanged.
 ```

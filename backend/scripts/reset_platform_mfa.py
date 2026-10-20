@@ -8,28 +8,35 @@ What an --apply run does, as one durable operation on the named account:
      id, the operator, reason, ticket and the BEFORE facts; never a secret);
   1. clears the second factor (secret, pending secret, recovery-code hashes,
      remembered devices) and, in the same acknowledged write, bumps the
-     account's session_version (every access token is refused on its next
-     request) and stamps ``session_barrier_at`` with the DATABASE SERVER's
-     clock (the clock that stamped every session and refresh row; the
-     operator's machine may be skewed): from that instant every
-     sign-in that began earlier is refused by the privileged-session verdict
-     and every refresh token issued earlier is refused by /auth/refresh,
-     whether or not the per-row revocations below ever land;
-  2. revokes every refresh token and every privileged session of the account
-     that existed at the barrier (a sign-in made after it is a legitimate new
-     session and is left alone, so a re-run days later does not end it);
+     account's session_version. Every session row and every refresh token
+     records the session_version it was issued under, so from this write on
+     the privileged-session verdict refuses every older session and
+     /auth/refresh refuses every older refresh token, without comparing any
+     clock, whether or not the per-row revocations below ever land. The same
+     write stamps ``session_barrier_at`` from the database server's clock as
+     a second, time-based guard (the API host stamps the rows; a residual
+     skew between the two hosts only affects this second guard, never the
+     version guard);
+  2. revokes every refresh token and every privileged session issued under
+     the old session_version (a sign-in made after the reset carries the new
+     version and is left alone, so a re-run days later does not end it);
   3. writes one audit row (action="auth.mfa.reset_by_operator", id derived
      from the operation id, so a re-run cannot duplicate it);
   4. reads every outcome back and reports DONE only when all of them hold.
 
 Any step that fails, or whose acknowledgement is lost, leaves the operation
-recorded as incomplete and exits 6 with INCOMPLETE. Re-running the same
-command resumes it: a write that landed without its acknowledgement is
-recognised by the operation id it carries, not repeated, and nothing is
-treated as "not written" on the strength of one failed call. Exit codes:
+recorded as incomplete and exits 6 with INCOMPLETE (an unexpected error is
+caught the same way: the op row records it and the script never dies with a
+bare traceback after the factor write). Re-running the same command, with
+the SAME --operator and --ticket, resumes it: a write that landed without
+its acknowledgement is recognised by the operation id it carries, not
+repeated, and nothing is treated as "not written" on the strength of one
+failed call. A different operator or ticket is refused (exit 7) so a new
+loss is never silently folded into an old operation's audit row. Exit codes:
 0 done or dry run; 2 unknown email; 3 not a platform-role account; 4 the
 factor is not on and no incomplete operation exists; 5 the account changed
-under the write (nothing written); 6 incomplete, re-run to finish.
+under the write (nothing written); 6 incomplete, re-run to finish; 7 an
+incomplete operation exists under another operator or ticket.
 
 After it, the account signs in with its password, is refused by every
 privileged gate with "MFA enrolment required", enrols from the admin shell
@@ -70,7 +77,7 @@ BARRIER_FIELD = "session_barrier_at"
 OPERATION_FIELD = "mfa_reset_operation_id"
 PLATFORM_ROLES = ("super_admin", "platform_admin", "support_admin", "billing_admin", "read_only_auditor")
 STEPS = ("factor_cleared", "refresh_revoked", "sessions_revoked", "audit_written")
-EXIT_DONE, EXIT_UNKNOWN, EXIT_NOT_PLATFORM, EXIT_NOT_ENABLED, EXIT_CHANGED, EXIT_INCOMPLETE = 0, 2, 3, 4, 5, 6
+EXIT_DONE, EXIT_UNKNOWN, EXIT_NOT_PLATFORM, EXIT_NOT_ENABLED, EXIT_CHANGED, EXIT_INCOMPLETE, EXIT_MISMATCH = 0, 2, 3, 4, 5, 6, 7
 
 
 class Incomplete(Exception):
@@ -131,8 +138,11 @@ async def _server_now_iso(db, out) -> tuple:
             if local.tzinfo is None:
                 local = local.replace(tzinfo=timezone.utc)
             return local.astimezone(timezone.utc).isoformat(), "server"
+        out("WARNING: the server answered without a clock; the time-based guard uses the local clock "
+            "(the session_version guard does not depend on any clock)")
     except Exception as exc:
-        out(f"WARNING: could not read the server clock ({type(exc).__name__}); using the local clock")
+        out(f"WARNING: could not read the server clock ({type(exc).__name__}); the time-based guard uses the local clock "
+            "(the session_version guard does not depend on any clock)")
     return _now_iso(), "local"
 
 
@@ -163,7 +173,13 @@ async def run(db, args, *, out=print) -> int:
     stamp, clock_source = await _server_now_iso(db, out)
     if pending:
         op = pending
-        out(f"RESUME: operation {op['id']} (recorded {op.get('created_at')}, state {op.get('state')})")
+        if (op.get("operator"), op.get("ticket")) != (args.operator, args.ticket):
+            out(f"REFUSED: operation {op['id']} is incomplete and belongs to operator {op.get('operator')!r} under ticket "
+                f"{op.get('ticket')!r} (reason: {op.get('reason')!r}, recorded {op.get('created_at')}). Re-run with that "
+                "operator and ticket to finish it; a new loss gets its own operation only once this one is complete.")
+            return EXIT_MISMATCH
+        out(f"RESUME: operation {op['id']} by {op.get('operator')} under {op.get('ticket')} (reason: {op.get('reason')!r}; "
+            f"recorded {op.get('created_at')}, state {op.get('state')})")
     else:
         op = {
             "id": f"mfareset_{uuid.uuid4().hex[:12]}", "user_id": user["id"], "email": email,
@@ -186,8 +202,8 @@ async def run(db, args, *, out=print) -> int:
         try:
             await db[OPERATIONS].update_one({"id": op_id}, {"$set": {f"steps.{step}": steps[step], "state": "applied",
                                                                      "updated_at": steps[step]}})
-        except Exception:  # the step itself is confirmed; the marker is re-derived on a re-run
-            pass
+        except Exception as exc:  # the step itself is confirmed; a re-run re-checks it
+            out(f"WARNING: step {step} is confirmed but its marker was not recorded ({type(exc).__name__}); a re-run re-checks it")
         out(f"STEP: {step}")
 
     async def user_row() -> Dict[str, Any]:
@@ -216,15 +232,24 @@ async def run(db, args, *, out=print) -> int:
                     try:
                         await db[OPERATIONS].update_one({"id": op_id}, {"$set": {"state": "refused", "updated_at": _now_iso(),
                                                                                "last_error": "account changed under the write"}})
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        out(f"WARNING: could not mark operation {op_id} refused ({type(exc).__name__}); the next run would "
+                            "resume it. Nothing was written to the account.")
+                        return EXIT_INCOMPLETE
                     out("REFUSED: the account changed under us (role or state); nothing written")
                     return EXIT_CHANGED
                 raise Incomplete("factor_cleared not confirmed")
             await mark("factor_cleared")
-        barrier = (await user_row()).get(BARRIER_FIELD) or stamp
-        old_refresh = {"user_id": user["id"], "revoked": False, "created_at": {"$lte": barrier}}
-        old_sessions = {"user_id": user["id"], "revoked_at": None, "auth_time": {"$lte": barrier}}
+        row = await user_row()
+        barrier = row.get(BARRIER_FIELD) or stamp
+        version = int(row.get("session_version") or 0)
+        # Everything issued under an older session_version (or before the field
+        # existed) is this reset's to end; what carries the new version was signed
+        # in after the reset and stays. No clock is involved in this scoping.
+        older = {"$or": [{"session_version": {"$lt": version}}, {"session_version": {"$exists": False}}, {"session_version": None}]}
+        old_refresh = {"user_id": user["id"], "revoked": False, **older}
+        old_sessions = {"user_id": user["id"], "revoked_at": None, **older}
+        newer = {"session_version": {"$gte": version}}
 
         # 2. refresh tokens issued at or before the barrier (it already refuses them; this is the cleanup)
         if not steps.get("refresh_revoked"):
@@ -249,12 +274,17 @@ async def run(db, args, *, out=print) -> int:
         # 4. one audit row, keyed by the operation (a re-run replaces, never duplicates)
         after = facts(await user_row())
         if not steps.get("audit_written"):
+            written_at = _now_iso()
             row = {
-                "id": audit_id(op_id), "action": AUDIT_ACTION, "actor_user_id": None, "actor_role": "operator",
-                "operator": op["operator"], "resource_type": "user", "resource_id": user["id"],
-                "outcome": "success", "status_code": 200, "timestamp": _now_iso(),
+                # The shape core/audit.build_entry writes (the portal viewer projects,
+                # filters and sorts on ``ts``), with the operator in place of an actor.
+                "id": audit_id(op_id), "ts": written_at, "timestamp": written_at, "action": AUDIT_ACTION,
+                "actor_user_id": None, "actor_email": None, "actor_role": "operator", "operator": op["operator"],
+                "barn_id": None, "ip": None, "request_id": None,
+                "resource_type": "user", "resource_id": user["id"], "outcome": "success", "status_code": 200,
                 "metadata": {"reason": op["reason"], "ticket": op["ticket"], "operation_id": op_id,
                              "before": op.get("before") or before, "after": after, "sessions_ended": True,
+                             "clock_source": op.get("clock_source", clock_source), "barrier": barrier,
                              "script": "backend/scripts/reset_platform_mfa.py"},
             }
             try:
@@ -272,7 +302,7 @@ async def run(db, args, *, out=print) -> int:
         problems = []
         if not row.get(BARRIER_FIELD) or row.get(OPERATION_FIELD) != op_id:
             problems.append("factor")
-        elif row.get("mfa_enabled") and not row.get("mfa_enrolled_at", "") > barrier:
+        elif row.get("mfa_enabled") and not (row.get("mfa_enrolled_at") or "") > barrier:
             problems.append("factor")
         if await db.refresh_tokens.count_documents(old_refresh):
             problems.append("refresh_tokens")
@@ -282,23 +312,36 @@ async def run(db, args, *, out=print) -> int:
             problems.append("audit")
         if problems:
             raise Incomplete("verification failed: " + ", ".join(problems))
+        # What this reset deliberately left alone: sign-ins made after it. Printed so
+        # a survivor is seen, never assumed to be legitimate.
+        open_new = await db.privileged_sessions.count_documents({"user_id": user["id"], "revoked_at": None, **newer})
+        live_new = await db.refresh_tokens.count_documents({"user_id": user["id"], "revoked": False, **newer})
         done_at = _now_iso()
         await db[OPERATIONS].update_one({"id": op_id}, {"$set": {"state": "completed", "after": after,
                                                                  "completed_at": done_at, "updated_at": done_at}})
         out("AFTER:  " + repr(after))
-        out(f"DONE: operation {op_id}; second factor cleared, every session ended (barrier {row.get(BARRIER_FIELD)}), "
-            "audit row written and verified. The account must sign in and enrol again.")
+        resumed = " (resumed)" if pending else ""
+        out(f"DONE{resumed}: operation {op_id}; second factor cleared at the reset, every session and refresh token issued under "
+            f"session_version < {version} ended (barrier {barrier}, clock {op.get('clock_source', clock_source)}), audit row written "
+            f"and verified. Sign-ins made after the reset: {open_new} open session(s), {live_new} live refresh token(s). "
+            + ("The account has since enrolled a new factor." if row.get("mfa_enabled") else "The account must sign in and enrol again."))
         return EXIT_DONE
     except Incomplete as exc:
-        try:
-            await db[OPERATIONS].update_one({"id": op_id}, {"$set": {"state": "incomplete", "last_error": str(exc)[:200],
-                                                                     "updated_at": _now_iso()}})
-        except Exception:
-            pass
-        out(f"INCOMPLETE ({exc}): operation {op_id} is recorded; re-run the same command with --apply to finish it. "
-            "Nothing already confirmed is repeated. Old sign-ins are already refused by the session barrier once the "
-            "factor write landed.")
-        return EXIT_INCOMPLETE
+        return await _incomplete(db, op_id, str(exc), out)
+    except Exception as exc:  # never a bare traceback after the factor write: record, explain, exit 6
+        return await _incomplete(db, op_id, f"{type(exc).__name__}: {exc}", out)
+
+
+async def _incomplete(db, op_id: str, error: str, out) -> int:
+    try:
+        await db[OPERATIONS].update_one({"id": op_id}, {"$set": {"state": "incomplete", "last_error": error[:200],
+                                                                 "updated_at": _now_iso()}})
+    except Exception as exc:
+        out(f"WARNING: could not record the error on operation {op_id} ({type(exc).__name__}); the row keeps its last state")
+    out(f"INCOMPLETE ({error[:200]}): operation {op_id} is recorded; re-run the same command (same operator and ticket) with "
+        "--apply to finish it. Nothing already confirmed is repeated. Older sign-ins are already refused by the "
+        "session_version guard once the factor write landed.")
+    return EXIT_INCOMPLETE
 
 
 def main(argv=None, *, db=None, out=print) -> int:

@@ -48,6 +48,13 @@ PD-22  (R-465-04) the operator reset is a durable, resumable operation with a
 PD-23  (R-465-07) the documented launcher works from the backend directory
 PD-24  (R-465-06) the verdict header is exposed cross-origin; sign-in
        responses carry the session state
+PD-25  replacing the authenticator ends every other session and refresh
+       token of the account (a session proven with the old factor never
+       outlives it); the replacing session keeps its privilege
+PD-26  the version guard needs no clock: after a reset, a session row and a
+       refresh token stamped with a time AFTER the barrier but issued under
+       the old session_version are refused; the reset's cleanup is scoped by
+       version, not by time
 """
 from __future__ import annotations
 
@@ -530,8 +537,12 @@ def test_pd13_the_operator_reset_script_refuses_the_wrong_account_dry_runs_then_
     assert audit[0]["metadata"]["before"]["recovery_codes_left"] == 8 and audit[0]["metadata"]["after"]["mfa_enabled"] is False
     op = db.platform_mfa_resets.find_one({"user_id": founder["id"]})
     assert op["state"] == "completed" and all(op["steps"].get(step) for step in reset_script.STEPS)
-    assert op["clock_source"] == "server", "the barrier is stamped from the database server's clock, not the operator's"
+    assert op["clock_source"] == "server", "the time-based guard is stamped from the database server's clock, not the operator's"
     assert row[ps.BARRIER_FIELD] == op["created_at"]
+    # The audit row has the shape core/audit.build_entry writes (the portal viewer sorts and filters on ts).
+    assert audit[0]["ts"] and audit[0]["ts"] == audit[0]["timestamp"] and audit[0]["actor_email"] is None and audit[0]["barn_id"] is None
+    assert audit[0]["metadata"]["clock_source"] == "server" and audit[0]["metadata"]["barrier"] == row[ps.BARRIER_FIELD]
+    assert "DONE: " in "\n".join(out) and "0 open session(s), 0 live refresh token(s)" in "\n".join(out)
     assert audit[0]["id"] == reset_script.audit_id(op["id"])
     text = "\n".join(out) + repr(audit) + repr(op)
     assert secret not in text and not any(code in text for code in codes)
@@ -623,18 +634,40 @@ def _mounted_sources():
     return out
 
 
+def _strip_comments(body: str) -> str:
+    """Code only: docstrings and full-line / trailing # comments removed, so a
+    guard never matches a mention. Strings are left alone except docstrings."""
+    import io
+    import textwrap
+    import tokenize
+    out = []
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(textwrap.dedent(body)).readline):
+            if tok.type == tokenize.COMMENT:
+                continue
+            if tok.type == tokenize.STRING and tok.string.startswith(('"""', "\'\'\'")):
+                continue
+            out.append(tok.string if tok.type not in (tokenize.NEWLINE, tokenize.NL, tokenize.INDENT, tokenize.DEDENT) else " ")
+        return " ".join(out)
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        # A fragment the tokenizer cannot finish: strip docstrings and comment lines textually.
+        body = re.sub(r'"""[\s\S]*?"""', '', body)
+        return re.sub(r"(?m)(^\s*#.*$|\s+#.*$)", "", body)
+
+
 def _handler_body(src: dict, method: str, route: str):
     """The source of the one handler whose decorator names `route` (full
-    mounted path minus /api, or the suffix a prefixed router declares)."""
+    mounted path minus /api, or the suffix a prefixed router declares), cut
+    at the next decorator or top-level statement."""
     parts = route.split("/")
     for cut in range(1, len(parts)):
         suffix = "/" + "/".join(parts[cut:])
         hits = []
         for path, text in src.items():
             for m in re.finditer(r'@router\.' + method.lower() + r'\("' + re.escape(suffix) + r'"', text):
-                nxt = re.search(r"\n    @router\.|\n    router\.|\n\S", text[m.end():])
+                nxt = re.search(r"\n    @router\.|\n    router\.|\n    @|\n\S", text[m.end():])
                 end = m.end() + (nxt.start() if nxt else 3000)
-                hits.append((path.name, text[m.start():end]))
+                hits.append((path.name, _strip_comments(text[m.start():end])))
         if hits:
             return suffix, hits
     return None, []
@@ -668,8 +701,12 @@ def test_pd18_every_platform_gate_enforces_the_session_and_every_sensitive_actio
     body = enforce_src[enforce_src.index("def enforce("):enforce_src.index("def ok(")]
     assert 'step_up_needed' in body and '_refuse("step_up_required"' in body
     # Every inventory route (canonical and apply-only) has exactly one handler,
-    # and that handler enforces the step-up itself, before any effect.
-    missing, ambiguous = [], []
+    # and that handler calls enforce_step_up in code (not in a comment) before
+    # its first await, i.e. before any read or write it could perform. The seed
+    # route is the named exception: it resolves its optional credentials and
+    # audits the attempt first, and run_seed is its only effect.
+    first_effect_exempt = {"/api/seed": "resolves credentials and audits the attempt before the gate; run_seed is the only effect"}
+    missing, late, ambiguous = [], [], []
     for method, path in sorted(ps.STEP_UP_ACTIONS | ps.STEP_UP_ON_APPLY_ACTIONS):
         if path in ps.STEP_UP_ALIASES:
             continue
@@ -677,10 +714,19 @@ def test_pd18_every_platform_gate_enforces_the_session_and_every_sensitive_actio
         if len(hits) != 1:
             ambiguous.append(f"{method} {path} -> {[h[0] for h in hits]}")
             continue
-        if "enforce_step_up(user)" not in hits[0][1]:
+        body = hits[0][1]  # token-joined: spacing inside calls is not significant
+        gate = re.search(r"enforce_step_up\s*\(\s*user\s*\)", body)
+        if gate is None:
             missing.append(f"{method} {path} ({hits[0][0]})")
+            continue
+        at = gate.start()
+        awaited = re.search(r"\bawait\b", body)
+        first_await = awaited.start() if awaited else -1
+        if path not in first_effect_exempt and 0 <= first_await < at:
+            late.append(f"{method} {path} ({hits[0][0]}): an await precedes the step-up")
     assert not ambiguous, ambiguous
     assert not missing, missing
+    assert not late, late
     # Every alias maps to a covered handler and is matched by the central check;
     # the adapter installer binds exactly those actions.
     installer = (BACKEND / "core" / "admin_editor_commands.py").read_text()
@@ -703,7 +749,7 @@ def test_pd18_every_platform_gate_enforces_the_session_and_every_sensitive_actio
     # The verdict-only platform branches are named, and their handlers enforce the verdict.
     for (method, path), reason in ps.VERDICT_ONLY_PLATFORM_BRANCHES.items():
         suffix, hits = _handler_body(src, method, path[len("/api"):])
-        assert len(hits) == 1 and "privileged_session.enforce(user)" in hits[0][1], (path, reason)
+        assert len(hits) == 1 and re.search(r"privileged_session\s*\.\s*enforce\s*\(\s*user\s*\)", hits[0][1]), (path, reason)
 
 
 # ---------------------------------------------------------------------------
@@ -1023,7 +1069,7 @@ def test_pd22_a_partial_reset_leaves_a_barrier_old_credentials_cannot_cross_and_
     assert client.get("/api/auth/me", headers=_bearer(sess["token"])).status_code == 401
     assert client.post("/api/auth/refresh", json={"refresh_token": sess["refresh_token"]}).status_code == 401
     assert db.refresh_tokens.count_documents({"user_id": me["id"], "revoked": False}) == left_behind - 1, "refused and revoked at the barrier"
-    assert db.refresh_tokens.find_one({"user_id": me["id"], "revoked_reason": "session_barrier"})
+    assert db.refresh_tokens.find_one({"user_id": me["id"], "revoked_reason": {"$in": ["session_version", "session_barrier"]}})
     # Codex's counterexample: password sign-in, re-enrolment, then the OLD refresh token must still be refused.
     plain = client.post("/api/auth/login", json={"email": email, "password": SECRET_PWD}).json()
     assert plain.get("token") and _code(_portal(client, plain["token"])) == "enrolment_required"
@@ -1039,7 +1085,7 @@ def test_pd22_a_partial_reset_leaves_a_barrier_old_credentials_cannot_cross_and_
                                session_claims={"sid": old_sid, "amr": ["pwd", "otp"], "auth_time": db.privileged_sessions.find_one({"sid": old_sid})["auth_time"]})
     r = _portal(client, resurrected)
     assert r.status_code == 403 and _code(r) == "revoked", r.text
-    assert db.privileged_sessions.find_one({"sid": old_sid})["revoked_reason"] == "session_barrier"
+    assert db.privileged_sessions.find_one({"sid": old_sid})["revoked_reason"] in ("session_version", "session_barrier")
     assert client.post("/api/auth/refresh", json={"refresh_token": plain["refresh_token"]}).status_code == 200, "a sign-in after the barrier refreshes"
     # The dry run reports the incomplete operation; the re-run finishes it without repeating the factor write.
     assert _run_reset(["--email", email, "--operator", "cowork", "--reason", "r465 test", "--ticket", "SUP-R465"], out.append) == 0
@@ -1074,14 +1120,19 @@ def test_pd22b_each_remaining_write_failure_is_recoverable_and_a_lost_acknowledg
     assert row["mfa_enabled"] is False and row["session_version"] == old_version + 1
     assert "did not acknowledge" in "\n".join(out) and "DONE" in "\n".join(out)
     assert db.audit_log.count_documents({"action": reset_script.AUDIT_ACTION, "resource_id": me["id"]}) == 1
-    # (c) the audit write fails: incomplete, then one row after the re-run.
+    # (c) the audit write fails: incomplete, then one row after the re-run. A re-run under another
+    # operator or ticket is refused (exit 7) rather than folded into the old operation's audit row.
     email2, _, _, sess2 = _platform_account(client, db)
     me2 = db.users.find_one({"email": email2})
     assert _run_reset(_reset_args(email2, "SUP-C"), out.append, wrap=lambda d: _Faulty(d, {("audit_log", "replace_one"): "raise"})) == 6
     assert db.audit_log.count_documents({"action": reset_script.AUDIT_ACTION, "resource_id": me2["id"]}) == 0
     assert db.users.find_one({"id": me2["id"]})["mfa_enabled"] is False
     assert client.get("/api/auth/me", headers=_bearer(sess2["token"])).status_code == 401
+    assert _run_reset(_reset_args(email2, "SUP-OTHER"), out.append) == 7
+    assert "belongs to operator" in "\n".join(out)
+    assert _run_reset(["--email", email2, "--operator", "someone-else", "--reason", "r465 test", "--ticket", "SUP-C", "--apply"], out.append) == 7
     assert _run_reset(_reset_args(email2, "SUP-C"), out.append) == 0
+    assert "DONE (resumed)" in "\n".join(out)
     assert db.audit_log.count_documents({"action": reset_script.AUDIT_ACTION, "resource_id": me2["id"]}) == 1
     assert db.platform_mfa_resets.find_one({"user_id": me2["id"]})["state"] == "completed"
     # (d) the privileged-session revocation fails: the barrier already refuses the row; the re-run cleans up.
@@ -1098,7 +1149,7 @@ def test_pd22b_each_remaining_write_failure_is_recoverable_and_a_lost_acknowledg
     assert _run_reset(_reset_args(email4, "SUP-E"), out.append, wrap=lambda d: _Faulty(d, {("platform_mfa_resets", "insert_one"): "raise"})) == 6
     assert db.users.find_one({"id": me4["id"]})["mfa_enabled"] is True and _portal(client, sess4["token"]).status_code == 200
     assert db.platform_mfa_resets.count_documents({"user_id": me4["id"]}) == 0
-    # (f) a concurrent sign-in during the reset: a session opened BEFORE the barrier is refused, one opened after is fine.
+    # (f) sign-ins around the reset (sequential: before, then after): the earlier one is refused, the later one is fine.
     email5, secret5, _, sess5 = _platform_account(client, db)
     me5 = db.users.find_one({"email": email5})
     earlier = _login_with_code(client, email5, mfa.totp_now(secret5))
@@ -1207,3 +1258,88 @@ def test_pd24_the_verdict_header_is_exposed_cross_origin_and_sign_in_responses_r
     assert "privileged_session" not in c["user"]
     plain = client.post("/api/auth/login", json={"email": c_email, "password": SECRET_PWD}).json()
     assert "privileged_session" not in plain["user"] and "_privileged_session" not in plain["user"]
+
+
+# ---------------------------------------------------------------------------
+# Factor replacement ends every other session; the version guard needs no clock.
+
+def test_pd25_replacing_the_authenticator_ends_every_other_session_and_refresh_token(client, isolated_app_database):
+    db = isolated_app_database
+    email, secret, codes, first = _platform_account(client, db)
+    second = _login_with_code(client, email, mfa.totp_now(secret))
+    third = _login_with_code(client, email, codes[0])
+    for sess in (first, second, third):
+        assert _portal(client, sess["token"]).status_code == 200
+    me = db.users.find_one({"email": email})
+    assert db.privileged_sessions.find_one({"sid": _sid(second["token"])})["mfa_generation"] == me["mfa_enrolled_at"]
+    # The second session replaces the factor (fresh from sign-in, so the step-up is satisfied).
+    h = _bearer(second["token"])
+    new_secret = client.post("/api/auth/mfa/enroll", headers=h).json()["secret"]
+    confirmed = client.post("/api/auth/mfa/confirm", headers=h, json={"code": mfa.totp_now(new_secret)})
+    assert confirmed.status_code == 200 and confirmed.json()["sign_in_again"] is False
+    assert _portal(client, second["token"]).status_code == 200, "the replacing session keeps its privilege"
+    for other in (first, third):
+        r = _portal(client, other["token"])
+        assert r.status_code == 403 and _code(r) == "revoked", r.text
+        assert db.privileged_sessions.find_one({"sid": _sid(other["token"])})["revoked_reason"] == "factor_replaced"
+        assert client.post("/api/auth/refresh", json={"refresh_token": other["refresh_token"]}).status_code == 401
+    assert client.post("/api/auth/refresh", json={"refresh_token": second["refresh_token"]}).status_code == 200
+    me = db.users.find_one({"email": email})
+    assert db.privileged_sessions.find_one({"sid": _sid(second["token"])})["mfa_generation"] == me["mfa_enrolled_at"]
+    row = db.audit_log.find_one({"action": "auth.mfa.enabled", "resource_id": me["id"], "metadata.replacement": True})
+    assert row["metadata"]["other_sessions_ended"] == 2 and row["metadata"]["other_refresh_revoked"] >= 2, row["metadata"]
+    # A new sign-in with the new factor is a fresh, fully privileged session.
+    again = _login_with_code(client, email, mfa.totp_now(new_secret))
+    assert _portal(client, again["token"]).status_code == 200
+    # A customer replacing their factor keeps their other sessions (no platform rows exist for them).
+    c_email, c = _signup(client)
+    c_secret, _, _ = _enrol(client, c["token"])
+    c1 = _login_with_code(client, c_email, mfa.totp_now(c_secret))
+    c2 = _login_with_code(client, c_email, mfa.totp_now(c_secret))
+    c_new = client.post("/api/auth/mfa/enroll", headers=_bearer(c2["token"])).json()["secret"]
+    assert client.post("/api/auth/mfa/confirm", headers=_bearer(c2["token"]), json={"code": mfa.totp_now(c_new)}).status_code == 200
+    assert client.get("/api/auth/me", headers=_bearer(c1["token"])).status_code == 200
+    assert client.post("/api/auth/refresh", json={"refresh_token": c1["refresh_token"]}).status_code == 200
+
+
+def test_pd26_the_version_guard_ends_old_sessions_and_refresh_tokens_whatever_the_clocks_say(client, isolated_app_database):
+    db = isolated_app_database
+    email, secret, _, sess = _platform_account(client, db)
+    me = db.users.find_one({"email": email})
+    old_version = int(me.get("session_version") or 0)
+    sid = _sid(sess["token"])
+    refresh_row = db.refresh_tokens.find_one({"session_claims.sid": sid, "revoked": False})
+    assert refresh_row["session_version"] == old_version and db.privileged_sessions.find_one({"sid": sid})["session_version"] == old_version
+    # Pretend the API host's clock ran a day AHEAD of the database clock: the rows carry a future time.
+    future = _iso(_now() + timedelta(days=1))
+    db.privileged_sessions.update_one({"sid": sid}, {"$set": {"auth_time": future, "created_at": future, "last_activity_at": future}})
+    db.refresh_tokens.update_one({"id": refresh_row["id"]}, {"$set": {"created_at": future}})
+    out = []
+    assert _run_reset(_reset_args(email, "SUP-V"), out.append, wrap=lambda d: _Faulty(d, {("refresh_tokens", "update_many"): "raise"})) == 6
+    row = db.users.find_one({"id": me["id"]})
+    assert row["session_version"] == old_version + 1 and row[ps.BARRIER_FIELD] < future, "the time guard alone would miss these rows"
+    assert db.refresh_tokens.find_one({"id": refresh_row["id"]})["revoked"] is False, "the cleanup never reached it"
+    assert db.privileged_sessions.find_one({"sid": sid})["revoked_at"] is None
+    # The refresh token: issued under the old version, refused and revoked, time notwithstanding.
+    assert client.post("/api/auth/refresh", json={"refresh_token": sess["refresh_token"]}).status_code == 401
+    assert db.refresh_tokens.find_one({"id": refresh_row["id"]})["revoked_reason"] == "session_version"
+    # The session row (never reached by the failed revocation step): refused by the verdict once the
+    # account is enrolled again, with a token carrying the current session_version.
+    plain = client.post("/api/auth/login", json={"email": email, "password": SECRET_PWD}).json()
+    new_secret, _, _ = _enrol(client, plain["token"])
+    resurrected = create_token(me["id"], me["role"], me.get("barn_id"), session_version=old_version + 1,
+                               session_claims={"sid": sid, "amr": ["pwd", "otp"], "auth_time": future})
+    r = _portal(client, resurrected)
+    assert r.status_code == 403 and _code(r) == "revoked", r.text
+    assert db.privileged_sessions.find_one({"sid": sid})["revoked_reason"] == "session_version"
+    # The re-run's cleanup is scoped by version: the future-stamped old row is ended, the new sign-in stays.
+    again = _login_with_code(client, email, mfa.totp_now(new_secret))
+    assert _run_reset(_reset_args(email, "SUP-V"), out.append) == 0
+    assert db.privileged_sessions.count_documents({"user_id": me["id"], "revoked_at": None, "session_version": {"$lt": old_version + 1}}) == 0
+    assert _portal(client, again["token"]).status_code == 200
+    assert "2 open session(s)" in "\n".join(out), "the password sign-in and the code sign-in made after the reset"
+    # A refresh row from before the field existed is not judged by the version guard; its rotation writes the current version.
+    db.refresh_tokens.update_one({"session_claims.sid": _sid(again["token"]), "revoked": False}, {"$unset": {"session_version": ""}})
+    rotated = client.post("/api/auth/refresh", json={"refresh_token": again["refresh_token"]})
+    assert rotated.status_code == 200
+    assert db.refresh_tokens.find_one({"session_claims.sid": _sid(again["token"]), "revoked": False})["session_version"] == old_version + 1

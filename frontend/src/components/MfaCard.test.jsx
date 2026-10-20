@@ -6,7 +6,8 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() } }));
 import { api } from "../lib/api";
-import MfaCard from "./MfaCard";
+import MfaCard, { failureText } from "./MfaCard";
+import { toast } from "sonner";
 
 test("enrols and confirms, then shows the recovery codes once", async () => {
   api.get.mockResolvedValueOnce({ data: { enabled: false, recovery_codes_left: 0 } }).mockResolvedValue({ data: { enabled: true, recovery_codes_left: 8 } });
@@ -123,4 +124,62 @@ test("a step-up asked at confirm time keeps the secret already scanned and resub
   // One enrol call only: the scanned secret was never replaced; the pending confirm was resubmitted with its code.
   expect(api.post.mock.calls.filter(([url]) => url === "/auth/mfa/enroll")).toHaveLength(1);
   expect(api.post.mock.calls.filter(([url]) => url === "/auth/mfa/confirm")).toEqual([["/auth/mfa/confirm", { code: "246810" }], ["/auth/mfa/confirm", { code: "246810" }]]);
+});
+
+test("failures are worded by what happened: no response, a server error, or the server's own words", () => {
+  expect(failureText(new Error("Network Error"), "That code did not match")).toMatch(/Could not reach the server/);
+  expect(failureText({ response: { status: 500, data: "Internal Server Error" } }, "That code did not match")).toMatch(/could not complete this/);
+  expect(failureText({ response: { status: 422, data: { detail: "That code did not match; check the app" } } }, "x")).toBe("That code did not match; check the app");
+  expect(failureText({ response: { status: 401, data: {} } }, "That code did not match")).toBe("That code did not match");
+});
+
+test("a network failure on the step-up form is never reported as a wrong code", async () => {
+  api.get.mockResolvedValue({ data: { enabled: true, recovery_codes_left: 7 } });
+  api.post.mockImplementation((url) => {
+    if (url === "/auth/mfa/enroll") return Promise.reject(refusal("step_up_required"));
+    if (url === "/auth/mfa/step-up") return Promise.reject(new Error("Network Error"));
+    return Promise.resolve({ data: {} });
+  });
+  render(<MfaCard platformRole />);
+  fireEvent.click(await screen.findByTestId("mfa-replace"));
+  fireEvent.change(await screen.findByTestId("mfa-step-up-code"), { target: { value: "aaaa-bbbb-cccc" } });
+  fireEvent.click(screen.getByTestId("mfa-step-up-confirm"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/Could not reach the server/)));
+  expect(toast.error).not.toHaveBeenCalledWith("That code did not match");
+});
+
+test("a status reload that fails after a confirm keeps the card and the codes on screen", async () => {
+  api.get.mockResolvedValueOnce({ data: { enabled: false, recovery_codes_left: 0 } }).mockRejectedValue(new Error("Network Error"));
+  api.post.mockImplementation((url) => {
+    if (url === "/auth/mfa/enroll") return Promise.resolve({ data: { secret: "ABCDEFGH", otpauth_uri: "otpauth://totp/x", qr_svg: "" } });
+    if (url === "/auth/mfa/confirm") return Promise.resolve({ data: { enabled: true, recovery_codes: ["keep-these-ones"] } });
+    return Promise.resolve({ data: {} });
+  });
+  render(<MfaCard />);
+  fireEvent.click(await screen.findByTestId("mfa-enrol"));
+  fireEvent.change(await screen.findByTestId("mfa-confirm-code"), { target: { value: "123456" } });
+  fireEvent.click(screen.getByTestId("mfa-confirm"));
+  expect(await screen.findByTestId("mfa-recovery-codes")).toHaveTextContent("keep-these-ones");
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Could not refresh the second-factor status"));
+  expect(screen.getByTestId("mfa-recovery-codes")).toBeInTheDocument();
+});
+
+test("a code that expired while the step-up ran is explained, and the enrol form returns for a fresh code", async () => {
+  api.get.mockResolvedValue({ data: { enabled: true, recovery_codes_left: 7 } });
+  let stepUpDone = false;
+  api.post.mockImplementation((url) => {
+    if (url === "/auth/mfa/enroll") return Promise.resolve({ data: { secret: "SCANNEDSECRET", otpauth_uri: "otpauth://totp/y", qr_svg: "" } });
+    if (url === "/auth/mfa/confirm") return Promise.reject(stepUpDone ? { response: { status: 422, data: { detail: "That code did not match; check the app and try again" } } } : refusal("step_up_required"));
+    if (url === "/auth/mfa/step-up") { stepUpDone = true; return Promise.resolve({ data: { verified: true } }); }
+    return Promise.resolve({ data: {} });
+  });
+  render(<MfaCard platformRole />);
+  fireEvent.click(await screen.findByTestId("mfa-replace"));
+  fireEvent.change(await screen.findByTestId("mfa-confirm-code"), { target: { value: "246810" } });
+  fireEvent.click(screen.getByTestId("mfa-confirm"));
+  fireEvent.change(await screen.findByTestId("mfa-step-up-code"), { target: { value: "135791" } });
+  fireEvent.click(screen.getByTestId("mfa-step-up-confirm"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/longer than a code lasts/)));
+  expect(await screen.findByTestId("mfa-enrol-form")).toBeInTheDocument();
+  expect(screen.getByTestId("mfa-secret")).toHaveTextContent("SCANNEDSECRET");
 });

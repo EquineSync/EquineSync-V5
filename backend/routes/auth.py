@@ -489,7 +489,8 @@ def build_router(db) -> APIRouter:
         claims = await privileged_session.open_session(db, user, amr=["pwd"], user_agent=ua, ip=ip)
         token = create_token(user["id"], user["role"], resolve_barn_id(user),
                              session_version=user.get("session_version") or 0, session_claims=claims)
-        refresh = await issue_refresh_token(db, user["id"], user_agent=ua, ip=ip, session_claims=claims)
+        refresh = await issue_refresh_token(db, user["id"], user_agent=ua, ip=ip, session_claims=claims,
+                                            session_version=user.get("session_version") or 0)
         resp = {
             "token": token,
             "refresh_token": refresh,
@@ -705,7 +706,8 @@ def build_router(db) -> APIRouter:
         claims = await privileged_session.open_session(db, user, amr=["pwd"], user_agent=ua, ip=ip)
         token = create_token(user["id"], user["role"], resolve_barn_id(user),
                              session_version=user.get("session_version") or 0, session_claims=claims)
-        refresh = await issue_refresh_token(db, user["id"], user_agent=ua, ip=ip, session_claims=claims)
+        refresh = await issue_refresh_token(db, user["id"], user_agent=ua, ip=ip, session_claims=claims,
+                                            session_version=user.get("session_version") or 0)
         await audit.record(
             action="auth.marketplace_signup", user=user, request=request,
             resource_type="user", resource_id=user["id"],
@@ -827,7 +829,8 @@ def build_router(db) -> APIRouter:
         claims = await privileged_session.open_session(db, user, amr=amr, user_agent=ua, ip=ip)
         token = create_token(user["id"], user["role"], resolve_barn_id(user),
                              session_version=user.get("session_version") or 0, session_claims=claims)
-        refresh = await issue_refresh_token(db, user["id"], user_agent=ua, ip=ip, session_claims=claims)
+        refresh = await issue_refresh_token(db, user["id"], user_agent=ua, ip=ip, session_claims=claims,
+                                            session_version=user.get("session_version") or 0)
         await audit.record(
             action="auth.login.success", user=user, request=request,
             resource_type="session", resource_id=user["id"], metadata={"amr": list(amr), "sid": claims["sid"][:8]},
@@ -886,7 +889,16 @@ def build_router(db) -> APIRouter:
         await db.mfa_attempts.delete_many({"user_id": user["id"]})
         await audit.record(action="auth.mfa.success", user=user, request=request, resource_type="session", resource_id=user["id"],
                            metadata={"recovery_code_used": used_recovery, "recovery_codes_left": len(user.get("mfa_recovery_hashes") or []) - (1 if used_recovery else 0)})
-        out = await _issue_session(user, request, ua, ip, amr=["pwd", "recovery" if used_recovery else "otp"])
+        try:
+            out = await _issue_session(user, request, ua, ip, amr=["pwd", "recovery" if used_recovery else "otp"])
+        except Exception:
+            if used_recovery:  # the session could not be issued: the single-use code goes back
+                restored = await mfa_core.restore_recovery(db.users, user["id"], code, enrolled_at=user.get("mfa_enrolled_at"),
+                                                           secret=user.get("mfa_secret"))
+                await audit.record(action="auth.mfa.failure", user=user, request=request, resource_type="session",
+                                   outcome="failure", status_code=500,
+                                   metadata={"reason": "session_issue_failed", "recovery_code_used": True, "recovery_code_restored": restored})
+            raise
         out["recovery_code_used"] = used_recovery
         # P01-D (D-03 (2)): a platform-role account is never remembered.
         if body.remember_device and not privileged_session.holds_platform_role(user):
@@ -928,9 +940,16 @@ def build_router(db) -> APIRouter:
             raise HTTPException(401, "That code did not match")
         try:
             result = await privileged_session.record_step_up(db, user)
-        except HTTPException:
-            if used_recovery:  # the row ended between the check and the write: the code goes back
-                await mfa_core.restore_recovery(db.users, user["id"], code, **generation)
+        except Exception as exc:
+            if used_recovery:  # the row ended (or the write failed) after the claim: the code goes back
+                restored = await mfa_core.restore_recovery(db.users, user["id"], code, **generation)
+                status = exc.status_code if isinstance(exc, HTTPException) else 500
+                await audit.record(action="auth.mfa.step_up_failure", user=user, request=request, resource_type="session",
+                                   outcome="failure", status_code=status,
+                                   metadata={"reason": "step_up_write_refused", "recovery_code_used": True, "recovery_code_restored": restored})
+                if isinstance(exc, HTTPException) and not restored:
+                    raise HTTPException(exc.status_code, f"{exc.detail} (one recovery code was consumed and could not be restored)",
+                                        headers=exc.headers)
             raise
         await audit.record(action="auth.mfa.step_up", user=user, request=request, resource_type="session",
                            resource_id=user["id"], metadata={"recovery_code_used": used_recovery})
@@ -969,10 +988,17 @@ def build_router(db) -> APIRouter:
             privileged_session.enforce_step_up(user)  # P01-D (D-03 (5)): replacement is protected
         plain, hashes = mfa_core.new_recovery_codes()
         now = datetime.now(timezone.utc).isoformat()
+        replacement = bool(user.get("mfa_enabled"))
         await db.users.update_one({"id": user["id"]}, {"$set": {"mfa_enabled": True, "mfa_secret": secret, "mfa_recovery_hashes": hashes, "mfa_enrolled_at": now, "mfa_trusted_devices": []},
                                                        "$unset": {"mfa_pending_secret": ""}})
+        ended = {}
+        if replacement and privileged_session.holds_platform_role(user):
+            # D-03 (5): a session proven with the old factor must not outlive it. The
+            # replacing session moves to the new generation; every other session and
+            # every other refresh token of the account ends now.
+            ended = await privileged_session.factor_replaced(db, user, now)
         await audit.record(action="auth.mfa.enabled", user=user, request=request, resource_type="user", resource_id=user["id"],
-                           metadata={"replacement": bool(user.get("mfa_enabled")), "platform_role": privileged_session.holds_platform_role(user)})
+                           metadata={"replacement": replacement, "platform_role": privileged_session.holds_platform_role(user), **ended})
         # P01-D: the session that enrolled did not complete MFA at sign-in; a
         # platform-role holder reaches the portal after signing in again.
         return {"enabled": True, "recovery_codes": plain,
@@ -995,6 +1021,8 @@ def build_router(db) -> APIRouter:
                 ok = await mfa_core.claim_recovery(db.users, user["id"], code, enrolled_at=row.get("mfa_enrolled_at"),
                                                    secret=row.get("mfa_secret"))
             except mfa_core.RecoveryClaimUnknown:
+                await audit.record(action="auth.mfa.disable_failure", user=user, request=request, resource_type="user",
+                                   outcome="failure", status_code=503, metadata={"reason": "recovery_claim_unknown"})
                 raise HTTPException(503, "Could not verify the code right now; try again")
         if not ok:
             raise HTTPException(422, "That code did not match")
@@ -1031,7 +1059,8 @@ def build_router(db) -> APIRouter:
         token = create_token(user["id"], user["role"], resolve_barn_id(user),
                              session_version=user.get("session_version") or 0, session_claims=claims)
         ua, ip = await client_meta(request)
-        new_refresh = await issue_refresh_token(db, user["id"], user_agent=ua, ip=ip, session_claims=claims)
+        new_refresh = await issue_refresh_token(db, user["id"], user_agent=ua, ip=ip, session_claims=claims,
+                                                session_version=user.get("session_version") or 0)
         await db.refresh_tokens.update_one(
             {"id": old["id"]}, {"$set": {"rotated_to": new_refresh[:8] + "…"}},
         )

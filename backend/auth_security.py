@@ -33,7 +33,8 @@ def _iso(dt: datetime) -> str:
 # ---------- refresh-token storage ----------
 
 async def issue_refresh_token(db, user_id: str, *, user_agent: Optional[str] = None,
-                              ip: Optional[str] = None, session_claims: Optional[dict] = None) -> str:
+                              ip: Optional[str] = None, session_claims: Optional[dict] = None,
+                              session_version: Optional[int] = None) -> str:
     """Mint a new refresh token, store its hash, return the raw value to caller.
     P01-D (D-03): the sign-in session's claims (sid, amr, auth_time) travel
     with the refresh token so a rotation re-issues the same session, never a
@@ -51,6 +52,9 @@ async def issue_refresh_token(db, user_id: str, *, user_agent: Optional[str] = N
         "user_agent": (user_agent or "")[:200],
         "ip": ip,
         "session_claims": dict(session_claims) if session_claims else None,
+        # P01-D: the account's session_version at issue; a token older than the
+        # account's current version is refused at consume time (no clock involved).
+        "session_version": int(session_version) if session_version is not None else None,
     }
     await db.refresh_tokens.insert_one(doc)
     return raw
@@ -78,7 +82,21 @@ async def consume_refresh_token(db, raw: str) -> dict:
     if refresh_behind_barrier(user, rec):
         await db.refresh_tokens.update_one({"token_hash": th}, {"$set": {"revoked": True, "revoked_reason": "session_barrier"}})
         raise HTTPException(401, "Invalid refresh token")
+    if refresh_version_stale(user, rec):
+        await db.refresh_tokens.update_one({"token_hash": th}, {"$set": {"revoked": True, "revoked_reason": "session_version"}})
+        raise HTTPException(401, "Invalid refresh token")
     return {"record": rec, "user": user}
+
+
+def refresh_version_stale(user: dict, record: dict) -> bool:
+    """True when the refresh token was issued under an older session_version
+    than the account's current one (sign-out-everywhere, factor turned off,
+    operator reset). A row without the field (issued before P01-D) is not
+    judged here; its next rotation writes the current version."""
+    issued = (record or {}).get("session_version")
+    if issued is None:
+        return False
+    return int(issued) < int((user or {}).get("session_version") or 0)
 
 
 SESSION_BARRIER_FIELD = "session_barrier_at"

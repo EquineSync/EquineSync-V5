@@ -16,6 +16,19 @@ import { api } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
 import { privilegedSessionCode, signInAgainText } from "../lib/privilegedSession";
 
+// What to tell the person when a request failed. A wrong code is only ever a
+// 401 / 422 with the server's own words; no response at all, or a server
+// error, must never be reported as "did not match" (the code may already have
+// been spent on the server side).
+export function failureText(err, wrongCodeFallback) {
+  if (!err?.response) return "Could not reach the server. If you entered a recovery code it may already have been used; check the recovery-code count before trying another.";
+  const status = err.response.status;
+  const detail = err.response.data?.detail;
+  if (status >= 500) return "The server could not complete this; try again in a moment.";
+  if (typeof detail === "string" && detail) return detail;
+  return wrongCodeFallback;
+}
+
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]";
 
 // `platformRole`: the account holds a platform role (the caller knows it from the
@@ -32,7 +45,11 @@ export default function MfaCard({ className = "", platformRole = false }) {
   // "confirm" keeps the secret already scanned: the pending confirm is resubmitted, never restarted.
   const [stepUp, setStepUp] = useState(null);
   const [ended, setEnded] = useState(null);
-  const load = useCallback(() => api.get("/auth/mfa").then((r) => setStatus(r.data)).catch(() => setStatus(null)), []);
+  // The first load decides whether the card renders at all; a later reload that
+  // fails keeps what is on screen (the recovery codes shown once must not vanish).
+  const load = useCallback(() => api.get("/auth/mfa").then((r) => setStatus(r.data)).catch(() => {
+    setStatus((current) => { if (current) toast.error("Could not refresh the second-factor status"); return current; });
+  }), []);
   useEffect(() => { load(); }, [load]);
   if (!status) return null;
   const platform = Boolean(platformRole);
@@ -49,24 +66,29 @@ export default function MfaCard({ className = "", platformRole = false }) {
   const start = async (action = "enrol") => {
     setBusy(true); setEnded(null);
     try { const r = await api.post("/auth/mfa/enroll"); setEnrol({ ...r.data, replacing: action === "replace" }); setCode(""); setStepUp(null); }
-    catch (err) { if (!refused(err, "replace")) toast.error(err?.response?.data?.detail || "Could not start"); }
+    catch (err) { if (!refused(err, "replace")) toast.error(failureText(err, "Could not start")); }
     finally { setBusy(false); }
   };
-  const confirm = async (e, pendingCode = code) => {
+  const confirm = async (e, pendingCode = code, afterStepUp = false) => {
     if (e && e.preventDefault) e.preventDefault();
     setBusy(true);
     try {
       const r = await api.post("/auth/mfa/confirm", { code: pendingCode.trim() });
       setRecovery(r.data.recovery_codes || []); setSignInAgain(Boolean(r.data.sign_in_again)); setEnrol(null); setCode("");
-      toast.success(enrol?.replacing ? "Authenticator replaced; the old one and the old recovery codes no longer work" : "Second factor on");
+      toast.success(enrol?.replacing ? "Authenticator replaced; the old one, the old recovery codes and every other sign-in no longer work" : "Second factor on");
       load();
-    } catch (err) { if (!refused(err, "confirm")) toast.error(err?.response?.data?.detail || "That code did not match"); }
+    } catch (err) {
+      if (refused(err, "confirm")) return;
+      // A code typed before a step-up has usually expired by the time it is resubmitted (a code lasts about a minute).
+      if (afterStepUp && err?.response?.status === 422) toast.error("The step-up took longer than a code lasts; enter the current code from the NEW app.");
+      else toast.error(failureText(err, "That code did not match"));
+    }
     finally { setBusy(false); }
   };
   const disable = async (e) => {
     e.preventDefault(); setBusy(true);
     try { await api.post("/auth/mfa/disable", { code: code.trim() }); toast.success("Second factor off; other sessions ended"); setDisabling(false); setCode(""); load(); }
-    catch (err) { if (!refused(err, "disable")) toast.error(err?.response?.data?.detail || "That code did not match"); }
+    catch (err) { if (!refused(err, "disable")) toast.error(failureText(err, "That code did not match")); }
     finally { setBusy(false); }
   };
   // One code confirms the step-up for this session, then the action is repeated.
@@ -77,12 +99,12 @@ export default function MfaCard({ className = "", platformRole = false }) {
       await api.post("/auth/mfa/step-up", { code: stepUp.code.trim() });
       const action = stepUp.action; setStepUp(null); setBusy(false);
       if (action === "replace") await start("replace");
-      else if (action === "confirm") await confirm(null, code);
+      else if (action === "confirm") await confirm(null, code, true);
       else { setDisabling(true); setCode(""); }
     } catch (err) {
       const sessionCode = privilegedSessionCode(err);
       if (sessionCode) { setStepUp(null); setEnded(sessionCode); }
-      else toast.error(err?.response?.data?.detail || "That code did not match");
+      else toast.error(failureText(err, "That code did not match"));
       setBusy(false);
     }
   };

@@ -33,11 +33,16 @@ How it fits together
   refuses a request on an inventory route whose step-up is stale, so an
   alias or a shared entry point that reaches any platform gate is covered
   even where a handler was missed.
-* A `session_barrier_at` stamp on the user row (written by the operator
-  reset script, R-465-04) ends every session that began before it: the
-  verdict treats such a row as revoked and `auth_security` refuses a
-  refresh token issued before it, whether or not the per-row revocations
-  that follow the stamp ever landed.
+* Every session row records the account's `session_version` and the factor
+  generation (`mfa_generation`: the `mfa_enrolled_at` it was proven with) at
+  sign-in, and every refresh token records the `session_version` too. The
+  verdict refuses a row whose version is older than the account's current
+  one (the operator reset, sign-out-everywhere and turning the factor off
+  all bump it) or whose generation is not the account's current factor (a
+  replaced authenticator ends every other session), and `auth_security`
+  refuses an older-version refresh token. None of this compares clocks
+  across hosts. The `session_barrier_at` stamp the reset also writes is a
+  second, time-based guard for rows that predate the version field.
 
 Absence of a verdict is a refusal: a user dict that did not come through the
 authentication layer (or came through one that does not evaluate sessions) is
@@ -249,6 +254,11 @@ async def open_session(db, user: Mapping[str, Any], *, amr: List[str], user_agen
         "user_id": user["id"],
         "platform_role": platform_role(user),
         "amr": list(amr),
+        # The binds that end this session without a clock: the account's
+        # session_version at sign-in, and the factor generation it was proven
+        # with (None for a password-only sign-in, which proves nothing).
+        "session_version": int(user.get("session_version") or 0),
+        "mfa_generation": user.get("mfa_enrolled_at") if proven else None,
         "created_at": _iso(now),
         "auth_time": _iso(now),
         "last_activity_at": _iso(now),
@@ -298,6 +308,12 @@ async def evaluate(db, user: Mapping[str, Any], payload: Mapping[str, Any], path
                  "auth_time": row.get("auth_time") or base["auth_time"]})
     if row.get("revoked_at"):
         return _verdict("revoked", **base)
+    if int(row.get("session_version") or 0) < int(user.get("session_version") or 0):
+        await revoke(db, sid, "session_version", now=now)
+        return _verdict("revoked", **base)
+    if row.get("mfa_generation") and row.get("mfa_generation") != user.get("mfa_enrolled_at"):
+        await revoke(db, sid, "factor_replaced", now=now)
+        return _verdict("revoked", **base)
     started = _parse(row.get("auth_time")) or _parse(payload.get("auth_time"))
     barrier = _parse(user.get(BARRIER_FIELD))
     if barrier is not None and (started is None or started <= barrier):
@@ -330,13 +346,16 @@ def state_at_sign_in(user: Mapping[str, Any], claims: Mapping[str, Any]) -> Dict
     from the user row and the claims (the row was just inserted; reading it
     back would only repeat what is in hand). Same shape as `public_state`."""
     amr = list(claims.get("amr") or [])
+    auth_time = claims.get("auth_time")
+    barrier, started = _parse(user.get(BARRIER_FIELD)), _parse(auth_time)
     if not user.get("mfa_enabled"):
         code = "enrolment_required"
+    elif barrier is not None and (started is None or started <= barrier):
+        code = "revoked"
     elif not strong(amr):
         code = "mfa_not_proven"
     else:
         code = None
-    auth_time = claims.get("auth_time")
     return {"ok": code is None, "code": code, "step_up_at": auth_time if code is None else None, "auth_time": auth_time}
 
 
@@ -460,6 +479,28 @@ async def revoke(db, sid: Optional[str], reason: str, now: Optional[datetime] = 
         return
     await db[COLLECTION].update_one({"sid": sid, "revoked_at": None},
                                     {"$set": {"revoked_at": _iso(now or _now()), "revoked_reason": reason}})
+
+
+async def factor_replaced(db, user: Mapping[str, Any], generation: str, now: Optional[datetime] = None) -> Dict[str, int]:
+    """The account just confirmed a replacement authenticator. The session
+    that did it moves to the new generation (it proved the new factor by
+    confirming its code); every other open session of the account, and every
+    refresh token that is not this session's, ends now: a session proven with
+    the old factor must not outlive it (D-03 (5)). Returns the counts."""
+    now = now or _now()
+    v = verdict_of(user) or {}
+    sid = v.get("sid")
+    if sid:
+        await db[COLLECTION].update_one({"sid": sid, "user_id": user["id"], "revoked_at": None},
+                                        {"$set": {"mfa_generation": generation}})
+        v["mfa_generation"] = generation
+    others = await db[COLLECTION].update_many({"user_id": user["id"], "revoked_at": None, "sid": {"$ne": sid}},
+                                              {"$set": {"revoked_at": _iso(now), "revoked_reason": "factor_replaced"}})
+    tokens = await db.refresh_tokens.update_many({"user_id": user["id"], "revoked": False, "session_claims.sid": {"$ne": sid}},
+                                                 {"$set": {"revoked": True, "revoked_reason": "factor_replaced"}})
+    # (key names avoid the audit sanitiser's secret-looking words)
+    return {"other_sessions_ended": int(getattr(others, "modified_count", 0) or 0),
+            "other_refresh_revoked": int(getattr(tokens, "modified_count", 0) or 0)}
 
 
 async def revoke_all(db, user_id: str, reason: str, now: Optional[datetime] = None) -> None:
