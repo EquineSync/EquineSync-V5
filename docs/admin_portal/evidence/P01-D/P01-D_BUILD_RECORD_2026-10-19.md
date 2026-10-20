@@ -53,6 +53,10 @@ Earlier (first head `bddc715` / `e944f40`): P01-D 18 passed; broad in-process re
 
 Wording (N-465-02): a 403 from the privileged-session gate shows the refusal was made and a denial row was *attempted* (fire-and-forget); PD-1 / PD-9 observe the row on the local database but the refusal never depends on it. The operator reset's audit row is the exception: written, read back and required before DONE.
 
+## Substitute review fixes (20 Oct 2026)
+
+Codex was unavailable on 20 Oct; on the Founder's instruction the harness code review ran at high effort on `3ce5645` and reported ten findings (listed as HR-1 … HR-10 in the packet). Nine are fixed on the branch: server-clock barrier, confirm-time step-up resubmit, fingerprint snapshot in PD-19, terminal refused operation, live-row check and code restore around the step-up claim, 409 before the gate on disable, one frontend helper module, no re-read at sign-in, secret-bound claim. HR-10 (two enforcement layers) is declined with the reason recorded. Runs after the fixes: `test_privileged_session_p01d.py` + identity + custody + notification-editor suites **50 passed, 2 failed** (the two arena transaction cases that need a replica set, as before); frontend MfaCard / admin pages / Account **155 passed**; `CI=true npm run build` compiled; the seventeen route suites re-run (result in the handoff). Local MongoDB had crashed overnight (FTDC fatal assertion in its log) and was restarted before these runs.
+
 ## What this is not
 
 Not Founder acceptance of P01-D, not ADM-003 completion, not APG-01 closure, not a permission-policy change (D-02 / D-05), not a staging capture, not a production promotion or any live action. No production account was touched; the operator script was run only against the local test database (through the real application and through its own Motor client, with injected storage failures).

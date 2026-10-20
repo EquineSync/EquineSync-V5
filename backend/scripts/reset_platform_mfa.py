@@ -9,7 +9,9 @@ What an --apply run does, as one durable operation on the named account:
   1. clears the second factor (secret, pending secret, recovery-code hashes,
      remembered devices) and, in the same acknowledged write, bumps the
      account's session_version (every access token is refused on its next
-     request) and stamps ``session_barrier_at``: from that instant every
+     request) and stamps ``session_barrier_at`` with the DATABASE SERVER's
+     clock (the clock that stamped every session and refresh row; the
+     operator's machine may be skewed): from that instant every
      sign-in that began earlier is refused by the privileged-session verdict
      and every refresh token issued earlier is refused by /auth/refresh,
      whether or not the per-row revocations below ever land;
@@ -110,9 +112,28 @@ def audit_id(operation_id: str) -> str:
 
 
 async def _pending_operation(db, user_id: str) -> Optional[Dict[str, Any]]:
-    rows = await db[OPERATIONS].find({"user_id": user_id, "state": {"$ne": "completed"}}, {"_id": 0}) \
+    """The one operation still to finish. ``completed`` and ``refused`` are
+    terminal: a refused run (exit 5) wrote nothing and is never resumed."""
+    rows = await db[OPERATIONS].find({"user_id": user_id, "state": {"$nin": ["completed", "refused"]}}, {"_id": 0}) \
         .sort("created_at", -1).to_list(length=1)
     return rows[0] if rows else None
+
+
+async def _server_now_iso(db, out) -> tuple:
+    """The database server's clock, as the ISO stamp every session and refresh
+    row is compared with. The barrier must come from the same clock that
+    stamped those rows, not from the operator's machine. Falls back to the
+    local clock only when the server will not say, and says so."""
+    try:
+        hello = await db.command("hello")
+        local = hello.get("localTime")
+        if local is not None:
+            if local.tzinfo is None:
+                local = local.replace(tzinfo=timezone.utc)
+            return local.astimezone(timezone.utc).isoformat(), "server"
+    except Exception as exc:
+        out(f"WARNING: could not read the server clock ({type(exc).__name__}); using the local clock")
+    return _now_iso(), "local"
 
 
 async def run(db, args, *, out=print) -> int:
@@ -139,7 +160,7 @@ async def run(db, args, *, out=print) -> int:
             out("DRY RUN: no change made. Re-run with --apply to reset the second factor and end every session.")
         return EXIT_DONE
 
-    stamp = _now_iso()
+    stamp, clock_source = await _server_now_iso(db, out)
     if pending:
         op = pending
         out(f"RESUME: operation {op['id']} (recorded {op.get('created_at')}, state {op.get('state')})")
@@ -149,6 +170,7 @@ async def run(db, args, *, out=print) -> int:
             "operator": args.operator, "reason": args.reason, "ticket": args.ticket,
             "created_at": stamp, "updated_at": stamp, "state": "intended", "steps": {},
             "before": before, "after": None, "last_error": None, "script": "backend/scripts/reset_platform_mfa.py",
+            "clock_source": clock_source,
         }
         try:
             await db[OPERATIONS].insert_one(dict(op))

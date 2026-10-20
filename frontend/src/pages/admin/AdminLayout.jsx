@@ -7,6 +7,7 @@ import AdminSidebar from "./AdminSidebar";
 import AdminTopbar from "./AdminTopbar";
 import AdminForbidden from "./AdminForbidden";
 import StepUpDialog from "./StepUpDialog";
+import { SIGN_IN_AGAIN_CODES, privilegedSessionCode, signInAgainText } from "../../lib/privilegedSession";
 import MfaCard from "../../components/MfaCard";
 
 /**
@@ -38,17 +39,8 @@ const AUDIT_HEALTH_POLL_MS = 60000;
 // shell is mounted) and shows the one thing the person can do about it: enrol
 // the second factor, confirm a code (step-up), or sign in again. It never
 // retries the refused request.
-export const PRIVILEGED_SESSION_HEADER = "x-privileged-session";
+export { PRIVILEGED_SESSION_HEADER } from "../../lib/privilegedSession";
 export const PRIVILEGED_SESSION_EVENT = "equine:privileged-session";
-const SIGN_IN_AGAIN_CODES = new Set(["no_verdict", "no_session", "revoked", "expired_absolute", "expired_idle", "mfa_not_proven"]);
-const SIGN_IN_AGAIN_TEXT = {
-  expired_idle: "Your admin session expired after 30 minutes without activity.",
-  expired_absolute: "Your admin session reached its 12-hour limit.",
-  revoked: "Your admin session has ended.",
-  mfa_not_proven: "This sign-in did not complete the second factor.",
-  no_session: "This sign-in has no admin session.",
-  no_verdict: "This sign-in has no admin session.",
-};
 
 function usePrivilegedSessionSignal() {
   const [code, setCode] = useState(null);
@@ -57,10 +49,9 @@ function usePrivilegedSessionSignal() {
     const id = response?.use ? response.use(
       (r) => r,
       (error) => {
-        const headers = error?.response?.headers || {};
-        const value = headers[PRIVILEGED_SESSION_HEADER] || headers[PRIVILEGED_SESSION_HEADER.toUpperCase()];
+        const value = privilegedSessionCode(error);
         if (value && typeof window !== "undefined") {
-          window.dispatchEvent(new CustomEvent(PRIVILEGED_SESSION_EVENT, { detail: { code: String(value) } }));
+          window.dispatchEvent(new CustomEvent(PRIVILEGED_SESSION_EVENT, { detail: { code: value } }));
         }
         return Promise.reject(error);
       },
@@ -100,7 +91,7 @@ export function SessionEndedNotice({ code, onSignInAgain, busy, error }) {
       <div className="max-w-md text-center">
         <h1 className="font-display text-2xl">Sign in again to continue</h1>
         <p className="mt-3 text-[14px] text-equinesync-graphite/75">
-          {SIGN_IN_AGAIN_TEXT[code] || "This sign-in cannot use the admin portal."} Admin access needs a sign-in that
+          {signInAgainText(code, "This sign-in cannot use the admin portal.")} Admin access needs a sign-in that
           completed your authenticator code and is within 30 minutes of its last activity and 12 hours of sign-in.
           Your ordinary account access is unaffected until you sign in again; signing in again ends this sign-in
           and asks for your password and a code.

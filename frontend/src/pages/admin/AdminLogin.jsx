@@ -29,6 +29,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { ShieldCheck, AlertOctagon } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
 import { isPlatformAdmin } from "../../lib/permissions";
+import { signInAgainText } from "../../lib/privilegedSession";
 import AdminForbidden from "./AdminForbidden";
 
 export const ADMIN_HOME = "/admin/portal/dashboard";
@@ -52,16 +53,6 @@ function errorMessage(err) {
   if (Array.isArray(d)) return d.map((x) => x?.msg).filter(Boolean).join(", ") || "Sign in failed";
   return "Sign in failed";
 }
-
-const REFUSED_TEXT = {
-  enrolment_required: "This account must enrol an authenticator app before it can use the admin portal.",
-  expired_idle: "Your admin session expired after 30 minutes without activity.",
-  expired_absolute: "Your admin session reached its 12-hour limit.",
-  revoked: "Your admin session has ended.",
-  mfa_not_proven: "Your current sign-in did not complete the second factor.",
-  no_session: "Your current sign-in has no admin session.",
-  no_verdict: "Your current sign-in has no admin session.",
-};
 
 export default function AdminLogin() {
   const { login, verifyMfa, logout, user, loading: authLoading } = useAuth();
@@ -200,7 +191,7 @@ export default function AdminLogin() {
           {refusedCode && !mfa && (
             <div role="status" data-testid="admin-login-reauth" data-code={refusedCode}
                  className="rounded-lg border border-equinesync-lilac/30 bg-equinesync-graphite/40 px-3.5 py-3 text-[13px] text-equinesync-frost/80">
-              {REFUSED_TEXT[refusedCode] || "Your current sign-in cannot use the admin portal."} Sign in again with your
+              {signInAgainText(refusedCode, "Your current sign-in cannot use the admin portal.")} Sign in again with your
               password and a code from your authenticator app; the current sign-in ends when you do.
             </div>
           )}

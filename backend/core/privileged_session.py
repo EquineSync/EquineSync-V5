@@ -325,6 +325,31 @@ def public_state(verdict: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any
             "step_up_at": verdict.get("step_up_at"), "auth_time": verdict.get("auth_time")}
 
 
+def state_at_sign_in(user: Mapping[str, Any], claims: Mapping[str, Any]) -> Dict[str, Any]:
+    """The public state of a session `open_session` has just written, derived
+    from the user row and the claims (the row was just inserted; reading it
+    back would only repeat what is in hand). Same shape as `public_state`."""
+    amr = list(claims.get("amr") or [])
+    if not user.get("mfa_enabled"):
+        code = "enrolment_required"
+    elif not strong(amr):
+        code = "mfa_not_proven"
+    else:
+        code = None
+    auth_time = claims.get("auth_time")
+    return {"ok": code is None, "code": code, "step_up_at": auth_time if code is None else None, "auth_time": auth_time}
+
+
+async def require_live_row(db, user: Mapping[str, Any]) -> Dict[str, Any]:
+    """Refuse unless the verdict's session row is still open right now (used
+    before a single-use credential is spent on it). Returns the row."""
+    v = enforce(user)
+    row = await db[COLLECTION].find_one({"sid": v.get("sid"), "user_id": user["id"], "revoked_at": None}, {"_id": 0})
+    if not row:
+        _refuse("no_session", user, STEP_UP_CAPABILITY)
+    return row
+
+
 def verdict_of(user: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     v = (user or {}).get(VERDICT_KEY)
     return v if isinstance(v, dict) else None

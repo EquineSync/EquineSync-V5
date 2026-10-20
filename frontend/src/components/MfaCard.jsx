@@ -14,24 +14,9 @@ import { KeyRound } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
+import { privilegedSessionCode, signInAgainText } from "../lib/privilegedSession";
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]";
-export const PRIVILEGED_SESSION_HEADER = "x-privileged-session";
-const SIGN_IN_AGAIN_TEXT = {
-  enrolment_required: "This account must enrol before it can replace or turn off a factor.",
-  expired_idle: "Your admin session expired after 30 minutes without activity.",
-  expired_absolute: "Your admin session reached its 12-hour limit.",
-  revoked: "Your admin session has ended.",
-  mfa_not_proven: "This sign-in did not complete the second factor.",
-  no_session: "This sign-in has no admin session.",
-  no_verdict: "This sign-in has no admin session.",
-};
-
-export function privilegedSessionCode(err) {
-  const headers = err?.response?.headers || {};
-  const value = headers[PRIVILEGED_SESSION_HEADER] || headers[PRIVILEGED_SESSION_HEADER.toUpperCase()];
-  return value ? String(value) : null;
-}
 
 // `platformRole`: the account holds a platform role (the caller knows it from the
 // signed-in user); the copy and the step-up prompt are worded for that policy.
@@ -43,7 +28,8 @@ export default function MfaCard({ className = "", platformRole = false }) {
   const [signInAgain, setSignInAgain] = useState(false);
   const [disabling, setDisabling] = useState(false);
   const [busy, setBusy] = useState(false);
-  // { action: "replace" | "disable", code } while the server wants a fresh code first.
+  // { action: "replace" | "confirm" | "disable", code } while the server wants a fresh code first.
+  // "confirm" keeps the secret already scanned: the pending confirm is resubmitted, never restarted.
   const [stepUp, setStepUp] = useState(null);
   const [ended, setEnded] = useState(null);
   const load = useCallback(() => api.get("/auth/mfa").then((r) => setStatus(r.data)).catch(() => setStatus(null)), []);
@@ -66,14 +52,15 @@ export default function MfaCard({ className = "", platformRole = false }) {
     catch (err) { if (!refused(err, "replace")) toast.error(err?.response?.data?.detail || "Could not start"); }
     finally { setBusy(false); }
   };
-  const confirm = async (e) => {
-    e.preventDefault(); setBusy(true);
+  const confirm = async (e, pendingCode = code) => {
+    if (e && e.preventDefault) e.preventDefault();
+    setBusy(true);
     try {
-      const r = await api.post("/auth/mfa/confirm", { code: code.trim() });
+      const r = await api.post("/auth/mfa/confirm", { code: pendingCode.trim() });
       setRecovery(r.data.recovery_codes || []); setSignInAgain(Boolean(r.data.sign_in_again)); setEnrol(null); setCode("");
       toast.success(enrol?.replacing ? "Authenticator replaced; the old one and the old recovery codes no longer work" : "Second factor on");
       load();
-    } catch (err) { if (!refused(err, "replace")) toast.error(err?.response?.data?.detail || "That code did not match"); }
+    } catch (err) { if (!refused(err, "confirm")) toast.error(err?.response?.data?.detail || "That code did not match"); }
     finally { setBusy(false); }
   };
   const disable = async (e) => {
@@ -90,6 +77,7 @@ export default function MfaCard({ className = "", platformRole = false }) {
       await api.post("/auth/mfa/step-up", { code: stepUp.code.trim() });
       const action = stepUp.action; setStepUp(null); setBusy(false);
       if (action === "replace") await start("replace");
+      else if (action === "confirm") await confirm(null, code);
       else { setDisabling(true); setCode(""); }
     } catch (err) {
       const sessionCode = privilegedSessionCode(err);
@@ -116,7 +104,7 @@ export default function MfaCard({ className = "", platformRole = false }) {
       </div>
       {ended && (
         <div role="alert" data-testid="mfa-session-ended" data-code={ended} className="mt-4 rounded-lg border border-equine-amber/40 bg-equine-amber/5 p-3 text-[13px] text-equine-ivory">
-          {SIGN_IN_AGAIN_TEXT[ended] || "This sign-in cannot change the second factor."} Sign in again with your password and a code, then come back here.
+          {signInAgainText(ended, "This sign-in cannot change the second factor.")} Sign in again with your password and a code, then come back here.
         </div>
       )}
       {recovery && (
@@ -130,7 +118,7 @@ export default function MfaCard({ className = "", platformRole = false }) {
       {stepUp && (
         <form onSubmit={confirmStepUp} className="mt-4 space-y-3" data-testid="mfa-step-up-form">
           <div className="text-[13px] text-equine-ivory">
-            {stepUp.action === "replace" ? "Replacing the authenticator" : "Turning the second factor off"} needs a code confirmed within the last ten minutes on this sign-in. Enter the current code from your app, or a recovery code.
+            {stepUp.action === "disable" ? "Turning the second factor off" : "Replacing the authenticator"} needs a code confirmed within the last ten minutes on this sign-in. Enter the current code from your {stepUp.action === "confirm" ? "OLD" : ""} app, or a recovery code{stepUp.action === "confirm" ? "; the new app you just scanned is kept" : ""}.
           </div>
           <input value={stepUp.code} onChange={(e) => setStepUp({ ...stepUp, code: e.target.value })} inputMode="numeric" autoComplete="one-time-code"
                  placeholder="Current code or a recovery code" data-testid="mfa-step-up-code" className={input} />
@@ -141,7 +129,7 @@ export default function MfaCard({ className = "", platformRole = false }) {
         </form>
       )}
       {!status.enabled && !enrol && <button type="button" onClick={() => start("enrol")} disabled={busy} data-testid="mfa-enrol" className="btn-primary mt-4 disabled:opacity-50">Turn on</button>}
-      {enrol && (
+      {enrol && !stepUp && (
         <form onSubmit={confirm} className="mt-4 space-y-3" data-testid="mfa-enrol-form" data-replacing={enrol.replacing ? "true" : "false"}>
           <div className="text-[13px] text-equine-ivory">
             {enrol.replacing ? "Scan this with the NEW authenticator app, then enter the code it shows. The old app and the old recovery codes keep working until you confirm." : "Scan this with your authenticator app, then enter the code it shows."}

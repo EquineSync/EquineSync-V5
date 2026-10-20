@@ -836,9 +836,9 @@ def build_router(db) -> APIRouter:
         if privileged_session.holds_platform_role(user):
             # R-465-06: the sign-in response reports the new session's state the
             # same way /auth/me does, so the admin shell needs no reload to learn
-            # that enrolment is required or that the session is proven.
-            user["privileged_session"] = privileged_session.public_state(
-                await privileged_session.evaluate(db, user, claims, None))
+            # that enrolment is required or that the session is proven. Derived
+            # from what was just written; no re-read of the row.
+            user["privileged_session"] = privileged_session.state_at_sign_in(user, claims)
         return {
             "token": token,
             "refresh_token": refresh,
@@ -874,7 +874,7 @@ def build_router(db) -> APIRouter:
             # concurrent sign-in or step-up is refused here, never restored.
             try:
                 used_recovery = ok = await mfa_core.claim_recovery(
-                    db.users, user["id"], code, enrolled_at=user.get("mfa_enrolled_at"))
+                    db.users, user["id"], code, enrolled_at=user.get("mfa_enrolled_at"), secret=user.get("mfa_secret"))
             except mfa_core.RecoveryClaimUnknown:
                 await audit.record(action="auth.mfa.failure", user=user, request=request, resource_type="session",
                                    outcome="failure", status_code=503, metadata={"reason": "recovery_claim_unknown"})
@@ -909,12 +909,15 @@ def build_router(db) -> APIRouter:
         code = (body.code or "").strip()
         used_recovery = False
         ok = mfa_core.verify_totp(row.get("mfa_secret") or "", code)
+        generation = {"enrolled_at": row.get("mfa_enrolled_at"), "secret": row.get("mfa_secret")}
         if not ok:
+            # The session row must still be live before a single-use code is spent
+            # on it (a refusal after the claim would cost the code for nothing).
+            await privileged_session.require_live_row(db, user)
             # R-465-03: the same atomic claim the sign-in uses, bound to the
             # factor generation this request read; an unknown outcome grants nothing.
             try:
-                used_recovery = ok = await mfa_core.claim_recovery(
-                    db.users, user["id"], code, enrolled_at=row.get("mfa_enrolled_at"))
+                used_recovery = ok = await mfa_core.claim_recovery(db.users, user["id"], code, **generation)
             except mfa_core.RecoveryClaimUnknown:
                 await audit.record(action="auth.mfa.step_up_failure", user=user, request=request, resource_type="session",
                                    outcome="failure", status_code=503, metadata={"reason": "recovery_claim_unknown"})
@@ -923,7 +926,12 @@ def build_router(db) -> APIRouter:
             await audit.record(action="auth.mfa.step_up_failure", user=user, request=request, resource_type="session",
                                outcome="failure", status_code=401)
             raise HTTPException(401, "That code did not match")
-        result = await privileged_session.record_step_up(db, user)
+        try:
+            result = await privileged_session.record_step_up(db, user)
+        except HTTPException:
+            if used_recovery:  # the row ended between the check and the write: the code goes back
+                await mfa_core.restore_recovery(db.users, user["id"], code, **generation)
+            raise
         await audit.record(action="auth.mfa.step_up", user=user, request=request, resource_type="session",
                            resource_id=user["id"], metadata={"recovery_code_used": used_recovery})
         return {"verified": True, **result, "recovery_code_used": used_recovery}
@@ -974,17 +982,18 @@ def build_router(db) -> APIRouter:
     async def mfa_disable(body: MfaCodeBody, request: Request, user=Depends(get_current_user)):
         """Turning it off takes a current code (or a recovery code), then every other session ends."""
         from core import mfa as mfa_core
-        if privileged_session.holds_platform_role(user):
-            privileged_session.enforce_step_up(user)  # P01-D (D-03 (5)): protected like portal access
         row = await db.users.find_one({"id": user["id"]}, {"_id": 0, "mfa_enabled": 1, "mfa_secret": 1,
                                                            "mfa_recovery_hashes": 1, "mfa_enrolled_at": 1})
         if not row or not row.get("mfa_enabled"):
             raise HTTPException(409, "The second factor is not on")
+        if privileged_session.holds_platform_role(user):
+            privileged_session.enforce_step_up(user)  # P01-D (D-03 (5)): protected like portal access
         code = (body.code or "").strip()
         ok = mfa_core.verify_totp(row.get("mfa_secret") or "", code)
         if not ok:
             try:  # R-465-03: a recovery code is claimed atomically here too
-                ok = await mfa_core.claim_recovery(db.users, user["id"], code, enrolled_at=row.get("mfa_enrolled_at"))
+                ok = await mfa_core.claim_recovery(db.users, user["id"], code, enrolled_at=row.get("mfa_enrolled_at"),
+                                                   secret=row.get("mfa_secret"))
             except mfa_core.RecoveryClaimUnknown:
                 raise HTTPException(503, "Could not verify the code right now; try again")
         if not ok:

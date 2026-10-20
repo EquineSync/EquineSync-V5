@@ -406,6 +406,8 @@ def test_pd11_replacing_or_disabling_the_factor_is_protected_for_platform_roles_
     assert r.status_code == 200
     plain = client.post("/api/auth/login", json={"email": email, "password": SECRET_PWD}).json()
     assert plain.get("token") and _code(_portal(client, plain["token"])) == "enrolment_required"
+    r = client.post("/api/auth/mfa/disable", headers=_bearer(plain["token"]), json={"code": "000000"})
+    assert r.status_code == 409, "the factor-off answer comes before the session gate"
     # A customer's self-service is unchanged: no step-up on the way.
     c_email, c = _signup(client)
     c_secret, _, _ = _enrol(client, c["token"])
@@ -528,6 +530,8 @@ def test_pd13_the_operator_reset_script_refuses_the_wrong_account_dry_runs_then_
     assert audit[0]["metadata"]["before"]["recovery_codes_left"] == 8 and audit[0]["metadata"]["after"]["mfa_enabled"] is False
     op = db.platform_mfa_resets.find_one({"user_id": founder["id"]})
     assert op["state"] == "completed" and all(op["steps"].get(step) for step in reset_script.STEPS)
+    assert op["clock_source"] == "server", "the barrier is stamped from the database server's clock, not the operator's"
+    assert row[ps.BARRIER_FIELD] == op["created_at"]
     assert audit[0]["id"] == reset_script.audit_id(op["id"])
     text = "\n".join(out) + repr(audit) + repr(op)
     assert secret not in text and not any(code in text for code in codes)
@@ -752,7 +756,15 @@ def _fill(path: str, value, target: str) -> str:
 
 
 def _counts(db) -> dict:
-    return {name: db[name].count_documents({}) for name in db.list_collection_names()}
+    """A content fingerprint per collection (every document, sorted by _id), so
+    an in-place $set / $inc on an existing row counts as an effect too."""
+    import hashlib
+    import json
+    out = {}
+    for name in db.list_collection_names():
+        docs = sorted((json.dumps(d, sort_keys=True, default=str) for d in db[name].find({})), key=lambda t: t)
+        out[name] = (len(docs), hashlib.sha256("\n".join(docs).encode()).hexdigest())
+    return out
 
 
 def test_pd19_the_whole_step_up_inventory_refuses_a_stale_step_up_with_zero_effects(client, isolated_app_database, monkeypatch):
@@ -901,10 +913,17 @@ def test_pd21_recovery_codes_are_claimed_atomically(client, isolated_app_databas
             assert c and d
             row = await users.find_one({"id": me["id"]}, {"mfa_recovery_hashes": 1})
             assert len(row["mfa_recovery_hashes"]) == 5
-            # Sequential reuse is refused; a code of a replaced factor generation is refused.
+            # Sequential reuse is refused; a code of a replaced factor generation is refused (by enrolment
+            # time or by secret), and a claim with the right generation is restored on request.
             assert await mfa.claim_recovery(users, me["id"], codes[1], enrolled_at=enrolled_at) is False
             assert await mfa.claim_recovery(users, me["id"], codes[3], enrolled_at="2020-01-01T00:00:00+00:00") is False
+            assert await mfa.claim_recovery(users, me["id"], codes[3], secret="NOTTHESECRET") is False
             assert len((await users.find_one({"id": me["id"]}, {"mfa_recovery_hashes": 1}))["mfa_recovery_hashes"]) == 5
+            assert await mfa.restore_recovery(users, me["id"], codes[1], enrolled_at=enrolled_at, secret=secret) is True
+            assert await mfa.restore_recovery(users, me["id"], codes[1], enrolled_at=enrolled_at, secret=secret) is False
+            assert await mfa.restore_recovery(users, me["id"], codes[2], secret="NOTTHESECRET") is False
+            assert len((await users.find_one({"id": me["id"]}, {"mfa_recovery_hashes": 1}))["mfa_recovery_hashes"]) == 6
+            assert await mfa.claim_recovery(users, me["id"], codes[1], enrolled_at=enrolled_at, secret=secret) is True
 
             # A storage failure or an unacknowledged write never grants.
             class Boom:
@@ -955,8 +974,21 @@ def test_pd21_recovery_codes_are_claimed_atomically(client, isolated_app_databas
     challenge = client.post("/api/auth/login", json={"email": email, "password": SECRET_PWD}).json()["challenge"]
     assert client.post("/api/auth/mfa/verify", json={"challenge": challenge, "code": new_codes[1]}).status_code == 503
     assert client.get("/api/auth/mfa", headers=h).json()["recovery_codes_left"] == 7
-    # Turning off with a recovery code also goes through the claim (and the step-up gate first).
+    # A step-up on a session row that ended between the verdict and the write refuses and gives the code back.
     monkeypatch.undo()
+    db.privileged_sessions.update_one({"sid": sid}, {"$set": {"step_up_at": _iso(_now() - timedelta(minutes=11))}})
+    real_record = ps.record_step_up
+
+    async def _ends_first(d, u, now=None):
+        db.privileged_sessions.update_one({"sid": sid}, {"$set": {"revoked_at": _iso(_now()), "revoked_reason": "race"}})
+        return await real_record(d, u, now)
+    monkeypatch.setattr(ps, "record_step_up", _ends_first)
+    r = client.post("/api/auth/mfa/step-up", headers=h, json={"code": new_codes[1]})
+    assert r.status_code == 403 and _code(r) == "no_session", r.text
+    assert client.get("/api/auth/mfa", headers=h).json()["recovery_codes_left"] == 7, "the refused step-up cost no code"
+    monkeypatch.undo()
+    db.privileged_sessions.update_one({"sid": sid}, {"$set": {"revoked_at": None, "revoked_reason": None}})
+    # Turning off with a recovery code also goes through the claim (and the step-up gate first).
     assert client.post("/api/auth/mfa/step-up", headers=h, json={"code": mfa.totp_now(new_secret)}).status_code == 200
     assert client.post("/api/auth/mfa/disable", headers=h, json={"code": new_codes[2]}).status_code == 200
     assert db.users.find_one({"id": me["id"]})["mfa_enabled"] is False
@@ -1107,6 +1139,12 @@ def test_pd22b_each_remaining_write_failure_is_recoverable_and_a_lost_acknowledg
     row = db.users.find_one({"id": me6["id"]})
     assert row["mfa_enabled"] is True and "mfa_secret" in row
     assert db.platform_mfa_resets.find_one({"user_id": me6["id"]})["state"] == "refused"
+    # A refused operation is terminal: with the role restored and the factor meanwhile turned off,
+    # a new run is refused as "not on" instead of resuming the refused one and stamping a barrier.
+    db.users.update_one({"id": me6["id"]}, {"$set": {"platform_role": "super_admin", "mfa_enabled": False}})
+    assert _run_reset(_reset_args(email6, "SUP-G"), out.append) == 4
+    assert db.users.find_one({"id": me6["id"]}).get(ps.BARRIER_FIELD) is None
+    assert db.platform_mfa_resets.count_documents({"user_id": me6["id"]}) == 1
 
 
 # ---------------------------------------------------------------------------

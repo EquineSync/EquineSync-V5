@@ -98,3 +98,29 @@ test("a customer reads the remembered-device copy and replaces without a step-up
   expect(await screen.findByTestId("mfa-secret")).toHaveTextContent("CUSTSECRET");
   expect(screen.queryByTestId("mfa-step-up-form")).toBeNull();
 });
+
+test("a step-up asked at confirm time keeps the secret already scanned and resubmits the confirm", async () => {
+  api.get.mockResolvedValueOnce({ data: { enabled: true, recovery_codes_left: 7 } })
+    .mockResolvedValue({ data: { enabled: true, recovery_codes_left: 8 } });
+  let stepUpDone = false;
+  api.post.mockImplementation((url) => {
+    if (url === "/auth/mfa/enroll") return Promise.resolve({ data: { secret: "SCANNEDSECRET", otpauth_uri: "otpauth://totp/y", qr_svg: "" } });
+    if (url === "/auth/mfa/confirm") return stepUpDone ? Promise.resolve({ data: { enabled: true, recovery_codes: ["9999-8888-7777"], sign_in_again: false } }) : Promise.reject(refusal("step_up_required"));
+    if (url === "/auth/mfa/step-up") { stepUpDone = true; return Promise.resolve({ data: { verified: true } }); }
+    return Promise.resolve({ data: {} });
+  });
+  render(<MfaCard platformRole />);
+  fireEvent.click(await screen.findByTestId("mfa-replace"));
+  expect(await screen.findByTestId("mfa-secret")).toHaveTextContent("SCANNEDSECRET");
+  fireEvent.change(screen.getByTestId("mfa-confirm-code"), { target: { value: "246810" } });
+  fireEvent.click(screen.getByTestId("mfa-confirm"));
+  const form = await screen.findByTestId("mfa-step-up-form");
+  expect(form).toHaveTextContent("the new app you just scanned is kept");
+  expect(screen.queryByTestId("mfa-enrol-form")).toBeNull();
+  fireEvent.change(screen.getByTestId("mfa-step-up-code"), { target: { value: "135791" } });
+  fireEvent.click(screen.getByTestId("mfa-step-up-confirm"));
+  expect(await screen.findByTestId("mfa-recovery-codes")).toHaveTextContent("9999-8888-7777");
+  // One enrol call only: the scanned secret was never replaced; the pending confirm was resubmitted with its code.
+  expect(api.post.mock.calls.filter(([url]) => url === "/auth/mfa/enroll")).toHaveLength(1);
+  expect(api.post.mock.calls.filter(([url]) => url === "/auth/mfa/confirm")).toEqual([["/auth/mfa/confirm", { code: "246810" }], ["/auth/mfa/confirm", { code: "246810" }]]);
+});

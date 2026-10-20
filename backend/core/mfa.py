@@ -82,12 +82,14 @@ class RecoveryClaimUnknown(RuntimeError):
     was consumed is unknown, so it must not be treated as valid."""
 
 
-async def claim_recovery(users, user_id: str, code: str, *, enrolled_at: Optional[str] = None) -> bool:
+async def claim_recovery(users, user_id: str, code: str, *, enrolled_at: Optional[str] = None,
+                         secret: Optional[str] = None) -> bool:
     """Consume one recovery code atomically (P01-D, Codex R-465-03).
 
     One conditional update removes the code's hash from the user's list only
-    if it is still there, the factor is still on and (when given) the factor
-    generation (`mfa_enrolled_at`) is the one the caller read. The store
+    if it is still there, the factor is still on and the factor generation
+    the caller read (`mfa_secret`, always present while enabled; and
+    `mfa_enrolled_at` when the row carries it) is still the current one. The store
     reports whether this request removed it: True only when exactly one
     document was modified by an acknowledged write. Two concurrent claims of
     the same code therefore cannot both succeed, and a claim never writes a
@@ -99,15 +101,41 @@ async def claim_recovery(users, user_id: str, code: str, *, enrolled_at: Optiona
     if not code:
         return False
     h = hash_recovery(code)
-    query = {"id": user_id, "mfa_enabled": True, "mfa_recovery_hashes": h}
-    if enrolled_at is not None:
-        query["mfa_enrolled_at"] = enrolled_at
+    query = _generation_query(user_id, enrolled_at, secret)
+    query["mfa_recovery_hashes"] = h
     try:
         res = await users.update_one(query, {"$pull": {"mfa_recovery_hashes": h}})
     except Exception as exc:  # the outcome is unknown: never a grant
         raise RecoveryClaimUnknown(type(exc).__name__) from exc
     if not getattr(res, "acknowledged", True):
         raise RecoveryClaimUnknown("unacknowledged")
+    return int(getattr(res, "modified_count", 0) or 0) == 1
+
+
+def _generation_query(user_id: str, enrolled_at: Optional[str], secret: Optional[str]) -> dict:
+    query = {"id": user_id, "mfa_enabled": True}
+    if secret is not None:
+        query["mfa_secret"] = secret
+    if enrolled_at is not None:
+        query["mfa_enrolled_at"] = enrolled_at
+    return query
+
+
+async def restore_recovery(users, user_id: str, code: str, *, enrolled_at: Optional[str] = None,
+                           secret: Optional[str] = None) -> bool:
+    """Give a claimed code back when the step it paid for was refused after
+    the claim (the session row ended between the verdict and the step-up
+    write). Same generation bind as the claim, so a replaced factor never
+    regains an old code. Best effort: True when the hash is back."""
+    code = (code or "").strip()
+    if not code:
+        return False
+    h = hash_recovery(code)
+    try:
+        res = await users.update_one(_generation_query(user_id, enrolled_at, secret),
+                                     {"$addToSet": {"mfa_recovery_hashes": h}})
+    except Exception:
+        return False
     return int(getattr(res, "modified_count", 0) or 0) == 1
 
 

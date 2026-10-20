@@ -442,4 +442,34 @@ reviews/codex_pr465_rework_bddc715_2026-10-19/), dispositions:
     the screens; MfaCard.test.jsx.
   N-465-01 FIXED: platform-aware copy on the card; AdminLogin's historical
     comment corrected. N-465-02 FIXED: F-P01D-6 above; build record wording.
+
+Substitute technical review (20 Oct 2026; Codex unavailable). The Founder
+asked for an alternative; the Claude Code harness review of head 3ce5645 was
+run at high effort (same model as the builder, so weaker on independence; a
+Founder note in APG_DECISION_LOG.md records the substitution). Ten findings;
+nine fixed on the branch, one declined:
+  HR-1 FIXED: the reset barrier is stamped from the database server's clock
+    (hello.localTime), never the operator machine's; the operation row records
+    clock_source; PD-13.
+  HR-2 FIXED: a step-up asked at confirm time resubmits the pending confirm
+    (same scanned secret, same code) instead of restarting enrolment; the
+    enrol form hides while the step-up form shows; MfaCard.test.jsx.
+  HR-3 FIXED: PD-19's zero-effects snapshot is a per-collection content
+    fingerprint, not a document count.
+  HR-4 FIXED: a refused reset operation (exit 5) is terminal and never resumed;
+    PD-22b (g).
+  HR-5 FIXED: the step-up checks the session row is still live before a
+    recovery code is claimed (require_live_row) and gives the code back when
+    the step-up write is refused after the claim (restore_recovery); PD-21.
+  HR-6 FIXED: mfa_disable answers 409 "not on" before any session gate; PD-11.
+  HR-7 FIXED: one frontend module (lib/privilegedSession.js) holds the header
+    name, the refusal codes, their wording and the reader.
+  HR-8 FIXED: the sign-in response derives the session state from what was
+    just written (state_at_sign_in) instead of re-reading the row.
+  HR-9 FIXED: the recovery-code claim and restore bind on mfa_secret as well
+    as mfa_enrolled_at, so the generation bind applies to every enrolled row.
+  HR-10 DECLINED: the two enforcement layers (per-handler enforce_step_up and
+    the central path check in enforce) are kept on purpose: R-465-01 asked for
+    the handler gate before any effect and for alias / shared-entry coverage,
+    which the central check provides; the source guard holds both in line.
 ```
