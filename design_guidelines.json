@@ -15,23 +15,43 @@
         }
       },
       "fontFamily": {
-        "display": ["Cormorant Garamond", "serif"],
-        "body": ["Inter", "sans-serif"]
+        "display": ["Lora", "Georgia", "Times New Roman", "serif"],
+        "sans": ["Source Sans 3", "Segoe UI", "Arial", "sans-serif"]
       }
     }
   },
   "typography": {
+    "decision": "FD-2026-10-19-01",
+    "implementation_reference": "docs/TYPOGRAPHY.md",
+    "supersession": "Lora and Source Sans 3 replace the prior Cormorant Garamond/Inter choices and conflicting uppercase/tracked typography examples in this active guidance. Historical NAV-FD-001/NAV-FD-005 supersession is recorded in docs/FOUNDER_DECISIONS_2026-10-19.md; preserved historical sources remain unchanged.",
+    "coverage": "Shared foundation only. Consumer migration, output renderers, actual Capacitor shell verification, Founder visual acceptance and deployment remain separate open work.",
     "fonts": {
-      "display": "Cormorant Garamond, serif",
-      "body": "Inter, sans-serif"
+      "display": "Lora, Georgia, 'Times New Roman', serif",
+      "body": "Source Sans 3, 'Segoe UI', Arial, sans-serif"
+    },
+    "weights": {
+      "wordmark_and_prominent_headings": "Lora 600 upright",
+      "major_page_and_section_titles": "Lora 500",
+      "spacious_display": "Lora 400, normally at least 32px",
+      "tagline_and_interface_labels": "Source Sans 3 500 upright",
+      "body_and_operational_content": "Source Sans 3 400",
+      "meaningful_interface_emphasis": "Source Sans 3 600"
     },
     "hierarchy": {
-      "h1": "text-5xl md:text-6xl font-display font-light tracking-tight text-equine-platinum",
-      "h2": "text-3xl md:text-4xl font-display font-light tracking-tight text-equine-platinum",
-      "h3": "text-xl md:text-2xl font-display font-medium text-equine-platinum",
-      "body": "text-base font-body text-equine-platinum/80 leading-relaxed",
-      "label": "text-xs font-body uppercase tracking-[0.2em] text-equine-lilac"
-    }
+      "spacious_display": "es-display text-equine-platinum",
+      "page_title": "es-page-title text-equine-platinum",
+      "section_title": "es-section-title text-equine-platinum",
+      "functional_heading": "es-interface-heading text-equine-platinum",
+      "body": "es-body text-equine-platinum/80",
+      "label": "es-label text-equine-lilac",
+      "operational_value": "es-operational text-sm"
+    },
+    "heading_semantics": "Choose the typography class by content role, preserving HTML heading order. Do not apply serif styling solely from an h1-h4 tag. Small card/dialog headings and financial or care values use Source Sans 3.",
+    "brand": {
+      "wordmark": "EquineSync — es-wordmark, Lora 600 upright, approximately -0.02em tracking, 24px compact / 28px desktop minimum treatment",
+      "tagline": "Every Horse. Every Task. In Sync. — es-tagline, Source Sans 3 500 upright, sentence case, normal tracking, 14px compact; wrap between complete phrases or omit when constrained"
+    },
+    "readability": "Use relative units. Body and editable fields are 16px; essential instructions, care information, errors, payment values and actionable statuses are at least 14px. Use genuine weights/italic faces and tabular numerals for aligned operational values."
   },
   "layouts_and_spacing": {
     "global_spacing": "Generous spacing. Use py-24 to py-32 for major sections.",
@@ -44,16 +64,16 @@
       "layout": "Single hero, elegant and confident. Clear headline + subhead.",
       "classes": "min-h-[80vh] flex flex-col justify-center relative overflow-hidden",
       "overlay": "bg-equine-graphite/60 or gradient overlay to ensure text contrast over background image.",
-      "ctas": "Primary CTA 'Join Equine Sync' (bg-equine-platinum text-equine-graphite font-medium px-8 py-4). Secondary 'Sign in' (text-equine-lilac hover:text-equine-platinum transition-colors)."
+      "ctas": "Primary CTA 'Join EquineSync' (bg-equine-platinum text-equine-graphite es-label px-8 py-4). Secondary 'Sign in' (es-label text-equine-lilac hover:text-equine-platinum transition-colors)."
     },
     "trust_strip": {
       "layout": "Horizontal banner underneath hero.",
       "classes": "flex flex-wrap justify-between md:justify-center gap-8 md:gap-16 py-8 border-y border-white/5 bg-equine-navy/30",
-      "text_style": "font-body text-sm tracking-wide text-equine-lilac/80"
+      "text_style": "es-body text-sm tracking-normal text-equine-lilac/80"
     },
     "role_cards": {
       "style": "bg-equine-navy/50 border border-white/5 backdrop-blur-md hover:-translate-y-1 transition-all duration-300 group cursor-pointer",
-      "text_style": "font-display text-2xl text-equine-platinum group-hover:text-white",
+      "text_style": "es-interface-heading text-equine-platinum group-hover:text-white",
       "roles": [
         "Horse Owner",
         "Rider",
@@ -65,7 +85,7 @@
     "pricing_band": {
       "layout": "4-column grid (grid-cols-1 md:grid-cols-2 lg:grid-cols-4) gap-6",
       "card_style": "bg-equine-navy/40 border border-white/5 p-8 flex flex-col relative overflow-hidden",
-      "most_popular": "For $49 tier. Add a subtle 1px border-equine-lilac/50 and a soft glow. Add a 'Most Popular' overline badge (bg-equine-lilac/10 text-equine-lilac px-3 py-1 text-xs tracking-wider font-body absolute top-6 right-6)."
+      "most_popular": "For $49 tier. Add a subtle 1px border-equine-lilac/50 and a soft glow. Add a 'Most Popular' overline badge (bg-equine-lilac/10 text-equine-lilac px-3 py-1 es-label absolute top-6 right-6)."
     },
     "signup_wizard": {
       "layout": "Centered narrow container (max-w-2xl) inside a py-20 section.",
@@ -78,7 +98,7 @@
     "pending_review_banner": {
       "layout": "Fixed top or inline prominent banner.",
       "classes": "bg-equine-navy border-l-4 border-equine-lilac p-4 flex items-center gap-4 mb-8",
-      "text": "text-equine-platinum text-sm font-body tracking-wide"
+      "text": "text-equine-platinum es-body text-sm tracking-normal"
     }
   },
   "interactions_and_motion": {
@@ -106,7 +126,7 @@
   },
   "instructions_to_main_agent": [
     "Build using React (.js files, NOT .tsx) and Tailwind CSS.",
-    "Update tailwind.config.js with the provided colors (equine-graphite, etc.) and fonts (Cormorant Garamond, Inter).",
+    "Use the provided colors (equine-graphite, etc.) and the current Lora/Source Sans 3 typography tokens and semantic classes documented in docs/TYPOGRAPHY.md; preserve approved surface-specific palettes.",
     "Use 'lucide-react' for icons (e.g., checkmarks in pricing).",
     "Use framer-motion for smooth entrance animations.",
     "Ensure all interactive elements and forms have `data-testid` attributes.",

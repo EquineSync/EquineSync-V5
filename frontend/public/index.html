@@ -11,9 +11,8 @@
         <link rel="icon" type="image/png" sizes="48x48" href="%PUBLIC_URL%/favicon-48.png" />
         <link rel="apple-touch-icon" sizes="180x180" href="%PUBLIC_URL%/apple-touch-icon.png" />
         <link rel="manifest" href="%PUBLIC_URL%/manifest.json" />
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-        <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+        <!-- One local font-face source for web and bundled Capacitor assets. -->
+        <link rel="stylesheet" href="%PUBLIC_URL%/fonts/typography/font-faces.css" />
         <!--
         manifest.json provides metadata used when your web app is installed on a
         user's mobile device or desktop. See https://developers.google.com/web/fundamentals/web-app-manifest/
@@ -32,9 +31,9 @@
     <body>
         <noscript>You need to enable JavaScript to run this app.</noscript>
         <div id="root">
-            <main style="font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; max-width: 840px; margin: 48px auto; padding: 0 24px; color: #172033; line-height: 1.6;">
-                <p style="color: #2f6f5f; font-weight: 700; letter-spacing: 0.04em;">EquineSync</p>
-                <h1 style="font-size: 42px; line-height: 1.15; margin: 0 0 16px;">Every Horse. Every Task. In Sync.</h1>
+            <main style="font-family: 'Source Sans 3', 'Segoe UI', Arial, sans-serif; max-width: 840px; margin: 48px auto; padding: 0 24px; color: #172033; line-height: 1.6;">
+                <p style="color: #2f6f5f; font-family: Lora, Georgia, serif; font-size: 2rem; font-weight: 600; letter-spacing: -0.02em;">EquineSync</p>
+                <h1 style="font-family: 'Source Sans 3', 'Segoe UI', Arial, sans-serif; font-size: 1.25rem; font-weight: 500; line-height: 1.5; margin: 0 0 1rem;">Every Horse. Every Task. In Sync.</h1>
                 <p>
                     EquineSync helps horse owners, trainers, barn teams, and equine service providers coordinate horse care,
                     facility operations, scheduling, documents, payments, and urgent communications.
