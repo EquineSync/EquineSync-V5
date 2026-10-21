@@ -229,10 +229,11 @@ async def send(db,user,root_id,payload):
             if changed.matched_count!=1:held()
         recipient=next((uid for uid in sorted(people) if uid!=user['id']),None)
         if not recipient:held()
+        sender=next(row for collection,row in authority_rows if collection=='users' and row['id']==user['id'])
         claim={'_id':key,'action':ACTION,'barn_id':context['barn_id'],'actor_id':user['id'],'root_id':root_id,
                'parent_id':payload['parent_message_id'],'source_version':payload['expected_context_version'],
                'fingerprint':digest,'request_id':payload['request_id'],'state':'completed','resource_id':message_id,'created_at':timestamp}
-        doc={'_id':message_id,'id':message_id,'barn_id':context['barn_id'],'from_user_id':user['id'],'to_user_id':recipient,
+        doc={'_id':message_id,'id':message_id,'barn_id':context['barn_id'],'from_user_id':user['id'],'from_name':inbox.safe_name(sender.get('full_name')),'to_user_id':recipient,
              'participant_user_ids':sorted(people),'subject':current['subject'],'body':payload['body'],'visibility':'direct',
              'communication_class':'ordinary_addressed','created_at':timestamp,'read':False,'read_by':[],
              MARKER:True,'inbox_root_id':root_id,'inbox_parent_id':payload['parent_message_id'],'send_command_key':key,
@@ -318,10 +319,12 @@ async def authorize_recovery(db,user,context):
 
 
 def register_reply_routes(router,db,get_current_user):
+    @router.post('/messages/conversation/replies',status_code=201)
     @router.post('/messages/conversations/{conversation_id}/replies',status_code=201)
     async def participant_reply(conversation_id:str,body:ReplyIn,user=Depends(get_current_user)):
         return JSONResponse(await send(db,user,conversation_id,body.model_dump()),status_code=201,headers=inbox.PRIVATE_HEADERS)
 
+    @router.get('/messages/conversation/reply-receipts')
     @router.get('/messages/conversations/{conversation_id}/reply-receipts/{request_id}')
     async def participant_reply_receipt(conversation_id:str,request_id:str,user=Depends(get_current_user)):
         return JSONResponse(await get_receipt(db,user,conversation_id,request_id),headers=inbox.PRIVATE_HEADERS)

@@ -46,7 +46,7 @@ def _run(coro):
 
 def test_issue_and_consume_success():
     db = _FakeDB()
-    raw = _run(issue_token(db, "u1", PURPOSE_PASSWORD_RESET, 1))
+    raw = _run(issue_token(db, "u1", PURPOSE_PASSWORD_RESET, 1, session_version=0))
     rec = _run(consume_token(db, raw, PURPOSE_PASSWORD_RESET))
     assert rec is not None
     assert rec["user_id"] == "u1"
@@ -54,7 +54,7 @@ def test_issue_and_consume_success():
 
 def test_token_is_single_use():
     db = _FakeDB()
-    raw = _run(issue_token(db, "u1", PURPOSE_PASSWORD_RESET, 1))
+    raw = _run(issue_token(db, "u1", PURPOSE_PASSWORD_RESET, 1, session_version=0))
     assert _run(consume_token(db, raw, PURPOSE_PASSWORD_RESET)) is not None
     # second use rejected
     assert _run(consume_token(db, raw, PURPOSE_PASSWORD_RESET)) is None
@@ -62,7 +62,7 @@ def test_token_is_single_use():
 
 def test_expired_token_rejected():
     db = _FakeDB()
-    raw = _run(issue_token(db, "u1", PURPOSE_PASSWORD_RESET, -1))  # already expired
+    raw = _run(issue_token(db, "u1", PURPOSE_PASSWORD_RESET, -1, session_version=0))  # already expired
     assert _run(consume_token(db, raw, PURPOSE_PASSWORD_RESET)) is None
 
 

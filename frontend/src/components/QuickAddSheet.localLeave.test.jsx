@@ -65,13 +65,13 @@ test.each(["close", "cancel", "Escape"])("empty Quick Add %s leaves the retained
   parentUnchanged(); expect(api.post).not.toHaveBeenCalled();
   // Ordinary navigation still protects the retained invoice after the local close.
   fireEvent.click(screen.getByText("Navigate away"));
-  expect(screen.getByRole("alertdialog")).toHaveTextContent("Invoice has unfinished changes");
+  expect(screen.getByRole("alertdialog")).toHaveTextContent("Invoice has input to preserve");
   expect(mockLeave).not.toHaveBeenCalled();
 });
 test.each([["Save draft", "flush"], ["Delete draft", "discard"], ["Submit changes", "complete"]])("local %s acts only on Quick Add", async (choice, method) => {
   await mount(); fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Quick owner name" } });
   fireEvent.click(screen.getByTestId("owners-add-close"));
-  expect(screen.getByRole("alertdialog")).toHaveTextContent("Quick owner has unfinished changes");
+  expect(screen.getByRole("alertdialog")).toHaveTextContent("Quick owner has input to preserve");
   expect(screen.getByRole("alertdialog")).not.toHaveTextContent("Invoice");
   fireEvent.click(screen.getByText(choice));
   await waitFor(() => expect(screen.queryByTestId("owners-add-sheet")).not.toBeInTheDocument());

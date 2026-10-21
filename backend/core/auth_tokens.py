@@ -13,6 +13,7 @@ import hashlib
 import secrets
 from datetime import datetime, timezone, timedelta
 from typing import Optional
+from core.session_epochs import epoch
 
 PURPOSE_PASSWORD_RESET = "password_reset"
 PURPOSE_EMAIL_VERIFY = "email_verify"
@@ -30,7 +31,7 @@ def _iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).isoformat()
 
 
-async def issue_token(db, user_id: str, purpose: str, ttl_hours: int) -> str:
+async def issue_token(db, user_id: str, purpose: str, ttl_hours: int, *, session_version=None) -> str:
     """Mint a one-time token for ``purpose``; store its hash, return the raw value."""
     raw = secrets.token_urlsafe(32)
     doc = {
@@ -42,6 +43,10 @@ async def issue_token(db, user_id: str, purpose: str, ttl_hours: int) -> str:
         "expires_at": _iso(_now() + timedelta(hours=ttl_hours)),
         "used": False,
     }
+    if purpose == PURPOSE_PASSWORD_RESET:
+        # Every new reset link retains the actual source-user proof. Legacy
+        # absent-epoch rows are read only by the reset-specific compatibility.
+        doc["session_version"] = epoch(session_version)
     await db.auth_tokens.insert_one(doc)
     return raw
 

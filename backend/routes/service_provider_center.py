@@ -10,10 +10,12 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
+from fastapi.responses import JSONResponse
 
 from core import audit
 from core import provider_reports as pr
 from core import report_exports as rx
+from core import report_selection as selection
 from core.provider_entitlements import require_provider_capability, resolve_provider_entitlements
 from core.provider_access import (
     grant_care_filter,
@@ -224,28 +226,46 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             db, user, "advanced_reporting", request=request, resource_type="provider_report",
             resource_id=fam.key,
         )
-        sheets, meta = await pr.build_family_sheets(db, user, fam.key, body.filters)
+        until = selection.deadline(); started = selection.utc()
+        sheets, meta = await pr.build_family_sheets(db, user, fam.key, body.filters, until=until)
+        completed = selection.utc(); scope = meta.pop("_scope_stamp"); sources = meta.pop("_sources")
         now = datetime.now(timezone.utc)
         name = body.name or f"{fam.label} report"
         filename = rx.filename_for(name, fmt, now)
         row_count = sum(len(s.rows) for s in sheets)
-        await audit.record(
-            action="report_export.generated", user=user, request=request,
-            resource_type="provider_report", resource_id=filename,
-            metadata={"kind": "provider_family", "family": fam.key, "format": fmt, "filename": filename,
-                      "row_count": row_count, "capability": pr.CAPABILITY, "filters": body.filters,
-                      "sections": [{"title": s.title, "rows": len(s.rows)} for s in sheets], **meta},
-        )
-        provider_name = user.get("full_name") or user.get("email") or ""
+        context = selection.context(body.filters, sources, [], started_at=started,
+            completed_at=completed, generated_at=now.isoformat(),
+            effective_filters={key: value for key, value in body.filters.items() if key in {"start_date", "end_date"}})
+        async def check():
+            fresh = await selection.current_actor(get_current_user, request, user, until=until, db=db)
+            _require_provider(fresh)
+            await selection.bounded(require_provider_capability(db, fresh, "advanced_reporting",
+                request=request, resource_type="provider_report", resource_id=fam.key), until)
+            if fam.key != "invoices":
+                current_grants = await pr.covered_provider_grants(db, fresh, until=until)
+                if selection.scope_stamp(current_grants) != scope:
+                    raise HTTPException(403, "Report access changed. Reopen under your current account.")
+            return fresh
+        fresh = await check()
+        provider_name = fresh.get("full_name") or fresh.get("email") or ""
         content = pr.render(fam, sheets, fmt, name=name, generated_at=now, provider_name=provider_name,
-                            filters=body.filters)
+                            filters=body.filters, context=context)
         if fmt == rx.FORMAT_MANIFEST:
             content["filename"] = filename
-            return content
-        return Response(
-            content=content, media_type=rx.CONTENT_TYPES[fmt],
+            content = JSONResponse(content=content)
+        fresh = await check()
+        await selection.bounded(audit.record(
+            action="report_export.generated", user=fresh, request=request,
+            resource_type="provider_report", resource_id=filename,
+            metadata={"kind": "provider_family", "family": fam.key, "format": fmt, "filename": filename,
+                "row_count": row_count, "capability": pr.CAPABILITY,
+                "filters": context["criteria"]["visible"], "coverage": context["coverage_state"],
+                "delivery": "not_asserted", "sections": [{"title": s.title, "rows": len(s.rows)} for s in sheets], **meta}), until)
+        await check()
+        if fmt == rx.FORMAT_MANIFEST:return content
+        return Response(content=content, media_type=rx.CONTENT_TYPES[fmt],
             headers={"Content-Disposition": f'attachment; filename="{filename}"',
-                     "X-EquineSync-Row-Count": str(row_count)},
-        )
+                     "X-EquineSync-Row-Count": str(row_count),
+                     "X-EquineSync-Coverage": context["coverage_state"]})
 
     return router

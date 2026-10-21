@@ -1,0 +1,162 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useLocation } from "react-router-dom";
+import { useAuth } from "../context/AuthContext";
+import { api, activeBarn, SESSION_INVALIDATED_EVENT } from "../lib/api";
+import { sealRecovery } from "../lib/recoveryLifecycle";
+import { Card, PageHeader } from "../components/Primitives";
+import { RecoveryStatus } from "../context/InputRecoveryContext";
+import useParticipantReply from "../hooks/useParticipantReply";
+import { conversationHref, conversationTarget, currentConversation, currentInbox, inboxError, messageTime, replyDrafts } from "../lib/participantInbox";
+
+export default function ParticipantInbox() {
+  const { user } = useAuth();
+  const barn = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id || null;
+  return <InboxWorkspace key={JSON.stringify([user?.id, barn, user?.role])} user={user} barn={barn} />;
+}
+function InboxWorkspace({ user, barn }) {
+  const location = useLocation(), target = conversationTarget(location.search);
+  const request = useMemo(() => ({ _expectedUser: user?.id, _expectedBarn: barn }), [user?.id, barn]);
+  const [list, setList] = useState({ state: "loading", items: [], next_cursor: null, error: "" });
+  const listEpoch = useRef(0);
+  const load = useCallback(async (cursor = null) => {
+    const epoch = ++listEpoch.current;
+    setList(old => ({ ...old, state: "loading", items: cursor ? old.items : [], error: "" }));
+    try {
+      const { data } = await api.get("/messages/inbox", { ...request, params: { limit: 25, ...(cursor ? { cursor } : {}) } });
+      const result = currentInbox(data, barn);
+      if (epoch !== listEpoch.current) return;
+      setList(old => ({ ...result, items: cursor ? [...new Map([...old.items, ...result.items].map(item => [item.conversation_id, item])).values()] : result.items, error: "" }));
+    } catch (e) {
+      if (epoch !== listEpoch.current) return;
+      if ([403, 404].includes(e?.response?.status)) sealRecovery();
+      setList({ state: "error", items: [], next_cursor: null, error: inboxError(e) });
+    }
+  }, [request, barn]);
+  useEffect(() => {
+    load();
+    const invalidate = () => { listEpoch.current += 1; setList({ state: "error", items: [], next_cursor: null, error: "Confirm your current session before opening Messages." }); };
+    const resume = () => { if (document.visibilityState !== "hidden") load(); };
+    window.addEventListener(SESSION_INVALIDATED_EVENT, invalidate);
+    window.addEventListener("focus", resume); document.addEventListener("visibilitychange", resume);
+    return () => { listEpoch.current += 1; window.removeEventListener(SESSION_INVALIDATED_EVENT, invalidate); window.removeEventListener("focus", resume); document.removeEventListener("visibilitychange", resume); };
+  }, [load]);
+  return <div data-testid="participant-inbox">
+    <PageHeader eyebrow="Communication" title="Messages" subtitle="Conversations available to your account in this facility." />
+    {target.invalid ? <Card><p role="alert">This conversation link is unavailable. Return to Messages to choose a current conversation.</p><Link className="btn-secondary inline-flex min-h-11 items-center" to="/messaging">Return to Messages</Link></Card> : <div className="grid gap-6 lg:grid-cols-[minmax(220px,1fr)_minmax(0,2fr)]">
+      <Card className={target.root ? "hidden lg:block" : ""}>
+        <h2 className="font-display text-2xl">Conversations</h2>
+        {list.state === "loading" && <p role="status">Loading Messages…</p>}
+        {list.state === "error" && <><p role="alert">{list.error}</p><button className="btn-secondary min-h-11 mt-3" onClick={() => load()}>Retry Messages</button></>}
+        {list.state === "context_required" && <p>Choose an authorized facility or program using your profile menu to view its conversations. No private workspace conversations are available here.</p>}
+        {list.state === "empty" && !list.items.length && <p>No authorized conversations in this context yet.</p>}
+        {list.state === "partial_page" && !list.items.length && <p>More records need to be checked before an available conversation can be shown.</p>}
+        <ul className="space-y-3 mt-3">{list.items.map(item => <li key={item.conversation_id}><Link to={conversationHref(item.conversation_id)} className="block rounded-lg border p-3 min-h-11 break-words focus-visible:outline focus-visible:outline-2" aria-current={target.root === item.conversation_id ? "page" : undefined}>
+          <span className="block font-semibold text-[color:var(--es-text)]">{item.messages[0].subject || "Conversation"}</span>
+          <span className="block text-sm">{item.participants.map(p => p.is_self ? "You" : p.name).join(", ")}</span>
+          <span className="block text-xs">{item.context.label} · {messageTime(item.messages[item.messages.length - 1].created_at)}</span>
+        </Link></li>)}</ul>
+        {list.next_cursor && <button className="btn-secondary min-h-11 mt-4" disabled={list.state === "loading"} onClick={() => load(list.next_cursor)}>Show more conversations</button>}
+      </Card>
+      {target.root ? <Conversation key={target.root} root={target.root} barn={barn} request={request} /> : <Card><p>Select a conversation to read its messages.</p></Card>}
+    </div>}
+  </div>;
+}
+async function contextualDrafts(root, request) {
+  let after, found = [], held = false, cursors = new Set();
+  for (let page = 0; page < 20; page += 1) {
+    const { data } = await api.get("/recovery-drafts", { ...request, params: { adapter: "participant_reply", subject_id: root, ...(after ? { after } : {}) } });
+    found.push(...replyDrafts(data, root)); held = held || data.held_drafts === true;
+    if (!data.has_more) return { drafts: found, held };
+    if (cursors.has(data.next_after)) throw new Error("Saved reply continuation could not be verified.");
+    after = data.next_after; cursors.add(after);
+  }
+  throw new Error("More saved replies need review before starting another reply.");
+}
+function Conversation({ root, barn, request }) {
+  const [view, setView] = useState({ phase: "loading", data: null, error: "" });
+  const [reviewed, setReviewed] = useState([]);
+  const markReviewed = useCallback(identity => setReviewed(old => old.includes(identity) ? old : [...old, identity]), []);
+  const [drafts, setDrafts] = useState([]), [draftError, setDraftError] = useState(""), [binding, setBinding] = useState(null), [epoch, setEpoch] = useState(0);
+  const requestEpoch = useRef(0), heading = useRef(null);
+  const load = useCallback(async () => {
+    const generation = ++requestEpoch.current;
+    setReviewed([]);
+    setView({ phase: "loading", data: null, error: "" });
+    try {
+      // Locate exact original reply bindings before requesting the final current
+      // body. A committed-but-lost reply must not become a fresh-version send.
+      let retained = [], held = false, recoveryUnavailable = false;
+      try { const saved = await contextualDrafts(root, request); retained = saved.drafts; held = saved.held; } catch { recoveryUnavailable = true; }
+      const { data } = await api.get("/messages/conversation", { ...request, params: { conversation_id: root } });
+      const dto = currentConversation(data, barn, root);
+      if (generation !== requestEpoch.current) return;
+      const parents = new Set(dto.messages.map(m => m.id));
+      if (retained.some(row => !parents.has(row.record_id))) throw new Error("A saved reply belongs to unavailable conversation history.");
+      setDrafts(retained); setDraftError(held ? "A retained reply needs current access or source review. It remains private and has not been moved or deleted. A new reply is held." : recoveryUnavailable ? "Saved replies could not be checked. You can read this conversation, but a new reply is held until private recovery is available." : ""); setView({ phase: "loaded", data: dto, error: "" });
+      setBinding(old => old || (!recoveryUnavailable && retained.length === 1 ? retained[0] : !held && !recoveryUnavailable && !retained.length && dto.capabilities.reply ? {
+        subject_id: root, record_id: dto.messages[dto.messages.length - 1].id, source_version: dto.context_version,
+      } : null));
+    } catch (e) {
+      if (generation !== requestEpoch.current) return;
+      if ([403, 404].includes(e?.response?.status)) { sealRecovery(); setBinding(null); }
+      setView({ phase: "error", data: null, error: inboxError(e) });
+    }
+  }, [root, request, barn]);
+  useEffect(() => {
+    load();
+    const invalidate = () => { requestEpoch.current += 1; setView({ phase: "error", data: null, error: "Confirm your current session before reopening this conversation." }); };
+    const resume = () => { if (document.visibilityState !== "hidden") load(); };
+    window.addEventListener(SESSION_INVALIDATED_EVENT, invalidate);window.addEventListener("focus", resume);document.addEventListener("visibilitychange", resume);
+    return () => { requestEpoch.current += 1; window.removeEventListener(SESSION_INVALIDATED_EVENT, invalidate);window.removeEventListener("focus", resume);document.removeEventListener("visibilitychange", resume); };
+  }, [load]);
+  useEffect(() => { if (view.phase === "loaded") heading.current?.focus(); }, [view.phase]);
+  const completed = () => { setBinding(null); setEpoch(n => n + 1); load(); };
+  const current = view.phase === "loaded", dto = view.data;
+  const allCompletedReviewed = drafts.length > 0 && drafts.every(row => row.completed_reply === true && reviewed.includes(savedIdentity(row)));
+  return <Card className="min-w-0" data-testid="participant-conversation">
+    <Link to="/messaging" className="inline-flex min-h-11 items-center underline">Back to Messages</Link>
+    {view.phase === "loading" && <p role="status">Checking current conversation…</p>}
+    {view.phase === "error" && <><p role="alert">{view.error}</p><button className="btn-secondary min-h-11" onClick={load}>Retry conversation</button></>}
+    {current && <>
+      <h2 ref={heading} tabIndex={-1} className="font-display text-2xl">{dto.messages[0].subject || "Conversation"}</h2>
+      <p className="text-sm mt-2">{dto.context.label} · {dto.participants.map(p => p.is_self ? "You" : p.name).join(", ")}</p>
+      <ol className="space-y-4 my-5">{dto.messages.map(m => <li key={m.id} className="border rounded-lg p-4 break-words">
+        <div className="font-semibold">{m.author.is_self ? "You" : m.author.name}</div><div className="text-xs">{messageTime(m.created_at)} · Saved in this conversation</div>
+        <p className="whitespace-pre-wrap mt-3 text-[color:var(--es-text)]">{m.body}</p>
+        {m.attachments.length > 0 && <div className="text-sm mt-3">Attachments: {m.attachments.map(a => a.filename).join(", ")}. Downloads are not available in this view.</div>}
+      </li>)}</ol>
+      {draftError && <><p role="alert">{draftError}</p><button className="btn-secondary min-h-11" onClick={load}>Retry saved reply check</button></>}
+      {!binding && drafts.length > 1 && <div><p>Choose the saved reply you want to review. No new reply will be sent.</p>{drafts.map((row, i) => <button key={row.draft_id} className="btn-secondary min-h-11 mr-2 mt-2" onClick={() => setBinding(row)}>Continue saved reply {i + 1}</button>)}</div>}
+      {!binding && !drafts.length && !dto.capabilities.reply && <p>Replies are not available for this conversation. Reading it does not acknowledge or approve anything.</p>}
+    </>}
+    {binding && <ReplyEditor key={`${binding.record_id}:${binding.source_version}:${epoch}`} root={root} binding={binding} readCurrent={current}
+      canReply={current && !draftError && dto.capabilities.reply === true && dto.context_version === binding.source_version && dto.messages[dto.messages.length - 1].id === binding.record_id} onCompleted={completed} onReviewed={markReviewed} onChooseOther={drafts.length > 1 ? () => setBinding(null) : null} completedReply={binding.completed_reply === true} onNextReply={allCompletedReviewed && current && !draftError && dto.capabilities.reply ? () => { setBinding({ subject_id: root, record_id: dto.messages[dto.messages.length - 1].id, source_version: dto.context_version }); setEpoch(n => n + 1); } : null} />}
+  </Card>;
+}
+const savedIdentity = row => JSON.stringify([row.draft_id, row.record_id, row.source_version]);
+function ReplyEditor({ root, binding, readCurrent, canReply, onCompleted, completedReply, onNextReply, onReviewed, onChooseOther }) {
+  const draft = useParticipantReply({ root, parent: binding.record_id, sourceVersion: binding.source_version, readCurrent, canReply, onCompleted });
+  const identity = savedIdentity(binding);
+  const completedCopyReviewed = completedReply && draft.recovery.ready && draft.recovery.completionReviewed && !draft.recovery.retainedCopies && !draft.pending && !draft.form.body && !draft.form.attachment_ids.length;
+  useEffect(() => { if (readCurrent && completedCopyReviewed) onReviewed(identity); }, [readCurrent, completedCopyReviewed, onReviewed, identity]);
+  // Keep the editor instance/private pending identity during a same-root read,
+  // but render no old private text until the fresh read has succeeded.
+  if (!readCurrent) return null;
+  return <form onSubmit={e => { e.preventDefault(); draft.submit(); }} className="space-y-3" data-testid="participant-reply-form">
+    <h3 className="font-display text-xl">Reply</h3><RecoveryStatus recovery={draft.recovery} />
+    {completedCopyReviewed && onNextReply && <><p>Your earlier reply is recorded. Its completed private copy has been checked on this device.</p><button type="button" className="btn-secondary min-h-11" onClick={onNextReply}>Start another reply</button></>}
+    {onChooseOther && <><p>Review every saved reply before starting another. Unfinished input remains private.</p><button type="button" className="btn-secondary min-h-11" onClick={() => draft.recovery.guardLocalLeave(onChooseOther)}>Review other saved replies</button></>}
+    {draft.error && <p role="alert">{draft.error}</p>}
+    {draft.recorded && <p role="status">Your reply is saved in this conversation.</p>}
+    {!canReply && !draft.pending && !completedCopyReviewed && <p>{completedReply
+      ? "Your earlier reply is recorded. Retained private copies still need review before another reply. Reviewing them does not send anything."
+      : "This saved reply needs current conversation review. It remains private; it has not been sent or moved to another message."}</p>}
+    {draft.form.attachment_ids.length > 0 && <p role="status">This saved reply includes retained files. Keep this draft; file review is not available in this form yet.</p>}
+    <label className="block">Your reply<textarea className="block w-full rounded-lg border p-3 mt-2 text-[color:var(--es-text)] bg-white" rows={5} maxLength={4000} value={draft.form.body}
+      disabled={draft.busy || draft.pending || !canReply || !draft.recovery.ready} onChange={e => draft.setForm(old => ({ ...old, body: e.target.value }))} /></label>
+    {draft.pending ? <>
+      {draft.preparation === "prepared" ? <><p role="status">No dispatch recorded in this verified journal. Your original prepared reply is retained.</p><button type="button" className="btn-primary min-h-11" disabled={draft.busy || !canReply || !draft.recovery.ready} onClick={draft.submit}>Send prepared reply</button></> : <p role="status">The original action needs confirmation. Checking it will not send another reply.</p>}
+      <button type="button" className="btn-secondary min-h-11" disabled={draft.busy} onClick={draft.check}>Check original reply</button></> : canReply && <button className="btn-primary min-h-11" disabled={draft.busy || !draft.recovery.ready || !draft.form.body.trim() || draft.form.attachment_ids.length > 0 || draft.recorded}>{draft.busy ? "Saving reply…" : "Send reply"}</button>}
+    <p className="text-sm">Your text is privately recoverable. Restoring a draft does not send it. Sending records a reply here; it does not confirm delivery or acknowledgment.</p>
+  </form>;
+}
