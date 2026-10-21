@@ -1,0 +1,802 @@
+{
+  "decision_date": "2026-10-19",
+  "css_family_names": [
+    "Lora",
+    "Source Sans 3"
+  ],
+  "scope": "Full upstream font character inventories; no subsetting.",
+  "tools": {
+    "fonttools": "4.67.0",
+    "brotli": "1.2.0"
+  },
+  "assets": [
+    {
+      "family": "Lora",
+      "style": "normal",
+      "filename": "lora-normal-v3.008-329f11728034.woff2",
+      "bytes": 90424,
+      "sha256": "329f117280347b897ad73f2dc16388d75395c0ff0bf5aa34a7af08625724aeb2",
+      "source_url": "https://raw.githubusercontent.com/google/fonts/47d54ca1ebb14fd864695f1d39dc734f39017c33/ofl/lora/Lora%5Bwght%5D.ttf",
+      "source_repository": "google/fonts",
+      "source_commit": "47d54ca1ebb14fd864695f1d39dc734f39017c33",
+      "source_filename": "Lora[wght].ttf",
+      "source_bytes": 212196,
+      "source_sha256": "822a6621ccbe8d97d20ac88c1c41f5615c9c2c202eaa75f272cd452aac6475a7",
+      "conversion": {
+        "method": "WOFF2 compression only, transform_tables=set(); recalcBBoxes=False; recalcTimestamp=False",
+        "all_original_tables_preserved": true,
+        "comparison_ignores_only": "head.checkSumAdjustment bytes 8-11 and WOFF2-required head.flags bit 11",
+        "metadata_before_after_equal": true,
+        "woff_specific_metadata": "omitted"
+      },
+      "family_names": [
+        "Lora"
+      ],
+      "typographic_family_names": [],
+      "subfamily_names": [
+        "Regular"
+      ],
+      "version_strings": [
+        "Version 3.008"
+      ],
+      "postscript_names": [
+        "Lora-Regular"
+      ],
+      "axes": [
+        {
+          "tag": "wght",
+          "min": 400.0,
+          "default": 400.0,
+          "max": 700.0
+        }
+      ],
+      "named_instances": [
+        {
+          "weight": 400.0,
+          "name": [
+            "Regular"
+          ]
+        },
+        {
+          "weight": 500.0,
+          "name": [
+            "Medium"
+          ]
+        },
+        {
+          "weight": 600.0,
+          "name": [
+            "SemiBold"
+          ]
+        },
+        {
+          "weight": 700.0,
+          "name": [
+            "Bold"
+          ]
+        }
+      ],
+      "glyph_count": 892,
+      "unicode_codepoint_count": 778,
+      "opentype_features": [
+        "aalt",
+        "calt",
+        "case",
+        "ccmp",
+        "frac",
+        "kern",
+        "liga",
+        "locl",
+        "mark",
+        "mkmk",
+        "ordn",
+        "pnum",
+        "rvrn",
+        "sups",
+        "tnum"
+      ],
+      "sample_missing_characters": {
+        "brand": "",
+        "accents": "",
+        "currency": "₹₩₦₱₫฿",
+        "operations": "",
+        "greek": "Αθήνα",
+        "cyrillic": "",
+        "vietnamese": ""
+      },
+      "metrics": {
+        "units_per_em": 1000,
+        "x_height": 500,
+        "cap_height": 700,
+        "hhea_ascent": 1006,
+        "hhea_descent": -274,
+        "hhea_line_gap": 0,
+        "typo_ascent": 1006,
+        "typo_descent": -274,
+        "typo_line_gap": 0,
+        "use_typo_metrics": true
+      },
+      "unicode_ranges": {
+        "ulUnicodeRange1": 2684355327,
+        "ulUnicodeRange2": 1342185547,
+        "ulUnicodeRange3": 0,
+        "ulUnicodeRange4": 0
+      },
+      "italic_angle": 0.0,
+      "upstream_source_commit": "403b1a66ca2e79f81d749c5299559e168591a4df",
+      "upstream_ttf_url": "https://raw.githubusercontent.com/cyrealtype/Lora-Cyrillic/403b1a66ca2e79f81d749c5299559e168591a4df/fonts/variable/Lora%5Bwght%5D.ttf",
+      "google_and_upstream_ttf_byte_identical": true,
+      "verified_weight_instances": [
+        {
+          "weight": 400,
+          "default_digit_advance_widths": [
+            621,
+            364,
+            537,
+            557,
+            542,
+            545,
+            578,
+            461,
+            562,
+            578
+          ],
+          "H_outline_sha256": "40299db49b8686280b1f282a943ba442ad08e55bae6bc13415cfe8eaf9093146"
+        },
+        {
+          "weight": 500,
+          "default_digit_advance_widths": [
+            626,
+            378,
+            536,
+            558,
+            544,
+            543,
+            577,
+            464,
+            565,
+            577
+          ],
+          "H_outline_sha256": "2c71c6ebf4d8cafa1dda633c39de8600fa5e5051783202312867ff156e791597"
+        },
+        {
+          "weight": 600,
+          "default_digit_advance_widths": [
+            631,
+            392,
+            534,
+            559,
+            545,
+            542,
+            576,
+            466,
+            569,
+            577
+          ],
+          "H_outline_sha256": "d8b585f75c44f588e4139a7a96eace35ed02be5db4bb6ec3ba7ab5b3ff9049d4"
+        }
+      ]
+    },
+    {
+      "family": "Lora",
+      "style": "italic",
+      "filename": "lora-italic-v3.008-7ac88a954494.woff2",
+      "bytes": 97428,
+      "sha256": "7ac88a954494438409f623682be8fb425248e4ca1d24d84c24279a9458054ce7",
+      "source_url": "https://raw.githubusercontent.com/google/fonts/47d54ca1ebb14fd864695f1d39dc734f39017c33/ofl/lora/Lora-Italic%5Bwght%5D.ttf",
+      "source_repository": "google/fonts",
+      "source_commit": "47d54ca1ebb14fd864695f1d39dc734f39017c33",
+      "source_filename": "Lora-Italic[wght].ttf",
+      "source_bytes": 221232,
+      "source_sha256": "22d8d8854b53807aa664ca34f2031a9ed57a1d0dea296b8b96cdd3aad937a2b3",
+      "conversion": {
+        "method": "WOFF2 compression only, transform_tables=set(); recalcBBoxes=False; recalcTimestamp=False",
+        "all_original_tables_preserved": true,
+        "comparison_ignores_only": "head.checkSumAdjustment bytes 8-11 and WOFF2-required head.flags bit 11",
+        "metadata_before_after_equal": true,
+        "woff_specific_metadata": "omitted"
+      },
+      "family_names": [
+        "Lora"
+      ],
+      "typographic_family_names": [],
+      "subfamily_names": [
+        "Italic"
+      ],
+      "version_strings": [
+        "Version 3.008"
+      ],
+      "postscript_names": [
+        "Lora-Italic"
+      ],
+      "axes": [
+        {
+          "tag": "wght",
+          "min": 400.0,
+          "default": 400.0,
+          "max": 700.0
+        }
+      ],
+      "named_instances": [
+        {
+          "weight": 400.0,
+          "name": [
+            "Italic"
+          ]
+        },
+        {
+          "weight": 500.0,
+          "name": [
+            "Medium Italic"
+          ]
+        },
+        {
+          "weight": 600.0,
+          "name": [
+            "SemiBold Italic"
+          ]
+        },
+        {
+          "weight": 700.0,
+          "name": [
+            "Bold Italic"
+          ]
+        }
+      ],
+      "glyph_count": 889,
+      "unicode_codepoint_count": 778,
+      "opentype_features": [
+        "aalt",
+        "calt",
+        "case",
+        "ccmp",
+        "frac",
+        "kern",
+        "liga",
+        "locl",
+        "mark",
+        "mkmk",
+        "ordn",
+        "pnum",
+        "rvrn",
+        "sups",
+        "tnum"
+      ],
+      "sample_missing_characters": {
+        "brand": "",
+        "accents": "",
+        "currency": "₹₩₦₱₫฿",
+        "operations": "",
+        "greek": "Αθήνα",
+        "cyrillic": "",
+        "vietnamese": ""
+      },
+      "metrics": {
+        "units_per_em": 1000,
+        "x_height": 500,
+        "cap_height": 700,
+        "hhea_ascent": 1006,
+        "hhea_descent": -274,
+        "hhea_line_gap": 0,
+        "typo_ascent": 1006,
+        "typo_descent": -274,
+        "typo_line_gap": 0,
+        "use_typo_metrics": true
+      },
+      "unicode_ranges": {
+        "ulUnicodeRange1": 2684355327,
+        "ulUnicodeRange2": 1342185547,
+        "ulUnicodeRange3": 0,
+        "ulUnicodeRange4": 0
+      },
+      "italic_angle": -3.0,
+      "upstream_source_commit": "403b1a66ca2e79f81d749c5299559e168591a4df",
+      "upstream_ttf_url": "https://raw.githubusercontent.com/cyrealtype/Lora-Cyrillic/403b1a66ca2e79f81d749c5299559e168591a4df/fonts/variable/Lora-Italic%5Bwght%5D.ttf",
+      "google_and_upstream_ttf_byte_identical": true,
+      "verified_weight_instances": [
+        {
+          "weight": 400,
+          "default_digit_advance_widths": [
+            597,
+            354,
+            525,
+            545,
+            527,
+            523,
+            554,
+            452,
+            564,
+            552
+          ],
+          "H_outline_sha256": "3130306e31b3c013be6c698e6cf00d5f1524bd33a5e7ca448befd198af715b29"
+        },
+        {
+          "weight": 500,
+          "default_digit_advance_widths": [
+            606,
+            368,
+            524,
+            545,
+            529,
+            525,
+            556,
+            455,
+            563,
+            555
+          ],
+          "H_outline_sha256": "0194284d963c45810cc248e8f0e08c917facee02fb076faa81b0b79267f8f771"
+        },
+        {
+          "weight": 600,
+          "default_digit_advance_widths": [
+            616,
+            383,
+            523,
+            546,
+            531,
+            527,
+            558,
+            457,
+            563,
+            558
+          ],
+          "H_outline_sha256": "5d937f68162db36eb09cba5962dbeb5058c37f9d04fde3f224f31f060cd593f9"
+        }
+      ]
+    },
+    {
+      "family": "Source Sans 3",
+      "style": "normal",
+      "filename": "source-sans-3-normal-v3.052-5f16566f7a40.woff2",
+      "bytes": 170188,
+      "sha256": "5f16566f7a40d39b339ad26be151fa5a1ab1f0c2574c7a2e619765584a1acbd8",
+      "source_url": "https://raw.githubusercontent.com/adobe-fonts/source-sans/ed1808970eb3c7301c9a523bee26473ba0bb62fa/WOFF2/VF/SourceSans3VF-Upright.ttf.woff2",
+      "source_repository": "adobe-fonts/source-sans",
+      "source_commit": "ed1808970eb3c7301c9a523bee26473ba0bb62fa",
+      "source_filename": "SourceSans3VF-Upright.ttf.woff2",
+      "source_bytes": 170188,
+      "source_sha256": "5f16566f7a40d39b339ad26be151fa5a1ab1f0c2574c7a2e619765584a1acbd8",
+      "conversion": {
+        "method": "None; Adobe release WOFF2 copied byte-for-byte",
+        "byte_identical_to_source": true
+      },
+      "family_names": [
+        "SourceSans3VF"
+      ],
+      "typographic_family_names": [],
+      "subfamily_names": [
+        "Regular"
+      ],
+      "version_strings": [
+        "Version 3.052;hotconv 1.1.0;makeotfexe 2.6.0"
+      ],
+      "postscript_names": [
+        "SourceSans3VF-ExtraLight"
+      ],
+      "axes": [
+        {
+          "tag": "wght",
+          "min": 200.0,
+          "default": 200.0,
+          "max": 900.0
+        }
+      ],
+      "named_instances": [
+        {
+          "weight": 200.0,
+          "name": [
+            "ExtraLight"
+          ]
+        },
+        {
+          "weight": 300.0,
+          "name": [
+            "Light"
+          ]
+        },
+        {
+          "weight": 400.0,
+          "name": [
+            "Regular"
+          ]
+        },
+        {
+          "weight": 500.0,
+          "name": [
+            "Medium"
+          ]
+        },
+        {
+          "weight": 600.0,
+          "name": [
+            "Semibold"
+          ]
+        },
+        {
+          "weight": 700.0,
+          "name": [
+            "Bold"
+          ]
+        },
+        {
+          "weight": 900.0,
+          "name": [
+            "Black"
+          ]
+        }
+      ],
+      "glyph_count": 2478,
+      "unicode_codepoint_count": 1615,
+      "opentype_features": [
+        "aalt",
+        "c2sc",
+        "case",
+        "ccmp",
+        "cv01",
+        "cv02",
+        "cv03",
+        "cv04",
+        "cv05",
+        "cv06",
+        "cv07",
+        "cv08",
+        "cv09",
+        "cv10",
+        "cv11",
+        "cv12",
+        "cv13",
+        "cv14",
+        "cv15",
+        "cv16",
+        "cv17",
+        "cv18",
+        "cv19",
+        "dlig",
+        "dnom",
+        "frac",
+        "hlig",
+        "kern",
+        "liga",
+        "locl",
+        "mark",
+        "mkmk",
+        "numr",
+        "onum",
+        "ordn",
+        "pnum",
+        "salt",
+        "sinf",
+        "size",
+        "smcp",
+        "ss01",
+        "ss02",
+        "ss03",
+        "ss04",
+        "ss05",
+        "ss06",
+        "ss07",
+        "ss08",
+        "ss09",
+        "ss10",
+        "subs",
+        "sups",
+        "titl",
+        "zero"
+      ],
+      "sample_missing_characters": {
+        "brand": "",
+        "accents": "",
+        "currency": "฿",
+        "operations": "",
+        "greek": "",
+        "cyrillic": "",
+        "vietnamese": ""
+      },
+      "metrics": {
+        "units_per_em": 1000,
+        "x_height": 478,
+        "cap_height": 660,
+        "hhea_ascent": 1000,
+        "hhea_descent": -326,
+        "hhea_line_gap": 0,
+        "typo_ascent": 1000,
+        "typo_descent": -326,
+        "typo_line_gap": 0,
+        "use_typo_metrics": false
+      },
+      "unicode_ranges": {
+        "ulUnicodeRange1": 3758097151,
+        "ulUnicodeRange2": 8195,
+        "ulUnicodeRange3": 0,
+        "ulUnicodeRange4": 0
+      },
+      "italic_angle": 0.0,
+      "source_tag": "3.052R",
+      "verified_weight_instances": [
+        {
+          "weight": 400,
+          "default_digit_advance_widths": [
+            497,
+            497,
+            497,
+            497,
+            497,
+            497,
+            497,
+            497,
+            497,
+            497
+          ],
+          "H_outline_sha256": "b467fa82b3a98ff60993362b4ff3351665572ed5ce82918007c762a2a8080927"
+        },
+        {
+          "weight": 500,
+          "default_digit_advance_widths": [
+            505,
+            505,
+            505,
+            505,
+            505,
+            505,
+            505,
+            505,
+            505,
+            505
+          ],
+          "H_outline_sha256": "f9229b463bb1f4b4dd5416ea0eebc66e408da22a769a321516fa2bd738c1af4d"
+        },
+        {
+          "weight": 600,
+          "default_digit_advance_widths": [
+            513,
+            513,
+            513,
+            513,
+            513,
+            513,
+            513,
+            513,
+            513,
+            513
+          ],
+          "H_outline_sha256": "63846d90324514429221a7a2528e584bb9535b083e59c962e2c9bb801febd901"
+        }
+      ]
+    },
+    {
+      "family": "Source Sans 3",
+      "style": "italic",
+      "filename": "source-sans-3-italic-v3.052-b4959abc0569.woff2",
+      "bytes": 137996,
+      "sha256": "b4959abc0569392f87c6c6ac612f90e3fe0104d283724189b7d8b6f61af347d3",
+      "source_url": "https://raw.githubusercontent.com/adobe-fonts/source-sans/ed1808970eb3c7301c9a523bee26473ba0bb62fa/WOFF2/VF/SourceSans3VF-Italic.ttf.woff2",
+      "source_repository": "adobe-fonts/source-sans",
+      "source_commit": "ed1808970eb3c7301c9a523bee26473ba0bb62fa",
+      "source_filename": "SourceSans3VF-Italic.ttf.woff2",
+      "source_bytes": 137996,
+      "source_sha256": "b4959abc0569392f87c6c6ac612f90e3fe0104d283724189b7d8b6f61af347d3",
+      "conversion": {
+        "method": "None; Adobe release WOFF2 copied byte-for-byte",
+        "byte_identical_to_source": true
+      },
+      "family_names": [
+        "SourceSans3VF"
+      ],
+      "typographic_family_names": [],
+      "subfamily_names": [
+        "Italic"
+      ],
+      "version_strings": [
+        "Version 3.052;hotconv 1.1.0;makeotfexe 2.6.0"
+      ],
+      "postscript_names": [
+        "SourceSans3VF-ExtraLightItalic"
+      ],
+      "axes": [
+        {
+          "tag": "wght",
+          "min": 200.0,
+          "default": 200.0,
+          "max": 900.0
+        }
+      ],
+      "named_instances": [
+        {
+          "weight": 200.0,
+          "name": [
+            "ExtraLight Italic"
+          ]
+        },
+        {
+          "weight": 300.0,
+          "name": [
+            "Light Italic"
+          ]
+        },
+        {
+          "weight": 400.0,
+          "name": [
+            "Italic"
+          ]
+        },
+        {
+          "weight": 500.0,
+          "name": [
+            "Medium Italic"
+          ]
+        },
+        {
+          "weight": 600.0,
+          "name": [
+            "Semibold Italic"
+          ]
+        },
+        {
+          "weight": 700.0,
+          "name": [
+            "Bold Italic"
+          ]
+        },
+        {
+          "weight": 900.0,
+          "name": [
+            "Black Italic"
+          ]
+        }
+      ],
+      "glyph_count": 1998,
+      "unicode_codepoint_count": 1615,
+      "opentype_features": [
+        "aalt",
+        "case",
+        "ccmp",
+        "cv01",
+        "cv02",
+        "cv03",
+        "cv04",
+        "cv05",
+        "cv06",
+        "cv07",
+        "cv08",
+        "cv09",
+        "cv10",
+        "cv11",
+        "cv12",
+        "cv13",
+        "cv14",
+        "cv15",
+        "cv16",
+        "cv17",
+        "cv18",
+        "cv19",
+        "dlig",
+        "dnom",
+        "frac",
+        "hlig",
+        "kern",
+        "liga",
+        "locl",
+        "mark",
+        "mkmk",
+        "numr",
+        "onum",
+        "ordn",
+        "pnum",
+        "salt",
+        "sinf",
+        "size",
+        "ss01",
+        "ss02",
+        "ss03",
+        "ss04",
+        "ss05",
+        "ss06",
+        "ss07",
+        "ss08",
+        "ss09",
+        "ss10",
+        "subs",
+        "sups",
+        "titl",
+        "zero"
+      ],
+      "sample_missing_characters": {
+        "brand": "",
+        "accents": "",
+        "currency": "฿",
+        "operations": "",
+        "greek": "",
+        "cyrillic": "",
+        "vietnamese": ""
+      },
+      "metrics": {
+        "units_per_em": 1000,
+        "x_height": 478,
+        "cap_height": 660,
+        "hhea_ascent": 1000,
+        "hhea_descent": -326,
+        "hhea_line_gap": 0,
+        "typo_ascent": 1000,
+        "typo_descent": -326,
+        "typo_line_gap": 0,
+        "use_typo_metrics": false
+      },
+      "unicode_ranges": {
+        "ulUnicodeRange1": 3758097151,
+        "ulUnicodeRange2": 8195,
+        "ulUnicodeRange3": 0,
+        "ulUnicodeRange4": 0
+      },
+      "italic_angle": -11.0,
+      "source_tag": "3.052R",
+      "verified_weight_instances": [
+        {
+          "weight": 400,
+          "default_digit_advance_widths": [
+            479,
+            480,
+            480,
+            480,
+            480,
+            480,
+            480,
+            480,
+            480,
+            480
+          ],
+          "H_outline_sha256": "ceba5dac81365488298ade67d0475f7f0e9cb5c93fe7a922cf399f9d8021a2c9"
+        },
+        {
+          "weight": 500,
+          "default_digit_advance_widths": [
+            487,
+            487,
+            487,
+            487,
+            487,
+            487,
+            487,
+            487,
+            487,
+            487
+          ],
+          "H_outline_sha256": "e80f4b2060284a8b39a13610a2cb50c38ca85a357ea7fe473d7d8aad298d2ddd"
+        },
+        {
+          "weight": 600,
+          "default_digit_advance_widths": [
+            494,
+            494,
+            494,
+            494,
+            494,
+            494,
+            494,
+            494,
+            494,
+            494
+          ],
+          "H_outline_sha256": "2968f0a583024a7a5389cc227f894491506702677f0e55ae122551530367caf0"
+        }
+      ]
+    }
+  ],
+  "licenses": [
+    {
+      "family": "Lora",
+      "filename": "Lora-OFL.txt",
+      "source_url": "https://raw.githubusercontent.com/google/fonts/47d54ca1ebb14fd864695f1d39dc734f39017c33/ofl/lora/OFL.txt",
+      "sha256": "1d9a970809ac804b582a6ce7f0ebc4e7fefcbfd7ff6299cad35ee656a21be716",
+      "bytes": 4423,
+      "license": "SIL Open Font License 1.1"
+    },
+    {
+      "family": "Source Sans 3",
+      "filename": "Source-Sans-3-OFL.txt",
+      "source_url": "https://raw.githubusercontent.com/adobe-fonts/source-sans/ed1808970eb3c7301c9a523bee26473ba0bb62fa/LICENSE.md",
+      "sha256": "89ad2c4f66dd29127527493e729c31e731f111cf10faf5774c3db9275ed0c22c",
+      "bytes": 4579,
+      "license": "SIL Open Font License 1.1"
+    }
+  ]
+}
