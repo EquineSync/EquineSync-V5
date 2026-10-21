@@ -221,6 +221,85 @@ _EXPORT_COLLECTIONS: List[str] = [
 ]
 
 
+# This is an export contract, not a copy of the authenticated user document.
+# New user fields must be reviewed explicitly before they become downloadable.
+# Identity/contact and enrollment fields come from routes/auth.py; workspace
+# and lifecycle state come from core/barn_joining.py and this module. Internal
+# invitation links, authentication state and request-derived context stay out.
+_ACCOUNT_EXPORT_FIELDS = (
+    "id", "email", "full_name", "role", "role_status", "email_verified",
+    "phone", "location", "country", "state", "birthdate", "minor_status", "photo_url",
+    "barn_id", "workspace", "account_status", "created_at", "updated_at", "deleted_at",
+    "profile_type", "enrollment_path", "limited_trial_expires_at", "membership_tier",
+    "subscription_plan_code", "subscription_customer_type", "subscription_status",
+    "trial_expires_at", "trial_used", "signup_source",
+)
+
+# Fixed signup fields and explicit legacy aliases: core/signup_requirements.py,
+# core/signup_profile_types.py and frontend/src/pages/Signup.jsx. stored_profile
+# also accepts arbitrary keys, so allowing the whole profile would be unsafe.
+# credential_license is a professional license, not an authentication secret.
+_ACCOUNT_PROFILE_EXPORT_FIELDS = (
+    "horse_name", "horse_relationship", "facility_association", "horse_breed", "horse_age",
+    "discipline", "skill_level", "goals", "display_name", "facility_affiliation", "service_area",
+    "role_type", "specialties", "years_experience", "certifications", "facility_name",
+    "facility_address", "facility_role", "stall_capacity", "boarding_options", "provider_type",
+    "billing_identity", "credential_license", "service_radius_miles", "bio",
+    "facility_or_provider_name", "facility_or_provider_contact", "relationship_to_horse",
+    "facility_point_of_contact", "facility_or_trainer_phone", "facility_city", "facility_state",
+    "provider_type_detail", "rider_name", "ownership_interest", "connection_description",
+    "facility_services_other", "lesson_program", "barn_name", "service_type",
+    # Keep legacy discipline strings as well as the normalized string lists.
+    "lesson_disciplines_taught", "lesson_disciplines_western", "lesson_disciplines_english",
+    "lesson_disciplines_combination",
+)
+_ACCOUNT_PROFILE_EXPORT_LIST_FIELDS = (
+    "facility_services", "lesson_disciplines_taught", "lesson_disciplines_western",
+    "lesson_disciplines_english", "lesson_disciplines_combination",
+)
+_ACCOUNT_CONSENT_EXPORT_FIELDS = (
+    "terms_version", "privacy_version", "terms_accepted_at", "privacy_accepted_at", "source", "ip",
+)
+
+
+def _export_account_fields(
+    source: Dict[str, Any], fields: tuple[str, ...], list_fields: tuple[str, ...] = (),
+) -> Dict[str, Any]:
+    """Copy known scalar/string-list values; reject unrecognized containers."""
+    out = {
+        field: source[field] for field in fields
+        if field in source and (
+            source[field] is None or isinstance(source[field], (str, bool, int, float))
+        )
+    }
+    for field in list_fields:
+        if field not in source:
+            continue
+        value = source[field]
+        if value is None:
+            out[field] = None
+        elif isinstance(value, list) and all(isinstance(item, str) for item in value):
+            out[field] = list(value)
+    return out
+
+
+def _account_export_row(user: Dict[str, Any]) -> Dict[str, Any]:
+    """Allowlisted self-profile, independent of auth response redaction rules."""
+    row = _export_account_fields(user, _ACCOUNT_EXPORT_FIELDS)
+    for key, fields, list_fields in (
+        ("profile", _ACCOUNT_PROFILE_EXPORT_FIELDS, _ACCOUNT_PROFILE_EXPORT_LIST_FIELDS),
+        ("signup_consent", _ACCOUNT_CONSENT_EXPORT_FIELDS, ()),
+    ):
+        if key not in user:
+            continue
+        value = user[key]
+        if value is None:
+            row[key] = None
+        elif isinstance(value, dict):
+            row[key] = _export_account_fields(value, fields, list_fields)
+    return row
+
+
 async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
     """Assemble a self-service, read-only export of this account's data.
 
@@ -235,7 +314,7 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
 
     out: Dict[str, Any] = {
         "generated_at": _now_iso(),
-        "account": {k: v for k, v in user.items() if k not in {"password_hash", "_id"}},
+        "account": _account_export_row(user),
     }
 
     id_or_email_clauses: List[Dict[str, Any]] = []
