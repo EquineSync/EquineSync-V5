@@ -548,15 +548,6 @@ def test_rr_l_legacy_helper_keeps_its_pinned_answers_and_no_surface_reads_it():
 NOW_TS = NOW.timestamp()
 
 
-def _real_future_end() -> int:
-    """A coupon end one day after the REAL clock: the resync producer reads the
-    live clock (no now_ts), so an end pinned to NOW (a calendar date) expires
-    the day after it and turns a repeating discount into 0 (CI failure on
-    20 Oct 2026)."""
-    import time as _time
-    return (int(_time.time()) // 86400) * 86400 + 2 * 86400
-
-
 def _coupon(**over):
     c = {"id": "c", "object": "coupon", "duration": "forever", "percent_off": 20.0, "valid": True}
     c.update(over)
@@ -897,7 +888,7 @@ def test_pr_rs_resync_resolves_the_pinned_shape_with_the_declared_expansions(mon
     db = _RichDB()
     _local_row(db, amount=10000)
     disc = _disc(_coupon(duration="repeating", duration_in_months=6, percent_off=None, amount_off=2000, currency="usd"),
-                 end=_real_future_end())
+                 end=int(NOW_TS) + 86400)
     obj = _obj(id="sub_test_h", discounts=[disc], customer=dict(EXPANDED_CUSTOMER), unit_amount=10000)
     fake = _FakeStripe(obj)
     monkeypatch.setattr(producer, "stripe_client", lambda *a, **k: fake)
@@ -910,12 +901,12 @@ def test_pr_rs_resync_resolves_the_pinned_shape_with_the_declared_expansions(mon
         "discounts.source.coupon", "items.data.discounts", "customer.discount.source.coupon")
     row = db.subscriptions.rows[0]
     assert row["recurring_discount_cents"] == 2000 and row["recurring_discount_basis"] == "coupon:repeating:subscription"
-    assert row["recurring_discount_end"] == producer._ts_to_iso(_real_future_end())
+    assert row["recurring_discount_end"] == producer._ts_to_iso(int(NOW_TS) + 86400)
     assert out["amount_cents"] == 10000
     pop = {"state": "included", "basis": "classified", "kind": "customer"}
     assert rr.classify_subscription(row, population=pop, now=NOW)["monthly_equivalent_cents"] == 8000
     # Past the recorded end, the contract stops applying it without a new projection (N-461-01).
-    later = datetime.fromtimestamp(_real_future_end() + 3600, tz=timezone.utc)
+    later = NOW + timedelta(days=2)
     assert rr.classify_subscription(row, population=pop, now=later)["monthly_equivalent_cents"] == 10000
     # An unresolved coupon reference through the same path stays unknown.
     fake2 = _FakeStripe(_obj(id="sub_test_h", discounts=[_disc("coupon_unexpanded")], unit_amount=10000))

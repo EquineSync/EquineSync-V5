@@ -1,0 +1,68 @@
+{
+  "autoMergeRequest": null,
+  "baseRefOid": "65b550e8affae2f99d3e55cdf04797b611efa783",
+  "headRefOid": "045fea2cf8798a12058a50b920b9630504f234ab",
+  "isDraft": true,
+  "number": 477,
+  "state": "OPEN",
+  "statusCheckRollup": [
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-21T13:41:54Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/39610046712/job/119256232773",
+      "name": "Backend suite is collectable",
+      "startedAt": "2026-10-21T13:40:31Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-21T13:59:57Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/39610046712/job/119256233172",
+      "name": "Backend known-failure non-regression gate",
+      "startedAt": "2026-10-21T13:40:31Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-21T13:43:51Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/39610046712/job/119256233138",
+      "name": "Frontend component tests",
+      "startedAt": "2026-10-21T13:40:31Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-21T13:42:28Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/39610046712/job/119256233105",
+      "name": "Frontend build",
+      "startedAt": "2026-10-21T13:40:30Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+    },
+    {
+      "__typename": "StatusContext",
+      "context": "Vercel",
+      "startedAt": "2026-10-21T13:41:32Z",
+      "state": "SUCCESS",
+      "targetUrl": "https://vercel.com/equine-sync/equine-sync-v5/jYGy1MDhjJd4S3ZxAUyGtLQC4wKf"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-21T13:41:33Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://vercel.com/github",
+      "name": "Vercel Preview Comments",
+      "startedAt": "2026-10-21T13:41:33Z",
+      "status": "COMPLETED",
+      "workflowName": ""
+    }
+  ],
+  "url": "https://github.com/rianray2012-coder/EquineSync-V5/pull/477"
+}

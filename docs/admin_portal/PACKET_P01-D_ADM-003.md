@@ -529,3 +529,24 @@ builder's conclusions. Their findings and dispositions (AR-):
   AR-9 NOTED (first reviewer, cosmetic): the disable flow shows the step-up
     form and then the disable form; unchanged.
 ```
+
+Integration with the shared CI test repairs (21 Oct 2026). While this
+head waited, Codex (under the Founder's G3 named-writer amendment)
+repaired two tests on `main` from `65b550e`: CI-CLOCK-01 (#477,
+`045fea2`) pins the resync producer's clock to the P01-F fixture's
+NOW_TS through a test-local wrapper, so the PR-RS coupon end stays a
+fixed date; CI-ADMIN-AUDIT-01 (#478 `3750511`, closed in favour of the
+composed #479 `9cf8c68`) captures the barn-fee router's audit rows through
+a router-local proxy instead of a global record patch, with the other
+audit writes confined to a memory store. #477 merged as `088c134`, #479
+as `91bb1a2`, CI green on `main`. The branch was rebased onto `91bb1a2`
+(clean); the real-clock expiry workaround this packet had carried for the
+PR-RS test (`_real_future_end`, from the 20 Oct CI failure) is removed and
+the fixed expiry expressions restored, so `test_recurring_revenue_p01f.py`
+and `test_barn_platform_fee.py` differ from `main` only by the P01-D
+`proven_verdict` import and the platform-actor fixture fields. The Codex
+pack for the two repairs is stored byte-for-byte under
+`reviews/codex_ci_repairs_20261021/` (65/65 checksums; no secret-shaped
+value beyond local test fixtures). After the rebase: the two repaired
+modules and the P01-D suite 126 passed. The rebased head needs its own
+review (Codex if available, else under D-24) and fresh CI before merge.
