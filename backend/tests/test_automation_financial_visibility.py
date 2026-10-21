@@ -297,3 +297,9 @@ def test_non_scalar_suggestion_type_is_refused_before_write():
     data=suggestion('care','care_summary')['data'];data['suggestion_type']={'invoice':'private'}
     r,db=call('/feature-modules/ai-automation/records',age='minor_13_to_17',method='POST',body={'data':data})
     assert r.status_code==403 and not db.writes
+
+
+@pytest.fixture(autouse=True)
+def _native_report_cursor_protocol(monkeypatch):
+    from report_cursor_fixture import install
+    install(monkeypatch, fixture.Cursor)

@@ -379,9 +379,11 @@ def build_router(
                 }
                 await db.onboarding_progress.insert_one(progress)
 
-            token = create_token(accepted_user["id"], accepted_user["role"], resolve_barn_id(accepted_user), session_version=accepted_user.get("session_version") or 0)
+            from core.session_epochs import user_epoch
+            source_epoch = user_epoch(accepted_user)
+            token = create_token(accepted_user["id"], accepted_user["role"], resolve_barn_id(accepted_user), session_version=source_epoch)
             ua, ip = await client_meta(request)
-            refresh = await issue_refresh_token(db, accepted_user["id"], user_agent=ua, ip=ip)
+            refresh = await issue_refresh_token(db, accepted_user["id"], session_version=source_epoch, user_agent=ua, ip=ip)
             await track("invite.accepted",
                         {"invite_id": inv["id"], "role": inv["role"], "existing_user": accepted_existing_user},
                         accepted_user["id"])

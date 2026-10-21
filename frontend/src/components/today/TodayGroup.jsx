@@ -15,7 +15,7 @@ import TaskCard from "./TaskCard";
 const TodayGroup = ({
   groupKey, items, horses, onComplete, onSkip,
   onSelectToggle, selectedSet, bulkMode, syncStateForTask,
-  onSelectGroup,
+  onSelectGroup, onFeedReviewChange,
 }) => {
   const meta = GROUP_META[groupKey];
   const [open, setOpen] = useState(!meta.collapsed);
@@ -34,7 +34,7 @@ const TodayGroup = ({
           className="flex items-center gap-2.5 group"
         >
           <StatusPill tone={meta.tone} dot>{meta.label}</StatusPill>
-          <span className="text-[12px] text-equine-inkMuted">{items.length}</span>
+          <span className="text-[12px] text-equine-inkMuted">{items.length}{groupKey === "completed_today" ? " records" : ""}</span>
         </button>
 
         {bulkMode && items.length > 0 && (
@@ -90,6 +90,7 @@ const TodayGroup = ({
                 selected={selectedSet.has(t.id)}
                 bulkMode={bulkMode}
                 syncStateForTask={syncStateForTask}
+                onFeedReviewChange={onFeedReviewChange}
               />
             ))}
           </div>

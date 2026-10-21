@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import pytest
 from pathlib import Path
 
 
@@ -118,10 +119,11 @@ def test_owner_and_trainer_panels_render_expected_contract_markers():
     owner_panel = _read(OWNER_PANEL)
     trainer_panel = _read(TRAINER_PANEL)
 
-    assert "OWNER_WELLBEING_SIGNALS" in owner_panel
-    assert "Wellbeing Trust Map" in owner_panel
-    assert 'data-testid={`owner-wellbeing-${item.id}`}' in owner_panel
-    assert "without exposing internal barn context" in owner_panel
+    _assert_personal_guidance_contract(owner_panel)
+    assert "check the dates, recorded status and recent activity" in owner_panel
+    assert "recorded replies and request status" in owner_panel
+    assert "decision that needs your response" in owner_panel
+    assert "missing or empty record is not proof that care is complete" in owner_panel
 
     assert "TRAINER_WORKFLOW_SIGNALS" in trainer_panel
     assert "Trainer Work Map" in trainer_panel
@@ -135,7 +137,9 @@ def test_owner_and_trainer_dashboards_wire_relationship_panels():
 
     assert "OwnerWellbeingPanel" in personal
     assert 'testid={`${config.testId}-wellbeing-map`}' in personal
-    assert "TrustWorkflowPanel" in personal
+    assert "OwnerWellbeingPanel profile={profile}" in personal
+    _assert_personal_guidance_contract(_read(OWNER_PANEL))
+    assert "TrustWorkflowPanel" not in personal
 
     assert "TrainerWorkflowPanel" in trainer
     assert "<TrainerWorkflowPanel />" in trainer
@@ -181,3 +185,25 @@ def test_tw6_tw7_does_not_claim_expanded_activation_or_forbidden_trainer_links()
     ]
     for phrase in trainer_forbidden_links:
         assert phrase not in _read(TRAINER_DASHBOARD)
+
+
+def _assert_personal_guidance_contract(source):
+    # These are the four accepted wellbeing subjects, now rendered in consumer
+    # language. Component tests exercise each actual role's nonempty answers.
+    for topic, title in [("care_status", "Current records"), ("request_path", "Questions and follow-up"),
+                         ("visibility_boundary", "Access and sharing"), ("first_week", "Getting started")]:
+        assert f'["{topic}", "{title}",' in source
+    assert "GUIDANCE_TOPICS.map" in source
+    assert "{guidance[field]}" in source
+
+
+@pytest.mark.parametrize("required", [
+    '["care_status",', '["request_path",', '["visibility_boundary",', '["first_week",',
+    "GUIDANCE_TOPICS.map", "{guidance[field]}",
+])
+def test_missing_personal_guidance_or_unwired_answers_fail_the_contract(required):
+    source = _read(OWNER_PANEL)
+    _assert_personal_guidance_contract(source)
+    assert required in source
+    with pytest.raises(AssertionError):
+        _assert_personal_guidance_contract(source.replace(required, "REMOVED_REQUIRED_GUIDANCE"))
