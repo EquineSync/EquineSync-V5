@@ -234,7 +234,9 @@ class DB:
 def h(monkeypatch):
     # Auth predicates execute actual source; module startup/client construction do not.
     import core
-    assert 'core.db' not in sys.modules and 'server' not in sys.modules
+    # Standalone execution must not import these modules. In the repository's
+    # full suite, conftest may already have loaded them; preserve that state.
+    loaded_infrastructure = {name: sys.modules.get(name) for name in ('core.db', 'server')}
     auth = ModuleType('core.auth')
     auth.__dict__.update(Optional=Optional)
     extract('core/auth.py', {'pending_account_blocked', 'PENDING_ROLE_STATUSES', '_REVIEWED_ROLES', '_PENDING_ALLOWED_PATH_PARTS'}, auth.__dict__)
@@ -285,7 +287,7 @@ def h(monkeypatch):
     app.include_router(router)
     state = SimpleNamespace(db=db, user=user, ns=ns, app=app)
     yield state
-    assert 'core.db' not in sys.modules and 'server' not in sys.modules
+    assert {name: sys.modules.get(name) for name in loaded_infrastructure} == loaded_infrastructure
 
 
 def run(coro):
