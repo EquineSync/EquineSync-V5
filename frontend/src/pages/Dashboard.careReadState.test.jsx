@@ -6,9 +6,17 @@ import { api } from "../lib/api";
 
 let mockActor;
 let mockBarn;
+let mockSessionVersion;
+let mockSessionIdentity;
+let mockCredentialsCurrent;
 jest.mock("../lib/api", () => ({
   api: { get: jest.fn(), post: jest.fn(), put: jest.fn(), patch: jest.fn(), delete: jest.fn() },
   activeBarn: { get: () => mockBarn },
+  sessionIdentity: {
+    version: () => mockSessionVersion,
+    get: () => mockSessionIdentity,
+    credentialsCurrent: () => mockCredentialsCurrent,
+  },
   parseDate: (value) => new Date(value),
 }));
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockActor }) }));
@@ -50,6 +58,9 @@ beforeEach(() => {
   jest.setSystemTime(new Date(START));
   mockBarn = "synthetic-barn-a";
   mockActor = { id: "synthetic-manager", role: "barn_manager", barn_id: mockBarn };
+  mockSessionVersion = 1;
+  mockSessionIdentity = { userId: mockActor.id, barnId: mockBarn };
+  mockCredentialsCurrent = true;
   readTasks = () => Promise.resolve(response([visit("visit-a")]));
   readSummary = () => Promise.resolve({ data: summary });
   api.get.mockImplementation((path) => {
@@ -191,6 +202,8 @@ test.each(["barn", "actor", "role"])("%s change hides old care immediately and f
     mockActor = { ...mockActor, barn_id: mockBarn };
   } else if (dimension === "actor") mockActor = { ...mockActor, id: "synthetic-new-manager" };
   else mockActor = { ...mockActor, role: "admin" };
+  mockSessionVersion += 1;
+  mockSessionIdentity = { userId: mockActor.id, barnId: mockBarn };
   view.rerender(shell());
   expect(screen.queryByText("Synthetic visit-a")).not.toBeInTheDocument();
   expect(screen.queryByTestId("upcoming-care-card")).not.toBeInTheDocument();
@@ -277,4 +290,150 @@ test("malformed refresh records preserve the previous visit snapshot and freshne
   expect(care().getByRole("status")).toHaveTextContent("may be out of date");
   expect(care().queryByText(/quiet stretch/)).not.toBeInTheDocument();
   expect(checkedAt()).toBe(START);
+});
+
+
+const httpFailure = (status) => ({ response: { status, data: { detail: "Synthetic read failure" } } });
+const expectCareDiscarded = () => {
+  expect(care().queryByRole("list")).not.toBeInTheDocument();
+  expect(care().queryByText("Synthetic visit-a")).not.toBeInTheDocument();
+  expect(checkedAt()).toBeUndefined();
+  expect(care().queryByText(/quiet stretch|last successful visit data/i)).not.toBeInTheDocument();
+  expect(care().getByText(/Upcoming visits unavailable/)).toBeInTheDocument();
+};
+
+test.each([401, 403, 404])("HTTP %s discards prior care even while React still holds its old role", async (status) => {
+  render(shell());
+  await settle();
+  expect(care().getByText("Synthetic visit-a")).toBeInTheDocument();
+  readTasks = () => Promise.reject(httpFailure(status));
+  await refresh();
+  expect(mockActor.role).toBe("barn_manager");
+  expectCareDiscarded();
+});
+
+test.each([
+  "The signed-in session changed in another tab. Reload to confirm your access.",
+  "Confirm the current signed-in session before continuing.",
+  "This request belongs to an earlier confirmed session.",
+  "This saved work belongs to another session.",
+  "The queued work belongs to another active barn.",
+  "The signed-in session changed during refresh.",
+  "The response belongs to an earlier session or barn.",
+  "The request belongs to an earlier session or barn.",
+])("API context barrier discards prior care: %s", async (message) => {
+  render(shell());
+  await settle();
+  readTasks = () => Promise.reject(new Error(message));
+  await refresh();
+  expectCareDiscarded();
+});
+
+test("the API sessionChanged flag discards prior care independently of error text", async () => {
+  render(shell());
+  await settle();
+  readTasks = () => Promise.reject({ sessionChanged: true });
+  await refresh();
+  expectCareDiscarded();
+});
+
+test.each(["identity cleared", "credentials changed", "active barn changed", "same actor revalidated"])(
+  "generic read failure cannot retain care after %s during the request", async (change) => {
+    render(shell());
+    await settle();
+    const pending = deferred();
+    readTasks = () => pending.promise;
+    await refresh();
+    if (change === "identity cleared") { mockSessionIdentity = null; mockSessionVersion += 1; }
+    if (change === "credentials changed") mockCredentialsCurrent = false;
+    if (change === "active barn changed") mockBarn = "synthetic-barn-b";
+    if (change === "same actor revalidated") mockSessionVersion += 1;
+    await act(async () => pending.reject(new Error("Synthetic refresh failure")));
+    expectCareDiscarded();
+  },
+);
+
+test("same-actor revalidation before a retry cannot reuse an earlier authority snapshot", async () => {
+  render(shell());
+  await settle();
+  mockSessionVersion += 1;
+  const pending = deferred();
+  readTasks = () => pending.promise;
+  await refresh();
+  expect(care().queryByText("Synthetic visit-a")).not.toBeInTheDocument();
+  expect(checkedAt()).toBeUndefined();
+  await act(async () => pending.reject(httpFailure(503)));
+  expectCareDiscarded();
+});
+
+test.each([408, 429, 500, 503, "network", "timeout"])(
+  "transient %s retains care only under the same confirmed authority", async (failure) => {
+    render(shell());
+    await settle();
+    readTasks = () => Promise.reject(typeof failure === "number" ? httpFailure(failure)
+      : Object.assign(new Error(failure), { code: failure === "timeout" ? "ECONNABORTED" : "ERR_NETWORK" }));
+    await refresh();
+    expect(care().getByText("Synthetic visit-a")).toBeInTheDocument();
+    expect(checkedAt()).toBe(START);
+    expect(care().getByRole("status")).toHaveTextContent("may be out of date");
+  },
+);
+
+test("a denied snapshot stays discarded through transient retry and returns only after successful GET", async () => {
+  render(shell());
+  await settle();
+  readTasks = () => Promise.reject(httpFailure(403));
+  await refresh();
+  expectCareDiscarded();
+  api.get.mockClear();
+  readTasks = () => Promise.reject(httpFailure(503));
+  fireEvent.click(care().getByRole("button", { name: "Retry upcoming visits" }));
+  await settle();
+  expectCareDiscarded();
+  const recovered = deferred();
+  readTasks = () => recovered.promise;
+  fireEvent.click(care().getByRole("button", { name: "Retry upcoming visits" }));
+  expect(care().queryByRole("list")).not.toBeInTheDocument();
+  expect(care().getByRole("button", { name: "Retrying upcoming visits…" })).toBeDisabled();
+  jest.setSystemTime(new Date(LATER));
+  await act(async () => recovered.resolve(response([visit("newly-authorized")])));
+  expect(care().getByText("Synthetic newly-authorized")).toBeInTheDocument();
+  expect(care().queryByText("Synthetic visit-a")).not.toBeInTheDocument();
+  expect(checkedAt()).toBe(LATER);
+  expect(api.get.mock.calls.map(([path]) => path)).toEqual(["/tasks", "/tasks"]);
+});
+
+test.each(["old denial", "old success"])("%s cannot override the newer generation's authority result", async (oldResult) => {
+  readTasks = () => Promise.reject(httpFailure(503));
+  render(shell());
+  await settle();
+  const old = deferred();
+  readTasks = () => old.promise;
+  fireEvent.click(care().getByRole("button", { name: "Retry upcoming visits" }));
+  readTasks = () => oldResult === "old denial" ? Promise.resolve(response([visit("new-authority")]))
+    : Promise.reject(httpFailure(403));
+  await refresh();
+  await act(async () => oldResult === "old denial" ? old.reject(httpFailure(403))
+    : old.resolve(response([visit("old-authority")])));
+  if (oldResult === "old denial") expect(care().getByText("Synthetic new-authority")).toBeInTheDocument();
+  else expectCareDiscarded();
+  expect(care().queryByText("Synthetic old-authority")).not.toBeInTheDocument();
+});
+
+test("a prior-barn denial cannot erase the new barn's successful care", async () => {
+  const view = render(shell());
+  await settle();
+  const old = deferred();
+  readTasks = () => old.promise;
+  await refresh();
+  mockBarn = "synthetic-barn-b";
+  mockActor = { ...mockActor, barn_id: mockBarn };
+  mockSessionVersion += 1;
+  mockSessionIdentity = { userId: mockActor.id, barnId: mockBarn };
+  readTasks = () => Promise.resolve(response([visit("new-barn")]));
+  view.rerender(shell());
+  await settle();
+  await act(async () => old.reject(httpFailure(403)));
+  expect(care().getByText("Synthetic new-barn")).toBeInTheDocument();
+  expect(care().queryByText("Synthetic visit-a")).not.toBeInTheDocument();
 });

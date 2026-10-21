@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { activeBarn, api } from "../lib/api";
+import { activeBarn, api, sessionIdentity } from "../lib/api";
 import { facilityBillingDisplay } from "../lib/facilityBillingSummary";
 import { facilityWellnessDisplay } from "../lib/facilityWellnessSummary";
 import { PageHeader, Stat, SectionEyebrow } from "../components/Primitives";
@@ -45,7 +45,7 @@ function DashboardWorkspace({ actorId, barnId }) {
   const [summaryFailed, setSummaryFailed] = useState(false);
   const [progress, setProgress] = useState(null);
   const [steps, setSteps] = useState([]);
-  const [care, setCare] = useState({ items: [], checkedAt: null, loading: true, failed: false });
+  const [care, setCare] = useState({ items: [], checkedAt: null, sessionVersion: null, loading: true, failed: false });
   const [walkthroughOpen, setWalkthroughOpen] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -60,7 +60,16 @@ function DashboardWorkspace({ actorId, barnId }) {
     if (!live.current) return;
     const attempt = ++careGeneration.current;
     const current = () => live.current && attempt === careGeneration.current;
-    setCare((previous) => ({ ...previous, loading: true }));
+    const sessionVersion = sessionIdentity?.version();
+    const authorityCurrent = () => (!sessionIdentity || (
+      sessionIdentity.version() === sessionVersion && sessionIdentity.credentialsCurrent()
+        && sessionIdentity.get()?.userId === actorId
+    )) && (activeBarn?.get?.() || sessionIdentity?.get()?.barnId || barnId) === barnId;
+    setCare((previous) => ({
+      ...previous,
+      ...(previous.sessionVersion !== sessionVersion || !authorityCurrent() ? { items: [], checkedAt: null } : {}),
+      loading: true,
+    }));
     try {
       const today = new Date();
       const in7 = new Date(today.getTime() + 7 * 24 * 3600 * 1000);
@@ -69,6 +78,7 @@ function DashboardWorkspace({ actorId, barnId }) {
         params: { start: today.toISOString(), end: in7.toISOString(), limit: 200 },
       });
       if (!current()) return;
+      if (!authorityCurrent()) throw new Error("Care request authority changed");
       // A missing/malformed collection is not evidence of an empty care schedule.
       if (!Array.isArray(response.data?.items) || response.data.items.some(
         (task) => !task || typeof task.category !== "string" || !task.category
@@ -78,11 +88,22 @@ function DashboardWorkspace({ actorId, barnId }) {
         (task) => ["vet", "farrier", "rehab"].includes(task.category)
           && !["completed", "skipped", "cancelled"].includes(task.status),
       );
-      setCare({ items: items.slice(0, 8), checkedAt: new Date(), loading: false, failed: false });
-    } catch {
-      if (current()) setCare((previous) => ({ ...previous, loading: false, failed: true }));
+      setCare({ items: items.slice(0, 8), checkedAt: new Date(), sessionVersion, loading: false, failed: false });
+    } catch (error) {
+      if (!current()) return;
+      // api.js also rejects context barriers as plain Errors, and a failed
+      // auth refresh can clear identity before returning a generic error.
+      const denied = [401, 403, 404].includes(error?.response?.status) || error?.sessionChanged
+        || /signed-in session|earlier (?:confirmed )?session|another session|another active barn/.test(error?.message || "");
+      setCare((previous) => ({
+        ...previous,
+        ...(denied || !authorityCurrent() || previous.sessionVersion !== sessionVersion
+          ? { items: [], checkedAt: null, sessionVersion: null } : {}),
+        loading: false,
+        failed: true,
+      }));
     }
-  }, [requestConfig]);
+  }, [requestConfig, actorId, barnId]);
 
   const loadAll = useCallback(async () => {
     if (!live.current) return;
