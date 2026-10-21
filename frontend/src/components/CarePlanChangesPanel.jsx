@@ -3,7 +3,7 @@
 // values; the owner sees which fields changed, when and why.
 import useCareEditor from "../hooks/useCareEditor";
 import CareEditorStatus from "./CareEditorStatus";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ClipboardList } from "lucide-react";
 import { toast } from "sonner";
 import { fmtDate } from "../lib/api";
@@ -23,7 +23,10 @@ const show = (v) => (v == null || v === "" ? "—" : Array.isArray(v) ? v.join("
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[13.5px]";
 
 export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerView = false, className = "" }) {
-  const [data, setData] = useState(null);
+  const [history, setHistory] = useState(null);
+  const historyRequest = useRef(0);
+  const editorRef = useRef(null);
+  const historyKey = JSON.stringify([horseId, ownerView]);
   const [section, setSection] = useState("feeding");
   const [field, setField] = useState("grain_feed_type");
   const [value, setValue] = useState("");
@@ -35,10 +38,36 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
   const editor = useCareEditor({ name: "plan_change", subjectId: horseId,
     form: { section, field, value, reason, effective, notify },
     setForm: saved => { setSection(saved.section || "feeding"); setField(saved.field || "grain_feed_type"); setValue(saved.value || ""); setReason(saved.reason || ""); setEffective(saved.effective || ""); setNotify(false); },
-    enabled: canEdit && !ownerView, label: "Care-plan change", onSuccess: () => load(), onLock: () => setData(null) });
+    enabled: canEdit && !ownerView, label: "Care-plan change", onSuccess: () => load(), onLock: () => { historyRequest.current += 1; setHistory(null); } });
+  editorRef.current = editor;
   const read = editor.read;
-  const load = useCallback(() => read(`/horse-ledger/${horseId}/care-plan-changes`).then((r) => setData(r.data)).catch(() => setData({ changes: [] })), [horseId, read]);
-  useEffect(() => { load(); }, [load]);
+  const load = useCallback(async () => {
+    const active = editorRef.current;
+    const request = ++historyRequest.current;
+    const current = active.capture();
+    if (!horseId || active.locked || !current()) { setHistory(null); return; }
+    const retainedData = previous => previous?.key === historyKey && previous.current() ? previous.data : null;
+    setHistory(previous => ({ key: historyKey, current, phase: "loading", data: retainedData(previous) }));
+    // Keep the editor's authority-bound GET adapter. The sequence also prevents
+    // an older refresh from replacing a newer result in the same context.
+    const isCurrent = () => request === historyRequest.current && current() && !editorRef.current.locked;
+    try {
+      const response = await read(`/horse-ledger/${horseId}/care-plan-changes`);
+      if (!isCurrent()) return;
+      if (!Array.isArray(response?.data?.changes)) throw new Error("Care-plan history is unavailable.");
+      setHistory({ key: historyKey, current, phase: "ready", data: response.data });
+    } catch (failure) {
+      if (!isCurrent()) return;
+      // An explicit access denial or missing subject cannot authorize retained
+      // history, even if the editor has not received a context-lock event yet.
+      const discard = [401, 403, 404].includes(failure?.response?.status);
+      setHistory(previous => ({ key: historyKey, current, phase: "unavailable", data: discard ? null : retainedData(previous) }));
+    }
+  }, [horseId, historyKey, read]);
+  useEffect(() => {
+    load();
+    return () => { historyRequest.current += 1; };
+  }, [load]);
   const fields = FIELDS[section] || [];
 
   const submit = async (e) => {
@@ -52,7 +81,16 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
     finally { setBusy(false); }
   };
 
+  // Hide prior-context history during render, before the lock effect runs.
+  const contextUnavailable = !horseId || editor.locked || (history?.key === historyKey && !history.current());
+  const visibleHistory = !contextUnavailable && history?.key === historyKey && history.current() ? history : null;
+  const data = visibleHistory?.data;
+  const phase = visibleHistory?.phase || "loading";
   const changes = data?.changes || [];
+  const historyMessage = contextUnavailable ? "Care-plan history is unavailable in this context."
+    : phase === "loading" ? (data ? "Refreshing care-plan history. Showing the last successfully loaded history; it may be out of date." : "Loading care-plan history…")
+    : phase === "unavailable" ? (data ? "Could not refresh care-plan history. Showing the last successfully loaded history; it may be out of date." : "Care-plan history is unavailable. Try again.")
+    : null;
   return (
     <Card className={className} data-testid="care-plan-changes">
       <div className="label-eyebrow mb-1">Care plan</div>
@@ -72,7 +110,10 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
           </div>
         </form>
       )}
-      {changes.length === 0 ? <div className="text-[13px] text-equine-platinum/60" data-testid="care-plan-changes-empty">No care-plan changes recorded.</div> : changes.map((c) => (
+      {historyMessage && <div role="status" className="text-[13px] text-equine-platinum/60" data-testid="care-plan-history-state">{historyMessage}</div>}
+      <button type="button" onClick={load} disabled={contextUnavailable || phase === "loading"} className="text-[13px] text-equine-lilac disabled:opacity-40 mb-3" data-testid="care-plan-history-retry">{phase === "unavailable" ? "Retry history" : "Refresh history"}</button>
+      {data && changes.length === 0 && <div className="text-[13px] text-equine-platinum/60" data-testid={phase === "ready" ? "care-plan-changes-empty" : "care-plan-changes-previous-empty"}>{phase === "ready" ? "No care-plan changes recorded." : "No changes were recorded in the last successfully loaded history."}</div>}
+      {changes.map((c) => (
         <div key={c.id} className="py-3 hairline" data-testid={`care-plan-change-${c.id}`}>
           {ownerView ? (
             <div className="text-equine-ivory text-[13.5px]">{Object.entries(c.fields || {}).map(([s, ks]) => `${SECTIONS[s] || humanize(s)}: ${ks.map(humanize).join(", ")}`).join(" · ")}</div>
