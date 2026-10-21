@@ -528,7 +528,6 @@ builder's conclusions. Their findings and dispositions (AR-):
     while the step-up ran; MfaCard.test.jsx.
   AR-9 NOTED (first reviewer, cosmetic): the disable flow shows the step-up
     form and then the disable form; unchanged.
-```
 
 Integration with the shared CI test repairs (21 Oct 2026). While this
 head waited, Codex (under the Founder's G3 named-writer amendment)
@@ -550,3 +549,36 @@ pack for the two repairs is stored byte-for-byte under
 value beyond local test fixtures). After the rebase: the two repaired
 modules and the P01-D suite 126 passed. The rebased head needs its own
 review (Codex if available, else under D-24) and fresh CI before merge.
+
+Merge of `main` `4556228` (21 Oct 2026, Auto-fix: GitHub reported conflicts).
+`main` took Codex's family / navigation / inbox / care branch (#462), whose
+commit "Fence password resets and session proofs with one atomic epoch"
+reworked the same auth code: `core/session_epochs.py` (epoch, user_epoch,
+proof_epoch, epoch_query, access_revoked; a `password_reset_session_version`
+marker), a required `session_version` on `issue_refresh_token`,
+`consume_refresh_token` returning the proof's authenticated epoch, the MFA
+challenge and remembered-device proofs carrying `sv`, and one atomic
+password-reset transaction (`core/password_reset_sessions.py`). Resolution,
+keeping both intents: the refresh issuer takes the required epoch and the
+P01-D session claims (the duplicate P01-D `session_version` field dropped);
+`consume_refresh_token` keeps the P01-D barrier refusal, then #462's
+`proof_epoch` check, which now also revokes the row with reason
+`session_version` (PD-22 / PD-26 unchanged; `refresh_version_stale` retired,
+#462's equality check is the stricter one); every session issue point uses
+#462's `_session_epoch(user)` for the token and the refresh row and the
+P01-D `open_session` claims; the login challenge carries `sv` and keeps the
+platform-role device refusal; the refresh route re-issues the P01-D claims
+under the epoch the consumed proof authenticated; the recovery-code path in
+`/auth/mfa/verify` keeps the atomic `claim_recovery` (R-465-03) with a new
+`bind=epoch_query(user)` so the removal is also bound to the epoch snapshot
+(#462's whole-list CAS retired there); the specimen deny-list carries both
+new keys. #462's new route test pinned its `$set` write and its fake
+collection knew neither array matching nor `$pull`: the fake learned both
+and the hook accepts either write shape; the test's assertions (401, code
+unconsumed, no session) are unchanged. Runs after the merge: the P01-D,
+identity, custody, lifecycle, specimen, reset-session and auth source-pin
+suites 181 passed, 3 failed (two `test_bn13a` baseline known failures and
+the CAS test before the fake adaptation); then reset-session suites plus
+P01-D 101 passed; the live-only `test_admin_portal_admin3` suite is not
+runnable here (CI deselects it).
+```

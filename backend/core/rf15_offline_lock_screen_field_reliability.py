@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List
 
+from core.source_boundary_checks import frontend_test_fixture_imports
+
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -572,6 +574,8 @@ def _evaluate_source_check(root: Path, check: SourceCheck) -> Dict[str, Any]:
 
 def _evaluate_absence_check(root: Path, check: AbsenceCheck) -> Dict[str, Any]:
     matches: List[str] = []
+    if check.key == "indexeddb_universal_outbox":
+        matches.extend(frontend_test_fixture_imports(root))
     for relative in check.paths:
         path = root / relative
         candidates = [path] if path.is_file() else [item for item in path.rglob("*") if item.is_file()] if path.is_dir() else []

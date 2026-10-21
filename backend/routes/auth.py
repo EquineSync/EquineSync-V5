@@ -62,6 +62,8 @@ from core import signup_profile_types as profile_types
 from core import limited_trial
 from core import horse_ledger_grants, leasee_grants
 from core import provider_client_requests
+from core.session_epochs import epoch, user_epoch, proof_epoch, epoch_query
+from core.password_reset_sessions import reset_sessions
 
 logger = logging.getLogger(__name__)
 
@@ -130,7 +132,7 @@ def create_token(user_id: str, role: str, barn_id: Optional[str] = None, session
         # G1 A12 (V5F-014): the user's session_version at mint time; "sign out
         # everywhere" bumps it and auth_security.session_revoked refuses older
         # tokens on their next request, not at expiry.
-        SESSION_VERSION_CLAIM: int(session_version or 0),
+        SESSION_VERSION_CLAIM: epoch(session_version),
     }
     # P01-D (D-03): the sign-in session's identity and factors (sid, amr,
     # auth_time); a refresh carries them forward unchanged.
@@ -145,6 +147,13 @@ def create_token(user_id: str, role: str, barn_id: Optional[str] = None, session
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _session_epoch(user):
+    try:
+        return user_epoch(user)
+    except ValueError:
+        raise HTTPException(401, "Session unavailable") from None
 
 
 def new_id() -> str:
@@ -486,11 +495,12 @@ def build_router(db) -> APIRouter:
 
         # P01-D (D-03): a sign-up is a password-established session.
         ua, ip = await client_meta(request)
+        source_epoch = _session_epoch(user)
         claims = await privileged_session.open_session(db, user, amr=["pwd"], user_agent=ua, ip=ip)
         token = create_token(user["id"], user["role"], resolve_barn_id(user),
-                             session_version=user.get("session_version") or 0, session_claims=claims)
-        refresh = await issue_refresh_token(db, user["id"], user_agent=ua, ip=ip, session_claims=claims,
-                                            session_version=user.get("session_version") or 0)
+                             session_version=source_epoch, session_claims=claims)
+        refresh = await issue_refresh_token(db, user["id"], session_version=source_epoch, user_agent=ua, ip=ip,
+                                            session_claims=claims)
         resp = {
             "token": token,
             "refresh_token": refresh,
@@ -703,11 +713,12 @@ def build_router(db) -> APIRouter:
 
         # P01-D (D-03): a sign-up is a password-established session.
         ua, ip = await client_meta(request)
+        source_epoch = _session_epoch(user)
         claims = await privileged_session.open_session(db, user, amr=["pwd"], user_agent=ua, ip=ip)
         token = create_token(user["id"], user["role"], resolve_barn_id(user),
-                             session_version=user.get("session_version") or 0, session_claims=claims)
-        refresh = await issue_refresh_token(db, user["id"], user_agent=ua, ip=ip, session_claims=claims,
-                                            session_version=user.get("session_version") or 0)
+                             session_version=source_epoch, session_claims=claims)
+        refresh = await issue_refresh_token(db, user["id"], session_version=source_epoch, user_agent=ua, ip=ip,
+                                            session_claims=claims)
         await audit.record(
             action="auth.marketplace_signup", user=user, request=request,
             resource_type="user", resource_id=user["id"],
@@ -792,7 +803,7 @@ def build_router(db) -> APIRouter:
             if body.device_token and privileged_session.holds_platform_role(user):
                 await audit.record(action="auth.login.mfa_device_ignored", user=user, request=request, resource_type="session",
                                    resource_id=user["id"], metadata={"reason": "platform_role_requires_second_factor"})
-            challenge = pyjwt.encode({"sub": user["id"], "purpose": "mfa", "jti": uuid.uuid4().hex, "exp": datetime.now(timezone.utc) + timedelta(minutes=5)}, JWT_SECRET, algorithm=JWT_ALG)
+            challenge = pyjwt.encode({"sub": user["id"], "purpose": "mfa", SESSION_VERSION_CLAIM: _session_epoch(user), "jti": uuid.uuid4().hex, "exp": datetime.now(timezone.utc) + timedelta(minutes=5)}, JWT_SECRET, algorithm=JWT_ALG)
             await audit.record(action="auth.login.mfa_required", user=user, request=request, resource_type="session", resource_id=user["id"])
             return {"mfa_required": True, "challenge": challenge, "expires_in_seconds": 300}
         return await _issue_session(user, request, ua, ip, amr=["pwd"])
@@ -809,6 +820,10 @@ def build_router(db) -> APIRouter:
             return False
         if claims.get("purpose") != "mfa_device" or claims.get("sub") != user["id"]:
             return False
+        try:
+            proof_epoch(user, claims, SESSION_VERSION_CLAIM)
+        except ValueError:
+            return False
         listed = {d.get("hash") for d in (user.get("mfa_trusted_devices") or [])}
         return mfa_core.hash_device(str(claims.get("jti") or "")) in listed
 
@@ -820,17 +835,24 @@ def build_router(db) -> APIRouter:
         entry = {"hash": mfa_core.hash_device(jti), "created_at": now.isoformat(), "expires_at": exp.isoformat(),
                  "user_agent": (ua or "")[:200], "ip": ip}
         kept = [d for d in (user.get("mfa_trusted_devices") or []) if (d.get("expires_at") or "") > now.isoformat()][-9:]
-        await db.users.update_one({"id": user["id"]}, {"$set": {"mfa_trusted_devices": kept + [entry]}})
-        return pyjwt.encode({"sub": user["id"], "purpose": "mfa_device", "jti": jti, "iat": now, "exp": exp}, JWT_SECRET, algorithm=JWT_ALG)
+        changed = await db.users.update_one(
+            {"id": user["id"], **epoch_query(user), "mfa_enabled": True,
+             "mfa_trusted_devices": user["mfa_trusted_devices"] if "mfa_trusted_devices" in user else {"$exists": False}},
+            {"$set": {"mfa_trusted_devices": kept + [entry]}})
+        if changed.matched_count != 1:
+            raise HTTPException(401, "Sign in again")
+        return pyjwt.encode({"sub": user["id"], "purpose": "mfa_device", SESSION_VERSION_CLAIM: user_epoch(user), "jti": jti, "iat": now, "exp": exp}, JWT_SECRET, algorithm=JWT_ALG)
 
     async def _issue_session(user, request: Request, ua, ip, *, amr):
         # P01-D (D-03): the sign-in session is opened once, with the factors it
-        # used; the access token and the refresh token both carry its claims.
+        # used; the access token and the refresh token both carry its claims
+        # and the account's session epoch (#462).
+        source_epoch = _session_epoch(user)
         claims = await privileged_session.open_session(db, user, amr=amr, user_agent=ua, ip=ip)
         token = create_token(user["id"], user["role"], resolve_barn_id(user),
-                             session_version=user.get("session_version") or 0, session_claims=claims)
-        refresh = await issue_refresh_token(db, user["id"], user_agent=ua, ip=ip, session_claims=claims,
-                                            session_version=user.get("session_version") or 0)
+                             session_version=source_epoch, session_claims=claims)
+        refresh = await issue_refresh_token(db, user["id"], session_version=source_epoch, user_agent=ua, ip=ip,
+                                            session_claims=claims)
         await audit.record(
             action="auth.login.success", user=user, request=request,
             resource_type="session", resource_id=user["id"], metadata={"amr": list(amr), "sid": claims["sid"][:8]},
@@ -864,6 +886,10 @@ def build_router(db) -> APIRouter:
         user = await db.users.find_one({"id": claims.get("sub")})
         if not user or not user.get("mfa_enabled") or (user.get("account_status") or "").lower() == "suspended":
             raise HTTPException(401, "Sign in again")
+        try:
+            proof_epoch(user, claims, SESSION_VERSION_CLAIM)
+        except ValueError:
+            raise HTTPException(401, "Sign in again") from None
         attempts_key = {"user_id": user["id"], "challenge_id": claims.get("jti")}
         tries = await db.mfa_attempts.find_one(attempts_key, {"_id": 0, "count": 1}) or {"count": 0}
         if tries["count"] >= MFA_MAX_ATTEMPTS:
@@ -875,9 +901,12 @@ def build_router(db) -> APIRouter:
         if not ok:
             # R-465-03: one atomic, acknowledged removal; a code consumed by a
             # concurrent sign-in or step-up is refused here, never restored.
+            # #462: the removal is also bound to the epoch snapshot this
+            # challenge was proven against, so a reset in between refuses it.
             try:
                 used_recovery = ok = await mfa_core.claim_recovery(
-                    db.users, user["id"], code, enrolled_at=user.get("mfa_enrolled_at"), secret=user.get("mfa_secret"))
+                    db.users, user["id"], code, enrolled_at=user.get("mfa_enrolled_at"), secret=user.get("mfa_secret"),
+                    bind=epoch_query(user))
             except mfa_core.RecoveryClaimUnknown:
                 await audit.record(action="auth.mfa.failure", user=user, request=request, resource_type="session",
                                    outcome="failure", status_code=503, metadata={"reason": "recovery_claim_unknown"})
@@ -1039,6 +1068,7 @@ def build_router(db) -> APIRouter:
         res = await consume_refresh_token(db, body.refresh_token)
         user = res["user"]
         old = res["record"]
+        source_epoch = res["session_version"]
         # Admin-3 (round-2 Codex blocker): a suspended user MUST NOT
         # receive a fresh session via refresh. Revoke the consumed
         # refresh token (already done by consume) and the in-flight
@@ -1054,13 +1084,14 @@ def build_router(db) -> APIRouter:
         await revoke_refresh_token(db, body.refresh_token)
         # P01-D (D-03 (3)): a refresh re-issues the same session: the claims
         # (sid, amr, auth_time) are carried forward, the absolute clock is not
-        # restarted and nothing counts as activity.
+        # restarted and nothing counts as activity. The epoch is the one the
+        # consumed proof authenticated (#462), never a later one.
         claims = old.get("session_claims") or None
         token = create_token(user["id"], user["role"], resolve_barn_id(user),
-                             session_version=user.get("session_version") or 0, session_claims=claims)
+                             session_version=source_epoch, session_claims=claims)
         ua, ip = await client_meta(request)
-        new_refresh = await issue_refresh_token(db, user["id"], user_agent=ua, ip=ip, session_claims=claims,
-                                                session_version=user.get("session_version") or 0)
+        new_refresh = await issue_refresh_token(db, user["id"], session_version=source_epoch, user_agent=ua, ip=ip,
+                                                session_claims=claims)
         await db.refresh_tokens.update_one(
             {"id": old["id"]}, {"$set": {"rotated_to": new_refresh[:8] + "…"}},
         )
@@ -1139,17 +1170,26 @@ def build_router(db) -> APIRouter:
             "ok": True,
             "message": "If an account exists for that email, a reset link has been sent.",
         }
+        email_dispatched = False
         if user:
             ttl = password_reset_ttl_hours()
-            raw = await issue_token(db, user["id"], PURPOSE_PASSWORD_RESET, ttl)
-            await _send_reset_email(user, raw, ttl)
-            if not is_production():
-                resp["dev_token"] = raw
+            try:
+                source_epoch = user_epoch(user)
+            except ValueError:
+                # Damaged private state cannot create a legacy proof or make
+                # the public recovery response enumerate an existing account.
+                source_epoch = None
+            if source_epoch is not None:
+                raw = await issue_token(db, user["id"], PURPOSE_PASSWORD_RESET, ttl, session_version=source_epoch)
+                await _send_reset_email(user, raw, ttl)
+                email_dispatched = True
+                if not is_production():
+                    resp["dev_token"] = raw
         await audit.record(
             action="auth.password_reset.requested", request=request,
             user=(user or None), actor_email=body.email.lower(),
             resource_type="user", resource_id=(user["id"] if user else None),
-            metadata={"email_dispatched": bool(user)},
+            metadata={"email_dispatched": email_dispatched},
         )
         return resp
 
@@ -1157,23 +1197,13 @@ def build_router(db) -> APIRouter:
     async def reset_password(request: Request, body: ResetPasswordBody):
         if len(body.new_password) < 8:
             raise HTTPException(400, "Password must be at least 8 characters")
-        rec = await consume_token(db, body.token, PURPOSE_PASSWORD_RESET)
-        if not rec:
-            raise HTTPException(400, "Invalid or expired reset token")
-        await db.users.update_one(
-            {"id": rec["user_id"]},
-            {"$set": {"password_hash": hash_pwd(body.new_password)}},
-        )
-        # Invalidate all existing sessions after a password change.
-        await revoke_all_user_refresh_tokens(db, rec["user_id"])
-        u = await db.users.find_one(
-            {"id": rec["user_id"]},
-            {"_id": 0, "id": 1, "email": 1, "role": 1, "barn_id": 1},
-        )
+        # Hash/time are stable across database-only transaction retries. No
+        # success or all-session audit is emitted for an unconfirmed commit.
+        u = await reset_sessions(db, body.token, hash_pwd(body.new_password), datetime.now(timezone.utc))
         await audit.record(
             action="auth.password_reset.completed", request=request, user=u,
             actor_email=(u or {}).get("email"),
-            resource_type="user", resource_id=rec["user_id"],
+            resource_type="user", resource_id=u["id"],
             metadata={"sessions_revoked": True},
         )
         return {"ok": True, "message": "Password updated. Please sign in with your new password."}

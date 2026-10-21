@@ -46,3 +46,20 @@ test("a path with a matching text prefix is not a current route", () => {
   render(<MemoryRouter initialEntries={["/billing-history-unrelated"]}><Sidebar /></MemoryRouter>);
   expect(screen.getAllByRole("link").filter(link => link.getAttribute("aria-current") === "page")).toHaveLength(0);
 });
+
+test.each([
+  ['training','Training Notes'],['health','Health'],['requests','Requests'],
+])('the owner %s detail keeps exactly its own sidebar label active', (purpose,label)=>{
+ mockActor={id:'owner-purpose',role:'horse_owner',barn_id:'barn'};
+ render(<MemoryRouter initialEntries={[`/my-horses/${purpose}/horse`]}><Sidebar/></MemoryRouter>);
+ const current=screen.getAllByRole('link').filter(link=>link.getAttribute('aria-current')==='page');
+ expect(current).toHaveLength(1);expect(current[0]).toHaveTextContent(label);expect(current[0]).toHaveAttribute('href',`/my-horses/${purpose}`);
+});
+test.each([
+  ['training','Training Notes'],['health','Health'],['requests','Requests'],
+])('the individual owner %s home has exactly its own active sidebar label',(purpose,label)=>{
+ mockActor={id:'individual-purpose',role:'horse_owner',workspace:'private',plan_code:'individual_owner'};
+ render(<MemoryRouter initialEntries={[`/my-horses/${purpose}`]}><Sidebar/></MemoryRouter>);
+ const current=screen.getAllByRole('link').filter(link=>link.getAttribute('aria-current')==='page');
+ expect(current).toHaveLength(1);expect(current[0]).toHaveTextContent(label);
+});

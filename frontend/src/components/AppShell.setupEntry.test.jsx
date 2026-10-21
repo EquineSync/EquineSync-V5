@@ -1,5 +1,5 @@
 import React from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
@@ -27,9 +27,20 @@ function open(role) {
 }
 
 beforeEach(() => {
+  jest.useFakeTimers();
   jest.clearAllMocks();
   api.get.mockRejectedValue(new Error("Entity search unavailable"));
 });
+
+afterEach(() => jest.useRealTimers());
+
+async function searchSetup() {
+  await act(async () => {
+    fireEvent.change(screen.getByTestId("global-search"), { target: { value: "Setup" } });
+    jest.advanceTimersByTime(180);
+  });
+  expect(screen.getByTestId("global-search-unavailable")).toBeInTheDocument();
+}
 
 test("a completed manager can open Setup from the real sidebar and page search without resetting setup", async () => {
   open("barn_manager");
@@ -40,8 +51,7 @@ test("a completed manager can open Setup from the real sidebar and page search w
   expect(screen.getByTestId("location")).toHaveTextContent("/setup/facility");
   fireEvent.click(screen.getByRole("link", { name: "Dashboard", exact: true }));
   expect(screen.getByTestId("location")).toHaveTextContent("/dashboard/manager");
-  fireEvent.change(screen.getByTestId("global-search"), { target: { value: "Setup" } });
-  await screen.findByTestId("global-search-unavailable");
+  await searchSetup();
   fireEvent.click(screen.getByRole("button", { name: /^Setup Open workspace page Page$/ }));
   expect(screen.getByTestId("location")).toHaveTextContent("/setup/facility");
   expect(api.post).not.toHaveBeenCalled();
@@ -57,8 +67,7 @@ test.each(["admin", "barn_owner"])("%s retains exactly one existing Setup entry"
 test.each(["trainer", "groom", "working_student", "horse_owner", "parent", "rider", "veterinarian", "farrier", "service_provider", "unknown"])("%s gains no Setup sidebar or search entry", async (role) => {
   open(role);
   expect(screen.queryByRole("link", { name: "Setup", exact: true })).not.toBeInTheDocument();
-  fireEvent.change(screen.getByTestId("global-search"), { target: { value: "Setup" } });
-  await screen.findByTestId("global-search-unavailable");
+  await searchSetup();
   expect(screen.queryByRole("button", { name: /^Setup Open workspace page Page$/ })).not.toBeInTheDocument();
   expect(screen.getByTestId("location")).toHaveTextContent("/dashboard/manager");
   expect(api.post).not.toHaveBeenCalled();

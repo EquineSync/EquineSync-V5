@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from "react";
-import { api, fmtDate, fmtTime, parseDate } from "../lib/api";
-import { Card } from "./Primitives";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { activeBarn, fmtDate, fmtTime, parseDate } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
+import useCareRead from "../hooks/useCareRead";
 import {
   UtensilsCrossed, Pill, Hammer, Stethoscope, Activity, Sparkles, Calendar,
   Trees, BedDouble, Circle,
@@ -75,15 +76,31 @@ const groupByDay = (items) => {
  * completed events only. Pass `owner_view=true` for explicit signal.
  */
 export default function CuratedTimeline({ horseId, limit = 40, ownerView = true }) {
-  const [items, setItems] = useState(null);
+  const { user } = useAuth() || {};
+  const barn = activeBarn.get() || user?.barn_id || user?.primary_barn_id;
+  return <ScopedTimeline key={JSON.stringify([horseId,limit,ownerView,user?.id,barn,user?.role,user?.platform_role])} horseId={horseId} limit={limit} ownerView={ownerView}/>;
+}
 
+function ScopedTimeline({horseId,limit,ownerView}) {
+  const [items, setItems] = useState(null);
+  const [failed,setFailed] = useState(false);
+  const epoch = useRef(0);
+  const read = useCareRead(()=>{setItems(null);setFailed(true);},horseId);
+  const refresh = useCallback(async()=>{
+    const attempt=++epoch.current;setItems(null);setFailed(false);
+    if(!horseId){setItems([]);return;}
+    try {
+      const {data}=await read(`/horses/${encodeURIComponent(horseId)}/timeline?owner_view=${ownerView}&limit=${limit}`);
+      if(!Array.isArray(data?.items)||data.items.some(row=>!row||typeof row.id!=="string"||!row.id||typeof row.occurred_at!=="string"||!row.occurred_at||!Number.isFinite(new Date(row.occurred_at).getTime())))throw new Error("Recent care could not be confirmed");
+      if(attempt===epoch.current)setItems(data.items);
+    } catch {if(attempt===epoch.current){setItems(null);setFailed(true);}}
+  },[horseId,limit,ownerView,read]);
   useEffect(() => {
-    if (!horseId) { setItems([]); return; }
-    api
-      .get(`/horses/${horseId}/timeline?owner_view=${ownerView}&limit=${limit}`)
-      .then((r) => setItems(r.data.items || []))
-      .catch(() => setItems([]));
-  }, [horseId, limit, ownerView]);
+    refresh();
+    return ()=>{epoch.current+=1;};
+  }, [refresh]);
+
+  if(failed)return <div className="py-6 space-y-3"><p role="alert">Recent care activity is unavailable in this account or facility.</p><button type="button" className="btn-secondary" onClick={refresh}>Refresh recent care</button></div>;
 
   if (items === null) {
     return (
@@ -96,9 +113,9 @@ export default function CuratedTimeline({ horseId, limit = 40, ownerView = true 
     return (
       <div className="py-10 text-center">
         <Sparkles className="w-6 h-6 text-equine-lavender mx-auto mb-2" />
-        <div className="text-[13.5px] text-equine-ink">A quiet stretch.</div>
+        <div className="text-[13.5px] text-equine-ink">No recent care activity returned.</div>
         <div className="text-[12px] text-equine-inkMuted mt-1">
-          Curated updates will appear here as your horse moves through the week.
+          Recorded care milestones will appear here when available.
         </div>
       </div>
     );

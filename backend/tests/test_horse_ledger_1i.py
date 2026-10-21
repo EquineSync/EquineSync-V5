@@ -35,7 +35,11 @@ def test_owner_request_rows_stack_and_primary_button_is_tappable():
     src = _read("frontend/src/pages/OwnerCareLedger.jsx")
     assert "min-h-11 w-full sm:w-auto" in src
     assert "flex flex-col sm:flex-row sm:items-center sm:justify-between" in src
-    assert "text-equine-silver/85 break-words" in src
+    recent = src.split("function RecentOwnerRequests(", 1)[1].split("export default function OwnerCareLedger", 1)[0]
+    assert 'className="space-y-2 text-sm"' in recent  # block rows stack on narrow screens
+    assert 'className="break-words">{request.message}' in recent
+    assert 'flex flex-wrap items-start justify-between' in recent
+    assert 'data-testid="owner-request-ask-button"' in src
     assert "<RecoveryStatus recovery={recovery}" in src
 
 

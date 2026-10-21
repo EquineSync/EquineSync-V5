@@ -86,7 +86,7 @@ class RecoveryClaimUnknown(RuntimeError):
 
 
 async def claim_recovery(users, user_id: str, code: str, *, enrolled_at: Optional[str] = None,
-                         secret: Optional[str] = None) -> bool:
+                         secret: Optional[str] = None, bind: Optional[dict] = None) -> bool:
     """Consume one recovery code atomically (P01-D, Codex R-465-03).
 
     One conditional update removes the code's hash from the user's list only
@@ -99,12 +99,16 @@ async def claim_recovery(users, user_id: str, code: str, *, enrolled_at: Optiona
     whole list back, so it cannot restore a code another request consumed.
     Raises `RecoveryClaimUnknown` when the outcome is unknown (an error or an
     unacknowledged write): the caller refuses without granting anything.
+    `bind` adds further equality conditions the caller read with the row
+    (the session-epoch snapshot, `core.session_epochs.epoch_query`).
     """
     code = (code or "").strip()
     if not code:
         return False
     h = hash_recovery(code)
     query = _generation_query(user_id, enrolled_at, secret)
+    if bind:
+        query.update(bind)
     query["mfa_recovery_hashes"] = h
     try:
         res = await users.update_one(query, {"$pull": {"mfa_recovery_hashes": h}})

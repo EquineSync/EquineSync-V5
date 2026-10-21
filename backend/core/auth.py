@@ -19,6 +19,7 @@ from core.permissions import require
 from core.tenancy import resolve_barn_id
 from core.logging_config import set_user_context
 from auth_security import JWT_EXP_HOURS, SESSION_VERSION_CLAIM, session_revoked
+from core.session_epochs import epoch
 
 security = HTTPBearer(auto_error=False)
 
@@ -48,7 +49,7 @@ def create_token(user_id: str, role: str, barn_id: Optional[str] = None, session
         'role': role,
         'iat': now,
         'exp': now + timedelta(hours=JWT_EXP_HOURS),
-        SESSION_VERSION_CLAIM: int(session_version or 0),
+        SESSION_VERSION_CLAIM: epoch(session_version),
     }
     for key in ("sid", "amr", "auth_time"):
         if session_claims and session_claims.get(key) is not None:

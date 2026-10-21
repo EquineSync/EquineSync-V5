@@ -1,4 +1,4 @@
-import { canManageBilling, isPlatformAdmin } from "./permissions";
+import { canManageBilling, isPlatformAdmin, canAccessRole, OWNER_HORSE_ROLES, CARE_WORKFLOW_ROLES } from "./permissions";
 import { isMinorAccount } from "./billingAccess";
 import { activeBarn } from "./api";
 import { safeLoginReturnPath } from "./loginReturn";
@@ -184,6 +184,12 @@ export const resolveLoginReturnPath = (user, requestedPath) => {
   if (Object.values(DASHBOARD_PATHS).includes(pathname) && pathname !== resolveDashboardPath(user)) return landing;
   if (["/billing", "/billing/connect/complete", "/billing/connect/refresh"].includes(pathname) &&
       (!canManageBilling(user) || isMinorAccount(user))) return landing;
+  // A login entry may have been retained by a different account. Use the
+  // same explicit role lists as these route guards, never sidebar visibility.
+  // Authorized deep links keep their original query, fragment and record IDs.
+  const careRoles = /^\/my-horses(?:\/|$)/.test(pathname) ? OWNER_HORSE_ROLES
+    : ["/health", "/stall-rest", "/rehab", "/medications", "/turnout", "/feed", "/incidents"].includes(pathname) ? CARE_WORKFLOW_ROLES : null;
+  if (careRoles && !canAccessRole(user, careRoles)) return landing;
   return target;
 };
 
