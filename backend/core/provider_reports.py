@@ -25,7 +25,8 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from core import report_exports as rx
-from core.provider_access import grant_care_filter, grant_horse_filter, provider_grants
+from core import report_selection as selection
+from core.provider_access import grant_care_filter, grant_horse_filter, provider_grants, redact_for_grants
 
 CAPABILITY = "advanced_reporting"
 
@@ -134,57 +135,93 @@ def _sheet(title: str, rows: List[Dict[str, Any]], columns: Sequence[str], sourc
     return rx.sheet_from_records(title, rows, columns, source_key=source, collection=source)
 
 
-async def _find(db, collection: str, query: Dict[str, Any], sort_field: str) -> List[Dict[str, Any]]:
-    coll = getattr(db, collection)
-    return await coll.find(query, {"_id": 0}).sort(sort_field, -1).to_list(rx.MAX_ROWS_PER_SOURCE)
+async def covered_provider_grants(db, user, *, until):
+    """Conservative report-local coverage guard; shared provider policy unchanged.
+
+    Mirror only literal resolver queries. Bounds/errors hold the report rather
+    than widen or guess the shared resolver's incomplete/current scope.
+    """
+    from core import horse_ledger_grants as hlg
+    uid = user.get("id")
+    clauses = []
+    if uid:clauses += [{"provider_user_id": uid}, {"user_id": uid}, {"linked_user_id": uid}]
+    if user.get("email"):clauses.append({"email": user["email"]})
+    async def probe(collection, query, limit):
+        rows = await selection.bounded(collection.find(query, {"_id": 0}).max_time_ms(selection.SERVER_MS).to_list(limit + 1), until)
+        if len(rows) > limit:raise selection.unavailable()
+        return rows
+    async def bounds():
+        catalog = [] if not clauses else await probe(db.service_providers,
+            {"$or": clauses, "status": {"$ne": "archived"}}, 500)
+        provider_ids = list(dict.fromkeys(row.get("id") for row in catalog if row.get("id")))
+        links = []
+        if uid:links += [{"provider_user_id": uid}, {"provider_user_ids": uid}]
+        if provider_ids:links.append({"provider_id": {"$in": provider_ids}})
+        if links:await probe(db.horse_provider_assignments, {"status": "active", "$or": links}, 1000)
+        ledger = getattr(db, hlg.COLLECTION, None)
+        if ledger is not None:
+            await probe(ledger, {"grant_type": hlg.GRANT_TYPE, "grantee_user_id": uid, "status": hlg.STATUS_ACTIVE}, 500)
+    try:
+        await bounds()
+        grants = await selection.bounded(provider_grants(db, user), until)
+        await bounds()
+        barn_ids = list(dict.fromkeys(row.get("barn_id") for row in grants if row.get("barn_id")))
+        if barn_ids:
+            barns = await probe(db.barns, {"id": {"$in": barn_ids}}, 1000)
+            # Do not inherit the shared resolver's fail-open disabled lookup.
+            if {row.get("id") for row in barns} != set(barn_ids) or any(
+                    (row.get("status") or "").strip().lower() == "disabled" for row in barns):
+                raise selection.unavailable()
+        return grants
+    except Exception:raise selection.unavailable() from None
 
 
 async def build_family_sheets(db, user: Dict[str, Any], family_key: str,
-                              filters: Optional[Dict[str, Any]] = None) -> Tuple[List[rx.Sheet], Dict[str, Any]]:
-    """The sheets for one family, scoped to ``user`` (a provider). Returns
-    ``(sheets, meta)`` where meta carries the grant and horse counts the audit
-    entry records."""
-    fam = FAMILIES[family_key]
-    uid = user.get("id")
-    grants = await provider_grants(db, user)
-    granted_horse_ids = {g.get("horse_id") for g in grants if g.get("horse_id")}
-    meta: Dict[str, Any] = {"active_grants": len(grants), "granted_horses": len(granted_horse_ids)}
-    sheets: List[rx.Sheet] = []
-
+                              filters: Optional[Dict[str, Any]] = None, *, until=None):
+    fam = FAMILIES[family_key]; until = until or selection.deadline(); filters = filters or {}
+    uid = user.get("id"); sheets = []; sources = []
+    # Own invoices are independently scoped, with no grant requirement.
+    grants = [] if fam.key == "invoices" else await covered_provider_grants(db, user, until=until)
+    meta = {"scope_basis": "own_provider" if fam.key == "invoices" else "current_covered_grants",
+            "_scope_stamp": selection.scope_stamp(grants)}
+    if fam.key != "invoices":
+        meta.update(active_grants=len(grants), granted_horses=len({g.get("horse_id") for g in grants if g.get("horse_id")}))
+    async def add(title, collection, query, sort_field, columns, project, date_field, extra=lambda raw: True):
+        if query is None:rows, covered = [], selection.coverage(0, True)
+        else:
+            rows, covered = await selection.select_records(getattr(db, collection), query, sort_field,
+                lambda raw: extra(raw) and (not date_field or _in_range(raw.get(date_field),
+                    str(filters.get("start_date") or "") or None, str(filters.get("end_date") or "") or None)),
+                lambda batch: [project(raw) for raw in batch], until=until)
+        sheets.append(_sheet(title, rows, columns, collection))
+        sources.append(selection.source_context(collection, title, covered, date_field=date_field, filters=filters))
     if fam.key == "invoices":
-        rows = await _find(db, "provider_invoices", {"provider_user_id": uid}, "created_at")
-        rows = date_filter([safe_invoice(r) for r in rows], fam.date_field, filters)
-        sheets.append(_sheet("Invoices", rows, INVOICE_COLUMNS + ("line_items",), "provider_invoices"))
+        await add("Invoices", "provider_invoices", {"provider_user_id": uid}, "created_at", INVOICE_COLUMNS + ("line_items",), safe_invoice, fam.date_field)
     elif fam.key == "visits":
-        rows = [] if not grants else await _find(db, "provider_visit_notes", grant_care_filter(grants), "created_at")
-        rows = [safe_visit(r) for r in rows if r.get("provider_user_id") == uid]
-        sheets.append(_sheet("Visit notes", date_filter(rows, fam.date_field, filters), VISIT_COLUMNS,
-                             "provider_visit_notes"))
+        await add("Visit notes", "provider_visit_notes", grant_care_filter(grants) if grants else None,
+            "created_at", VISIT_COLUMNS, safe_visit, fam.date_field, lambda raw: raw.get("provider_user_id") == uid)
     elif fam.key == "care":
-        vet = [] if not grants else await _find(db, "vet_records", grant_care_filter(grants), "date")
-        farrier = [] if not grants else await _find(db, "farrier_history", grant_care_filter(grants), "date")
-        sheets.append(_sheet("Vet records", date_filter([safe_care(r) for r in vet], fam.date_field, filters),
-                             CARE_COLUMNS, "vet_records"))
-        sheets.append(_sheet("Farrier records",
-                             date_filter([safe_care(r) for r in farrier], fam.date_field, filters),
-                             CARE_COLUMNS, "farrier_history"))
+        for title, collection in [("Vet records", "vet_records"), ("Farrier records", "farrier_history")]:
+            await add(title, collection, grant_care_filter(grants) if grants else None, "date", CARE_COLUMNS, safe_care, fam.date_field)
     elif fam.key == "horses":
-        horses = [] if not grants else await _find(db, "horses", grant_horse_filter(grants), "name")
-        sheets.append(_sheet("Horses", [safe_horse(r) for r in horses], HORSE_COLUMNS, "horses"))
-        grant_rows = date_filter([safe_grant(g) for g in grants], fam.date_field, filters)
-        sheets.append(_sheet("Grants", grant_rows, GRANT_COLUMNS, "horse_provider_assignments"))
+        await add("Horses", "horses", grant_horse_filter(grants) if grants else None, "name", HORSE_COLUMNS,
+            lambda raw: safe_horse(redact_for_grants(raw, grants)), None)
+        rows = date_filter([safe_grant(g) for g in grants], fam.date_field, filters)
+        covered = selection.coverage(min(len(rows), selection.CAP + 1), len(rows) <= selection.CAP)
+        sheets.append(_sheet("Grants", rows[:selection.CAP], GRANT_COLUMNS, "horse_provider_assignments"))
+        sources.append(selection.source_context("horse_provider_assignments", "Grants", covered, date_field=fam.date_field, filters=filters))
+    meta["_sources"] = sources
     return sheets, meta
 
 
 def render(fam: ProviderFamily, sheets: Sequence[rx.Sheet], fmt: str, *, name: str, generated_at,
-           provider_name: str, filters: Optional[Dict[str, Any]] = None) -> Any:
-    """Bytes for xlsx / pdf, the manifest dict for manifest."""
+           provider_name: str, filters: Optional[Dict[str, Any]] = None, context=None) -> Any:
     if fmt == rx.FORMAT_MANIFEST:
         payload = rx.manifest(name, sheets, family=f"provider:{fam.key}", generated_at=generated_at,
-                              filters=filters or {})
+                              filters=filters or {}, context=context)
         payload["capability"] = CAPABILITY
         return payload
     if fmt == rx.FORMAT_XLSX:
-        return rx.write_xlsx(sheets, title=name, generated_at=generated_at)
+        return rx.write_xlsx(sheets, title=name, generated_at=generated_at, context=context)
     return rx.write_pdf(name, sheets, subtitle=fam.description, generated_at=generated_at,
-                        barn_name=provider_name)
+                        barn_name=provider_name, context=context)

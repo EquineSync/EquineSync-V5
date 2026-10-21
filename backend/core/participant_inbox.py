@@ -296,6 +296,9 @@ def register_read_routes(router, db, get_current_user):
             deny(403)
         return JSONResponse({'scope': 'ordinary_addressed', 'state': state, 'items': items, 'next_cursor': next_cursor}, headers=PRIVATE_HEADERS)
 
+    # Query alias transports opaque legacy ids containing slashes unchanged.
+    # Both routes share the exact same current-authority resolver.
+    @router.get('/messages/conversation')
     @router.get('/messages/conversations/{conversation_id}')
     async def participant_conversation(conversation_id: str, user=Depends(get_current_user)):
         context = await current_context(db, user)
