@@ -223,7 +223,7 @@ _EXPORT_COLLECTIONS: List[str] = [
 
 # This is an export contract, not a copy of the authenticated user document.
 # New user fields must be reviewed explicitly before they become downloadable.
-# Identity/contact and enrollment fields come from routes/auth.py; workspace
+# Identity/enrollment fields come from routes/auth.py and routes/membership.py; workspace
 # and lifecycle state come from core/barn_joining.py and this module. Internal
 # invitation links, authentication state and request-derived context stay out.
 _ACCOUNT_EXPORT_FIELDS = (
@@ -232,6 +232,7 @@ _ACCOUNT_EXPORT_FIELDS = (
     "barn_id", "workspace", "account_status", "created_at", "updated_at", "deleted_at",
     "profile_type", "enrollment_path", "limited_trial_expires_at", "membership_tier",
     "subscription_plan_code", "subscription_customer_type", "subscription_status",
+    "subscription_updated_at", "subscription_cancelled_at",
     "trial_expires_at", "trial_used", "signup_source",
 )
 

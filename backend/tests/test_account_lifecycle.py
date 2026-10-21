@@ -397,6 +397,8 @@ def test_export_preserves_known_profile_and_consent_without_mutating_input(fake_
         enrollment_path="individual_horse_owner", birthdate=None, minor_status=None,
         membership_tier="free", subscription_plan_code="free",
         subscription_customer_type="individual_owner", subscription_status="free",
+        subscription_updated_at="2026-10-02T12:00:00.000002+00:00",
+        subscription_cancelled_at="2026-10-01T12:00:00.000001+00:00",
         trial_expires_at=None, limited_trial_expires_at=None, trial_used=False,
         signup_source="marketplace", created_at="2026-10-01T12:00:00Z",
         updated_at="2026-10-02T12:00:00Z", deleted_at=None, photo_url=None, workspace="private",
@@ -409,6 +411,8 @@ def test_export_preserves_known_profile_and_consent_without_mutating_input(fake_
     fake_db.users.rows.append(deepcopy(user))
     exported = asyncio.run(export_user_data(fake_db, user))
     assert exported["account"] == expected
+    # User-row timestamps must survive even without separate subscription rows.
+    assert exported["subscription_history"] == {"subscriptions": [], "store_billing_events": []}
     assert user == original
     assert fake_db.users.rows == [original]
     # The exported containers must not alias the authenticated input.
@@ -427,6 +431,8 @@ def test_export_preserves_null_and_empty_profile_shapes(fake_db, nested):
 
 @pytest.mark.parametrize("overrides, expected", [
     ({"phone": {"future_secret": "excluded"}}, {}),
+    ({"subscription_updated_at": {"future_secret": "excluded"}}, {}),
+    ({"subscription_cancelled_at": ["unexpected container"]}, {}),
     ({"profile": ["unexpected container"]}, {}),
     ({"signup_consent": "unexpected value"}, {}),
     ({"profile": {"display_name": {"future_secret": "excluded"}}}, {"profile": {}}),
