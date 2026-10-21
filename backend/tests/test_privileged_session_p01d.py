@@ -729,12 +729,13 @@ def test_pd18_every_platform_gate_enforces_the_session_and_every_sensitive_actio
     assert not late, late
     # Every alias maps to a covered handler and is matched by the central check;
     # the adapter installer binds exactly those actions.
-    installer = (BACKEND / "core" / "admin_editor_commands.py").read_text()
+    installers = {name: (BACKEND / "core" / name).read_text()
+                  for name in ("admin_editor_commands.py", "notification_editor_commands.py")}
     for alias, canonical in ps.STEP_UP_ALIASES.items():
         assert ("POST", canonical) in ps.STEP_UP_ACTIONS, alias
         assert ps.requires_step_up("POST", alias) and ps.requires_step_up("POST", alias.replace("/api/", "/api/")), alias
         action = alias.rsplit("/", 1)[1]
-        assert f"'{action}'" in installer, alias
+        assert any(f"'{action}'" in text for text in installers.values()), alias
     # The inventory is a superset of the D-08 fail-closed actions (money,
     # messaging, critical) and of every D-08a fail-closed action whose Founder
     # note names the D-03 step-up.
@@ -788,6 +789,9 @@ _INVENTORY_REQUESTS = {
     "/api/admin/billing/trainer-package-purchases/{purchase_id}/resync": ("tpp_p01d", {}),
     "/api/admin/billing/payouts/backfill": (None, {"account_id": "acct_p01d_123456"}),
     "/api/seed": (None, {"confirm": "SEED"}),
+    # R-465-M01: the platform's messaging entry points outside /api/admin.
+    "/api/notifications/sms/proof-send": (None, {"phone_number": "+18165550100"}),
+    "/api/notifications/drain": (None, {}),
 }
 
 
@@ -816,6 +820,11 @@ def _counts(db) -> dict:
 def test_pd19_the_whole_step_up_inventory_refuses_a_stale_step_up_with_zero_effects(client, isolated_app_database, monkeypatch):
     db = isolated_app_database
     monkeypatch.setenv("ALLOW_SEED_ROUTE", "true")
+    import notifications as notifications_module
+
+    async def _no_drain(_db):  # the fresh pass must not dispatch anything from this database
+        return 0
+    monkeypatch.setattr(notifications_module, "drain_once", _no_drain)
     email, secret, codes, sess = _platform_account(client, db, role="super_admin")
     me = db.users.find_one({"email": email})
     db.users.update_one({"id": me["id"]}, {"$set": {"role": "admin"}})  # the seed route also wants the admin role
@@ -869,7 +878,7 @@ def test_pd19_the_whole_step_up_inventory_refuses_a_stale_step_up_with_zero_effe
     assert r.status_code == 200, r.text
     assert db.users.find_one({"id": target})["account_status"] == "active"
     # The whole inventory is what the packet says it is.
-    assert len(ps.STEP_UP_ACTIONS) == 38 and len(ps.STEP_UP_ON_APPLY_ACTIONS) == 2
+    assert len(ps.STEP_UP_ACTIONS) == 41 and len(ps.STEP_UP_ON_APPLY_ACTIONS) == 2
 
 
 # ---------------------------------------------------------------------------
@@ -928,6 +937,150 @@ def test_pd20_the_notifications_platform_branch_needs_the_verdict_and_no_provide
     db.users.update_one({"id": a["user"]["id"]}, {"$set": {"role": "admin"}})
     r = client.post("/api/notifications/push-proof/send-me", headers=_bearer(a["token"]))
     assert r.status_code == 404 and ps.HEADER.lower() not in {k.lower() for k in r.headers}, r.text
+
+
+# ---------------------------------------------------------------------------
+# Codex R-465-M01: the notification entry points outside /api/admin need the
+# step-up, whichever path reaches the handler, with zero effects on refusal.
+
+class _StubSms:
+    calls = 0
+
+    def __init__(self, *a, **kw):
+        pass
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+    async def post(self, url, data=None, auth=None, **kw):
+        _StubSms.calls += 1
+
+        class R:
+            status_code = 200
+
+            def json(self):
+                return {"sid": "SMp01d", "status": "queued"}
+        return R()
+
+
+def test_pd27_sms_proof_drain_and_the_sms_editor_alias_need_a_fresh_step_up(client, isolated_app_database, monkeypatch):
+    import notifications as notifications_module
+    db = isolated_app_database
+    monkeypatch.setattr(notifications_module.httpx, "AsyncClient", _StubSms)
+    monkeypatch.setattr(notifications_module, "_sms_send_enabled", lambda: True)
+    monkeypatch.setattr(notifications_module, "_is_sms_configured", lambda: True)
+    for key in ("TWILIO_ACCOUNT_SID", "TWILIO_MESSAGING_SERVICE_SID", "TWILIO_AUTH_TOKEN"):
+        monkeypatch.setenv(key, "p01d-" + key.lower())
+    drained = []
+
+    async def _drain(_db):
+        drained.append(1)
+        return 0
+    monkeypatch.setattr(notifications_module, "drain_once", _drain)
+    _StubSms.calls = 0
+    email, secret, codes, sess = _platform_account(client, db, role="super_admin")
+    me = db.users.find_one({"email": email})
+    h = _bearer(sess["token"])
+    bare = _bearer(create_token(me["id"], me["role"], me.get("barn_id"), session_version=0))
+    sid = _sid(sess["token"])
+    stale = {"$set": {"step_up_at": _iso(_now() - timedelta(minutes=11))}}
+    fresh = {"$set": {"step_up_at": _iso(_now())}}
+    sms = {"phone_number": "+18165550100"}
+    alias = "/api/editor-commands/notification_sms_proof/send"
+    envelope = {"request_id": "request-p01d-sms-1", "base_version": "new",
+                "context": {"subject_id": me["barn_id"], "source_version": "everyday-editor:v1"},  # the actor's own barn
+                "data": {"phone_number": "+18165550100", "fresh_confirmed": True}}
+    for path, body in (("/api/notifications/sms/proof-send", sms), ("/api/notifications/drain", {}), (alias, envelope)):
+        # Stale: refused, no provider call, no drain, no delivery row.
+        db.privileged_sessions.update_one({"sid": sid}, stale)
+        r = client.post(path, headers=h, json=body)
+        assert r.status_code == 403 and _code(r) == "step_up_required", (path, r.status_code, r.text)
+        assert _StubSms.calls == 0 and not drained and db.sms_delivery_events.count_documents({}) == 0, path
+        # Bare: refused before anything else.
+        r = client.post(path, headers=bare, json=body)
+        assert r.status_code == 403 and _code(r) == "no_session", (path, r.status_code, r.text)
+        assert _StubSms.calls == 0 and not drained, path
+    # Fresh: each entry point reaches its effect exactly once.
+    db.privileged_sessions.update_one({"sid": sid}, fresh)
+    r = client.post("/api/notifications/sms/proof-send", headers=h, json=sms)
+    assert r.status_code == 200 and _StubSms.calls == 1, r.text
+    r = client.post("/api/notifications/drain", headers=h, json={})
+    assert r.status_code == 200 and len(drained) == 1, r.text
+    r = client.post(alias, headers=h, json=envelope)
+    assert r.status_code == 200 and _StubSms.calls == 2, r.text
+    assert db.sms_delivery_events.count_documents({"direction": "outbound_proof"}) == 2
+    # Inventory: both direct paths are messaging actions; the alias maps to the proof-send handler.
+    assert ps.STEP_UP_CLASS[("POST", "/api/notifications/sms/proof-send")] == "messaging"
+    assert ps.STEP_UP_CLASS[("POST", "/api/notifications/drain")] == "messaging"
+    assert ps.STEP_UP_ALIASES[alias] == "/api/notifications/sms/proof-send"
+    # The verdict-only push proof to the caller's own device is still verdict-only (R-465-02 exception kept).
+    assert ("POST", "/api/notifications/push-proof/send-me") in ps.VERDICT_ONLY_PLATFORM_BRANCHES
+    assert not ps.requires_step_up("POST", "/api/notifications/push-proof/send-me")
+
+
+# ---------------------------------------------------------------------------
+# Codex R-465-M02: a recovery code spent on a step-up write goes back only
+# after a CONFIRMED non-grant; one code never yields two usable proofs.
+
+def test_pd28_an_unconfirmed_step_up_write_is_reconciled_before_a_code_is_restored(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    email, secret, codes, sess = _platform_account(client, db)
+    me = db.users.find_one({"email": email})
+    h = _bearer(sess["token"])
+    sid = _sid(sess["token"])
+    other = _login_with_code(client, email, mfa.totp_now(secret))  # a second sign-in of the same account
+    h2 = _bearer(other["token"])
+    stale = {"$set": {"step_up_at": _iso(_now() - timedelta(minutes=11))}}
+    left = lambda: client.get("/api/auth/mfa", headers=h).json()["recovery_codes_left"]  # noqa: E731
+    real_record = ps.record_step_up
+    # (1) The write lands, then its acknowledgement is lost: the grant stands, the code stays spent.
+    db.privileged_sessions.update_one({"sid": sid}, stale)
+    db.privileged_sessions.update_one({"sid": _sid(other["token"])}, stale)
+    before = left()
+
+    async def _landed_then_lost(d, u, now=None):
+        await real_record(d, u, now)
+        raise RuntimeError("acknowledgement lost after the write")
+    monkeypatch.setattr(ps, "record_step_up", _landed_then_lost)
+    r = client.post("/api/auth/mfa/step-up", headers=h, json={"code": codes[0]})
+    assert r.status_code == 200 and r.json()["recovery_code_used"] is True, r.text
+    assert _row(db, sess["token"])["step_up_at"] >= _iso(_now() - timedelta(seconds=5))
+    assert left() == before - 1, "the code that bought a persisted step-up stays spent"
+    assert db.audit_log.find_one({"action": "auth.mfa.step_up", "metadata.reconciled": "read_back"})
+    monkeypatch.undo()
+    # The same code on the other session: refused, nothing changes (one code, one proof).
+    r = client.post("/api/auth/mfa/step-up", headers=h2, json={"code": codes[0]})
+    assert r.status_code == 401, r.text
+    assert _row(db, other["token"])["step_up_at"] < _iso(_now() - timedelta(minutes=10)) and left() == before - 1
+    # (2) A confirmed non-write (the store raised before writing): the code goes back, 503 says try again.
+    db.privileged_sessions.update_one({"sid": sid}, stale)
+
+    async def _never_wrote(d, u, now=None):
+        raise RuntimeError("connection reset before the write")
+    monkeypatch.setattr(ps, "record_step_up", _never_wrote)
+    r = client.post("/api/auth/mfa/step-up", headers=h, json={"code": codes[1]})
+    assert r.status_code == 503 and "try again" in r.json()["detail"], r.text
+    assert left() == before - 1, "a confirmed non-grant gives the code back"
+    assert _row(db, sess["token"])["step_up_at"] < _iso(_now() - timedelta(minutes=10))
+    monkeypatch.undo()
+    # (3) An unresolved read-back: the code is NOT restored, the answer says it may be gone, the outcome is audited.
+    db.privileged_sessions.update_one({"sid": sid}, stale)
+    monkeypatch.setattr(ps, "record_step_up", _never_wrote)
+
+    async def _unresolved(d, u, now):
+        return None
+    monkeypatch.setattr(ps, "step_up_landed", _unresolved)
+    r = client.post("/api/auth/mfa/step-up", headers=h, json={"code": codes[1]})
+    assert r.status_code == 503 and "may have been consumed" in r.json()["detail"], r.text
+    assert left() == before - 2, "an unknown outcome never restores the code"
+    assert db.audit_log.find_one({"action": "auth.mfa.step_up_failure", "metadata.reason": "step_up_outcome_unknown"})
+    monkeypatch.undo()
+    # The real step-up still works with the next code, and the row ended between verdict and write still restores (PD-21).
+    r = client.post("/api/auth/mfa/step-up", headers=h, json={"code": codes[2]})
+    assert r.status_code == 200 and left() == before - 3, r.text
 
 
 # ---------------------------------------------------------------------------

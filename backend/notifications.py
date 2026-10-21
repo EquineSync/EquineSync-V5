@@ -893,7 +893,12 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         # own Twilio account. It was open to every barn's admin (and tested a
         # platform role on the barn role field). Platform roles only.
         from core.permissions import require_platform_role
+        from core import privileged_session
         require_platform_role(user, "super_admin", "platform_admin")
+        # P01-D (Codex R-465-M01): a text to an arbitrary number is a sensitive
+        # messaging action: a code within the last ten minutes on this sign-in,
+        # whichever entry point (this route or the editor-command alias) reached here.
+        privileged_session.enforce_step_up(user)
         if not _sms_send_enabled() or not _is_sms_configured():
             raise HTTPException(409, "Twilio SMS sending is not enabled/configured")
         phone_e164 = _normalize_phone(body.phone_number)
@@ -1157,7 +1162,10 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
     async def manual_drain(user=Depends(get_current_user)):
         # Audit batch 3: one pass dispatches every barn's queued events.
         from core.permissions import require_platform_role
+        from core import privileged_session
         require_platform_role(user, "super_admin", "platform_admin")
+        # P01-D (Codex R-465-M01): a global drain dispatches every barn's queue.
+        privileged_session.enforce_step_up(user)
         n = await drain_once(db)
         return {"drained": n}
 

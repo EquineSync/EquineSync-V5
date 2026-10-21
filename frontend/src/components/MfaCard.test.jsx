@@ -183,3 +183,60 @@ test("a code that expired while the step-up ran is explained, and the enrol form
   expect(await screen.findByTestId("mfa-enrol-form")).toBeInTheDocument();
   expect(screen.getByTestId("mfa-secret")).toHaveTextContent("SCANNEDSECRET");
 });
+
+// Codex R-465-M03: a step-up that succeeds after the flow was cancelled dispatches nothing.
+test("cancelling the step-up and abandoning the replacement while the server is slow sends no later confirmation", async () => {
+  api.get.mockResolvedValue({ data: { enabled: true, recovery_codes_left: 7 } });
+  let finishStepUp;
+  api.post.mockImplementation((url) => {
+    if (url === "/auth/mfa/enroll") return Promise.resolve({ data: { secret: "SCANNEDSECRET", otpauth_uri: "otpauth://totp/y", qr_svg: "" } });
+    if (url === "/auth/mfa/confirm") return Promise.reject(refusal("step_up_required"));
+    if (url === "/auth/mfa/step-up") return new Promise((resolve) => { finishStepUp = () => resolve({ data: { verified: true } }); });
+    return Promise.resolve({ data: {} });
+  });
+  const view = render(<MfaCard platformRole />);
+  fireEvent.click(await screen.findByTestId("mfa-replace"));
+  await screen.findByTestId("mfa-secret");
+  fireEvent.change(screen.getByTestId("mfa-confirm-code"), { target: { value: "246810" } });
+  fireEvent.click(screen.getByTestId("mfa-confirm"));
+  await screen.findByTestId("mfa-step-up-form");
+  fireEvent.change(screen.getByTestId("mfa-step-up-code"), { target: { value: "135791" } });
+  fireEvent.click(screen.getByTestId("mfa-step-up-confirm"));
+  // The step-up request is in flight; the person backs out of it and abandons the replacement.
+  fireEvent.click(screen.getByTestId("mfa-step-up-cancel"));
+  expect(screen.queryByTestId("mfa-step-up-form")).toBeNull();
+  fireEvent.click(await screen.findByTestId("mfa-enrol-cancel"));
+  expect(screen.queryByTestId("mfa-enrol-form")).toBeNull();
+  const confirmsBefore = api.post.mock.calls.filter(([url]) => url === "/auth/mfa/confirm").length;
+  finishStepUp();
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("the action was cancelled")));
+  // No second confirmation was sent after the cancellation, no codes are shown, and the card is idle again.
+  expect(api.post.mock.calls.filter(([url]) => url === "/auth/mfa/confirm")).toHaveLength(confirmsBefore);
+  expect(screen.queryByTestId("mfa-recovery-codes")).toBeNull();
+  expect(await screen.findByTestId("mfa-replace")).not.toBeDisabled();
+  view.unmount();
+});
+
+test("leaving the card while a step-up is in flight sends no later confirmation either", async () => {
+  api.get.mockResolvedValue({ data: { enabled: true, recovery_codes_left: 7 } });
+  let finishStepUp;
+  api.post.mockImplementation((url) => {
+    if (url === "/auth/mfa/enroll") return Promise.resolve({ data: { secret: "SCANNEDSECRET", otpauth_uri: "otpauth://totp/y", qr_svg: "" } });
+    if (url === "/auth/mfa/confirm") return Promise.reject(refusal("step_up_required"));
+    if (url === "/auth/mfa/step-up") return new Promise((resolve) => { finishStepUp = () => resolve({ data: { verified: true } }); });
+    return Promise.resolve({ data: {} });
+  });
+  const view = render(<MfaCard platformRole />);
+  fireEvent.click(await screen.findByTestId("mfa-replace"));
+  await screen.findByTestId("mfa-secret");
+  fireEvent.change(screen.getByTestId("mfa-confirm-code"), { target: { value: "246810" } });
+  fireEvent.click(screen.getByTestId("mfa-confirm"));
+  await screen.findByTestId("mfa-step-up-form");
+  fireEvent.change(screen.getByTestId("mfa-step-up-code"), { target: { value: "135791" } });
+  fireEvent.click(screen.getByTestId("mfa-step-up-confirm"));
+  const confirmsBefore = api.post.mock.calls.filter(([url]) => url === "/auth/mfa/confirm").length;
+  view.unmount();
+  finishStepUp();
+  await new Promise((r) => setTimeout(r, 20));
+  expect(api.post.mock.calls.filter(([url]) => url === "/auth/mfa/confirm")).toHaveLength(confirmsBefore);
+});

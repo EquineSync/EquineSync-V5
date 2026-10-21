@@ -1,0 +1,38 @@
+{
+  "changed_count": 245,
+  "manifests": [
+    {
+      "manifest": "docs/admin_portal/evidence/P01-D/SHA256SUMS.txt",
+      "valid": 1,
+      "mismatch": [],
+      "missing": []
+    },
+    {
+      "manifest": "docs/admin_portal/reviews/codex_ci_repairs_20261021/CI-ADMIN-AUDIT-01/independent_review/SHA256SUMS",
+      "valid": 4,
+      "mismatch": [],
+      "missing": []
+    },
+    {
+      "manifest": "docs/admin_portal/reviews/codex_ci_repairs_20261021/SHA256SUMS",
+      "valid": 65,
+      "mismatch": [],
+      "missing": []
+    },
+    {
+      "manifest": "docs/admin_portal/reviews/codex_pr464_approval_91da197_2026-10-19/SHA256SUMS",
+      "valid": 25,
+      "mismatch": [],
+      "missing": []
+    },
+    {
+      "manifest": "docs/admin_portal/reviews/codex_pr465_rework_bddc715_2026-10-19/SHA256SUMS",
+      "valid": 52,
+      "mismatch": [],
+      "missing": [
+        "evidence/ci_backend_report.zip"
+      ]
+    }
+  ]
+}
+

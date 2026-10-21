@@ -9,7 +9,7 @@
 // through /auth/mfa/step-up and repeats the action. When it answers that the
 // sign-in itself cannot do this (expired, revoked, unproven) the card says so
 // and asks the person to sign in again.
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { KeyRound } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../lib/api";
@@ -45,6 +45,13 @@ export default function MfaCard({ className = "", platformRole = false }) {
   // "confirm" keeps the secret already scanned: the pending confirm is resubmitted, never restarted.
   const [stepUp, setStepUp] = useState(null);
   const [ended, setEnded] = useState(null);
+  // Codex R-465-M03: a step-up in flight owns a continuation (the action it
+  // was asked for). Cancelling the step-up, abandoning the enrolment or
+  // leaving the card advances this counter, and a step-up that then succeeds
+  // dispatches nothing: a cancelled flow never sends a later sensitive request.
+  const stepUpRun = useRef(0);
+  const cancelContinuation = () => { stepUpRun.current += 1; };
+  useEffect(() => () => { stepUpRun.current += 1; }, []);
   // The first load decides whether the card renders at all; a later reload that
   // fails keeps what is on screen (the recovery codes shown once must not vanish).
   const load = useCallback(() => api.get("/auth/mfa").then((r) => setStatus(r.data)).catch(() => {
@@ -95,8 +102,15 @@ export default function MfaCard({ className = "", platformRole = false }) {
   const confirmStepUp = async (e) => {
     e.preventDefault(); if (!stepUp?.code.trim() || busy) return;
     setBusy(true);
+    const run = ++stepUpRun.current;
     try {
       await api.post("/auth/mfa/step-up", { code: stepUp.code.trim() });
+      if (run !== stepUpRun.current) {
+        // Cancelled while the server was answering: the step-up stands for this
+        // sign-in, the action it was for is not performed.
+        setBusy(false); toast.error("The code was confirmed, but the action was cancelled in the meantime; start it again if you still want it.");
+        return;
+      }
       const action = stepUp.action; setStepUp(null); setBusy(false);
       if (action === "replace") await start("replace");
       else if (action === "confirm") await confirm(null, code, true);
@@ -146,7 +160,7 @@ export default function MfaCard({ className = "", platformRole = false }) {
                  placeholder="Current code or a recovery code" data-testid="mfa-step-up-code" className={input} />
           <div className="flex flex-wrap gap-2">
             <button type="submit" disabled={!stepUp.code.trim() || busy} data-testid="mfa-step-up-confirm" className="btn-primary disabled:opacity-40">Confirm code</button>
-            <button type="button" onClick={() => setStepUp(null)} className="btn-secondary">Not now</button>
+            <button type="button" onClick={() => { cancelContinuation(); setStepUp(null); }} data-testid="mfa-step-up-cancel" className="btn-secondary">Not now</button>
           </div>
         </form>
       )}
@@ -166,7 +180,7 @@ export default function MfaCard({ className = "", platformRole = false }) {
           <div className="font-mono text-[14px] tracking-wider text-equine-ivory break-all" data-testid="mfa-secret">{enrol.secret}</div>
           <a href={enrol.otpauth_uri} className="text-[12px] text-equine-lilac underline break-all">Open in an authenticator app on this device</a>
           <input value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" placeholder="6-digit code" data-testid="mfa-confirm-code" className={input} />
-          <div className="flex flex-wrap gap-2"><button type="submit" disabled={code.trim().length < 6 || busy} data-testid="mfa-confirm" className="btn-primary disabled:opacity-40">{enrol.replacing ? "Confirm and replace" : "Confirm and turn on"}</button><button type="button" onClick={() => setEnrol(null)} className="btn-secondary">Cancel</button></div>
+          <div className="flex flex-wrap gap-2"><button type="submit" disabled={code.trim().length < 6 || busy} data-testid="mfa-confirm" className="btn-primary disabled:opacity-40">{enrol.replacing ? "Confirm and replace" : "Confirm and turn on"}</button><button type="button" onClick={() => { cancelContinuation(); setEnrol(null); setCode(""); }} data-testid="mfa-enrol-cancel" className="btn-secondary">Cancel</button></div>
         </form>
       )}
       {status.enabled && !enrol && !disabling && !stepUp && (

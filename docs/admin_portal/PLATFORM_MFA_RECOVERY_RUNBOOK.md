@@ -20,7 +20,7 @@ Who: the account holder. No operator action.
 5. The card shows **eight new recovery codes once**. Put them in the vault item, replacing the old ones. The card says "Authenticator replaced"; if it also says "sign in again with a code from the new app", the sign-in that replaced the factor did not itself complete it (it cannot happen on this path, where step 1 did).
 6. Sign in again with the new authenticator to confirm. Note the number of recovery codes left in the vault item.
 
-If step 1 fails with "That code did not match": the code was already used or mistyped; try another code. Five wrong codes end the challenge; sign in again. If the server answers "Could not verify the code right now; try again" the store did not confirm the code's consumption: nothing was granted and the code is still usable; try again. If no code is accepted, go to B.
+If step 1 fails with "That code did not match": the code was already used or mistyped; try another code. Five wrong codes end the challenge; sign in again. If the server answers "Could not verify the code right now; try again" the store did not confirm the code's consumption: nothing was granted, but the code **may have been consumed**; try the same code once more, then the next code. If it answers "The step-up could not be confirmed and the recovery code may have been consumed" the same applies (the step-up write was not confirmed either way; a step-up that did land is honoured on the next request). Treat a code that was tried during an error as spent when counting what is left. If no code is accepted, go to B.
 
 ## B. No authenticator and no recovery codes
 

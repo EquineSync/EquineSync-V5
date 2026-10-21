@@ -122,6 +122,9 @@ _STEP_UP_MESSAGING = {
     ("POST", "/api/admin/care-reminders/run"),
     ("POST", "/api/admin/billing/kyc/reminders/run"),
     ("POST", "/api/admin/provider-invoices/run"),          # materialises invoices and sends reminders
+    # Codex R-465-M01: the platform's own messaging entry points outside /api/admin.
+    ("POST", "/api/notifications/sms/proof-send"),           # a text to any number through the platform's Twilio account
+    ("POST", "/api/notifications/drain"),                    # one pass dispatches every barn's queued events
 }
 _STEP_UP_CRITICAL = {
     ("POST", "/api/admin/tenant-reset"),
@@ -162,6 +165,9 @@ STEP_UP_ALIASES = {
     "/api/editor-commands/admin_user_action_editor/reactivate": "/api/admin/portal/users/{user_id}/reactivate",
     "/api/editor-commands/admin_facility_status_editor/disable": "/api/admin/portal/facilities/{barn_id}/disable",
     "/api/editor-commands/admin_facility_status_editor/reenable": "/api/admin/portal/facilities/{barn_id}/reenable",
+    # R-465-M01: the SMS proof editor command calls the proof-send handler; its
+    # `fresh_confirmed` flag is client input, never a re-verified factor.
+    "/api/editor-commands/notification_sms_proof/send": "/api/notifications/sms/proof-send",
 }
 _STEP_UP_ALIAS_ROUTES = {("POST", alias) for alias in STEP_UP_ALIASES}
 # Apply-only: the same route serves a dry run (no effect, no step-up) and an
@@ -450,8 +456,15 @@ def touch_activity(user: Mapping[str, Any], db=None) -> None:
     loop.create_task(_write())
 
 
+def step_up_window(now: datetime) -> Dict[str, Any]:
+    """The response shape of a recorded step-up at ``now``."""
+    return {"step_up_at": _iso(now), "valid_until": _iso(now + timedelta(minutes=STEP_UP_MINUTES))}
+
+
 async def record_step_up(db, user: Mapping[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
-    """A second factor was just re-verified for this user on this session."""
+    """A second factor was just re-verified for this user on this session.
+    Callers that spend a single-use credential on this write pass their own
+    ``now`` so an unacknowledged write can be reconciled (``step_up_landed``)."""
     v = enforce(user)
     now = now or _now()
     res = await db[COLLECTION].update_one({"sid": v["sid"], "user_id": user["id"], "revoked_at": None},
@@ -459,7 +472,25 @@ async def record_step_up(db, user: Mapping[str, Any], now: Optional[datetime] = 
     if not getattr(res, "matched_count", 1):
         _refuse("no_session", user, STEP_UP_CAPABILITY)
     v["step_up_at"] = _iso(now)
-    return {"step_up_at": _iso(now), "valid_until": _iso(now + timedelta(minutes=STEP_UP_MINUTES))}
+    return step_up_window(now)
+
+
+async def step_up_landed(db, user: Mapping[str, Any], now: datetime) -> Optional[bool]:
+    """Codex R-465-M02: after ``record_step_up`` raised, did its write persist?
+    True: the open row carries exactly this stamp (the grant stands, whatever
+    the acknowledgement said). False: it does not (confirmed non-grant).
+    None: the read-back itself failed (unresolved: never treated as a
+    non-grant)."""
+    v = verdict_of(user) or {}
+    try:
+        row = await db[COLLECTION].find_one({"sid": v.get("sid"), "user_id": user["id"]},
+                                            {"_id": 0, "step_up_at": 1, "revoked_at": 1})
+    except Exception:
+        logger.warning("privileged_session: step-up read-back failed for %s", str(v.get("sid") or "")[:8])
+        return None
+    if not row:
+        return False
+    return row.get("revoked_at") is None and row.get("step_up_at") == _iso(now)
 
 
 async def mark_mfa_proven(db, user: Mapping[str, Any], factor: str, now: Optional[datetime] = None) -> None:

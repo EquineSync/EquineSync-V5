@@ -58,7 +58,7 @@ D-03 as accepted (1)–(6) → what this packet does:
       on its row; a sign-in with a strong factor is itself a step-up.
       enforce_step_up refuses (step_up_required) unless step_up_at is within
       10 minutes on this session. The inventory it applies to is ONE named
-      set, core/privileged_session.STEP_UP_ACTIONS (38 routes) plus
+      set, core/privileged_session.STEP_UP_ACTIONS (41 routes since R-465-M01) plus
       STEP_UP_ON_APPLY_ACTIONS (2 apply-only routes), by class:
         money (7): the five D-08 money actions, the dunning tick, the
           reconcile of an uncertain operation;
@@ -581,4 +581,64 @@ suites 181 passed, 3 failed (two `test_bn13a` baseline known failures and
 the CAS test before the fake adaptation); then reset-session suites plus
 P01-D 101 passed; the live-only `test_admin_portal_admin3` suite is not
 runnable here (CI deselects it).
+
+Codex REWORK R-465-M01 … M03 (review of the merged head 50ceec4, 21 Oct
+2026; pack stored under reviews/codex_pr465_rework_50ceec4_2026-10-21/,
+19/19 checksums). Dispositions:
+  R-465-M01 (P1) FIXED: three notification entry points outside /api/admin
+    needed only the verdict, never the ten-minute step-up: POST
+    /api/notifications/sms/proof-send (a text to any number through the
+    platform's Twilio account), POST /api/notifications/drain (one pass
+    dispatches every barn's queue) and the editor alias
+    /api/editor-commands/notification_sms_proof/send (its fresh_confirmed
+    flag is client input, not a factor). Both direct paths are now messaging
+    actions in STEP_UP_ACTIONS (41 routes: money 7, messaging 6, critical 6,
+    access_change 7, financial_policy 4, financial_repair 4, aliases 7) and
+    the alias maps to the proof-send handler; both handlers call
+    enforce_step_up(user) before their first await, so the alias and any other
+    caller of the handler are covered; the own-device push proof stays
+    verdict-only (R-465-02). PD-18 scans the second alias installer; PD-19
+    sends both new requests (the drain stubbed on the fresh pass); PD-27
+    proves stale 403 step_up_required with zero provider calls, zero drains
+    and zero delivery rows, bare 403 no_session, and one effect per entry
+    point when fresh.
+  R-465-M02 (P2) FIXED: the step-up gave a claimed recovery code back
+    whenever record_step_up raised, although a write can land before its
+    acknowledgement is lost. The route now stamps the write itself and, on
+    any exception after a code was spent, reads the session row back
+    (privileged_session.step_up_landed): the stamp is there and the row open
+    → the grant stands, the code stays spent, audited auth.mfa.step_up with
+    write_acknowledged false / reconciled read_back, 200; the stamp is not
+    there (row ended, or the write never landed) → confirmed non-grant, the
+    code goes back, the refusal's own status or 503 "try again"; the read-back
+    itself fails → nothing restored, 503 "may have been consumed", audited
+    step_up_outcome_unknown. PD-28 covers the three cases and proves one code
+    never steps up two sessions (the second use answers 401 with no change).
+  N-465-M01 FIXED: PLATFORM_MFA_RECOVERY_RUNBOOK.md no longer promises that a
+    code tried during an error "is still usable": it may have been consumed;
+    try it once more, then the next code, and count it as spent.
+  R-465-M03 (P2 functional) FIXED: MfaCard's in-flight step-up owned a
+    continuation (replace / confirm / disable) that still ran when the
+    step-up resolved after "Not now" and the enrolment "Cancel". A run
+    counter (useRef) is advanced by both cancel controls and by unmount; a
+    step-up that resolves for a superseded run performs nothing and says the
+    action was cancelled. Two MfaCard tests: cancel then abandon with the
+    server slow → no later /auth/mfa/confirm, no codes shown; unmount with the
+    step-up in flight → no later confirm. The legitimate same-secret confirm
+    retry is unchanged (its test still passes).
+  N-465-M02 FIXED: reset_platform_mfa._server_now_iso's docstring said the
+    barrier came from the clock that stamped the rows; the rows are stamped by
+    the application host, so the time guard is a cross-clock comparison (the
+    residual limitation the runbook already states) and the session_version
+    guard is the clock-free fence.
+  N-465-M03 RECORDED: the archive reviews/codex_pr465_rework_bddc715_2026-10-19/
+    lists evidence/ci_backend_report.zip (sha256 b82b19c6…) that the
+    repository does not carry: .gitignore excludes **/*.zip. The file is
+    retained unchanged inside the delivered pack
+    ~/Documents/Codex/2026-10-13/hel/outputs/EquineSync_PR465_Codex_Review_bddc715_2026-10-19.zip
+    on the Founder's machine and as a resident copy in the builder worktree;
+    the 53/53 verification was made from that resident copy. The rule is
+    kept; the archive is self-contained only together with the delivered zip.
+Also on this head: main 894b2b5 (#466 typography foundation) merged, no
+conflicts, no overlap with P01-D.
 ```

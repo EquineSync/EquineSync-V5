@@ -127,10 +127,12 @@ async def _pending_operation(db, user_id: str) -> Optional[Dict[str, Any]]:
 
 
 async def _server_now_iso(db, out) -> tuple:
-    """The database server's clock, as the ISO stamp every session and refresh
-    row is compared with. The barrier must come from the same clock that
-    stamped those rows, not from the operator's machine. Falls back to the
-    local clock only when the server will not say, and says so."""
+    """The database server's clock for the time barrier. Session and refresh
+    rows are stamped by the application host's clock, so the time guard
+    stays a cross-clock comparison (a residual limitation, kept out of the
+    operator's machine at least); the session_version guard is the
+    independent fence that needs no clock. Falls back to the local clock
+    only when the server will not say, and says so."""
     try:
         hello = await db.command("hello")
         local = hello.get("localTime")
