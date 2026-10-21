@@ -211,6 +211,23 @@ def test_only_explicitly_shared_current_horse_rows_use_exact_public_dto(endpoint
 
 
 @pytest.mark.parametrize("role", ["horse_owner", "parent"])
+@pytest.mark.parametrize("flag", [[True], [False, True]])
+def test_array_publication_flag_is_rejected_at_final_projection(endpoint, role, flag):
+    client, db, _ = endpoint(role)
+    malformed = training_row(id="array-flag", owner_visible=flag, date="2099-01-01")
+    # Mongo scalar equality can match an array containing True. Keep that query
+    # behavior in the fixture so the response boundary must reject the row.
+    assert matches(malformed, {"owner_visible": True})
+    db.training.rows.append(malformed)
+    before = deepcopy(db.training.rows)
+    response = client.get(PATH)
+    assert response.status_code == 200
+    assert response.json()["ride_logs"] == [EXPECTED_PUBLIC]
+    assert "PRIVATE_" not in response.text
+    assert db.training.rows == before
+
+
+@pytest.mark.parametrize("role", ["horse_owner", "parent"])
 @pytest.mark.parametrize("cancellation", [{"cancelled": True}, {"status": "cancelled"}])
 @pytest.mark.parametrize("stamp", ["2026-10-20T10:00:00Z", "", None])
 def test_cancelled_shared_history_retains_facts_without_completion_or_reason(endpoint, role, cancellation, stamp):
@@ -230,10 +247,11 @@ def test_cancelled_shared_history_retains_facts_without_completion_or_reason(end
 def test_staff_raw_response_remains_barn_scoped(endpoint, role):
     client, db, _ = endpoint(role)
     private = training_row(id="staff-private", owner_visible=False, horse_id="H2", date="2026-10-20")
-    db.training.rows.extend([private, training_row(id="foreign", barn_id="B2")])
+    malformed = training_row(id="staff-array", owner_visible=[False, True], date="2026-10-21")
+    db.training.rows.extend([private, malformed, training_row(id="foreign", barn_id="B2")])
     response = client.get(PATH)
     assert response.status_code == 200
-    assert response.json()["ride_logs"] == [private, training_row()]
+    assert response.json()["ride_logs"] == [malformed, private, training_row()]
 
 
 @pytest.mark.parametrize("role", ["rider", "groom", "working_student", "veterinarian", "barn_owner"])

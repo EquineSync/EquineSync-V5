@@ -2647,7 +2647,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         rides = await db.ride_gps_tracks.find(ride_q, {"_id": 0}).sort("data.started_at", -1).to_list(100)
         ride_logs = await db.training.find(legacy_training_q, {"_id": 0}).sort("date", -1).to_list(100)
         if role in ("horse_owner", "parent"):
-            ride_logs = [owner_training_summary(row) for row in ride_logs]
+            # Scalar query equality also matches arrays containing True; only
+            # an explicit Boolean publication may cross the response boundary.
+            ride_logs = [owner_training_summary(row) for row in ride_logs if row.get("owner_visible") is True]
         return {"plans": plans, "shows": shows, "rides": rides, "ride_logs": ride_logs}
 
     @router.get("/owner-portal/billing")
