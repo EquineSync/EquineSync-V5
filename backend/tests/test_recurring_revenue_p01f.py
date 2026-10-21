@@ -877,6 +877,13 @@ EXPANDED_CUSTOMER = {"id": "cus_expanded", "object": "customer", "email": "owner
 
 def test_pr_rs_resync_resolves_the_pinned_shape_with_the_declared_expansions(monkeypatch):
     _quiet_sync(monkeypatch)
+    real_money_fields = producer._recurring_money_fields
+
+    def money_fields_at_fixture_time(obj, *, now_ts=NOW_TS):
+        return real_money_fields(obj, now_ts=now_ts)
+
+    # Keep the real producer and the fixture's fixed expiry on the same clock.
+    monkeypatch.setattr(producer, "_recurring_money_fields", money_fields_at_fixture_time)
     db = _RichDB()
     _local_row(db, amount=10000)
     disc = _disc(_coupon(duration="repeating", duration_in_months=6, percent_off=None, amount_off=2000, currency="usd"),
