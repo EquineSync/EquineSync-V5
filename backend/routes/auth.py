@@ -973,34 +973,35 @@ def build_router(db) -> APIRouter:
         except Exception as exc:
             if not used_recovery:
                 raise
-            # Codex R-465-M02: a single-use code was spent on this write, so the
-            # code goes back only after a CONFIRMED non-grant. A write can land
-            # before its acknowledgement is lost; the row is read back first.
+            # Codex R-465-M02 (and its delta review): a single-use code was spent
+            # on this write. It goes back only on an ACKNOWLEDGED non-grant: the
+            # refusal record_step_up raises itself (the gate refused before any
+            # write, or the acknowledged update matched no open row). Any other
+            # failure is an unknown outcome: the write may still land later, or
+            # may have landed and been superseded by a later step-up. The row is
+            # read back: a present stamp honours the grant; an absent or different
+            # stamp proves nothing, so the code stays spent and the answer says so.
+            if isinstance(exc, HTTPException):
+                restored = await mfa_core.restore_recovery(db.users, user["id"], code, **generation)
+                await audit.record(action="auth.mfa.step_up_failure", user=user, request=request, resource_type="session",
+                                   outcome="failure", status_code=exc.status_code,
+                                   metadata={"reason": "step_up_write_refused", "recovery_code_used": True, "recovery_code_restored": restored})
+                if not restored:
+                    raise HTTPException(exc.status_code, f"{exc.detail} (one recovery code was consumed and could not be restored)",
+                                        headers=exc.headers)
+                raise
             landed = await privileged_session.step_up_landed(db, user, stamp)
             if landed is True:
                 await audit.record(action="auth.mfa.step_up", user=user, request=request, resource_type="session",
                                    resource_id=user["id"], metadata={"recovery_code_used": True, "write_acknowledged": False,
                                                                      "reconciled": "read_back"})
                 return {"verified": True, **privileged_session.step_up_window(stamp), "recovery_code_used": True}
-            if landed is None:
-                await audit.record(action="auth.mfa.step_up_failure", user=user, request=request, resource_type="session",
-                                   outcome="failure", status_code=503,
-                                   metadata={"reason": "step_up_outcome_unknown", "recovery_code_used": True, "recovery_code_restored": False})
-                raise HTTPException(503, "The step-up could not be confirmed and the recovery code may have been consumed; "
-                                         "try the same code once more, then another code")
-            # Confirmed: the row ended, or the write never landed. The code goes back.
-            restored = await mfa_core.restore_recovery(db.users, user["id"], code, **generation)
-            status = exc.status_code if isinstance(exc, HTTPException) else 503
             await audit.record(action="auth.mfa.step_up_failure", user=user, request=request, resource_type="session",
-                               outcome="failure", status_code=status,
-                               metadata={"reason": "step_up_write_refused", "recovery_code_used": True, "recovery_code_restored": restored})
-            if isinstance(exc, HTTPException):
-                if not restored:
-                    raise HTTPException(exc.status_code, f"{exc.detail} (one recovery code was consumed and could not be restored)",
-                                        headers=exc.headers)
-                raise
-            raise HTTPException(503, "The step-up could not be recorded; try again"
-                                     + ("" if restored else " (one recovery code was consumed and could not be restored)"))
+                               outcome="failure", status_code=503,
+                               metadata={"reason": "step_up_outcome_unknown", "recovery_code_used": True, "recovery_code_restored": False,
+                                         "read_back": "failed" if landed is None else "stamp_not_seen"})
+            raise HTTPException(503, "The step-up could not be confirmed and the recovery code may have been consumed; "
+                                     "try the same code once more, then another code")
         await audit.record(action="auth.mfa.step_up", user=user, request=request, resource_type="session",
                            resource_id=user["id"], metadata={"recovery_code_used": used_recovery})
         return {"verified": True, **result, "recovery_code_used": used_recovery}

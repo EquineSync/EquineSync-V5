@@ -1,0 +1,15 @@
+PASS ../evidence/frontend/continuation_controls.test.jsx
+  ✓ cancel only the step-up: retain scanned secret without automatic confirm (67 ms)
+  ✓ cancelled replacement and late transport rejection cause no replay (23 ms)
+  ✓ cancelled replacement and late session refusal cause no replay (23 ms)
+  ✓ unmounted continuation cannot confirm after delayed success (19 ms)
+  ✓ unmounted continuation cannot confirm after delayed failure (18 ms)
+  ✓ a new explicit flow after cancellation can complete with its own entered code (30 ms)
+  ✓ without cancellation a delayed success retains the original same-secret continuation (20 ms)
+
+Test Suites: 1 passed, 1 total
+Tests:       7 passed, 7 total
+Snapshots:   0 total
+Time:        1.991 s
+Ran all test suites within paths "/private/tmp/equinesync-pr465-3a6fdd8/evidence/frontend/continuation_controls.test.jsx".
+Test results written to: ../evidence/frontend/continuation_results.json

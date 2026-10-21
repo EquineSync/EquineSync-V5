@@ -608,12 +608,31 @@ Codex REWORK R-465-M01 … M03 (review of the merged head 50ceec4, 21 Oct
     any exception after a code was spent, reads the session row back
     (privileged_session.step_up_landed): the stamp is there and the row open
     → the grant stands, the code stays spent, audited auth.mfa.step_up with
-    write_acknowledged false / reconciled read_back, 200; the stamp is not
-    there (row ended, or the write never landed) → confirmed non-grant, the
-    code goes back, the refusal's own status or 503 "try again"; the read-back
-    itself fails → nothing restored, 503 "may have been consumed", audited
-    step_up_outcome_unknown. PD-28 covers the three cases and proves one code
-    never steps up two sessions (the second use answers 401 with no change).
+    write_acknowledged false / reconciled read_back, 200. [Corrected by the
+    delta review, below: an absent or different stamp is NOT a confirmed
+    non-grant.]
+  R-465-M02 delta (Codex delta review of 3a6fdd8, 21 Oct; pack under
+    reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/, 31/31) FIXED: the
+    first fix restored the code when the read-back did not see the stamp,
+    but one negative read proves nothing: a write whose acknowledgement was
+    lost can still land afterwards (PyMongo: a NetworkTimeout leaves the
+    outcome unknown), and a later step-up can have replaced the stamp of one
+    that did land. Now the code goes back only on an ACKNOWLEDGED non-grant,
+    the HTTPException record_step_up raises itself (the gate refused before
+    any write, or the acknowledged update matched no open row). Every other
+    failure after the claim is an unknown outcome: the row is read back and a
+    present stamp honours the grant (200, audited); an absent or different
+    stamp, or a failed read-back, keeps the code spent and answers 503 "may
+    have been consumed", audited step_up_outcome_unknown with read_back
+    stamp_not_seen / failed. PD-28 rewritten: (1) landed then lost
+    acknowledgement → 200, spent, refused on a second session; (2) transport
+    error with the write pending → 503, not restored, the late write then
+    lands and session A holds the grant while the same code on session B is
+    refused; (3) landed then superseded stamp → 503, not restored, refused
+    on B; (4) read-back failed → 503, not restored; (5) the acknowledged
+    refusal (row ended before the write) gives the code back (PD-21 too);
+    the next code still works. The runbook wording from N-465-M01 already
+    describes this outcome.
   N-465-M01 FIXED: PLATFORM_MFA_RECOVERY_RUNBOOK.md no longer promises that a
     code tried during an error "is still usable": it may have been consumed;
     try it once more, then the next code, and count it as spent.

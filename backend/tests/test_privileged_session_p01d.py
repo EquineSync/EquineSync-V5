@@ -1022,10 +1022,12 @@ def test_pd27_sms_proof_drain_and_the_sms_editor_alias_need_a_fresh_step_up(clie
 
 
 # ---------------------------------------------------------------------------
-# Codex R-465-M02: a recovery code spent on a step-up write goes back only
-# after a CONFIRMED non-grant; one code never yields two usable proofs.
+# Codex R-465-M02 (and its delta review): a recovery code spent on a step-up
+# write goes back only on an ACKNOWLEDGED non-grant; a transport failure
+# followed by a negative read-back is an unknown outcome and keeps the code
+# spent, because the write may still land. One code never yields two proofs.
 
-def test_pd28_an_unconfirmed_step_up_write_is_reconciled_before_a_code_is_restored(client, isolated_app_database, monkeypatch):
+def test_pd28_an_unconfirmed_step_up_write_keeps_the_code_spent_unless_the_refusal_was_acknowledged(client, isolated_app_database, monkeypatch):
     db = isolated_app_database
     email, secret, codes, sess = _platform_account(client, db)
     me = db.users.find_one({"email": email})
@@ -1036,10 +1038,19 @@ def test_pd28_an_unconfirmed_step_up_write_is_reconciled_before_a_code_is_restor
     stale = {"$set": {"step_up_at": _iso(_now() - timedelta(minutes=11))}}
     left = lambda: client.get("/api/auth/mfa", headers=h).json()["recovery_codes_left"]  # noqa: E731
     real_record = ps.record_step_up
-    # (1) The write lands, then its acknowledgement is lost: the grant stands, the code stays spent.
-    db.privileged_sessions.update_one({"sid": sid}, stale)
-    db.privileged_sessions.update_one({"sid": _sid(other["token"])}, stale)
+    unknown = {"action": "auth.mfa.step_up_failure", "metadata.reason": "step_up_outcome_unknown"}
+
+    def both_stale():
+        db.privileged_sessions.update_one({"sid": sid}, stale)
+        db.privileged_sessions.update_one({"sid": _sid(other["token"])}, stale)
+
+    def same_code_refused_on_b(code, expected_left):
+        r = client.post("/api/auth/mfa/step-up", headers=h2, json={"code": code})
+        assert r.status_code == 401, r.text
+        assert _row(db, other["token"])["step_up_at"] < _iso(_now() - timedelta(minutes=10)) and left() == expected_left
     before = left()
+    # (1) The write lands, then its acknowledgement is lost: the grant stands, the code stays spent.
+    both_stale()
 
     async def _landed_then_lost(d, u, now=None):
         await real_record(d, u, now)
@@ -1051,36 +1062,67 @@ def test_pd28_an_unconfirmed_step_up_write_is_reconciled_before_a_code_is_restor
     assert left() == before - 1, "the code that bought a persisted step-up stays spent"
     assert db.audit_log.find_one({"action": "auth.mfa.step_up", "metadata.reconciled": "read_back"})
     monkeypatch.undo()
-    # The same code on the other session: refused, nothing changes (one code, one proof).
-    r = client.post("/api/auth/mfa/step-up", headers=h2, json={"code": codes[0]})
-    assert r.status_code == 401, r.text
-    assert _row(db, other["token"])["step_up_at"] < _iso(_now() - timedelta(minutes=10)) and left() == before - 1
-    # (2) A confirmed non-write (the store raised before writing): the code goes back, 503 says try again.
-    db.privileged_sessions.update_one({"sid": sid}, stale)
+    same_code_refused_on_b(codes[0], before - 1)
+    # (2) A transport error with the write still pending: the read-back sees the old stamp, the code
+    #     is NOT restored (503 says it may be gone); the write then lands late and session A is
+    #     stepped up by it; the same code on session B is refused: one code, one proof.
+    both_stale()
+    late = {}
 
-    async def _never_wrote(d, u, now=None):
-        raise RuntimeError("connection reset before the write")
-    monkeypatch.setattr(ps, "record_step_up", _never_wrote)
+    async def _pending(d, u, now=None):
+        late["stamp"] = now
+        raise RuntimeError("socket timed out; the write may still complete")
+    monkeypatch.setattr(ps, "record_step_up", _pending)
     r = client.post("/api/auth/mfa/step-up", headers=h, json={"code": codes[1]})
-    assert r.status_code == 503 and "try again" in r.json()["detail"], r.text
-    assert left() == before - 1, "a confirmed non-grant gives the code back"
-    assert _row(db, sess["token"])["step_up_at"] < _iso(_now() - timedelta(minutes=10))
+    assert r.status_code == 503 and "may have been consumed" in r.json()["detail"], r.text
+    assert left() == before - 2, "a negative read-back is not proof of a non-grant"
+    assert db.audit_log.find_one({**unknown, "metadata.read_back": "stamp_not_seen"})
     monkeypatch.undo()
-    # (3) An unresolved read-back: the code is NOT restored, the answer says it may be gone, the outcome is audited.
-    db.privileged_sessions.update_one({"sid": sid}, stale)
-    monkeypatch.setattr(ps, "record_step_up", _never_wrote)
+    db.privileged_sessions.update_one({"sid": sid, "revoked_at": None}, {"$set": {"step_up_at": ps._iso(late["stamp"])}})  # the late completion
+    assert _row(db, sess["token"])["step_up_at"] >= _iso(_now() - timedelta(seconds=5)), "session A now holds the grant"
+    same_code_refused_on_b(codes[1], before - 2)
+    # (3) The write landed and a later step-up replaced its stamp before the read-back: a different
+    #     stamp is not a non-grant either; the code stays spent.
+    both_stale()
+
+    async def _landed_then_superseded(d, u, now=None):
+        await real_record(d, u, now)
+        db.privileged_sessions.update_one({"sid": sid}, {"$set": {"step_up_at": _iso(_now() + timedelta(seconds=2))}})
+        raise RuntimeError("acknowledgement lost")
+    monkeypatch.setattr(ps, "record_step_up", _landed_then_superseded)
+    r = client.post("/api/auth/mfa/step-up", headers=h, json={"code": codes[2]})
+    assert r.status_code == 503 and "may have been consumed" in r.json()["detail"], r.text
+    assert left() == before - 3
+    monkeypatch.undo()
+    same_code_refused_on_b(codes[2], before - 3)
+    # (4) The read-back itself fails: the same answer, audited as a failed read-back.
+    both_stale()
+    monkeypatch.setattr(ps, "record_step_up", _pending)
 
     async def _unresolved(d, u, now):
         return None
     monkeypatch.setattr(ps, "step_up_landed", _unresolved)
-    r = client.post("/api/auth/mfa/step-up", headers=h, json={"code": codes[1]})
+    r = client.post("/api/auth/mfa/step-up", headers=h, json={"code": codes[3]})
     assert r.status_code == 503 and "may have been consumed" in r.json()["detail"], r.text
-    assert left() == before - 2, "an unknown outcome never restores the code"
-    assert db.audit_log.find_one({"action": "auth.mfa.step_up_failure", "metadata.reason": "step_up_outcome_unknown"})
+    assert left() == before - 4
+    assert db.audit_log.find_one({**unknown, "metadata.read_back": "failed"})
     monkeypatch.undo()
-    # The real step-up still works with the next code, and the row ended between verdict and write still restores (PD-21).
-    r = client.post("/api/auth/mfa/step-up", headers=h, json={"code": codes[2]})
-    assert r.status_code == 200 and left() == before - 3, r.text
+    # (5) An ACKNOWLEDGED refusal (the row ended between the verdict and the write: the update
+    #     matched no open row) is the one case that gives the code back; PD-21 proves it too.
+    both_stale()
+
+    async def _ends_first(d, u, now=None):
+        db.privileged_sessions.update_one({"sid": sid}, {"$set": {"revoked_at": _iso(_now()), "revoked_reason": "race"}})
+        return await real_record(d, u, now)
+    monkeypatch.setattr(ps, "record_step_up", _ends_first)
+    r = client.post("/api/auth/mfa/step-up", headers=h, json={"code": codes[4]})
+    assert r.status_code == 403 and _code(r) == "no_session", r.text
+    monkeypatch.undo()
+    db.privileged_sessions.update_one({"sid": sid}, {"$set": {"revoked_at": None, "revoked_reason": None}})
+    assert left() == before - 4, "the acknowledged refusal cost no code"
+    # The next code still works.
+    r = client.post("/api/auth/mfa/step-up", headers=h, json={"code": codes[4]})
+    assert r.status_code == 200 and left() == before - 5, r.text
 
 
 # ---------------------------------------------------------------------------

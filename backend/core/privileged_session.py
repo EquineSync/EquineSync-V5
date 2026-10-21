@@ -476,11 +476,12 @@ async def record_step_up(db, user: Mapping[str, Any], now: Optional[datetime] = 
 
 
 async def step_up_landed(db, user: Mapping[str, Any], now: datetime) -> Optional[bool]:
-    """Codex R-465-M02: after ``record_step_up`` raised, did its write persist?
+    """Codex R-465-M02: after ``record_step_up`` raised, was its write seen?
     True: the open row carries exactly this stamp (the grant stands, whatever
-    the acknowledgement said). False: it does not (confirmed non-grant).
-    None: the read-back itself failed (unresolved: never treated as a
-    non-grant)."""
+    the acknowledgement said). False: not observed at this instant, which is
+    NOT proof of a non-grant: a pending write can still land, and a later
+    step-up can have replaced the stamp (Codex delta review of 3a6fdd8).
+    None: the read-back itself failed. Only True decides anything."""
     v = verdict_of(user) or {}
     try:
         row = await db[COLLECTION].find_one({"sid": v.get("sid"), "user_id": user["id"]},
