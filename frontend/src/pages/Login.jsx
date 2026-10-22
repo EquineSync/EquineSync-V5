@@ -24,16 +24,22 @@ export default function Login() {
   const [forgotEmail, setForgotEmail] = useState("");
   const [forgotSent, setForgotSent] = useState(false);
   const [forgotLoading, setForgotLoading] = useState(false);
+  const [forgotError, setForgotError] = useState("");
+  const sendingForgot = useRef(false);
 
   const sendForgot = async (e) => {
     e.preventDefault();
+    if (sendingForgot.current) return;
+    sendingForgot.current = true;
+    setForgotError("");
     setForgotLoading(true);
     try {
       await api.post("/auth/forgot-password", { email: forgotEmail || email });
-    } catch {
-      // Uniform response — never reveal whether the account exists.
-    } finally {
       setForgotSent(true);
+    } catch {
+      setForgotError("We couldn't confirm your reset request. Please try again.");
+    } finally {
+      sendingForgot.current = false;
       setForgotLoading(false);
     }
   };
@@ -127,7 +133,8 @@ export default function Login() {
               <div className="flex justify-end mt-2">
                 <button
                   type="button"
-                  onClick={() => { setForgotEmail(email); setShowForgot((v) => !v); setForgotSent(false); }}
+                  onClick={() => { setForgotEmail(email); setShowForgot((v) => !v); setForgotSent(false); setForgotError(""); }}
+                  disabled={forgotLoading}
                   data-testid="forgot-password-link"
                   className="es-label text-equine-silver hover:text-equine-ivory transition-colors"
                 >
@@ -159,16 +166,18 @@ export default function Login() {
             <div className="mt-5 p-4 rounded-xl border border-equine-graphite/40 bg-equine-soft/40" data-testid="forgot-panel">
               {forgotSent ? (
                 <p className="es-body text-equine-silver" data-testid="forgot-sent">
-                  If an account exists for that email, a password reset link is on its way. Please check your inbox.
+                  Request accepted. If an account exists for that email, check your inbox for password reset instructions.
                 </p>
               ) : (
                 <form onSubmit={sendForgot} className="space-y-3">
                   <label htmlFor="forgot-email" className="label-eyebrow block">Reset your password</label>
                   <input
                     type="email" value={forgotEmail} onChange={(e) => setForgotEmail(e.target.value)}
+                    disabled={forgotLoading}
                     required placeholder="you@your-domain.com" id="forgot-email" data-testid="forgot-email"
                     className="input-field min-w-0 placeholder:text-equine-silver"
                   />
+                  {forgotError && <p role="alert" className="es-label text-equine-clay">{forgotError}</p>}
                   <button
                     type="submit" disabled={forgotLoading} data-testid="forgot-submit"
                     className="btn-primary es-label w-full disabled:opacity-60"

@@ -38,11 +38,23 @@ export default function Dashboard() {
     actorId={user?.id} barnId={barnId} />;
 }
 
+// Only structured transient read failures may expose independently authorized care.
+// API context barriers are plain Errors, so check them before transport evidence.
+function isTransientOverviewFailure(error) {
+  if (!error || error.sessionChanged
+    || /signed-in session|earlier (?:confirmed )?session|another session|another active barn/.test(error.message || "")) return false;
+  if (error.response != null) return [408, 429, 500, 502, 503, 504].includes(error.response.status);
+  return error.isAxiosError === true && Boolean(error.request)
+    && ["ERR_NETWORK", "ECONNABORTED", "ETIMEDOUT"].includes(error.code);
+}
+
 function DashboardWorkspace({ actorId, barnId }) {
   const { user } = useAuth();
   const navigate = useNavigate();
   const [summary, setSummary] = useState(null);
   const [summaryFailed, setSummaryFailed] = useState(false);
+  const [overviewFallback, setOverviewFallback] = useState(null);
+  const overviewBarrier = useRef(null);
   const [progress, setProgress] = useState(null);
   const [steps, setSteps] = useState([]);
   const [care, setCare] = useState({ items: [], checkedAt: null, sessionVersion: null, loading: true, failed: false });
@@ -53,6 +65,20 @@ function DashboardWorkspace({ actorId, barnId }) {
   const generation = useRef(0);
   const careGeneration = useRef(0);
   const requestConfig = useMemo(() => ({ _expectedUser: actorId, _expectedBarn: barnId }), [actorId, barnId]);
+
+  // A facility preference is not authority. A confirmed individual workspace
+  // may legitimately have no barn, but a missing confirmed identity never qualifies.
+  const confirmedOverviewVersion = useCallback(() => {
+    if (typeof sessionIdentity?.get !== "function" || typeof sessionIdentity?.version !== "function"
+      || typeof sessionIdentity?.credentialsCurrent !== "function") return null;
+    const identity = sessionIdentity.get();
+    const version = sessionIdentity.version();
+    return actorId && identity?.userId === actorId && Number.isInteger(version)
+      && sessionIdentity.credentialsCurrent()
+      && (activeBarn?.get?.() || identity.barnId || null) === barnId ? version : null;
+  }, [actorId, barnId]);
+  const overviewAuthorityCurrent = useCallback((version) => version != null
+    && confirmedOverviewVersion() === version, [confirmedOverviewVersion]);
 
   // A care-only retry must not refetch the overview or replay any command.
   // Its own generation also fences an older retry when a full refresh follows it.
@@ -109,6 +135,15 @@ function DashboardWorkspace({ actorId, barnId }) {
     if (!live.current) return;
     const attempt = ++generation.current;
     const current = () => live.current && attempt === generation.current;
+    const overviewVersion = confirmedOverviewVersion();
+    // A care-only success cannot lift an overview barrier. A newly confirmed
+    // session needs its own full attempt, which also discards old care in loadCare.
+    // An unknown prior authority version cannot prove a new confirmation.
+    if (overviewVersion != null && overviewBarrier.current?.version != null
+      && overviewBarrier.current.version !== overviewVersion) {
+      overviewBarrier.current = null;
+    }
+    setOverviewFallback(null);
     setRefreshing(true);
     try {
       const [summaryRes, progressRes, stepsRes] = await Promise.allSettled([
@@ -121,11 +156,19 @@ function DashboardWorkspace({ actorId, barnId }) {
       ]);
       if (!current()) return;
       if (summaryRes.status === "fulfilled") {
+        if (overviewAuthorityCurrent(overviewVersion)) overviewBarrier.current = null;
         setSummary(summaryRes.value.data);
         setSummaryFailed(false);
         setLastSyncedAt(summaryRes.value.checkedAt);
       }
-      else setSummaryFailed(true);
+      else {
+        setSummaryFailed(true);
+        const transient = isTransientOverviewFailure(summaryRes.reason);
+        const authorized = overviewAuthorityCurrent(overviewVersion);
+        if (!transient || !authorized) overviewBarrier.current = { version: overviewVersion };
+        setOverviewFallback(transient && authorized && !overviewBarrier.current
+          ? { attempt, version: overviewVersion } : null);
+      }
       if (progressRes.status === "fulfilled") setProgress(progressRes.value.data);
       if (stepsRes.status === "fulfilled") setSteps(stepsRes.value.data.steps);
       else setSteps([]);
@@ -134,7 +177,7 @@ function DashboardWorkspace({ actorId, barnId }) {
         setRefreshing(false);
       }
     }
-  }, [requestConfig, loadCare]);
+  }, [requestConfig, loadCare, confirmedOverviewVersion, overviewAuthorityCurrent]);
 
   useEffect(() => {
     live.current = true;
@@ -159,6 +202,11 @@ function DashboardWorkspace({ actorId, barnId }) {
   const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
 
   if (!summary) {
+    // Recheck at render too: care may settle before credentials change while
+    // the overview is pending, or a care-only retry may belong to a newer session.
+    const showCare = summaryFailed && overviewFallback?.attempt === generation.current
+      && overviewAuthorityCurrent(overviewFallback?.version)
+      && (!care.checkedAt || care.sessionVersion === overviewFallback.version);
     return (
       <div data-testid="dashboard-page" className="pb-20 lg:pb-8">
         {summaryFailed ? (
@@ -171,6 +219,8 @@ function DashboardWorkspace({ actorId, barnId }) {
             </button>
           </div>
         ) : <BrandLoader label="Loading your barn…" />}
+        {showCare && <UpcomingCareCard upcoming={care.items} loading={care.loading} failed={care.failed}
+          checkedAt={care.checkedAt} onRetry={loadCare} />}
       </div>
     );
   }
