@@ -1,0 +1,126 @@
+{
+  "resident_pack": "/private/tmp/equinesync-pr465-c81f918/review_pack",
+  "verified": 30,
+  "files": [
+    {
+      "file": "CLAUDE_FOLLOWUP.md",
+      "sha256": "f276e9e0136feb72e557c8abeb93d50404549edb8031db00d2a276cbfacc1cb9"
+    },
+    {
+      "file": "README.md",
+      "sha256": "d19882d0ef8330f0ce1b7d3eef413b59a4fc3ff2c3f94b228fccdb7a6c1567c0"
+    },
+    {
+      "file": "REVIEW.md",
+      "sha256": "d8dfb97c6749a035ce15f5fc580921e0430bed70859313762becbe2d63296987"
+    },
+    {
+      "file": "evidence/auth/REVIEW_NOTES.md",
+      "sha256": "93fceae0b3bff78715a16d6525f103fdc1c5a88dbd360b76edeaf4f82fbd6293"
+    },
+    {
+      "file": "evidence/auth/auth_fault_results.json",
+      "sha256": "4308e40f56ed7c0ac3b942a159a093e413d3f90936b030f2fe124073aefd68d6"
+    },
+    {
+      "file": "evidence/auth/current_run.txt",
+      "sha256": "eb185697fed3f9c9d09081709e8421b88fb2d8c90f839f1f24d1ed021a5b0d91"
+    },
+    {
+      "file": "evidence/auth/harness_development_run.txt",
+      "sha256": "ff3511e70ace13ab0e9a4b8abf2a3038b7a82de5347cfd1156f8e630b9723265"
+    },
+    {
+      "file": "evidence/auth/parent_counterfactual.txt",
+      "sha256": "cd3db44bf0629083a17942a18ef5c0575093bba4546b24839a35777f8d299319"
+    },
+    {
+      "file": "evidence/auth/run_isolated_pytest.py",
+      "sha256": "3d73677851f159ef342135618236aca0b73e847430f4721a6705eaf4d579e7dd"
+    },
+    {
+      "file": "evidence/auth/source_identity.json",
+      "sha256": "0cd53969f16c73f24a769856305ea5837bbdf916a4a7cb3862593934826e3deb"
+    },
+    {
+      "file": "evidence/auth/test_auth_delta_probe.py",
+      "sha256": "7bc019e2583eb444bad56933ea47c720208e89f9fcff4fcf1a28eba6f4a3a938"
+    },
+    {
+      "file": "evidence/integration/README.md",
+      "sha256": "6bb8647eb6c040a97788da972a965e309b805b0e5b12334a4233349bd6e2b38b"
+    },
+    {
+      "file": "evidence/integration/asset_stub.cjs",
+      "sha256": "d0ded0bb5d80fd7cf80d5daa0c9be024f45d2cfdabc700b22ed7b5473c55e14e"
+    },
+    {
+      "file": "evidence/integration/jest.config.cjs",
+      "sha256": "e75542c41025fe255f894b07bd25dfa7198fa150eeb430fe02519686f9d402fd"
+    },
+    {
+      "file": "evidence/integration/jest.log",
+      "sha256": "e74fc6a7f4cbe47dd419bf864e2c97aeaf5a1dbda88a9f04660eda2cd4ed58da"
+    },
+    {
+      "file": "evidence/integration/jest_alias_only.log",
+      "sha256": "f39f881f925639e467d999d5a6a39e545f615190315a232e6ac1548cf6092a1c"
+    },
+    {
+      "file": "evidence/integration/jest_alias_only_results.json",
+      "sha256": "db78d3ca9b3cb29ed1774080cde3cd852768c0dc2104ec5bbede0ca2b2792588"
+    },
+    {
+      "file": "evidence/integration/jest_initial.log",
+      "sha256": "e43062e44dab63ee75e0e11b52d721f5fcfde4526e6d3ad6a07c4136142fbd42"
+    },
+    {
+      "file": "evidence/integration/jest_initial_results.json",
+      "sha256": "e7df2249edea0d916d886e4984b415789ab389b65050f277cf6cc9ed587450f5"
+    },
+    {
+      "file": "evidence/integration/jest_results.json",
+      "sha256": "1b63f9c84d38185e81ce889ccec283a6b14339700cf5f54e9690f4cdf37c2463"
+    },
+    {
+      "file": "evidence/integration/network_fence.cjs",
+      "sha256": "7d5b36e31f3b942b72af226d893f001e5933d51aa264dcdffb7a0b6169007e80"
+    },
+    {
+      "file": "evidence/parent/correction.diff",
+      "sha256": "9b25f507c4e99c968ef7f8da24bd14d0ee1241078a3abfef4c5f5166e8831150"
+    },
+    {
+      "file": "evidence/parent/final_identity_ci.json",
+      "sha256": "83db79cf40de70f1508866ca1d1b98253cc0bd0a2dae287f29a6064f31ca0c6c"
+    },
+    {
+      "file": "evidence/parent/identity_ci.json",
+      "sha256": "d32f92c2e9b561f9d4853054db97ff8a4116c68bd05dc85ed1df830c7e7dd48d"
+    },
+    {
+      "file": "evidence/parent/main_advance.diff",
+      "sha256": "f023ebf1f04cea8542c2c989106f487ee2fafa3d2d008314a47bba8611266a2d"
+    },
+    {
+      "file": "evidence/records/REVIEW.md",
+      "sha256": "0a1be0b17b266432d7093f6f967c6826f6ee914df6cef2afc81ef2cfd29ce5eb"
+    },
+    {
+      "file": "evidence/records/integrity.json",
+      "sha256": "b9d8c202e216619c29b4b225a200bbfe3d109ac58d6fe3a652af05a653fac30b"
+    },
+    {
+      "file": "evidence/regression/README.md",
+      "sha256": "31e9ca77c6fe07b23cb3257482c4e7952891022e79326848d39b8ee64e7cecf5"
+    },
+    {
+      "file": "evidence/regression/pytest.log",
+      "sha256": "5a8a1bb91be245a6c745b0ecbb7312630d9c0ddfa0dedb3222b9d883dae56b68"
+    },
+    {
+      "file": "evidence/regression/run_isolated_pytest.py",
+      "sha256": "3d73677851f159ef342135618236aca0b73e847430f4721a6705eaf4d579e7dd"
+    }
+  ]
+}

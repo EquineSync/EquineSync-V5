@@ -1,0 +1,22 @@
+{
+  "head": "c81f9186a1fd7a1bb5c3a1db2c6460ef49aded79",
+  "parent": "3a6fdd83db6c1dc2705bbb929cb3451a2e45c82a",
+  "files": {
+    "backend/routes/auth.py": "028f17157e3a381b06563ad8854e8a6c4d542ade5c9a78ca727f5d42f844d081",
+    "backend/core/privileged_session.py": "782cc94cdadd205d7a9cc11940a75ec167378c7bf02a42d141198c9ba7f24cb8",
+    "backend/core/mfa.py": "316ba5ebf93c713537283dd12e23ecec02d8235ec293627cf52136b075ed6ae0",
+    "backend/tests/test_password_reset_sessions.py": "dfc5fa0326edf6a3dd8091eea3ef78371ddae4bddd876dc7ecc8b879dace3044"
+  },
+  "probe_count": 9,
+  "passed": 9,
+  "network_or_process_attempts": [],
+  "counterfactual": {
+    "source": "/private/tmp/equinesync-pr465-3a6fdd8/source",
+    "selected": [
+      "late",
+      "superseded"
+    ],
+    "failed_as_expected": 2,
+    "deselected": 7
+  }
+}

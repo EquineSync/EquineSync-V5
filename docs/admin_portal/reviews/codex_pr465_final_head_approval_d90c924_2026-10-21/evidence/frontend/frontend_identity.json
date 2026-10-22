@@ -1,0 +1,79 @@
+{
+  "head": "d90c924c48faf093876d67dcb67953be921dcefe",
+  "tree": "017bc009007d34fa96afb8b87e9fe86bb9f7f580",
+  "p01d_frontend_comparisons": [
+    {
+      "path": "frontend/src/components/MfaCard.jsx",
+      "approved_blob": "b95fe05b44bdc0be7c24d1f10eac73c4a0ed78b7",
+      "current_blob": "b95fe05b44bdc0be7c24d1f10eac73c4a0ed78b7",
+      "identical": true
+    },
+    {
+      "path": "frontend/src/components/MfaCard.test.jsx",
+      "approved_blob": "ee81fad893a2fe800de4e67f31abdf52fb3470da",
+      "current_blob": "ee81fad893a2fe800de4e67f31abdf52fb3470da",
+      "identical": true
+    },
+    {
+      "path": "frontend/src/lib/privilegedSession.js",
+      "approved_blob": "6167f1a57a1b6a5cbcf2e341dc19b96f366905bb",
+      "current_blob": "6167f1a57a1b6a5cbcf2e341dc19b96f366905bb",
+      "identical": true
+    },
+    {
+      "path": "frontend/src/pages/Account.jsx",
+      "approved_blob": "49f004cff20dbf16df41e2449d66a94c113f0c80",
+      "current_blob": "49f004cff20dbf16df41e2449d66a94c113f0c80",
+      "identical": true
+    },
+    {
+      "path": "frontend/src/pages/admin/AdminLayout.jsx",
+      "approved_blob": "2e105fac31cca29dc709727e4915a3176b1cd02c",
+      "current_blob": "2e105fac31cca29dc709727e4915a3176b1cd02c",
+      "identical": true
+    },
+    {
+      "path": "frontend/src/pages/admin/AdminLayout.privilegedSession.test.jsx",
+      "approved_blob": "b7c3a216bae0d3cd38f1353adf4ac7ef7e428d12",
+      "current_blob": "b7c3a216bae0d3cd38f1353adf4ac7ef7e428d12",
+      "identical": true
+    },
+    {
+      "path": "frontend/src/pages/admin/AdminLogin.jsx",
+      "approved_blob": "d19ea8cd7989a5a9514e07124178abb208f21b69",
+      "current_blob": "d19ea8cd7989a5a9514e07124178abb208f21b69",
+      "identical": true
+    },
+    {
+      "path": "frontend/src/pages/admin/AdminLogin.test.jsx",
+      "approved_blob": "a3c0e117447a3fcd902b24e697f2a1f5a37289b5",
+      "current_blob": "a3c0e117447a3fcd902b24e697f2a1f5a37289b5",
+      "identical": true
+    },
+    {
+      "path": "frontend/src/pages/admin/AdminReauth.integration.test.jsx",
+      "approved_blob": "416917dd9b9701de533f301e853ce57384aa2254",
+      "current_blob": "416917dd9b9701de533f301e853ce57384aa2254",
+      "identical": true
+    },
+    {
+      "path": "frontend/src/pages/admin/StepUpDialog.jsx",
+      "approved_blob": "c02dc1ddfd7ddcb0f79bdd2870e1eccd0a82439c",
+      "current_blob": "c02dc1ddfd7ddcb0f79bdd2870e1eccd0a82439c",
+      "identical": true
+    }
+  ],
+  "all_p01d_unchanged": true,
+  "main_changed_frontend_paths": [
+    "frontend/src/components/AppShell.aiEntry.test.jsx",
+    "frontend/src/components/AppShell.setupEntry.test.jsx",
+    "frontend/src/components/CarePlanChangesPanel.jsx",
+    "frontend/src/components/CarePlanChangesPanel.readState.test.jsx",
+    "frontend/src/components/dashboard/SmallCards.jsx",
+    "frontend/src/pages/Dashboard.careReadState.test.jsx",
+    "frontend/src/pages/Dashboard.jsx"
+  ],
+  "main_files_equal_fe478c8": true,
+  "overlap": [],
+  "tracked_status": ""
+}

@@ -1,0 +1,124 @@
+{"audit_metadata": [{"reconciled": "read_back", "recovery_code_used": true, "write_acknowledged": false}, null], "first_http_status_equivalent": 200, "first_session_passes_sensitive_gate": true, "fresh_before_delayed_commit": true, "mode": "landed", "recovery_code_restored": false, "same_code_second_session_status": 401, "second_session_passes_sensitive_gate": false}
+.{"audit_metadata": [{"read_back": "stamp_not_seen", "reason": "step_up_outcome_unknown", "recovery_code_restored": false, "recovery_code_used": true}, null, {"recovery_code_used": true}], "first_http_status_equivalent": 503, "first_session_passes_sensitive_gate": false, "fresh_before_delayed_commit": false, "mode": "before", "recovery_code_restored": false, "same_code_second_session_status": 401, "second_session_passes_sensitive_gate": false}
+.{"audit_metadata": [{"read_back": "failed", "reason": "step_up_outcome_unknown", "recovery_code_restored": false, "recovery_code_used": true}, null, {"recovery_code_used": true}], "first_http_status_equivalent": 503, "first_session_passes_sensitive_gate": false, "fresh_before_delayed_commit": false, "mode": "read_failed", "recovery_code_restored": false, "same_code_second_session_status": 401, "second_session_passes_sensitive_gate": false}
+.{"audit_metadata": [{"read_back": "stamp_not_seen", "reason": "step_up_outcome_unknown", "recovery_code_restored": false, "recovery_code_used": true}, null], "first_http_status_equivalent": 503, "first_session_passes_sensitive_gate": true, "fresh_before_delayed_commit": false, "mode": "late", "recovery_code_restored": false, "same_code_second_session_status": 401, "second_session_passes_sensitive_gate": false}
+.{"audit_metadata": [{"read_back": "stamp_not_seen", "reason": "step_up_outcome_unknown", "recovery_code_restored": false, "recovery_code_used": true}, null], "first_http_status_equivalent": 503, "first_session_passes_sensitive_gate": true, "fresh_before_delayed_commit": true, "mode": "superseded", "recovery_code_restored": false, "same_code_second_session_status": 401, "second_session_passes_sensitive_gate": false}
+.{"audit_metadata": [{"read_back": "stamp_not_seen", "reason": "step_up_outcome_unknown", "recovery_code_restored": false, "recovery_code_used": true}, null, {"recovery_code_used": true}], "first_http_status_equivalent": 503, "first_session_passes_sensitive_gate": false, "fresh_before_delayed_commit": false, "mode": "row_missing", "recovery_code_restored": false, "same_code_second_session_status": 401, "second_session_passes_sensitive_gate": false}
+.{"audit_metadata": [{"reason": "step_up_write_refused", "recovery_code_restored": true, "recovery_code_used": true}, {"recovery_code_used": true}], "first_http_status_equivalent": 403, "first_session_passes_sensitive_gate": false, "fresh_before_delayed_commit": false, "mode": "zero_match", "recovery_code_restored": true, "same_code_second_session_status": 200, "second_session_passes_sensitive_gate": true}
+.{"audit_metadata": [{"reason": "step_up_write_refused", "recovery_code_restored": true, "recovery_code_used": true}, {"recovery_code_used": true}], "first_http_status_equivalent": 403, "first_session_passes_sensitive_gate": false, "fresh_before_delayed_commit": false, "mode": "gate_refused", "recovery_code_restored": true, "same_code_second_session_status": 200, "second_session_passes_sensitive_gate": true}
+.F
+=================================== FAILURES ===================================
+___________ test_step_up_reconciliation_fault_model[factor_replaced] ___________
+
+mode = 'factor_replaced'
+
+    @pytest.mark.parametrize("mode", ["landed", "before", "read_failed", "late", "superseded", "row_missing", "zero_match", "gate_refused", "factor_replaced"])
+    def test_step_up_reconciliation_fault_model(mode):
+>       asyncio.run(run_case(mode))
+
+../../evidence/auth/test_auth_delta_probe.py:199: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+/opt/homebrew/Cellar/python@3.11/3.11.16/Frameworks/Python.framework/Versions/3.11/lib/python3.11/asyncio/runners.py:190: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+/opt/homebrew/Cellar/python@3.11/3.11.16/Frameworks/Python.framework/Versions/3.11/lib/python3.11/asyncio/runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/opt/homebrew/Cellar/python@3.11/3.11.16/Frameworks/Python.framework/Versions/3.11/lib/python3.11/asyncio/base_events.py:654: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+mode = 'factor_replaced'
+
+    async def run_case(mode):
+        db = Model()
+        db.users.rows = [user_row()]
+        audits = []
+        async def audit_record(**kwargs):
+            audits.append(copy.deepcopy(kwargs))
+        auth.audit.record = audit_record
+        endpoint = next(r.endpoint for r in auth.build_router(db).routes if r.path == "/auth/mfa/step-up")
+        request = Request({"type": "http", "method": "POST", "path": "/api/auth/mfa/step-up", "headers": []})
+        now = datetime.now(timezone.utc)
+        claims = [await ps.open_session(db, db.users.rows[0], amr=["pwd", "otp"], now=now-timedelta(minutes=11)) for _ in range(2)]
+        actor = await actor_for(db, claims[0])
+        assert actor[ps.VERDICT_KEY]["ok"] and not ps.step_up_fresh(actor)
+        db.privileged_sessions.mode = mode
+        original_claim = mfa.claim_recovery
+        if mode == "gate_refused":
+            async def claim_then_refuse(*args, **kwargs):
+                claimed = await original_claim(*args, **kwargs)
+                actor[ps.VERDICT_KEY]["ok"] = False
+                actor[ps.VERDICT_KEY]["code"] = "no_session"
+                return claimed
+            mfa.claim_recovery = claim_then_refuse
+        try:
+            answer = await endpoint(auth.MfaCodeBody(code=CODE), request, actor)
+            first_status, detail = 200, answer
+        except HTTPException as exc:
+            first_status, detail = exc.status_code, exc.detail
+        mfa.claim_recovery = original_claim
+        db.privileged_sessions.fail_read = False
+        restored = mfa.hash_recovery(CODE) in db.users.rows[0]["mfa_recovery_hashes"]
+        first_before_late = await actor_for(db, claims[0], "/api/admin/billing/dunning/tick")
+        fresh_before_late = ps.step_up_fresh(first_before_late)
+        if mode == "late":
+            assert first_status == 503 and not restored and not fresh_before_late
+            # Only now does the unacknowledged server write finish. Its unchanged
+            # sid/user/revoked_at filter still matches; keeping the code spent is
+            # what prevents this grant and a second session using the same code.
+            result = await db.privileged_sessions.flush_pending()
+            assert result.matched_count == 1
+        if mode == "landed":
+            assert first_status == 200 and not restored and fresh_before_late
+            assert audits[0]["metadata"]["reconciled"] == "read_back"
+        elif mode in {"zero_match", "gate_refused"}:
+            assert first_status == 403 and restored and not fresh_before_late
+            assert audits[0]["metadata"]["reason"] == "step_up_write_refused"
+            assert audits[0]["metadata"]["recovery_code_restored"] is True
+            if mode == "gate_refused":
+                assert db.privileged_sessions.step_attempts == 0
+        elif mode == "factor_replaced":
+            assert first_status == 403 and not restored and not fresh_before_late
+            assert "could not be restored" in detail
+            assert audits[0]["metadata"]["recovery_code_restored"] is False
+        else:
+            assert first_status == 503 and not restored and "may have been consumed" in detail
+            assert audits[0]["metadata"]["reason"] == "step_up_outcome_unknown"
+            assert audits[0]["metadata"]["recovery_code_restored"] is False
+            assert audits[0]["metadata"]["read_back"] == ("failed" if mode == "read_failed" else "stamp_not_seen")
+            assert fresh_before_late is (mode == "superseded")
+        other = await actor_for(db, claims[1])
+        try:
+            reused = await endpoint(auth.MfaCodeBody(code=CODE), request, other)
+            reuse_status = 200
+            assert reused["verified"]
+        except HTTPException as exc:
+            reuse_status = exc.status_code
+        first = await actor_for(db, claims[0], "/api/admin/billing/dunning/tick")
+        second = await actor_for(db, claims[1], "/api/admin/billing/dunning/tick")
+        first_fresh, second_fresh = ps.step_up_fresh(first), ps.step_up_fresh(second)
+        if mode in {"late", "superseded", "landed"}:
+            assert reuse_status == 401 and first_fresh and not second_fresh
+            assert ps.enforce_step_up(first)["ok"]
+        elif mode in {"zero_match", "gate_refused"}:
+            assert reuse_status == 200 and not first_fresh and second_fresh
+            assert ps.enforce_step_up(second)["ok"]
+        else:
+>           assert reuse_status == 401 and not first_fresh and not second_fresh
+E           assert (403 == 401)
+
+../../evidence/auth/test_auth_delta_probe.py:183: AssertionError
+------------------------------ Captured log call -------------------------------
+WARNING  core.mfa:mfa.py:149 mfa.restore_recovery: a claimed code was not restored (user synthetic-admin; generation changed or already present)
+=============================== warnings summary ===============================
+../../../../../Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12: PendingDeprecationWarning: Please use `import python_multipart` instead.
+    import multipart
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED ../../evidence/auth/test_auth_delta_probe.py::test_step_up_reconciliation_fault_model[factor_replaced]
+1 failed, 8 passed, 1 warning in 1.89s
+ISOLATION: shared conftest/lifespan excluded; network/process attempts=[]

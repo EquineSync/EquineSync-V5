@@ -660,4 +660,13 @@ Codex REWORK R-465-M01 … M03 (review of the merged head 50ceec4, 21 Oct
     kept; the archive is self-contained only together with the delivered zip.
 Also on this head: main 894b2b5 (#466 typography foundation) merged, no
 conflicts, no overlap with P01-D.
+
+Merge and acceptance (22 Oct 2026). Codex approved c81f918 (delta approval, 21 Oct)
+and the final head d90c924 (21 Oct); main then moved twice (dcac8e0: #471,
+#473, #472; cfeae79: #481), both merged without conflict and without overlap
+with any P01-D file, giving 7b6a422 (tree 38127ac9). The Founder enabled
+auto-merge; squash-merged as 314842e, tree verified identical. Founder accepted
+P01-D on 22 Oct 2026 (D-25): ADM-003 is complete within the reviewed scope.
+Approval packs stored byte-for-byte: reviews/codex_pr465_approval_c81f918_2026-10-21/
+(30/30) and reviews/codex_pr465_final_head_approval_d90c924_2026-10-21/ (25/25).
 ```

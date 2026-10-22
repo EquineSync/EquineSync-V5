@@ -75,9 +75,13 @@ Codex reviewed the merged head and returned REWORK (pack under `reviews/codex_pr
 
 Runs on this head (local, standalone Mongo): `test_privileged_session_p01d.py` **29 cases** with the SMS, notification-editor, identity, reset-session, password-reset, custody, lifecycle and specimen suites **173 passed, 23 skipped** (live-only); the five other notification suites **22 passed**; frontend admin pages + MfaCard + Account **20 suites, 161 passed**; `CI=true npm run build` compiled (third-party source-map notices only); brand spelling and whitespace guards clean.
 
-## Codex delta review of `3a6fdd8` (21 Oct 2026): R-465-M02 narrowed and closed
+## Codex delta review of `3a6fdd8` (21 Oct 2026): R-465-M02 narrowed; closed by Codex's approval of `c81f918` (21 Oct)
 
 Codex found M01, M03 and the three notes resolved and one case of M02 still open: a negative read-back after a transport error was treated as a confirmed non-grant and restored the code, although the pending write can land afterwards (or a later step-up can have replaced a landed stamp). Fixed: the code is restored only on the acknowledged refusal `record_step_up` raises itself; every other failure after the claim is an unknown outcome (a present stamp on read-back still honours the grant; otherwise 503 "may have been consumed", audited `step_up_outcome_unknown` with `read_back` stamp_not_seen / failed). PD-28 rewritten with the delayed-completion and superseded-stamp regressions: one code never grants two usable proofs. The delta pack is stored under `reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/` (31/31 checksums from the resident copy). Runs: `test_privileged_session_p01d.py` (29 cases) with identity, reset-session, password-reset, SMS and notification-editor suites **127 passed, 7 skipped**; brand and whitespace guards clean.
+
+## Merge and acceptance (22 Oct 2026)
+
+Codex approved `c81f918` (pack `reviews/codex_pr465_approval_c81f918_2026-10-21/`, 30/30) and the final head `d90c924` (`reviews/codex_pr465_final_head_approval_d90c924_2026-10-21/`, 25/25). `main` moved twice more (`dcac8e0`, `cfeae79`; nine then eight files, no P01-D overlap; local runs 143 backend and 364 frontend passed); the Founder enabled auto-merge on `7b6a422`; squash-merged as `314842eeaa7a92d60b8830b6de3047f4d1b8ccb8`, tree `38127ac9f36049b4c50e13c9ad4a97e484d036ce` verified identical. **Founder accepted P01-D on 22 Oct 2026 (D-25): ADM-003 complete within the reviewed scope.**
 
 ## What this is not
 

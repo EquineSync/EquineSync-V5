@@ -1,0 +1,105 @@
+FAIL integration_preview/frontend/src/pages/Dashboard.careReadState.test.jsx
+  ● Test suite failed to run
+
+    Jest encountered an unexpected token
+
+    Jest failed to parse a file. This happens e.g. when your code or its dependencies use non-standard JavaScript syntax, or when Jest is not configured to support such syntax.
+
+    Out of the box Jest supports Babel, which will be used to transform your files into valid JS based on your Babel configuration.
+
+    By default "node_modules" folder is ignored by transformers.
+
+    Here's what you can do:
+     • If you are trying to use ECMAScript Modules, see https://jestjs.io/docs/ecmascript-modules for how to enable it.
+     • If you are trying to use TypeScript, see https://jestjs.io/docs/getting-started#using-typescript
+     • To have some of your "node_modules" files transformed, you can specify a custom "transformIgnorePatterns" in your config.
+     • If you need a custom transformation specify a "transform" option in your config.
+     • If you simply want to mock your non-JS modules (e.g. binary assets) you can stub them out with the "moduleNameMapper" config option.
+
+    You'll find more details and examples of these config options in the docs:
+    https://jestjs.io/docs/configuration
+    For information about custom transformations, see:
+    https://jestjs.io/docs/code-transformation
+
+    Details:
+
+    /private/tmp/equinesync-pr465-c81f918/integration_preview/frontend/src/components/stead/stead.css:3
+    .stead-badge {
+    ^
+
+    SyntaxError: Unexpected token '.'
+
+      14 | import { steadAllowed } from "../../lib/steadPolicy";
+      15 | import steadDefault from "./stead-default.png";
+    > 16 | import "./stead.css";
+         | ^
+      17 |
+      18 | // Session-scoped frequency cap: the reveal plays at most once per browser
+      19 | // session, then the badge is still. No durable cross-session state.
+
+      at Runtime.createScriptFromCode (../../../../../Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/frontend/node_modules/jest-runtime/build/index.js:1728:14)
+      at Object.<anonymous> (src/components/stead/Stead.jsx:16:1)
+      at Object.<anonymous> (src/components/dashboard/EmptyBarnCard.jsx:8:1)
+      at Object.<anonymous> (src/pages/Dashboard.jsx:23:1)
+      at Object.<anonymous> (src/pages/Dashboard.careReadState.test.jsx:4:1)
+
+PASS integration_preview/frontend/src/components/MfaCard.test.jsx
+PASS integration_preview/frontend/src/pages/admin/AdminLogin.test.jsx
+PASS integration_preview/frontend/src/pages/admin/AdminReauth.integration.test.jsx
+PASS integration_preview/frontend/src/pages/admin/AdminLayout.privilegedSession.test.jsx
+FAIL integration_preview/frontend/src/components/AppShell.setupEntry.test.jsx
+  ● Test suite failed to run
+
+    Cannot find module '@/lib/utils' from 'src/components/ui/sheet.jsx'
+
+    Require stack:
+      src/components/ui/sheet.jsx
+      src/components/AppShell.jsx
+      src/components/AppShell.setupEntry.test.jsx
+
+      4 | import { X } from "lucide-react"
+      5 |
+    > 6 | import { cn } from "@/lib/utils"
+        | ^
+      7 |
+      8 | const Sheet = SheetPrimitive.Root
+      9 |
+
+      at Resolver.resolveModule (../../../../../Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/frontend/node_modules/jest-resolve/build/resolver.js:324:11)
+      at Object.<anonymous> (src/components/ui/sheet.jsx:6:1)
+      at Object.<anonymous> (src/components/AppShell.jsx:13:1)
+      at Object.<anonymous> (src/components/AppShell.setupEntry.test.jsx:6:1)
+
+FAIL integration_preview/frontend/src/components/AppShell.aiEntry.test.jsx
+  ● Test suite failed to run
+
+    Cannot find module '@/lib/utils' from 'src/components/ui/sheet.jsx'
+
+    Require stack:
+      src/components/ui/sheet.jsx
+      src/components/AppShell.jsx
+      src/components/AppShell.aiEntry.test.jsx
+
+      4 | import { X } from "lucide-react"
+      5 |
+    > 6 | import { cn } from "@/lib/utils"
+        | ^
+      7 |
+      8 | const Sheet = SheetPrimitive.Root
+      9 |
+
+      at Resolver.resolveModule (../../../../../Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/frontend/node_modules/jest-resolve/build/resolver.js:324:11)
+      at Object.<anonymous> (src/components/ui/sheet.jsx:6:1)
+      at Object.<anonymous> (src/components/AppShell.jsx:13:1)
+      at Object.<anonymous> (src/components/AppShell.aiEntry.test.jsx:6:1)
+      at TestScheduler.scheduleTests (../../../../../Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/frontend/node_modules/@jest/core/build/TestScheduler.js:333:13)
+      at runJest (../../../../../Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/frontend/node_modules/@jest/core/build/runJest.js:404:19)
+      at _run10000 (../../../../../Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/frontend/node_modules/@jest/core/build/cli/index.js:320:7)
+      at runCLI (../../../../../Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/frontend/node_modules/@jest/core/build/cli/index.js:173:3)
+
+Test Suites: 3 failed, 4 passed, 7 total
+Tests:       75 passed, 75 total
+Snapshots:   0 total
+Time:        8.988 s
+Ran all test suites within paths "/private/tmp/equinesync-pr465-c81f918/integration_preview/frontend/src/components/AppShell.aiEntry.test.jsx", "/private/tmp/equinesync-pr465-c81f918/integration_preview/frontend/src/components/AppShell.setupEntry.test.jsx", "/private/tmp/equinesync-pr465-c81f918/integration_preview/frontend/src/pages/Dashboard.careReadState.test.jsx", "/private/tmp/equinesync-pr465-c81f918/integration_preview/frontend/src/components/MfaCard.test.jsx", "/private/tmp/equinesync-pr465-c81f918/integration_preview/frontend/src/pages/admin/AdminLogin.test.jsx", "/private/tmp/equinesync-pr465-c81f918/integration_preview/frontend/src/pages/admin/AdminLayout.privilegedSession.test.jsx", "/private/tmp/equinesync-pr465-c81f918/integration_preview/frontend/src/pages/admin/AdminReauth.integration.test.jsx".
+Test results written to: evidence/integration/jest_results.json

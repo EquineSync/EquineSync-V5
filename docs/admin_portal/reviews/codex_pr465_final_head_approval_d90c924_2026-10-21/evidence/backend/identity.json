@@ -1,0 +1,22 @@
+{
+  "head": "d90c924c48faf093876d67dcb67953be921dcefe",
+  "tree": "017bc009007d34fa96afb8b87e9fe86bb9f7f580",
+  "backend_delta_files": [
+    "backend/routes/horse_transfers.py",
+    "backend/tests/test_horse_transfer_preview_authority.py"
+  ],
+  "unchanged_blob_comparisons": {
+    "backend/core/privileged_session.py": true,
+    "backend/core/auth.py": true,
+    "backend/auth_security.py": true,
+    "backend/routes/auth.py": true,
+    "backend/core/mfa.py": true,
+    "backend/core/session_epochs.py": true,
+    "backend/core/password_reset_sessions.py": true,
+    "backend/core/permissions.py": true
+  },
+  "horse_transfers_matches_main": true,
+  "tracked_clean": true,
+  "current_measured_checks": 57,
+  "network_process_attempts": []
+}
