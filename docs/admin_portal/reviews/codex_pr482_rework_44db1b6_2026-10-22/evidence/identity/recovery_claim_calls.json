@@ -1,0 +1,33 @@
+{
+  "file": "backend/routes/auth.py",
+  "calls": [
+    {
+      "function": "build_router.mfa_verify",
+      "line": 907,
+      "keywords": [
+        "enrolled_at",
+        "secret",
+        "bind"
+      ],
+      "call": "mfa_core.claim_recovery(\n                    db.users, user[\"id\"], code, enrolled_at=user.get(\"mfa_enrolled_at\"), secret=user.get(\"mfa_secret\"),\n                    bind=epoch_query(user))"
+    },
+    {
+      "function": "build_router.mfa_step_up",
+      "line": 961,
+      "keywords": [
+        "**generation"
+      ],
+      "call": "mfa_core.claim_recovery(db.users, user[\"id\"], code, **generation)"
+    },
+    {
+      "function": "build_router.mfa_disable",
+      "line": 1072,
+      "keywords": [
+        "enrolled_at",
+        "secret"
+      ],
+      "call": "mfa_core.claim_recovery(db.users, user[\"id\"], code, enrolled_at=row.get(\"mfa_enrolled_at\"),\n                                                   secret=row.get(\"mfa_secret\"))"
+    }
+  ],
+  "interpretation": "The optional epoch binding appears on MFA sign-in verification. Step-up and disable do not pass bind. They use factor-generation conditions and separate privileged-session checks. This verifies record wording, not a new runtime vulnerability."
+}

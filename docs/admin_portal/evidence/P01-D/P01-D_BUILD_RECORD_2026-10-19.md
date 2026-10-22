@@ -1,6 +1,6 @@
 # P01-D build record: the privileged session (ADM-003 part 2, decision D-03)
 
-Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptance. Built 19 Oct 2026 on branch `claude/admin-portal-p01d` from `main` `65b550e` (the #464 merge) under `PACKET_P01-D_ADM-003.md` and decision D-03 (accepted with amendments 15 Oct 2026; implementation authority only), third in the Founder's accepted build order. First head `bddc715` (CI gate fixes `e944f40`); Codex returned REWORK R-465-01..08 on `bddc715` the same day (pack stored under `reviews/codex_pr465_rework_bddc715_2026-10-19/`); the rework below is on the branch, auto-merge off, awaiting review of the new head.
+Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptance. Built 19 Oct 2026 on branch `claude/admin-portal-p01d` from `main` `65b550e` (the #464 merge) under `PACKET_P01-D_ADM-003.md` and decision D-03 (accepted with amendments 15 Oct 2026; implementation authority only), third in the Founder's accepted build order. First head `bddc715` (CI gate fixes `e944f40`); Codex returned REWORK R-465-01..08 on `bddc715` the same day (pack stored under `reviews/codex_pr465_rework_bddc715_2026-10-19/`); the rework below was then on the branch awaiting review [historical snapshot, 19 Oct]. **Current state (22 Oct 2026): #465 merged as `314842e` (tree identical to `7b6a422`), the Founder accepted P01-D under D-25, ADM-003 complete within the recorded scope; the dated sections below carry the rounds in order.**
 
 ## The defect (ADM-003; APG-00 S9 / F-06-12 second half)
 
@@ -85,4 +85,4 @@ Codex approved `c81f918` (pack `reviews/codex_pr465_approval_c81f918_2026-10-21/
 
 ## What this is not
 
-Not Founder acceptance of P01-D, not ADM-003 completion, not APG-01 closure, not a permission-policy change (D-02 / D-05), not a staging capture, not a production promotion or any live action. No production account was touched; the operator script was run only against the local test database (through the real application and through its own Motor client, with injected storage failures).
+Founder acceptance of P01-D and ADM-003 completion within the recorded scope are established by D-25 (22 Oct 2026; section above); a Codex identity check of the merged head `7b6a422` was not performed (Codex's approvals cover `c81f918` and `d90c924`). Still not established: APG-01 closure, a permission-policy change or its enforcement (D-02 / D-05, P01-H), a staging capture, a production promotion or any live action. No production account was touched; the operator script was run only against the local test database (through the real application and through its own Motor client, with injected storage failures).

@@ -11,9 +11,13 @@ Authority: decision D-03, accepted with amendments by the Founder on 15 Oct 2026
   D-03 policy", six bullets) on a branch from main 65b550e (the #464 merge).
 Status: BUILT 19 Oct 2026 (bddc715); Codex REWORK R-465-01..08 (review of
   bddc715, pack stored under reviews/codex_pr465_rework_bddc715_2026-10-19/)
-  applied the same day on the branch; awaiting Codex review of the new head;
-  auto-merge off. Not Founder acceptance, not ADM-003 completion, not APG-01
-  closure, not a staging or production action. Packet row:
+  applied the same day on the branch [historical status, 19 Oct 2026].
+  CURRENT (22 Oct 2026): #465 merged as 314842e (tree 38127ac identical to
+  7b6a422); the Founder accepted P01-D under D-25; ADM-003 is complete within
+  the recorded scope. Codex approved c81f918 and d90c924; the merged head
+  7b6a422 (those plus main dcac8e0 / cfeae79, no P01-D overlap) had no Codex
+  identity check. Not APG-01 closure, not D-02 / D-05 enforcement (P01-H),
+  not a staging or production action. Packet row:
   APG-00_FIXTURES.md §3 (P01-D, medium / high). Dispositions: section
   "Codex R-465 rework" at the end of this packet.
 
