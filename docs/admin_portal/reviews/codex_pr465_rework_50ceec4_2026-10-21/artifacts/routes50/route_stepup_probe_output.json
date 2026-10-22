@@ -1,0 +1,114 @@
+{
+  "head": "50ceec464dcdc3c964f8e5248a7b7500b862c589",
+  "cases": [
+    {
+      "case": "11-minute-stepup",
+      "path": "/api/notifications/sms/proof-send",
+      "requires_step_up": false,
+      "status": 200,
+      "header": null,
+      "effect_delta": {
+        "sms": 1,
+        "drain": 0,
+        "control": 0
+      },
+      "body": {
+        "ok": true,
+        "message_sid_hash": "7bd030d60c418407",
+        "phone_hash": "14399ff139402fdb",
+        "status": "queued"
+      }
+    },
+    {
+      "case": "11-minute-stepup",
+      "path": "/api/notifications/drain",
+      "requires_step_up": false,
+      "status": 200,
+      "header": null,
+      "effect_delta": {
+        "sms": 0,
+        "drain": 1,
+        "control": 0
+      },
+      "body": {
+        "drained": 1
+      }
+    },
+    {
+      "case": "11-minute-stepup",
+      "path": "/api/editor-commands/notification_sms_proof/send",
+      "requires_step_up": false,
+      "status": 200,
+      "header": null,
+      "effect_delta": {
+        "sms": 1,
+        "drain": 0,
+        "control": 0
+      },
+      "body": {
+        "state": "completed",
+        "request_id": "synthetic-probe-0001",
+        "adapter": "notification_sms_proof",
+        "action": "send",
+        "result": {
+          "status": "queued",
+          "message_sid_hash": "7bd030d60c418407",
+          "phone_hash": "14399ff139402fdb"
+        }
+      }
+    },
+    {
+      "case": "11-minute-stepup",
+      "path": "/api/admin/portal/users/target/suspend",
+      "requires_step_up": true,
+      "status": 403,
+      "header": "step_up_required",
+      "effect_delta": {
+        "sms": 0,
+        "drain": 0,
+        "control": 0
+      },
+      "body": {
+        "detail": "Step-up verification required: confirm your authenticator code"
+      }
+    },
+    {
+      "case": "bare-session",
+      "path": "/api/notifications/sms/proof-send",
+      "status": 403,
+      "header": "no_session",
+      "effect_delta": {
+        "sms": 0,
+        "drain": 0,
+        "control": 0
+      }
+    },
+    {
+      "case": "bare-session",
+      "path": "/api/notifications/drain",
+      "status": 403,
+      "header": "no_session",
+      "effect_delta": {
+        "sms": 0,
+        "drain": 0,
+        "control": 0
+      }
+    },
+    {
+      "case": "fresh-stepup",
+      "path": "/api/notifications/sms/proof-send",
+      "status": 200,
+      "effect_delta": {
+        "sms": 1,
+        "drain": 0,
+        "control": 0
+      }
+    }
+  ],
+  "total_effects": {
+    "sms": 3,
+    "drain": 1,
+    "control": 0
+  },
+  "network": "all socket connections and subprocesses blocked; provider and drain replaced by counters; no application lifespan; in-memory database"
+}

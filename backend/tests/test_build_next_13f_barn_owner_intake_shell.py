@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from routes.barn_owner_intake import build_router
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -173,7 +174,7 @@ def test_barn_owner_patch_persists_whitelisted_fields_and_ignores_product_fields
         "user_id": "attacker",
         "barn_id": "barn_attacker",
         "facility_id": "facility_attacker",
-        "platform_role": "super_admin",
+        "platform_role": "super_admin", "_privileged_session": proven_verdict(),
         "stripe_customer_id": "cus_attacker",
         "subscription_status": "active",
         "onboarding_step": "done",

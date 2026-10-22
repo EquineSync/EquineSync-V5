@@ -1,0 +1,150 @@
+{
+  "head": "91da197ae608532c4c6506bb83b94a8ec9462aa8",
+  "base": "5bccfb62364ec4c9e3d41bde605de7b0a491707a",
+  "previous_review_head": "8b340900acf3f64c087393edf41cb282207ceffd",
+  "tree": "7b56ee8516d4b0d9f922521e8f199c464e343a0f",
+  "branch_commits": [
+    "91da197ae608532c4c6506bb83b94a8ec9462aa8 APG records: #464 rework pack stored (Codex REWORK R-464-01 at 8b34090)",
+    "8523ee28e7972174726d50f1770f7e2258dc131a APG records: Codex R-464-01 applied (handoff current state and the APG-01 gate row reconciled with D-22 / D-23)",
+    "8b340900acf3f64c087393edf41cb282207ceffd APG records: Founder accepts P01-E (D-22) and P01-F (D-23); #461 approval pack stored; Codex N-461-D2-01..03 applied"
+  ],
+  "changed_file_hashes": [
+    {
+      "path": "docs/admin_portal/APG_GATE_REGISTER.csv",
+      "sha256": "1f0b95ce1adc59ca62c3d3ee5bd76a3af925a1ee518d60d903e625f9a5d750c3"
+    },
+    {
+      "path": "docs/admin_portal/HANDOFF.md",
+      "sha256": "8d3dc3c66a1e3f1d42f38331f3ccc2c70056553e918ca60ef85236afe77ce747"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr464_rework_8b34090_2026-10-19/CLAUDE_FOLLOWUP.md",
+      "sha256": "415de777f69aad24f29287cddb2be1c787a1c277cf0dc8657554abbb57765ed3"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr464_rework_8b34090_2026-10-19/README.md",
+      "sha256": "076052503ef9cbf2550d5b078cc4dcf27f016b3a0861fbf984a83fbc3a983a88"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr464_rework_8b34090_2026-10-19/REVIEW.md",
+      "sha256": "776339890ee26675dd590fc06d51626d41fea5332607aa27770d797dc98ff5ae"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr464_rework_8b34090_2026-10-19/SHA256SUMS",
+      "sha256": "8c6c2de6c08594c0c1721cb9480e43d6f527ac730d7455d0d3a4b55b2b98f959"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr464_rework_8b34090_2026-10-19/evidence/BUILDER_HANDOFF.md",
+      "sha256": "16f3567e493f025b4574d14d734b1d8f395d7f876f670a79ad56a202d7f7cf40"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr464_rework_8b34090_2026-10-19/evidence/authored_delta.patch",
+      "sha256": "f89a20b9cd4eb1acf6b1cb9fe4a30e9cac9f65214abc9437e3baf29c1c7d97bb"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr464_rework_8b34090_2026-10-19/evidence/backlog_changes.json",
+      "sha256": "cd88c5e0ac114b1d7c7ca2ee63052a1f24bd3f5565fba53b6a94b3696ddc0144"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr464_rework_8b34090_2026-10-19/evidence/brand_scan.log",
+      "sha256": "8085a7cce2b87d0b0227e9158cc79b1ab92ce7206015fc2ec32f54ba5a646cb1"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr464_rework_8b34090_2026-10-19/evidence/check_commands.json",
+      "sha256": "a2446ce73cd7aa8ffb310d608b6c3a257fa12b61df0e766ca95193ffcba95ac8"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr464_rework_8b34090_2026-10-19/evidence/decision_structure.json",
+      "sha256": "050bf2eaad0d3e4d0b52483904ff361ad7c30ff587118302eca8eb7fff8d58fe"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr464_rework_8b34090_2026-10-19/evidence/discount_probe.json",
+      "sha256": "32a293e7cc9b816dcd14f110dcabc7715b57adf999c1b722fd6e9e54cb16c12d"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr464_rework_8b34090_2026-10-19/evidence/discount_probe.py",
+      "sha256": "5a33f328c2de62a1edd75e73f591d75b49bdfd2529c469f12e4c2527b11eeb1c"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr464_rework_8b34090_2026-10-19/evidence/discount_probe_primary.json",
+      "sha256": "32a293e7cc9b816dcd14f110dcabc7715b57adf999c1b722fd6e9e54cb16c12d"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr464_rework_8b34090_2026-10-19/evidence/discount_review.md",
+      "sha256": "beadae8d52abeb392ae72c7dd516de0514b0ed4cacf9c0ee976a080c621ebcd1"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr464_rework_8b34090_2026-10-19/evidence/files.txt",
+      "sha256": "3db7b22895879e0c0b14890b8fe54fa5f91651726a4a94c3559b50095ba95455"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr464_rework_8b34090_2026-10-19/evidence/focused_backend.log",
+      "sha256": "928f2deaf52095734456d71072645a64dc78e8fee842562f2693f6da2938669a"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr464_rework_8b34090_2026-10-19/evidence/focused_backend.xml",
+      "sha256": "7f799ad17fe1f6e5e066f8d69c9a2d1fa2fa0ad8fb92bf002d36e800a6b0c1ec"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr464_rework_8b34090_2026-10-19/evidence/focused_backend_initial_missing_babel.log",
+      "sha256": "703b826efde6534e48722d3a905b6b50093696291dc9cc99cce2b0d537675bba"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr464_rework_8b34090_2026-10-19/evidence/focused_backend_initial_missing_babel.xml",
+      "sha256": "beade0082b4a1fbbe42f9b7358d44a94ded6de29f4b93e8567094a38cd625f94"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr464_rework_8b34090_2026-10-19/evidence/github_final.json",
+      "sha256": "74a8602a9c528dc35a31f5e4eaa8fee6ae845114580d8af25c9993c275cfcd8d"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr464_rework_8b34090_2026-10-19/evidence/identity_and_integrity.json",
+      "sha256": "fcf52786375629d47ee9bfff1eea82efd1ac5b415910fb2ff8ebd457b457226a"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr464_rework_8b34090_2026-10-19/evidence/main_final.txt",
+      "sha256": "08d40065695e9a100934047505208fdf288f3112316a70299927ab1aefb9f828"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr464_rework_8b34090_2026-10-19/evidence/records_consistency_probe.json",
+      "sha256": "b4338361a2b740de60b99088b7a4b4b5f237215e796c5da41ca1c7b4c03e0cd7"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr464_rework_8b34090_2026-10-19/evidence/records_review.md",
+      "sha256": "3d32abc111d8fb473e07c9d581e91dcde77ef03a07dcc0369a06deb6721c90cd"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr464_rework_8b34090_2026-10-19/evidence/required_checks_final.json",
+      "sha256": "9ef42662da2b08babbbc0f88d2db34732a0effc639d852c60390108d09fe13ee"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr464_rework_8b34090_2026-10-19/evidence/verification_summary.json",
+      "sha256": "6e9f9662230a5fc82962dcc44a5d54966ecd3f0372ff3f99a1941fc4683f668c"
+    }
+  ],
+  "runtime_and_tests_byte_unchanged": true,
+  "existing_evidence_byte_unchanged": true,
+  "earlier_review_archive_files_unchanged": 987,
+  "stored_rework_pack": {
+    "verified_checksums": 25,
+    "members": 26,
+    "all_resident_bytes_identical": true
+  },
+  "gate_fields_changed": [
+    "technical_review_status",
+    "founder_acceptance_status",
+    "evidence_reference"
+  ],
+  "register": {
+    "gates": 10,
+    "utf8_bom": true,
+    "crlf": true,
+    "backlog_tasks": 54,
+    "gate_membership": "complete"
+  },
+  "authored_whitespace": {
+    "exit_code": 0,
+    "output": ""
+  },
+  "captured_at_utc": "2026-10-19T14:23:54.757824+00:00"
+}

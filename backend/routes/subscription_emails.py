@@ -13,6 +13,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Request
 
 from core import audit
+from core import privileged_session
 from core.audit_route import AuditedRoute, remember_user
 from core.permissions import require, require_capability, require_platform_role
 from mailer import send as send_email, render as render_email
@@ -32,6 +33,7 @@ def build_router(*, db, get_current_user):
         # admin:access → {"admin"} is the narrowest existing admin gate per
         # core/permissions.py CAPABILITIES.
         require_platform_role(user, "super_admin", "platform_admin", "billing_admin")  # audit X3: platform-wide email pass
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         mailer_handle = {"send": send_email, "render": render_email}
         # P01-E (D-08, F-06-1): messaging. Intent acknowledged before any mail is
         # sent; the outcome row carries the pass stats and is linked by action_id.

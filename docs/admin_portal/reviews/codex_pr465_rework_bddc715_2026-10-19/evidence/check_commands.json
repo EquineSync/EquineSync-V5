@@ -1,0 +1,11 @@
+{
+  "source": "/tmp/equinesync-pr465-bddc715/source",
+  "head": "bddc7152bed8bed366f8c913bcb69f187ee8b1b2",
+  "backend_focused": "env -i PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/equinesync-pr465-bddc715 TMPDIR=/tmp PYTHONDONTWRITEBYTECODE=1 DB_NAME=equinesync_test_pr465_root MONGO_URL=mongodb://127.0.0.1:27017 APP_ENV=test SCHEDULER_ENABLED=false ENABLE_SCHEDULER=false DISABLE_EMAIL=true DISABLE_WEBHOOKS=true /Users/rianray/EquineSync-V5/.venv/bin/python -m pytest backend/tests/test_privileged_session_p01d.py backend/tests/test_admin_audit_durability_p01e.py backend/tests/test_service_register_and_stead.py backend/tests/test_admin_portal_route_lock_guard.py -m \"not live\" -q --junitxml=/tmp/equinesync-pr465-bddc715/review_pack/evidence/root_focused.xml",
+  "reset_fault_probe": "env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp/equinesync-pr465-bddc715 PYTHONDONTWRITEBYTECODE=1 /Users/rianray/EquineSync-V5/.venv/bin/python /tmp/equinesync-pr465-bddc715/review_pack/evidence/reset_failure_probe.py",
+  "auth_concurrency_probe": "/Users/rianray/EquineSync-V5/.venv/bin/python evidence/auth_recovery_race_probe.py",
+  "reset_full_app_probe": "/Users/rianray/EquineSync-V5/.venv/bin/python evidence/auth_reset_e2e_probe.py",
+  "frontend_and_routes": "Exact commands, dependencies and mocks in frontend_review.md and routes_review.md",
+  "integrity": "evidence/check_integrity.py; extracted Git source and checksums verified",
+  "ci": "Read-only gh run/job log and GitHub report artifact retrieval; no workflow rerun"
+}

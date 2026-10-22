@@ -129,7 +129,9 @@ def test_recovery_code_cas_refuses_epoch_change_before_update(route_fixture):
     db, client, _ = route_fixture
     db.users.rows[0]['mfa_recovery_hashes'] = [mfa.hash_recovery('synthetic-recovery')]
     def reset_now(name, query, update):
-        assert name == 'users' and 'mfa_recovery_hashes' in update['$set']
+        # The consumed code leaves by a whole-list CAS ($set) or by the P01-D atomic claim ($pull);
+        # either way the write is bound to the epoch snapshot read before it.
+        assert name == 'users' and ('mfa_recovery_hashes' in update.get('$set', {}) or 'mfa_recovery_hashes' in update.get('$pull', {}))
         db.users.rows[0].update({'session_version': 5, RESET_MARKER: 5})
     db.before_update = reset_now
     reply = client.post('/api/auth/mfa/verify', json={'challenge': challenge(), 'code': 'synthetic-recovery'})

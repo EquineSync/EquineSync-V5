@@ -1,0 +1,5 @@
+{
+  "database": "equinesync_test_pr465_root",
+  "rows_after_fixture_teardown": 0,
+  "absent_after_drop": true
+}

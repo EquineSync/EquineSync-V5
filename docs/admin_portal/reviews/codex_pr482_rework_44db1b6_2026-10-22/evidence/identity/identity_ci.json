@@ -1,0 +1,169 @@
+{
+  "captured_at": "2026-10-22T06:39:03.428104+00:00",
+  "records_head": "44db1b68b123351b40f7b5a012f9b01e75e2a263",
+  "records_parent": "314842eeaa7a92d60b8830b6de3047f4d1b8ccb8",
+  "records_tree": "1ba85b2ba9631ba7d5d55d023f04cc17a26405e1",
+  "current_main": "314842eeaa7a92d60b8830b6de3047f4d1b8ccb8",
+  "pr482": {
+    "autoMergeRequest": null,
+    "baseRefOid": "314842eeaa7a92d60b8830b6de3047f4d1b8ccb8",
+    "headRefOid": "44db1b68b123351b40f7b5a012f9b01e75e2a263",
+    "mergeStateStatus": "BLOCKED",
+    "reviewDecision": "REVIEW_REQUIRED",
+    "state": "OPEN",
+    "statusCheckRollup": [
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-22T06:22:49Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/39733433809/job/119673519908",
+        "name": "Backend suite is collectable",
+        "startedAt": "2026-10-22T06:21:33Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "0001-01-01T00:00:00Z",
+        "conclusion": "",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/39733433809/job/119673519926",
+        "name": "Backend known-failure non-regression gate",
+        "startedAt": "2026-10-22T06:21:33Z",
+        "status": "IN_PROGRESS",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-22T06:24:52Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/39733433809/job/119673519898",
+        "name": "Frontend component tests",
+        "startedAt": "2026-10-22T06:21:33Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-22T06:23:37Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/39733433809/job/119673519705",
+        "name": "Frontend build",
+        "startedAt": "2026-10-22T06:21:33Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "StatusContext",
+        "context": "Vercel",
+        "startedAt": "2026-10-22T06:22:36Z",
+        "state": "SUCCESS",
+        "targetUrl": "https://vercel.com/equine-sync/equine-sync-v5/AktHvZa7S1nrhCvdbYu2NA1JmEAe"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-22T06:22:37Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://vercel.com/github",
+        "name": "Vercel Preview Comments",
+        "startedAt": "2026-10-22T06:22:37Z",
+        "status": "COMPLETED",
+        "workflowName": ""
+      }
+    ]
+  },
+  "pr465": {
+    "baseRefOid": "cfeae7942fd773dbc9f1c0b2a4d61cf43eb1b94b",
+    "headRefOid": "7b6a42230d9bc1c05ed1455a0c2f44082ad6c4bb",
+    "mergeCommit": {
+      "oid": "314842eeaa7a92d60b8830b6de3047f4d1b8ccb8"
+    },
+    "mergedAt": "2026-10-22T06:20:06Z",
+    "state": "MERGED",
+    "statusCheckRollup": [
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-22T05:34:38Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/39728621066/job/119665823650",
+        "name": "Backend suite is collectable",
+        "startedAt": "2026-10-22T05:33:30Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-22T06:19:38Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/39728621066/job/119665822586",
+        "name": "Backend known-failure non-regression gate",
+        "startedAt": "2026-10-22T05:57:44Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-22T05:36:17Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/39728621066/job/119665824588",
+        "name": "Frontend component tests",
+        "startedAt": "2026-10-22T05:33:30Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-22T05:36:21Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/39728621066/job/119665824113",
+        "name": "Frontend build",
+        "startedAt": "2026-10-22T05:33:30Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "StatusContext",
+        "context": "Vercel",
+        "startedAt": "2026-10-22T05:33:45Z",
+        "state": "SUCCESS",
+        "targetUrl": "https://vercel.com/equine-sync/equine-sync-v5/HRWzkp9wLL3EiSKi2yPW2z4sibhG"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-22T05:33:46Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://vercel.com/github",
+        "name": "Vercel Preview Comments",
+        "startedAt": "2026-10-22T05:33:46Z",
+        "status": "COMPLETED",
+        "workflowName": ""
+      }
+    ]
+  },
+  "merge_identity": {
+    "approved_head": "d90c924c48faf093876d67dcb67953be921dcefe",
+    "merged_head": "7b6a42230d9bc1c05ed1455a0c2f44082ad6c4bb",
+    "squash": "314842eeaa7a92d60b8830b6de3047f4d1b8ccb8",
+    "squash_parent": "cfeae7942fd773dbc9f1c0b2a4d61cf43eb1b94b",
+    "tree": "38127ac9f36049b4c50e13c9ad4a97e484d036ce",
+    "diff_empty": true,
+    "p01d_path_overlap": [],
+    "inherited_files": [
+      "backend/core/account_lifecycle.py",
+      "backend/core/lesson_coverage_safety.py",
+      "backend/routes/backlog.py",
+      "backend/tests/test_account_lifecycle.py",
+      "backend/tests/test_lesson_completion_current_safety.py",
+      "backend/tests/test_owner_training_performance_projection.py",
+      "frontend/src/pages/Dashboard.jsx",
+      "frontend/src/pages/Dashboard.overviewCareIsolation.test.jsx",
+      "frontend/src/pages/HealthDocuments.expiryTruth.test.jsx",
+      "frontend/src/pages/HealthDocuments.jsx",
+      "frontend/src/pages/Login.jsx",
+      "frontend/src/pages/Login.recoveryRequest.test.jsx",
+      "frontend/src/pages/VerifyEmail.jsx",
+      "frontend/src/pages/VerifyEmail.resend.test.jsx"
+    ]
+  },
+  "runtime_diff_paths": [],
+  "note": "Post-merge tree and preservation verification only. This records review does not retroactively approve or reproduce the unreviewed integration testing."
+}

@@ -1,0 +1,310 @@
+diff --git a/backend/core/privileged_session.py b/backend/core/privileged_session.py
+index bbecb87..44565c3 100644
+--- a/backend/core/privileged_session.py
++++ b/backend/core/privileged_session.py
+@@ -476,11 +476,12 @@ async def record_step_up(db, user: Mapping[str, Any], now: Optional[datetime] =
+ 
+ 
+ async def step_up_landed(db, user: Mapping[str, Any], now: datetime) -> Optional[bool]:
+-    """Codex R-465-M02: after ``record_step_up`` raised, did its write persist?
++    """Codex R-465-M02: after ``record_step_up`` raised, was its write seen?
+     True: the open row carries exactly this stamp (the grant stands, whatever
+-    the acknowledgement said). False: it does not (confirmed non-grant).
+-    None: the read-back itself failed (unresolved: never treated as a
+-    non-grant)."""
++    the acknowledgement said). False: not observed at this instant, which is
++    NOT proof of a non-grant: a pending write can still land, and a later
++    step-up can have replaced the stamp (Codex delta review of 3a6fdd8).
++    None: the read-back itself failed. Only True decides anything."""
+     v = verdict_of(user) or {}
+     try:
+         row = await db[COLLECTION].find_one({"sid": v.get("sid"), "user_id": user["id"]},
+diff --git a/backend/routes/auth.py b/backend/routes/auth.py
+index 51097ae..3aab6f6 100644
+--- a/backend/routes/auth.py
++++ b/backend/routes/auth.py
+@@ -973,34 +973,35 @@ def build_router(db) -> APIRouter:
+         except Exception as exc:
+             if not used_recovery:
+                 raise
+-            # Codex R-465-M02: a single-use code was spent on this write, so the
+-            # code goes back only after a CONFIRMED non-grant. A write can land
+-            # before its acknowledgement is lost; the row is read back first.
++            # Codex R-465-M02 (and its delta review): a single-use code was spent
++            # on this write. It goes back only on an ACKNOWLEDGED non-grant: the
++            # refusal record_step_up raises itself (the gate refused before any
++            # write, or the acknowledged update matched no open row). Any other
++            # failure is an unknown outcome: the write may still land later, or
++            # may have landed and been superseded by a later step-up. The row is
++            # read back: a present stamp honours the grant; an absent or different
++            # stamp proves nothing, so the code stays spent and the answer says so.
++            if isinstance(exc, HTTPException):
++                restored = await mfa_core.restore_recovery(db.users, user["id"], code, **generation)
++                await audit.record(action="auth.mfa.step_up_failure", user=user, request=request, resource_type="session",
++                                   outcome="failure", status_code=exc.status_code,
++                                   metadata={"reason": "step_up_write_refused", "recovery_code_used": True, "recovery_code_restored": restored})
++                if not restored:
++                    raise HTTPException(exc.status_code, f"{exc.detail} (one recovery code was consumed and could not be restored)",
++                                        headers=exc.headers)
++                raise
+             landed = await privileged_session.step_up_landed(db, user, stamp)
+             if landed is True:
+                 await audit.record(action="auth.mfa.step_up", user=user, request=request, resource_type="session",
+                                    resource_id=user["id"], metadata={"recovery_code_used": True, "write_acknowledged": False,
+                                                                      "reconciled": "read_back"})
+                 return {"verified": True, **privileged_session.step_up_window(stamp), "recovery_code_used": True}
+-            if landed is None:
+-                await audit.record(action="auth.mfa.step_up_failure", user=user, request=request, resource_type="session",
+-                                   outcome="failure", status_code=503,
+-                                   metadata={"reason": "step_up_outcome_unknown", "recovery_code_used": True, "recovery_code_restored": False})
+-                raise HTTPException(503, "The step-up could not be confirmed and the recovery code may have been consumed; "
+-                                         "try the same code once more, then another code")
+-            # Confirmed: the row ended, or the write never landed. The code goes back.
+-            restored = await mfa_core.restore_recovery(db.users, user["id"], code, **generation)
+-            status = exc.status_code if isinstance(exc, HTTPException) else 503
+             await audit.record(action="auth.mfa.step_up_failure", user=user, request=request, resource_type="session",
+-                               outcome="failure", status_code=status,
+-                               metadata={"reason": "step_up_write_refused", "recovery_code_used": True, "recovery_code_restored": restored})
+-            if isinstance(exc, HTTPException):
+-                if not restored:
+-                    raise HTTPException(exc.status_code, f"{exc.detail} (one recovery code was consumed and could not be restored)",
+-                                        headers=exc.headers)
+-                raise
+-            raise HTTPException(503, "The step-up could not be recorded; try again"
+-                                     + ("" if restored else " (one recovery code was consumed and could not be restored)"))
++                               outcome="failure", status_code=503,
++                               metadata={"reason": "step_up_outcome_unknown", "recovery_code_used": True, "recovery_code_restored": False,
++                                         "read_back": "failed" if landed is None else "stamp_not_seen"})
++            raise HTTPException(503, "The step-up could not be confirmed and the recovery code may have been consumed; "
++                                     "try the same code once more, then another code")
+         await audit.record(action="auth.mfa.step_up", user=user, request=request, resource_type="session",
+                            resource_id=user["id"], metadata={"recovery_code_used": used_recovery})
+         return {"verified": True, **result, "recovery_code_used": used_recovery}
+diff --git a/backend/tests/test_privileged_session_p01d.py b/backend/tests/test_privileged_session_p01d.py
+index 5ee2bb3..0748957 100644
+--- a/backend/tests/test_privileged_session_p01d.py
++++ b/backend/tests/test_privileged_session_p01d.py
+@@ -1022,10 +1022,12 @@ def test_pd27_sms_proof_drain_and_the_sms_editor_alias_need_a_fresh_step_up(clie
+ 
+ 
+ # ---------------------------------------------------------------------------
+-# Codex R-465-M02: a recovery code spent on a step-up write goes back only
+-# after a CONFIRMED non-grant; one code never yields two usable proofs.
++# Codex R-465-M02 (and its delta review): a recovery code spent on a step-up
++# write goes back only on an ACKNOWLEDGED non-grant; a transport failure
++# followed by a negative read-back is an unknown outcome and keeps the code
++# spent, because the write may still land. One code never yields two proofs.
+ 
+-def test_pd28_an_unconfirmed_step_up_write_is_reconciled_before_a_code_is_restored(client, isolated_app_database, monkeypatch):
++def test_pd28_an_unconfirmed_step_up_write_keeps_the_code_spent_unless_the_refusal_was_acknowledged(client, isolated_app_database, monkeypatch):
+     db = isolated_app_database
+     email, secret, codes, sess = _platform_account(client, db)
+     me = db.users.find_one({"email": email})
+@@ -1036,10 +1038,19 @@ def test_pd28_an_unconfirmed_step_up_write_is_reconciled_before_a_code_is_restor
+     stale = {"$set": {"step_up_at": _iso(_now() - timedelta(minutes=11))}}
+     left = lambda: client.get("/api/auth/mfa", headers=h).json()["recovery_codes_left"]  # noqa: E731
+     real_record = ps.record_step_up
+-    # (1) The write lands, then its acknowledgement is lost: the grant stands, the code stays spent.
+-    db.privileged_sessions.update_one({"sid": sid}, stale)
+-    db.privileged_sessions.update_one({"sid": _sid(other["token"])}, stale)
++    unknown = {"action": "auth.mfa.step_up_failure", "metadata.reason": "step_up_outcome_unknown"}
++
++    def both_stale():
++        db.privileged_sessions.update_one({"sid": sid}, stale)
++        db.privileged_sessions.update_one({"sid": _sid(other["token"])}, stale)
++
++    def same_code_refused_on_b(code, expected_left):
++        r = client.post("/api/auth/mfa/step-up", headers=h2, json={"code": code})
++        assert r.status_code == 401, r.text
++        assert _row(db, other["token"])["step_up_at"] < _iso(_now() - timedelta(minutes=10)) and left() == expected_left
+     before = left()
++    # (1) The write lands, then its acknowledgement is lost: the grant stands, the code stays spent.
++    both_stale()
+ 
+     async def _landed_then_lost(d, u, now=None):
+         await real_record(d, u, now)
+@@ -1051,36 +1062,67 @@ def test_pd28_an_unconfirmed_step_up_write_is_reconciled_before_a_code_is_restor
+     assert left() == before - 1, "the code that bought a persisted step-up stays spent"
+     assert db.audit_log.find_one({"action": "auth.mfa.step_up", "metadata.reconciled": "read_back"})
+     monkeypatch.undo()
+-    # The same code on the other session: refused, nothing changes (one code, one proof).
+-    r = client.post("/api/auth/mfa/step-up", headers=h2, json={"code": codes[0]})
+-    assert r.status_code == 401, r.text
+-    assert _row(db, other["token"])["step_up_at"] < _iso(_now() - timedelta(minutes=10)) and left() == before - 1
+-    # (2) A confirmed non-write (the store raised before writing): the code goes back, 503 says try again.
+-    db.privileged_sessions.update_one({"sid": sid}, stale)
+-
+-    async def _never_wrote(d, u, now=None):
+-        raise RuntimeError("connection reset before the write")
+-    monkeypatch.setattr(ps, "record_step_up", _never_wrote)
++    same_code_refused_on_b(codes[0], before - 1)
++    # (2) A transport error with the write still pending: the read-back sees the old stamp, the code
++    #     is NOT restored (503 says it may be gone); the write then lands late and session A is
++    #     stepped up by it; the same code on session B is refused: one code, one proof.
++    both_stale()
++    late = {}
++
++    async def _pending(d, u, now=None):
++        late["stamp"] = now
++        raise RuntimeError("socket timed out; the write may still complete")
++    monkeypatch.setattr(ps, "record_step_up", _pending)
+     r = client.post("/api/auth/mfa/step-up", headers=h, json={"code": codes[1]})
+-    assert r.status_code == 503 and "try again" in r.json()["detail"], r.text
+-    assert left() == before - 1, "a confirmed non-grant gives the code back"
+-    assert _row(db, sess["token"])["step_up_at"] < _iso(_now() - timedelta(minutes=10))
++    assert r.status_code == 503 and "may have been consumed" in r.json()["detail"], r.text
++    assert left() == before - 2, "a negative read-back is not proof of a non-grant"
++    assert db.audit_log.find_one({**unknown, "metadata.read_back": "stamp_not_seen"})
+     monkeypatch.undo()
+-    # (3) An unresolved read-back: the code is NOT restored, the answer says it may be gone, the outcome is audited.
+-    db.privileged_sessions.update_one({"sid": sid}, stale)
+-    monkeypatch.setattr(ps, "record_step_up", _never_wrote)
++    db.privileged_sessions.update_one({"sid": sid, "revoked_at": None}, {"$set": {"step_up_at": ps._iso(late["stamp"])}})  # the late completion
++    assert _row(db, sess["token"])["step_up_at"] >= _iso(_now() - timedelta(seconds=5)), "session A now holds the grant"
++    same_code_refused_on_b(codes[1], before - 2)
++    # (3) The write landed and a later step-up replaced its stamp before the read-back: a different
++    #     stamp is not a non-grant either; the code stays spent.
++    both_stale()
++
++    async def _landed_then_superseded(d, u, now=None):
++        await real_record(d, u, now)
++        db.privileged_sessions.update_one({"sid": sid}, {"$set": {"step_up_at": _iso(_now() + timedelta(seconds=2))}})
++        raise RuntimeError("acknowledgement lost")
++    monkeypatch.setattr(ps, "record_step_up", _landed_then_superseded)
++    r = client.post("/api/auth/mfa/step-up", headers=h, json={"code": codes[2]})
++    assert r.status_code == 503 and "may have been consumed" in r.json()["detail"], r.text
++    assert left() == before - 3
++    monkeypatch.undo()
++    same_code_refused_on_b(codes[2], before - 3)
++    # (4) The read-back itself fails: the same answer, audited as a failed read-back.
++    both_stale()
++    monkeypatch.setattr(ps, "record_step_up", _pending)
+ 
+     async def _unresolved(d, u, now):
+         return None
+     monkeypatch.setattr(ps, "step_up_landed", _unresolved)
+-    r = client.post("/api/auth/mfa/step-up", headers=h, json={"code": codes[1]})
++    r = client.post("/api/auth/mfa/step-up", headers=h, json={"code": codes[3]})
+     assert r.status_code == 503 and "may have been consumed" in r.json()["detail"], r.text
+-    assert left() == before - 2, "an unknown outcome never restores the code"
+-    assert db.audit_log.find_one({"action": "auth.mfa.step_up_failure", "metadata.reason": "step_up_outcome_unknown"})
++    assert left() == before - 4
++    assert db.audit_log.find_one({**unknown, "metadata.read_back": "failed"})
+     monkeypatch.undo()
+-    # The real step-up still works with the next code, and the row ended between verdict and write still restores (PD-21).
+-    r = client.post("/api/auth/mfa/step-up", headers=h, json={"code": codes[2]})
+-    assert r.status_code == 200 and left() == before - 3, r.text
++    # (5) An ACKNOWLEDGED refusal (the row ended between the verdict and the write: the update
++    #     matched no open row) is the one case that gives the code back; PD-21 proves it too.
++    both_stale()
++
++    async def _ends_first(d, u, now=None):
++        db.privileged_sessions.update_one({"sid": sid}, {"$set": {"revoked_at": _iso(_now()), "revoked_reason": "race"}})
++        return await real_record(d, u, now)
++    monkeypatch.setattr(ps, "record_step_up", _ends_first)
++    r = client.post("/api/auth/mfa/step-up", headers=h, json={"code": codes[4]})
++    assert r.status_code == 403 and _code(r) == "no_session", r.text
++    monkeypatch.undo()
++    db.privileged_sessions.update_one({"sid": sid}, {"$set": {"revoked_at": None, "revoked_reason": None}})
++    assert left() == before - 4, "the acknowledged refusal cost no code"
++    # The next code still works.
++    r = client.post("/api/auth/mfa/step-up", headers=h, json={"code": codes[4]})
++    assert r.status_code == 200 and left() == before - 5, r.text
+ 
+ 
+ # ---------------------------------------------------------------------------
+diff --git a/docs/admin_portal/APG-00_FIXTURES.md b/docs/admin_portal/APG-00_FIXTURES.md
+index f468103..cf021ab 100644
+--- a/docs/admin_portal/APG-00_FIXTURES.md
++++ b/docs/admin_portal/APG-00_FIXTURES.md
+@@ -149,7 +149,7 @@ One active writer. Each packet has its own branch and worktree, review session a
+ | **P01-A** | ADM-002 | Assist reads users through an explicit allowlist projection; no `USER_SECRET_FIELDS` sentinel at any depth in account/horse/facility views or logs | APG-00 PASSED (or D-07 early start) | small / high (secrets) |
+ | P01-B | ADM-004 | Tickets from every intake path appear once on the right account; legacy fields mapped | APG-00 | small / medium |
+ | P01-C | ADM-003 (part 1) | `AdminLogin` completes the MFA challenge; `?redirect=` honoured; tests | APG-00 | small / high |
+-| P01-D | ADM-003 (part 2) | Server-side: the privileged session (enrolment and proof on this sign-in, no remembered-device bypass, 30 min / 12 h expiry, 10-minute step-up, protected recovery) under D-03 as accepted. **BUILT 19 Oct 2026**: `PACKET_P01-D_ADM-003.md`; Codex REWORK R-465-01..08 (review of bddc715) applied 19 Oct; substitute reviews 20 Oct (D-24); rebased onto `main` `91bb1a2` and merged `4556228` / `894b2b5` 21 Oct; Codex REWORK R-465-M01..M03 (review of 50ceec4) applied 21 Oct; re-review pending | P01-C, D-03 | medium / high |
++| P01-D | ADM-003 (part 2) | Server-side: the privileged session (enrolment and proof on this sign-in, no remembered-device bypass, 30 min / 12 h expiry, 10-minute step-up, protected recovery) under D-03 as accepted. **BUILT 19 Oct 2026**: `PACKET_P01-D_ADM-003.md`; Codex REWORK R-465-01..08 (review of bddc715) applied 19 Oct; substitute reviews 20 Oct (D-24); rebased onto `main` `91bb1a2` and merged `4556228` / `894b2b5` 21 Oct; Codex REWORK R-465-M01..M03 (review of 50ceec4) applied 21 Oct; delta REWORK (M02 narrowed, review of 3a6fdd8) applied 21 Oct; delta re-review pending | P01-C, D-03 | medium / high |
+ | P01-E | ADM-005 | Durable audit policy for privileged reads/actions; dunning tick and email-pass audited; denials audited | P01-A, D-08 | medium / high |
+ | P01-F | ADM-008 | One normalised recurring-value contract shared by both surfaces (`core/recurring_revenue.py`); `plan_tier_code` mapping; fixture totals from section 2. **BUILT 19 Oct 2026** under D-06 (amended) and D-01 / D-01c: `PACKET_P01-F_ADM-008.md`; Codex APPROVED `9c7a108`, merged `5bccfb6`, **Founder accepted 19 Oct (D-23)** | ADM-007, D-06, D-01, D-01c | medium / money |
+ | P01-G | ADM-009 | Failed queries show unavailable/partial; configured is distinct from observed in integrations | ADM-001 | medium / medium |
+diff --git a/docs/admin_portal/HANDOFF.md b/docs/admin_portal/HANDOFF.md
+index e9b02d7..457df4b 100644
+--- a/docs/admin_portal/HANDOFF.md
++++ b/docs/admin_portal/HANDOFF.md
+@@ -89,7 +89,7 @@ Present (13): Dashboard, Users, Platform Roles, Facilities, Horses, Subscription
+ 
+ ## Next actions
+ 
+-1. **Codex:** review the **P01-D** rework head on #465 (`PACKET_P01-D_ADM-003.md`, section "Codex R-465 rework": the named step-up inventory `core/privileged_session.STEP_UP_ACTIONS` with the central check in `enforce`, the notifications platform branch, the atomic recovery claim `core/mfa.claim_recovery`, the durable resumable reset `backend/scripts/reset_platform_mfa.py` with the session barrier, the real re-authentication in the admin shell and login page, the exposed header and sign-in state, the replacement flow on `MfaCard`; PD-19 … PD-24 and the integration test; the R-465 rework pack stored under `reviews/codex_pr465_rework_bddc715_2026-10-19/`, 53/53 checksums from the resident copy); auto-merge stays off until that review and GitHub approval. **20 Oct:** Codex was unavailable, so on the Founder's instruction the Claude Code harness review ran on `3ce5645` as a substitute (ten findings HR-1 … HR-10 in the packet; nine fixed on the branch, HR-10 declined with reason); the substitution is recorded as **D-24** in `APG_DECISION_LOG.md` (head `3ce5645` reviewed, fixes at `724f978`; second round: two fresh-context review agents on the HR delta, findings AR-1 … AR-9 in the packet, fixes on the current head; a Codex review of the then-current head supersedes it if Codex returns before merge; merging on the substitute review plus green CI is a separate Founder acceptance step). Merged before it: #464 → `65b550e` (tree identical to `91da197`); #461 → `5bccfb6`; #458 → `1639dfb`; #457 → `f2e898f`; #420 → `d77dac9`. **21 Oct:** `main` took two Codex test repairs under the G3 named-writer amendment (#477 → `088c134`, the P01-F resync clock pinned to the fixture; #479 → `91bb1a2`, composing #478, the barn-fee audit capture made router-local; CI green); #465 was rebased onto `91bb1a2`, its 20 Oct real-clock workaround for the PR-RS test removed, and the Codex pack stored under `reviews/codex_ci_repairs_20261021/`; the rebased head needs its own review (Codex, else under D-24) and fresh CI; auto-merge stays off. Later on 21 Oct `main` took Codex's #462 (`4556228`: one session epoch fencing password resets, refresh proofs and MFA challenges) in the same auth code; #465 merged it with both intents kept (packet, "Merge of `main` `4556228`"), the P01-D atomic recovery claim now also bound to the epoch snapshot; the merged head needs review and fresh CI. **Codex reviewed `50ceec4` on 21 Oct: REWORK R-465-M01 … M03** (three notification entry points outside `/api/admin` without the step-up; a recovery code restored after an unacknowledged step-up write that had landed; MfaCard's cancelled step-up continuation) plus notes N-465-M01 … M03; all applied the same day on the branch (packet, "Codex REWORK R-465-M01 … M03"; pack stored under `reviews/codex_pr465_rework_50ceec4_2026-10-21/`); `main` `894b2b5` (#466) merged; the new head awaits Codex's re-review; auto-merge stays off.
++1. **Codex:** review the **P01-D** rework head on #465 (`PACKET_P01-D_ADM-003.md`, section "Codex R-465 rework": the named step-up inventory `core/privileged_session.STEP_UP_ACTIONS` with the central check in `enforce`, the notifications platform branch, the atomic recovery claim `core/mfa.claim_recovery`, the durable resumable reset `backend/scripts/reset_platform_mfa.py` with the session barrier, the real re-authentication in the admin shell and login page, the exposed header and sign-in state, the replacement flow on `MfaCard`; PD-19 … PD-24 and the integration test; the R-465 rework pack stored under `reviews/codex_pr465_rework_bddc715_2026-10-19/`, 53/53 checksums from the resident copy); auto-merge stays off until that review and GitHub approval. **20 Oct:** Codex was unavailable, so on the Founder's instruction the Claude Code harness review ran on `3ce5645` as a substitute (ten findings HR-1 … HR-10 in the packet; nine fixed on the branch, HR-10 declined with reason); the substitution is recorded as **D-24** in `APG_DECISION_LOG.md` (head `3ce5645` reviewed, fixes at `724f978`; second round: two fresh-context review agents on the HR delta, findings AR-1 … AR-9 in the packet, fixes on the current head; a Codex review of the then-current head supersedes it if Codex returns before merge; merging on the substitute review plus green CI is a separate Founder acceptance step). Merged before it: #464 → `65b550e` (tree identical to `91da197`); #461 → `5bccfb6`; #458 → `1639dfb`; #457 → `f2e898f`; #420 → `d77dac9`. **21 Oct:** `main` took two Codex test repairs under the G3 named-writer amendment (#477 → `088c134`, the P01-F resync clock pinned to the fixture; #479 → `91bb1a2`, composing #478, the barn-fee audit capture made router-local; CI green); #465 was rebased onto `91bb1a2`, its 20 Oct real-clock workaround for the PR-RS test removed, and the Codex pack stored under `reviews/codex_ci_repairs_20261021/`; the rebased head needs its own review (Codex, else under D-24) and fresh CI; auto-merge stays off. Later on 21 Oct `main` took Codex's #462 (`4556228`: one session epoch fencing password resets, refresh proofs and MFA challenges) in the same auth code; #465 merged it with both intents kept (packet, "Merge of `main` `4556228`"), the P01-D atomic recovery claim now also bound to the epoch snapshot; the merged head needs review and fresh CI. **Codex reviewed `50ceec4` on 21 Oct: REWORK R-465-M01 … M03** (three notification entry points outside `/api/admin` without the step-up; a recovery code restored after an unacknowledged step-up write that had landed; MfaCard's cancelled step-up continuation) plus notes N-465-M01 … M03; all applied the same day on the branch (packet, "Codex REWORK R-465-M01 … M03"; pack stored under `reviews/codex_pr465_rework_50ceec4_2026-10-21/`); `main` `894b2b5` (#466) merged. **Codex's delta review of `3a6fdd8`** found M01, M03 and the notes resolved and narrowed M02 to one case (a negative read-back is not a confirmed non-grant); fixed the same day (the code is restored only on the acknowledged refusal; PD-28 rewritten with the delayed-write and superseded-stamp regressions; delta pack under `reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/`); the new head awaits Codex's delta review; auto-merge stays off.
+ 2. **Founder:** P01-E and P01-F are accepted (D-22 / D-23, 19 Oct). D-09 is resolved (Monday to Sunday 8 am–7 pm Central; urgent within 2 hours, non-urgent within 24 hours; Founder-only, no backup named). The out-of-hours clocking was supplied later on 19 Oct (urgent: within 2 hours of 8 am; non-urgent: during the following business day), so D-09 has no outstanding input. D-08b (19 Oct) decided the guardian protective-create / withdrawal policy and assigned the five outside-router routes to packets P01-E3 … P01-E6. P01-E part 1 is accepted (D-22; ADM-005 still in progress) and P01-F / ADM-008 is complete within D-23's scope; ADM-003 part 2 and ADM-005 remain before APG-01 closes. Any future test needing the operator's role is a separate decision per D-16.
+ 3. **Claude Code:** D-08, D-06 and D-03 were accepted with amendments on 15 Oct and D-01 / D-01b / D-01c / D-02 / D-04 / D-05 / D-14 and the D-08a addendum on 18 Oct (rows above; implementation authority only). Build in the Founder's accepted order, now extended with the two packets those decisions position: **P01-F** (ADM-008; **merged `5bccfb6` and accepted 19 Oct, D-23**) → **P01-D** (ADM-003 part 2, D-03; **built 19 Oct; Codex REWORK R-465-01..08 applied the same day, new head under review**) → **P01-E2** (ADM-005 part 2: the 77 approved audit classes implemented in `core/audit_policy.py` with the required evidence; **entry requirement: the 77 routes' permission notes reconciled into the D-02 / D-05 permission matrix as a records step, reviewed by Codex before P01-E2 starts**) → **P01-H** (runtime enforcement of that matrix: D-02 / D-04 / D-05); each on a fresh branch from `main`, auto-merge off until Codex reviews the resulting head. P03-GRANT (ADM-053) and the population field packet (ADM-054) are planned under their gates. The five outside-router routes are assigned (D-08b, 19 Oct): **P01-E3** provider-invoices run, **P01-E4** Pulse visibility policy, **P01-E5** trainer-package resync, **P01-E6** guardian restriction create + withdraw — packet files `PACKET_P01-E3…E6_ADM-005-outside.md`, scheduled through their stated prerequisites (E3 and E5 after P01-D and P01-H; E4 needs the merged P01-E core; E6 needs that plus a demonstrated durable atomic commit on the supported Mongo topology) and never ahead of the accepted order; packet ids identify scope, not order.
+ 4. **Decisions still open:** later delegations under D-04 (none recorded). D-09 is fully resolved. Every other proposed decision, including the guardian policy (D-08b) and the outside-router packet mapping, is recorded in `APG_DECISION_LOG.md` section A2.
+diff --git a/docs/admin_portal/PACKET_P01-D_ADM-003.md b/docs/admin_portal/PACKET_P01-D_ADM-003.md
+index d3eee9a..233be2b 100644
+--- a/docs/admin_portal/PACKET_P01-D_ADM-003.md
++++ b/docs/admin_portal/PACKET_P01-D_ADM-003.md
+@@ -608,12 +608,31 @@ Codex REWORK R-465-M01 … M03 (review of the merged head 50ceec4, 21 Oct
+     any exception after a code was spent, reads the session row back
+     (privileged_session.step_up_landed): the stamp is there and the row open
+     → the grant stands, the code stays spent, audited auth.mfa.step_up with
+-    write_acknowledged false / reconciled read_back, 200; the stamp is not
+-    there (row ended, or the write never landed) → confirmed non-grant, the
+-    code goes back, the refusal's own status or 503 "try again"; the read-back
+-    itself fails → nothing restored, 503 "may have been consumed", audited
+-    step_up_outcome_unknown. PD-28 covers the three cases and proves one code
+-    never steps up two sessions (the second use answers 401 with no change).
++    write_acknowledged false / reconciled read_back, 200. [Corrected by the
++    delta review, below: an absent or different stamp is NOT a confirmed
++    non-grant.]
++  R-465-M02 delta (Codex delta review of 3a6fdd8, 21 Oct; pack under
++    reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/, 31/31) FIXED: the
++    first fix restored the code when the read-back did not see the stamp,
++    but one negative read proves nothing: a write whose acknowledgement was
++    lost can still land afterwards (PyMongo: a NetworkTimeout leaves the
++    outcome unknown), and a later step-up can have replaced the stamp of one
++    that did land. Now the code goes back only on an ACKNOWLEDGED non-grant,
++    the HTTPException record_step_up raises itself (the gate refused before
++    any write, or the acknowledged update matched no open row). Every other
++    failure after the claim is an unknown outcome: the row is read back and a
++    present stamp honours the grant (200, audited); an absent or different
++    stamp, or a failed read-back, keeps the code spent and answers 503 "may
++    have been consumed", audited step_up_outcome_unknown with read_back
++    stamp_not_seen / failed. PD-28 rewritten: (1) landed then lost
++    acknowledgement → 200, spent, refused on a second session; (2) transport
++    error with the write pending → 503, not restored, the late write then
++    lands and session A holds the grant while the same code on session B is
++    refused; (3) landed then superseded stamp → 503, not restored, refused
++    on B; (4) read-back failed → 503, not restored; (5) the acknowledged
++    refusal (row ended before the write) gives the code back (PD-21 too);
++    the next code still works. The runbook wording from N-465-M01 already
++    describes this outcome.
+   N-465-M01 FIXED: PLATFORM_MFA_RECOVERY_RUNBOOK.md no longer promises that a
+     code tried during an error "is still usable": it may have been consumed;
+     try it once more, then the next code, and count it as spent.
+diff --git a/docs/admin_portal/evidence/P01-D/P01-D_BUILD_RECORD_2026-10-19.md b/docs/admin_portal/evidence/P01-D/P01-D_BUILD_RECORD_2026-10-19.md
+index ca9455b..c3be428 100644
+--- a/docs/admin_portal/evidence/P01-D/P01-D_BUILD_RECORD_2026-10-19.md
++++ b/docs/admin_portal/evidence/P01-D/P01-D_BUILD_RECORD_2026-10-19.md
+@@ -71,10 +71,14 @@ GitHub reported conflicts after `main` took Codex's #462, which fences password
+ 
+ ## Codex REWORK R-465-M01 … M03 (review of `50ceec4`, 21 Oct 2026)
+ 
+-Codex reviewed the merged head and returned REWORK (pack under `reviews/codex_pr465_rework_50ceec4_2026-10-21/`, 19/19 checksums from the resident copy; its only secret-shaped strings are local test fixture values). Fixed on this head (detail in the packet): **M01** the SMS proof-send, the global drain and the SMS editor alias are on the step-up inventory (41 routes) and their handlers call `enforce_step_up` before the first await (PD-27, PD-18 / PD-19 extended); **M02** a recovery code spent on a step-up write goes back only after a confirmed non-grant: the route reads the row back and honours a landed write, restores on a confirmed non-write, and keeps the code spent with a 503 that says so when the read-back fails (PD-28); **M03** MfaCard's step-up continuation is invalidated by "Not now", the enrolment "Cancel" and unmount (two MfaCard tests); **N-M01** runbook wording; **N-M02** reset-script clock docstring; **N-M03** the archived `ci_backend_report.zip` is excluded by `.gitignore` and retained in the delivered Codex pack (recorded). `main` `894b2b5` (#466) merged without conflicts.
++Codex reviewed the merged head and returned REWORK (pack under `reviews/codex_pr465_rework_50ceec4_2026-10-21/`, 19/19 checksums from the resident copy; its only secret-shaped strings are local test fixture values). Fixed on this head (detail in the packet): **M01** the SMS proof-send, the global drain and the SMS editor alias are on the step-up inventory (41 routes) and their handlers call `enforce_step_up` before the first await (PD-27, PD-18 / PD-19 extended); **M02** a recovery code spent on a step-up write goes back only after a confirmed non-grant: the route reads the row back and honours a landed write, and keeps the code spent with a 503 that says so otherwise (PD-28; the first version of this fix restored on a negative read-back, corrected the same day by the delta review, next section); **M03** MfaCard's step-up continuation is invalidated by "Not now", the enrolment "Cancel" and unmount (two MfaCard tests); **N-M01** runbook wording; **N-M02** reset-script clock docstring; **N-M03** the archived `ci_backend_report.zip` is excluded by `.gitignore` and retained in the delivered Codex pack (recorded). `main` `894b2b5` (#466) merged without conflicts.
+ 
+ Runs on this head (local, standalone Mongo): `test_privileged_session_p01d.py` **29 cases** with the SMS, notification-editor, identity, reset-session, password-reset, custody, lifecycle and specimen suites **173 passed, 23 skipped** (live-only); the five other notification suites **22 passed**; frontend admin pages + MfaCard + Account **20 suites, 161 passed**; `CI=true npm run build` compiled (third-party source-map notices only); brand spelling and whitespace guards clean.
+ 
++## Codex delta review of `3a6fdd8` (21 Oct 2026): R-465-M02 narrowed and closed
++
++Codex found M01, M03 and the three notes resolved and one case of M02 still open: a negative read-back after a transport error was treated as a confirmed non-grant and restored the code, although the pending write can land afterwards (or a later step-up can have replaced a landed stamp). Fixed: the code is restored only on the acknowledged refusal `record_step_up` raises itself; every other failure after the claim is an unknown outcome (a present stamp on read-back still honours the grant; otherwise 503 "may have been consumed", audited `step_up_outcome_unknown` with `read_back` stamp_not_seen / failed). PD-28 rewritten with the delayed-completion and superseded-stamp regressions: one code never grants two usable proofs. The delta pack is stored under `reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/` (31/31 checksums from the resident copy). Runs: `test_privileged_session_p01d.py` (29 cases) with identity, reset-session, password-reset, SMS and notification-editor suites **127 passed, 7 skipped**; brand and whitespace guards clean.
++
+ ## What this is not
+ 
+ Not Founder acceptance of P01-D, not ADM-003 completion, not APG-01 closure, not a permission-policy change (D-02 / D-05), not a staging capture, not a production promotion or any live action. No production account was touched; the operator script was run only against the local test database (through the real application and through its own Motor client, with injected storage failures).
+diff --git a/docs/admin_portal/evidence/P01-D/SHA256SUMS.txt b/docs/admin_portal/evidence/P01-D/SHA256SUMS.txt
+index e3491d2..a41bf72 100644
+--- a/docs/admin_portal/evidence/P01-D/SHA256SUMS.txt
++++ b/docs/admin_portal/evidence/P01-D/SHA256SUMS.txt
+@@ -1 +1 @@
+-8396d4e6476f2fef441f3484f25e7891506c4003393c55c735bb688f1442783a  P01-D_BUILD_RECORD_2026-10-19.md
++1e8659ea1526da7e2766b01241b5a6b6abdd5c1f05abe64799a975dba8509bd5  P01-D_BUILD_RECORD_2026-10-19.md

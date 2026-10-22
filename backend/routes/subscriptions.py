@@ -34,6 +34,7 @@ from core.stripe_client import (
 )
 from core.account_context import standalone_owner_membership_from_user
 from core.entitlements import normalize_plan_code
+from core import privileged_session
 from core.permissions import has_capability, has_platform_role, require
 from core.store_subscriptions import (
     SubscriptionSourceConflict,
@@ -668,6 +669,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             is_live_session
             and stripe_env_flag_enabled("STRIPE_LIVE_FOUNDER_CHECKOUT_PROOF_ENABLED")
             and has_platform_role(user, *_BILLING_PLATFORM_ROLES)
+            and privileged_session.ok(user)  # P01-D (D-03)
         )
 
         # Mutating endpoint — barn row may need to be created so we can

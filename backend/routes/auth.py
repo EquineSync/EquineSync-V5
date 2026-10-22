@@ -55,6 +55,7 @@ from core.tenancy import PRIMARY_BARN_ID, find_barn_doc, resolve_barn_id, facili
 from core import barn_joining
 from core.dunning import dunning_status_for
 from core import audit
+from core import privileged_session
 from core.minor_safety import account_creation_decision, minor_status_from_birthdate
 from core import signup_requirements as signup_rules
 from core import signup_profile_types as profile_types
@@ -120,7 +121,8 @@ def verify_pwd(p: str, h: str) -> bool:
         return False
 
 
-def create_token(user_id: str, role: str, barn_id: Optional[str] = None, session_version: int = 0) -> str:
+def create_token(user_id: str, role: str, barn_id: Optional[str] = None, session_version: int = 0,
+                 session_claims: Optional[dict] = None) -> str:
     now = datetime.now(timezone.utc)
     payload = {
         "sub": user_id,
@@ -132,6 +134,11 @@ def create_token(user_id: str, role: str, barn_id: Optional[str] = None, session
         # tokens on their next request, not at expiry.
         SESSION_VERSION_CLAIM: epoch(session_version),
     }
+    # P01-D (D-03): the sign-in session's identity and factors (sid, amr,
+    # auth_time); a refresh carries them forward unchanged.
+    for key in ("sid", "amr", "auth_time"):
+        if session_claims and session_claims.get(key) is not None:
+            payload[key] = session_claims[key]
     # Phase 4A: forward-compat barn_id claim (never used for authorization).
     if barn_id is not None:
         payload["barn_id"] = barn_id
@@ -190,6 +197,12 @@ def make_current_user_dependency(db):
         # G1 WS-E (ES-FEAT-IDENTITY-012): capabilities delegated to this user right now.
         from core.delegation import active_delegated_capabilities
         user["delegated_capabilities"] = await active_delegated_capabilities(db, user)
+        # P01-D (D-03): the same privileged-session verdict core.auth attaches,
+        # so /auth/* (step-up, factor replacement, /auth/me) sees this sign-in's state.
+        if privileged_session.holds_platform_role(user):
+            user[privileged_session.VERDICT_KEY] = await privileged_session.evaluate(
+                db, user, payload, request.url.path if request is not None else None,
+                method=request.method if request is not None else None)
         return user
     return _get
 
@@ -480,10 +493,14 @@ def build_router(db) -> APIRouter:
                 resp["dev_verification_token"] = raw_verify
             return resp
 
-        source_epoch = _session_epoch(user)
-        token = create_token(user["id"], user["role"], resolve_barn_id(user), session_version=source_epoch)
+        # P01-D (D-03): a sign-up is a password-established session.
         ua, ip = await client_meta(request)
-        refresh = await issue_refresh_token(db, user["id"], session_version=source_epoch, user_agent=ua, ip=ip)
+        source_epoch = _session_epoch(user)
+        claims = await privileged_session.open_session(db, user, amr=["pwd"], user_agent=ua, ip=ip)
+        token = create_token(user["id"], user["role"], resolve_barn_id(user),
+                             session_version=source_epoch, session_claims=claims)
+        refresh = await issue_refresh_token(db, user["id"], session_version=source_epoch, user_agent=ua, ip=ip,
+                                            session_claims=claims)
         resp = {
             "token": token,
             "refresh_token": refresh,
@@ -694,10 +711,14 @@ def build_router(db) -> APIRouter:
                 resp["dev_verification_token"] = raw_verify
             return resp
 
-        source_epoch = _session_epoch(user)
-        token = create_token(user["id"], user["role"], resolve_barn_id(user), session_version=source_epoch)
+        # P01-D (D-03): a sign-up is a password-established session.
         ua, ip = await client_meta(request)
-        refresh = await issue_refresh_token(db, user["id"], session_version=source_epoch, user_agent=ua, ip=ip)
+        source_epoch = _session_epoch(user)
+        claims = await privileged_session.open_session(db, user, amr=["pwd"], user_agent=ua, ip=ip)
+        token = create_token(user["id"], user["role"], resolve_barn_id(user),
+                             session_version=source_epoch, session_claims=claims)
+        refresh = await issue_refresh_token(db, user["id"], session_version=source_epoch, user_agent=ua, ip=ip,
+                                            session_claims=claims)
         await audit.record(
             action="auth.marketplace_signup", user=user, request=request,
             resource_type="user", resource_id=user["id"],
@@ -772,13 +793,20 @@ def build_router(db) -> APIRouter:
             )
         # G1 WS-E (ES-FEAT-IDENTITY-004): a second factor, when the account has one.
         if user.get("mfa_enabled"):
-            if body.device_token and await _trusted_device_ok(user, body.device_token):
+            # P01-D (D-03 (2)): a remembered device never substitutes for the
+            # second factor on a platform-role account, whichever sign-in page
+            # sent it; the device token is ignored and the challenge issued.
+            if body.device_token and not privileged_session.holds_platform_role(user) \
+                    and await _trusted_device_ok(user, body.device_token):
                 await audit.record(action="auth.login.mfa_trusted_device", user=user, request=request, resource_type="session", resource_id=user["id"])
-                return await _issue_session(user, request, ua, ip)
+                return await _issue_session(user, request, ua, ip, amr=["pwd", "device"])
+            if body.device_token and privileged_session.holds_platform_role(user):
+                await audit.record(action="auth.login.mfa_device_ignored", user=user, request=request, resource_type="session",
+                                   resource_id=user["id"], metadata={"reason": "platform_role_requires_second_factor"})
             challenge = pyjwt.encode({"sub": user["id"], "purpose": "mfa", SESSION_VERSION_CLAIM: _session_epoch(user), "jti": uuid.uuid4().hex, "exp": datetime.now(timezone.utc) + timedelta(minutes=5)}, JWT_SECRET, algorithm=JWT_ALG)
             await audit.record(action="auth.login.mfa_required", user=user, request=request, resource_type="session", resource_id=user["id"])
             return {"mfa_required": True, "challenge": challenge, "expires_in_seconds": 300}
-        return await _issue_session(user, request, ua, ip)
+        return await _issue_session(user, request, ua, ip, amr=["pwd"])
 
     async def _trusted_device_ok(user, device_token: str) -> bool:
         """A device token skips the second factor when it verifies, names this
@@ -815,14 +843,27 @@ def build_router(db) -> APIRouter:
             raise HTTPException(401, "Sign in again")
         return pyjwt.encode({"sub": user["id"], "purpose": "mfa_device", SESSION_VERSION_CLAIM: user_epoch(user), "jti": jti, "iat": now, "exp": exp}, JWT_SECRET, algorithm=JWT_ALG)
 
-    async def _issue_session(user, request: Request, ua, ip):
+    async def _issue_session(user, request: Request, ua, ip, *, amr):
+        # P01-D (D-03): the sign-in session is opened once, with the factors it
+        # used; the access token and the refresh token both carry its claims
+        # and the account's session epoch (#462).
         source_epoch = _session_epoch(user)
-        token = create_token(user["id"], user["role"], resolve_barn_id(user), session_version=source_epoch)
-        refresh = await issue_refresh_token(db, user["id"], session_version=source_epoch, user_agent=ua, ip=ip)
+        claims = await privileged_session.open_session(db, user, amr=amr, user_agent=ua, ip=ip)
+        token = create_token(user["id"], user["role"], resolve_barn_id(user),
+                             session_version=source_epoch, session_claims=claims)
+        refresh = await issue_refresh_token(db, user["id"], session_version=source_epoch, user_agent=ua, ip=ip,
+                                            session_claims=claims)
         await audit.record(
             action="auth.login.success", user=user, request=request,
-            resource_type="session", resource_id=user["id"],
+            resource_type="session", resource_id=user["id"], metadata={"amr": list(amr), "sid": claims["sid"][:8]},
         )
+        user = dict(user)
+        if privileged_session.holds_platform_role(user):
+            # R-465-06: the sign-in response reports the new session's state the
+            # same way /auth/me does, so the admin shell needs no reload to learn
+            # that enrolment is required or that the session is proven. Derived
+            # from what was just written; no re-read of the row.
+            user["privileged_session"] = privileged_session.state_at_sign_in(user, claims)
         return {
             "token": token,
             "refresh_token": refresh,
@@ -858,15 +899,18 @@ def build_router(db) -> APIRouter:
         ok = mfa_core.verify_totp(user.get("mfa_secret") or "", code)
         used_recovery = False
         if not ok:
-            remaining = mfa_core.consume_recovery(user.get("mfa_recovery_hashes") or [], code)
-            if remaining is not None:
-                ok, used_recovery = True, True
-                changed = await db.users.update_one(
-                    {"id": user["id"], **epoch_query(user), "mfa_enabled": True,
-                     "mfa_recovery_hashes": user.get("mfa_recovery_hashes") or []},
-                    {"$set": {"mfa_recovery_hashes": remaining}})
-                if changed.matched_count != 1:
-                    raise HTTPException(401, "Sign in again")
+            # R-465-03: one atomic, acknowledged removal; a code consumed by a
+            # concurrent sign-in or step-up is refused here, never restored.
+            # #462: the removal is also bound to the epoch snapshot this
+            # challenge was proven against, so a reset in between refuses it.
+            try:
+                used_recovery = ok = await mfa_core.claim_recovery(
+                    db.users, user["id"], code, enrolled_at=user.get("mfa_enrolled_at"), secret=user.get("mfa_secret"),
+                    bind=epoch_query(user))
+            except mfa_core.RecoveryClaimUnknown:
+                await audit.record(action="auth.mfa.failure", user=user, request=request, resource_type="session",
+                                   outcome="failure", status_code=503, metadata={"reason": "recovery_claim_unknown"})
+                raise HTTPException(503, "Could not verify the code right now; try again")
         if not ok:
             await db.mfa_attempts.update_one(attempts_key, {"$inc": {"count": 1}}, upsert=True)
             await audit.record(action="auth.mfa.failure", user=user, request=request, resource_type="session", outcome="failure", status_code=401)
@@ -874,12 +918,93 @@ def build_router(db) -> APIRouter:
         await db.mfa_attempts.delete_many({"user_id": user["id"]})
         await audit.record(action="auth.mfa.success", user=user, request=request, resource_type="session", resource_id=user["id"],
                            metadata={"recovery_code_used": used_recovery, "recovery_codes_left": len(user.get("mfa_recovery_hashes") or []) - (1 if used_recovery else 0)})
-        out = await _issue_session(user, request, ua, ip)
+        try:
+            out = await _issue_session(user, request, ua, ip, amr=["pwd", "recovery" if used_recovery else "otp"])
+        except Exception:
+            if used_recovery:  # the session could not be issued: the single-use code goes back
+                restored = await mfa_core.restore_recovery(db.users, user["id"], code, enrolled_at=user.get("mfa_enrolled_at"),
+                                                           secret=user.get("mfa_secret"))
+                await audit.record(action="auth.mfa.failure", user=user, request=request, resource_type="session",
+                                   outcome="failure", status_code=500,
+                                   metadata={"reason": "session_issue_failed", "recovery_code_used": True, "recovery_code_restored": restored})
+            raise
         out["recovery_code_used"] = used_recovery
-        if body.remember_device:
+        # P01-D (D-03 (2)): a platform-role account is never remembered.
+        if body.remember_device and not privileged_session.holds_platform_role(user):
             out["device_token"] = await _remember_device(user, ua, ip)
             out["device_token_days"] = mfa_core.TRUSTED_DEVICE_DAYS
         return out
+
+    @router.post("/auth/mfa/step-up", dependencies=[Depends(auth_rate_limiter)])
+    async def mfa_step_up(body: MfaCodeBody, request: Request, user=Depends(get_current_user)):
+        """P01-D (D-03 (4)): re-verify the second factor for the current
+        privileged session. Bound to this user and this session (``sid``);
+        good for ten minutes; sensitive and critical actions require it. A
+        recovery code counts, and is consumed."""
+        from core import mfa as mfa_core
+        privileged_session.enforce(user)
+        row = await db.users.find_one({"id": user["id"]}, {"_id": 0, "mfa_enabled": 1, "mfa_secret": 1,
+                                                           "mfa_recovery_hashes": 1, "mfa_enrolled_at": 1})
+        if not row or not row.get("mfa_enabled"):
+            raise HTTPException(409, "The second factor is not on")
+        code = (body.code or "").strip()
+        used_recovery = False
+        ok = mfa_core.verify_totp(row.get("mfa_secret") or "", code)
+        generation = {"enrolled_at": row.get("mfa_enrolled_at"), "secret": row.get("mfa_secret")}
+        if not ok:
+            # The session row must still be live before a single-use code is spent
+            # on it (a refusal after the claim would cost the code for nothing).
+            await privileged_session.require_live_row(db, user)
+            # R-465-03: the same atomic claim the sign-in uses, bound to the
+            # factor generation this request read; an unknown outcome grants nothing.
+            try:
+                used_recovery = ok = await mfa_core.claim_recovery(db.users, user["id"], code, **generation)
+            except mfa_core.RecoveryClaimUnknown:
+                await audit.record(action="auth.mfa.step_up_failure", user=user, request=request, resource_type="session",
+                                   outcome="failure", status_code=503, metadata={"reason": "recovery_claim_unknown"})
+                raise HTTPException(503, "Could not verify the code right now; try again")
+        if not ok:
+            await audit.record(action="auth.mfa.step_up_failure", user=user, request=request, resource_type="session",
+                               outcome="failure", status_code=401)
+            raise HTTPException(401, "That code did not match")
+        stamp = datetime.now(timezone.utc)
+        try:
+            result = await privileged_session.record_step_up(db, user, now=stamp)
+        except Exception as exc:
+            if not used_recovery:
+                raise
+            # Codex R-465-M02 (and its delta review): a single-use code was spent
+            # on this write. It goes back only on an ACKNOWLEDGED non-grant: the
+            # refusal record_step_up raises itself (the gate refused before any
+            # write, or the acknowledged update matched no open row). Any other
+            # failure is an unknown outcome: the write may still land later, or
+            # may have landed and been superseded by a later step-up. The row is
+            # read back: a present stamp honours the grant; an absent or different
+            # stamp proves nothing, so the code stays spent and the answer says so.
+            if isinstance(exc, HTTPException):
+                restored = await mfa_core.restore_recovery(db.users, user["id"], code, **generation)
+                await audit.record(action="auth.mfa.step_up_failure", user=user, request=request, resource_type="session",
+                                   outcome="failure", status_code=exc.status_code,
+                                   metadata={"reason": "step_up_write_refused", "recovery_code_used": True, "recovery_code_restored": restored})
+                if not restored:
+                    raise HTTPException(exc.status_code, f"{exc.detail} (one recovery code was consumed and could not be restored)",
+                                        headers=exc.headers)
+                raise
+            landed = await privileged_session.step_up_landed(db, user, stamp)
+            if landed is True:
+                await audit.record(action="auth.mfa.step_up", user=user, request=request, resource_type="session",
+                                   resource_id=user["id"], metadata={"recovery_code_used": True, "write_acknowledged": False,
+                                                                     "reconciled": "read_back"})
+                return {"verified": True, **privileged_session.step_up_window(stamp), "recovery_code_used": True}
+            await audit.record(action="auth.mfa.step_up_failure", user=user, request=request, resource_type="session",
+                               outcome="failure", status_code=503,
+                               metadata={"reason": "step_up_outcome_unknown", "recovery_code_used": True, "recovery_code_restored": False,
+                                         "read_back": "failed" if landed is None else "stamp_not_seen"})
+            raise HTTPException(503, "The step-up could not be confirmed and the recovery code may have been consumed; "
+                                     "try the same code once more, then another code")
+        await audit.record(action="auth.mfa.step_up", user=user, request=request, resource_type="session",
+                           resource_id=user["id"], metadata={"recovery_code_used": used_recovery})
+        return {"verified": True, **result, "recovery_code_used": used_recovery}
 
     @router.get("/auth/mfa")
     async def mfa_status(user=Depends(get_current_user)):
@@ -888,8 +1013,13 @@ def build_router(db) -> APIRouter:
 
     @router.post("/auth/mfa/enroll")
     async def mfa_enroll(request: Request, user=Depends(get_current_user)):
-        """Start enrolment: a fresh secret the app scans; nothing changes until confirmed."""
+        """Start enrolment: a fresh secret the app scans; nothing changes until confirmed.
+        P01-D (D-03 (5)): replacing an existing factor on a platform-role
+        account is protected like portal access (privileged session plus
+        step-up); first enrolment stays open to the signed-in account."""
         from core import mfa as mfa_core
+        if user.get("mfa_enabled") and privileged_session.holds_platform_role(user):
+            privileged_session.enforce_step_up(user)
         secret = mfa_core.generate_secret()
         await db.users.update_one({"id": user["id"]}, {"$set": {"mfa_pending_secret": secret}})
         uri = mfa_core.otpauth_uri(user.get("email") or user["id"], secret)
@@ -905,27 +1035,54 @@ def build_router(db) -> APIRouter:
             raise HTTPException(409, "Start enrolment first")
         if not mfa_core.verify_totp(secret, body.code):
             raise HTTPException(422, "That code did not match; check the app and try again")
+        if user.get("mfa_enabled") and privileged_session.holds_platform_role(user):
+            privileged_session.enforce_step_up(user)  # P01-D (D-03 (5)): replacement is protected
         plain, hashes = mfa_core.new_recovery_codes()
         now = datetime.now(timezone.utc).isoformat()
+        replacement = bool(user.get("mfa_enabled"))
         await db.users.update_one({"id": user["id"]}, {"$set": {"mfa_enabled": True, "mfa_secret": secret, "mfa_recovery_hashes": hashes, "mfa_enrolled_at": now, "mfa_trusted_devices": []},
                                                        "$unset": {"mfa_pending_secret": ""}})
-        await audit.record(action="auth.mfa.enabled", user=user, request=request, resource_type="user", resource_id=user["id"])
-        return {"enabled": True, "recovery_codes": plain}
+        ended = {}
+        if replacement and privileged_session.holds_platform_role(user):
+            # D-03 (5): a session proven with the old factor must not outlive it. The
+            # replacing session moves to the new generation; every other session and
+            # every other refresh token of the account ends now.
+            ended = await privileged_session.factor_replaced(db, user, now)
+        await audit.record(action="auth.mfa.enabled", user=user, request=request, resource_type="user", resource_id=user["id"],
+                           metadata={"replacement": replacement, "platform_role": privileged_session.holds_platform_role(user), **ended})
+        # P01-D: the session that enrolled did not complete MFA at sign-in; a
+        # platform-role holder reaches the portal after signing in again.
+        return {"enabled": True, "recovery_codes": plain,
+                "sign_in_again": privileged_session.holds_platform_role(user) and not privileged_session.ok(user)}
 
     @router.post("/auth/mfa/disable")
     async def mfa_disable(body: MfaCodeBody, request: Request, user=Depends(get_current_user)):
         """Turning it off takes a current code (or a recovery code), then every other session ends."""
         from core import mfa as mfa_core
-        row = await db.users.find_one({"id": user["id"]}, {"_id": 0, "mfa_enabled": 1, "mfa_secret": 1, "mfa_recovery_hashes": 1})
+        row = await db.users.find_one({"id": user["id"]}, {"_id": 0, "mfa_enabled": 1, "mfa_secret": 1,
+                                                           "mfa_recovery_hashes": 1, "mfa_enrolled_at": 1})
         if not row or not row.get("mfa_enabled"):
             raise HTTPException(409, "The second factor is not on")
+        if privileged_session.holds_platform_role(user):
+            privileged_session.enforce_step_up(user)  # P01-D (D-03 (5)): protected like portal access
         code = (body.code or "").strip()
-        if not (mfa_core.verify_totp(row.get("mfa_secret") or "", code) or mfa_core.consume_recovery(row.get("mfa_recovery_hashes") or [], code) is not None):
+        ok = mfa_core.verify_totp(row.get("mfa_secret") or "", code)
+        if not ok:
+            try:  # R-465-03: a recovery code is claimed atomically here too
+                ok = await mfa_core.claim_recovery(db.users, user["id"], code, enrolled_at=row.get("mfa_enrolled_at"),
+                                                   secret=row.get("mfa_secret"))
+            except mfa_core.RecoveryClaimUnknown:
+                await audit.record(action="auth.mfa.disable_failure", user=user, request=request, resource_type="user",
+                                   outcome="failure", status_code=503, metadata={"reason": "recovery_claim_unknown"})
+                raise HTTPException(503, "Could not verify the code right now; try again")
+        if not ok:
             raise HTTPException(422, "That code did not match")
         await db.users.update_one({"id": user["id"]}, {"$set": {"mfa_enabled": False}, "$unset": {"mfa_secret": "", "mfa_recovery_hashes": "", "mfa_pending_secret": "", "mfa_trusted_devices": ""},
                                                        "$inc": {"session_version": 1}})
         await revoke_all_user_refresh_tokens(db, user["id"])
-        await audit.record(action="auth.mfa.disabled", user=user, request=request, resource_type="user", resource_id=user["id"])
+        await privileged_session.revoke_all(db, user["id"], "mfa_disabled")
+        await audit.record(action="auth.mfa.disabled", user=user, request=request, resource_type="user", resource_id=user["id"],
+                           metadata={"platform_role": privileged_session.holds_platform_role(user)})
         return {"enabled": False}
 
     @router.post("/auth/refresh", dependencies=[Depends(auth_rate_limiter)])
@@ -947,9 +1104,16 @@ def build_router(db) -> APIRouter:
             )
             raise HTTPException(401, "Session unavailable")
         await revoke_refresh_token(db, body.refresh_token)
-        token = create_token(user["id"], user["role"], resolve_barn_id(user), session_version=source_epoch)
+        # P01-D (D-03 (3)): a refresh re-issues the same session: the claims
+        # (sid, amr, auth_time) are carried forward, the absolute clock is not
+        # restarted and nothing counts as activity. The epoch is the one the
+        # consumed proof authenticated (#462), never a later one.
+        claims = old.get("session_claims") or None
+        token = create_token(user["id"], user["role"], resolve_barn_id(user),
+                             session_version=source_epoch, session_claims=claims)
         ua, ip = await client_meta(request)
-        new_refresh = await issue_refresh_token(db, user["id"], session_version=source_epoch, user_agent=ua, ip=ip)
+        new_refresh = await issue_refresh_token(db, user["id"], session_version=source_epoch, user_agent=ua, ip=ip,
+                                                session_claims=claims)
         await db.refresh_tokens.update_one(
             {"id": old["id"]}, {"$set": {"rotated_to": new_refresh[:8] + "…"}},
         )
@@ -970,6 +1134,10 @@ def build_router(db) -> APIRouter:
             await revoke_refresh_token(db, body.refresh_token)
         except Exception:
             logger.exception("logout: refresh revoke failed")
+        # P01-D (D-03): signing out ends this privileged session at once.
+        verdict = privileged_session.verdict_of(user)
+        if verdict and verdict.get("sid"):
+            await privileged_session.revoke(db, verdict["sid"], "logout")
         await audit.record(
             action="auth.logout", user=user, request=request,
             resource_type="session", resource_id=user["id"],
@@ -983,6 +1151,7 @@ def build_router(db) -> APIRouter:
         # every device, is refused by both JWT dependencies from the next
         # request on (auth_security.session_revoked).
         await db.users.update_one({"id": user["id"]}, {"$inc": {"session_version": 1}, "$set": {"mfa_trusted_devices": []}})
+        await privileged_session.revoke_all(db, user["id"], "logout_all")  # P01-D
         await audit.record(
             action="auth.logout_all", user=user, request=request,
             resource_type="session", resource_id=user["id"],
@@ -1005,6 +1174,12 @@ def build_router(db) -> APIRouter:
         # a generic {"stage", "restricted"} so the frontend can render a
         # staged dunning banner without exposing subscription internals.
         user["dunning_status"] = await dunning_status_for(db, user)
+        # P01-D (D-03): the admin shell learns the state of this sign-in's
+        # privileged session (a verdict code, never the secret or the row;
+        # the raw verdict itself is a secret field and is stripped).
+        verdict = privileged_session.verdict_of(user)
+        if verdict is not None:
+            user["privileged_session"] = privileged_session.public_state(verdict)
         return await user_safe_with_context(db, user)
 
     # ---------------- password reset ----------------

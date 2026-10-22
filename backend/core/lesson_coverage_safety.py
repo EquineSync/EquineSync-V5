@@ -145,9 +145,49 @@ def package_hold(purchase):
         ids.append(event['id'])
     return len(ids)!=len(set(ids))
 
+def _safety_hold(unavailable=False):
+    # Operational admission never publishes the stop reason or subject details.
+    return {
+        'code': 'lesson_safety_status_unavailable' if unavailable else 'lesson_safety_stop',
+        'message': ('Current lesson safety checks are unavailable. Refresh status before recording completion.'
+                    if unavailable else 'Completion not recorded — a current safety stop requires authorized review.'),
+        'effect': 'not_recorded',
+    }
+
+async def _current_safety(db, user, subjects, session=None):
+    """Check committed subject state; this does not fence new stop insertion.
+
+    Completion supplies its transaction session and already-authorized subject
+    records. Stop raise/lift writers do not yet join the subject revision fence.
+    """
+    if not subjects or any(not row or not row.get('id') for row in subjects):
+        return _safety_hold(unavailable=True)
+    for row in subjects:
+        suitability = row.get('suitability_status')
+        if suitability is not None and not isinstance(suitability, str):
+            return _safety_hold(unavailable=True)
+        if row.get('safety_stop_active') is True or (suitability or '').strip().lower() in {'blocked', 'not_suitable', 'safety_stop'}:
+            return _safety_hold()
+    stops = getattr(db, 'safety_stops', None)
+    if stops is None:
+        return _safety_hold(unavailable=True)
+    stop = await stops.find_one(barn_filter(user, {
+        'subject_id': {'$in': [row['id'] for row in subjects]},
+        'status': {'$in': ['active', 'hard_stop']},
+    }), {'_id': 0, 'id': 1}, session=session)
+    return _safety_hold() if stop is not None else None
+
 async def status(db,user,lesson):
     if lesson.get('completed') or lesson.get('cancelled') or lesson.get('status')=='cancelled': return None
     if parties_review(lesson): return {'code':'lesson_parties_review_required','message':'Completion not recorded — the substituted lesson parties and coverage need review.','effect':'not_recorded'}
+    try:
+        subjects = [await db.riders.find_one(barn_filter(user, {'id': lesson.get('rider_id')}), {'_id': 0})]
+        if lesson.get('horse_id'):
+            subjects.append(await db.horses.find_one(barn_filter(user, {'id': lesson['horse_id']}), {'_id': 0}))
+        safety = await _current_safety(db, user, subjects)
+        if safety: return safety
+    except PyMongoError:
+        return _safety_hold(unavailable=True)
     try:
         purchase=await purchase_for(db,user,lesson)
         if purchase:
@@ -258,7 +298,14 @@ async def bind_authority(db,user,lesson,session):
         raise HTTPException(409,'The current participant is unavailable')
     if rider.get('student_profile_id'):
         await one('student_profiles',barn_filter(user,{'id':rider['student_profile_id']}))
-    if lesson.get('horse_id'): await one('horses',barn_filter(user,{'id':lesson['horse_id']}))
+    subjects = [rider]
+    if lesson.get('horse_id'):
+        subjects.append(await one('horses',barn_filter(user,{'id':lesson['horse_id']})))
+    # Undo binds the same authority for an already delivered lesson. A newly
+    # raised stop must not prevent correcting that delivery or restoring credit.
+    if not lesson.get('completed'):
+        safety = await _current_safety(db, user, subjects, session)
+        if safety: raise HTTPException(409, safety)
     for collection,row in rows:
         changed=await db[collection].update_one({'_id':row['_id']},{'$inc':{'lesson_completion_authority_revision':1}},session=session)
         if changed.matched_count!=1: raise HTTPException(409,'Current lesson authority changed')

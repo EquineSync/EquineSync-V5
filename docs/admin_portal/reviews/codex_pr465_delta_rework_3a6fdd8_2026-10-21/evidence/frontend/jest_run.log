@@ -1,0 +1,14 @@
+PASS frontend/src/components/MfaCard.test.jsx
+PASS frontend/src/pages/admin/AdminLogin.test.jsx
+PASS frontend/src/pages/Login.return.test.jsx
+PASS frontend/src/pages/admin/AdminReauth.integration.test.jsx
+PASS frontend/src/pages/admin/AdminLayout.privilegedSession.test.jsx
+PASS frontend/src/pages/Login.mfa.test.jsx
+PASS ../evidence/frontend/cancel_replay_fixed.test.jsx
+
+Test Suites: 7 passed, 7 total
+Tests:       97 passed, 97 total
+Snapshots:   0 total
+Time:        3.817 s
+Ran all test suites within paths "frontend/src/components/MfaCard.test.jsx", "frontend/src/pages/admin/AdminLogin.test.jsx", "frontend/src/pages/admin/AdminLayout.privilegedSession.test.jsx", "frontend/src/pages/admin/AdminReauth.integration.test.jsx", "frontend/src/pages/Login.mfa.test.jsx", "frontend/src/pages/Login.return.test.jsx", "/private/tmp/equinesync-pr465-3a6fdd8/evidence/frontend/cancel_replay_fixed.test.jsx".
+Test results written to: ../evidence/frontend/jest_results.json

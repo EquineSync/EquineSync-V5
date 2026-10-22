@@ -6,6 +6,7 @@ from core import audit
 from routes.admin_portal import build_router
 from core.editor_commands import COLLECTION
 from test_onboarding_recovery_commands import run_db
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 async def app_for(db,user):
     async def current():return user
@@ -20,7 +21,7 @@ def test_facility_profile_receipt_scope_stale_source_and_barn_admin_denial(_requ
     async def noop(**kwargs):pass
     monkeypatch.setattr(audit,'record',noop)
     async def check(db):
-        user={'id':'operator','barn_id':'own','role':'admin','platform_role':'super_admin'}
+        user={'id':'operator','barn_id':'own','role':'admin','platform_role':'super_admin','_privileged_session':proven_verdict()}
         await db.users.insert_one(dict(user));await db.barns.insert_one({'id':'target','name':'Before','status':'active','stripe_customer_id':'private-provider-reference'})
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=await app_for(db,user)),base_url='http://test') as c:
             v=await src(c,'admin_facility_editor','target');b=cmd('target',{'name':'After','notes':'Private operator note'},v)
@@ -39,7 +40,7 @@ def test_support_note_is_single_effect_and_never_enters_receipt_or_audit(_requir
     async def audit_record(**kwargs):calls.append(kwargs)
     monkeypatch.setattr(audit,'record',audit_record)
     async def check(db):
-        user={'id':'support','barn_id':'own','platform_role':'support_admin'};await db.users.insert_one(dict(user))
+        user={'id':'support','barn_id':'own','platform_role':'support_admin','_privileged_session':proven_verdict()};await db.users.insert_one(dict(user))
         oid=ObjectId();await db.support_tickets.insert_one({'_id':oid,'id':'ticket','status':'new','internal_notes':[]})
         subject='st_'+str(oid)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=await app_for(db,user)),base_url='http://test') as c:
@@ -48,7 +49,7 @@ def test_support_note_is_single_effect_and_never_enters_receipt_or_audit(_requir
             await c.post('/editor-commands/admin_support_editor/notes',json=b)
             assert len((await db.support_tickets.find_one({'id':'ticket'}))['internal_notes'])==1
             assert 'Private ticket note' not in str(await db[COLLECTION].find_one({})) and 'Private ticket note' not in str([x.get('metadata') for x in calls])
-            await db.users.update_one({'id':'support'},{'$set':{'platform_role':'billing_admin'}})
+            await db.users.update_one({'id':'support'},{'$set':{'platform_role':'billing_admin','_privileged_session':proven_verdict()}})
             assert (await c.get('/editor-commands/admin_support_editor/notes/admin-command')).status_code==403
     run_db(check)
 
@@ -57,7 +58,7 @@ def test_actual_admin_write_rejects_racing_new_field(_require_mongo,monkeypatch)
     async def noop(**kwargs):pass
     monkeypatch.setattr(audit,'record',noop)
     async def check(db):
-        user={'id':'operator','barn_id':'own','platform_role':'super_admin'};await db.users.insert_one(dict(user));await db.barns.insert_one({'id':'target','name':'Before'})
+        user={'id':'operator','barn_id':'own','platform_role':'super_admin','_privileged_session':proven_verdict()};await db.users.insert_one(dict(user));await db.barns.insert_one({'id':'target','name':'Before'})
         class Collection:
             def __getattr__(self,k):return getattr(db.barns,k)
             async def update_one(self,q,u,*a,**kw):
@@ -78,7 +79,7 @@ def test_invalid_admin_input_has_no_claim_and_review_contains_only_allowed_field
     async def noop(**kwargs):pass
     monkeypatch.setattr(audit,'record',noop)
     async def check(db):
-        user={'id':'operator','barn_id':'own','platform_role':'super_admin'}
+        user={'id':'operator','barn_id':'own','platform_role':'super_admin','_privileged_session':proven_verdict()}
         await db.users.insert_one(dict(user));await db.barns.insert_one({'id':'target','name':'Before','status':'active','stripe_customer_id':'secret-reference'})
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=await app_for(db,user)),base_url='http://test') as c:
             v=await src(c,'admin_facility_editor','target')
@@ -96,7 +97,7 @@ def test_admin_lost_receipt_recovers_atomic_effect_without_duplicate_note(_requi
     async def noop(**kwargs):pass
     monkeypatch.setattr(audit,'record',noop)
     async def check(db):
-        user={'id':'support','barn_id':'own','platform_role':'support_admin'};await db.users.insert_one(dict(user))
+        user={'id':'support','barn_id':'own','platform_role':'support_admin','_privileged_session':proven_verdict()};await db.users.insert_one(dict(user))
         oid=ObjectId();subject='st_'+str(oid)
         await db.support_tickets.insert_one({'_id':oid,'id':'ticket','status':'new','internal_notes':[]})
         class BrokenReceipt:
@@ -134,7 +135,7 @@ def test_admin_noop_has_exact_proof_even_if_final_receipt_is_lost(_require_mongo
     async def noop(**kwargs):pass
     monkeypatch.setattr(audit,'record',noop)
     async def check(db):
-        user={'id':'operator','barn_id':'own','platform_role':'super_admin'}
+        user={'id':'operator','barn_id':'own','platform_role':'super_admin','_privileged_session':proven_verdict()}
         await db.users.insert_many([dict(user),{'id':'target','barn_id':'own','role_status':'active','account_status':'active'}])
         class BrokenReceipt:
             def __getattr__(self,k):return getattr(db[COLLECTION],k)

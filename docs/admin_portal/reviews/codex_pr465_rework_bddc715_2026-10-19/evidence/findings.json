@@ -1,0 +1,70 @@
+{
+  "head": "bddc7152bed8bed366f8c913bcb69f187ee8b1b2",
+  "verdict": "REWORK",
+  "findings": [
+    {
+      "id": "R-465-01",
+      "priority": 1,
+      "title": "Sensitive-action step-up inventory incomplete",
+      "file": "backend/routes/service_provider_payments.py",
+      "start": 736,
+      "end": 738
+    },
+    {
+      "id": "R-465-02",
+      "priority": 2,
+      "title": "Mounted top-level platform gate omitted",
+      "file": "backend/tests/test_privileged_session_p01d.py",
+      "start": 567,
+      "end": 568
+    },
+    {
+      "id": "R-465-03",
+      "priority": 1,
+      "title": "Recovery code consumption is not atomic",
+      "file": "backend/routes/auth.py",
+      "start": 899,
+      "end": 902
+    },
+    {
+      "id": "R-465-04",
+      "priority": 1,
+      "title": "Partial reset permits old-session privilege restoration",
+      "file": "scripts/reset_platform_mfa.py",
+      "start": 95,
+      "end": 109
+    },
+    {
+      "id": "R-465-05",
+      "priority": 1,
+      "title": "Sign-in-again flow loops into the refused session",
+      "file": "frontend/src/pages/admin/AdminLayout.jsx",
+      "start": 90,
+      "end": 91
+    },
+    {
+      "id": "R-465-06",
+      "priority": 2,
+      "title": "CORS hides the session verdict from browser code",
+      "file": "frontend/src/pages/admin/AdminLayout.jsx",
+      "start": 59,
+      "end": 63
+    },
+    {
+      "id": "R-465-07",
+      "priority": 2,
+      "title": "Documented reset module cannot be launched",
+      "file": "docs/admin_portal/PLATFORM_MFA_RECOVERY_RUNBOOK.md",
+      "start": 26,
+      "end": 29
+    },
+    {
+      "id": "R-465-08",
+      "priority": 2,
+      "title": "Recovery replacement instructions lack a UI action",
+      "file": "docs/admin_portal/PLATFORM_MFA_RECOVERY_RUNBOOK.md",
+      "start": 15,
+      "end": 15
+    }
+  ]
+}

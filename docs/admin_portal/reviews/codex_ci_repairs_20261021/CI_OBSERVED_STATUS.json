@@ -1,0 +1,63 @@
+{
+  "captured_at": "2026-10-21T13:52:24.984105+00:00",
+  "runs": [
+    {
+      "lease": "CI-CLOCK-01",
+      "run": 39610046712,
+      "head": "045fea2cf8798a12058a50b920b9630504f234ab",
+      "status": "in_progress",
+      "conclusion": "",
+      "jobs": [
+        {
+          "name": "Backend suite is collectable",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Frontend build",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Frontend component tests",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Backend known-failure non-regression gate",
+          "status": "in_progress",
+          "conclusion": ""
+        }
+      ]
+    },
+    {
+      "lease": "CI-ADMIN-AUDIT-01",
+      "run": 39610154120,
+      "head": "37505118a9ff5f75ae371958cf7556226c41ba5d",
+      "status": "in_progress",
+      "conclusion": "",
+      "jobs": [
+        {
+          "name": "Frontend component tests",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Backend suite is collectable",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Backend known-failure non-regression gate",
+          "status": "in_progress",
+          "conclusion": ""
+        },
+        {
+          "name": "Frontend build",
+          "status": "completed",
+          "conclusion": "success"
+        }
+      ]
+    }
+  ]
+}

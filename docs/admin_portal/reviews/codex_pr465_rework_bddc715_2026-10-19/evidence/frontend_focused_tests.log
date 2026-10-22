@@ -1,0 +1,15 @@
+
+> frontend@0.1.0 test
+> craco test --watchAll=false --ci --runInBand --runTestsByPath src/pages/admin/AdminLayout.privilegedSession.test.jsx src/pages/admin/AdminLogin.test.jsx src/components/MfaCard.test.jsx src/context/AuthContext.resume.test.jsx src/context/AuthContext.deviceToken.test.jsx
+
+PASS src/context/AuthContext.resume.test.jsx
+PASS src/pages/admin/AdminLogin.test.jsx
+PASS src/pages/admin/AdminLayout.privilegedSession.test.jsx
+PASS src/context/AuthContext.deviceToken.test.jsx
+PASS src/components/MfaCard.test.jsx
+
+Test Suites: 5 passed, 5 total
+Tests:       69 passed, 69 total
+Snapshots:   0 total
+Time:        3.807 s
+Ran all test suites within paths "src/pages/admin/AdminLayout.privilegedSession.test.jsx", "src/pages/admin/AdminLogin.test.jsx", "src/components/MfaCard.test.jsx", "src/context/AuthContext.resume.test.jsx", "src/context/AuthContext.deviceToken.test.jsx".

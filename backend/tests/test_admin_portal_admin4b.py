@@ -37,6 +37,8 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 import pytest
+
+from privileged_session_support import establish_privileged_session  # noqa: E402  (P01-D)
 import requests
 from pymongo import MongoClient
 from dotenv import load_dotenv
@@ -92,6 +94,9 @@ def _promote(db, user_id: str, platform_role: str) -> None:
 def _admin_session(db, plat_role: str = "platform_admin") -> Dict[str, Any]:
     s = _signup()
     _promote(db, s["user"]["id"], plat_role)
+    # P01-D (D-03): a platform role reaches the portal only on a privileged
+    # session (MFA enrolled and proven on this sign-in); establish one.
+    s["token"] = establish_privileged_session(db, s["user"]["id"])
     return s
 
 
@@ -947,6 +952,9 @@ def test_r1c_unknown_platform_role_does_not_bypass_facility_gate(db):
             {"id": member["user"]["id"]},
             {"$set": {"platform_role": "support_admin"}},
         )
+        # P01-D (D-03): the bypass also needs a privileged session (MFA proven on
+        # this sign-in); the role alone no longer bypasses the gate.
+        member["token"] = establish_privileged_session(db, member["user"]["id"])
         rg = requests.get(f"{API}/horses",
                           headers=_bearer(member), timeout=10)
         assert rg.status_code != 403, (

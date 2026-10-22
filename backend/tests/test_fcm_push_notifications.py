@@ -18,6 +18,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 ROOT = Path(__file__).resolve().parents[2]
 BACKEND = ROOT / "backend"
@@ -238,7 +239,7 @@ def test_the_proof_route_dispatches_fcm_tokens_through_the_transport_and_records
 
     # A7: the founder is a horse_owner by barn role and super_admin by platform
     # role; the platform role may fire the proof to its own registered device.
-    founder = _client(db, {"id": "u-founder", "role": "horse_owner", "platform_role": "super_admin", "barn_id": "barn-1"})
+    founder = _client(db, {"id": "u-founder", "role": "horse_owner", "platform_role": "super_admin", "_privileged_session": proven_verdict(), "barn_id": "barn-1"})
     assert founder.post("/api/notifications/push-proof/send-me").status_code == 404  # no token of their own yet
     founder_token = "Zm91bmRlci1kZXZpY2U:APA91bF" + "y" * 120
     assert founder.post("/api/notifications/push-token", json={"provider": "fcm", "push_token": founder_token, "platform": "android"}).status_code == 200

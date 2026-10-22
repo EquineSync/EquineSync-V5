@@ -1,0 +1,17 @@
+{
+  "captured_at": "2026-10-21T13:42:15.236291+00:00",
+  "pr465_head": "fb344340175c2f987115dddb86da1e33148dd17d",
+  "target_files": [
+    {
+      "file": "backend/tests/test_recurring_revenue_p01f.py",
+      "PR465_sha256": "112762ebfa6c2b1224c0b7958123085e14d40402632f0842a16a48ae75347fb9",
+      "builder_disk_equals_PR465": true
+    },
+    {
+      "file": "backend/tests/test_barn_platform_fee.py",
+      "PR465_sha256": "670082318b438f8a50cdf6e38571399b1cbfd361324904edcdb830ea8e2cb76f",
+      "builder_disk_equals_PR465": true
+    }
+  ],
+  "tracked_worktree_clean": true
+}

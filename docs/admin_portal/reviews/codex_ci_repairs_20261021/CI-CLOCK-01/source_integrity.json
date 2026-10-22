@@ -1,0 +1,9 @@
+{
+  "base": "65b550e8affae2f99d3e55cdf04797b611efa783",
+  "only_changed_file": "backend/tests/test_recurring_revenue_p01f.py",
+  "original_test_functions": 41,
+  "original_assertions": 183,
+  "all_original_assertions_preserved": true,
+  "source_sha256": "884239c6995ecf3e26921d40f4a75cf32f2990498a16c56ed802453c8c117cdd",
+  "status": " M backend/tests/test_recurring_revenue_p01f.py\n"
+}

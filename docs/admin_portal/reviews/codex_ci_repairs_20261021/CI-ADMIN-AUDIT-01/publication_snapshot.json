@@ -1,0 +1,69 @@
+{
+  "autoMergeRequest": null,
+  "baseRefOid": "65b550e8affae2f99d3e55cdf04797b611efa783",
+  "headRefOid": "37505118a9ff5f75ae371958cf7556226c41ba5d",
+  "isDraft": true,
+  "number": 478,
+  "statusCheckRollup": [
+    {
+      "__typename": "CheckRun",
+      "completedAt": "0001-01-01T00:00:00Z",
+      "conclusion": "",
+      "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/39610154120/job/119256600123",
+      "name": "Backend suite is collectable",
+      "startedAt": "2026-10-21T13:41:14Z",
+      "status": "IN_PROGRESS",
+      "workflowName": "CI"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "0001-01-01T00:00:00Z",
+      "conclusion": "",
+      "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/39610154120/job/119256600239",
+      "name": "Backend known-failure non-regression gate",
+      "startedAt": "2026-10-21T13:41:14Z",
+      "status": "IN_PROGRESS",
+      "workflowName": "CI"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "0001-01-01T00:00:00Z",
+      "conclusion": "",
+      "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/39610154120/job/119256599769",
+      "name": "Frontend component tests",
+      "startedAt": "2026-10-21T13:41:14Z",
+      "status": "IN_PROGRESS",
+      "workflowName": "CI"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "0001-01-01T00:00:00Z",
+      "conclusion": "",
+      "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/39610154120/job/119256600400",
+      "name": "Frontend build",
+      "startedAt": "2026-10-21T13:41:14Z",
+      "status": "IN_PROGRESS",
+      "workflowName": "CI"
+    },
+    {
+      "__typename": "StatusContext",
+      "context": "Vercel",
+      "startedAt": "2026-10-21T13:41:06Z",
+      "state": "PENDING",
+      "targetUrl": "https://vercel.com/equine-sync/equine-sync-v5/3rVejsQDUBGzZCMCdD96dUttKM1C"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-21T13:41:15Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://vercel.com/github",
+      "name": "Vercel Preview Comments",
+      "startedAt": "2026-10-21T13:41:15Z",
+      "status": "COMPLETED",
+      "workflowName": ""
+    }
+  ],
+  "title": "test: isolate admin barn fee audit capture",
+  "url": "https://github.com/rianray2012-coder/EquineSync-V5/pull/478",
+  "captured_at": "2026-10-21T13:41:27.245288+00:00"
+}

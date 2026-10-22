@@ -1,0 +1,13 @@
+{
+  "guard_cwd": "/tmp/equinesync-pr464-91da197/source",
+  "guards": "env -i PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/equinesync-pr464-91da197 TMPDIR=/tmp PYTHONDONTWRITEBYTECODE=1 DB_NAME=equinesync_test_pr464_delta_review MONGO_URL=mongodb://127.0.0.1:27017 APP_ENV=test SCHEDULER_ENABLED=false ENABLE_SCHEDULER=false /Users/rianray/EquineSync-V5/.venv/bin/python -m pytest backend/tests/test_service_register_and_stead.py backend/tests/test_admin_portal_route_lock_guard.py scripts/tests/test_brand_spelling.py -m \"not live\" -q --junitxml=/tmp/equinesync-pr464-91da197/review_pack/evidence/focused_guards.xml",
+  "frontend_cwd": "/tmp/equinesync-pr464-91da197/source/frontend",
+  "frontend": "CI=true /usr/local/bin/npm test -- --watchAll=false --ci --runInBand --runTestsByPath src/components/AppShell.aiEntry.test.jsx",
+  "dependencies": "Existing frontend/node_modules symlinked into disposable extraction; local Python virtualenv. No repository source edits.",
+  "identity_and_integrity": "Compared delta files to exact-head Git blobs, runtime/test and evidence paths to previous reviewed head; parsed CSV membership and three changed APG-01 cells; SHA256 verified stored pack and compared resident bytes.",
+  "github_reads": [
+    "gh pr view 464 --repo rianray2012-coder/EquineSync-V5 --json number,url,state,headRefOid,baseRefOid,mergeable,mergeStateStatus,autoMergeRequest,reviewDecision,statusCheckRollup",
+    "gh pr checks 464 --repo rianray2012-coder/EquineSync-V5 --required --json name,state,bucket,link",
+    "gh api repos/rianray2012-coder/EquineSync-V5/git/ref/heads/main --jq .object.sha"
+  ]
+}

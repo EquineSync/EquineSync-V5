@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
 os.environ.setdefault("DB_NAME", "equinesync_test")
@@ -47,7 +48,7 @@ from routes.admin_portal._observations import (  # noqa: E402
 )
 from routes import subscriptions_webhook_handlers as producer  # noqa: E402
 
-PLATFORM = {"id": "es-platform", "role": "horse_owner", "platform_role": "platform_admin", "barn_id": "hq",
+PLATFORM = {"id": "es-platform", "role": "horse_owner", "platform_role": "platform_admin", "_privileged_session": proven_verdict(), "barn_id": "hq",
             "email": "p@equinesync.test", "full_name": "Platform"}
 
 

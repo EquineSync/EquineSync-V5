@@ -25,6 +25,7 @@ from typing import Any, Dict
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
 os.environ.setdefault("DB_NAME", "equinesync_test")
@@ -52,12 +53,12 @@ def _iso(days_ago: float) -> str:
     return (NOW - timedelta(days=days_ago)).isoformat()
 
 
-SUPPORT = {"id": "es-support", "role": "horse_owner", "platform_role": "support_admin", "barn_id": "barn-1",
+SUPPORT = {"id": "es-support", "role": "horse_owner", "platform_role": "support_admin", "_privileged_session": proven_verdict(), "barn_id": "barn-1",
            "email": "support@equinesync.test", "full_name": "Sam Support"}
-PLATFORM = {**SUPPORT, "id": "es-platform", "platform_role": "platform_admin", "email": "p@equinesync.test"}
-SUPER = {**SUPPORT, "id": "es-super", "platform_role": "super_admin", "email": "s@equinesync.test"}
-AUDITOR = {**SUPPORT, "id": "es-auditor", "platform_role": "read_only_auditor", "email": "a@equinesync.test"}
-BILLING = {**SUPPORT, "id": "es-billing", "platform_role": "billing_admin", "email": "b@equinesync.test"}
+PLATFORM = {**SUPPORT, "id": "es-platform", "platform_role": "platform_admin", "_privileged_session": proven_verdict(), "email": "p@equinesync.test"}
+SUPER = {**SUPPORT, "id": "es-super", "platform_role": "super_admin", "_privileged_session": proven_verdict(), "email": "s@equinesync.test"}
+AUDITOR = {**SUPPORT, "id": "es-auditor", "platform_role": "read_only_auditor", "_privileged_session": proven_verdict(), "email": "a@equinesync.test"}
+BILLING = {**SUPPORT, "id": "es-billing", "platform_role": "billing_admin", "_privileged_session": proven_verdict(), "email": "b@equinesync.test"}
 BARN_ADMIN = {"id": "barn-admin-2", "role": "admin", "barn_id": "barn-2", "email": "ba@x.test", "full_name": "Ada"}
 OWNER = {"id": "owner-2", "role": "horse_owner", "barn_id": "barn-2", "email": "olive@x.test", "full_name": "Olive",
          "password_hash": "$2b$12$secret", "refresh_tokens": ["rt_abc"], "minor_status": "adult",

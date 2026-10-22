@@ -28,6 +28,8 @@ import uuid
 from datetime import datetime, timezone
 
 import pytest
+
+from privileged_session_support import establish_privileged_session  # noqa: E402  (P01-D)
 import requests
 from pymongo import MongoClient
 from dotenv import load_dotenv
@@ -78,6 +80,9 @@ def _promote(db, user_id: str, platform_role: str):
 def _admin_session(db, plat_role: str = "platform_admin") -> dict:
     s = _signup()
     _promote(db, s["user"]["id"], plat_role)
+    # P01-D (D-03): a platform role reaches the portal only on a privileged
+    # session (MFA enrolled and proven on this sign-in); establish one.
+    s["token"] = establish_privileged_session(db, s["user"]["id"])
     return s
 
 
@@ -195,6 +200,7 @@ def test_user_detail_returns_generic_404():
     _promote_via_fixture = None  # silencer for IDE
     db = MongoClient(os.environ["MONGO_URL"])[os.environ.get("DB_NAME") or "test_database"]
     db.users.update_one({"id": s["user"]["id"]}, {"$set": {"platform_role": "platform_admin"}})
+    s["token"] = establish_privileged_session(db, s["user"]["id"])  # P01-D (D-03)
     r = requests.get(
         f"{API}/admin/portal/users/does-not-exist-{uuid.uuid4().hex[:6]}",
         headers=_bearer(s), timeout=10,

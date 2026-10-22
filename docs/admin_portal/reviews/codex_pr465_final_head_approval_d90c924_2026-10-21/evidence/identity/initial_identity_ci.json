@@ -1,0 +1,111 @@
+{
+  "captured_at": "2026-10-22T02:07:14.683069+00:00",
+  "head": "d90c924c48faf093876d67dcb67953be921dcefe",
+  "tree": "017bc009007d34fa96afb8b87e9fe86bb9f7f580",
+  "parents": [
+    "c81f9186a1fd7a1bb5c3a1db2c6460ef49aded79",
+    "fe478c8f5e28aeb392c297e2879c1f453cfd1598"
+  ],
+  "merge_tree": "017bc009007d34fa96afb8b87e9fe86bb9f7f580",
+  "current_main": "fe478c8f5e28aeb392c297e2879c1f453cfd1598",
+  "authored_path_overlap": [],
+  "inherited_paths": [
+    "backend/routes/horse_transfers.py",
+    "backend/tests/test_horse_transfer_preview_authority.py",
+    "frontend/src/components/AppShell.aiEntry.test.jsx",
+    "frontend/src/components/AppShell.setupEntry.test.jsx",
+    "frontend/src/components/CarePlanChangesPanel.jsx",
+    "frontend/src/components/CarePlanChangesPanel.readState.test.jsx",
+    "frontend/src/components/dashboard/SmallCards.jsx",
+    "frontend/src/pages/Dashboard.careReadState.test.jsx",
+    "frontend/src/pages/Dashboard.jsx"
+  ],
+  "reviewed_path_count": 297,
+  "main_commits": [
+    "fe478c8 Merge pull request #475 from rianray2012-coder/codex/hlc07a1-current-authority-preview-20261021",
+    "9dae6fc Merge frozen post474 main into HLC preview branch",
+    "197c1d3 Merge pull request #474 from rianray2012-coder/codex/ct04a-care-history-read-truth-20261021",
+    "f16803e Merge frozen post476 main into HLC preview branch",
+    "dbd7795 Merge reviewed post476 main into CT-04a care history branch",
+    "02e1363 Merge frozen main 91bb1a2 shared CI repairs into HLC-07A1",
+    "18893dd Merge reviewed clock and audit test repairs into CT-04a",
+    "0c10b9e Merge branch 'main' into codex/hlc07a1-current-authority-preview-20261021",
+    "6a3366c test: separate horse preview authority cases from live suite",
+    "d8900fe Restrict live horse transfer previews to current authority",
+    "81f4723 Fix care-plan history read states and stale response handling"
+  ],
+  "prior_preview_delta_paths": [
+    "backend/routes/horse_transfers.py",
+    "backend/tests/test_horse_transfer_preview_authority.py",
+    "frontend/src/components/CarePlanChangesPanel.jsx",
+    "frontend/src/components/CarePlanChangesPanel.readState.test.jsx"
+  ],
+  "tracked_clean": true,
+  "pr": {
+    "autoMergeRequest": null,
+    "baseRefOid": "fe478c8f5e28aeb392c297e2879c1f453cfd1598",
+    "headRefOid": "d90c924c48faf093876d67dcb67953be921dcefe",
+    "mergeStateStatus": "BLOCKED",
+    "reviewDecision": "APPROVED",
+    "state": "OPEN",
+    "statusCheckRollup": [
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-22T01:55:06Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/39708208411/job/119593412278",
+        "name": "Backend suite is collectable",
+        "startedAt": "2026-10-22T01:53:48Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "0001-01-01T00:00:00Z",
+        "conclusion": "",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/39708208411/job/119593412037",
+        "name": "Backend known-failure non-regression gate",
+        "startedAt": "2026-10-22T01:53:48Z",
+        "status": "IN_PROGRESS",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-22T01:58:11Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/39708208411/job/119593412256",
+        "name": "Frontend component tests",
+        "startedAt": "2026-10-22T01:53:48Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-22T01:56:50Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/39708208411/job/119593412318",
+        "name": "Frontend build",
+        "startedAt": "2026-10-22T01:53:48Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "StatusContext",
+        "context": "Vercel",
+        "startedAt": "2026-10-22T01:54:41Z",
+        "state": "SUCCESS",
+        "targetUrl": "https://vercel.com/equine-sync/equine-sync-v5/3W18bm6dcNjspDSBqUsacmbB5Tzb"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-22T01:54:42Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://vercel.com/github",
+        "name": "Vercel Preview Comments",
+        "startedAt": "2026-10-22T01:54:42Z",
+        "status": "COMPLETED",
+        "workflowName": ""
+      }
+    ]
+  }
+}

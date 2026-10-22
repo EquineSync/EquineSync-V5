@@ -32,6 +32,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
 os.environ.setdefault("DB_NAME", "equinesync_test")
@@ -54,7 +55,7 @@ FORBIDDEN = (set(USER_SECRET_FIELDS) | set(assist.SENSITIVE_KEYS)) - {"_id"}
 OWNER_LOOKUP_PROJECTION = {"_id": 0, "id": 1, "role": 1, "barn_id": 1, "email": 1, "full_name": 1,
                            "minor_status": 1}
 
-SUPPORT = {"id": "fx-p-sup", "role": "horse_owner", "platform_role": "support_admin", "barn_id": "fx-b-hq",
+SUPPORT = {"id": "fx-p-sup", "role": "horse_owner", "platform_role": "support_admin", "_privileged_session": proven_verdict(), "barn_id": "fx-b-hq",
            "email": "support@fixtures.equinesync.invalid", "full_name": "Fixture Support"}
 
 SECRET_USER = {

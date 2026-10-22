@@ -19,6 +19,7 @@ from typing import Any, Dict, List
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
 os.environ.setdefault("DB_NAME", "equinesync_test")
@@ -161,7 +162,7 @@ def test_dunning_view_blocks_support_admin():
     """Decision 2a's billing-tab role gate applies here too, same as
     payments/billing-events."""
     db = _FakeDB()
-    client = _client({"id": "u", "platform_role": "support_admin"}, db)
+    client = _client({"id": "u", "platform_role": "support_admin", "_privileged_session": proven_verdict()}, db)
     r = client.get("/api/admin/portal/dunning")
     assert r.status_code == 403
 
@@ -180,7 +181,7 @@ def test_dunning_view_lists_mid_dunning_subscriptions():
     ))
     db.barns.rows.append({"id": "barn-1", "name": "Barn One"})
     db.barns.rows.append({"id": "barn-2", "name": "Barn Two"})
-    client = _client({"id": "u", "platform_role": "billing_admin"}, db)
+    client = _client({"id": "u", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
 
     r = client.get("/api/admin/portal/dunning")
 
@@ -206,7 +207,7 @@ def test_dunning_view_filters_by_stage():
         _id="oid_sub_dunning_admin_2", id="sub_dunning_admin_2", stripe_subscription_id="sub_dunning_admin_2",
         barn_id="barn-2", dunning_stage=dunning.STAGE_RESTRICTED,
     ))
-    client = _client({"id": "u", "platform_role": "billing_admin"}, db)
+    client = _client({"id": "u", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
 
     r = client.get(f"/api/admin/portal/dunning?stage={dunning.STAGE_RESTRICTED}")
 

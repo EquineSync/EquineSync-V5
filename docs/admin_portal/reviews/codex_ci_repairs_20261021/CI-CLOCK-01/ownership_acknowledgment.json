@@ -1,0 +1,20 @@
+{
+  "lease": "CI-CLOCK-01",
+  "status": "ACKNOWLEDGED_ACTIVE_AFTER_PREFLIGHT",
+  "writer": "Codex /root in existing Admin chat 01a13459-a768-7ac1-8f1c-ebbd84283dbc",
+  "observed_at_utc": "2026-10-21T13:30:11.256351+00:00",
+  "branch": "codex/p01f-resync-fixture-clock-20261021",
+  "base": "65b550e8affae2f99d3e55cdf04797b611efa783",
+  "only_writable_file": "backend/tests/test_recurring_revenue_p01f.py",
+  "base_sha256": "471b5a6f55a4be6872da6bc4d05665f55d07b4412788f5dfc7a33f9bcdcfa6e1",
+  "main_matches_base": true,
+  "branch_absent_local_and_remote": true,
+  "target_worktree_path_absent": true,
+  "claude_writer_sessions_idle": true,
+  "claude_writer_resumed": false,
+  "admin_apg00_tracked_clean": true,
+  "PR465_head": "fb344340175c2f987115dddb86da1e33148dd17d",
+  "conflicting_lease_found": false,
+  "authority": "G3 Admin_Named_Writer_Amendment_20261021; scoped assignment authority in delivered human transcript",
+  "review_and_release": "Separate independent exact-commit review before publication; fresh CI required; G3 sole integration/release coordinator"
+}

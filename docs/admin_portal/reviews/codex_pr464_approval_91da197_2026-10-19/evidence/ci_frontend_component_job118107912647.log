@@ -1,0 +1,1272 @@
+﻿2026-10-19T14:11:13.9502931Z Current runner version: '2.337.0'
+2026-10-19T14:11:13.9573635Z ##[group]Runner Image Provisioner
+2026-10-19T14:11:13.9575206Z Hosted Compute Agent
+2026-10-19T14:11:13.9576208Z Version: 20261012.601
+2026-10-19T14:11:13.9577344Z Commit: f3dc54e1fb89da6852db922499a0233137369e1d
+2026-10-19T14:11:13.9579138Z Build Date: 2026-10-12T17:48:21Z
+2026-10-19T14:11:13.9580430Z Worker ID: {0efb7cfb-741b-47ca-8dc1-d90a07175cec}
+2026-10-19T14:11:13.9581962Z Region: southcentralus
+2026-10-19T14:11:13.9583069Z Cloud: Azure
+2026-10-19T14:11:13.9584037Z ##[endgroup]
+2026-10-19T14:11:13.9586638Z ##[group]Operating System
+2026-10-19T14:11:13.9587685Z Ubuntu
+2026-10-19T14:11:13.9588988Z 24.04.5
+2026-10-19T14:11:13.9590020Z LTS
+2026-10-19T14:11:13.9590887Z ##[endgroup]
+2026-10-19T14:11:13.9591842Z ##[group]Runner Image
+2026-10-19T14:11:13.9592849Z Image: ubuntu-24.04
+2026-10-19T14:11:13.9593856Z Version: 20261012.334.1
+2026-10-19T14:11:13.9596021Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261012.334/images/ubuntu/Ubuntu2404-Readme.md
+2026-10-19T14:11:13.9599209Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261012.334
+2026-10-19T14:11:13.9600972Z ##[endgroup]
+2026-10-19T14:11:13.9603293Z ##[group]GITHUB_TOKEN Permissions
+2026-10-19T14:11:13.9606535Z Contents: read
+2026-10-19T14:11:13.9607482Z Metadata: read
+2026-10-19T14:11:13.9608946Z Packages: read
+2026-10-19T14:11:13.9610031Z ##[endgroup]
+2026-10-19T14:11:13.9613490Z Secret source: Actions
+2026-10-19T14:11:13.9615171Z Cache mode: write
+2026-10-19T14:11:13.9616524Z Prepare workflow directory
+2026-10-19T14:11:14.0619134Z Prepare all required actions
+2026-10-19T14:11:14.0750786Z Getting action download info
+2026-10-19T14:11:14.4204567Z Download action repository 'actions/checkout@v7' (SHA:3d3c42e5aac5ba805825da76410c181273ba90b1)
+2026-10-19T14:11:14.5253901Z Download action repository 'actions/setup-node@v7' (SHA:949feb2413d6458794dcd2491c4babbbce0c15c1)
+2026-10-19T14:11:15.2547611Z Complete job name: Frontend component tests
+2026-10-19T14:11:15.3413366Z ##[group]Run actions/checkout@v7
+2026-10-19T14:11:15.3414383Z with:
+2026-10-19T14:11:15.3414942Z   repository: rianray2012-coder/EquineSync-V5
+2026-10-19T14:11:15.3419583Z   token: ***
+2026-10-19T14:11:15.3420086Z   ssh-strict: true
+2026-10-19T14:11:15.3420584Z   ssh-user: git
+2026-10-19T14:11:15.3421083Z   persist-credentials: true
+2026-10-19T14:11:15.3421619Z   clean: true
+2026-10-19T14:11:15.3422114Z   sparse-checkout-cone-mode: true
+2026-10-19T14:11:15.3422678Z   fetch-depth: 1
+2026-10-19T14:11:15.3423166Z   fetch-tags: false
+2026-10-19T14:11:15.3423666Z   show-progress: true
+2026-10-19T14:11:15.3424166Z   lfs: false
+2026-10-19T14:11:15.3424638Z   submodules: false
+2026-10-19T14:11:15.3425157Z   set-safe-directory: true
+2026-10-19T14:11:15.3425708Z   allow-unsafe-pr-checkout: false
+2026-10-19T14:11:15.3426560Z env:
+2026-10-19T14:11:15.3427032Z   PYTHON_VERSION: 3.11
+2026-10-19T14:11:15.3427544Z   NODE_VERSION: 24
+2026-10-19T14:11:15.3428034Z   APP_ENV: test
+2026-10-19T14:11:15.3428808Z   RATE_LIMIT_ENABLED: false
+2026-10-19T14:11:15.3429350Z ##[endgroup]
+2026-10-19T14:11:15.4715059Z Syncing repository: rianray2012-coder/EquineSync-V5
+2026-10-19T14:11:15.4720777Z ##[group]Getting Git version info
+2026-10-19T14:11:15.4723768Z Working directory is '/home/runner/work/EquineSync-V5/EquineSync-V5'
+2026-10-19T14:11:15.4728690Z [command]/usr/bin/git version
+2026-10-19T14:11:15.4972106Z git version 2.55.0
+2026-10-19T14:11:15.4982159Z ##[endgroup]
+2026-10-19T14:11:15.4992295Z Temporarily overriding HOME='/home/runner/work/_temp/4b3f8b08-32cd-406d-9857-9763692f3c5b' before making global git config changes
+2026-10-19T14:11:15.4995145Z Adding repository directory to the temporary git global config as a safe directory
+2026-10-19T14:11:15.4997702Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/EquineSync-V5/EquineSync-V5
+2026-10-19T14:11:15.5086538Z Deleting the contents of '/home/runner/work/EquineSync-V5/EquineSync-V5'
+2026-10-19T14:11:15.5091783Z ##[group]Determining repository object format
+2026-10-19T14:11:15.5098011Z ##[endgroup]
+2026-10-19T14:11:15.5102453Z ##[group]Initializing the repository
+2026-10-19T14:11:15.5104532Z [command]/usr/bin/git init /home/runner/work/EquineSync-V5/EquineSync-V5
+2026-10-19T14:11:15.5237600Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-10-19T14:11:15.5241405Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-10-19T14:11:15.5244666Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-10-19T14:11:15.5247084Z hint: call:
+2026-10-19T14:11:15.5249189Z hint:
+2026-10-19T14:11:15.5250904Z hint: 	git config --global init.defaultBranch <name>
+2026-10-19T14:11:15.5252852Z hint:
+2026-10-19T14:11:15.5254470Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-10-19T14:11:15.5256989Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-10-19T14:11:15.5259393Z hint:
+2026-10-19T14:11:15.5261099Z hint: 	git branch -m <name>
+2026-10-19T14:11:15.5262421Z hint:
+2026-10-19T14:11:15.5264233Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-10-19T14:11:15.5270070Z Initialized empty Git repository in /home/runner/work/EquineSync-V5/EquineSync-V5/.git/
+2026-10-19T14:11:15.5273548Z [command]/usr/bin/git remote add origin https://github.com/rianray2012-coder/EquineSync-V5
+2026-10-19T14:11:15.5595797Z ##[endgroup]
+2026-10-19T14:11:15.5598990Z ##[group]Disabling automatic garbage collection
+2026-10-19T14:11:15.5601141Z [command]/usr/bin/git config --local gc.auto 0
+2026-10-19T14:11:15.5606280Z ##[endgroup]
+2026-10-19T14:11:15.5607967Z ##[group]Setting up auth
+2026-10-19T14:11:15.5610485Z Removing SSH command configuration
+2026-10-19T14:11:15.5612518Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-10-19T14:11:15.5619419Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-10-19T14:11:15.6128918Z Removing HTTP extra header
+2026-10-19T14:11:15.6130779Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-10-19T14:11:15.6135739Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-10-19T14:11:15.6396017Z Removing includeIf entries pointing to credentials config files
+2026-10-19T14:11:15.6401558Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-10-19T14:11:15.6446889Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-10-19T14:11:15.6722563Z [command]/usr/bin/git config --file /home/runner/work/_temp/git-credentials-2e04fc5d-da94-4516-855f-361560e74e8e.config http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-10-19T14:11:15.6774245Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/EquineSync-V5/EquineSync-V5/.git.path /home/runner/work/_temp/git-credentials-2e04fc5d-da94-4516-855f-361560e74e8e.config
+2026-10-19T14:11:15.6822353Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/EquineSync-V5/EquineSync-V5/.git/worktrees/*.path /home/runner/work/_temp/git-credentials-2e04fc5d-da94-4516-855f-361560e74e8e.config
+2026-10-19T14:11:15.6872947Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-2e04fc5d-da94-4516-855f-361560e74e8e.config
+2026-10-19T14:11:15.6920447Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-2e04fc5d-da94-4516-855f-361560e74e8e.config
+2026-10-19T14:11:15.6962583Z ##[endgroup]
+2026-10-19T14:11:15.6965352Z ##[group]Fetching the repository
+2026-10-19T14:11:15.6971773Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +133b9fdaa7656e32d185c2a7b13f289c02c07b4c:refs/remotes/pull/464/merge
+2026-10-19T14:11:17.4797506Z From https://github.com/rianray2012-coder/EquineSync-V5
+2026-10-19T14:11:17.4801284Z  * [new ref]         133b9fdaa7656e32d185c2a7b13f289c02c07b4c -> pull/464/merge
+2026-10-19T14:11:17.4806867Z ##[endgroup]
+2026-10-19T14:11:17.4808915Z ##[group]Determining the checkout info
+2026-10-19T14:11:17.4810598Z ##[endgroup]
+2026-10-19T14:11:17.4815167Z [command]/usr/bin/git sparse-checkout disable
+2026-10-19T14:11:17.4920047Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-10-19T14:11:17.4964153Z ##[group]Checking out the ref
+2026-10-19T14:11:17.4968850Z [command]/usr/bin/git checkout --progress --force refs/remotes/pull/464/merge
+2026-10-19T14:11:17.7733284Z Note: switching to 'refs/remotes/pull/464/merge'.
+2026-10-19T14:11:17.7739415Z 
+2026-10-19T14:11:17.7760131Z You are in 'detached HEAD' state. You can look around, make experimental
+2026-10-19T14:11:17.7762201Z changes and commit them, and you can discard any commits you make in this
+2026-10-19T14:11:17.7763648Z state without impacting any branches by switching back to a branch.
+2026-10-19T14:11:17.7764500Z 
+2026-10-19T14:11:17.7765482Z If you want to create a new branch to retain commits you create, you may
+2026-10-19T14:11:17.7766861Z do so (now or later) by using -c with the switch command. Example:
+2026-10-19T14:11:17.7767752Z 
+2026-10-19T14:11:17.7768261Z   git switch -c <new-branch-name>
+2026-10-19T14:11:17.7769760Z 
+2026-10-19T14:11:17.7770412Z Or undo this operation with:
+2026-10-19T14:11:17.7780132Z 
+2026-10-19T14:11:17.7794310Z   git switch -
+2026-10-19T14:11:17.7810888Z 
+2026-10-19T14:11:17.7830115Z Turn off this advice by setting config variable advice.detachedHead to false
+2026-10-19T14:11:17.7848994Z 
+2026-10-19T14:11:17.7870825Z HEAD is now at 133b9fd Merge 91da197ae608532c4c6506bb83b94a8ec9462aa8 into 5bccfb62364ec4c9e3d41bde605de7b0a491707a
+2026-10-19T14:11:17.7881536Z ##[endgroup]
+2026-10-19T14:11:17.7884027Z [command]/usr/bin/git log -1 --format=%H
+2026-10-19T14:11:17.7898685Z 133b9fdaa7656e32d185c2a7b13f289c02c07b4c
+2026-10-19T14:11:17.8231925Z ##[group]Run actions/setup-node@v7
+2026-10-19T14:11:17.8232440Z with:
+2026-10-19T14:11:17.8232841Z   node-version: 24
+2026-10-19T14:11:17.8313479Z   cache: npm
+2026-10-19T14:11:17.8314273Z   cache-dependency-path: frontend/package-lock.json
+2026-10-19T14:11:17.8314887Z   check-latest: false
+2026-10-19T14:11:17.8321469Z   token: ***
+2026-10-19T14:11:17.8321979Z   package-manager-cache: true
+2026-10-19T14:11:17.8322408Z env:
+2026-10-19T14:11:17.8322747Z   PYTHON_VERSION: 3.11
+2026-10-19T14:11:17.8323121Z   NODE_VERSION: 24
+2026-10-19T14:11:17.8323472Z   APP_ENV: test
+2026-10-19T14:11:17.8323824Z   RATE_LIMIT_ENABLED: false
+2026-10-19T14:11:17.8324245Z ##[endgroup]
+2026-10-19T14:11:17.9801903Z Found in cache @ /opt/hostedtoolcache/node/24.21.0/x64
+2026-10-19T14:11:18.1067324Z ##[group]Environment details
+2026-10-19T14:11:18.6556663Z node: v24.21.0
+2026-10-19T14:11:18.6557549Z npm: 11.19.0
+2026-10-19T14:11:18.6558168Z yarn: 1.22.22
+2026-10-19T14:11:18.6571296Z ##[endgroup]
+2026-10-19T14:11:18.6592662Z [command]/opt/hostedtoolcache/node/24.21.0/x64/bin/npm config get cache
+2026-10-19T14:11:18.7830102Z /home/runner/.npm
+2026-10-19T14:11:18.9805338Z Cache hit for: node-cache-Linux-x64-npm-6e86a8cfaf010636bdd670ba394efa08f12e1a5f8d512de927588cc87dd394e1
+2026-10-19T14:11:20.1360362Z Received 58720256 of 110232379 (53.3%), 55.9 MBs/sec
+2026-10-19T14:11:21.1375965Z Received 106038075 of 110232379 (96.2%), 50.5 MBs/sec
+2026-10-19T14:11:22.1391278Z Received 106038075 of 110232379 (96.2%), 33.7 MBs/sec
+2026-10-19T14:11:23.1397084Z Received 106038075 of 110232379 (96.2%), 25.2 MBs/sec
+2026-10-19T14:11:24.1402724Z Received 106038075 of 110232379 (96.2%), 20.2 MBs/sec
+2026-10-19T14:11:24.5089804Z Received 110232379 of 110232379 (100.0%), 19.6 MBs/sec
+2026-10-19T14:11:24.5091366Z Cache Size: ~105 MB (110232379 B)
+2026-10-19T14:11:24.5283041Z [command]/usr/bin/tar -xf /home/runner/work/_temp/13a67b32-17cf-4f24-acc6-f00775366f3e/cache.tzst -P -C /home/runner/work/EquineSync-V5/EquineSync-V5 --use-compress-program unzstd
+2026-10-19T14:11:25.1216690Z Cache restored successfully
+2026-10-19T14:11:25.1276423Z Cache restored from key: node-cache-Linux-x64-npm-6e86a8cfaf010636bdd670ba394efa08f12e1a5f8d512de927588cc87dd394e1
+2026-10-19T14:11:25.1464660Z ##[group]Run npm ci --legacy-peer-deps
+2026-10-19T14:11:25.1465081Z [36;1mnpm ci --legacy-peer-deps[0m
+2026-10-19T14:11:25.1811859Z shell: /usr/bin/bash -e {0}
+2026-10-19T14:11:25.1812298Z env:
+2026-10-19T14:11:25.1812637Z   PYTHON_VERSION: 3.11
+2026-10-19T14:11:25.1813007Z   NODE_VERSION: 24
+2026-10-19T14:11:25.1813355Z   APP_ENV: test
+2026-10-19T14:11:25.1813711Z   RATE_LIMIT_ENABLED: false
+2026-10-19T14:11:25.1814108Z ##[endgroup]
+2026-10-19T14:11:34.2598374Z npm warn deprecated inflight@1.0.6: This module is not supported, and leaks memory. Do not use it. Check out lru-cache if you want a good and tested way to coalesce async requests by a key value, which is much more comprehensive and powerful.
+2026-10-19T14:11:34.3486529Z npm warn deprecated stable@0.1.8: Modern JS already guarantees Array#sort() is a stable sort, so this library is deprecated. See the compatibility table on MDN: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/sort#browser_compatibility
+2026-10-19T14:11:34.4391767Z npm warn deprecated @babel/plugin-proposal-private-methods@7.18.6: This proposal has been merged to the ECMAScript standard and thus this plugin is no longer maintained. Please use @babel/plugin-transform-private-methods instead.
+2026-10-19T14:11:34.4431666Z npm warn deprecated @babel/plugin-proposal-numeric-separator@7.18.6: This proposal has been merged to the ECMAScript standard and thus this plugin is no longer maintained. Please use @babel/plugin-transform-numeric-separator instead.
+2026-10-19T14:11:34.4453602Z npm warn deprecated @babel/plugin-proposal-nullish-coalescing-operator@7.18.6: This proposal has been merged to the ECMAScript standard and thus this plugin is no longer maintained. Please use @babel/plugin-transform-nullish-coalescing-operator instead.
+2026-10-19T14:11:34.4470903Z npm warn deprecated @babel/plugin-proposal-class-properties@7.18.6: This proposal has been merged to the ECMAScript standard and thus this plugin is no longer maintained. Please use @babel/plugin-transform-class-properties instead.
+2026-10-19T14:11:34.6130173Z npm warn deprecated rollup-plugin-terser@7.0.2: This package has been deprecated and is no longer maintained. Please use @rollup/plugin-terser
+2026-10-19T14:11:34.6704535Z npm warn deprecated @humanwhocodes/config-array@0.13.0: Use @eslint/config-array instead
+2026-10-19T14:11:34.7261114Z npm warn deprecated rimraf@3.0.2: Rimraf versions prior to v4 are no longer supported
+2026-10-19T14:11:34.9695710Z npm warn deprecated abab@2.0.6: Use your platform's native atob() and btoa() methods instead
+2026-10-19T14:11:34.9941959Z npm warn deprecated @babel/plugin-proposal-private-property-in-object@7.21.11: This proposal has been merged to the ECMAScript standard and thus this plugin is no longer maintained. Please use @babel/plugin-transform-private-property-in-object instead.
+2026-10-19T14:11:34.9965379Z npm warn deprecated @babel/plugin-proposal-optional-chaining@7.21.0: This proposal has been merged to the ECMAScript standard and thus this plugin is no longer maintained. Please use @babel/plugin-transform-optional-chaining instead.
+2026-10-19T14:11:35.0265295Z npm warn deprecated glob@7.2.3: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+2026-10-19T14:11:35.0770961Z npm warn deprecated whatwg-encoding@1.0.5: Use @exodus/bytes instead for a more spec-conformant and faster implementation
+2026-10-19T14:11:35.1930974Z npm warn deprecated q@1.5.1: You or someone you depend on is using Q, the JavaScript Promise library that gave JavaScript developers strong feelings about promises. They can almost certainly migrate to the native JavaScript promise now. Thank you literally everyone for joining me in this bet against the odds. Be excellent to each other.
+2026-10-19T14:11:35.1949587Z npm warn deprecated
+2026-10-19T14:11:35.1970156Z npm warn deprecated (For a CapTP with native promises, see @endo/eventual-send and @endo/captp)
+2026-10-19T14:11:35.4714706Z npm warn deprecated @humanwhocodes/object-schema@2.0.3: Use @eslint/object-schema instead
+2026-10-19T14:11:35.5012794Z npm warn deprecated domexception@2.0.1: Use your platform's native DOMException instead
+2026-10-19T14:11:35.6880887Z npm warn deprecated w3c-hr-time@1.0.2: Use your platform's native performance.now() and performance.timeOrigin.
+2026-10-19T14:11:35.8130468Z npm warn deprecated sourcemap-codec@1.4.8: Please use @jridgewell/sourcemap-codec instead
+2026-10-19T14:11:36.5285343Z npm warn deprecated workbox-cacheable-response@6.6.0: workbox-background-sync@6.6.0
+2026-10-19T14:11:36.7102280Z npm warn deprecated workbox-google-analytics@6.6.0: It is not compatible with newer versions of GA starting with v4, as long as you are using GAv3 it should be ok, but the package is not longer being maintained
+2026-10-19T14:11:36.8915659Z npm warn deprecated source-map@0.8.0-beta.0: The work that was done in this beta branch won't be included in future versions
+2026-10-19T14:11:39.0336382Z npm warn deprecated svgo@1.3.2: This SVGO version is no longer supported. Upgrade to v2.x.x.
+2026-10-19T14:11:39.1807407Z npm warn deprecated uuid@8.3.2: uuid@10 and below is no longer supported.  For ESM codebases, update to uuid@latest.  For CommonJS codebases, use uuid@11 (but be aware this version will likely be deprecated in 2028).
+2026-10-19T14:11:43.9705539Z npm warn deprecated eslint@8.57.1: This version is no longer supported. Please see https://eslint.org/version-support for other options.
+2026-10-19T14:12:51.9316370Z 
+2026-10-19T14:12:51.9317464Z added 1655 packages, and audited 1656 packages in 1m
+2026-10-19T14:12:51.9318642Z 
+2026-10-19T14:12:51.9319295Z 293 packages are looking for funding
+2026-10-19T14:12:51.9322236Z   run `npm fund` for details
+2026-10-19T14:12:52.5670901Z 
+2026-10-19T14:12:52.5671894Z 101 vulnerabilities (5 low, 13 moderate, 79 high, 4 critical)
+2026-10-19T14:12:52.5672629Z 
+2026-10-19T14:12:52.5673190Z To address issues that do not require attention, run:
+2026-10-19T14:12:52.5673966Z   npm audit fix
+2026-10-19T14:12:52.5674335Z 
+2026-10-19T14:12:52.5674874Z To address all issues (including breaking changes), run:
+2026-10-19T14:12:52.5675640Z   npm audit fix --force
+2026-10-19T14:12:52.5676038Z 
+2026-10-19T14:12:52.5676573Z Run `npm audit` for details.
+2026-10-19T14:12:52.5689392Z npm warn install-scripts 5 packages have install scripts not yet covered by allowScripts:
+2026-10-19T14:12:52.5691606Z npm warn install-scripts   @firebase/util@1.15.3 (postinstall: node ./postinstall.js)
+2026-10-19T14:12:52.5693516Z npm warn install-scripts   @sentry/capacitor@4.3.0 (postinstall: node scripts/check-siblings.js)
+2026-10-19T14:12:52.5699516Z npm warn install-scripts   core-js@3.49.0 (postinstall: node -e "try{require('./postinstall')}catch(e){}")
+2026-10-19T14:12:52.5701628Z npm warn install-scripts   core-js-pure@3.49.0 (postinstall: node -e "try{require('./postinstall')}catch(e){}")
+2026-10-19T14:12:52.5705925Z npm warn install-scripts   protobufjs@7.6.6 (postinstall: node scripts/postinstall)
+2026-10-19T14:12:52.5707310Z npm warn install-scripts
+2026-10-19T14:12:52.5709378Z npm warn install-scripts Run `npm install-scripts ls` to review, or `npm install-scripts approve <pkg>` to allow.
+2026-10-19T14:12:52.7027722Z ##[group]Run CI=true npm test -- --watchAll=false --ci
+2026-10-19T14:12:52.7028171Z [36;1mCI=true npm test -- --watchAll=false --ci[0m
+2026-10-19T14:12:52.7094271Z shell: /usr/bin/bash -e {0}
+2026-10-19T14:12:52.7094657Z env:
+2026-10-19T14:12:52.7095066Z   PYTHON_VERSION: 3.11
+2026-10-19T14:12:52.7095299Z   NODE_VERSION: 24
+2026-10-19T14:12:52.7095513Z   APP_ENV: test
+2026-10-19T14:12:52.7095737Z   RATE_LIMIT_ENABLED: false
+2026-10-19T14:12:52.7095980Z ##[endgroup]
+2026-10-19T14:12:52.8329188Z 
+2026-10-19T14:12:52.8329999Z > frontend@0.1.0 test
+2026-10-19T14:12:52.8330748Z > craco test --watchAll=false --ci
+2026-10-19T14:12:52.8331183Z 
+2026-10-19T14:12:59.5887092Z PASS src/components/AiInvoiceDraftPanel.test.jsx (5.756 s)
+2026-10-19T14:13:11.2987198Z PASS src/pages/Billing.newInvoice.test.jsx (11.696 s)
+2026-10-19T14:13:22.5459781Z PASS src/pages/AiAutomation.integrity.test.jsx (11.237 s)
+2026-10-19T14:13:24.3667661Z PASS src/components/AiWorkflowPanel.test.jsx
+2026-10-19T14:13:24.6168828Z PASS src/lib/protectedDraftJournal.test.js
+2026-10-19T14:13:24.8429630Z PASS src/lib/writeQueue.test.js
+2026-10-19T14:13:25.9086560Z PASS src/pages/Turnout.test.jsx
+2026-10-19T14:13:28.1859832Z PASS src/pages/Billing.attachments.test.jsx
+2026-10-19T14:13:29.6525828Z PASS src/pages/Lessons.packageRefresh.test.jsx
+2026-10-19T14:13:30.7959145Z PASS src/context/AuthContext.resume.test.jsx
+2026-10-19T14:13:31.5659891Z PASS src/pages/MyBills.test.jsx
+2026-10-19T14:13:31.9214756Z PASS src/hooks/useRegisteredEditor.test.jsx
+2026-10-19T14:13:32.3425913Z PASS src/components/TrainerPayerInvoices.refresh.test.jsx
+2026-10-19T14:13:32.7810040Z PASS src/hooks/useCareEditor.test.jsx
+2026-10-19T14:13:33.8292123Z PASS src/components/onboarding/OperationalRecovery.test.jsx
+2026-10-19T14:13:34.4603339Z PASS src/pages/Expenses.quickbooks.test.jsx
+2026-10-19T14:13:34.9852136Z PASS src/pages/admin/AdminLogin.test.jsx
+2026-10-19T14:13:36.3562872Z PASS src/pages/Billing.catalog.test.jsx
+2026-10-19T14:13:38.2843879Z PASS src/components/CareChecklistPanel.test.jsx
+2026-10-19T14:13:38.4301851Z PASS src/lib/api.recovery.test.js
+2026-10-19T14:13:40.4932049Z PASS src/pages/Billing.payerReadiness.test.jsx
+2026-10-19T14:13:41.3113927Z PASS src/pages/Lessons.coverage.test.jsx
+2026-10-19T14:13:44.1535540Z PASS src/components/ProfileMenu.test.jsx
+2026-10-19T14:13:46.0060086Z PASS src/components/onboarding/CsvImportPanel.test.jsx
+2026-10-19T14:13:46.5743172Z PASS src/components/BillingAgeConfirmation.test.jsx
+2026-10-19T14:13:48.3477792Z PASS src/components/ScheduleChangeProposalPanel.test.jsx
+2026-10-19T14:13:50.3497847Z PASS src/pages/AiAutomation.versionRecovery.test.jsx
+2026-10-19T14:13:51.4494237Z PASS src/pages/OwnerCareLedger.visibility.test.jsx
+2026-10-19T14:13:52.3872208Z PASS src/pages/TrainerBillingAgreements.test.jsx
+2026-10-19T14:13:54.2060226Z PASS src/pages/AiAutomation.observedInventory.test.jsx
+2026-10-19T14:13:54.8323459Z PASS src/components/TrainerFinancialOperations.drafts.test.jsx
+2026-10-19T14:13:56.4868861Z PASS src/pages/SetupPages.recovery.test.jsx
+2026-10-19T14:13:56.5959774Z PASS src/lib/roleNavigation.test.js
+2026-10-19T14:13:57.1676992Z PASS src/pages/Billing.outstanding.test.jsx
+2026-10-19T14:13:57.7663753Z PASS src/components/OwnerUpdateEditors.recovery.test.jsx
+2026-10-19T14:13:58.3528863Z PASS src/components/AiWorkflowPanel.migration.test.jsx
+2026-10-19T14:14:00.0613577Z PASS src/pages/RoleIntake.recovery.test.jsx
+2026-10-19T14:14:00.9983317Z PASS src/pages/admin/AdminParentContext.test.jsx
+2026-10-19T14:14:01.6859413Z PASS src/components/OwnerBillingCard.pay.test.jsx
+2026-10-19T14:14:02.0679908Z PASS src/pages/AdminBillingDashboard.recurring.test.jsx
+2026-10-19T14:14:03.6534116Z PASS src/components/AppShell.mobileNavigation.test.jsx
+2026-10-19T14:14:04.3855102Z PASS src/pages/BillingDrafts.test.jsx
+2026-10-19T14:14:04.8188307Z PASS src/pages/InvoicePaymentReturn.test.jsx
+2026-10-19T14:14:05.1396949Z PASS src/pages/admin/AdminKpiCards.recurring.test.jsx
+2026-10-19T14:14:05.6340163Z PASS src/components/AiWorkflowPanel.observedInventory.test.jsx
+2026-10-19T14:14:06.1006067Z PASS src/pages/Login.return.test.jsx
+2026-10-19T14:14:06.3677288Z PASS src/components/AiProviderPersistence.test.jsx
+2026-10-19T14:14:06.8565066Z PASS src/components/AiOriginalSource.test.jsx
+2026-10-19T14:14:07.7250549Z PASS src/components/CareHandoffPanel.test.jsx
+2026-10-19T14:14:08.8807317Z PASS src/pages/Billing.aging.test.jsx
+2026-10-19T14:14:10.2666703Z PASS src/pages/Billing.servicePeriod.test.jsx
+2026-10-19T14:14:11.6596027Z PASS src/components/ProfileMenu.signout.recovery.test.jsx
+2026-10-19T14:14:12.0871449Z PASS src/components/OwnerBillingCard.projection.test.jsx
+2026-10-19T14:14:12.4805199Z PASS src/pages/FinancialDashboard.test.jsx
+2026-10-19T14:14:12.9647313Z PASS src/pages/PrivateDrafts.test.jsx
+2026-10-19T14:14:13.6681674Z PASS src/components/TrainerPackagesPanel.test.jsx
+2026-10-19T14:14:13.8045954Z PASS src/lib/aiInvoicePreparationRecovery.test.js
+2026-10-19T14:14:14.5799806Z PASS src/hooks/useProtectedDraft.test.jsx
+2026-10-19T14:14:16.7743395Z PASS src/pages/CareRecovery.test.jsx
+2026-10-19T14:14:17.3288181Z PASS src/components/QuickAddSheet.recovery.test.jsx
+2026-10-19T14:14:17.6436544Z PASS src/context/InputRecoveryContext.test.jsx
+2026-10-19T14:14:18.0705210Z PASS src/components/QuickAddSheet.localLeave.test.jsx
+2026-10-19T14:14:18.8369257Z PASS src/pages/Billing.sourceReview.test.jsx
+2026-10-19T14:14:19.8203266Z PASS src/pages/BarnAccess.test.jsx
+2026-10-19T14:14:20.0980732Z PASS src/components/InvoiceFinancialEvidence.test.jsx
+2026-10-19T14:14:20.6037257Z PASS src/components/InvoiceAttachments.test.jsx
+2026-10-19T14:14:21.6754477Z PASS src/components/ReportFamilyDownloads.test.jsx
+2026-10-19T14:14:22.0073057Z PASS src/components/TrainerLegacyBinding.test.jsx
+2026-10-19T14:14:23.1553873Z PASS src/pages/HorseMoves.test.jsx
+2026-10-19T14:14:23.7961000Z PASS src/pages/Billing.paymentSummary.test.jsx
+2026-10-19T14:14:24.3966128Z PASS src/components/NotificationsBell.links.test.jsx
+2026-10-19T14:14:25.3251433Z PASS src/components/BillingPayerChange.test.jsx
+2026-10-19T14:14:25.7613566Z PASS src/pages/Waitlist.access.test.jsx
+2026-10-19T14:14:26.0677971Z PASS src/components/OfficialRecordsSection.anchor.test.jsx
+2026-10-19T14:14:26.3669917Z PASS src/components/OwnerBillingCard.metadata.test.jsx
+2026-10-19T14:14:26.6310473Z PASS src/components/FinancialImportObservations.test.jsx
+2026-10-19T14:14:26.9172887Z PASS src/components/MessageCareRecipients.test.jsx
+2026-10-19T14:14:27.2578725Z PASS src/components/TrainerPackagesShop.test.jsx
+2026-10-19T14:14:27.6720673Z PASS src/components/BarnGrantsCard.test.jsx
+2026-10-19T14:14:28.0665256Z PASS src/pages/AssistantAvailability.context.test.jsx
+2026-10-19T14:14:28.2666766Z PASS src/hooks/useOperationalRecovery.test.jsx
+2026-10-19T14:14:28.7466680Z PASS src/pages/Support.recovery.test.jsx
+2026-10-19T14:14:29.1694082Z PASS src/pages/Lessons.complete.test.jsx
+2026-10-19T14:14:30.1438811Z PASS src/pages/Billing.noticeRecovery.test.jsx
+2026-10-19T14:14:30.6043724Z PASS src/pages/Billing.combinedRecovery.test.jsx
+2026-10-19T14:14:30.9971980Z PASS src/pages/MyLessons.test.jsx
+2026-10-19T14:14:31.1895634Z PASS src/hooks/useFinanceEditor.test.jsx
+2026-10-19T14:14:33.4463091Z PASS src/pages/BillingResponsibilities.test.jsx
+2026-10-19T14:14:34.4940007Z PASS src/components/CompactBillingCard.test.jsx
+2026-10-19T14:14:34.8617630Z PASS src/components/ContextualAssistantAvailability.test.jsx
+2026-10-19T14:14:35.3353569Z PASS src/components/InvoiceDocumentActions.test.jsx
+2026-10-19T14:14:35.8231249Z PASS src/components/LessonPreparation.test.jsx
+2026-10-19T14:14:36.6044730Z PASS src/pages/Dashboard.billing.test.jsx
+2026-10-19T14:14:36.7275512Z PASS src/lib/privateAttachments.test.js
+2026-10-19T14:14:37.2243951Z PASS src/pages/AiAutomation.candidates.test.jsx
+2026-10-19T14:14:37.4589065Z PASS src/components/HorseDocumentsSection.lifecycle.test.jsx
+2026-10-19T14:14:38.1973000Z PASS src/components/HorseIdentityPanel.test.jsx
+2026-10-19T14:14:38.4798925Z PASS src/pages/admin/AdminReports.unavailable.test.jsx
+2026-10-19T14:14:38.9718065Z PASS src/pages/SubscriptionBilling.access.test.jsx
+2026-10-19T14:14:40.4335418Z PASS src/components/InvoiceFinancialReview.paymentEvidence.test.jsx
+2026-10-19T14:14:40.6785369Z PASS src/hooks/useRegisteredEditor.audit.test.jsx
+2026-10-19T14:14:40.9950176Z PASS src/pages/admin/AdminRecovery.test.jsx
+2026-10-19T14:14:41.2484185Z PASS src/components/Logo.test.jsx
+2026-10-19T14:14:41.4286897Z PASS src/components/HorseDocumentsSection.test.jsx
+2026-10-19T14:14:41.7498111Z PASS src/pages/Billing.ageBoundary.test.jsx
+2026-10-19T14:14:42.1242079Z PASS src/pages/Billing.aiDraftNavigation.test.jsx
+2026-10-19T14:14:42.7302726Z PASS src/pages/Dashboard.wellness.test.jsx
+2026-10-19T14:14:43.1334163Z PASS src/pages/Dashboard.failureRetry.test.jsx
+2026-10-19T14:14:43.7439959Z PASS src/pages/OwnerPortal.arenaRequest.test.jsx
+2026-10-19T14:14:44.2285415Z PASS src/pages/Lessons.safetyStop.test.jsx
+2026-10-19T14:14:44.4263658Z PASS src/pages/admin/AdminSubscriptionHealth.unavailable.test.jsx
+2026-10-19T14:14:44.8959950Z PASS src/pages/Today.turnout.test.jsx
+2026-10-19T14:14:45.7024573Z PASS src/components/IncidentDetail.test.jsx
+2026-10-19T14:14:45.9582932Z PASS src/pages/OwnerCareLedger.training.test.jsx
+2026-10-19T14:14:46.0284713Z PASS src/lib/analytics.test.js
+2026-10-19T14:14:46.2217577Z PASS src/pages/admin/AdminLayout.auditDegraded.test.jsx
+2026-10-19T14:14:46.5860188Z PASS src/pages/CommunityHelp.test.jsx
+2026-10-19T14:14:47.1825588Z PASS src/pages/AddPeople.test.jsx
+2026-10-19T14:14:47.3611771Z PASS src/pages/admin/AdminKpiCards.unavailable.test.jsx
+2026-10-19T14:14:47.4281701Z PASS src/native/nativePluginLoaders.test.js
+2026-10-19T14:14:47.4422753Z   ● Console
+2026-10-19T14:14:47.4423249Z 
+2026-10-19T14:14:47.4423661Z     console.warn
+2026-10-19T14:14:47.4424937Z       [push] token not available yet; waiting for tokenReceived No APNS token specified before fetching FCM Token
+2026-10-19T14:14:47.4425940Z 
+2026-10-19T14:14:47.4426996Z     [0m [90m 67 |[39m       ({ token } [33m=[39m [36mawait[39m messaging[33m.[39mgetToken())[33m;[39m
+2026-10-19T14:14:47.4428180Z      [90m 68 |[39m     } [36mcatch[39m (err) {
+2026-10-19T14:14:47.4430578Z     [31m[1m>[22m[39m[90m 69 |[39m       console[33m.[39mwarn([32m"[push] token not available yet; waiting for tokenReceived"[39m[33m,[39m err[33m?[39m[33m.[39mmessage [33m||[39m err)[33m;[39m
+2026-10-19T14:14:47.4432389Z      [90m    |[39m               [31m[1m^[22m[39m
+2026-10-19T14:14:47.4433191Z      [90m 70 |[39m     }
+2026-10-19T14:14:47.4434864Z      [90m 71 |[39m     [36mif[39m ([33m![39mtoken) [36mreturn[39m { registered[33m:[39m [36mfalse[39m[33m,[39m reason[33m:[39m [32m"awaiting_token"[39m }[33m;[39m
+2026-10-19T14:14:47.4437000Z      [90m 72 |[39m     [36mconst[39m tokenHash [33m=[39m [36mawait[39m postPushToken(token[33m,[39m receive)[33m;[39m[0m
+2026-10-19T14:14:47.4438033Z 
+2026-10-19T14:14:47.4438994Z       at registerNativePush (src/native/pushRegistration.js:69:15)
+2026-10-19T14:14:47.4440353Z       at Object.<anonymous> (src/native/nativePluginLoaders.test.js:90:20)
+2026-10-19T14:14:47.4441145Z 
+2026-10-19T14:14:48.0539864Z PASS src/components/ProtectedReportCard.test.jsx
+2026-10-19T14:14:49.1309441Z PASS src/pages/Dashboard.contextLate.test.jsx
+2026-10-19T14:14:49.2329750Z PASS src/lib/roleLanding.return.test.js
+2026-10-19T14:14:49.4251217Z PASS src/pages/Messaging.attachments.test.jsx
+2026-10-19T14:14:49.6352802Z PASS src/pages/admin/AdminIntegrations.observed.test.jsx
+2026-10-19T14:14:52.7883865Z PASS src/components/TrainingEntry.reachability.test.jsx
+2026-10-19T14:14:53.0756334Z PASS src/pages/Messaging.careRecipients.test.jsx
+2026-10-19T14:14:53.7965654Z PASS src/pages/ProviderInvoices.recurring.test.jsx
+2026-10-19T14:14:53.9379957Z PASS src/context/AuthContext.deviceToken.test.jsx
+2026-10-19T14:14:54.1950275Z PASS src/components/PaymentRailChooser.test.jsx
+2026-10-19T14:14:54.4817653Z PASS src/pages/Dashboard.retryRecovery.test.jsx
+2026-10-19T14:14:54.5999569Z PASS src/lib/steadPolicy.test.js
+2026-10-19T14:14:54.7591231Z PASS src/components/EmergencyVetAuthorizationCard.test.jsx
+2026-10-19T14:14:55.0532765Z PASS src/components/GuardianContactRestrictions.test.jsx
+2026-10-19T14:14:56.9267953Z PASS src/pages/Billing.metadata.test.jsx
+2026-10-19T14:14:57.4169855Z PASS src/pages/Signup.fields.test.jsx
+2026-10-19T14:14:57.6379093Z PASS src/pages/TrainerPackagePurchase.test.jsx
+2026-10-19T14:14:57.9799957Z PASS src/pages/admin/AdminBilling.kycPayouts.test.jsx
+2026-10-19T14:15:01.1753163Z PASS src/components/AppShell.setupEntry.test.jsx
+2026-10-19T14:15:01.6325120Z PASS src/components/CarePlanChangesPanel.test.jsx
+2026-10-19T14:15:01.9672696Z PASS src/components/CareWatch.test.jsx
+2026-10-19T14:15:02.1877810Z PASS src/components/DelegationCard.test.jsx
+2026-10-19T14:15:02.2860329Z PASS src/lib/billingAccess.test.js
+2026-10-19T14:15:02.4684559Z PASS src/hooks/useBarnCreation.test.jsx
+2026-10-19T14:15:02.5855241Z PASS src/components/Stead.test.jsx
+2026-10-19T14:15:03.1310083Z PASS src/pages/Messaging.blocked.test.jsx
+2026-10-19T14:15:03.4309990Z PASS src/pages/Training.share.test.jsx
+2026-10-19T14:15:03.6490044Z PASS src/components/HorseFeedPanel.test.jsx
+2026-10-19T14:15:03.9716623Z PASS src/pages/AiAutomation.paymentBoundary.test.jsx
+2026-10-19T14:15:04.3182129Z PASS src/pages/AccountProfile.test.jsx
+2026-10-19T14:15:04.5361179Z PASS src/components/OwnerBillingCard.errors.test.jsx
+2026-10-19T14:15:04.7900000Z PASS src/features/dashboards/PersonalDashboard.test.jsx
+2026-10-19T14:15:05.0129947Z PASS src/components/OwnerProviderInvoicesCard.test.jsx
+2026-10-19T14:15:05.2291753Z PASS src/components/GuardianAuthorityPanel.test.jsx
+2026-10-19T14:15:05.2951512Z PASS src/lib/invoiceServicePeriods.test.js
+2026-10-19T14:15:05.5130016Z PASS src/components/OperationalResources.test.jsx
+2026-10-19T14:15:05.6530056Z PASS src/pages/admin/AdminIntegrationDrawer.counts.test.jsx
+2026-10-19T14:15:06.0757032Z PASS src/pages/Waitlist.draftScope.test.jsx
+2026-10-19T14:15:06.3049934Z PASS src/pages/Login.mfa.test.jsx
+2026-10-19T14:15:06.6998838Z PASS src/components/SmsProofCard.test.jsx
+2026-10-19T14:15:06.8956969Z PASS src/pages/AiAutomation.voiceCapture.test.jsx
+2026-10-19T14:15:07.1279755Z PASS src/components/BarnSwitcher.test.jsx
+2026-10-19T14:15:07.2860093Z PASS src/hooks/useNotificationSettings.test.jsx
+2026-10-19T14:15:07.7470120Z PASS src/components/Sidebar.selection.test.jsx
+2026-10-19T14:15:10.9867577Z FAIL src/components/AppShell.aiEntry.test.jsx
+2026-10-19T14:15:10.9869520Z   ● groom reaches AI Drafts from the actual sidebar and page search
+2026-10-19T14:15:10.9870573Z 
+2026-10-19T14:15:10.9871298Z     Unable to find an element by: [data-testid="global-search-unavailable"]
+2026-10-19T14:15:10.9872072Z 
+2026-10-19T14:15:10.9872577Z     Ignored nodes: comments, script, style
+2026-10-19T14:15:10.9873482Z     [36m<body>[39m
+2026-10-19T14:15:10.9874160Z       [36m<div>[39m
+2026-10-19T14:15:10.9874840Z         [36m<div[39m
+2026-10-19T14:15:10.9875958Z           [33mclass[39m=[32m"flex h-screen bg-equine-black text-equine-ivory"[39m
+2026-10-19T14:15:10.9876942Z         [36m>[39m
+2026-10-19T14:15:10.9877577Z           [36m<aside[39m
+2026-10-19T14:15:10.9879365Z             [33mclass[39m=[32m"h-full w-[290px] bg-equine-navy border-r border-equine-navyDeep flex flex-col text-equine-platinum/90"[39m
+2026-10-19T14:15:10.9880821Z             [33mdata-testid[39m=[32m"sidebar"[39m
+2026-10-19T14:15:10.9881578Z           [36m>[39m
+2026-10-19T14:15:10.9882188Z             [36m<div[39m
+2026-10-19T14:15:10.9883218Z               [33mclass[39m=[32m"px-6 pt-7 pb-5 border-b border-white/[0.08]"[39m
+2026-10-19T14:15:10.9884226Z             [36m>[39m
+2026-10-19T14:15:10.9885003Z               [36m<a[39m
+2026-10-19T14:15:10.9885975Z                 [33maria-label[39m=[32m"EquineSync home"[39m
+2026-10-19T14:15:10.9889234Z                 [33mclass[39m=[32m"group/logo flex items-center gap-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-equine-lavenderSoft/70 focus-visible:ring-offset-2 focus-visible:ring-offset-transparent"[39m
+2026-10-19T14:15:10.9891496Z                 [33mdata-discover[39m=[32m"true"[39m
+2026-10-19T14:15:10.9892587Z                 [33mdata-testid[39m=[32m"logo-home-link"[39m
+2026-10-19T14:15:10.9893572Z                 [33mhref[39m=[32m"/"[39m
+2026-10-19T14:15:10.9894664Z               [36m>[39m
+2026-10-19T14:15:10.9895371Z                 [36m<img[39m
+2026-10-19T14:15:10.9896250Z                   [33malt[39m=[32m"EquineSync"[39m
+2026-10-19T14:15:10.9897916Z                   [33mclass[39m=[32m"object-contain shrink-0 select-none transition-opacity duration-300 group-hover/logo:opacity-80"[39m
+2026-10-19T14:15:10.9899815Z                   [33mdraggable[39m=[32m"false"[39m
+2026-10-19T14:15:10.9900854Z                   [33msrc[39m=[32m"icon_horse_frost.png"[39m
+2026-10-19T14:15:10.9901964Z                   [33mstyle[39m=[32m"height: 36px; width: auto;"[39m
+2026-10-19T14:15:10.9902852Z                 [36m/>[39m
+2026-10-19T14:15:10.9903618Z                 [36m<div[39m
+2026-10-19T14:15:10.9904492Z                   [33mclass[39m=[32m"leading-none"[39m
+2026-10-19T14:15:10.9905324Z                 [36m>[39m
+2026-10-19T14:15:10.9906074Z                   [36m<div[39m
+2026-10-19T14:15:10.9907227Z                     [33mclass[39m=[32m"font-display tracking-wide whitespace-nowrap"[39m
+2026-10-19T14:15:10.9908819Z                     [33mstyle[39m=[32m"font-size: 22px; text-transform: none;"[39m
+2026-10-19T14:15:10.9909850Z                   [36m>[39m
+2026-10-19T14:15:10.9910627Z                     [36m<span[39m
+2026-10-19T14:15:10.9911610Z                       [33mstyle[39m=[32m"color: rgb(247, 248, 250);"[39m
+2026-10-19T14:15:10.9912565Z                     [36m>[39m
+2026-10-19T14:15:10.9913356Z                       [0mEquine[0m
+2026-10-19T14:15:10.9914165Z                     [36m</span>[39m
+2026-10-19T14:15:10.9914987Z                     [36m<span[39m
+2026-10-19T14:15:10.9915967Z                       [33mstyle[39m=[32m"color: rgb(184, 174, 207);"[39m
+2026-10-19T14:15:10.9916915Z                     [36m>[39m
+2026-10-19T14:15:10.9917691Z                       [0mSync[0m
+2026-10-19T14:15:10.9918715Z                     [36m</span>[39m
+2026-10-19T14:15:10.9919596Z                   [36m</div>[39m
+2026-10-19T14:15:10.9920373Z                   [36m<div[39m
+2026-10-19T14:15:10.9921622Z                     [33mclass[39m=[32m"tracking-[0.22em] uppercase mt-1.5 font-medium whitespace-nowrap"[39m
+2026-10-19T14:15:10.9923111Z                     [33mstyle[39m=[32m"color: rgb(188, 201, 214); font-size: 8.5px;"[39m
+2026-10-19T14:15:10.9924071Z                   [36m>[39m
+2026-10-19T14:15:10.9924850Z                     [0mEvery Horse. Every Task. In Sync.[0m
+2026-10-19T14:15:10.9925829Z                   [36m</div>[39m
+2026-10-19T14:15:10.9926676Z                 [36m</div>[39m
+2026-10-19T14:15:10.9927359Z               [36m</a>[39m
+2026-10-19T14:15:10.9928021Z             [36m</div>[39m
+2026-10-19T14:15:10.9928950Z             [36m<nav[39m
+2026-10-19T14:15:10.9930011Z               [33mclass[39m=[32m"flex-1 overflow-y-auto scrollbar-luxe py-4 px-3"[39m
+2026-10-19T14:15:10.9931003Z             [36m>[39m
+2026-10-19T14:15:10.9931696Z               [36m<div[39m
+2026-10-19T14:15:10.9932542Z                 [33mclass[39m=[32m""[39m
+2026-10-19T14:15:10.9933371Z               [36m>[39m
+2026-10-19T14:15:10.9934122Z                 [36m<div[39m
+2026-10-19T14:15:10.9935586Z                   [33mclass[39m=[32m"px-3 pb-2 text-[9.5px] tracking-[0.28em] uppercase text-equine-lavender/70 font-semibold"[39m
+2026-10-19T14:15:10.9937184Z                 [36m>[39m
+2026-10-19T14:15:10.9938221Z                   [0mDaily Work[0m
+2026-10-19T14:15:10.9939356Z                 [36m</div>[39m
+2026-10-19T14:15:10.9940134Z                 [36m<a[39m
+2026-10-19T14:15:10.9942762Z                   [33mclass[39m=[32m"relative group flex items-center gap-3.5 px-3.5 py-2.5 rounded-xl mb-0.5 transition-all duration-200 tap-44 text-equine-platinum/80 hover:bg-white/[0.04] hover:text-white border border-transparent"[39m
+2026-10-19T14:15:10.9945057Z                   [33mdata-discover[39m=[32m"true"[39m
+2026-10-19T14:15:10.9946131Z                   [33mdata-testid[39m=[32m"nav-today"[39m
+2026-10-19T14:15:10.9947375Z                   [33mhref[39m=[32m"/dashboard/staff"[39m
+2026-10-19T14:15:10.9948241Z                 [36m>[39m
+2026-10-19T14:15:10.9952355Z                   [36m<svg[39m
+2026-10-19T14:15:10.9953482Z                     [33maria-hidden[39m=[32m"true"[39m
+2026-10-19T14:15:10.9955273Z                     [33mclass[39m=[32m"lucide lucide-list-checks w-[18px] h-[18px] transition-colors group-hover:text-equine-lavender/90"[39m
+2026-10-19T14:15:10.9956794Z                     [33mfill[39m=[32m"none"[39m
+2026-10-19T14:15:10.9957752Z                     [33mheight[39m=[32m"24"[39m
+2026-10-19T14:15:10.9959315Z                     [33mstroke[39m=[32m"currentColor"[39m
+2026-10-19T14:15:10.9969270Z                     [33mstroke-linecap[39m=[32m"round"[39m
+2026-10-19T14:15:10.9970654Z                     [33mstroke-linejoin[39m=[32m"round"[39m
+2026-10-19T14:15:10.9974211Z                     [33mstroke-width[39m=[32m"1.5"[39m
+2026-10-19T14:15:10.9975067Z                     [33mviewBox[39m=[32m"0 0 24 24"[39m
+2026-10-19T14:15:10.9975830Z                     [33mwidth[39m=[32m"24"[39m
+2026-10-19T14:15:10.9976712Z                     [33mxmlns[39m=[32m"http://www.w3.org/2000/svg"[39m
+2026-10-19T14:15:10.9977482Z                   [36m>[39m
+2026-10-19T14:15:10.9978089Z                     [36m<path[39m
+2026-10-19T14:15:10.9979120Z                       [33md[39m=[32m"m3 17 2 2 4-4"[39m
+2026-10-19T14:15:10.9979848Z                     [36m/>[39m
+2026-10-19T14:15:10.9980441Z                     [36m<path[39m
+2026-10-19T14:15:10.9981147Z                       [33md[39m=[32m"m3 7 2 2 4-4"[39m
+2026-10-19T14:15:10.9981854Z                     [36m/>[39m
+2026-10-19T14:15:10.9982460Z                     [36m<path[39m
+2026-10-19T14:15:10.9983104Z                       [33md[39m=[32m"M13 6h8"[39m
+2026-10-19T14:15:10.9983746Z                     [36m/>[39m
+2026-10-19T14:15:10.9984350Z                     [36m<path[39m
+2026-10-19T14:15:10.9985016Z                       [33md[39m=[32m"M13 12h8"[39m
+2026-10-19T14:15:10.9985625Z                     [36m/>[39m
+2026-10-19T14:15:10.9986185Z                     [36m<path[39m
+2026-10-19T14:15:10.9986846Z                       [33md[39m=[32m"M13 18h8"[39m
+2026-10-19T14:15:10.9987492Z                     [36m/>[39m
+2026-10-19T14:15:10.9988096Z                   [36m</svg>[39m
+2026-10-19T14:15:10.9989129Z                   [36m<span[39m
+2026-10-19T14:15:10.9990024Z                     [33mclass[39m=[32m"text-[13.5px] tracking-wide flex-1"[39m
+2026-10-19T14:15:10.9990843Z                   [36m>[39m
+2026-10-19T14:15:10.9991404Z                     [0mToday[0m
+2026-10-19T14:15:10.9992025Z                   [36m</span>[39m
+2026-10-19T14:15:10.9992625Z                 [36m</a>[39m
+2026-10-19T14:15:10.9993168Z                 [36m<a[39m
+2026-10-19T14:15:10.9995305Z                   [33mclass[39m=[32m"relative group flex items-center gap-3.5 px-3.5 py-2.5 rounded-xl mb-0.5 transition-all duration-200 tap-44 text-equine-platinum/80 hover:bg-white/[0.04] hover:text-white border border-transparent"[39m
+2026-10-19T14:15:10.9997259Z                   [33mdata-discover[39m=[32m"true"[39m
+2026-10-19T14:15:10.9998105Z                   [33mdata-testid[39m=[32m"nav-my-tasks"[39m
+2026-10-19T14:15:10.9999324Z                   [33mhref[39m=[32m"/my-work"[39m
+2026-10-19T14:15:10.9999981Z                 [36m>[39m
+2026-10-19T14:15:11.0000532Z                   [36m<svg[39m
+2026-10-19T14:15:11.0001227Z                     [33maria-hidden[39m=[32m"true"[39m
+2026-10-19T14:15:11.0003443Z                     [33mclass[39m=[32m"lucide lucide-clipboard-list w-[18px] h-[18px] transition-colors group-hover:text-equine-lavender/90"[39m
+2026-10-19T14:15:11.0004870Z                     [33mfill[39m=[32m"none"[39m
+2026-10-19T14:15:11.0005640Z                     [33mheight[39m=[32m"24"[39m
+2026-10-19T14:15:11.0006749Z                     [33mstroke[39m=[32m"currentColor"[39m
+2026-10-19T14:15:11.0007601Z                     [33mstroke-linecap[39m=[32m"round"[39m
+2026-10-19T14:15:11.0008771Z                     [33mstroke-linejoin[39m=[32m"round"[39m
+2026-10-19T14:15:11.0009653Z                     [33mstroke-width[39m=[32m"1.5"[39m
+2026-10-19T14:15:11.0010436Z                     [33mviewBox[39m=[32m"0 0 24 24"[39m
+2026-10-19T14:15:11.0011189Z                     [33mwidth[39m=[32m"24"[39m
+2026-10-19T14:15:11.0012070Z                     [33mxmlns[39m=[32m"http://www.w3.org/2000/svg"[39m
+2026-10-19T14:15:11.0012796Z                   [36m>[39m
+2026-10-19T14:15:11.0013381Z                     [36m<rect[39m
+2026-10-19T14:15:11.0014102Z                       [33mheight[39m=[32m"4"[39m
+2026-10-19T14:15:11.0014839Z                       [33mrx[39m=[32m"1"[39m
+2026-10-19T14:15:11.0015530Z                       [33mry[39m=[32m"1"[39m
+2026-10-19T14:15:11.0016185Z                       [33mwidth[39m=[32m"8"[39m
+2026-10-19T14:15:11.0016924Z                       [33mx[39m=[32m"8"[39m
+2026-10-19T14:15:11.0017618Z                       [33my[39m=[32m"2"[39m
+2026-10-19T14:15:11.0018275Z                     [36m/>[39m
+2026-10-19T14:15:11.0021747Z                     [36m<path[39m
+2026-10-19T14:15:11.0022854Z                       [33md[39m=[32m"M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"[39m
+2026-10-19T14:15:11.0023829Z                     [36m/>[39m
+2026-10-19T14:15:11.0024441Z                     [36m<path[39m
+2026-10-19T14:15:11.0025207Z                       [33md[39m=[32m"M12 11h4"[39m
+2026-10-19T14:15:11.0025870Z                     [36m/>[39m
+2026-10-19T14:15:11.0026460Z                     [36m<path[39m
+2026-10-19T14:15:11.0027129Z                       [33md[39m=[32m"M12 ...
+2026-10-19T14:15:11.0027502Z 
+2026-10-19T14:15:11.0028890Z     [0m [90m 26 |[39m   expect(screen[33m.[39mgetByTestId([32m"location"[39m))[33m.[39mtoHaveTextContent([32m"/ai-automation"[39m)[33m;[39m
+2026-10-19T14:15:11.0031228Z      [90m 27 |[39m   fireEvent[33m.[39mchange(screen[33m.[39mgetByTestId([32m"global-search"[39m)[33m,[39m { target[33m:[39m { value[33m:[39m [32m"AI"[39m } })[33m;[39m
+2026-10-19T14:15:11.0033676Z     [31m[1m>[22m[39m[90m 28 |[39m   expect([36mawait[39m screen[33m.[39mfindByTestId([32m"global-search-unavailable"[39m))[33m.[39mtoBeInTheDocument()[33m;[39m
+2026-10-19T14:15:11.0035181Z      [90m    |[39m                       [31m[1m^[22m[39m
+2026-10-19T14:15:11.0036726Z      [90m 29 |[39m   fireEvent[33m.[39mclick(screen[33m.[39mgetByRole([32m"button"[39m[33m,[39m { name[33m:[39m [35m/AI Drafts/[39m }))[33m;[39m
+2026-10-19T14:15:11.0039175Z      [90m 30 |[39m   expect(screen[33m.[39mgetByTestId([32m"location"[39m))[33m.[39mtoHaveTextContent([32m"/ai-automation"[39m)[33m;[39m
+2026-10-19T14:15:11.0041533Z      [90m 31 |[39m   expect(screen[33m.[39mqueryByRole([32m"link"[39m[33m,[39m { name[33m:[39m [32m"Manage invoices"[39m }))[33m.[39mnot[33m.[39mtoBeInTheDocument()[33m;[39m[0m
+2026-10-19T14:15:11.0042660Z 
+2026-10-19T14:15:11.0043195Z       at waitForWrapper (node_modules/@testing-library/dom/dist/wait-for.js:163:27)
+2026-10-19T14:15:11.0044363Z       at findByTestId (node_modules/@testing-library/dom/dist/query-helpers.js:86:33)
+2026-10-19T14:15:11.0045322Z       at src/components/AppShell.aiEntry.test.jsx:28:23
+2026-10-19T14:15:11.0045753Z 
+2026-10-19T14:15:11.2030423Z PASS src/components/MfaCard.test.jsx
+2026-10-19T14:15:11.3969634Z PASS src/hooks/useWorkspaceEditor.test.jsx
+2026-10-19T14:15:11.5098937Z PASS src/components/SyncConflictsCard.test.jsx
+2026-10-19T14:15:11.7020025Z PASS src/components/PrivateCustodyControls.test.jsx
+2026-10-19T14:15:11.9324466Z PASS src/components/OwnerClientRequestsCard.test.jsx
+2026-10-19T14:15:11.9975355Z PASS src/lib/loginReturn.test.js
+2026-10-19T14:15:12.1250032Z PASS src/components/PendingWrites.test.jsx
+2026-10-19T14:15:12.2726584Z PASS src/components/dashboard/EmptyBarnCard.test.jsx
+2026-10-19T14:15:12.4056518Z PASS src/components/OfficialRecordsSection.test.jsx
+2026-10-19T14:15:12.7801140Z PASS src/pages/Inventory.stockEvidence.test.jsx
+2026-10-19T14:15:13.1090880Z PASS src/pages/Riders.age.test.jsx
+2026-10-19T14:15:13.6600457Z PASS src/components/AppShell.search.test.jsx
+2026-10-19T14:15:13.9024842Z PASS src/pages/Dashboard.scope.test.jsx
+2026-10-19T14:15:13.9630042Z   ● Console
+2026-10-19T14:15:13.9630760Z 
+2026-10-19T14:15:13.9631320Z     console.error
+2026-10-19T14:15:13.9632296Z       An update to DashboardWorkspace inside a test was not wrapped in act(...).
+2026-10-19T14:15:13.9633215Z       
+2026-10-19T14:15:13.9634212Z       When testing, code that causes React state updates should be wrapped into act(...):
+2026-10-19T14:15:13.9635169Z       
+2026-10-19T14:15:13.9635711Z       act(() => {
+2026-10-19T14:15:13.9636361Z         /* fire events that update state */
+2026-10-19T14:15:13.9637074Z       });
+2026-10-19T14:15:13.9637773Z       /* assert on the output */
+2026-10-19T14:15:13.9638616Z       
+2026-10-19T14:15:13.9639919Z       This ensures that you're testing the behavior the user would see in the browser. Learn more at https://react.dev/link/wrap-tests-with-act
+2026-10-19T14:15:13.9641021Z 
+2026-10-19T14:15:13.9641628Z     [0m [90m 70 |[39m       ])[33m;[39m
+2026-10-19T14:15:13.9642699Z      [90m 71 |[39m       [36mif[39m ([33m![39mcurrent()) [36mreturn[39m[33m;[39m
+2026-10-19T14:15:13.9645086Z     [31m[1m>[22m[39m[90m 72 |[39m       [36mif[39m (summaryRes[33m.[39mstatus [33m===[39m [32m"fulfilled"[39m) { setSummary(summaryRes[33m.[39mvalue[33m.[39mdata)[33m;[39m setSummaryFailed([36mfalse[39m)[33m;[39m }
+2026-10-19T14:15:13.9647413Z      [90m    |[39m                                                [31m[1m^[22m[39m
+2026-10-19T14:15:13.9648963Z      [90m 73 |[39m       [36melse[39m setSummaryFailed([36mtrue[39m)[33m;[39m
+2026-10-19T14:15:13.9651051Z      [90m 74 |[39m       [36mif[39m (progressRes[33m.[39mstatus [33m===[39m [32m"fulfilled"[39m) setProgress(progressRes[33m.[39mvalue[33m.[39mdata)[33m;[39m
+2026-10-19T14:15:13.9653571Z      [90m 75 |[39m       [36mif[39m (stepsRes[33m.[39mstatus [33m===[39m [32m"fulfilled"[39m) setSteps(stepsRes[33m.[39mvalue[33m.[39mdata[33m.[39msteps)[33m;[39m[0m
+2026-10-19T14:15:13.9654822Z 
+2026-10-19T14:15:13.9655486Z       at node_modules/react-dom/cjs/react-dom-client.development.js:18758:19
+2026-10-19T14:15:13.9656865Z       at runWithFiberInDEV (node_modules/react-dom/cjs/react-dom-client.development.js:874:13)
+2026-10-19T14:15:13.9658797Z       at warnIfUpdatesNotWrappedWithActDEV (node_modules/react-dom/cjs/react-dom-client.development.js:18757:9)
+2026-10-19T14:15:13.9660537Z       at scheduleUpdateOnFiber (node_modules/react-dom/cjs/react-dom-client.development.js:16409:11)
+2026-10-19T14:15:13.9662138Z       at dispatchSetStateInternal (node_modules/react-dom/cjs/react-dom-client.development.js:9170:13)
+2026-10-19T14:15:13.9663666Z       at setSummary (node_modules/react-dom/cjs/react-dom-client.development.js:9127:7)
+2026-10-19T14:15:13.9664751Z       at src/pages/Dashboard.jsx:72:48
+2026-10-19T14:15:13.9665308Z 
+2026-10-19T14:15:13.9665671Z     console.error
+2026-10-19T14:15:13.9666595Z       An update to DashboardWorkspace inside a test was not wrapped in act(...).
+2026-10-19T14:15:13.9667508Z       
+2026-10-19T14:15:13.9668638Z       When testing, code that causes React state updates should be wrapped into act(...):
+2026-10-19T14:15:13.9669644Z       
+2026-10-19T14:15:13.9670215Z       act(() => {
+2026-10-19T14:15:13.9670878Z         /* fire events that update state */
+2026-10-19T14:15:13.9672074Z       });
+2026-10-19T14:15:13.9672811Z       /* assert on the output */
+2026-10-19T14:15:13.9673468Z       
+2026-10-19T14:15:13.9674781Z       This ensures that you're testing the behavior the user would see in the browser. Learn more at https://react.dev/link/wrap-tests-with-act
+2026-10-19T14:15:13.9676304Z 
+2026-10-19T14:15:13.9676896Z     [0m [90m 70 |[39m       ])[33m;[39m
+2026-10-19T14:15:13.9678023Z      [90m 71 |[39m       [36mif[39m ([33m![39mcurrent()) [36mreturn[39m[33m;[39m
+2026-10-19T14:15:13.9680657Z     [31m[1m>[22m[39m[90m 72 |[39m       [36mif[39m (summaryRes[33m.[39mstatus [33m===[39m [32m"fulfilled"[39m) { setSummary(summaryRes[33m.[39mvalue[33m.[39mdata)[33m;[39m setSummaryFailed([36mfalse[39m)[33m;[39m }
+2026-10-19T14:15:13.9682750Z      [90m    |[39m                                                                                   [31m[1m^[22m[39m
+2026-10-19T14:15:13.9684031Z      [90m 73 |[39m       [36melse[39m setSummaryFailed([36mtrue[39m)[33m;[39m
+2026-10-19T14:15:13.9685953Z      [90m 74 |[39m       [36mif[39m (progressRes[33m.[39mstatus [33m===[39m [32m"fulfilled"[39m) setProgress(progressRes[33m.[39mvalue[33m.[39mdata)[33m;[39m
+2026-10-19T14:15:13.9688598Z      [90m 75 |[39m       [36mif[39m (stepsRes[33m.[39mstatus [33m===[39m [32m"fulfilled"[39m) setSteps(stepsRes[33m.[39mvalue[33m.[39mdata[33m.[39msteps)[33m;[39m[0m
+2026-10-19T14:15:13.9689855Z 
+2026-10-19T14:15:13.9690484Z       at node_modules/react-dom/cjs/react-dom-client.development.js:18758:19
+2026-10-19T14:15:13.9691888Z       at runWithFiberInDEV (node_modules/react-dom/cjs/react-dom-client.development.js:874:13)
+2026-10-19T14:15:13.9693564Z       at warnIfUpdatesNotWrappedWithActDEV (node_modules/react-dom/cjs/react-dom-client.development.js:18757:9)
+2026-10-19T14:15:13.9695260Z       at scheduleUpdateOnFiber (node_modules/react-dom/cjs/react-dom-client.development.js:16409:11)
+2026-10-19T14:15:13.9696799Z       at dispatchSetStateInternal (node_modules/react-dom/cjs/react-dom-client.development.js:9170:13)
+2026-10-19T14:15:13.9698339Z       at setSummaryFailed (node_modules/react-dom/cjs/react-dom-client.development.js:9127:7)
+2026-10-19T14:15:13.9699836Z       at src/pages/Dashboard.jsx:72:83
+2026-10-19T14:15:13.9700450Z 
+2026-10-19T14:15:13.9700805Z     console.error
+2026-10-19T14:15:13.9701830Z       An update to DashboardWorkspace inside a test was not wrapped in act(...).
+2026-10-19T14:15:13.9702739Z       
+2026-10-19T14:15:13.9703644Z       When testing, code that causes React state updates should be wrapped into act(...):
+2026-10-19T14:15:13.9704608Z       
+2026-10-19T14:15:13.9705097Z       act(() => {
+2026-10-19T14:15:13.9705771Z         /* fire events that update state */
+2026-10-19T14:15:13.9706501Z       });
+2026-10-19T14:15:13.9707358Z       /* assert on the output */
+2026-10-19T14:15:13.9708066Z       
+2026-10-19T14:15:13.9709660Z       This ensures that you're testing the behavior the user would see in the browser. Learn more at https://react.dev/link/wrap-tests-with-act
+2026-10-19T14:15:13.9710843Z 
+2026-10-19T14:15:13.9712620Z     [0m [90m 72 |[39m       [36mif[39m (summaryRes[33m.[39mstatus [33m===[39m [32m"fulfilled"[39m) { setSummary(summaryRes[33m.[39mvalue[33m.[39mdata)[33m;[39m setSummaryFailed([36mfalse[39m)[33m;[39m }
+2026-10-19T14:15:13.9714749Z      [90m 73 |[39m       [36melse[39m setSummaryFailed([36mtrue[39m)[33m;[39m
+2026-10-19T14:15:13.9716812Z     [31m[1m>[22m[39m[90m 74 |[39m       [36mif[39m (progressRes[33m.[39mstatus [33m===[39m [32m"fulfilled"[39m) setProgress(progressRes[33m.[39mvalue[33m.[39mdata)[33m;[39m
+2026-10-19T14:15:13.9718846Z      [90m    |[39m                                               [31m[1m^[22m[39m
+2026-10-19T14:15:13.9720883Z      [90m 75 |[39m       [36mif[39m (stepsRes[33m.[39mstatus [33m===[39m [32m"fulfilled"[39m) setSteps(stepsRes[33m.[39mvalue[33m.[39mdata[33m.[39msteps)[33m;[39m
+2026-10-19T14:15:13.9722886Z      [90m 76 |[39m       [36melse[39m setSteps([])[33m;[39m
+2026-10-19T14:15:13.9724489Z      [90m 77 |[39m       [36mif[39m (tasksRes[33m.[39mstatus [33m===[39m [32m"fulfilled"[39m) {[0m
+2026-10-19T14:15:13.9725401Z 
+2026-10-19T14:15:13.9726108Z       at node_modules/react-dom/cjs/react-dom-client.development.js:18758:19
+2026-10-19T14:15:13.9727889Z       at runWithFiberInDEV (node_modules/react-dom/cjs/react-dom-client.development.js:874:13)
+2026-10-19T14:15:13.9730057Z       at warnIfUpdatesNotWrappedWithActDEV (node_modules/react-dom/cjs/react-dom-client.development.js:18757:9)
+2026-10-19T14:15:13.9731879Z       at scheduleUpdateOnFiber (node_modules/react-dom/cjs/react-dom-client.development.js:16409:11)
+2026-10-19T14:15:13.9733648Z       at dispatchSetStateInternal (node_modules/react-dom/cjs/react-dom-client.development.js:9170:13)
+2026-10-19T14:15:13.9735242Z       at setProgress (node_modules/react-dom/cjs/react-dom-client.development.js:9127:7)
+2026-10-19T14:15:13.9736404Z       at src/pages/Dashboard.jsx:74:47
+2026-10-19T14:15:13.9737008Z 
+2026-10-19T14:15:13.9737528Z     console.error
+2026-10-19T14:15:13.9738797Z       An update to DashboardWorkspace inside a test was not wrapped in act(...).
+2026-10-19T14:15:13.9739844Z       
+2026-10-19T14:15:13.9740908Z       When testing, code that causes React state updates should be wrapped into act(...):
+2026-10-19T14:15:13.9742031Z       
+2026-10-19T14:15:13.9742891Z       act(() => {
+2026-10-19T14:15:13.9744436Z         /* fire events that update state */
+2026-10-19T14:15:13.9745236Z       });
+2026-10-19T14:15:13.9745915Z       /* assert on the output */
+2026-10-19T14:15:13.9746604Z       
+2026-10-19T14:15:13.9747982Z       This ensures that you're testing the behavior the user would see in the browser. Learn more at https://react.dev/link/wrap-tests-with-act
+2026-10-19T14:15:13.9749478Z 
+2026-10-19T14:15:13.9750368Z     [0m [90m 73 |[39m       [36melse[39m setSummaryFailed([36mtrue[39m)[33m;[39m
+2026-10-19T14:15:13.9752526Z      [90m 74 |[39m       [36mif[39m (progressRes[33m.[39mstatus [33m===[39m [32m"fulfilled"[39m) setProgress(progressRes[33m.[39mvalue[33m.[39mdata)[33m;[39m
+2026-10-19T14:15:13.9755305Z     [31m[1m>[22m[39m[90m 75 |[39m       [36mif[39m (stepsRes[33m.[39mstatus [33m===[39m [32m"fulfilled"[39m) setSteps(stepsRes[33m.[39mvalue[33m.[39mdata[33m.[39msteps)[33m;[39m
+2026-10-19T14:15:13.9757229Z      [90m    |[39m                                            [31m[1m^[22m[39m
+2026-10-19T14:15:13.9758716Z      [90m 76 |[39m       [36melse[39m setSteps([])[33m;[39m
+2026-10-19T14:15:13.9760185Z      [90m 77 |[39m       [36mif[39m (tasksRes[33m.[39mstatus [33m===[39m [32m"fulfilled"[39m) {
+2026-10-19T14:15:13.9762350Z      [90m 78 |[39m         [36mconst[39m items [33m=[39m (tasksRes[33m.[39mvalue[33m.[39mdata[33m?[39m[33m.[39mitems [33m||[39m [])[33m.[39mfilter([0m
+2026-10-19T14:15:13.9763597Z 
+2026-10-19T14:15:13.9764350Z       at node_modules/react-dom/cjs/react-dom-client.development.js:18758:19
+2026-10-19T14:15:13.9765805Z       at runWithFiberInDEV (node_modules/react-dom/cjs/react-dom-client.development.js:874:13)
+2026-10-19T14:15:13.9767619Z       at warnIfUpdatesNotWrappedWithActDEV (node_modules/react-dom/cjs/react-dom-client.development.js:18757:9)
+2026-10-19T14:15:13.9769733Z       at scheduleUpdateOnFiber (node_modules/react-dom/cjs/react-dom-client.development.js:16409:11)
+2026-10-19T14:15:13.9771517Z       at dispatchSetStateInternal (node_modules/react-dom/cjs/react-dom-client.development.js:9170:13)
+2026-10-19T14:15:13.9773147Z       at setSteps (node_modules/react-dom/cjs/react-dom-client.development.js:9127:7)
+2026-10-19T14:15:13.9774315Z       at src/pages/Dashboard.jsx:75:44
+2026-10-19T14:15:13.9774915Z 
+2026-10-19T14:15:13.9775342Z     console.error
+2026-10-19T14:15:13.9776357Z       An update to DashboardWorkspace inside a test was not wrapped in act(...).
+2026-10-19T14:15:13.9777363Z       
+2026-10-19T14:15:13.9779057Z       When testing, code that causes React state updates should be wrapped into act(...):
+2026-10-19T14:15:13.9780192Z       
+2026-10-19T14:15:13.9780868Z       act(() => {
+2026-10-19T14:15:13.9781619Z         /* fire events that update state */
+2026-10-19T14:15:13.9782385Z       });
+2026-10-19T14:15:13.9783340Z       /* assert on the output */
+2026-10-19T14:15:13.9784024Z       
+2026-10-19T14:15:13.9785386Z       This ensures that you're testing the behavior the user would see in the browser. Learn more at https://react.dev/link/wrap-tests-with-act
+2026-10-19T14:15:13.9786632Z 
+2026-10-19T14:15:13.9788272Z     [0m [90m 80 |[39m                  [33m&&[39m [33m![39m[[32m"completed"[39m[33m,[39m [32m"skipped"[39m[33m,[39m [32m"cancelled"[39m][33m.[39mincludes(t[33m.[39mstatus)[33m,[39m
+2026-10-19T14:15:13.9790262Z      [90m 81 |[39m         )[33m;[39m
+2026-10-19T14:15:13.9791828Z     [31m[1m>[22m[39m[90m 82 |[39m         setUpcoming(items[33m.[39mslice([35m0[39m[33m,[39m [35m8[39m))[33m;[39m
+2026-10-19T14:15:13.9793248Z      [90m    |[39m         [31m[1m^[22m[39m
+2026-10-19T14:15:13.9794193Z      [90m 83 |[39m       } [36melse[39m {
+2026-10-19T14:15:13.9795458Z      [90m 84 |[39m         setUpcoming([])[33m;[39m
+2026-10-19T14:15:13.9796498Z      [90m 85 |[39m       }[0m
+2026-10-19T14:15:13.9797072Z 
+2026-10-19T14:15:13.9797783Z       at node_modules/react-dom/cjs/react-dom-client.development.js:18758:19
+2026-10-19T14:15:13.9799528Z       at runWithFiberInDEV (node_modules/react-dom/cjs/react-dom-client.development.js:874:13)
+2026-10-19T14:15:13.9801274Z       at warnIfUpdatesNotWrappedWithActDEV (node_modules/react-dom/cjs/react-dom-client.development.js:18757:9)
+2026-10-19T14:15:13.9803078Z       at scheduleUpdateOnFiber (node_modules/react-dom/cjs/react-dom-client.development.js:16409:11)
+2026-10-19T14:15:13.9804809Z       at dispatchSetStateInternal (node_modules/react-dom/cjs/react-dom-client.development.js:9170:13)
+2026-10-19T14:15:13.9806441Z       at setUpcoming (node_modules/react-dom/cjs/react-dom-client.development.js:9127:7)
+2026-10-19T14:15:13.9807629Z       at src/pages/Dashboard.jsx:82:9
+2026-10-19T14:15:13.9808248Z 
+2026-10-19T14:15:13.9808922Z     console.error
+2026-10-19T14:15:13.9809914Z       An update to DashboardWorkspace inside a test was not wrapped in act(...).
+2026-10-19T14:15:13.9810984Z       
+2026-10-19T14:15:13.9812013Z       When testing, code that causes React state updates should be wrapped into act(...):
+2026-10-19T14:15:13.9813057Z       
+2026-10-19T14:15:13.9813664Z       act(() => {
+2026-10-19T14:15:13.9814425Z         /* fire events that update state */
+2026-10-19T14:15:13.9815222Z       });
+2026-10-19T14:15:13.9815850Z       /* assert on the output */
+2026-10-19T14:15:13.9816500Z       
+2026-10-19T14:15:13.9817859Z       This ensures that you're testing the behavior the user would see in the browser. Learn more at https://react.dev/link/wrap-tests-with-act
+2026-10-19T14:15:13.9819357Z 
+2026-10-19T14:15:13.9820071Z     [0m [90m 84 |[39m         setUpcoming([])[33m;[39m
+2026-10-19T14:15:13.9821066Z      [90m 85 |[39m       }
+2026-10-19T14:15:13.9822247Z     [31m[1m>[22m[39m[90m 86 |[39m       setLastSyncedAt([36mnew[39m [33mDate[39m())[33m;[39m
+2026-10-19T14:15:13.9823431Z      [90m    |[39m       [31m[1m^[22m[39m
+2026-10-19T14:15:13.9824426Z      [90m 87 |[39m     } [36mfinally[39m {
+2026-10-19T14:15:13.9825435Z      [90m 88 |[39m       [36mif[39m (current()) {
+2026-10-19T14:15:13.9826674Z      [90m 89 |[39m         setUpcomingLoading([36mfalse[39m)[33m;[39m[0m
+2026-10-19T14:15:13.9827461Z 
+2026-10-19T14:15:13.9828180Z       at node_modules/react-dom/cjs/react-dom-client.development.js:18758:19
+2026-10-19T14:15:13.9829956Z       at runWithFiberInDEV (node_modules/react-dom/cjs/react-dom-client.development.js:874:13)
+2026-10-19T14:15:13.9831754Z       at warnIfUpdatesNotWrappedWithActDEV (node_modules/react-dom/cjs/react-dom-client.development.js:18757:9)
+2026-10-19T14:15:13.9833850Z       at scheduleUpdateOnFiber (node_modules/react-dom/cjs/react-dom-client.development.js:16409:11)
+2026-10-19T14:15:13.9835642Z       at dispatchSetStateInternal (node_modules/react-dom/cjs/react-dom-client.development.js:9170:13)
+2026-10-19T14:15:13.9837397Z       at setLastSyncedAt (node_modules/react-dom/cjs/react-dom-client.development.js:9127:7)
+2026-10-19T14:15:13.9839184Z       at src/pages/Dashboard.jsx:86:7
+2026-10-19T14:15:13.9839824Z 
+2026-10-19T14:15:13.9840217Z     console.error
+2026-10-19T14:15:13.9841184Z       An update to DashboardWorkspace inside a test was not wrapped in act(...).
+2026-10-19T14:15:13.9842190Z       
+2026-10-19T14:15:13.9843220Z       When testing, code that causes React state updates should be wrapped into act(...):
+2026-10-19T14:15:13.9844295Z       
+2026-10-19T14:15:13.9844931Z       act(() => {
+2026-10-19T14:15:13.9845688Z         /* fire events that update state */
+2026-10-19T14:15:13.9846468Z       });
+2026-10-19T14:15:13.9847168Z       /* assert on the output */
+2026-10-19T14:15:13.9847832Z       
+2026-10-19T14:15:13.9849372Z       This ensures that you're testing the behavior the user would see in the browser. Learn more at https://react.dev/link/wrap-tests-with-act
+2026-10-19T14:15:13.9850550Z 
+2026-10-19T14:15:13.9851159Z     [0m [90m 87 |[39m     } [36mfinally[39m {
+2026-10-19T14:15:13.9852257Z      [90m 88 |[39m       [36mif[39m (current()) {
+2026-10-19T14:15:13.9853610Z     [31m[1m>[22m[39m[90m 89 |[39m         setUpcomingLoading([36mfalse[39m)[33m;[39m
+2026-10-19T14:15:13.9854860Z      [90m    |[39m         [31m[1m^[22m[39m
+2026-10-19T14:15:13.9856035Z      [90m 90 |[39m         setRefreshing([36mfalse[39m)[33m;[39m
+2026-10-19T14:15:13.9857071Z      [90m 91 |[39m       }
+2026-10-19T14:15:13.9857938Z      [90m 92 |[39m     }[0m
+2026-10-19T14:15:13.9858766Z 
+2026-10-19T14:15:13.9859512Z       at node_modules/react-dom/cjs/react-dom-client.development.js:18758:19
+2026-10-19T14:15:13.9861022Z       at runWithFiberInDEV (node_modules/react-dom/cjs/react-dom-client.development.js:874:13)
+2026-10-19T14:15:13.9862816Z       at warnIfUpdatesNotWrappedWithActDEV (node_modules/react-dom/cjs/react-dom-client.development.js:18757:9)
+2026-10-19T14:15:13.9864711Z       at scheduleUpdateOnFiber (node_modules/react-dom/cjs/react-dom-client.development.js:16409:11)
+2026-10-19T14:15:13.9866447Z       at dispatchSetStateInternal (node_modules/react-dom/cjs/react-dom-client.development.js:9170:13)
+2026-10-19T14:15:13.9868106Z       at setUpcomingLoading (node_modules/react-dom/cjs/react-dom-client.development.js:9127:7)
+2026-10-19T14:15:13.9869868Z       at src/pages/Dashboard.jsx:89:9
+2026-10-19T14:15:13.9870513Z 
+2026-10-19T14:15:13.9870893Z     console.error
+2026-10-19T14:15:13.9871816Z       An update to DashboardWorkspace inside a test was not wrapped in act(...).
+2026-10-19T14:15:13.9872748Z       
+2026-10-19T14:15:13.9873664Z       When testing, code that causes React state updates should be wrapped into act(...):
+2026-10-19T14:15:13.9874700Z       
+2026-10-19T14:15:13.9875307Z       act(() => {
+2026-10-19T14:15:13.9876020Z         /* fire events that update state */
+2026-10-19T14:15:13.9876876Z       });
+2026-10-19T14:15:13.9877581Z       /* assert on the output */
+2026-10-19T14:15:13.9878303Z       
+2026-10-19T14:15:13.9880021Z       This ensures that you're testing the behavior the user would see in the browser. Learn more at https://react.dev/link/wrap-tests-with-act
+2026-10-19T14:15:13.9881273Z 
+2026-10-19T14:15:13.9881971Z     [0m [90m 88 |[39m       [36mif[39m (current()) {
+2026-10-19T14:15:13.9883258Z      [90m 89 |[39m         setUpcomingLoading([36mfalse[39m)[33m;[39m
+2026-10-19T14:15:13.9884639Z     [31m[1m>[22m[39m[90m 90 |[39m         setRefreshing([36mfalse[39m)[33m;[39m
+2026-10-19T14:15:13.9885850Z      [90m    |[39m         [31m[1m^[22m[39m
+2026-10-19T14:15:13.9886766Z      [90m 91 |[39m       }
+2026-10-19T14:15:13.9887611Z      [90m 92 |[39m     }
+2026-10-19T14:15:13.9889191Z      [90m 93 |[39m   }[33m,[39m [requestConfig])[33m;[39m[0m
+2026-10-19T14:15:13.9889978Z 
+2026-10-19T14:15:13.9890701Z       at node_modules/react-dom/cjs/react-dom-client.development.js:18758:19
+2026-10-19T14:15:13.9892184Z       at runWithFiberInDEV (node_modules/react-dom/cjs/react-dom-client.development.js:874:13)
+2026-10-19T14:15:13.9894223Z       at warnIfUpdatesNotWrappedWithActDEV (node_modules/react-dom/cjs/react-dom-client.development.js:18757:9)
+2026-10-19T14:15:13.9895997Z       at scheduleUpdateOnFiber (node_modules/react-dom/cjs/react-dom-client.development.js:16409:11)
+2026-10-19T14:15:13.9897711Z       at dispatchSetStateInternal (node_modules/react-dom/cjs/react-dom-client.development.js:9170:13)
+2026-10-19T14:15:13.9899621Z       at setRefreshing (node_modules/react-dom/cjs/react-dom-client.development.js:9127:7)
+2026-10-19T14:15:13.9900843Z       at src/pages/Dashboard.jsx:90:9
+2026-10-19T14:15:13.9901464Z 
+2026-10-19T14:15:13.9901851Z     console.error
+2026-10-19T14:15:13.9902848Z       An update to DashboardWorkspace inside a test was not wrapped in act(...).
+2026-10-19T14:15:13.9903854Z       
+2026-10-19T14:15:13.9904797Z       When testing, code that causes React state updates should be wrapped into act(...):
+2026-10-19T14:15:13.9905861Z       
+2026-10-19T14:15:13.9906499Z       act(() => {
+2026-10-19T14:15:13.9907300Z         /* fire events that update state */
+2026-10-19T14:15:13.9908073Z       });
+2026-10-19T14:15:13.9908992Z       /* assert on the output */
+2026-10-19T14:15:13.9909711Z       
+2026-10-19T14:15:13.9911079Z       This ensures that you're testing the behavior the user would see in the browser. Learn more at https://react.dev/link/wrap-tests-with-act
+2026-10-19T14:15:13.9912309Z 
+2026-10-19T14:15:13.9912909Z     [0m [90m 70 |[39m       ])[33m;[39m
+2026-10-19T14:15:13.9914096Z      [90m 71 |[39m       [36mif[39m ([33m![39mcurrent()) [36mreturn[39m[33m;[39m
+2026-10-19T14:15:13.9916599Z     [31m[1m>[22m[39m[90m 72 |[39m       [36mif[39m (summaryRes[33m.[39mstatus [33m===[39m [32m"fulfilled"[39m) { setSummary(summaryRes[33m.[39mvalue[33m.[39mdata)[33m;[39m setSummaryFailed([36mfalse[39m)[33m;[39m }
+2026-10-19T14:15:13.9919045Z      [90m    |[39m                                                [31m[1m^[22m[39m
+2026-10-19T14:15:13.9920403Z      [90m 73 |[39m       [36melse[39m setSummaryFailed([36mtrue[39m)[33m;[39m
+2026-10-19T14:15:13.9922471Z      [90m 74 |[39m       [36mif[39m (progressRes[33m.[39mstatus [33m===[39m [32m"fulfilled"[39m) setProgress(progressRes[33m.[39mvalue[33m.[39mdata)[33m;[39m
+2026-10-19T14:15:13.9925105Z      [90m 75 |[39m       [36mif[39m (stepsRes[33m.[39mstatus [33m===[39m [32m"fulfilled"[39m) setSteps(stepsRes[33m.[39mvalue[33m.[39mdata[33m.[39msteps)[33m;[39m[0m
+2026-10-19T14:15:13.9926448Z 
+2026-10-19T14:15:13.9927174Z       at node_modules/react-dom/cjs/react-dom-client.development.js:18758:19
+2026-10-19T14:15:13.9928971Z       at runWithFiberInDEV (node_modules/react-dom/cjs/react-dom-client.development.js:874:13)
+2026-10-19T14:15:13.9930758Z       at warnIfUpdatesNotWrappedWithActDEV (node_modules/react-dom/cjs/react-dom-client.development.js:18757:9)
+2026-10-19T14:15:13.9932564Z       at scheduleUpdateOnFiber (node_modules/react-dom/cjs/react-dom-client.development.js:16409:11)
+2026-10-19T14:15:13.9934311Z       at dispatchSetStateInternal (node_modules/react-dom/cjs/react-dom-client.development.js:9170:13)
+2026-10-19T14:15:13.9935929Z       at setSummary (node_modules/react-dom/cjs/react-dom-client.development.js:9127:7)
+2026-10-19T14:15:13.9937086Z       at src/pages/Dashboard.jsx:72:48
+2026-10-19T14:15:13.9937804Z 
+2026-10-19T14:15:13.9938187Z     console.error
+2026-10-19T14:15:13.9939404Z       An update to DashboardWorkspace inside a test was not wrapped in act(...).
+2026-10-19T14:15:13.9940319Z       
+2026-10-19T14:15:13.9941298Z       When testing, code that causes React state updates should be wrapped into act(...):
+2026-10-19T14:15:13.9942289Z       
+2026-10-19T14:15:13.9942887Z       act(() => {
+2026-10-19T14:15:13.9943907Z         /* fire events that update state */
+2026-10-19T14:15:13.9945019Z       });
+2026-10-19T14:15:13.9945852Z       /* assert on the output */
+2026-10-19T14:15:13.9946480Z       
+2026-10-19T14:15:13.9947795Z       This ensures that you're testing the behavior the user would see in the browser. Learn more at https://react.dev/link/wrap-tests-with-act
+2026-10-19T14:15:13.9949572Z 
+2026-10-19T14:15:13.9950223Z     [0m [90m 70 |[39m       ])[33m;[39m
+2026-10-19T14:15:13.9951507Z      [90m 71 |[39m       [36mif[39m ([33m![39mcurrent()) [36mreturn[39m[33m;[39m
+2026-10-19T14:15:13.9954070Z     [31m[1m>[22m[39m[90m 72 |[39m       [36mif[39m (summaryRes[33m.[39mstatus [33m===[39m [32m"fulfilled"[39m) { setSummary(summaryRes[33m.[39mvalue[33m.[39mdata)[33m;[39m setSummaryFailed([36mfalse[39m)[33m;[39m }
+2026-10-19T14:15:13.9956438Z      [90m    |[39m                                                                                   [31m[1m^[22m[39m
+2026-10-19T14:15:13.9957910Z      [90m 73 |[39m       [36melse[39m setSummaryFailed([36mtrue[39m)[33m;[39m
+2026-10-19T14:15:13.9960258Z      [90m 74 |[39m       [36mif[39m (progressRes[33m.[39mstatus [33m===[39m [32m"fulfilled"[39m) setProgress(progressRes[33m.[39mvalue[33m.[39mdata)[33m;[39m
+2026-10-19T14:15:13.9962889Z      [90m 75 |[39m       [36mif[39m (stepsRes[33m.[39mstatus [33m===[39m [32m"fulfilled"[39m) setSteps(stepsRes[33m.[39mvalue[33m.[39mdata[33m.[39msteps)[33m;[39m[0m
+2026-10-19T14:15:13.9964243Z 
+2026-10-19T14:15:13.9964987Z       at node_modules/react-dom/cjs/react-dom-client.development.js:18758:19
+2026-10-19T14:15:13.9966476Z       at runWithFiberInDEV (node_modules/react-dom/cjs/react-dom-client.development.js:874:13)
+2026-10-19T14:15:13.9968228Z       at warnIfUpdatesNotWrappedWithActDEV (node_modules/react-dom/cjs/react-dom-client.development.js:18757:9)
+2026-10-19T14:15:13.9970352Z       at scheduleUpdateOnFiber (node_modules/react-dom/cjs/react-dom-client.development.js:16409:11)
+2026-10-19T14:15:13.9972107Z       at dispatchSetStateInternal (node_modules/react-dom/cjs/react-dom-client.development.js:9170:13)
+2026-10-19T14:15:13.9973792Z       at setSummaryFailed (node_modules/react-dom/cjs/react-dom-client.development.js:9127:7)
+2026-10-19T14:15:13.9975059Z       at src/pages/Dashboard.jsx:72:83
+2026-10-19T14:15:13.9975708Z 
+2026-10-19T14:15:13.9976123Z     console.error
+2026-10-19T14:15:13.9977176Z       An update to DashboardWorkspace inside a test was not wrapped in act(...).
+2026-10-19T14:15:13.9978207Z       
+2026-10-19T14:15:13.9979480Z       When testing, code that causes React state updates should be wrapped into act(...):
+2026-10-19T14:15:13.9980573Z       
+2026-10-19T14:15:13.9981194Z       act(() => {
+2026-10-19T14:15:13.9981939Z         /* fire events that update state */
+2026-10-19T14:15:13.9982747Z       });
+2026-10-19T14:15:13.9983432Z       /* assert on the output */
+2026-10-19T14:15:13.9984161Z       
+2026-10-19T14:15:13.9985575Z       This ensures that you're testing the behavior the user would see in the browser. Learn more at https://react.dev/link/wrap-tests-with-act
+2026-10-19T14:15:13.9986819Z 
+2026-10-19T14:15:13.9988964Z     [0m [90m 72 |[39m       [36mif[39m (summaryRes[33m.[39mstatus [33m===[39m [32m"fulfilled"[39m) { setSummary(summaryRes[33m.[39mvalue[33m.[39mdata)[33m;[39m setSummaryFailed([36mfalse[39m)[33m;[39m }
+2026-10-19T14:15:13.9991210Z      [90m 73 |[39m       [36melse[39m setSummaryFailed([36mtrue[39m)[33m;[39m
+2026-10-19T14:15:13.9993432Z     [31m[1m>[22m[39m[90m 74 |[39m       [36mif[39m (progressRes[33m.[39mstatus [33m===[39m [32m"fulfilled"[39m) setProgress(progressRes[33m.[39mvalue[33m.[39mdata)[33m;[39m
+2026-10-19T14:15:13.9995370Z      [90m    |[39m                                               [31m[1m^[22m[39m
+2026-10-19T14:15:13.9997874Z      [90m 75 |[39m       [36mif[39m (stepsRes[33m.[39mstatus [33m===[39m [32m"fulfilled"[39m) setSteps(stepsRes[33m.[39mvalue[33m.[39mdata[33m.[39msteps)[33m;[39m
+2026-10-19T14:15:14.0000125Z      [90m 76 |[39m       [36melse[39m setSteps([])[33m;[39m
+2026-10-19T14:15:14.0007929Z      [90m 77 |[39m       [36mif[39m (tasksRes[33m.[39mstatus [33m===[39m [32m"fulfilled"[39m) {[0m
+2026-10-19T14:15:14.0011681Z 
+2026-10-19T14:15:14.0012639Z       at node_modules/react-dom/cjs/react-dom-client.development.js:18758:19
+2026-10-19T14:15:14.0016966Z       at runWithFiberInDEV (node_modules/react-dom/cjs/react-dom-client.development.js:874:13)
+2026-10-19T14:15:14.0018787Z       at warnIfUpdatesNotWrappedWithActDEV (node_modules/react-dom/cjs/react-dom-client.development.js:18757:9)
+2026-10-19T14:15:14.0020378Z       at scheduleUpdateOnFiber (node_modules/react-dom/cjs/react-dom-client.development.js:16409:11)
+2026-10-19T14:15:14.0021853Z       at dispatchSetStateInternal (node_modules/react-dom/cjs/react-dom-client.development.js:9170:13)
+2026-10-19T14:15:14.0023201Z       at setProgress (node_modules/react-dom/cjs/react-dom-client.development.js:9127:7)
+2026-10-19T14:15:14.0024140Z       at src/pages/Dashboard.jsx:74:47
+2026-10-19T14:15:14.0024499Z 
+2026-10-19T14:15:14.0024682Z     console.error
+2026-10-19T14:15:14.0025434Z       An update to DashboardWorkspace inside a test was not wrapped in act(...).
+2026-10-19T14:15:14.0026211Z       
+2026-10-19T14:15:14.0026962Z       When testing, code that causes React state updates should be wrapped into act(...):
+2026-10-19T14:15:14.0027758Z       
+2026-10-19T14:15:14.0028115Z       act(() => {
+2026-10-19T14:15:14.0028856Z         /* fire events that update state */
+2026-10-19T14:15:14.0029378Z       });
+2026-10-19T14:15:14.0029794Z       /* assert on the output */
+2026-10-19T14:15:14.0030266Z       
+2026-10-19T14:15:14.0031387Z       This ensures that you're testing the behavior the user would see in the browser. Learn more at https://react.dev/link/wrap-tests-with-act
+2026-10-19T14:15:14.0032365Z 
+2026-10-19T14:15:14.0033032Z     [0m [90m 73 |[39m       [36melse[39m setSummaryFailed([36mtrue[39m)[33m;[39m
+2026-10-19T14:15:14.0034877Z      [90m 74 |[39m       [36mif[39m (progressRes[33m.[39mstatus [33m===[39m [32m"fulfilled"[39m) setProgress(progressRes[33m.[39mvalue[33m.[39mdata)[33m;[39m
+2026-10-19T14:15:14.0037460Z     [31m[1m>[22m[39m[90m 75 |[39m       [36mif[39m (stepsRes[33m.[39mstatus [33m===[39m [32m"fulfilled"[39m) setSteps(stepsRes[33m.[39mvalue[33m.[39mdata[33m.[39msteps)[33m;[39m
+2026-10-19T14:15:14.0043548Z      [90m    |[39m                                            [31m[1m^[22m[39m
+2026-10-19T14:15:14.0044516Z      [90m 76 |[39m       [36melse[39m setSteps([])[33m;[39m
+2026-10-19T14:15:14.0045700Z      [90m 77 |[39m       [36mif[39m (tasksRes[33m.[39mstatus [33m===[39m [32m"fulfilled"[39m) {
+2026-10-19T14:15:14.0047523Z      [90m 78 |[39m         [36mconst[39m items [33m=[39m (tasksRes[33m.[39mvalue[33m.[39mdata[33m?[39m[33m.[39mitems [33m||[39m [])[33m.[39mfilter([0m
+2026-10-19T14:15:14.0048755Z 
+2026-10-19T14:15:14.0049254Z       at node_modules/react-dom/cjs/react-dom-client.development.js:18758:19
+2026-10-19T14:15:14.0050473Z       at runWithFiberInDEV (node_modules/react-dom/cjs/react-dom-client.development.js:874:13)
+2026-10-19T14:15:14.0051995Z       at warnIfUpdatesNotWrappedWithActDEV (node_modules/react-dom/cjs/react-dom-client.development.js:18757:9)
+2026-10-19T14:15:14.0053528Z       at scheduleUpdateOnFiber (node_modules/react-dom/cjs/react-dom-client.development.js:16409:11)
+2026-10-19T14:15:14.0054982Z       at dispatchSetStateInternal (node_modules/react-dom/cjs/react-dom-client.development.js:9170:13)
+2026-10-19T14:15:14.0056355Z       at setSteps (node_modules/react-dom/cjs/react-dom-client.development.js:9127:7)
+2026-10-19T14:15:14.0057291Z       at src/pages/Dashboard.jsx:75:44
+2026-10-19T14:15:14.0057658Z 
+2026-10-19T14:15:14.0057845Z     console.error
+2026-10-19T14:15:14.0059098Z       An update to DashboardWorkspace inside a test was not wrapped in act(...).
+2026-10-19T14:15:14.0059873Z       
+2026-10-19T14:15:14.0060625Z       When testing, code that causes React state updates should be wrapped into act(...):
+2026-10-19T14:15:14.0061411Z       
+2026-10-19T14:15:14.0061768Z       act(() => {
+2026-10-19T14:15:14.0062545Z         /* fire events that update state */
+2026-10-19T14:15:14.0063066Z       });
+2026-10-19T14:15:14.0063496Z       /* assert on the output */
+2026-10-19T14:15:14.0063947Z       
+2026-10-19T14:15:14.0065084Z       This ensures that you're testing the behavior the user would see in the browser. Learn more at https://react.dev/link/wrap-tests-with-act
+2026-10-19T14:15:14.0066045Z 
+2026-10-19T14:15:14.0067446Z     [0m [90m 80 |[39m                  [33m&&[39m [33m![39m[[32m"completed"[39m[33m,[39m [32m"skipped"[39m[33m,[39m [32m"cancelled"[39m][33m.[39mincludes(t[33m.[39mstatus)[33m,[39m
+2026-10-19T14:15:14.0069109Z      [90m 81 |[39m         )[33m;[39m
+2026-10-19T14:15:14.0070362Z     [31m[1m>[22m[39m[90m 82 |[39m         setUpcoming(items[33m.[39mslice([35m0[39m[33m,[39m [35m8[39m))[33m;[39m
+2026-10-19T14:15:14.0071483Z      [90m    |[39m         [31m[1m^[22m[39m
+2026-10-19T14:15:14.0072217Z      [90m 83 |[39m       } [36melse[39m {
+2026-10-19T14:15:14.0072984Z      [90m 84 |[39m         setUpcoming([])[33m;[39m
+2026-10-19T14:15:14.0073690Z      [90m 85 |[39m       }[0m
+2026-10-19T14:15:14.0074003Z 
+2026-10-19T14:15:14.0074499Z       at node_modules/react-dom/cjs/react-dom-client.development.js:18758:19
+2026-10-19T14:15:14.0075724Z       at runWithFiberInDEV (node_modules/react-dom/cjs/react-dom-client.development.js:874:13)
+2026-10-19T14:15:14.0077248Z       at warnIfUpdatesNotWrappedWithActDEV (node_modules/react-dom/cjs/react-dom-client.development.js:18757:9)
+2026-10-19T14:15:14.0079147Z       at scheduleUpdateOnFiber (node_modules/react-dom/cjs/react-dom-client.development.js:16409:11)
+2026-10-19T14:15:14.0080588Z       at dispatchSetStateInternal (node_modules/react-dom/cjs/react-dom-client.development.js:9170:13)
+2026-10-19T14:15:14.0081802Z       at setUpcoming (node_modules/react-dom/cjs/react-dom-client.development.js:9127:7)
+2026-10-19T14:15:14.0082547Z       at src/pages/Dashboard.jsx:82:9
+2026-10-19T14:15:14.0082829Z 
+2026-10-19T14:15:14.0082991Z     console.error
+2026-10-19T14:15:14.0106294Z       An update to DashboardWorkspace inside a test was not wrapped in act(...).
+2026-10-19T14:15:14.0107109Z       
+2026-10-19T14:15:14.0107858Z       When testing, code that causes React state updates should be wrapped into act(...):
+2026-10-19T14:15:14.0108909Z       
+2026-10-19T14:15:14.0109249Z       act(() => {
+2026-10-19T14:15:14.0109711Z         /* fire events that update state */
+2026-10-19T14:15:14.0110207Z       });
+2026-10-19T14:15:14.0110608Z       /* assert on the output */
+2026-10-19T14:15:14.0111029Z       
+2026-10-19T14:15:14.0112164Z       This ensures that you're testing the behavior the user would see in the browser. Learn more at https://react.dev/link/wrap-tests-with-act
+2026-10-19T14:15:14.0113127Z 
+2026-10-19T14:15:14.0113587Z     [0m [90m 84 |[39m         setUpcoming([])[33m;[39m
+2026-10-19T14:15:14.0114200Z      [90m 85 |[39m       }
+2026-10-19T14:15:14.0115147Z     [31m[1m>[22m[39m[90m 86 |[39m       setLastSyncedAt([36mnew[39m [33mDate[39m())[33m;[39m
+2026-10-19T14:15:14.0116094Z      [90m    |[39m       [31m[1m^[22m[39m
+2026-10-19T14:15:14.0116746Z      [90m 87 |[39m     } [36mfinally[39m {
+2026-10-19T14:15:14.0117431Z      [90m 88 |[39m       [36mif[39m (current()) {
+2026-10-19T14:15:14.0118307Z      [90m 89 |[39m         setUpcomingLoading([36mfalse[39m)[33m;[39m[0m
+2026-10-19T14:15:14.0125157Z 
+2026-10-19T14:15:14.0125623Z       at node_modules/react-dom/cjs/react-dom-client.development.js:18758:19
+2026-10-19T14:15:14.0126843Z       at runWithFiberInDEV (node_modules/react-dom/cjs/react-dom-client.development.js:874:13)
+2026-10-19T14:15:14.0128891Z       at warnIfUpdatesNotWrappedWithActDEV (node_modules/react-dom/cjs/react-dom-client.development.js:18757:9)
+2026-10-19T14:15:14.0130438Z       at scheduleUpdateOnFiber (node_modules/react-dom/cjs/react-dom-client.development.js:16409:11)
+2026-10-19T14:15:14.0131866Z       at dispatchSetStateInternal (node_modules/react-dom/cjs/react-dom-client.development.js:9170:13)
+2026-10-19T14:15:14.0133383Z       at setLastSyncedAt (node_modules/react-dom/cjs/react-dom-client.development.js:9127:7)
+2026-10-19T14:15:14.0134286Z       at src/pages/Dashboard.jsx:86:7
+2026-10-19T14:15:14.0134625Z 
+2026-10-19T14:15:14.0134782Z     console.error
+2026-10-19T14:15:14.0135478Z       An update to DashboardWorkspace inside a test was not wrapped in act(...).
+2026-10-19T14:15:14.0136176Z       
+2026-10-19T14:15:14.0136880Z       When testing, code that causes React state updates should be wrapped into act(...):
+2026-10-19T14:15:14.0137712Z       
+2026-10-19T14:15:14.0138372Z       act(() => {
+2026-10-19T14:15:14.0139417Z         /* fire events that update state */
+2026-10-19T14:15:14.0140104Z       });
+2026-10-19T14:15:14.0140848Z       /* assert on the output */
+2026-10-19T14:15:14.0141483Z       
+2026-10-19T14:15:14.0142846Z       This ensures that you're testing the behavior the user would see in the browser. Learn more at https://react.dev/link/wrap-tests-with-act
+2026-10-19T14:15:14.0143981Z 
+2026-10-19T14:15:14.0144528Z     [0m [90m 87 |[39m     } [36mfinally[39m {
+2026-10-19T14:15:14.0145440Z      [90m 88 |[39m       [36mif[39m (current()) {
+2026-10-19T14:15:14.0146780Z     [31m[1m>[22m[39m[90m 89 |[39m         setUpcomingLoading([36mfalse[39m)[33m;[39m
+2026-10-19T14:15:14.0147939Z      [90m    |[39m         [31m[1m^[22m[39m
+2026-10-19T14:15:14.0149419Z      [90m 90 |[39m         setRefreshing([36mfalse[39m)[33m;[39m
+2026-10-19T14:15:14.0150265Z      [90m 91 |[39m       }
+2026-10-19T14:15:14.0166239Z      [90m 92 |[39m     }[0m
+2026-10-19T14:15:14.0166546Z 
+2026-10-19T14:15:14.0167049Z       at node_modules/react-dom/cjs/react-dom-client.development.js:18758:19
+2026-10-19T14:15:14.0168228Z       at runWithFiberInDEV (node_modules/react-dom/cjs/react-dom-client.development.js:874:13)
+2026-10-19T14:15:14.0169976Z       at warnIfUpdatesNotWrappedWithActDEV (node_modules/react-dom/cjs/react-dom-client.development.js:18757:9)
+2026-10-19T14:15:14.0171487Z       at scheduleUpdateOnFiber (node_modules/react-dom/cjs/react-dom-client.development.js:16409:11)
+2026-10-19T14:15:14.0172896Z       at dispatchSetStateInternal (node_modules/react-dom/cjs/react-dom-client.development.js:9170:13)
+2026-10-19T14:15:14.0174281Z       at setUpcomingLoading (node_modules/react-dom/cjs/react-dom-client.development.js:9127:7)
+2026-10-19T14:15:14.0175204Z       at src/pages/Dashboard.jsx:89:9
+2026-10-19T14:15:14.0175545Z 
+2026-10-19T14:15:14.0175708Z     console.error
+2026-10-19T14:15:14.0176401Z       An update to DashboardWorkspace inside a test was not wrapped in act(...).
+2026-10-19T14:15:14.0177108Z       
+2026-10-19T14:15:14.0177820Z       When testing, code that causes React state updates should be wrapped into act(...):
+2026-10-19T14:15:14.0178882Z       
+2026-10-19T14:15:14.0179214Z       act(() => {
+2026-10-19T14:15:14.0179665Z         /* fire events that update state */
+2026-10-19T14:15:14.0180156Z       });
+2026-10-19T14:15:14.0180754Z       /* assert on the output */
+2026-10-19T14:15:14.0181182Z       
+2026-10-19T14:15:14.0182301Z       This ensures that you're testing the behavior the user would see in the browser. Learn more at https://react.dev/link/wrap-tests-with-act
+2026-10-19T14:15:14.0183270Z 
+2026-10-19T14:15:14.0183683Z     [0m [90m 88 |[39m       [36mif[39m (current()) {
+2026-10-19T14:15:14.0184558Z      [90m 89 |[39m         setUpcomingLoading([36mfalse[39m)[33m;[39m
+2026-10-19T14:15:14.0185591Z     [31m[1m>[22m[39m[90m 90 |[39m         setRefreshing([36mfalse[39m)[33m;[39m
+2026-10-19T14:15:14.0186426Z      [90m    |[39m         [31m[1m^[22m[39m
+2026-10-19T14:15:14.0186990Z      [90m 91 |[39m       }
+2026-10-19T14:15:14.0187722Z      [90m 92 |[39m     }
+2026-10-19T14:15:14.0188665Z      [90m 93 |[39m   }[33m,[39m [requestConfig])[33m;[39m[0m
+2026-10-19T14:15:14.0189122Z 
+2026-10-19T14:15:14.0189593Z       at node_modules/react-dom/cjs/react-dom-client.development.js:18758:19
+2026-10-19T14:15:14.0191015Z       at runWithFiberInDEV (node_modules/react-dom/cjs/react-dom-client.development.js:874:13)
+2026-10-19T14:15:14.0192476Z       at warnIfUpdatesNotWrappedWithActDEV (node_modules/react-dom/cjs/react-dom-client.development.js:18757:9)
+2026-10-19T14:15:14.0193977Z       at scheduleUpdateOnFiber (node_modules/react-dom/cjs/react-dom-client.development.js:16409:11)
+2026-10-19T14:15:14.0195381Z       at dispatchSetStateInternal (node_modules/react-dom/cjs/react-dom-client.development.js:9170:13)
+2026-10-19T14:15:14.0196695Z       at setRefreshing (node_modules/react-dom/cjs/react-dom-client.development.js:9127:7)
+2026-10-19T14:15:14.0197587Z       at src/pages/Dashboard.jsx:90:9
+2026-10-19T14:15:14.0197917Z 
+2026-10-19T14:15:14.1143869Z PASS src/components/FeatureHomeTitle.test.jsx
+2026-10-19T14:15:14.2525723Z PASS src/components/UsageMeter.truth.test.jsx
+2026-10-19T14:15:14.4504430Z PASS src/components/QuietHoursCard.test.jsx
+2026-10-19T14:15:14.5265808Z PASS src/lib/api.dates.test.js
+2026-10-19T14:15:14.7854042Z PASS src/pages/Horses.wellnessPresence.test.jsx
+2026-10-19T14:15:14.8831442Z PASS src/lib/invoiceDraftLines.test.js
+2026-10-19T14:15:15.0710985Z PASS src/components/PushProofCard.test.jsx
+2026-10-19T14:15:15.1597544Z PASS src/lib/edgeSwipe.test.js
+2026-10-19T14:15:15.2817430Z PASS src/components/ProviderDocumentsList.test.jsx
+2026-10-19T14:15:15.4205987Z PASS src/components/TrainerPayerInvoices.test.jsx
+2026-10-19T14:15:15.5991181Z PASS src/pages/Billing.localDate.test.jsx
+2026-10-19T14:15:15.7838281Z PASS src/components/OwnerCareRemindersCard.test.jsx
+2026-10-19T14:15:16.0452903Z PASS src/pages/admin/AdminBilling.feeTiers.test.jsx
+2026-10-19T14:15:16.1640192Z PASS src/components/onboarding/SetupCompletePanel.test.jsx
+2026-10-19T14:15:16.3228618Z PASS src/components/AddOnCatalogCard.test.jsx
+2026-10-19T14:15:16.4640693Z PASS src/pages/admin/AdminPlatformRoles.test.jsx
+2026-10-19T14:15:16.6335354Z PASS src/components/SessionsCard.test.jsx
+2026-10-19T14:15:16.6964705Z PASS src/lib/invoices.pastDue.test.js
+2026-10-19T14:15:16.7701254Z PASS src/lib/roleLanding.platformAdmin.test.js
+2026-10-19T14:15:16.9242169Z PASS src/components/PrivacyNudge.test.jsx
+2026-10-19T14:15:17.2199801Z PASS src/lib/invoiceLocalDate.test.js
+2026-10-19T14:15:17.2822321Z PASS src/native/storeBilling.context.test.js
+2026-10-19T14:15:17.4241161Z PASS src/pages/admin/AdminSidebar.backToApp.test.jsx
+2026-10-19T14:15:17.5510636Z PASS src/pages/admin/AdminTopbar.test.jsx
+2026-10-19T14:15:17.6641067Z PASS src/native/shellViewport.test.js
+2026-10-19T14:15:17.7639957Z PASS src/lib/inventoryStock.test.js
+2026-10-19T14:15:19.1640886Z PASS src/components/onboarding/FormPrimitives.stockEvidence.test.jsx
+2026-10-19T14:15:19.1655151Z 
+2026-10-19T14:15:19.1658162Z Summary of all failing tests
+2026-10-19T14:15:19.1670036Z FAIL src/components/AppShell.aiEntry.test.jsx
+2026-10-19T14:15:19.1700460Z   ● groom reaches AI Drafts from the actual sidebar and page search
+2026-10-19T14:15:19.1719049Z 
+2026-10-19T14:15:19.1729361Z     Unable to find an element by: [data-testid="global-search-unavailable"]
+2026-10-19T14:15:19.1729970Z 
+2026-10-19T14:15:19.1730232Z     Ignored nodes: comments, script, style
+2026-10-19T14:15:19.1730938Z     [36m<body>[39m
+2026-10-19T14:15:19.1739521Z       [36m<div>[39m
+2026-10-19T14:15:19.1740197Z         [36m<div[39m
+2026-10-19T14:15:19.1741430Z           [33mclass[39m=[32m"flex h-screen bg-equine-black text-equine-ivory"[39m
+2026-10-19T14:15:19.1742445Z         [36m>[39m
+2026-10-19T14:15:19.1743101Z           [36m<aside[39m
+2026-10-19T14:15:19.1744641Z             [33mclass[39m=[32m"h-full w-[290px] bg-equine-navy border-r border-equine-navyDeep flex flex-col text-equine-platinum/90"[39m
+2026-10-19T14:15:19.1746690Z             [33mdata-testid[39m=[32m"sidebar"[39m
+2026-10-19T14:15:19.1747516Z           [36m>[39m
+2026-10-19T14:15:19.1748170Z             [36m<div[39m
+2026-10-19T14:15:19.1749455Z               [33mclass[39m=[32m"px-6 pt-7 pb-5 border-b border-white/[0.08]"[39m
+2026-10-19T14:15:19.1750683Z             [36m>[39m
+2026-10-19T14:15:19.1751351Z               [36m<a[39m
+2026-10-19T14:15:19.1752236Z                 [33maria-label[39m=[32m"EquineSync home"[39m
+2026-10-19T14:15:19.1754596Z                 [33mclass[39m=[32m"group/logo flex items-center gap-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-equine-lavenderSoft/70 focus-visible:ring-offset-2 focus-visible:ring-offset-transparent"[39m
+2026-10-19T14:15:19.1758159Z                 [33mdata-discover[39m=[32m"true"[39m
+2026-10-19T14:15:19.1759487Z                 [33mdata-testid[39m=[32m"logo-home-link"[39m
+2026-10-19T14:15:19.1760433Z                 [33mhref[39m=[32m"/"[39m
+2026-10-19T14:15:19.1761210Z               [36m>[39m
+2026-10-19T14:15:19.1761930Z                 [36m<img[39m
+2026-10-19T14:15:19.1762753Z                   [33malt[39m=[32m"EquineSync"[39m
+2026-10-19T14:15:19.1764398Z                   [33mclass[39m=[32m"object-contain shrink-0 select-none transition-opacity duration-300 group-hover/logo:opacity-80"[39m
+2026-10-19T14:15:19.1765878Z                   [33mdraggable[39m=[32m"false"[39m
+2026-10-19T14:15:19.1766860Z                   [33msrc[39m=[32m"icon_horse_frost.png"[39m
+2026-10-19T14:15:19.1767936Z                   [33mstyle[39m=[32m"height: 36px; width: auto;"[39m
+2026-10-19T14:15:19.1769007Z                 [36m/>[39m
+2026-10-19T14:15:19.1769758Z                 [36m<div[39m
+2026-10-19T14:15:19.1770611Z                   [33mclass[39m=[32m"leading-none"[39m
+2026-10-19T14:15:19.1771411Z                 [36m>[39m
+2026-10-19T14:15:19.1772134Z                   [36m<div[39m
+2026-10-19T14:15:19.1773240Z                     [33mclass[39m=[32m"font-display tracking-wide whitespace-nowrap"[39m
+2026-10-19T14:15:19.1774579Z                     [33mstyle[39m=[32m"font-size: 22px; text-transform: none;"[39m
+2026-10-19T14:15:19.1775528Z                   [36m>[39m
+2026-10-19T14:15:19.1776270Z                     [36m<span[39m
+2026-10-19T14:15:19.1777243Z                       [33mstyle[39m=[32m"color: rgb(247, 248, 250);"[39m
+2026-10-19T14:15:19.1778139Z                     [36m>[39m
+2026-10-19T14:15:19.1779105Z                       [0mEquine[0m
+2026-10-19T14:15:19.1779902Z                     [36m</span>[39m
+2026-10-19T14:15:19.1780690Z                     [36m<span[39m
+2026-10-19T14:15:19.1781648Z                       [33mstyle[39m=[32m"color: rgb(184, 174, 207);"[39m
+2026-10-19T14:15:19.1782546Z                     [36m>[39m
+2026-10-19T14:15:19.1783351Z                       [0mSync[0m
+2026-10-19T14:15:19.1784128Z                     [36m</span>[39m
+2026-10-19T14:15:19.1784898Z                   [36m</div>[39m
+2026-10-19T14:15:19.1785646Z                   [36m<div[39m
+2026-10-19T14:15:19.1786906Z                     [33mclass[39m=[32m"tracking-[0.22em] uppercase mt-1.5 font-medium whitespace-nowrap"[39m
+2026-10-19T14:15:19.1788551Z                     [33mstyle[39m=[32m"color: rgb(188, 201, 214); font-size: 8.5px;"[39m
+2026-10-19T14:15:19.1789550Z                   [36m>[39m
+2026-10-19T14:15:19.1790409Z                     [0mEvery Horse. Every Task. In Sync.[0m
+2026-10-19T14:15:19.1791259Z                   [36m</div>[39m
+2026-10-19T14:15:19.1792006Z                 [36m</div>[39m
+2026-10-19T14:15:19.1792707Z               [36m</a>[39m
+2026-10-19T14:15:19.1793390Z             [36m</div>[39m
+2026-10-19T14:15:19.1794062Z             [36m<nav[39m
+2026-10-19T14:15:19.1795121Z               [33mclass[39m=[32m"flex-1 overflow-y-auto scrollbar-luxe py-4 px-3"[39m
+2026-10-19T14:15:19.1796080Z             [36m>[39m
+2026-10-19T14:15:19.1796727Z               [36m<div[39m
+2026-10-19T14:15:19.1797751Z                 [33mclass[39m=[32m""[39m
+2026-10-19T14:15:19.1798748Z               [36m>[39m
+2026-10-19T14:15:19.1799488Z                 [36m<div[39m
+2026-10-19T14:15:19.1800914Z                   [33mclass[39m=[32m"px-3 pb-2 text-[9.5px] tracking-[0.28em] uppercase text-equine-lavender/70 font-semibold"[39m
+2026-10-19T14:15:19.1802366Z                 [36m>[39m
+2026-10-19T14:15:19.1803109Z                   [0mDaily Work[0m
+2026-10-19T14:15:19.1803877Z                 [36m</div>[39m
+2026-10-19T14:15:19.1804567Z                 [36m<a[39m
+2026-10-19T14:15:19.1806970Z                   [33mclass[39m=[32m"relative group flex items-center gap-3.5 px-3.5 py-2.5 rounded-xl mb-0.5 transition-all duration-200 tap-44 text-equine-platinum/80 hover:bg-white/[0.04] hover:text-white border border-transparent"[39m
+2026-10-19T14:15:19.1809259Z                   [33mdata-discover[39m=[32m"true"[39m
+2026-10-19T14:15:19.1810390Z                   [33mdata-testid[39m=[32m"nav-today"[39m
+2026-10-19T14:15:19.1811411Z                   [33mhref[39m=[32m"/dashboard/staff"[39m
+2026-10-19T14:15:19.1812212Z                 [36m>[39m
+2026-10-19T14:15:19.1812930Z                   [36m<svg[39m
+2026-10-19T14:15:19.1813769Z                     [33maria-hidden[39m=[32m"true"[39m
+2026-10-19T14:15:19.1815412Z                     [33mclass[39m=[32m"lucide lucide-list-checks w-[18px] h-[18px] transition-colors group-hover:text-equine-lavender/90"[39m
+2026-10-19T14:15:19.1816845Z                     [33mfill[39m=[32m"none"[39m
+2026-10-19T14:15:19.1817732Z                     [33mheight[39m=[32m"24"[39m
+2026-10-19T14:15:19.1818858Z                     [33mstroke[39m=[32m"currentColor"[39m
+2026-10-19T14:15:19.1819958Z                     [33mstroke-linecap[39m=[32m"round"[39m
+2026-10-19T14:15:19.1820950Z                     [33mstroke-linejoin[39m=[32m"round"[39m
+2026-10-19T14:15:19.1821924Z                     [33mstroke-width[39m=[32m"1.5"[39m
+2026-10-19T14:15:19.1822870Z                     [33mviewBox[39m=[32m"0 0 24 24"[39m
+2026-10-19T14:15:19.1823764Z                     [33mwidth[39m=[32m"24"[39m
+2026-10-19T14:15:19.1824790Z                     [33mxmlns[39m=[32m"http://www.w3.org/2000/svg"[39m
+2026-10-19T14:15:19.1825664Z                   [36m>[39m
+2026-10-19T14:15:19.1826410Z                     [36m<path[39m
+2026-10-19T14:15:19.1827268Z                       [33md[39m=[32m"m3 17 2 2 4-4"[39m
+2026-10-19T14:15:19.1828085Z                     [36m/>[39m
+2026-10-19T14:15:19.1829050Z                     [36m<path[39m
+2026-10-19T14:15:19.1829919Z                       [33md[39m=[32m"m3 7 2 2 4-4"[39m
+2026-10-19T14:15:19.1830731Z                     [36m/>[39m
+2026-10-19T14:15:19.1831483Z                     [36m<path[39m
+2026-10-19T14:15:19.1832306Z                       [33md[39m=[32m"M13 6h8"[39m
+2026-10-19T14:15:19.1833112Z                     [36m/>[39m
+2026-10-19T14:15:19.1833849Z                     [36m<path[39m
+2026-10-19T14:15:19.1834584Z                       [33md[39m=[32m"M13 12h8"[39m
+2026-10-19T14:15:19.1835341Z                     [36m/>[39m
+2026-10-19T14:15:19.1836064Z                     [36m<path[39m
+2026-10-19T14:15:19.1836886Z                       [33md[39m=[32m"M13 18h8"[39m
+2026-10-19T14:15:19.1837699Z                     [36m/>[39m
+2026-10-19T14:15:19.1838692Z                   [36m</svg>[39m
+2026-10-19T14:15:19.1839532Z                   [36m<span[39m
+2026-10-19T14:15:19.1840590Z                     [33mclass[39m=[32m"text-[13.5px] tracking-wide flex-1"[39m
+2026-10-19T14:15:19.1841647Z                   [36m>[39m
+2026-10-19T14:15:19.1842385Z                     [0mToday[0m
+2026-10-19T14:15:19.1843132Z                   [36m</span>[39m
+2026-10-19T14:15:19.1843912Z                 [36m</a>[39m
+2026-10-19T14:15:19.1844695Z                 [36m<a[39m
+2026-10-19T14:15:19.1847438Z                   [33mclass[39m=[32m"relative group flex items-center gap-3.5 px-3.5 py-2.5 rounded-xl mb-0.5 transition-all duration-200 tap-44 text-equine-platinum/80 hover:bg-white/[0.04] hover:text-white border border-transparent"[39m
+2026-10-19T14:15:19.1849847Z                   [33mdata-discover[39m=[32m"true"[39m
+2026-10-19T14:15:19.1850782Z                   [33mdata-testid[39m=[32m"nav-my-tasks"[39m
+2026-10-19T14:15:19.1851853Z                   [33mhref[39m=[32m"/my-work"[39m
+2026-10-19T14:15:19.1852522Z                 [36m>[39m
+2026-10-19T14:15:19.1853185Z                   [36m<svg[39m
+2026-10-19T14:15:19.1854100Z                     [33maria-hidden[39m=[32m"true"[39m
+2026-10-19T14:15:19.1855650Z                     [33mclass[39m=[32m"lucide lucide-clipboard-list w-[18px] h-[18px] transition-colors group-hover:text-equine-lavender/90"[39m
+2026-10-19T14:15:19.1863014Z                     [33mfill[39m=[32m"none"[39m
+2026-10-19T14:15:19.1864683Z                     [33mheight[39m=[32m"24"[39m
+2026-10-19T14:15:19.1865379Z                     [33mstroke[39m=[32m"currentColor"[39m
+2026-10-19T14:15:19.1865859Z                     [33mstroke-linecap[39m=[32m"round"[39m
+2026-10-19T14:15:19.1866313Z                     [33mstroke-linejoin[39m=[32m"round"[39m
+2026-10-19T14:15:19.1866738Z                     [33mstroke-width[39m=[32m"1.5"[39m
+2026-10-19T14:15:19.1867152Z                     [33mviewBox[39m=[32m"0 0 24 24"[39m
+2026-10-19T14:15:19.1867528Z                     [33mwidth[39m=[32m"24"[39m
+2026-10-19T14:15:19.1867990Z                     [33mxmlns[39m=[32m"http://www.w3.org/2000/svg"[39m
+2026-10-19T14:15:19.1868659Z                   [36m>[39m
+2026-10-19T14:15:19.1869030Z                     [36m<rect[39m
+2026-10-19T14:15:19.1869391Z                       [33mheight[39m=[32m"4"[39m
+2026-10-19T14:15:19.1869762Z                       [33mrx[39m=[32m"1"[39m
+2026-10-19T14:15:19.1870116Z                       [33mry[39m=[32m"1"[39m
+2026-10-19T14:15:19.1870472Z                       [33mwidth[39m=[32m"8"[39m
+2026-10-19T14:15:19.1870836Z                       [33mx[39m=[32m"8"[39m
+2026-10-19T14:15:19.1871180Z                       [33my[39m=[32m"2"[39m
+2026-10-19T14:15:19.1871500Z                     [36m/>[39m
+2026-10-19T14:15:19.1871810Z                     [36m<path[39m
+2026-10-19T14:15:19.1872378Z                       [33md[39m=[32m"M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"[39m
+2026-10-19T14:15:19.1872865Z                     [36m/>[39m
+2026-10-19T14:15:19.1873171Z                     [36m<path[39m
+2026-10-19T14:15:19.1873517Z                       [33md[39m=[32m"M12 11h4"[39m
+2026-10-19T14:15:19.1873848Z                     [36m/>[39m
+2026-10-19T14:15:19.1874143Z                     [36m<path[39m
+2026-10-19T14:15:19.1874468Z                       [33md[39m=[32m"M12 ...
+2026-10-19T14:15:19.1874670Z 
+2026-10-19T14:15:19.1875263Z     [0m [90m 26 |[39m   expect(screen[33m.[39mgetByTestId([32m"location"[39m))[33m.[39mtoHaveTextContent([32m"/ai-automation"[39m)[33m;[39m
+2026-10-19T14:15:19.1876474Z      [90m 27 |[39m   fireEvent[33m.[39mchange(screen[33m.[39mgetByTestId([32m"global-search"[39m)[33m,[39m { target[33m:[39m { value[33m:[39m [32m"AI"[39m } })[33m;[39m
+2026-10-19T14:15:19.1877741Z     [31m[1m>[22m[39m[90m 28 |[39m   expect([36mawait[39m screen[33m.[39mfindByTestId([32m"global-search-unavailable"[39m))[33m.[39mtoBeInTheDocument()[33m;[39m
+2026-10-19T14:15:19.1879074Z      [90m    |[39m                       [31m[1m^[22m[39m
+2026-10-19T14:15:19.1880580Z      [90m 29 |[39m   fireEvent[33m.[39mclick(screen[33m.[39mgetByRole([32m"button"[39m[33m,[39m { name[33m:[39m [35m/AI Drafts/[39m }))[33m;[39m
+2026-10-19T14:15:19.1882490Z      [90m 30 |[39m   expect(screen[33m.[39mgetByTestId([32m"location"[39m))[33m.[39mtoHaveTextContent([32m"/ai-automation"[39m)[33m;[39m
+2026-10-19T14:15:19.1883977Z      [90m 31 |[39m   expect(screen[33m.[39mqueryByRole([32m"link"[39m[33m,[39m { name[33m:[39m [32m"Manage invoices"[39m }))[33m.[39mnot[33m.[39mtoBeInTheDocument()[33m;[39m[0m
+2026-10-19T14:15:19.1884615Z 
+2026-10-19T14:15:19.1884898Z       at waitForWrapper (node_modules/@testing-library/dom/dist/wait-for.js:163:27)
+2026-10-19T14:15:19.1885508Z       at findByTestId (node_modules/@testing-library/dom/dist/query-helpers.js:86:33)
+2026-10-19T14:15:19.1886173Z       at src/components/AppShell.aiEntry.test.jsx:28:23
+2026-10-19T14:15:19.1886411Z 
+2026-10-19T14:15:19.1886417Z 
+2026-10-19T14:15:19.1886602Z Test Suites: 1 failed, 204 passed, 205 total
+2026-10-19T14:15:19.1886985Z Tests:       1 failed, 2010 passed, 2011 total
+2026-10-19T14:15:19.1887295Z Snapshots:   0 total
+2026-10-19T14:15:19.1887527Z Time:        145.726 s
+2026-10-19T14:15:19.1887761Z Ran all test suites.
+2026-10-19T14:15:19.5110727Z ##[error]Process completed with exit code 1.
+2026-10-19T14:15:19.5263011Z Post job cleanup.
+2026-10-19T14:15:19.6449386Z [command]/usr/bin/git version
+2026-10-19T14:15:19.6640721Z git version 2.55.0
+2026-10-19T14:15:19.6644216Z Temporarily overriding HOME='/home/runner/work/_temp/39edfdcc-3f2e-4e96-9928-adf87ab4702a' before making global git config changes
+2026-10-19T14:15:19.6645676Z Adding repository directory to the temporary git global config as a safe directory
+2026-10-19T14:15:19.6646972Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/EquineSync-V5/EquineSync-V5
+2026-10-19T14:15:19.6648758Z Removing SSH command configuration
+2026-10-19T14:15:19.6649645Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-10-19T14:15:19.6651811Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-10-19T14:15:19.6994865Z Removing HTTP extra header
+2026-10-19T14:15:19.6996427Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-10-19T14:15:19.7061939Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-10-19T14:15:19.7463498Z Removing includeIf entries pointing to credentials config files
+2026-10-19T14:15:19.7464609Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-10-19T14:15:19.7519968Z includeif.gitdir:/home/runner/work/EquineSync-V5/EquineSync-V5/.git.path
+2026-10-19T14:15:19.7529907Z includeif.gitdir:/home/runner/work/EquineSync-V5/EquineSync-V5/.git/worktrees/*.path
+2026-10-19T14:15:19.7632816Z includeif.gitdir:/github/workspace/.git.path
+2026-10-19T14:15:19.7634033Z includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-10-19T14:15:19.7637379Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/EquineSync-V5/EquineSync-V5/.git.path
+2026-10-19T14:15:19.7639503Z /home/runner/work/_temp/git-credentials-2e04fc5d-da94-4516-855f-361560e74e8e.config
+2026-10-19T14:15:19.7643758Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/EquineSync-V5/EquineSync-V5/.git.path \/home\/runner\/work\/_temp\/git\-credentials\-2e04fc5d\-da94\-4516\-855f\-361560e74e8e\.config
+2026-10-19T14:15:19.7647823Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/EquineSync-V5/EquineSync-V5/.git/worktrees/*.path
+2026-10-19T14:15:19.7701376Z /home/runner/work/_temp/git-credentials-2e04fc5d-da94-4516-855f-361560e74e8e.config
+2026-10-19T14:15:19.7707109Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/EquineSync-V5/EquineSync-V5/.git/worktrees/*.path \/home\/runner\/work\/_temp\/git\-credentials\-2e04fc5d\-da94\-4516\-855f\-361560e74e8e\.config
+2026-10-19T14:15:19.8142767Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git.path
+2026-10-19T14:15:19.8144945Z /github/runner_temp/git-credentials-2e04fc5d-da94-4516-855f-361560e74e8e.config
+2026-10-19T14:15:19.8199633Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git.path \/github\/runner_temp\/git\-credentials\-2e04fc5d\-da94\-4516\-855f\-361560e74e8e\.config
+2026-10-19T14:15:19.8202965Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-10-19T14:15:19.8205049Z /github/runner_temp/git-credentials-2e04fc5d-da94-4516-855f-361560e74e8e.config
+2026-10-19T14:15:19.8208945Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git/worktrees/*.path \/github\/runner_temp\/git\-credentials\-2e04fc5d\-da94\-4516\-855f\-361560e74e8e\.config
+2026-10-19T14:15:19.8212533Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-10-19T14:15:19.8426780Z Removing credentials config '/home/runner/work/_temp/git-credentials-2e04fc5d-da94-4516-855f-361560e74e8e.config'
+2026-10-19T14:15:19.8674186Z Cleaning up orphan processes

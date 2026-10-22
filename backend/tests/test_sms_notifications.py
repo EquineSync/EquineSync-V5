@@ -17,6 +17,7 @@ from notifications import (
     _twilio_basic_auth,
     build_router,
 )
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -85,7 +86,7 @@ def _client(user=None):
     db = _FakeDB()
 
     async def get_current_user():
-        return dict(user or {"id": "founder-1", "role": "admin", "platform_role": "platform_admin", "barn_id": "barn-1"})
+        return dict(user or {"id": "founder-1", "role": "admin", "platform_role": "platform_admin", "_privileged_session": proven_verdict(), "barn_id": "barn-1"})
 
     app = FastAPI()
     app.include_router(build_router(db, get_current_user), prefix="/api")

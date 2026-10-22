@@ -1,0 +1,388 @@
+{
+  "suite_attributes": [
+    {
+      "name": "pytest",
+      "errors": "0",
+      "failures": "0",
+      "skipped": "0",
+      "tests": "5437",
+      "time": "895.294",
+      "timestamp": "2026-10-21T13:44:52.843776+00:00",
+      "hostname": "runnervm8k3b6"
+    }
+  ],
+  "target_cases": [
+    {
+      "test": "backend.tests.test_barn_platform_fee.test_default_policy_is_75_bps_capped_at_25_dollars",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_barn_platform_fee.test_calculate_rounds_half_up_and_handles_zero_cases",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_barn_platform_fee.test_fee_caps_at_25_dollars",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_barn_platform_fee.test_env_config_overrides_the_built_in_default",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_barn_platform_fee.test_proportional_reversal_math",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_barn_platform_fee.test_fee_applies_to_successful_barn_collected_invoice_payment",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_barn_platform_fee.test_fee_does_not_apply_to_unpaid_draft_voided_failed_or_test_invoices",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_barn_platform_fee.test_live_collection_is_flagged_live",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_barn_platform_fee.test_partial_refund_reverses_proportional_fee",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_barn_platform_fee.test_full_refund_reverses_full_fee",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_barn_platform_fee.test_two_partial_refunds_that_add_up_reverse_exactly_the_whole_fee",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_barn_platform_fee.test_refund_of_a_non_connect_invoice_records_no_fee_reversal",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_barn_platform_fee.test_per_barn_override_is_retired",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_barn_platform_fee.test_waiver_is_retired",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_barn_platform_fee.test_scheduled_policy_resolution_still_works_but_no_longer_prices_checkout",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_barn_platform_fee.test_resolve_handles_missing_and_malformed_policy",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_barn_platform_fee.test_fee_preview_is_visible_to_the_owner_and_barn_staff_only",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_barn_platform_fee.test_fee_preview_reports_not_collectable_before_onboarding",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_barn_platform_fee.test_admin_fee_changes_are_audited",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_barn_platform_fee.test_admin_scheduled_change_is_recorded_as_pending",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_barn_platform_fee.test_admin_assignment_validation",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_barn_platform_fee.test_admin_fee_controls_require_platform_billing_authority",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_barn_platform_fee.test_revenue_report_counts_live_fees_only_and_reports_test_mode_separately",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_barn_platform_fee.test_test_mode_collection_and_refund_land_in_the_test_bucket_end_to_end",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_barn_platform_fee.test_admin_defaults_endpoint_shows_policy_and_dollar_previews",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_barn_platform_fee.test_provider_fee_schedule_does_not_affect_barn_collected_invoice_fees",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_per_fixture_verdict[FX-S-ANNUAL]",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_per_fixture_verdict[FX-S-CANCELLED]",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_per_fixture_verdict[FX-S-DISC-ANNUAL]",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_per_fixture_verdict[FX-S-DISC-UNKNOWN]",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_per_fixture_verdict[FX-S-DISCOUNT]",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_per_fixture_verdict[FX-S-EUR]",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_per_fixture_verdict[FX-S-HALF]",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_per_fixture_verdict[FX-S-LIVEMODE-UNKNOWN]",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_per_fixture_verdict[FX-S-MONTHLY]",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_per_fixture_verdict[FX-S-NOAMOUNT]",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_per_fixture_verdict[FX-S-NOAMOUNT-NOPLAN]",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_per_fixture_verdict[FX-S-NOAMOUNT-SIX]",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_per_fixture_verdict[FX-S-NOCURRENCY]",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_per_fixture_verdict[FX-S-PASTDUE]",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_per_fixture_verdict[FX-S-PASTDUE-EST]",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_per_fixture_verdict[FX-S-POP-UNKNOWN]",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_per_fixture_verdict[FX-S-QUARTERLY]",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_per_fixture_verdict[FX-S-SIX]",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_per_fixture_verdict[FX-S-STORE-SANDBOX]",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_per_fixture_verdict[FX-S-SYNTH]",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_per_fixture_verdict[FX-S-TRIAL]",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_per_fixture_verdict[FX-S-UAT]",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_per_fixture_verdict[FX-S-UNCLASSIFIED]",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_per_fixture_verdict[FX-S-UNKNOWNCYCLE]",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_per_fixture_verdict[FX-S-UNPAID]",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_per_fixture_verdict[FX-S-ZERO]",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_per_fixture_verdict[FX-S-ZERO-PLAN]",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_t_summary_equals_independent_totals",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_live_and_population_facts_are_reported_per_row",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_g_no_evidence_is_unknown_never_customer",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_g_purchaser_and_row_label_never_decide_the_business",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_g_three_directions_through_the_loader",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_c_counts_are_per_subscription_row_and_span_all_currencies",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_x_unknown_population_does_not_hide_other_unknowns_or_merge_buckets",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_d_portal_kpi_returns_headline_and_summary",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_o_billing_overview_returns_the_same_summary",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_s_subscription_projection_carries_the_verdict",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_r_rounding_is_half_up_per_subscription_then_summed",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_z_explicit_zero_never_falls_back_and_needs_no_evidence",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_u_failed_read_is_unavailable_not_zero",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_n_a_stored_repeating_discount_past_its_end_no_longer_applies",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_b_the_inventory_is_exhausted_not_capped",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_rr_l_legacy_helper_keeps_its_pinned_answers_and_no_surface_reads_it",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_pr_1_no_discount_keys_anywhere_says_nothing_about_discounts",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_pr_2_every_scope_observed_and_empty_is_an_explicit_zero",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_pr_3_an_unobserved_scope_is_unknown_not_zero",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_pr_4_the_pinned_api_shape_and_the_legacy_shape_both_resolve",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_pr_5_repeating_amount_off_until_it_ends_records_the_end",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_pr_6_once_coupon_is_not_recurring",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_pr_7_unexpanded_references_are_unknown",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_pr_8_stacked_applicable_coupons_are_unknown",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_pr_17_customer_discount_is_inherited_only_without_a_subscription_discount",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_pr_9_amount_off_in_another_currency_is_unknown",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_pr_10_legacy_object_resolves_a_matching_id",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_pr_11_live_mode_and_currency_only_when_established",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_pr_12_item_level_discounts_are_a_scope_of_their_own",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_pr_13_product_restrictions_decide_applicability",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_pr_14_quantity_and_multiple_items_are_unknown_not_guessed",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_pr_15_a_customer_level_discount_applies_to_the_subscription",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_pr_16_the_contract_treats_the_producers_unknown_as_unknown",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_pr_h_subscription_updated_writes_the_fields_on_the_row",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_pr_d01_expanded_customer_is_persisted_as_its_id_on_every_path",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_pr_rs_resync_resolves_the_pinned_shape_with_the_declared_expansions",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_ex_3_harness_refuses_a_non_test_database",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_ex_1_provenance_rows_contribute_zero_everywhere",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_ex_2_a_classified_customer_workspace_with_provenance_is_unknown_never_included",
+      "status": "passed"
+    },
+    {
+      "test": "backend.tests.test_recurring_revenue_p01f.test_ex_4_purchaser_markers_and_platform_roles_do_not_decide_the_business",
+      "status": "passed"
+    }
+  ]
+}

@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from routes.trainer_intake import build_router
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -176,7 +177,7 @@ def test_trainer_patch_persists_whitelisted_fields_and_ignores_assignment_fields
         "user_id": "attacker",
         "barn_id": "barn_attacker",
         "facility_id": "facility_attacker",
-        "platform_role": "super_admin",
+        "platform_role": "super_admin", "_privileged_session": proven_verdict(),
         "assigned_horse_ids": ["horse_attacker"],
         "student_ids": ["student_attacker"],
         "lesson_ids": ["lesson_attacker"],

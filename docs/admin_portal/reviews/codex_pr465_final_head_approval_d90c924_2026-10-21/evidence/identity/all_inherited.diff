@@ -1,0 +1,1576 @@
+diff --git a/backend/routes/horse_transfers.py b/backend/routes/horse_transfers.py
+index a8a21b0..e918172 100644
+--- a/backend/routes/horse_transfers.py
++++ b/backend/routes/horse_transfers.py
+@@ -11,7 +11,8 @@ from datetime import datetime, timezone
+ from typing import Any, Dict, List, Optional, Set
+ import uuid
+ 
+-from fastapi import APIRouter, Depends, HTTPException
++from fastapi import APIRouter, Depends, HTTPException, Request
++from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+ from pymongo.errors import DuplicateKeyError
+ from pydantic import BaseModel, Field
+ 
+@@ -316,21 +317,65 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
+         return _transfer_projection(transfer)
+ 
+     @router.get("/{transfer_id}/export-preview")
+-    async def export_preview(transfer_id: str, user=Depends(get_current_user)):
++    async def export_preview(
++        transfer_id: str,
++        request: Request,
++        user=Depends(get_current_user),
++        creds: Optional[HTTPAuthorizationCredentials] = Depends(HTTPBearer(auto_error=False)),
++    ):
++        def require_current_preview(transfer, horse, actor):
++            # Policy v1 permits a live pre-acceptance preview to current owners
++            # and source management. Request history is not a continuing grant.
++            source = transfer.get("source_barn_id")
++            categories = transfer.get("categories")
++            if (
++                transfer.get("status") not in ACTIVE_TRANSFER_STATUSES
++                or transfer.get("policy_version") != TRANSFER_POLICY_VERSION
++                or not source
++                or not horse
++                or horse.get("barn_id") != source
++                or (horse.get("primary_owner_id") or horse.get("owner_id"))
++                != transfer.get("from_owner_user_id")
++                or not transfer.get("from_owner_user_id")
++                or not actor.get("id")
++                or resolve_barn_id(actor) != source
++                or actor["id"] in (horse.get("removed_custodian_user_ids") or [])
++                or not (_is_owner(actor, horse) or _is_adminish(actor))
++                or not isinstance(categories, list)
++                or not categories
++                or any(not isinstance(c, str) or c not in SAFE_TRANSFER_CATEGORIES for c in categories)
++            ):
++                raise HTTPException(404, "Transfer request not found.")
++
++        def authority(actor):
++            return {key: actor.get(key) for key in (
++                "id", "barn_id", "role", "home_barn_id", "home_role",
++                "active_membership_id", "session_version", "account_status",
++                "role_status", "signup_source", "email_verified",
++            )}
++
+         transfer = await _load_transfer(transfer_id)
+-        horse = await db.horses.find_one({"id": transfer["horse_id"]}, {"_id": 0})
+-        if not horse:
+-            raise HTTPException(404, "Horse not found.")
+-        allowed = (
+-            _is_adminish(user) and resolve_barn_id(user) == transfer.get("source_barn_id")
+-        ) or user.get("id") in {
+-            transfer.get("from_owner_user_id"),
+-            transfer.get("to_owner_user_id"),
+-            transfer.get("created_by_user_id"),
+-        }
+-        if not allowed:
++        horse = await db.horses.find_one({"id": transfer.get("horse_id")}, {"_id": 0})
++        require_current_preview(transfer, horse, user)
++        initial_authority = authority(user)
++        snapshot = await _build_export_snapshot(transfer, horse)
++
++        # Reuse the supplied authentication dependency, including its current
++        # session and active-barn rules; do not recreate those policies here.
++        # These reads narrow the race window, not an atomic disclosure lock.
++        current_user = await get_current_user(creds=creds, request=request)
++        current_transfer = await _load_transfer(transfer_id)
++        current_horse = await db.horses.find_one(
++            {"id": current_transfer.get("horse_id")}, {"_id": 0}
++        )
++        require_current_preview(current_transfer, current_horse, current_user)
++        if (
++            authority(current_user) != initial_authority
++            or current_transfer != transfer
++            or current_horse != horse
++        ):
+             raise HTTPException(404, "Transfer request not found.")
+-        return await _build_export_snapshot(transfer, horse)
++        return snapshot
+ 
+     @router.post("/{transfer_id}/cancel")
+     async def cancel_transfer(
+diff --git a/backend/tests/test_horse_transfer_preview_authority.py b/backend/tests/test_horse_transfer_preview_authority.py
+new file mode 100644
+index 0000000..110d7f7
+--- /dev/null
++++ b/backend/tests/test_horse_transfer_preview_authority.py
+@@ -0,0 +1,306 @@
++"""Synthetic current-authority tests for Horse Passport export previews."""
++
++import pytest
++
++
++class _PreviewCursor:
++    def __init__(self, rows):
++        self.rows = rows
++
++    async def to_list(self, length=None):
++        from copy import deepcopy
++        return deepcopy(self.rows if length is None else self.rows[:length])
++
++
++class _PreviewCollection:
++    def __init__(self, store, name):
++        self.store, self.name = store, name
++
++    def _rows(self, query):
++        def matches(row):
++            for key, value in query.items():
++                if isinstance(value, dict) and "$ne" in value:
++                    if row.get(key) == value["$ne"]:
++                        return False
++                elif row.get(key) != value:
++                    return False
++            return True
++        self.store.reads.append(self.name)
++        if self.store.failed_collection == self.name:
++            raise RuntimeError("Synthetic source unavailable")
++        return [row for row in self.store.rows.get(self.name, []) if matches(row)]
++
++    async def find_one(self, query, projection=None):
++        from copy import deepcopy
++        rows = self._rows(query)
++        return deepcopy(rows[0]) if rows else None
++
++    def find(self, query, projection=None):
++        return _PreviewCursor(self._rows(query))
++
++    def __getattr__(self, operation):
++        def unexpected(*args, **kwargs):
++            self.store.writes.append((self.name, operation))
++            raise AssertionError("Preview attempted an unexpected store operation")
++        return unexpected
++
++
++class _PreviewStore:
++    def __init__(self):
++        self.reads, self.writes = [], []
++        self.failed_collection = None
++        self.rows = {
++            "horses": [{
++                "id": "preview-horse", "barn_id": "source",
++                "name": "Preview horse", "owner_id": "owner",
++                "primary_owner_id": "owner", "secondary_owner_ids": ["co-owner"],
++                "microchip": "PRIVATE-ID", "removed_custodian_user_ids": [],
++            }],
++            "horse_transfer_requests": [{
++                "id": "preview-transfer", "horse_id": "preview-horse",
++                "status": "pending_acceptance",
++                "policy_version": "horse-passport-transfer-v1",
++                "from_owner_user_id": "owner", "to_owner_user_id": "recipient",
++                "created_by_user_id": "owner",
++                "source_barn_id": "source", "destination_barn_id": "destination",
++                "categories": ["identity_public", "ownership_record", "care_summary"],
++            }],
++            "horse_care_profiles": [{
++                "horse_id": "preview-horse", "barn_id": "source",
++                "feeding": {
++                    "grain_feed_type": "Balancer",
++                    "staff_only_warnings": "PRIVATE-STAFF",
++                    "schedule": [{"time": "07:00", "staff_note": "PRIVATE-SCHEDULE"}],
++                },
++                "handling_behavior": {"notes": "PRIVATE-HANDLING"},
++            }],
++            "horse_owner_visibility_policy": [{
++                "horse_id": "preview-horse", "barn_id": "source",
++                "sections": {
++                    "feeding": {"allowlist": ["grain_feed_type"]},
++                    "turnout": {"allowlist": []}, "equipment": {"allowlist": []},
++                },
++            }],
++            "horse_equipment": [{
++                "horse_id": "preview-horse", "barn_id": "source",
++                "status": "active", "category": "saddle", "label": "PRIVATE-EQUIPMENT",
++            }],
++        }
++
++    def __getitem__(self, name):
++        return _PreviewCollection(self, name)
++
++    def __getattr__(self, name):
++        return self[name]
++
++
++@pytest.fixture
++def preview_case(monkeypatch):
++    import asyncio
++    from copy import deepcopy
++    from types import SimpleNamespace
++    from fastapi.security import HTTPAuthorizationCredentials
++    from starlette.requests import Request
++    from routes import horse_transfers
++
++    state = SimpleNamespace(
++        db=_PreviewStore(), actor={"id": "owner", "role": "horse_owner", "barn_id": "source"},
++        refresh_error=None, after_summary=None, summary_calls=0, auth_calls=0,
++    )
++    state.request = Request({"type": "http", "method": "GET", "path": "/api/horse-transfers/preview-transfer/export-preview", "headers": []})
++    state.creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials="synthetic-preview")
++    real_summary = horse_transfers.build_owner_safe_transfer_care_summary
++
++    async def summary(db, horse):
++        state.summary_calls += 1
++        result = await real_summary(db, horse)
++        if state.after_summary:
++            state.after_summary()
++        return result
++
++    async def current_user(*, creds, request):
++        # The real authentication dependency owns session/membership policy.
++        # This seam proves that its fresh result or refusal is used, not that
++        # synthetic actors have passed real token or normal-login validation.
++        assert creds is state.creds and request is state.request
++        state.auth_calls += 1
++        if state.refresh_error:
++            raise state.refresh_error
++        return deepcopy(state.actor)
++
++    monkeypatch.setattr(horse_transfers, "build_owner_safe_transfer_care_summary", summary)
++    router = horse_transfers.build_router(
++        db=state.db, get_current_user=current_user, new_id=lambda: "unused"
++    )
++    endpoint = next(route.endpoint for route in router.routes if route.path == "/horse-transfers/{transfer_id}/export-preview")
++
++    def preview():
++        return asyncio.run(endpoint(
++            "preview-transfer", state.request, deepcopy(state.actor), state.creds
++        ))
++
++    state.preview = preview
++    state.horse = state.db.rows["horses"][0]
++    state.transfer = state.db.rows["horse_transfer_requests"][0]
++    yield state
++    assert state.db.writes == []
++
++
++@pytest.mark.parametrize("actor", [
++    {"id": "owner", "role": "horse_owner", "barn_id": "source"},
++    {"id": "co-owner", "role": "horse_owner", "barn_id": "source"},
++    {"id": "manager", "role": "barn_manager", "barn_id": "source"},
++    {"id": "admin", "role": "admin", "barn_id": "source"},
++    {"id": "member-manager", "role": "barn_manager", "barn_id": "source",
++     "home_role": "horse_owner", "home_barn_id": "elsewhere", "active_membership_id": "membership-source"},
++])
++def test_preview_current_authority_permitted_and_owner_safe(preview_case, actor):
++    from copy import deepcopy
++    case = preview_case
++    case.actor = actor
++    before = deepcopy(case.db.rows)
++    first = case.preview()
++    assert case.preview() == first
++    assert case.auth_calls == case.summary_calls == 2
++    assert first["policy_version"] == "horse-passport-transfer-v1"
++    assert first["identity_public"]["id"] == "preview-horse"
++    assert first["care_summary"]["feeding"]["structured"] == {"grain_feed_type": "Balancer"}
++    assert first["care_summary"]["equipment"] == []
++    assert "PRIVATE-" not in str(first)
++    assert case.db.rows == before
++
++
++@pytest.mark.parametrize("actor", [
++    {"id": "recipient", "role": "horse_owner", "barn_id": "destination"},
++    {"id": "recipient", "role": "horse_owner", "barn_id": "source"},
++    {"id": "former-creator", "role": "horse_owner", "barn_id": "source"},
++    {"id": "unrelated", "role": "horse_owner", "barn_id": "source"},
++    {"id": "manager", "role": "barn_manager", "barn_id": "destination"},
++    {"id": "owner", "role": "horse_owner", "barn_id": "destination"},
++    {"id": "platform", "platform_role": "super_admin", "role": "horse_owner", "barn_id": "source"},
++    {"id": "home-manager", "role": "horse_owner", "barn_id": "source",
++     "home_role": "barn_manager", "home_barn_id": "elsewhere", "active_membership_id": "membership-source"},
++])
++def test_preview_current_authority_history_or_wrong_context_is_not_a_grant(preview_case, actor):
++    from fastapi import HTTPException
++    case = preview_case
++    case.actor = actor
++    case.transfer["created_by_user_id"] = "former-creator"
++    with pytest.raises(HTTPException) as error:
++        case.preview()
++    assert (error.value.status_code, error.value.detail) == (404, "Transfer request not found.")
++    assert case.summary_calls == case.auth_calls == 0
++
++
++@pytest.mark.parametrize("change", [
++    ("transfer", "status", "accepted"),
++    ("transfer", "status", "canceled"),
++    ("transfer", "status", "unexpected"),
++    ("transfer", "status", None),
++    ("transfer", "horse_id", "missing"),
++    ("transfer", "from_owner_user_id", "former-owner"),
++    ("transfer", "source_barn_id", None),
++    ("transfer", "policy_version", "unknown-policy"),
++    ("transfer", "categories", ["care_summary", "messages"]),
++    ("transfer", "categories", []),
++    ("horse", "barn_id", "destination"),
++    ("horse", "primary_owner_id", "new-owner"),
++    ("horse", "removed_custodian_user_ids", ["owner"]),
++])
++def test_preview_current_authority_stale_or_ineligible_request_is_denied(preview_case, change):
++    from fastapi import HTTPException
++    case = preview_case
++    target, key, value = change
++    getattr(case, target)[key] = value
++    with pytest.raises(HTTPException) as error:
++        case.preview()
++    assert error.value.status_code == 404
++    assert case.summary_calls == case.auth_calls == 0
++
++
++@pytest.mark.parametrize("status", ["owner_approved", "barn_approved", "pending_acceptance"])
++def test_preview_current_authority_active_states_and_selected_categories(preview_case, status):
++    case = preview_case
++    case.transfer["status"] = status
++    case.transfer["categories"] = ["identity_public"]
++    result = case.preview()
++    assert result["categories"] == ["identity_public"]
++    assert "care_summary" not in result and "ownership_record" not in result
++    assert case.summary_calls == 0 and case.auth_calls == 1
++
++
++@pytest.mark.parametrize("change", [
++    ("transfer", "status", "accepted"),
++    ("transfer", "status", "canceled"),
++    ("transfer", "horse_id", "missing"),
++    ("transfer", "destination_barn_id", "changed-destination"),
++    ("transfer", "to_owner_user_id", "changed-recipient"),
++    ("transfer", "categories", ["identity_public"]),
++    ("horse", "primary_owner_id", "new-owner"),
++    ("horse", "barn_id", "destination"),
++    ("horse", "secondary_owner_ids", []),
++    ("horse", "removed_custodian_user_ids", ["owner"]),
++    ("horse", "name", "New current name"),
++    ("actor", "role", "staff"),
++    ("actor", "barn_id", "destination"),
++    ("actor", "home_barn_id", "changed-home"),
++    ("actor", "active_membership_id", "changed-membership"),
++    ("actor", "session_version", 1),
++    ("actor", "account_status", "suspended"),
++    ("actor", "role_status", "pending_review"),
++    ("actor", "email_verified", False),
++])
++def test_preview_current_authority_change_during_projection_discards_snapshot(preview_case, change):
++    from fastapi import HTTPException
++    case = preview_case
++    target, key, value = change
++    case.after_summary = lambda: getattr(case, target).__setitem__(key, value)
++    with pytest.raises(HTTPException) as error:
++        case.preview()
++    assert error.value.status_code == 404
++    assert case.summary_calls == case.auth_calls == 1
++
++
++@pytest.mark.parametrize("status", [401, 403])
++def test_preview_current_authority_reauthentication_refusal_discards_snapshot(preview_case, status):
++    from fastapi import HTTPException
++    case = preview_case
++    case.after_summary = lambda: setattr(case, "refresh_error", HTTPException(status, "Synthetic authentication refusal"))
++    with pytest.raises(HTTPException) as error:
++        case.preview()
++    assert error.value.status_code == status
++    assert case.summary_calls == case.auth_calls == 1
++
++
++@pytest.mark.parametrize("collection", [
++    "horse_transfer_requests", "horses", "horse_care_profiles", "horse_owner_visibility_policy",
++])
++def test_preview_current_authority_unavailable_source_has_no_fallback_or_effect(preview_case, collection):
++    case = preview_case
++    case.db.failed_collection = collection
++    with pytest.raises(RuntimeError, match="Synthetic source unavailable"):
++        case.preview()
++    case.db.failed_collection = None
++    assert case.preview()["identity_public"]["id"] == "preview-horse"
++
++
++@pytest.mark.parametrize("collection", ["horse_transfer_requests", "horses"])
++def test_preview_current_authority_recheck_unavailable_discards_snapshot(preview_case, collection):
++    case = preview_case
++    case.after_summary = lambda: setattr(case.db, "failed_collection", collection)
++    with pytest.raises(RuntimeError, match="Synthetic source unavailable"):
++        case.preview()
++    assert case.summary_calls == case.auth_calls == 1
++
++
++def test_preview_current_authority_legacy_owner_and_removed_manager(preview_case):
++    from fastapi import HTTPException
++    case = preview_case
++    case.horse.pop("primary_owner_id")
++    assert case.preview()["identity_public"]["id"] == "preview-horse"
++    case.actor = {"id": "removed-manager", "role": "barn_manager", "barn_id": "source"}
++    case.horse["removed_custodian_user_ids"] = ["removed-manager"]
++    with pytest.raises(HTTPException) as error:
++        case.preview()
++    assert error.value.status_code == 404
++    assert case.summary_calls == case.auth_calls == 1
+diff --git a/frontend/src/components/AppShell.aiEntry.test.jsx b/frontend/src/components/AppShell.aiEntry.test.jsx
+index 3ccae58..c35cb67 100644
+--- a/frontend/src/components/AppShell.aiEntry.test.jsx
++++ b/frontend/src/components/AppShell.aiEntry.test.jsx
+@@ -1,5 +1,5 @@
+ import React from "react";
+-import { fireEvent, render, screen } from "@testing-library/react";
++import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+ import { MemoryRouter, useLocation } from "react-router-dom";
+ import { useAuth } from "../context/AuthContext";
+ import { api } from "../lib/api";
+@@ -16,7 +16,42 @@ function open(role) {
+   useAuth.mockReturnValue({ user: { id: "actor", role, full_name: "Synthetic actor", barn_id: "barn-a" } });
+   return render(<MemoryRouter initialEntries={["/dashboard/staff"]}><AppShell /><Location /></MemoryRouter>);
+ }
+-beforeEach(() => { jest.clearAllMocks(); api.get.mockRejectedValue(new Error("Entity search unavailable")); });
++const realSetTimeout = window.setTimeout;
++
++beforeEach(() => {
++  jest.useFakeTimers("modern");
++  jest.clearAllMocks();
++  api.get.mockRejectedValue(new Error("Entity search unavailable"));
++});
++
++afterEach(() => {
++  try {
++    cleanup();
++    // Flush queued microtasks without running pending timers.
++    jest.runAllTicks();
++    expect(jest.getTimerCount()).toBe(0);
++  } finally {
++    jest.useRealTimers();
++    expect(window.setTimeout).toBe(realSetTimeout);
++  }
++});
++
++const searchRequests = () => api.get.mock.calls.filter(([path]) =>
++  ["/horses", "/owners", "/riders"].includes(path));
++
++async function searchAIWithRejectedEntities() {
++  fireEvent.change(screen.getByTestId("global-search"), { target: { value: "AI" } });
++  await act(async () => { jest.advanceTimersByTime(179); });
++  expect(searchRequests()).toEqual([]);
++  expect(screen.queryByTestId("global-search-unavailable")).not.toBeInTheDocument();
++
++  // Settle the actual mocked rejections and Promise.allSettled state update.
++  await act(async () => { jest.advanceTimersByTime(1); });
++  expect(screen.getByTestId("global-search-unavailable")).toBeInTheDocument();
++  expect(screen.getByTestId("global-search-unavailable")).toHaveTextContent(
++    "Some records could not be searched. Try again for missing records.");
++  expect(searchRequests()).toEqual([["/horses"], ["/owners"], ["/riders"]]);
++}
+ 
+ test.each(["groom", "working_student"])("%s reaches AI Drafts from the actual sidebar and page search", async (role) => {
+   open(role);
+@@ -24,8 +59,7 @@ test.each(["groom", "working_student"])("%s reaches AI Drafts from the actual si
+   expect(link).toHaveAttribute("href", "/ai-automation");
+   fireEvent.click(link);
+   expect(screen.getByTestId("location")).toHaveTextContent("/ai-automation");
+-  fireEvent.change(screen.getByTestId("global-search"), { target: { value: "AI" } });
+-  expect(await screen.findByTestId("global-search-unavailable")).toBeInTheDocument();
++  await searchAIWithRejectedEntities();
+   fireEvent.click(screen.getByRole("button", { name: /AI Drafts/ }));
+   expect(screen.getByTestId("location")).toHaveTextContent("/ai-automation");
+   expect(screen.queryByRole("link", { name: "Manage invoices" })).not.toBeInTheDocument();
+@@ -34,8 +68,7 @@ test.each(["groom", "working_student"])("%s reaches AI Drafts from the actual si
+ test.each(["parent", "rider", "veterinarian", "farrier", "service_provider", "unknown"])("%s does not gain AI discovery", async (role) => {
+   open(role);
+   expect(screen.queryByRole("link", { name: "AI Drafts" })).not.toBeInTheDocument();
+-  fireEvent.change(screen.getByTestId("global-search"), { target: { value: "AI" } });
+-  await screen.findByTestId("global-search-unavailable");
++  await searchAIWithRejectedEntities();
+   expect(screen.queryByRole("button", { name: /AI Drafts/ })).not.toBeInTheDocument();
+   expect(screen.getByTestId("location")).toHaveTextContent("/dashboard/staff");
+ });
+diff --git a/frontend/src/components/AppShell.setupEntry.test.jsx b/frontend/src/components/AppShell.setupEntry.test.jsx
+index 96b590e..641fda8 100644
+--- a/frontend/src/components/AppShell.setupEntry.test.jsx
++++ b/frontend/src/components/AppShell.setupEntry.test.jsx
+@@ -1,5 +1,5 @@
+ import React from "react";
+-import { act, fireEvent, render, screen } from "@testing-library/react";
++import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+ import { MemoryRouter, useLocation } from "react-router-dom";
+ import { useAuth } from "../context/AuthContext";
+ import { api } from "../lib/api";
+@@ -26,22 +26,44 @@ function open(role) {
+   </MemoryRouter>);
+ }
+ 
++const realSetTimeout = window.setTimeout;
++
+ beforeEach(() => {
+-  jest.useFakeTimers();
++  jest.useFakeTimers("modern");
+   jest.clearAllMocks();
+   api.get.mockRejectedValue(new Error("Entity search unavailable"));
+ });
+ 
+-afterEach(() => jest.useRealTimers());
++afterEach(() => {
++  try {
++    cleanup();
++    // Flush React act bookkeeping microtasks without running pending timers.
++    jest.runAllTicks();
++    // Check after unmounting Sidebar's interval; do not hide leaks by clearing timers.
++    expect(jest.getTimerCount()).toBe(0);
++  } finally {
++    jest.useRealTimers();
++    expect(window.setTimeout).toBe(realSetTimeout);
++  }
++});
++
++const searchRequests = () => api.get.mock.calls.filter(([path]) =>
++  ["/horses", "/owners", "/riders"].includes(path));
+ 
+-async function searchSetup() {
+-  await act(async () => {
+-    fireEvent.change(screen.getByTestId("global-search"), { target: { value: "Setup" } });
+-    jest.advanceTimersByTime(180);
+-  });
+-  expect(screen.getByTestId("global-search-unavailable")).toBeInTheDocument();
++async function searchSetupWithRejectedEntities() {
++  fireEvent.change(screen.getByTestId("global-search"), { target: { value: "Setup" } });
++  await act(async () => { jest.advanceTimersByTime(179); });
++  expect(searchRequests()).toEqual([]);
++  expect(screen.queryByTestId("global-search-unavailable")).not.toBeInTheDocument();
++
++  // Async act settles the real mocked rejections and Promise.allSettled state update.
++  await act(async () => { jest.advanceTimersByTime(1); });
++  expect(screen.getByTestId("global-search-unavailable")).toHaveTextContent(
++    "Some records could not be searched. Try again for missing records.");
++  expect(searchRequests()).toEqual([["/horses"], ["/owners"], ["/riders"]]);
+ }
+ 
++
+ test("a completed manager can open Setup from the real sidebar and page search without resetting setup", async () => {
+   open("barn_manager");
+   const links = screen.getAllByRole("link", { name: "Setup", exact: true });
+@@ -51,7 +73,7 @@ test("a completed manager can open Setup from the real sidebar and page search w
+   expect(screen.getByTestId("location")).toHaveTextContent("/setup/facility");
+   fireEvent.click(screen.getByRole("link", { name: "Dashboard", exact: true }));
+   expect(screen.getByTestId("location")).toHaveTextContent("/dashboard/manager");
+-  await searchSetup();
++  await searchSetupWithRejectedEntities();
+   fireEvent.click(screen.getByRole("button", { name: /^Setup Open workspace page Page$/ }));
+   expect(screen.getByTestId("location")).toHaveTextContent("/setup/facility");
+   expect(api.post).not.toHaveBeenCalled();
+@@ -67,7 +89,7 @@ test.each(["admin", "barn_owner"])("%s retains exactly one existing Setup entry"
+ test.each(["trainer", "groom", "working_student", "horse_owner", "parent", "rider", "veterinarian", "farrier", "service_provider", "unknown"])("%s gains no Setup sidebar or search entry", async (role) => {
+   open(role);
+   expect(screen.queryByRole("link", { name: "Setup", exact: true })).not.toBeInTheDocument();
+-  await searchSetup();
++  await searchSetupWithRejectedEntities();
+   expect(screen.queryByRole("button", { name: /^Setup Open workspace page Page$/ })).not.toBeInTheDocument();
+   expect(screen.getByTestId("location")).toHaveTextContent("/dashboard/manager");
+   expect(api.post).not.toHaveBeenCalled();
+diff --git a/frontend/src/components/CarePlanChangesPanel.jsx b/frontend/src/components/CarePlanChangesPanel.jsx
+index 19539aa..fd5e4de 100644
+--- a/frontend/src/components/CarePlanChangesPanel.jsx
++++ b/frontend/src/components/CarePlanChangesPanel.jsx
+@@ -3,7 +3,7 @@
+ // values; the owner sees which fields changed, when and why.
+ import useCareEditor from "../hooks/useCareEditor";
+ import CareEditorStatus from "./CareEditorStatus";
+-import React, { useCallback, useEffect, useState } from "react";
++import React, { useCallback, useEffect, useRef, useState } from "react";
+ import { ClipboardList } from "lucide-react";
+ import { toast } from "sonner";
+ import { fmtDate } from "../lib/api";
+@@ -23,7 +23,10 @@ const show = (v) => (v == null || v === "" ? "—" : Array.isArray(v) ? v.join("
+ const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[13.5px]";
+ 
+ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerView = false, className = "" }) {
+-  const [data, setData] = useState(null);
++  const [history, setHistory] = useState(null);
++  const historyRequest = useRef(0);
++  const editorRef = useRef(null);
++  const historyKey = JSON.stringify([horseId, ownerView]);
+   const [section, setSection] = useState("feeding");
+   const [field, setField] = useState("grain_feed_type");
+   const [value, setValue] = useState("");
+@@ -35,10 +38,36 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
+   const editor = useCareEditor({ name: "plan_change", subjectId: horseId,
+     form: { section, field, value, reason, effective, notify },
+     setForm: saved => { setSection(saved.section || "feeding"); setField(saved.field || "grain_feed_type"); setValue(saved.value || ""); setReason(saved.reason || ""); setEffective(saved.effective || ""); setNotify(false); },
+-    enabled: canEdit && !ownerView, label: "Care-plan change", onSuccess: () => load(), onLock: () => setData(null) });
++    enabled: canEdit && !ownerView, label: "Care-plan change", onSuccess: () => load(), onLock: () => { historyRequest.current += 1; setHistory(null); } });
++  editorRef.current = editor;
+   const read = editor.read;
+-  const load = useCallback(() => read(`/horse-ledger/${horseId}/care-plan-changes`).then((r) => setData(r.data)).catch(() => setData({ changes: [] })), [horseId, read]);
+-  useEffect(() => { load(); }, [load]);
++  const load = useCallback(async () => {
++    const active = editorRef.current;
++    const request = ++historyRequest.current;
++    const current = active.capture();
++    if (!horseId || active.locked || !current()) { setHistory(null); return; }
++    const retainedData = previous => previous?.key === historyKey && previous.current() ? previous.data : null;
++    setHistory(previous => ({ key: historyKey, current, phase: "loading", data: retainedData(previous) }));
++    // Keep the editor's authority-bound GET adapter. The sequence also prevents
++    // an older refresh from replacing a newer result in the same context.
++    const isCurrent = () => request === historyRequest.current && current() && !editorRef.current.locked;
++    try {
++      const response = await read(`/horse-ledger/${horseId}/care-plan-changes`);
++      if (!isCurrent()) return;
++      if (!Array.isArray(response?.data?.changes)) throw new Error("Care-plan history is unavailable.");
++      setHistory({ key: historyKey, current, phase: "ready", data: response.data });
++    } catch (failure) {
++      if (!isCurrent()) return;
++      // An explicit access denial or missing subject cannot authorize retained
++      // history, even if the editor has not received a context-lock event yet.
++      const discard = [401, 403, 404].includes(failure?.response?.status);
++      setHistory(previous => ({ key: historyKey, current, phase: "unavailable", data: discard ? null : retainedData(previous) }));
++    }
++  }, [horseId, historyKey, read]);
++  useEffect(() => {
++    load();
++    return () => { historyRequest.current += 1; };
++  }, [load]);
+   const fields = FIELDS[section] || [];
+ 
+   const submit = async (e) => {
+@@ -52,7 +81,16 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
+     finally { setBusy(false); }
+   };
+ 
++  // Hide prior-context history during render, before the lock effect runs.
++  const contextUnavailable = !horseId || editor.locked || (history?.key === historyKey && !history.current());
++  const visibleHistory = !contextUnavailable && history?.key === historyKey && history.current() ? history : null;
++  const data = visibleHistory?.data;
++  const phase = visibleHistory?.phase || "loading";
+   const changes = data?.changes || [];
++  const historyMessage = contextUnavailable ? "Care-plan history is unavailable in this context."
++    : phase === "loading" ? (data ? "Refreshing care-plan history. Showing the last successfully loaded history; it may be out of date." : "Loading care-plan history…")
++    : phase === "unavailable" ? (data ? "Could not refresh care-plan history. Showing the last successfully loaded history; it may be out of date." : "Care-plan history is unavailable. Try again.")
++    : null;
+   return (
+     <Card className={className} data-testid="care-plan-changes">
+       <div className="label-eyebrow mb-1">Care plan</div>
+@@ -72,7 +110,10 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
+           </div>
+         </form>
+       )}
+-      {changes.length === 0 ? <div className="text-[13px] text-equine-platinum/60" data-testid="care-plan-changes-empty">No care-plan changes recorded.</div> : changes.map((c) => (
++      {historyMessage && <div role="status" className="text-[13px] text-equine-platinum/60" data-testid="care-plan-history-state">{historyMessage}</div>}
++      <button type="button" onClick={load} disabled={contextUnavailable || phase === "loading"} className="text-[13px] text-equine-lilac disabled:opacity-40 mb-3" data-testid="care-plan-history-retry">{phase === "unavailable" ? "Retry history" : "Refresh history"}</button>
++      {data && changes.length === 0 && <div className="text-[13px] text-equine-platinum/60" data-testid={phase === "ready" ? "care-plan-changes-empty" : "care-plan-changes-previous-empty"}>{phase === "ready" ? "No care-plan changes recorded." : "No changes were recorded in the last successfully loaded history."}</div>}
++      {changes.map((c) => (
+         <div key={c.id} className="py-3 hairline" data-testid={`care-plan-change-${c.id}`}>
+           {ownerView ? (
+             <div className="text-equine-ivory text-[13.5px]">{Object.entries(c.fields || {}).map(([s, ks]) => `${SECTIONS[s] || humanize(s)}: ${ks.map(humanize).join(", ")}`).join(" · ")}</div>
+diff --git a/frontend/src/components/CarePlanChangesPanel.readState.test.jsx b/frontend/src/components/CarePlanChangesPanel.readState.test.jsx
+new file mode 100644
+index 0000000..51d6d47
+--- /dev/null
++++ b/frontend/src/components/CarePlanChangesPanel.readState.test.jsx
+@@ -0,0 +1,247 @@
++// Synthetic GET-only history tests. Editor commands and source policy are owned
++// by the existing hook; its capture predicate represents current authority here.
++import React from "react";
++import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
++
++const mockRead = jest.fn();
++const mockExecute = jest.fn();
++const mockCheck = jest.fn();
++let mockOptions;
++let mockEpoch;
++let mockSubject;
++let mockControls;
++jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options => {
++  mockOptions = options;
++  mockSubject = options.subjectId;
++  return {
++    read: mockRead, execute: mockExecute, check: mockCheck,
++    recovery: { status: "inactive" }, ...mockControls,
++    capture: () => {
++      const epoch = mockEpoch;
++      const subject = options.subjectId;
++      return () => epoch === mockEpoch && subject === mockSubject && !mockControls.locked;
++    },
++  };
++} }));
++jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
++jest.mock("../lib/api", () => ({ fmtDate: value => value }));
++import { toast } from "sonner";
++import CarePlanChangesPanel from "./CarePlanChangesPanel";
++
++const deferred = () => {
++  let resolve, reject;
++  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
++  return { promise, resolve, reject };
++};
++const history = (...ids) => ({ data: { changes: ids.map(id => ({
++  id, sections: { feeding: { grain_feed_type: `new-${id}` } },
++  previous: { feeding: { grain_feed_type: `old-${id}` } },
++  fields: { feeding: ["grain_feed_type"] }, reason: `reason-${id}`,
++  effective_date: "2026-10-21",
++})) } });
++const settle = async (request, value, fail = false) => {
++  await act(async () => { if (fail) request.reject(value); else request.resolve(value); });
++};
++const refresh = () => fireEvent.click(screen.getByTestId("care-plan-history-retry"));
++
++beforeEach(() => {
++  jest.clearAllMocks();
++  mockRead.mockReset();
++  mockEpoch = 0;
++  mockSubject = null;
++  mockControls = { locked: false, pending: false, busy: false, disabled: false };
++});
++afterEach(() => {
++  // Reads and their retries must never invoke save, receipt checks or notices.
++  expect(mockExecute).not.toHaveBeenCalled();
++  expect(mockCheck).not.toHaveBeenCalled();
++  expect(toast.success).not.toHaveBeenCalled();
++  expect(toast.error).not.toHaveBeenCalled();
++});
++
++test("pending initial GET is loading, not successful empty history", async () => {
++  const request = deferred(); mockRead.mockReturnValue(request.promise);
++  render(<CarePlanChangesPanel horseId="synthetic-h1" />);
++  expect(screen.getByRole("status")).toHaveTextContent("Loading care-plan history");
++  expect(screen.queryByTestId("care-plan-changes-empty")).not.toBeInTheDocument();
++  expect(screen.getByTestId("care-plan-history-retry")).toBeDisabled();
++  expect(mockRead).toHaveBeenCalledTimes(1);
++  expect(mockRead).toHaveBeenCalledWith("/horse-ledger/synthetic-h1/care-plan-changes");
++  await settle(request, history());
++  expect(screen.getByTestId("care-plan-changes-empty")).toHaveTextContent("No care-plan changes recorded.");
++});
++
++test.each([{ ids: [] }, { ids: ["retry-row"] }])("initial failure and explicit retry distinguish successful history $ids", async ({ ids }) => {
++  mockRead.mockRejectedValueOnce(new Error("synthetic unavailable")).mockResolvedValueOnce(history(...ids));
++  render(<CarePlanChangesPanel horseId="synthetic-h1" />);
++  expect(await screen.findByRole("button", { name: "Retry history" })).toBeEnabled();
++  expect(screen.getByRole("status")).toHaveTextContent("Care-plan history is unavailable");
++  expect(screen.queryByTestId("care-plan-changes-empty")).not.toBeInTheDocument();
++  expect(mockRead).toHaveBeenCalledTimes(1);
++  refresh();
++  if (ids.length) await screen.findByTestId("care-plan-change-retry-row");
++  else await screen.findByTestId("care-plan-changes-empty");
++  expect(screen.queryByTestId("care-plan-history-state")).not.toBeInTheDocument();
++  expect(mockRead).toHaveBeenCalledTimes(2);
++});
++
++test("refresh failure retains qualified prior success, then retry replaces it", async () => {
++  const failedRefresh = deferred(); const retry = deferred();
++  mockRead.mockResolvedValueOnce(history("previous")).mockReturnValueOnce(failedRefresh.promise).mockReturnValueOnce(retry.promise);
++  render(<CarePlanChangesPanel horseId="synthetic-h1" />);
++  await screen.findByTestId("care-plan-change-previous");
++  refresh();
++  expect(screen.getByRole("status")).toHaveTextContent("Refreshing care-plan history");
++  expect(screen.getByRole("status")).toHaveTextContent("may be out of date");
++  expect(screen.getByTestId("care-plan-change-previous")).toBeInTheDocument();
++  await settle(failedRefresh, new Error("synthetic refresh failure"), true);
++  expect(screen.getByRole("status")).toHaveTextContent("Could not refresh care-plan history");
++  expect(screen.getByTestId("care-plan-change-previous")).toBeInTheDocument();
++  expect(screen.queryByTestId("care-plan-changes-empty")).not.toBeInTheDocument();
++  refresh(); await settle(retry, history("current"));
++  expect(screen.getByTestId("care-plan-change-current")).toBeInTheDocument();
++  expect(screen.queryByTestId("care-plan-change-previous")).not.toBeInTheDocument();
++  expect(screen.queryByTestId("care-plan-history-state")).not.toBeInTheDocument();
++  expect(mockRead).toHaveBeenCalledTimes(3);
++});
++
++test("previous empty success is qualified during refresh and after failure", async () => {
++  const request = deferred();
++  mockRead.mockResolvedValueOnce(history()).mockReturnValueOnce(request.promise).mockResolvedValueOnce(history());
++  render(<CarePlanChangesPanel horseId="synthetic-h1" />);
++  await screen.findByTestId("care-plan-changes-empty"); refresh();
++  expect(screen.queryByTestId("care-plan-changes-empty")).not.toBeInTheDocument();
++  expect(screen.getByTestId("care-plan-changes-previous-empty")).toHaveTextContent("last successfully loaded history");
++  await settle(request, new Error("synthetic failure"), true);
++  expect(screen.queryByTestId("care-plan-changes-empty")).not.toBeInTheDocument();
++  expect(screen.getByRole("status")).toHaveTextContent("may be out of date");
++  refresh(); await screen.findByTestId("care-plan-changes-empty");
++  expect(screen.queryByTestId("care-plan-changes-previous-empty")).not.toBeInTheDocument();
++});
++
++test.each([undefined, { data: {} }, { data: { changes: null } }, { data: { changes: {} } }])("malformed success is unavailable rather than empty: %j", async response => {
++  mockRead.mockResolvedValueOnce(response);
++  render(<CarePlanChangesPanel horseId="synthetic-h1" />);
++  await screen.findByRole("button", { name: "Retry history" });
++  expect(screen.queryByTestId("care-plan-changes-empty")).not.toBeInTheDocument();
++  expect(mockRead).toHaveBeenCalledTimes(1);
++});
++
++test.each([false, true])("older refresh cannot overwrite newer success (older failure=%s)", async fail => {
++  const older = deferred(); const newer = deferred();
++  mockRead.mockResolvedValueOnce(history("initial")).mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
++  render(<CarePlanChangesPanel horseId="synthetic-h1" />);
++  await screen.findByTestId("care-plan-change-initial"); refresh();
++  // Existing save/receipt callbacks can refresh while an earlier GET is pending.
++  act(() => { void mockOptions.onSuccess(); });
++  await settle(newer, history("newer"));
++  await settle(older, fail ? new Error("late synthetic error") : history("older"), fail);
++  expect(screen.getByTestId("care-plan-change-newer")).toBeInTheDocument();
++  expect(screen.queryByTestId("care-plan-change-older")).not.toBeInTheDocument();
++  expect(screen.queryByTestId("care-plan-history-state")).not.toBeInTheDocument();
++});
++
++test.each([false, true])("horse change hides prior history and ignores its late response (failure=%s)", async fail => {
++  const oldRefresh = deferred(); const newHorse = deferred();
++  mockRead.mockResolvedValueOnce(history("horse-one")).mockReturnValueOnce(oldRefresh.promise).mockReturnValueOnce(newHorse.promise);
++  const view = render(<CarePlanChangesPanel horseId="synthetic-h1" />);
++  await screen.findByTestId("care-plan-change-horse-one"); refresh();
++  // Exercise the component guard even with an unlocked adapter test double.
++  view.rerender(<CarePlanChangesPanel horseId="synthetic-h2" />);
++  expect(screen.queryByTestId("care-plan-change-horse-one")).not.toBeInTheDocument();
++  expect(screen.queryByTestId("care-plan-changes-empty")).not.toBeInTheDocument();
++  await settle(oldRefresh, fail ? new Error("old horse error") : history("old-late"), fail);
++  expect(screen.queryByTestId("care-plan-change-old-late")).not.toBeInTheDocument();
++  await settle(newHorse, history("horse-two"));
++  expect(screen.getByTestId("care-plan-change-horse-two")).toBeInTheDocument();
++});
++
++test("owner-view change discards staff history until the new read succeeds", async () => {
++  const ownerRead = deferred();
++  mockRead.mockResolvedValueOnce(history("staff")).mockReturnValueOnce(ownerRead.promise);
++  const view = render(<CarePlanChangesPanel horseId="synthetic-h1" canEdit />);
++  await screen.findByTestId("care-plan-change-staff");
++  view.rerender(<CarePlanChangesPanel horseId="synthetic-h1" ownerView />);
++  expect(screen.queryByTestId("care-plan-change-staff")).not.toBeInTheDocument();
++  expect(screen.queryByTestId("care-plan-change-form")).not.toBeInTheDocument();
++  await settle(ownerRead, history("owner"));
++  expect(screen.getByTestId("care-plan-change-owner")).toHaveTextContent("Feeding: grain feed type");
++  expect(screen.getByTestId("care-plan-change-owner")).not.toHaveTextContent("new-owner");
++});
++
++test.each(["actor", "barn", "role", "lifecycle"])("invalid %s capture hides retained data and blocks late adoption", async () => {
++  const request = deferred();
++  mockRead.mockResolvedValueOnce(history("private")).mockReturnValueOnce(request.promise);
++  const view = render(<CarePlanChangesPanel horseId="synthetic-h1" />);
++  await screen.findByTestId("care-plan-change-private"); refresh();
++  mockEpoch += 1;
++  view.rerender(<CarePlanChangesPanel horseId="synthetic-h1" />);
++  expect(screen.queryByTestId("care-plan-change-private")).not.toBeInTheDocument();
++  await settle(request, history("late-private"));
++  expect(screen.queryByTestId("care-plan-change-late-private")).not.toBeInTheDocument();
++});
++
++test("editor lock stays sealed until remount and invalidates pending history", async () => {
++  const request = deferred();
++  mockRead.mockResolvedValueOnce(history("private")).mockReturnValueOnce(request.promise).mockResolvedValueOnce(history("remounted"));
++  const view = render(<CarePlanChangesPanel horseId="synthetic-h1" canEdit />);
++  await screen.findByTestId("care-plan-change-private"); refresh();
++  mockControls = { ...mockControls, locked: true, disabled: true };
++  view.rerender(<CarePlanChangesPanel horseId="synthetic-h2" canEdit />);
++  expect(screen.queryByTestId("care-plan-change-private")).not.toBeInTheDocument();
++  expect(screen.getByTestId("care-plan-history-retry")).toBeDisabled();
++  expect(screen.getByTestId("care-plan-value")).toBeDisabled();
++  act(() => mockOptions.onLock());
++  await settle(request, history("late-private"));
++  expect(screen.queryByTestId("care-plan-change-late-private")).not.toBeInTheDocument();
++  expect(mockRead).toHaveBeenCalledTimes(2);
++  view.unmount(); mockControls = { ...mockControls, locked: false, disabled: false };
++  render(<CarePlanChangesPanel horseId="synthetic-h2" canEdit />);
++  await screen.findByTestId("care-plan-change-remounted");
++});
++
++test("retry preserves pending-editor controls and private input", async () => {
++  mockRead.mockResolvedValueOnce(history()).mockRejectedValueOnce(new Error("synthetic failure")).mockResolvedValueOnce(history("retried"));
++  const view = render(<CarePlanChangesPanel horseId="synthetic-h1" canEdit />);
++  await screen.findByTestId("care-plan-changes-empty");
++  fireEvent.change(screen.getByTestId("care-plan-value"), { target: { value: "private input" } });
++  fireEvent.change(screen.getByTestId("care-plan-reason"), { target: { value: "retained reason" } });
++  mockControls = { ...mockControls, pending: true, disabled: true };
++  view.rerender(<CarePlanChangesPanel horseId="synthetic-h1" canEdit />);
++  refresh(); await screen.findByRole("button", { name: "Retry history" });
++  refresh(); await screen.findByTestId("care-plan-change-retried");
++  expect(screen.getByTestId("care-plan-value")).toHaveValue("private input");
++  expect(screen.getByTestId("care-plan-reason")).toHaveValue("retained reason");
++  expect(screen.getByTestId("care-plan-value")).toBeDisabled();
++  expect(screen.getByTestId("care-plan-submit")).toBeDisabled();
++});
++
++test("unmounted pending read cannot affect a newly mounted history", async () => {
++  const old = deferred();
++  mockRead.mockReturnValueOnce(old.promise).mockResolvedValueOnce(history("new-mount"));
++  const view = render(<CarePlanChangesPanel horseId="synthetic-h1" />);
++  view.unmount(); render(<CarePlanChangesPanel horseId="synthetic-h1" />);
++  await screen.findByTestId("care-plan-change-new-mount");
++  await settle(old, history("unmounted"));
++  expect(screen.queryByTestId("care-plan-change-unmounted")).not.toBeInTheDocument();
++  expect(screen.getByTestId("care-plan-change-new-mount")).toBeInTheDocument();
++});
++
++test("missing horse never starts a history GET", async () => {
++  render(<CarePlanChangesPanel />);
++  expect(screen.getByRole("status")).toHaveTextContent("unavailable in this context");
++  expect(screen.getByTestId("care-plan-history-retry")).toBeDisabled();
++  await waitFor(() => expect(mockRead).not.toHaveBeenCalled());
++});
++
++
++test.each([401, 403, 404])("explicit GET rejection %s discards previously readable history", async status => {
++  mockRead.mockResolvedValueOnce(history("formerly-readable")).mockRejectedValueOnce({ response: { status } });
++  render(<CarePlanChangesPanel horseId="synthetic-h1" />);
++  await screen.findByTestId("care-plan-change-formerly-readable"); refresh();
++  await screen.findByRole("button", { name: "Retry history" });
++  expect(screen.queryByTestId("care-plan-change-formerly-readable")).not.toBeInTheDocument();
++  expect(screen.queryByTestId("care-plan-changes-empty")).not.toBeInTheDocument();
++  expect(screen.getByRole("status")).toHaveTextContent("Care-plan history is unavailable");
++  expect(screen.getByRole("status")).not.toHaveTextContent("Showing the last");
++});
+diff --git a/frontend/src/components/dashboard/SmallCards.jsx b/frontend/src/components/dashboard/SmallCards.jsx
+index 5c92dc2..77257ea 100644
+--- a/frontend/src/components/dashboard/SmallCards.jsx
++++ b/frontend/src/components/dashboard/SmallCards.jsx
+@@ -36,7 +36,9 @@ const Row = ({ label, value, accent = "ivory", last = false }) => (
+  * Surfaces the next handful of scheduled vet / farrier / rehab tasks from the
+  * unified engine. Real data, no analytics theatre.
+  */
+-export const UpcomingCareCard = ({ upcoming = [], loading = false }) => {
++export const UpcomingCareCard = ({
++  upcoming = [], loading = false, failed = false, checkedAt = null, onRetry,
++}) => {
+   const items = upcoming.slice(0, 4);
+   return (
+     <Card data-testid="upcoming-care-card">
+@@ -46,13 +48,35 @@ export const UpcomingCareCard = ({ upcoming = [], loading = false }) => {
+           <h3 className="font-display text-2xl text-equine-ivory mt-1">Upcoming visits</h3>
+         </div>
+       </div>
+-      {loading ? (
+-        <div className="text-[12.5px] text-equine-platinum/60 py-3">Loading…</div>
+-      ) : items.length === 0 ? (
++      {checkedAt && (
++        <p className="text-[12.5px] text-equine-platinum/65 mb-2">
++          Visits last checked: <time dateTime={checkedAt.toISOString()}>{checkedAt.toLocaleString()}</time>
++        </p>
++      )}
++      <div role="status">
++        {loading ? (
++          <p className="text-[12.5px] text-equine-platinum/65 py-3">
++            Checking upcoming visits…{checkedAt && " Showing last successful visit data while checking."}
++          </p>
++        ) : failed ? (
++          <p className="text-[12.5px] text-equine-platinum/65 py-3">
++            {checkedAt
++              ? "Couldn't refresh upcoming visits. Last successful visit data may be out of date."
++              : "Upcoming visits unavailable. We couldn't load scheduled care."}
++          </p>
++        ) : null}
++      </div>
++      {failed && onRetry && (
++        <button type="button" onClick={onRetry} disabled={loading} className="btn-secondary tap-44 mb-3">
++          {loading ? "Retrying upcoming visits…" : "Retry upcoming visits"}
++        </button>
++      )}
++      {!loading && !failed && checkedAt && items.length === 0 && (
+         <div className="text-[12.5px] text-equine-platinum/65 py-3 leading-relaxed">
+           No scheduled vet, farrier or rehab visits in the next week. A quiet stretch.
+         </div>
+-      ) : (
++      )}
++      {items.length > 0 && (
+         <ul className="space-y-2.5">
+           {items.map((t) => (
+             <li key={t.id} className="flex items-start gap-3 text-[13px]">
+diff --git a/frontend/src/pages/Dashboard.careReadState.test.jsx b/frontend/src/pages/Dashboard.careReadState.test.jsx
+new file mode 100644
+index 0000000..6fb3beb
+--- /dev/null
++++ b/frontend/src/pages/Dashboard.careReadState.test.jsx
+@@ -0,0 +1,439 @@
++import React from "react";
++import { act, fireEvent, render, screen, within } from "@testing-library/react";
++import { MemoryRouter } from "react-router-dom";
++import Dashboard from "./Dashboard";
++import { api } from "../lib/api";
++
++let mockActor;
++let mockBarn;
++let mockSessionVersion;
++let mockSessionIdentity;
++let mockCredentialsCurrent;
++jest.mock("../lib/api", () => ({
++  api: { get: jest.fn(), post: jest.fn(), put: jest.fn(), patch: jest.fn(), delete: jest.fn() },
++  activeBarn: { get: () => mockBarn },
++  sessionIdentity: {
++    version: () => mockSessionVersion,
++    get: () => mockSessionIdentity,
++    credentialsCurrent: () => mockCredentialsCurrent,
++  },
++  parseDate: (value) => new Date(value),
++}));
++jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockActor }) }));
++jest.mock("../lib/useSubscriptionUsage", () => ({ useSubscriptionUsage: () => ({ usage: null }) }));
++jest.mock("../components/FounderWalkthrough", () => ({
++  __esModule: true, default: () => null, walkthroughSeen: () => true,
++}));
++jest.mock("../components/FacilityReadinessPanel", () => () => null);
++jest.mock("../components/dashboard/SetupConciergeCard", () => () => null);
++
++const START = "2026-10-21T12:00:00.000Z";
++const LATER = "2026-10-21T12:05:00.000Z";
++const summary = { total_horses: 2 };
++const visit = (id, extra = {}) => ({
++  id, title: `Synthetic ${id}`, category: "vet", status: "pending",
++  scheduled_at: "2026-10-22T12:00:00.000Z", ...extra,
++});
++const response = (items) => ({ data: { items } });
++const deferred = () => {
++  let resolve;
++  let reject;
++  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
++  return { promise, resolve, reject };
++};
++const shell = () => <MemoryRouter><Dashboard /></MemoryRouter>;
++const settle = async () => { await act(async () => {}); };
++const care = () => within(screen.getByTestId("upcoming-care-card"));
++const checkedAt = () => screen.getByTestId("upcoming-care-card").querySelector("time")?.dateTime;
++const refresh = async () => {
++  fireEvent.click(screen.getByTestId("dashboard-last-synced"));
++  await settle();
++};
++let readTasks;
++let readSummary;
++
++beforeEach(() => {
++  jest.clearAllMocks();
++  jest.useFakeTimers();
++  jest.setSystemTime(new Date(START));
++  mockBarn = "synthetic-barn-a";
++  mockActor = { id: "synthetic-manager", role: "barn_manager", barn_id: mockBarn };
++  mockSessionVersion = 1;
++  mockSessionIdentity = { userId: mockActor.id, barnId: mockBarn };
++  mockCredentialsCurrent = true;
++  readTasks = () => Promise.resolve(response([visit("visit-a")]));
++  readSummary = () => Promise.resolve({ data: summary });
++  api.get.mockImplementation((path) => {
++    if (path === "/tasks") return readTasks();
++    if (path === "/dashboard/summary") return readSummary();
++    if (path === "/onboarding/steps") return Promise.resolve({ data: { steps: [] } });
++    if (path === "/onboarding/progress" || path === "/subscriptions/me") return Promise.resolve({ data: {} });
++    throw new Error(`Unexpected GET ${path}`);
++  });
++});
++afterEach(() => {
++  for (const method of ["post", "put", "patch", "delete"]) expect(api[method]).not.toHaveBeenCalled();
++  jest.useRealTimers();
++});
++
++test("initial care failure is unavailable, with a bounded GET-only retry that restores visits", async () => {
++  readTasks = () => Promise.reject(new Error("Synthetic unavailable"));
++  render(shell());
++  await settle();
++  expect(care().getByText(/Upcoming visits unavailable/)).toBeInTheDocument();
++  expect(care().queryByText(/quiet stretch/)).not.toBeInTheDocument();
++  expect(checkedAt()).toBeUndefined();
++  expect(screen.getByTestId("dashboard-last-synced")).toHaveTextContent("Overview · Updated just now");
++
++  api.get.mockClear();
++  const retry = deferred();
++  readTasks = () => retry.promise;
++  fireEvent.click(care().getByRole("button", { name: "Retry upcoming visits" }));
++  expect(care().getByRole("button", { name: "Retrying upcoming visits…" })).toBeDisabled();
++  expect(care().getByRole("status")).toHaveTextContent("Checking upcoming visits");
++  expect(api.get.mock.calls).toEqual([["/tasks", {
++    _expectedUser: "synthetic-manager", _expectedBarn: "synthetic-barn-a",
++    params: { start: START, end: "2026-10-28T12:00:00.000Z", limit: 200 },
++  }]]);
++  jest.setSystemTime(new Date(LATER));
++  await act(async () => retry.resolve(response([visit("recovered")])));
++  expect(care().getByText("Synthetic recovered")).toBeInTheDocument();
++  expect(care().queryByRole("button")).not.toBeInTheDocument();
++  expect(checkedAt()).toBe(LATER);
++  expect(api.get).toHaveBeenCalledTimes(1);
++});
++
++test("failed refresh retains prior visits and their successful-read time throughout loading and failure", async () => {
++  render(shell());
++  await settle();
++  expect(checkedAt()).toBe(START);
++  const pending = deferred();
++  readTasks = () => pending.promise;
++  jest.setSystemTime(new Date(LATER));
++  await refresh();
++  expect(care().getByText("Synthetic visit-a")).toBeInTheDocument();
++  expect(care().getByRole("status")).toHaveTextContent("Showing last successful visit data while checking");
++  expect(checkedAt()).toBe(START);
++  await act(async () => pending.reject(new Error("Synthetic failed refresh")));
++  expect(care().getByText("Synthetic visit-a")).toBeInTheDocument();
++  expect(care().getByRole("status")).toHaveTextContent("may be out of date");
++  expect(checkedAt()).toBe(START);
++  expect(care().queryByText(/quiet stretch/)).not.toBeInTheDocument();
++});
++
++test("a previous empty success cannot masquerade as current empty while checking or after failure", async () => {
++  readTasks = () => Promise.resolve(response([]));
++  render(shell());
++  await settle();
++  expect(care().getByText(/quiet stretch/)).toBeInTheDocument();
++  const pending = deferred();
++  readTasks = () => pending.promise;
++  await refresh();
++  expect(care().queryByText(/quiet stretch/)).not.toBeInTheDocument();
++  await act(async () => pending.reject(new Error("Synthetic failed refresh")));
++  expect(care().queryByText(/quiet stretch/)).not.toBeInTheDocument();
++  expect(checkedAt()).toBe(START);
++});
++
++test("successful empty retry removes retained visits and clears the unavailable state", async () => {
++  render(shell());
++  await settle();
++  readTasks = () => Promise.reject(new Error("Synthetic failed refresh"));
++  await refresh();
++  readTasks = () => Promise.resolve(response([]));
++  jest.setSystemTime(new Date(LATER));
++  fireEvent.click(care().getByRole("button", { name: "Retry upcoming visits" }));
++  await settle();
++  expect(care().getByText(/quiet stretch/)).toBeInTheDocument();
++  expect(care().queryByText("Synthetic visit-a")).not.toBeInTheDocument();
++  expect(care().queryByText(/Couldn't refresh/)).not.toBeInTheDocument();
++  expect(checkedAt()).toBe(LATER);
++});
++
++test.each([undefined, {}, { items: null }, { items: {} }, { items: [{}] }, { items: [null] }])(
++  "malformed fulfilled care payload %p is unavailable, not an empty schedule", async (data) => {
++    readTasks = () => Promise.resolve({ data });
++    render(shell());
++    await settle();
++    expect(care().getByText(/Upcoming visits unavailable/)).toBeInTheDocument();
++    expect(care().queryByText(/quiet stretch/)).not.toBeInTheDocument();
++    expect(checkedAt()).toBeUndefined();
++  },
++);
++
++test("a failed care retry stays bounded and leaves the last success time unchanged", async () => {
++  render(shell());
++  await settle();
++  readTasks = () => Promise.reject(new Error("Synthetic failed read"));
++  await refresh();
++  api.get.mockClear();
++  fireEvent.click(care().getByRole("button", { name: "Retry upcoming visits" }));
++  await settle();
++  await act(async () => jest.advanceTimersByTime(60000));
++  expect(api.get).toHaveBeenCalledTimes(1);
++  expect(care().getByRole("button", { name: "Retry upcoming visits" })).toBeEnabled();
++  expect(care().getByText("Synthetic visit-a")).toBeInTheDocument();
++  expect(checkedAt()).toBe(START);
++});
++
++test("summary failure with care success preserves the overview time and advances only care freshness", async () => {
++  render(shell());
++  await settle();
++  jest.setSystemTime(new Date(LATER));
++  readSummary = () => Promise.reject(new Error("Synthetic overview failure"));
++  readTasks = () => Promise.resolve(response([visit("new-care")]));
++  await refresh();
++  expect(screen.getByText(/Overview refresh failed/)).toBeInTheDocument();
++  expect(screen.getByTestId("dashboard-last-synced")).toHaveTextContent("Overview · Updated 5m ago");
++  expect(care().getByText("Synthetic new-care")).toBeInTheDocument();
++  expect(checkedAt()).toBe(LATER);
++});
++
++test.each(["barn", "actor", "role"])("%s change hides old care immediately and fences its late response", async (dimension) => {
++  const view = render(shell());
++  await settle();
++  const old = deferred();
++  readTasks = () => old.promise;
++  await refresh();
++  const current = deferred();
++  readTasks = () => current.promise;
++  if (dimension === "barn") {
++    mockBarn = "synthetic-barn-b";
++    mockActor = { ...mockActor, barn_id: mockBarn };
++  } else if (dimension === "actor") mockActor = { ...mockActor, id: "synthetic-new-manager" };
++  else mockActor = { ...mockActor, role: "admin" };
++  mockSessionVersion += 1;
++  mockSessionIdentity = { userId: mockActor.id, barnId: mockBarn };
++  view.rerender(shell());
++  expect(screen.queryByText("Synthetic visit-a")).not.toBeInTheDocument();
++  expect(screen.queryByTestId("upcoming-care-card")).not.toBeInTheDocument();
++  await act(async () => current.resolve(response([visit("current-context")])));
++  const currentTime = checkedAt();
++  await act(async () => old.resolve(response([visit("old-context")])));
++  expect(care().getByText("Synthetic current-context")).toBeInTheDocument();
++  expect(care().queryByText(/Synthetic (visit-a|old-context)/)).not.toBeInTheDocument();
++  expect(checkedAt()).toBe(currentTime);
++  expect(api.get.mock.calls.filter(([path]) => path === "/tasks").at(-1)[1]).toMatchObject({
++    _expectedUser: mockActor.id, _expectedBarn: mockBarn,
++  });
++});
++
++test.each(["resolve", "reject"])("older care retry %s cannot replace a newer successful full refresh", async (completion) => {
++  readTasks = () => Promise.reject(new Error("Synthetic initial failure"));
++  render(shell());
++  await settle();
++  const old = deferred();
++  readTasks = () => old.promise;
++  fireEvent.click(care().getByRole("button", { name: "Retry upcoming visits" }));
++  jest.setSystemTime(new Date(LATER));
++  readTasks = () => Promise.resolve(response([visit("newest")]));
++  await refresh();
++  expect(checkedAt()).toBe(LATER);
++  await act(async () => old[completion](completion === "resolve"
++    ? response([visit("older")]) : new Error("Synthetic old failure")));
++  expect(care().getByText("Synthetic newest")).toBeInTheDocument();
++  expect(care().queryByText("Synthetic older")).not.toBeInTheDocument();
++  expect(care().queryByRole("button")).not.toBeInTheDocument();
++  expect(checkedAt()).toBe(LATER);
++});
++
++test("old retry completion cannot settle a newer pending read", async () => {
++  readTasks = () => Promise.reject(new Error("Synthetic initial failure"));
++  render(shell());
++  await settle();
++  const old = deferred();
++  readTasks = () => old.promise;
++  fireEvent.click(care().getByRole("button", { name: "Retry upcoming visits" }));
++  const current = deferred();
++  readTasks = () => current.promise;
++  await refresh();
++  await act(async () => old.resolve(response([visit("older")])));
++  expect(care().queryByText("Synthetic older")).not.toBeInTheDocument();
++  expect(care().getByRole("button", { name: "Retrying upcoming visits…" })).toBeDisabled();
++  await act(async () => current.resolve(response([visit("newest")])));
++  expect(care().getByText("Synthetic newest")).toBeInTheDocument();
++});
++
++test("existing category and outcome filtering is preserved", async () => {
++  readTasks = () => Promise.resolve(response([
++    visit("vet"), visit("farrier", { category: "farrier" }), visit("rehab", { category: "rehab" }),
++    visit("completed", { status: "completed" }), visit("skipped", { status: "skipped" }),
++    visit("cancelled", { status: "cancelled" }), visit("feed", { category: "feed" }),
++  ]));
++  render(shell());
++  await settle();
++  expect(care().getAllByRole("listitem")).toHaveLength(3);
++  for (const id of ["vet", "farrier", "rehab"]) expect(care().getByText(`Synthetic ${id}`)).toBeInTheDocument();
++  for (const id of ["completed", "skipped", "cancelled", "feed"]) expect(care().queryByText(`Synthetic ${id}`)).not.toBeInTheDocument();
++});
++
++
++test("a slow care response cannot make the earlier overview read look freshly received", async () => {
++  const pending = deferred();
++  readTasks = () => pending.promise;
++  render(shell());
++  await settle();
++  jest.setSystemTime(new Date(LATER));
++  await act(async () => pending.resolve(response([visit("slow-care")])));
++  expect(screen.getByTestId("dashboard-last-synced")).toHaveTextContent("Overview · Updated 5m ago");
++  expect(checkedAt()).toBe(LATER);
++});
++
++
++test("malformed refresh records preserve the previous visit snapshot and freshness", async () => {
++  render(shell());
++  await settle();
++  jest.setSystemTime(new Date(LATER));
++  readTasks = () => Promise.resolve(response([{}]));
++  await refresh();
++  expect(care().getByText("Synthetic visit-a")).toBeInTheDocument();
++  expect(care().getByRole("status")).toHaveTextContent("may be out of date");
++  expect(care().queryByText(/quiet stretch/)).not.toBeInTheDocument();
++  expect(checkedAt()).toBe(START);
++});
++
++
++const httpFailure = (status) => ({ response: { status, data: { detail: "Synthetic read failure" } } });
++const expectCareDiscarded = () => {
++  expect(care().queryByRole("list")).not.toBeInTheDocument();
++  expect(care().queryByText("Synthetic visit-a")).not.toBeInTheDocument();
++  expect(checkedAt()).toBeUndefined();
++  expect(care().queryByText(/quiet stretch|last successful visit data/i)).not.toBeInTheDocument();
++  expect(care().getByText(/Upcoming visits unavailable/)).toBeInTheDocument();
++};
++
++test.each([401, 403, 404])("HTTP %s discards prior care even while React still holds its old role", async (status) => {
++  render(shell());
++  await settle();
++  expect(care().getByText("Synthetic visit-a")).toBeInTheDocument();
++  readTasks = () => Promise.reject(httpFailure(status));
++  await refresh();
++  expect(mockActor.role).toBe("barn_manager");
++  expectCareDiscarded();
++});
++
++test.each([
++  "The signed-in session changed in another tab. Reload to confirm your access.",
++  "Confirm the current signed-in session before continuing.",
++  "This request belongs to an earlier confirmed session.",
++  "This saved work belongs to another session.",
++  "The queued work belongs to another active barn.",
++  "The signed-in session changed during refresh.",
++  "The response belongs to an earlier session or barn.",
++  "The request belongs to an earlier session or barn.",
++])("API context barrier discards prior care: %s", async (message) => {
++  render(shell());
++  await settle();
++  readTasks = () => Promise.reject(new Error(message));
++  await refresh();
++  expectCareDiscarded();
++});
++
++test("the API sessionChanged flag discards prior care independently of error text", async () => {
++  render(shell());
++  await settle();
++  readTasks = () => Promise.reject({ sessionChanged: true });
++  await refresh();
++  expectCareDiscarded();
++});
++
++test.each(["identity cleared", "credentials changed", "active barn changed", "same actor revalidated"])(
++  "generic read failure cannot retain care after %s during the request", async (change) => {
++    render(shell());
++    await settle();
++    const pending = deferred();
++    readTasks = () => pending.promise;
++    await refresh();
++    if (change === "identity cleared") { mockSessionIdentity = null; mockSessionVersion += 1; }
++    if (change === "credentials changed") mockCredentialsCurrent = false;
++    if (change === "active barn changed") mockBarn = "synthetic-barn-b";
++    if (change === "same actor revalidated") mockSessionVersion += 1;
++    await act(async () => pending.reject(new Error("Synthetic refresh failure")));
++    expectCareDiscarded();
++  },
++);
++
++test("same-actor revalidation before a retry cannot reuse an earlier authority snapshot", async () => {
++  render(shell());
++  await settle();
++  mockSessionVersion += 1;
++  const pending = deferred();
++  readTasks = () => pending.promise;
++  await refresh();
++  expect(care().queryByText("Synthetic visit-a")).not.toBeInTheDocument();
++  expect(checkedAt()).toBeUndefined();
++  await act(async () => pending.reject(httpFailure(503)));
++  expectCareDiscarded();
++});
++
++test.each([408, 429, 500, 503, "network", "timeout"])(
++  "transient %s retains care only under the same confirmed authority", async (failure) => {
++    render(shell());
++    await settle();
++    readTasks = () => Promise.reject(typeof failure === "number" ? httpFailure(failure)
++      : Object.assign(new Error(failure), { code: failure === "timeout" ? "ECONNABORTED" : "ERR_NETWORK" }));
++    await refresh();
++    expect(care().getByText("Synthetic visit-a")).toBeInTheDocument();
++    expect(checkedAt()).toBe(START);
++    expect(care().getByRole("status")).toHaveTextContent("may be out of date");
++  },
++);
++
++test("a denied snapshot stays discarded through transient retry and returns only after successful GET", async () => {
++  render(shell());
++  await settle();
++  readTasks = () => Promise.reject(httpFailure(403));
++  await refresh();
++  expectCareDiscarded();
++  api.get.mockClear();
++  readTasks = () => Promise.reject(httpFailure(503));
++  fireEvent.click(care().getByRole("button", { name: "Retry upcoming visits" }));
++  await settle();
++  expectCareDiscarded();
++  const recovered = deferred();
++  readTasks = () => recovered.promise;
++  fireEvent.click(care().getByRole("button", { name: "Retry upcoming visits" }));
++  expect(care().queryByRole("list")).not.toBeInTheDocument();
++  expect(care().getByRole("button", { name: "Retrying upcoming visits…" })).toBeDisabled();
++  jest.setSystemTime(new Date(LATER));
++  await act(async () => recovered.resolve(response([visit("newly-authorized")])));
++  expect(care().getByText("Synthetic newly-authorized")).toBeInTheDocument();
++  expect(care().queryByText("Synthetic visit-a")).not.toBeInTheDocument();
++  expect(checkedAt()).toBe(LATER);
++  expect(api.get.mock.calls.map(([path]) => path)).toEqual(["/tasks", "/tasks"]);
++});
++
++test.each(["old denial", "old success"])("%s cannot override the newer generation's authority result", async (oldResult) => {
++  readTasks = () => Promise.reject(httpFailure(503));
++  render(shell());
++  await settle();
++  const old = deferred();
++  readTasks = () => old.promise;
++  fireEvent.click(care().getByRole("button", { name: "Retry upcoming visits" }));
++  readTasks = () => oldResult === "old denial" ? Promise.resolve(response([visit("new-authority")]))
++    : Promise.reject(httpFailure(403));
++  await refresh();
++  await act(async () => oldResult === "old denial" ? old.reject(httpFailure(403))
++    : old.resolve(response([visit("old-authority")])));
++  if (oldResult === "old denial") expect(care().getByText("Synthetic new-authority")).toBeInTheDocument();
++  else expectCareDiscarded();
++  expect(care().queryByText("Synthetic old-authority")).not.toBeInTheDocument();
++});
++
++test("a prior-barn denial cannot erase the new barn's successful care", async () => {
++  const view = render(shell());
++  await settle();
++  const old = deferred();
++  readTasks = () => old.promise;
++  await refresh();
++  mockBarn = "synthetic-barn-b";
++  mockActor = { ...mockActor, barn_id: mockBarn };
++  mockSessionVersion += 1;
++  mockSessionIdentity = { userId: mockActor.id, barnId: mockBarn };
++  readTasks = () => Promise.resolve(response([visit("new-barn")]));
++  view.rerender(shell());
++  await settle();
++  await act(async () => old.reject(httpFailure(403)));
++  expect(care().getByText("Synthetic new-barn")).toBeInTheDocument();
++  expect(care().queryByText("Synthetic visit-a")).not.toBeInTheDocument();
++});
+diff --git a/frontend/src/pages/Dashboard.jsx b/frontend/src/pages/Dashboard.jsx
+index e248d8a..63656d1 100644
+--- a/frontend/src/pages/Dashboard.jsx
++++ b/frontend/src/pages/Dashboard.jsx
+@@ -1,6 +1,6 @@
+ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+ import { Link, useNavigate } from "react-router-dom";
+-import { activeBarn, api } from "../lib/api";
++import { activeBarn, api, sessionIdentity } from "../lib/api";
+ import { facilityBillingDisplay } from "../lib/facilityBillingSummary";
+ import { facilityWellnessDisplay } from "../lib/facilityWellnessSummary";
+ import { PageHeader, Stat, SectionEyebrow } from "../components/Primitives";
+@@ -45,57 +45,101 @@ function DashboardWorkspace({ actorId, barnId }) {
+   const [summaryFailed, setSummaryFailed] = useState(false);
+   const [progress, setProgress] = useState(null);
+   const [steps, setSteps] = useState([]);
+-  const [upcoming, setUpcoming] = useState([]);
+-  const [upcomingLoading, setUpcomingLoading] = useState(true);
++  const [care, setCare] = useState({ items: [], checkedAt: null, sessionVersion: null, loading: true, failed: false });
+   const [walkthroughOpen, setWalkthroughOpen] = useState(false);
+   const [lastSyncedAt, setLastSyncedAt] = useState(null);
+   const [refreshing, setRefreshing] = useState(false);
+   const live = useRef(false);
+   const generation = useRef(0);
++  const careGeneration = useRef(0);
+   const requestConfig = useMemo(() => ({ _expectedUser: actorId, _expectedBarn: barnId }), [actorId, barnId]);
+ 
++  // A care-only retry must not refetch the overview or replay any command.
++  // Its own generation also fences an older retry when a full refresh follows it.
++  const loadCare = useCallback(async () => {
++    if (!live.current) return;
++    const attempt = ++careGeneration.current;
++    const current = () => live.current && attempt === careGeneration.current;
++    const sessionVersion = sessionIdentity?.version();
++    const authorityCurrent = () => (!sessionIdentity || (
++      sessionIdentity.version() === sessionVersion && sessionIdentity.credentialsCurrent()
++        && sessionIdentity.get()?.userId === actorId
++    )) && (activeBarn?.get?.() || sessionIdentity?.get()?.barnId || barnId) === barnId;
++    setCare((previous) => ({
++      ...previous,
++      ...(previous.sessionVersion !== sessionVersion || !authorityCurrent() ? { items: [], checkedAt: null } : {}),
++      loading: true,
++    }));
++    try {
++      const today = new Date();
++      const in7 = new Date(today.getTime() + 7 * 24 * 3600 * 1000);
++      const response = await api.get("/tasks", {
++        ...requestConfig,
++        params: { start: today.toISOString(), end: in7.toISOString(), limit: 200 },
++      });
++      if (!current()) return;
++      if (!authorityCurrent()) throw new Error("Care request authority changed");
++      // A missing/malformed collection is not evidence of an empty care schedule.
++      if (!Array.isArray(response.data?.items) || response.data.items.some(
++        (task) => !task || typeof task.category !== "string" || !task.category
++          || typeof task.status !== "string" || !task.status,
++      )) throw new Error("Care collection unavailable");
++      const items = response.data.items.filter(
++        (task) => ["vet", "farrier", "rehab"].includes(task.category)
++          && !["completed", "skipped", "cancelled"].includes(task.status),
++      );
++      setCare({ items: items.slice(0, 8), checkedAt: new Date(), sessionVersion, loading: false, failed: false });
++    } catch (error) {
++      if (!current()) return;
++      // api.js also rejects context barriers as plain Errors, and a failed
++      // auth refresh can clear identity before returning a generic error.
++      const denied = [401, 403, 404].includes(error?.response?.status) || error?.sessionChanged
++        || /signed-in session|earlier (?:confirmed )?session|another session|another active barn/.test(error?.message || "");
++      setCare((previous) => ({
++        ...previous,
++        ...(denied || !authorityCurrent() || previous.sessionVersion !== sessionVersion
++          ? { items: [], checkedAt: null, sessionVersion: null } : {}),
++        loading: false,
++        failed: true,
++      }));
++    }
++  }, [requestConfig, actorId, barnId]);
++
+   const loadAll = useCallback(async () => {
+     if (!live.current) return;
+     const attempt = ++generation.current;
+     const current = () => live.current && attempt === generation.current;
+     setRefreshing(true);
+     try {
+-      const today = new Date();
+-      const in7 = new Date(today.getTime() + 7 * 24 * 3600 * 1000);
+-      const [summaryRes, progressRes, stepsRes, tasksRes] = await Promise.allSettled([
+-        api.get("/dashboard/summary", requestConfig),
++      const [summaryRes, progressRes, stepsRes] = await Promise.allSettled([
++        api.get("/dashboard/summary", requestConfig).then((response) => ({
++          data: response.data, checkedAt: new Date(),
++        })),
+         api.get("/onboarding/progress", requestConfig),
+         api.get("/onboarding/steps", requestConfig),
+-        api.get("/tasks", { ...requestConfig, params: { start: today.toISOString(), end: in7.toISOString(), limit: 200 } }),
++        loadCare(),
+       ]);
+       if (!current()) return;
+-      if (summaryRes.status === "fulfilled") { setSummary(summaryRes.value.data); setSummaryFailed(false); }
++      if (summaryRes.status === "fulfilled") {
++        setSummary(summaryRes.value.data);
++        setSummaryFailed(false);
++        setLastSyncedAt(summaryRes.value.checkedAt);
++      }
+       else setSummaryFailed(true);
+       if (progressRes.status === "fulfilled") setProgress(progressRes.value.data);
+       if (stepsRes.status === "fulfilled") setSteps(stepsRes.value.data.steps);
+       else setSteps([]);
+-      if (tasksRes.status === "fulfilled") {
+-        const items = (tasksRes.value.data?.items || []).filter(
+-          (t) => ["vet", "farrier", "rehab"].includes(t.category)
+-                 && !["completed", "skipped", "cancelled"].includes(t.status),
+-        );
+-        setUpcoming(items.slice(0, 8));
+-      } else {
+-        setUpcoming([]);
+-      }
+-      setLastSyncedAt(new Date());
+     } finally {
+       if (current()) {
+-        setUpcomingLoading(false);
+         setRefreshing(false);
+       }
+     }
+-  }, [requestConfig]);
++  }, [requestConfig, loadCare]);
+ 
+   useEffect(() => {
+     live.current = true;
+     loadAll();
+-    return () => { live.current = false; generation.current += 1; };
++    return () => { live.current = false; generation.current += 1; careGeneration.current += 1; };
+   }, [loadAll]);
+ 
+   // Calm one-time founder walkthrough auto-open: only for setup roles who
+@@ -143,7 +187,7 @@ function DashboardWorkspace({ actorId, barnId }) {
+               at={lastSyncedAt}
+               onRefresh={loadAll}
+               refreshing={refreshing}
+-              verb="Updated"
++              verb="Overview · Updated"
+               tone="secondary"
+             />
+             <button
+@@ -157,6 +201,12 @@ function DashboardWorkspace({ actorId, barnId }) {
+         }
+       />
+ 
++      {summaryFailed && (
++        <p role="status" className="text-sm mb-4">
++          Overview refresh failed. Showing the last successful overview; it may be out of date.
++        </p>
++      )}
++
+       <FounderWalkthrough
+         open={walkthroughOpen}
+         onClose={() => setWalkthroughOpen(false)}
+@@ -235,7 +285,8 @@ function DashboardWorkspace({ actorId, barnId }) {
+       <SectionEyebrow>Daily Care · Workflows</SectionEyebrow>
+       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-12 animate-fade-in-delay-1">
+         <OperationsCard summary={summary} />
+-        <UpcomingCareCard upcoming={upcoming} loading={upcomingLoading} />
++        <UpcomingCareCard upcoming={care.items} loading={care.loading} failed={care.failed}
++          checkedAt={care.checkedAt} onRetry={loadCare} />
+       </div>
+ 
+       {/* SECTION 3 · Attention */}

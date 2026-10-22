@@ -1,0 +1,33 @@
+{
+  "verdict": "APPROVED",
+  "head": "37505118a9ff5f75ae371958cf7556226c41ba5d",
+  "base": "65b550e8affae2f99d3e55cdf04797b611efa783",
+  "lease": "CI-ADMIN-AUDIT-01",
+  "reviewer": "Codex independent subagent /root/audit_exact_commit_review",
+  "implementer": "Codex /root",
+  "reviewed_at_utc": "2026-10-21T13:40:39.620725+00:00",
+  "blocking_findings": [],
+  "verified": [
+    "Only backend/tests/test_barn_platform_fee.py differs from the exact base; sole parent matches base; reviewed worktree remained clean.",
+    "Every original top-level function except _capture_audit is AST-identical, preserving all original test assertions and all six capture consumers.",
+    "_capture_audit keeps its argument signature, return annotation and returned list; router-local proxy captures all record calls without action filtering.",
+    "The proxy forwards non-record APIs to core.audit. Global core.audit.record and job_pass are unmodified.",
+    "All real audit writes exercised by this module use the controlled in-memory sink; state and DB/proxy patches restore through monkeypatch.",
+    "Synthetic job writes remain separate from router capture while successful router counts stay 1/1/2/3 in order.",
+    "Missing, duplicate and unexpected router writes are rejected by the unchanged original audit test.",
+    "Refund/checkout real global audit writes reach the memory sink and do not enter router capture.",
+    "Independent network-fenced runner passed 32 tests; conftest excluded; no attempted network or child-process operations."
+  ],
+  "evidence_files": [
+    "independent_source_check.json",
+    "pytest.log"
+  ],
+  "limitations": [
+    "This is technical approval of the exact test-only commit, not a merge, release, deployment or Founder acceptance.",
+    "Required CI has not been independently verified by this reviewer and remains required after normal push.",
+    "The safe local runner deliberately excludes shared conftest and production lifespan; it is bounded local evidence, not a full CI simulation.",
+    "Synthetic unrelated-job interference verifies isolation; the actual third audit row reported in prior CI remains unidentified.",
+    "PR465 privileged-session fixture hunks were not imported or reviewed here and must be preserved by G3 during later integration.",
+    "No real database/provider/lifespan run, repository edit, push, merge or production action was performed by this reviewer."
+  ]
+}

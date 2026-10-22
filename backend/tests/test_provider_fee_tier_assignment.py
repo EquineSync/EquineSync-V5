@@ -35,6 +35,7 @@ from typing import Any, Dict, List
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
 os.environ.setdefault("DB_NAME", "equinesync_test")
@@ -103,7 +104,7 @@ def _client(user: Dict[str, Any], db: _FakeDB):
 
 
 def _billing_admin(**over):
-    row = {"id": "billing-admin-1", "platform_role": "billing_admin"}
+    row = {"id": "billing-admin-1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}
     row.update(over)
     return row
 
@@ -179,7 +180,7 @@ def test_fee_schedule_lists_every_assignable_tier():
 def test_requires_platform_billing_authority():
     db = _FakeDB()
     db.users.rows.append(_vet())
-    for actor in ({"id": "s", "platform_role": "support_admin"},
+    for actor in ({"id": "s", "platform_role": "support_admin", "_privileged_session": proven_verdict()},
                   {"id": "a", "role": "admin", "barn_id": "barn-1"}):
         client = _client(actor, db)
         assert client.get("/api/admin/billing/fee-tiers").status_code == 403

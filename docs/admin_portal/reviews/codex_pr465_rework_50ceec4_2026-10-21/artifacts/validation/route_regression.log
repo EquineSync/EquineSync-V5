@@ -1,0 +1,38 @@
+...F......................................                               [100%]
+=================================== FAILURES ===================================
+__ test_bootstrap_script_refuses_an_unknown_role_before_touching_the_database __
+
+    def test_bootstrap_script_refuses_an_unknown_role_before_touching_the_database():
+        env = {**os.environ, "MONGO_URL": "mongodb" + "://127.0.0.1:1/?serverSelectionTimeoutMS=200", "DB_NAME": "never"}
+>       proc = subprocess.run([sys.executable, str(BACKEND / "scripts" / "bootstrap_platform_admin.py"),
+                               "--email", "nobody@example.com", "--platform-role", "barn_admin"],
+                              capture_output=True, text=True, env=env, timeout=60, cwd=str(ROOT))
+
+tests/test_platform_role_isolation.py:139: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+/opt/homebrew/Cellar/python@3.11/3.11.16/Frameworks/Python.framework/Versions/3.11/lib/python3.11/subprocess.py:548: in run
+    with Popen(*popenargs, **kwargs) as process:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/opt/homebrew/Cellar/python@3.11/3.11.16/Frameworks/Python.framework/Versions/3.11/lib/python3.11/subprocess.py:1026: in __init__
+    self._execute_child(args, executable, preexec_fn, close_fds,
+/opt/homebrew/Cellar/python@3.11/3.11.16/Frameworks/Python.framework/Versions/3.11/lib/python3.11/subprocess.py:1823: in _execute_child
+    sys.audit("subprocess.Popen", executable, args, cwd, env)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+event = 'subprocess.Popen'
+args = ('/Users/rianray/EquineSync-V5/.venv/bin/python', ['/Users/rianray/EquineSync-V5/.venv/bin/python', '/private/tmp/equi... 'test', 'BROWSER_USE_ACCESS_VERIFYING_IDENTITY': 'MCowBQYDK2VwAyEAkXyuCTLm+hPmjXcoStY5vlYufLnBMmZ8s10jgZ+yBSM=', ...})
+
+    def fence(event, args):
+        if event in {"socket.connect", "socket.connect_ex", "socket.getaddrinfo", "socket.bind", "socket.sendto"}:
+            attempts.append(event)
+            raise RuntimeError("Local repair validation blocks network: " + event)
+        if event in {"subprocess.Popen", "os.system", "os.exec", "os.posix_spawn"}:
+            attempts.append(event)
+>           raise RuntimeError("Local repair validation blocks child processes: " + event)
+E           RuntimeError: Local repair validation blocks child processes: subprocess.Popen
+
+/private/var/folders/q2/jsclmbv91tgdh8lns8pd2pdm0000gn/T/codex-security-artifacts-3b1d132a5b520f1dfbc7c57b9d4401377570053adddcb55417a418dceb5725ea/artifacts/validation/run_isolated_pytest.py:32: RuntimeError
+=========================== short test summary info ============================
+FAILED tests/test_platform_role_isolation.py::test_bootstrap_script_refuses_an_unknown_role_before_touching_the_database
+1 failed, 41 passed in 8.81s
+ISOLATION: shared conftest/lifespan excluded; network/process attempts=['socket.bind', 'socket.getaddrinfo', 'socket.getaddrinfo', 'socket.getaddrinfo', 'socket.getaddrinfo', 'socket.getaddrinfo', 'subprocess.Popen']

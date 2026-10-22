@@ -12,10 +12,13 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import logging
 import secrets
 import struct
 import time
 from typing import List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 STEP_SECONDS = 30
 DIGITS = 6
@@ -68,11 +71,83 @@ def hash_recovery(code: str) -> str:
 
 
 def consume_recovery(hashes: List[str], code: str) -> Optional[List[str]]:
-    """The remaining hashes if `code` matched one, else None."""
+    """The remaining hashes if `code` matched one, else None. A pure check on
+    a list already read; it consumes nothing. Storage consumption goes
+    through `claim_recovery` (one atomic, acknowledged removal)."""
     h = hash_recovery(code)
     if h not in (hashes or []):
         return None
     return [x for x in hashes if x != h]
+
+
+class RecoveryClaimUnknown(RuntimeError):
+    """The store did not acknowledge the claim, or raised: whether the code
+    was consumed is unknown, so it must not be treated as valid."""
+
+
+async def claim_recovery(users, user_id: str, code: str, *, enrolled_at: Optional[str] = None,
+                         secret: Optional[str] = None, bind: Optional[dict] = None) -> bool:
+    """Consume one recovery code atomically (P01-D, Codex R-465-03).
+
+    One conditional update removes the code's hash from the user's list only
+    if it is still there, the factor is still on and the factor generation
+    the caller read (`mfa_secret`, always present while enabled; and
+    `mfa_enrolled_at` when the row carries it) is still the current one. The store
+    reports whether this request removed it: True only when exactly one
+    document was modified by an acknowledged write. Two concurrent claims of
+    the same code therefore cannot both succeed, and a claim never writes a
+    whole list back, so it cannot restore a code another request consumed.
+    Raises `RecoveryClaimUnknown` when the outcome is unknown (an error or an
+    unacknowledged write): the caller refuses without granting anything.
+    `bind` adds further equality conditions the caller read with the row
+    (the session-epoch snapshot, `core.session_epochs.epoch_query`).
+    """
+    code = (code or "").strip()
+    if not code:
+        return False
+    h = hash_recovery(code)
+    query = _generation_query(user_id, enrolled_at, secret)
+    if bind:
+        query.update(bind)
+    query["mfa_recovery_hashes"] = h
+    try:
+        res = await users.update_one(query, {"$pull": {"mfa_recovery_hashes": h}})
+    except Exception as exc:  # the outcome is unknown: never a grant
+        raise RecoveryClaimUnknown(type(exc).__name__) from exc
+    if not getattr(res, "acknowledged", True):
+        raise RecoveryClaimUnknown("unacknowledged")
+    return int(getattr(res, "modified_count", 0) or 0) == 1
+
+
+def _generation_query(user_id: str, enrolled_at: Optional[str], secret: Optional[str]) -> dict:
+    query = {"id": user_id, "mfa_enabled": True}
+    if secret is not None:
+        query["mfa_secret"] = secret
+    if enrolled_at is not None:
+        query["mfa_enrolled_at"] = enrolled_at
+    return query
+
+
+async def restore_recovery(users, user_id: str, code: str, *, enrolled_at: Optional[str] = None,
+                           secret: Optional[str] = None) -> bool:
+    """Give a claimed code back when the step it paid for was refused after
+    the claim (the session row ended between the verdict and the step-up
+    write). Same generation bind as the claim, so a replaced factor never
+    regains an old code. Best effort: True when the hash is back."""
+    code = (code or "").strip()
+    if not code:
+        return False
+    h = hash_recovery(code)
+    try:
+        res = await users.update_one(_generation_query(user_id, enrolled_at, secret),
+                                     {"$addToSet": {"mfa_recovery_hashes": h}})
+    except Exception:
+        logger.exception("mfa.restore_recovery: could not give a claimed code back (user %s)", user_id)
+        return False
+    restored = int(getattr(res, "modified_count", 0) or 0) == 1
+    if not restored:
+        logger.warning("mfa.restore_recovery: a claimed code was not restored (user %s; generation changed or already present)", user_id)
+    return restored
 
 
 def otpauth_qr_svg(uri: str) -> str:

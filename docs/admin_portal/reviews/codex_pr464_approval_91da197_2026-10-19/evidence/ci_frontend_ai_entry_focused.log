@@ -1,0 +1,19 @@
+
+> frontend@0.1.0 test
+> craco test --watchAll=false --ci --runInBand --runTestsByPath src/components/AppShell.aiEntry.test.jsx
+
+PASS src/components/AppShell.aiEntry.test.jsx (7.091 s)
+  ✓ groom reaches AI Drafts from the actual sidebar and page search (736 ms)
+  ✓ working_student reaches AI Drafts from the actual sidebar and page search (573 ms)
+  ✓ parent does not gain AI discovery (368 ms)
+  ✓ rider does not gain AI discovery (316 ms)
+  ✓ veterinarian does not gain AI discovery (301 ms)
+  ✓ farrier does not gain AI discovery (309 ms)
+  ✓ service_provider does not gain AI discovery (384 ms)
+  ✓ unknown does not gain AI discovery (344 ms)
+
+Test Suites: 1 passed, 1 total
+Tests:       8 passed, 8 total
+Snapshots:   0 total
+Time:        8.322 s
+Ran all test suites within paths "src/components/AppShell.aiEntry.test.jsx".

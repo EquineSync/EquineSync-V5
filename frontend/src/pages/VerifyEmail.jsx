@@ -25,6 +25,9 @@ export default function VerifyEmail() {
   const [error, setError] = useState("");
   const [resendEmail, setResendEmail] = useState("");
   const [resent, setResent] = useState(false);
+  const [resendLoading, setResendLoading] = useState(false);
+  const [resendError, setResendError] = useState("");
+  const resending = useRef(false);
   const ran = useRef(false); // guard against React 18 StrictMode double-invoke
 
   useEffect(() => {
@@ -45,12 +48,18 @@ export default function VerifyEmail() {
 
   const resend = async (e) => {
     e.preventDefault();
+    if (resending.current) return;
+    resending.current = true;
+    setResendError("");
+    setResendLoading(true);
     try {
       await api.post("/auth/resend-verification", { email: resendEmail });
-    } catch {
-      // Uniform response — never reveal whether the account exists.
-    } finally {
       setResent(true);
+    } catch {
+      setResendError("We couldn't confirm your verification request. Please try again.");
+    } finally {
+      resending.current = false;
+      setResendLoading(false);
     }
   };
 
@@ -103,7 +112,7 @@ export default function VerifyEmail() {
 
               {resent ? (
                 <div className="flex items-center justify-center gap-2 text-sm" style={{ color: C.lilac }} data-testid="verify-resent">
-                  <MailCheck size={16} /> If an account exists and is unverified, a new link is on its way.
+                  <MailCheck size={16} /> Request accepted. If an account exists and is unverified, check your inbox for verification instructions.
                 </div>
               ) : (
                 <form onSubmit={resend} className="space-y-3 text-left" data-testid="verify-resend-form">
@@ -112,15 +121,17 @@ export default function VerifyEmail() {
                   </label>
                   <input
                     type="email" value={resendEmail} onChange={(e) => setResendEmail(e.target.value)}
+                    disabled={resendLoading}
                     required placeholder="you@your-domain.com" data-testid="verify-resend-email"
                     className="w-full rounded-xl px-4 py-3 text-sm focus:outline-none" style={inputStyle}
                   />
+                  {resendError && <p role="alert" className="text-sm" style={{ color: "#E2A8A8" }}>{resendError}</p>}
                   <button
-                    type="submit" data-testid="verify-resend-submit"
+                    type="submit" disabled={resendLoading} data-testid="verify-resend-submit"
                     className="w-full rounded-full py-3 text-sm font-semibold transition-opacity hover:opacity-90"
                     style={{ background: C.lilac, color: C.graphite }}
                   >
-                    Send a new link
+                    {resendLoading ? "Sending…" : "Send a new link"}
                   </button>
                 </form>
               )}
