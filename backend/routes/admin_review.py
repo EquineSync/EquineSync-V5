@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 from core import audit
 from core.permissions import require, require_capability, require_platform_role
+from core import privileged_session
 
 
 def _now_iso() -> str:
@@ -67,6 +68,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/review-queue/{user_id}/approve")
     async def approve(user_id: str, request: Request, user=Depends(get_current_user)):
         require_platform_role(user, *_REVIEW_ROLES)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         target = await db.users.find_one({"id": user_id}, _SAFE_USER_PROJECTION)
         if not target:
             raise HTTPException(404, "User not found.")
@@ -96,6 +98,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/review-queue/{user_id}/reject")
     async def reject(user_id: str, body: RejectBody, request: Request, user=Depends(get_current_user)):
         require_platform_role(user, *_REVIEW_ROLES)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         target = await db.users.find_one({"id": user_id}, _SAFE_USER_PROJECTION)
         if not target:
             raise HTTPException(404, "User not found.")

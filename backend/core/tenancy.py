@@ -111,8 +111,8 @@ def make_require_active_facility(db, get_current_user):
         # the result against the canonical PLATFORM_ROLES set so an
         # injected unknown role string ("hacker", "admin", "owner",
         # "") falls through to the facility gate.
-        if _platform_role(user) in PLATFORM_ROLES:
-            return user
+        if _platform_role(user) in PLATFORM_ROLES and _privileged_ok(user):
+            return user  # P01-D (D-03): the bypass needs a privileged session
         barn_id = user.get("barn_id") or resolve_barn_id(user)
         if not barn_id:
             return user
@@ -146,6 +146,11 @@ def make_require_active_facility(db, get_current_user):
         return user
 
     return _require_active_facility
+
+
+def _privileged_ok(user) -> bool:
+    from core import privileged_session
+    return privileged_session.ok(user)
 
 
 def make_require_active_facility_optional_auth(db, security):
@@ -185,7 +190,12 @@ def make_require_active_facility_optional_auth(db, security):
         if not user:
             return None
         if _platform_role(user) in PLATFORM_ROLES:
-            return None
+            # P01-D (D-03): the bypass needs a privileged session, evaluated
+            # from this token (this gate runs before get_current_user).
+            from core import privileged_session
+            verdict = await privileged_session.evaluate(db, user, payload, None)
+            if verdict.get("ok"):
+                return None
         barn_id = user.get("barn_id") or resolve_barn_id(user)
         if not barn_id:
             return None

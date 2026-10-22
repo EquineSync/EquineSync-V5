@@ -1,0 +1,53 @@
+{
+  "head": "bddc7152bed8bed366f8c913bcb69f187ee8b1b2",
+  "cases": [
+    {
+      "case": "refresh_revocation_failure",
+      "exception": "synthetic injected update_many failure",
+      "return": null,
+      "mfa_enabled_after": false,
+      "session_version_after": 1,
+      "old_access_refused": true,
+      "active_refresh_rows": 1,
+      "old_privileged_row_revoked": false,
+      "reset_audit_rows": 0,
+      "retry_result": 4,
+      "old_refresh_accepted_after_reenrollment": true,
+      "renewed_access_refused": false,
+      "old_session_privilege_after_reenrollment": true
+    },
+    {
+      "case": "audit_write_failure",
+      "exception": "synthetic injected insert_one failure",
+      "return": null,
+      "mfa_enabled_after": false,
+      "session_version_after": 1,
+      "old_access_refused": true,
+      "active_refresh_rows": 0,
+      "old_privileged_row_revoked": true,
+      "reset_audit_rows": 0,
+      "retry_result": 4
+    },
+    {
+      "case": "reset_write_landed_reply_lost",
+      "exception": "synthetic injected update_one failure",
+      "return": null,
+      "mfa_enabled_after": false,
+      "session_version_after": 1,
+      "old_access_refused": true,
+      "active_refresh_rows": 1,
+      "old_privileged_row_revoked": false,
+      "reset_audit_rows": 0,
+      "retry_result": 4,
+      "old_refresh_accepted_after_reenrollment": true,
+      "renewed_access_refused": false,
+      "old_session_privilege_after_reenrollment": true
+    }
+  ],
+  "documented_cli": {
+    "exit_code": 1,
+    "stderr": "/Users/rianray/EquineSync-V5/.venv/bin/python: No module named scripts.reset_platform_mfa"
+  },
+  "test_scope": "Actual reset.run, real local Mongo, one injected exception at a named boundary; reenrollment state model plus actual consume_refresh_token/evaluate, no external calls, no real account",
+  "cleanup": "test database dropped in finally"
+}

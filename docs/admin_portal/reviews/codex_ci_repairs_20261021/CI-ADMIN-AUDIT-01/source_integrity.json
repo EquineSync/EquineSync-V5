@@ -1,0 +1,9 @@
+{
+  "base": "65b550e8affae2f99d3e55cdf04797b611efa783",
+  "only_changed_file": "backend/tests/test_barn_platform_fee.py",
+  "original_test_functions": 26,
+  "original_assertions": 170,
+  "all_original_assertions_preserved": true,
+  "source_sha256": "fb4fd8e38ace7c47ecd35feba49eb7c4041d6940906ea6a2a07410a1f7d63514",
+  "status": " M backend/tests/test_barn_platform_fee.py\n"
+}

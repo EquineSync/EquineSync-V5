@@ -1,0 +1,221 @@
+{
+  "base": "65b550e8affae2f99d3e55cdf04797b611efa783",
+  "method": "AST-selected actual test and production function bodies, synthetic collaborators; candidate uses its own source-local wrapper",
+  "wall_clock_cases": [
+    {
+      "revision": "base",
+      "wall_clock": "2026-10-19T12:00:00+00:00",
+      "projection_clock": "simulated fallback",
+      "result": "pass",
+      "assertion_line": null,
+      "final_discount_cents": null,
+      "final_basis": "unknown:subscription_coupon_unexpanded",
+      "all_original_assertions_completed": true
+    },
+    {
+      "revision": "base",
+      "wall_clock": "2026-10-21T06:00:00+00:00",
+      "projection_clock": "simulated fallback",
+      "result": "reproduced_assertion_failure",
+      "assertion_line": 895,
+      "final_discount_cents": 0,
+      "final_basis": "none",
+      "all_original_assertions_completed": false
+    },
+    {
+      "revision": "base",
+      "wall_clock": "2035-01-01T00:00:00+00:00",
+      "projection_clock": "simulated fallback",
+      "result": "reproduced_assertion_failure",
+      "assertion_line": 895,
+      "final_discount_cents": 0,
+      "final_basis": "none",
+      "all_original_assertions_completed": false
+    },
+    {
+      "revision": "candidate",
+      "wall_clock": "2026-10-19T12:00:00+00:00",
+      "projection_clock": "candidate source-local NOW_TS seam",
+      "result": "pass",
+      "assertion_line": null,
+      "final_discount_cents": null,
+      "final_basis": "unknown:subscription_coupon_unexpanded",
+      "all_original_assertions_completed": true
+    },
+    {
+      "revision": "candidate",
+      "wall_clock": "2026-10-21T06:00:00+00:00",
+      "projection_clock": "candidate source-local NOW_TS seam",
+      "result": "pass",
+      "assertion_line": null,
+      "final_discount_cents": null,
+      "final_basis": "unknown:subscription_coupon_unexpanded",
+      "all_original_assertions_completed": true
+    },
+    {
+      "revision": "candidate",
+      "wall_clock": "2035-01-01T00:00:00+00:00",
+      "projection_clock": "candidate source-local NOW_TS seam",
+      "result": "pass",
+      "assertion_line": null,
+      "final_discount_cents": null,
+      "final_basis": "unknown:subscription_coupon_unexpanded",
+      "all_original_assertions_completed": true
+    }
+  ],
+  "unwrapped_producer_boundaries": [
+    {
+      "revision": "base",
+      "seconds_from_expiry": -1,
+      "expected_discount": 2000,
+      "actual_discount": 2000,
+      "basis": "coupon:repeating:subscription",
+      "result": "pass"
+    },
+    {
+      "revision": "base",
+      "seconds_from_expiry": 0,
+      "expected_discount": 0,
+      "actual_discount": 0,
+      "basis": "none",
+      "result": "pass"
+    },
+    {
+      "revision": "base",
+      "seconds_from_expiry": 1,
+      "expected_discount": 0,
+      "actual_discount": 0,
+      "basis": "none",
+      "result": "pass"
+    },
+    {
+      "revision": "candidate",
+      "seconds_from_expiry": -1,
+      "expected_discount": 2000,
+      "actual_discount": 2000,
+      "basis": "coupon:repeating:subscription",
+      "result": "pass"
+    },
+    {
+      "revision": "candidate",
+      "seconds_from_expiry": 0,
+      "expected_discount": 0,
+      "actual_discount": 0,
+      "basis": "none",
+      "result": "pass"
+    },
+    {
+      "revision": "candidate",
+      "seconds_from_expiry": 1,
+      "expected_discount": 0,
+      "actual_discount": 0,
+      "basis": "none",
+      "result": "pass"
+    }
+  ],
+  "candidate_explicit_timestamp_controls": [
+    {
+      "seconds_from_expiry": -1,
+      "actual": 2000,
+      "expected": 2000,
+      "result": "pass"
+    },
+    {
+      "seconds_from_expiry": 0,
+      "actual": 0,
+      "expected": 0,
+      "result": "pass"
+    },
+    {
+      "seconds_from_expiry": 1,
+      "actual": 0,
+      "expected": 0,
+      "result": "pass"
+    }
+  ],
+  "effects": {
+    "services_started": 0,
+    "provider_calls": 0,
+    "persistent_database_operations": 0,
+    "application_imports": 0,
+    "blocked_attempts": 0
+  },
+  "limitations": [
+    "Not a full pytest/application/CI rerun",
+    "Only function-local imported time is substituted in isolated namespace, never global time",
+    "No database/provider/lifespan execution; existing-row MemoryDB and synchronous coroutine drain"
+  ],
+  "reviewer": "clock_exact_commit_review",
+  "head": "045fea2cf8798a12058a50b920b9630504f234ab",
+  "source_snapshots_verified_against_git": [
+    {
+      "kind": "base",
+      "file": "backend/tests/test_recurring_revenue_p01f.py",
+      "sha256": "471b5a6f55a4be6872da6bc4d05665f55d07b4412788f5dfc7a33f9bcdcfa6e1"
+    },
+    {
+      "kind": "base",
+      "file": "backend/routes/subscriptions_webhook_handlers.py",
+      "sha256": "864c55508719acf4c7c8e7ff3fd52368912b03fc1fc358df8f97b8fd9b80bb54"
+    },
+    {
+      "kind": "base",
+      "file": "backend/core/recurring_revenue.py",
+      "sha256": "693e6088ccfddd45518858edc184aad65a28d6330ae96a4b90597c13018ab548"
+    },
+    {
+      "kind": "base",
+      "file": "backend/core/billing_provisioning.py",
+      "sha256": "a31da68be548eb8621fb3312b210e77b83a5dc7c39ac8e0cc13256c56fb98055"
+    },
+    {
+      "kind": "candidate",
+      "file": "backend/tests/test_recurring_revenue_p01f.py",
+      "sha256": "884239c6995ecf3e26921d40f4a75cf32f2990498a16c56ed802453c8c117cdd"
+    },
+    {
+      "kind": "candidate",
+      "file": "backend/routes/subscriptions_webhook_handlers.py",
+      "sha256": "864c55508719acf4c7c8e7ff3fd52368912b03fc1fc358df8f97b8fd9b80bb54"
+    },
+    {
+      "kind": "candidate",
+      "file": "backend/core/recurring_revenue.py",
+      "sha256": "693e6088ccfddd45518858edc184aad65a28d6330ae96a4b90597c13018ab548"
+    },
+    {
+      "kind": "candidate",
+      "file": "backend/core/billing_provisioning.py",
+      "sha256": "a31da68be548eb8621fb3312b210e77b83a5dc7c39ac8e0cc13256c56fb98055"
+    }
+  ],
+  "only_AST_change": "Three statements in target test: capture helper, define delegating wrapper, monkeypatch wrapper",
+  "probe_output_write_disabled": [
+    201
+  ],
+  "verdict": "APPROVED",
+  "scope": "CI-CLOCK-01 test-only correction; not PR465 or integration release approval",
+  "findings": [],
+  "reviewed_at_utc": "2026-10-21T13:39:24.253586+00:00",
+  "original_test_functions": 41,
+  "original_test_assertions": 183,
+  "original_module_assertions": 185,
+  "pytest": {
+    "tests": 4,
+    "passed": 4,
+    "duration_seconds": 1.31,
+    "exit_code": 0,
+    "runner": "../run_isolated_pytest.py",
+    "runner_sha256": "3d73677851f159ef342135618236aca0b73e847430f4721a6705eaf4d579e7dd",
+    "network_or_process_attempts": [],
+    "shared_conftest_excluded": true
+  },
+  "final_head_and_clean_worktree_confirmed": true,
+  "authored_diff_check": "clean",
+  "not_verified": [
+    "Required CI on a published candidate",
+    "Full application/shared-conftest behavior",
+    "PR465 overlap integration",
+    "Staging, production or provider operation"
+  ]
+}

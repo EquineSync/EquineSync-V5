@@ -1,0 +1,126 @@
+{
+  "head": "bddc7152bed8bed366f8c913bcb69f187ee8b1b2",
+  "zip_test": "clean",
+  "archive_members": [
+    {
+      "name": "collect.log",
+      "size": 793243
+    },
+    {
+      "name": "junit-backend.xml",
+      "size": 941938
+    },
+    {
+      "name": "pytest-output.txt",
+      "size": 103217
+    },
+    {
+      "name": "pytest-exit-code.txt",
+      "size": 2
+    },
+    {
+      "name": "live-collect.txt",
+      "size": 125255
+    },
+    {
+      "name": "not-live-collect.txt",
+      "size": 669569
+    },
+    {
+      "name": "ci-known-failure-gate-summary.md",
+      "size": 2863
+    }
+  ],
+  "failures": [
+    {
+      "class": "backend.tests.test_admin_editor_recovery",
+      "name": "test_facility_profile_receipt_scope_stale_source_and_barn_admin_denial",
+      "message": "AssertionError: {\"detail\":\"Privileged session required: sign in again\"}\nassert 403 == 200\n +  where 403 = <Response [403 Forbidden]>.status_code"
+    },
+    {
+      "class": "backend.tests.test_admin_editor_recovery",
+      "name": "test_support_note_is_single_effect_and_never_enters_receipt_or_audit",
+      "message": "AssertionError: {\"detail\":\"Privileged session required: sign in again\"}\nassert 403 == 200\n +  where 403 = <Response [403 Forbidden]>.status_code"
+    },
+    {
+      "class": "backend.tests.test_admin_editor_recovery",
+      "name": "test_actual_admin_write_rejects_racing_new_field",
+      "message": "AssertionError: {\"detail\":\"Privileged session required: sign in again\"}\nassert 403 == 200\n +  where 403 = <Response [403 Forbidden]>.status_code"
+    },
+    {
+      "class": "backend.tests.test_admin_editor_recovery",
+      "name": "test_invalid_admin_input_has_no_claim_and_review_contains_only_allowed_fields",
+      "message": "AssertionError: {\"detail\":\"Privileged session required: sign in again\"}\nassert 403 == 200\n +  where 403 = <Response [403 Forbidden]>.status_code"
+    },
+    {
+      "class": "backend.tests.test_admin_editor_recovery",
+      "name": "test_admin_lost_receipt_recovers_atomic_effect_without_duplicate_note",
+      "message": "AssertionError: {\"detail\":\"Privileged session required: sign in again\"}\nassert 403 == 200\n +  where 403 = <Response [403 Forbidden]>.status_code"
+    },
+    {
+      "class": "backend.tests.test_admin_editor_recovery",
+      "name": "test_admin_noop_has_exact_proof_even_if_final_receipt_is_lost",
+      "message": "AssertionError: {\"detail\":\"Privileged session required: sign in again\"}\nassert 403 == 200\n +  where 403 = <Response [403 Forbidden]>.status_code"
+    },
+    {
+      "class": "backend.tests.test_build_next_13a_role_routing",
+      "name": "test_auth_payload_exposes_setup_completion_for_facility_admin_routing",
+      "message": "assert 'return await user_safe_with_context(db, user)' in '\"\"\"routes/auth.py \u2014 JWT auth + refresh-token rotation endpoints.\\n\\nFactored out of server.py per blueprint \u00a714. Expo...          if not is_production():\\n                resp[\"dev_token\"] = raw\\n        return resp\\n\\n    return router\\n'"
+    },
+    {
+      "class": "backend.tests.test_notification_editor_recovery",
+      "name": "test_sms_proof_needs_fresh_confirmation_and_off_switch_before_claim",
+      "message": "AssertionError: {\"detail\":\"Privileged session required: sign in again\"}\nassert 403 == 422\n +  where 403 = <Response [403 Forbidden]>.status_code"
+    },
+    {
+      "class": "backend.tests.test_notification_editor_recovery",
+      "name": "test_current_source_review_is_scoped_and_excludes_unrelated_credentials",
+      "message": "KeyError: 'review'"
+    },
+    {
+      "class": "backend.tests.test_private_attachments_custody",
+      "name": "test_proposals_survive_restart_revalidation_finds_changes_and_never_deletes",
+      "message": "AssertionError: {\"detail\":\"Privileged session required: sign in again\"}\nassert 403 == 200\n +  where 403 = <Response [403 Forbidden]>.status_code"
+    },
+    {
+      "class": "backend.tests.test_private_attachments_custody",
+      "name": "test_backup_evidence_requires_complete_current_key_pair_and_stays_a_review_blocker",
+      "message": "assert 403 == 422\n +  where 403 = <Response [403 Forbidden]>.status_code"
+    },
+    {
+      "class": "backend.tests.test_provider_kyc_eligibility",
+      "name": "test_deadline_reminders_fire_once_per_offset_and_respect_the_flag",
+      "message": "assert (403 == 200)\n +  where 403 = <Response [403 Forbidden]>.status_code"
+    },
+    {
+      "class": "backend.tests.test_provider_practice_payee",
+      "name": "test_refunds_reverse_from_the_stored_payee",
+      "message": "AssertionError: {\"detail\":\"Step-up verification required: confirm your authenticator code\"}\nassert 403 == 200\n +  where 403 = <Response [403 Forbidden]>.status_code"
+    },
+    {
+      "class": "backend.tests.test_recovery_disposition",
+      "name": "test_inventory_is_read_only_content_free_and_founder_only",
+      "message": "AssertionError: assert 403 == 200\n +  where 403 = <Response [403 Forbidden]>.status_code\n +    where <Response [403 Forbidden]> = get('/api/admin/retention/recovery/inventory')\n +      where get = <starlette.testclient.TestClient object at 0x7ff141a043d0>.get"
+    },
+    {
+      "class": "backend.tests.test_retention_job",
+      "name": "test_routes_are_platform_tier_and_apply_needs_the_top_roles",
+      "message": "assert (403 == 200)\n +  where 403 = <Response [403 Forbidden]>.status_code"
+    },
+    {
+      "class": "backend.tests.test_retention_job",
+      "name": "test_hold_routes_place_by_three_roles_and_lift_by_super_admin_only",
+      "message": "assert 403 == 201\n +  where 403 = <Response [403 Forbidden]>.status_code"
+    },
+    {
+      "class": "backend.tests.test_role_scoping_audit_batch1",
+      "name": "test_tenant_reset_is_the_super_admins_and_is_refused_in_production",
+      "message": "AssertionError: assert (403 == 403 and 'production' in 'Step-up verification required: confirm your authenticator code')\n +  where 403 = <Response [403 Forbidden]>.status_code"
+    },
+    {
+      "class": "backend.tests.test_store_subscriptions_admin",
+      "name": "test_refund_void_and_credit_refuse_a_store_bought_subscription",
+      "message": "AssertionError: ('refund', '{\"detail\":\"Step-up verification required: confirm your authenticator code\"}')\nassert 403 == 409\n +  where 403 = <Response [403 Forbidden]>.status_code"
+    }
+  ]
+}

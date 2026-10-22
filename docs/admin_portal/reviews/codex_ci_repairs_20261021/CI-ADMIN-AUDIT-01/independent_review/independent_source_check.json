@@ -1,0 +1,26 @@
+{
+  "head": "37505118a9ff5f75ae371958cf7556226c41ba5d",
+  "base": "65b550e8affae2f99d3e55cdf04797b611efa783",
+  "changed_paths": [
+    "backend/tests/test_barn_platform_fee.py"
+  ],
+  "parent": "65b550e8affae2f99d3e55cdf04797b611efa783",
+  "source_sha256": "fb4fd8e38ace7c47ecd35feba49eb7c4041d6940906ea6a2a07410a1f7d63514",
+  "tracked_worktree_clean": true,
+  "original_test_function_count": 26,
+  "original_assertions": 171,
+  "all_original_functions_except_capture_ast_unchanged": true,
+  "changed_original_functions": [],
+  "six_original_capture_consumers": [
+    "test_admin_fee_changes_are_audited",
+    "test_admin_scheduled_change_is_recorded_as_pending",
+    "test_admin_assignment_validation",
+    "test_admin_fee_controls_require_platform_billing_authority",
+    "test_revenue_report_counts_live_fees_only_and_reports_test_mode_separately",
+    "test_test_mode_collection_and_refund_land_in_the_test_bucket_end_to_end"
+  ],
+  "capture_arguments_unchanged": true,
+  "capture_return_annotation_unchanged": true,
+  "original_tests_unmodified": true,
+  "no_whitespace_errors": true
+}

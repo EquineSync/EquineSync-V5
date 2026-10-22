@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from core.billing_access import REFUSAL
 from routes import billing,service_provider_payments as providers,trainer_billing_packages as trainers
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 SURFACES=[('barn',role,'/billing/connect') for role in ('admin','barn_owner','barn_manager')]+[('trainer','trainer','/trainer/connect')]+[('provider',role,'/service-provider/connect') for role in ('service_provider','veterinarian','farrier')]
 class DB:
@@ -125,8 +126,8 @@ def test_adult_payer_reads_concrete_owned_financial_records(monkeypatch,surface,
 @pytest.mark.parametrize('surface,path,body,role,extra',[
     ('provider','/provider-invoices/invoice/checkout',{},'horse_owner',{}),
     ('trainer','/trainer-packages/package/purchase',{'rider_id':'rider'},'horse_owner',{}),
-    ('trainer','/admin/billing/trainer-package-purchases/purchase/resync',{},'admin',{'platform_role':'billing_admin'}),
-    ('provider','/admin/provider-invoices/run',{},'admin',{'platform_role':'billing_admin'}),
+    ('trainer','/admin/billing/trainer-package-purchases/purchase/resync',{},'admin',{'platform_role':'billing_admin','_privileged_session':proven_verdict()}),
+    ('provider','/admin/provider-invoices/run',{},'admin',{'platform_role':'billing_admin','_privileged_session':proven_verdict()}),
 ])
 @pytest.mark.parametrize('minor_status',['minor_13_to_17','under_13','unknown'])
 def test_minor_financial_actions_stop_before_lookup_or_effect(monkeypatch,surface,path,body,role,extra,minor_status):

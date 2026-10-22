@@ -1,0 +1,48 @@
+{
+  "head": "3a6fdd83db6c1dc2705bbb929cb3451a2e45c82a",
+  "new_pack": {
+    "checked": 19,
+    "missing": [],
+    "mismatches": [],
+    "resident_zip_testzip": null,
+    "matches_prior_delivery": true
+  },
+  "unchanged_since_50ceec4": {
+    "backend/auth_security.py": {
+      "equal": true,
+      "sha256": "03ef3cf9a4e9331d75a072785124326f173eeeda2c7eb2d6785e6f301d3f8ba1"
+    },
+    "backend/core/auth.py": {
+      "equal": true,
+      "sha256": "9595eff5d8400eab855c13916432e936b42ee4418bfa8acaa82ffcc588fae39c"
+    },
+    "backend/core/session_epochs.py": {
+      "equal": true,
+      "sha256": "cc97bc1e4b7dc91340cc47f67775bfd17060d0037353b88dab135757c59f0f04"
+    },
+    "backend/core/password_reset_sessions.py": {
+      "equal": true,
+      "sha256": "651eaeaee040436c5f36ba1af851553159e5617c164ced5b6fea2c8c688c1d1f"
+    },
+    "backend/core/mfa.py": {
+      "equal": true,
+      "sha256": "316ba5ebf93c713537283dd12e23ecec02d8235ec293627cf52136b075ed6ae0"
+    },
+    "backend/tests/test_password_reset_sessions.py": {
+      "equal": true,
+      "sha256": "dfc5fa0326edf6a3dd8091eea3ef78371ddae4bddd876dc7ecc8b879dace3044"
+    },
+    "backend/tests/test_reset_session_routes.py": {
+      "equal": true,
+      "sha256": "f87536a742cafc7f39b5a6b538c83269101cfdff883cda5c6e7e45fcfee8a1ea"
+    }
+  },
+  "old_missing_archive_resident": {
+    "exists": true,
+    "expected": "b82b19c65702e32ed64f5123aff90b7a416fe6f1bb2417355f0569601d8001d1",
+    "hash_matches": true
+  },
+  "build_record_checksum": {
+    "P01-D_BUILD_RECORD_2026-10-19.md": true
+  }
+}

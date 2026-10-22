@@ -34,8 +34,13 @@ def _iso(dt: datetime) -> str:
 # ---------- refresh-token storage ----------
 
 async def issue_refresh_token(db, user_id: str, *, session_version: int, user_agent: Optional[str] = None,
-                              ip: Optional[str] = None) -> str:
-    """Mint a new refresh token, store its hash, return the raw value to caller."""
+                              ip: Optional[str] = None, session_claims: Optional[dict] = None) -> str:
+    """Mint a new refresh token, store its hash, return the raw value to caller.
+    The session epoch (`session_version`, #462) is required and validated.
+    P01-D (D-03): the sign-in session's claims (sid, amr, auth_time) travel
+    with the refresh token so a rotation re-issues the same session, never a
+    new one: the absolute clock and the factor proof are those of the
+    original sign-in."""
     raw = secrets.token_urlsafe(48)
     doc = {
         "id": secrets.token_urlsafe(12),
@@ -48,6 +53,7 @@ async def issue_refresh_token(db, user_id: str, *, session_version: int, user_ag
         "rotated_to": None,
         "user_agent": (user_agent or "")[:200],
         "ip": ip,
+        "session_claims": dict(session_claims) if session_claims else None,
     }
     await db.refresh_tokens.insert_one(doc)
     return raw
@@ -72,11 +78,43 @@ async def consume_refresh_token(db, raw: str) -> dict:
     user = await db.users.find_one({"id": rec["user_id"]}, {"_id": 0, "password_hash": 0})
     if not user:
         raise HTTPException(401, "User not found")
+    # P01-D (R-465-04): a refresh token issued before the user's session
+    # barrier is refused and revoked, whether or not the per-row revocation
+    # that should have followed the barrier ever landed.
+    if refresh_behind_barrier(user, rec):
+        await db.refresh_tokens.update_one({"token_hash": th}, {"$set": {"revoked": True, "revoked_reason": "session_barrier"}})
+        raise HTTPException(401, "Invalid refresh token")
+    # #462 / P01-D (AR-1): the token's epoch must be the account's current one
+    # (an operator reset, a password reset or sign-out-everywhere moved it);
+    # the row is revoked with the reason so the refusal stays visible.
     try:
         authenticated_epoch = proof_epoch(user, rec)
     except ValueError:
+        await db.refresh_tokens.update_one({"token_hash": th}, {"$set": {"revoked": True, "revoked_reason": "session_version"}})
         raise HTTPException(401, "Session ended") from None
     return {"record": rec, "user": user, "session_version": authenticated_epoch}
+
+
+SESSION_BARRIER_FIELD = "session_barrier_at"
+
+
+def refresh_behind_barrier(user: dict, record: dict) -> bool:
+    """True when the user row carries ``session_barrier_at`` and the refresh
+    token was issued at or before it (an unparsable issue time counts as
+    before: the barrier is the safe side)."""
+    barrier = (user or {}).get(SESSION_BARRIER_FIELD)
+    if not barrier:
+        return False
+    try:
+        barrier_at = datetime.fromisoformat(str(barrier).replace("Z", "+00:00"))
+        issued_at = datetime.fromisoformat(str((record or {}).get("created_at")).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return True
+    if barrier_at.tzinfo is None:
+        barrier_at = barrier_at.replace(tzinfo=timezone.utc)
+    if issued_at.tzinfo is None:
+        issued_at = issued_at.replace(tzinfo=timezone.utc)
+    return issued_at <= barrier_at
 
 
 async def revoke_refresh_token(db, raw: str):

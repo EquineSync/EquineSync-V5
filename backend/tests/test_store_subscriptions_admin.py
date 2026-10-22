@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 from bson import ObjectId
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
 os.environ.setdefault("DB_NAME", "equinesync_test")
@@ -34,7 +35,7 @@ from test_equinesync_admin_console import PLATFORM, _RichDB  # noqa: E402
 from test_refund_void_credit_authority import _admin_actions_client, _payment_row, _sub_row  # noqa: E402
 
 RAW_ORIGINAL = "2000000123456789"
-BILLING_ADMIN = {"id": "u-billing", "role": "admin", "platform_role": "billing_admin", "email": "b@x.test"}
+BILLING_ADMIN = {"id": "u-billing", "role": "admin", "platform_role": "billing_admin", "_privileged_session": proven_verdict(), "email": "b@x.test"}
 
 
 @pytest.fixture
@@ -81,7 +82,7 @@ def test_the_portal_roster_and_detail_name_the_source_and_leak_no_identifier(_qu
     db.subscriptions.rows.append(_stripe_row())
     db.barns.rows.append({"id": "acct-store", "name": "Store Barn"})
     db.barns.rows.append({"id": "barn-1", "name": "Barn One"})
-    client = _portal_client({"id": "u", "platform_role": "billing_admin"}, db)
+    client = _portal_client({"id": "u", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
 
     r = client.get("/api/admin/portal/subscriptions")
     assert r.status_code == 200, r.text
@@ -119,7 +120,7 @@ def test_the_dunning_view_and_health_counts_name_the_source(_quiet_audit):
                                   "status": "active", "plan_tier_code": "free"})
     db.barns.rows.append({"id": "barn-1", "name": "Barn One"})
     db.billing_events = type(db.subscriptions)([])  # the health card counts webhook rows too
-    client = _portal_client({"id": "u", "platform_role": "billing_admin"}, db)
+    client = _portal_client({"id": "u", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
 
     dunning = client.get("/api/admin/portal/dunning")
     assert dunning.status_code == 200, dunning.text

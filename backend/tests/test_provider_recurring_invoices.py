@@ -12,6 +12,7 @@ os.environ.setdefault("DB_NAME", "equinesync_test")
 
 from core import provider_recurring_invoices as prec  # noqa: E402
 from tests.test_provider_payments import _FakeDB, _client, _provider, _owner, _horse_and_grant  # noqa: E402
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 
 def _premium(db):
@@ -179,6 +180,6 @@ def test_reminders_respect_the_owners_mute_and_the_providers_plan(monkeypatch):
 def test_operator_run_requires_platform_authority():
     db = _db()
     assert _client(_owner(), db)[0].post("/api/admin/provider-invoices/run").status_code == 403
-    admin = {"id": "adm", "role": "admin", "platform_role": "billing_admin", "email": "b@example.com", "barn_id": "barn-1"}
+    admin = {"id": "adm", "role": "admin", "platform_role": "billing_admin", "_privileged_session": proven_verdict(), "email": "b@example.com", "barn_id": "barn-1"}
     r = _client(admin, db)[0].post("/api/admin/provider-invoices/run")
     assert r.status_code == 200 and "recurring" in r.json() and "reminders" in r.json()

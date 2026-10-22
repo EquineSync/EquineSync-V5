@@ -30,6 +30,7 @@ from typing import Any, Dict, List
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
 os.environ.setdefault("DB_NAME", "equinesync_test")
@@ -198,7 +199,7 @@ def _other_provider(**overrides):
 
 
 def _billing_admin(**overrides):
-    row = {"id": "billing-admin-1", "platform_role": "billing_admin"}
+    row = {"id": "billing-admin-1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}
     row.update(overrides)
     return row
 
@@ -397,7 +398,7 @@ def test_provider_refund_live_key_requires_founder_readiness(monkeypatch):
 def test_admin_void_requires_platform_billing_authority():
     db = _FakeDB()
     db.provider_invoices.rows.append(_open_invoice())
-    client = _admin_client({"id": "u", "platform_role": "support_admin"}, db)  # excluded from money movement
+    client = _admin_client({"id": "u", "platform_role": "support_admin", "_privileged_session": proven_verdict()}, db)  # excluded from money movement
 
     r = client.post("/api/admin/billing/provider-invoices/pinv-1/void", json={"reason": "support poking", "operation_id": "op-test-00012"})
     assert r.status_code == 403
@@ -433,7 +434,7 @@ def test_admin_refund_requires_platform_billing_authority(monkeypatch):
     monkeypatch.setenv("STRIPE_API_KEY", "sk_test_provider_proof")
     db = _FakeDB()
     db.provider_invoices.rows.append(_paid_invoice())
-    client = _admin_client({"id": "u", "platform_role": "read_only_auditor"}, db)
+    client = _admin_client({"id": "u", "platform_role": "read_only_auditor", "_privileged_session": proven_verdict()}, db)
 
     r = client.post("/api/admin/billing/provider-invoices/pinv-1/refund", json={"reason": "nope", "operation_id": "op-test-00015"})
     assert r.status_code == 403

@@ -1,0 +1,96 @@
+[
+  {
+    "mode": "landed",
+    "first_http_status_equivalent": 200,
+    "recovery_code_restored": false,
+    "fresh_before_delayed_commit": true,
+    "same_code_second_session_status": 401,
+    "first_session_passes_sensitive_gate": true,
+    "second_session_passes_sensitive_gate": false,
+    "audit_metadata": [
+      {
+        "recovery_code_used": true,
+        "write_acknowledged": false,
+        "reconciled": "read_back"
+      },
+      null
+    ]
+  },
+  {
+    "mode": "before",
+    "first_http_status_equivalent": 503,
+    "recovery_code_restored": true,
+    "fresh_before_delayed_commit": false,
+    "same_code_second_session_status": 200,
+    "first_session_passes_sensitive_gate": false,
+    "second_session_passes_sensitive_gate": true,
+    "audit_metadata": [
+      {
+        "reason": "step_up_write_refused",
+        "recovery_code_used": true,
+        "recovery_code_restored": true
+      },
+      {
+        "recovery_code_used": true
+      }
+    ]
+  },
+  {
+    "mode": "read_failed",
+    "first_http_status_equivalent": 503,
+    "recovery_code_restored": false,
+    "fresh_before_delayed_commit": false,
+    "same_code_second_session_status": 401,
+    "first_session_passes_sensitive_gate": false,
+    "second_session_passes_sensitive_gate": false,
+    "audit_metadata": [
+      {
+        "reason": "step_up_outcome_unknown",
+        "recovery_code_used": true,
+        "recovery_code_restored": false
+      },
+      null,
+      {
+        "recovery_code_used": true
+      }
+    ]
+  },
+  {
+    "mode": "late",
+    "first_http_status_equivalent": 503,
+    "recovery_code_restored": true,
+    "fresh_before_delayed_commit": false,
+    "same_code_second_session_status": 200,
+    "first_session_passes_sensitive_gate": true,
+    "second_session_passes_sensitive_gate": true,
+    "audit_metadata": [
+      {
+        "reason": "step_up_write_refused",
+        "recovery_code_used": true,
+        "recovery_code_restored": true
+      },
+      {
+        "recovery_code_used": true
+      }
+    ]
+  },
+  {
+    "mode": "superseded",
+    "first_http_status_equivalent": 503,
+    "recovery_code_restored": true,
+    "fresh_before_delayed_commit": true,
+    "same_code_second_session_status": 200,
+    "first_session_passes_sensitive_gate": true,
+    "second_session_passes_sensitive_gate": true,
+    "audit_metadata": [
+      {
+        "reason": "step_up_write_refused",
+        "recovery_code_used": true,
+        "recovery_code_restored": true
+      },
+      {
+        "recovery_code_used": true
+      }
+    ]
+  }
+]

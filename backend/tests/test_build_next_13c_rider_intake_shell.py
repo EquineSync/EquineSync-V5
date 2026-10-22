@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from routes.rider_profile import build_router
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -149,7 +150,7 @@ def test_rider_patch_persists_whitelisted_profile_fields_and_completion():
         "availability_notes": "Weekends",
         "emergency_contact_name": "Pat",
         "emergency_contact_phone": "555-0100",
-        "platform_role": "super_admin",
+        "platform_role": "super_admin", "_privileged_session": proven_verdict(),
         "user_id": "attacker",
     })
 

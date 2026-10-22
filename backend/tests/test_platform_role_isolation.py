@@ -19,6 +19,7 @@ from typing import Any, Dict, List
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb" + "://127.0.0.1:27017/?serverSelectionTimeoutMS=3000")
 os.environ.setdefault("DB_NAME", "test_database")
@@ -72,12 +73,12 @@ def test_public_sign_up_ignores_a_platform_role_in_the_request():
     client, db = _auth_client()
     r = client.post("/api/auth/signup", json={
         "email": "owner@example.com", "password": "longenough1", "full_name": "O", "role": "horse_owner",
-        **signup_fields("horse_owner"), "platform_role": "super_admin",
+        **signup_fields("horse_owner"), "platform_role": "super_admin", "_privileged_session": proven_verdict(),
     })
     assert r.status_code == 200, r.text
     r2 = client.post("/api/auth/register", json={
         "email": "reg@example.com", "password": "longenough1", "full_name": "R", "role": "admin",
-        "platform_role": "platform_admin",
+        "platform_role": "platform_admin", "_privileged_session": proven_verdict(),
     })
     assert r2.status_code == 200, r2.text
     assert len(db.users.rows) == 2
@@ -162,10 +163,10 @@ def test_a_barn_admin_without_a_platform_role_is_refused_by_the_portal_with_an_a
 
 def _seed_holders(db: _DB):
     db.users.rows += [
-        {"id": "founder", "email": "founder@equine-sync.com", "full_name": "Founder", "platform_role": "super_admin",
+        {"id": "founder", "email": "founder@equine-sync.com", "full_name": "Founder", "platform_role": "super_admin", "_privileged_session": proven_verdict(),
          "platform_role_updated_at": "2026-09-18T07:00:00+00:00", "role": "admin", "barn_id": "primary",
          "password_hash": "x"},
-        {"id": "emp-1", "email": "support@equine-sync.com", "full_name": "Emp", "platform_role": "support_admin",
+        {"id": "emp-1", "email": "support@equine-sync.com", "full_name": "Emp", "platform_role": "support_admin", "_privileged_session": proven_verdict(),
          "role": "horse_owner", "barn_id": "primary", "password_hash": "y"},
         {"id": "ba-2", "email": "client@barn.test", "full_name": "Client", "role": "admin", "barn_id": "barn-1"},
         {"id": "old", "email": "former@equine-sync.com", "role": "rider", "platform_role": None},
@@ -192,7 +193,7 @@ def test_the_holders_page_lists_platform_roles_for_super_admin_and_the_auditor(m
     assert body["assignment_path"] == "scripts/bootstrap_platform_admin.py"
     assert any(rec["action"] == "admin.platform_roles.listed" for rec in seen["records"])
     # F-24-1: the auditor reads it too (attestation reads); every other role is refused
-    r_aud = _portal_client(db, {**db.users.rows[1], "platform_role": "read_only_auditor"}).get("/api/admin/portal/platform-roles")
+    r_aud = _portal_client(db, {**db.users.rows[1], "platform_role": "read_only_auditor", "_privileged_session": proven_verdict()}).get("/api/admin/portal/platform-roles")
     assert r_aud.status_code == 200 and r_aud.json()["count"] == 2
     for role in sorted(PLATFORM_ROLES - {"super_admin", "read_only_auditor"}):
         r2 = _portal_client(db, {**db.users.rows[1], "platform_role": role}).get("/api/admin/portal/platform-roles")

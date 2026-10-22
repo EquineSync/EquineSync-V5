@@ -1,0 +1,54 @@
+{
+  "head": "bddc7152bed8bed366f8c913bcb69f187ee8b1b2",
+  "scope": "full server.app via httpx ASGITransport; real auth and admin-portal routers; real local Mongo; no lifespan or provider calls",
+  "observations": [
+    {
+      "step": "initial_password_login",
+      "http_status": 200
+    },
+    {
+      "step": "initial_mfa_verify",
+      "http_status": 200
+    },
+    {
+      "step": "initial_portal_access",
+      "http_status": 200
+    },
+    {
+      "step": "old_access_token_after_reset",
+      "http_status": 401
+    },
+    {
+      "step": "new_password_login_after_partial_reset",
+      "http_status": 200
+    },
+    {
+      "step": "new_factor_enroll",
+      "http_status": 200
+    },
+    {
+      "step": "new_factor_confirm",
+      "http_status": 200
+    },
+    {
+      "step": "OLD_refresh_after_reenrollment",
+      "http_status": 200
+    },
+    {
+      "step": "OLD_session_restored_portal_access",
+      "http_status": 200
+    }
+  ],
+  "reset_exception": "synthetic refresh revocation outage",
+  "after_reset": {
+    "mfa_enabled": false,
+    "session_version": 1,
+    "active_refresh_rows": 1,
+    "unrevoked_privileged_rows": 1,
+    "reset_audit_rows": 0
+  },
+  "retry_reset_exit": 4,
+  "reenrollment_sign_in_again": true,
+  "old_session_restored_without_new_factor": true,
+  "final_reset_audit_rows": 0
+}

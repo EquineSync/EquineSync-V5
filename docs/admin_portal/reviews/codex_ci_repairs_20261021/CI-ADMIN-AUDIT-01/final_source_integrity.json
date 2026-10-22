@@ -1,0 +1,17 @@
+{
+  "head": "37505118a9ff5f75ae371958cf7556226c41ba5d",
+  "file": "backend/tests/test_barn_platform_fee.py",
+  "original_tests": 26,
+  "original_assertions": 170,
+  "all_original_assertions_unchanged": true,
+  "whole_original_test_bodies_unchanged": 26,
+  "modified_original_test_bodies": [],
+  "added_tests": [
+    "test_original_router_assertions_reject_audit_faults",
+    "test_refund_audit_uses_memory_without_entering_router_capture",
+    "test_router_audit_capture_keeps_job_writes_separate",
+    "test_router_capture_and_memory_store_restore_on_error"
+  ],
+  "file_sha256": "fb4fd8e38ace7c47ecd35feba49eb7c4041d6940906ea6a2a07410a1f7d63514",
+  "worktree_clean": true
+}

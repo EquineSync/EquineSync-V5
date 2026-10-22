@@ -45,6 +45,7 @@ import pytest
 from bson import ObjectId
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
 os.environ.setdefault("DB_NAME", "equinesync_test")
@@ -64,7 +65,7 @@ from routes.admin_portal import build_router as build_admin_router  # noqa: E402
 
 __all__ = ["_captured_audit"]
 
-SUPPORT = {"id": "fx-p-sup", "role": "horse_owner", "platform_role": "support_admin", "barn_id": "fx-b-hq",
+SUPPORT = {"id": "fx-p-sup", "role": "horse_owner", "platform_role": "support_admin", "_privileged_session": proven_verdict(), "barn_id": "fx-b-hq",
            "email": "support@fixtures.equinesync.invalid", "full_name": "Fixture Support"}
 # FX-U-OWNER-LOCKED and the two same-named people from APG-00_FIXTURES.md.
 OWNER_LOCKED = {"id": "fx-u-owner-locked", "role": "horse_owner", "role_status": "locked", "barn_id": "fx-b-1",

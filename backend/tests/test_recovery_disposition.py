@@ -12,6 +12,7 @@ from core import input_recovery as recovery
 from core import recovery_disposition as disposition
 from routes.retention import build_router
 from test_input_recovery import Db, client, open_draft, encrypted, put
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 
 @pytest.fixture(autouse=True)
@@ -86,7 +87,7 @@ def test_inventory_is_read_only_content_free_and_founder_only():
     assert report['deleted'] == 0 and report['deletion_available'] is False
     assert 'key_b64' not in json.dumps(report) and 'SECRET_PRIVATE_CANARY' not in json.dumps(report)
     assert before == db.private_input_recovery.rows
-    actor = {"id": "operator", "role": "admin", "barn_id": "barn"}
+    actor = {"id": "operator", "role": "admin", "barn_id": "barn", "_privileged_session": proven_verdict()}  # P01-D
     app = FastAPI(); app.include_router(build_router(db=db, get_current_user=lambda: actor), prefix='/api')
     api = TestClient(app)
     for role in [None, 'platform_admin', 'support_admin', 'read_only_auditor']:

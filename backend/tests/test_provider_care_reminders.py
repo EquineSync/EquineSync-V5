@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from core import provider_care_reminders as pcr  # noqa: E402
 from routes.provider_care_reminders import build_router  # noqa: E402
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 
 def _matches(row, query):
@@ -198,7 +199,7 @@ def test_daily_pass_sends_each_reminder_once_and_respects_mute(monkeypatch):
 def test_operator_run_requires_platform_authority():
     db = _db()
     assert _client(db, OWNER).post("/api/admin/care-reminders/run").status_code == 403
-    admin = {"id": "adm", "role": "admin", "platform_role": "billing_admin", "email": "b@example.com"}
+    admin = {"id": "adm", "role": "admin", "platform_role": "billing_admin", "_privileged_session": proven_verdict(), "email": "b@example.com"}
     r = _client(db, admin).post("/api/admin/care-reminders/run")
     assert r.status_code == 200 and r.json()["sent"] == 0
 

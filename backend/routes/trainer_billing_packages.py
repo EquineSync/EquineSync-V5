@@ -41,6 +41,7 @@ from core import provider_kyc as kyc
 from core import billing_access, rider_access
 from core import provider_payouts as payouts
 from core import platform_service_fee as psf
+from core import privileged_session
 from core.permissions import has_platform_role
 from core.minor_safety import (
     DECISION_ALLOW,
@@ -877,6 +878,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         billing_access.require_not_minor(user)
         if not has_platform_role(user, "super_admin", "platform_admin", "billing_admin"):
             raise HTTPException(403, "Platform billing authority required (super_admin, platform_admin, billing_admin).")
+        privileged_session.enforce(user)  # P01-D (D-03)
+        privileged_session.touch_activity(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): financial repair, step-up
         purchase = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
         if not purchase:
             raise HTTPException(404, "Purchase not found")

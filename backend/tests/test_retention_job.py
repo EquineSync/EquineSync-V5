@@ -17,6 +17,7 @@ from typing import Any, Dict, List
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 ROOT = Path(__file__).resolve().parents[2]
 BACKEND = ROOT / "backend"
@@ -37,10 +38,10 @@ def _ago(days: int) -> str:
     return (NOW - timedelta(days=days)).isoformat()
 
 
-SUPER = {"id": "u-super", "email": "founder@example.com", "role": "admin", "platform_role": "super_admin"}
-PLATFORM = {"id": "u-platform", "email": "ops@example.com", "role": "admin", "platform_role": "platform_admin"}
-SUPPORT = {"id": "u-support", "email": "help@example.com", "role": "admin", "platform_role": "support_admin"}
-AUDITOR = {"id": "u-auditor", "email": "audit@example.com", "role": "admin", "platform_role": "read_only_auditor"}
+SUPER = {"id": "u-super", "email": "founder@example.com", "role": "admin", "platform_role": "super_admin", "_privileged_session": proven_verdict()}
+PLATFORM = {"id": "u-platform", "email": "ops@example.com", "role": "admin", "platform_role": "platform_admin", "_privileged_session": proven_verdict()}
+SUPPORT = {"id": "u-support", "email": "help@example.com", "role": "admin", "platform_role": "support_admin", "_privileged_session": proven_verdict()}
+AUDITOR = {"id": "u-auditor", "email": "audit@example.com", "role": "admin", "platform_role": "read_only_auditor", "_privileged_session": proven_verdict()}
 BARN_ADMIN = {"id": "u-barn", "email": "barn@example.com", "role": "admin", "barn_id": "barn-1"}
 
 

@@ -22,6 +22,8 @@ dotenv.load_dotenv("/app/backend/.env")
 import bcrypt
 import pymongo
 import pytest
+
+from privileged_session_support import establish_privileged_session  # noqa: E402  (P01-D)
 import requests
 
 MONGO_URL = os.environ["MONGO_URL"]
@@ -78,6 +80,10 @@ def _mint_user(db, role: str, *, role_status: str = "active",
     r = requests.post(f"{API}/auth/login",
                       json={"email": email, "password": pwd}, timeout=15)
     assert r.status_code == 200, r.text
+    if platform_role:
+        # P01-D (D-03): the billing reads need a privileged session (MFA
+        # enrolled and proven on this sign-in), not just the role.
+        return establish_privileged_session(db, uid), uid
     return r.json()["token"], uid
 
 

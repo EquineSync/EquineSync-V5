@@ -1,0 +1,14 @@
+{
+  "head": "045fea2cf8798a12058a50b920b9630504f234ab",
+  "file": "backend/tests/test_recurring_revenue_p01f.py",
+  "original_tests": 41,
+  "original_assertions": 183,
+  "all_original_assertions_unchanged": true,
+  "whole_original_test_bodies_unchanged": 40,
+  "modified_original_test_bodies": [
+    "test_pr_rs_resync_resolves_the_pinned_shape_with_the_declared_expansions"
+  ],
+  "added_tests": [],
+  "file_sha256": "884239c6995ecf3e26921d40f4a75cf32f2990498a16c56ed802453c8c117cdd",
+  "worktree_clean": true
+}

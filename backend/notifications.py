@@ -893,7 +893,12 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         # own Twilio account. It was open to every barn's admin (and tested a
         # platform role on the barn role field). Platform roles only.
         from core.permissions import require_platform_role
+        from core import privileged_session
         require_platform_role(user, "super_admin", "platform_admin")
+        # P01-D (Codex R-465-M01): a text to an arbitrary number is a sensitive
+        # messaging action: a code within the last ten minutes on this sign-in,
+        # whichever entry point (this route or the editor-command alias) reached here.
+        privileged_session.enforce_step_up(user)
         if not _sms_send_enabled() or not _is_sms_configured():
             raise HTTPException(409, "Twilio SMS sending is not enabled/configured")
         phone_e164 = _normalize_phone(body.phone_number)
@@ -1076,10 +1081,16 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         # platform roles may fire it as well as a barn's admin or manager. It
         # only ever sends to the caller's own registered device.
         from core.permissions import has_platform_role
-        if user.get("role") not in ("admin", "barn_manager") and not has_platform_role(
-            user, "super_admin", "platform_admin"
-        ):
-            raise HTTPException(403, "Admin/Manager or platform role only")
+        if user.get("role") not in ("admin", "barn_manager"):
+            if not has_platform_role(user, "super_admin", "platform_admin"):
+                raise HTTPException(403, "Admin/Manager or platform role only")
+            # P01-D (D-03; R-465-02): when the authority comes from the platform
+            # role, the request must be on a privileged session. No step-up: the
+            # proof goes only to the caller's own registered device
+            # (privileged_session.VERDICT_ONLY_PLATFORM_BRANCHES).
+            from core import privileged_session
+            privileged_session.enforce(user)
+            privileged_session.touch_activity(user)
         token_doc = await db[PUSH_TOKEN_COLLECTION].find_one(
             {"user_id": user["id"], "enabled": True},
             sort=[("updated_at", -1)],
@@ -1151,7 +1162,10 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
     async def manual_drain(user=Depends(get_current_user)):
         # Audit batch 3: one pass dispatches every barn's queued events.
         from core.permissions import require_platform_role
+        from core import privileged_session
         require_platform_role(user, "super_admin", "platform_admin")
+        # P01-D (Codex R-465-M01): a global drain dispatches every barn's queue.
+        privileged_session.enforce_step_up(user)
         n = await drain_once(db)
         return {"drained": n}
 

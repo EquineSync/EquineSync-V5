@@ -24,6 +24,7 @@ from typing import Any, Dict, List
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
 os.environ.setdefault("DB_NAME", "equinesync_test")
@@ -232,7 +233,7 @@ def test_refund_requires_platform_billing_authority(monkeypatch):
 
 def test_refund_404_for_unknown_subscription(monkeypatch):
     monkeypatch.delenv("STRIPE_API_KEY", raising=False)
-    client, _ = _admin_actions_client({"id": "u1", "platform_role": "billing_admin"})
+    client, _ = _admin_actions_client({"id": "u1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()})
     r = client.post("/api/admin/billing/subscriptions/sub_missing/refund", json={"reason": "n/a", "operation_id": "op-test-00002"})
     assert r.status_code == 404
 
@@ -241,7 +242,7 @@ def test_refund_409_without_a_successful_payment(monkeypatch):
     monkeypatch.delenv("STRIPE_API_KEY", raising=False)
     db = _FakeDB()
     db.subscriptions.rows.append(_sub_row())
-    client, _ = _admin_actions_client({"id": "u1", "platform_role": "billing_admin"}, db)
+    client, _ = _admin_actions_client({"id": "u1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
     r = client.post("/api/admin/billing/subscriptions/sub_proof_1/refund", json={"reason": "n/a", "operation_id": "op-test-00003"})
     assert r.status_code == 409
     assert "No successful payment" in r.json()["detail"]
@@ -257,7 +258,7 @@ def test_full_refund_test_key_succeeds_and_updates_ledger(monkeypatch):
     db = _FakeDB()
     db.subscriptions.rows.append(_sub_row())
     db.payments.rows.append(_payment_row())
-    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin"}, db)
+    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
 
     r = client.post("/api/admin/billing/subscriptions/sub_proof_1/refund", json={"reason": "goodwill refund", "operation_id": "op-test-00004"})
 
@@ -285,7 +286,7 @@ def test_partial_refund_then_overrefund_is_rejected(monkeypatch):
     db = _FakeDB()
     db.subscriptions.rows.append(_sub_row())
     db.payments.rows.append(_payment_row(amount_cents=10000))
-    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin"}, db)
+    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
 
     first = client.post("/api/admin/billing/subscriptions/sub_proof_1/refund",
                         json={"amount_cents": 4000, "reason": "partial", "operation_id": "op-test-00005"})
@@ -310,7 +311,7 @@ def test_live_refund_is_blocked_by_default(monkeypatch):
     db = _FakeDB()
     db.subscriptions.rows.append(_sub_row())
     db.payments.rows.append(_payment_row())
-    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin"}, db)
+    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
 
     r = client.post("/api/admin/billing/subscriptions/sub_proof_1/refund", json={"reason": "n/a", "operation_id": "op-test-00007"})
     assert r.status_code == 503, r.text
@@ -322,7 +323,7 @@ def test_void_is_idempotent_when_already_canceled(monkeypatch):
     monkeypatch.delenv("STRIPE_API_KEY", raising=False)
     db = _FakeDB()
     db.subscriptions.rows.append(_sub_row(status="canceled"))
-    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin"}, db)
+    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
 
     r = client.post("/api/admin/billing/subscriptions/sub_proof_1/void", json={"reason": "test", "operation_id": "op-test-00008"})
     assert r.status_code == 200, r.text
@@ -340,7 +341,7 @@ def test_void_test_key_cancels_and_logs(monkeypatch):
     )
     db = _FakeDB()
     db.subscriptions.rows.append(_sub_row())
-    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "super_admin"}, db)
+    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "super_admin", "_privileged_session": proven_verdict()}, db)
 
     r = client.post("/api/admin/billing/subscriptions/sub_proof_1/void", json={"reason": "TOS violation", "operation_id": "op-test-00009"})
     assert r.status_code == 200, r.text
@@ -360,7 +361,7 @@ def test_live_void_requires_founder_readiness(monkeypatch):
     )
     db = _FakeDB()
     db.subscriptions.rows.append(_sub_row())
-    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "platform_admin"}, db)
+    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "platform_admin", "_privileged_session": proven_verdict()}, db)
 
     r = client.post("/api/admin/billing/subscriptions/sub_proof_1/void", json={"reason": "n/a", "operation_id": "op-test-00010"})
     assert r.status_code == 503, r.text
@@ -371,7 +372,7 @@ def test_credit_requires_stripe_customer(monkeypatch):
     monkeypatch.delenv("STRIPE_API_KEY", raising=False)
     db = _FakeDB()
     db.subscriptions.rows.append(_sub_row(stripe_customer_id=None))
-    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin"}, db)
+    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
 
     r = client.post("/api/admin/billing/subscriptions/sub_proof_1/credit",
                     json={"amount_cents": 500, "reason": "service outage", "operation_id": "op-test-00011"})
@@ -387,7 +388,7 @@ def test_credit_test_key_sends_negative_balance_amount(monkeypatch):
     )
     db = _FakeDB()
     db.subscriptions.rows.append(_sub_row())
-    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin"}, db)
+    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
 
     r = client.post("/api/admin/billing/subscriptions/sub_proof_1/credit",
                     json={"amount_cents": 1500, "reason": "service outage credit", "operation_id": "op-test-00012"})

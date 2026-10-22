@@ -27,6 +27,7 @@ from typing import Any, Dict, List
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
 os.environ.setdefault("DB_NAME", "equinesync_test")
@@ -68,7 +69,7 @@ class _DB(_FakeDB):
 
 def _platform_admin(**overrides):
     row = {"id": "pa-1", "role": "admin", "barn_id": "barn-1", "email": "billing@equinesync.test",
-           "platform_role": "billing_admin"}
+           "platform_role": "billing_admin", "_privileged_session": proven_verdict()}
     row.update(overrides)
     return row
 

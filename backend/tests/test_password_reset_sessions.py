@@ -30,6 +30,8 @@ def matches(row, query):
         if isinstance(value, dict) and '$exists' in value:
             if (key in row) != value['$exists']:
                 return False
+        elif isinstance(row.get(key), list) and not isinstance(value, (list, dict)) and value in row[key]:
+            continue  # a scalar against an array field matches an element (P01-D: the recovery-hash claim)
         elif key not in row or row[key] != value:
             return False
     return True
@@ -81,6 +83,9 @@ class Collection:
                 row.update(copy.deepcopy(update.get('$set', {})))
                 for key, delta in update.get('$inc', {}).items():
                     row[key] = row.get(key, 0) + delta
+                for key, gone in update.get('$pull', {}).items():
+                    if isinstance(row.get(key), list):  # P01-D: the atomic recovery-code claim
+                        row[key] = [item for item in row[key] if item != gone]
                 count += 1
                 if not many:
                     break

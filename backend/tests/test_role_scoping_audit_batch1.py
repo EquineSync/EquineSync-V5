@@ -16,6 +16,7 @@ from typing import Any, Dict
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb" + "://127.0.0.1:27017/?serverSelectionTimeoutMS=3000")
 os.environ.setdefault("DB_NAME", "test_database")
@@ -32,9 +33,9 @@ from routes import admin as admin_routes  # noqa: E402
 from routes import admin_billing, admin_review, subscription_emails  # noqa: E402
 
 BARN_ADMIN = {"id": "adm-1", "role": "admin", "barn_id": "barn-1", "email": "a@x.test"}
-SUPER = {**BARN_ADMIN, "id": "plat-1", "platform_role": "super_admin"}
-BILLING = {**BARN_ADMIN, "id": "plat-2", "platform_role": "billing_admin"}
-SUPPORT = {**BARN_ADMIN, "id": "plat-3", "platform_role": "support_admin"}
+SUPER = {**BARN_ADMIN, "id": "plat-1", "platform_role": "super_admin", "_privileged_session": proven_verdict()}
+BILLING = {**BARN_ADMIN, "id": "plat-2", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}
+SUPPORT = {**BARN_ADMIN, "id": "plat-3", "platform_role": "support_admin", "_privileged_session": proven_verdict()}
 
 
 @pytest.fixture(autouse=True)

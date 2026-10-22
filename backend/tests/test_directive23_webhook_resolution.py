@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from routes.admin_billing_actions import build_router as build_admin_billing_actions_router
 from routes.subscriptions_webhook_handlers import process_event
 from tests.test_stripe_test_mode_activation_proof import _Collection, _FakeDB
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 
 def _event(event_type: str, obj: dict, event_id: str) -> dict:
@@ -162,7 +163,7 @@ def test_operator_resync_rewrites_a_wrongly_mapped_row_from_stripe(monkeypatch):
                              "current_period_start": 1790000000, "current_period_end": 1792592000}]},
     }
     monkeypatch.setattr("routes.subscriptions_webhook_handlers._retrieve_stripe_subscription", lambda sid: stripe_obj)
-    client = _admin_client(db, {"id": "founder-1", "role": "admin", "platform_role": "super_admin", "email": "f@x"})
+    client = _admin_client(db, {"id": "founder-1", "role": "admin", "platform_role": "super_admin", "_privileged_session": proven_verdict(), "email": "f@x"})
 
     r = client.post("/api/admin/billing/subscriptions/sub_d23/resync")
 
@@ -199,7 +200,7 @@ def test_generic_resync_rewrites_a_paid_invoice_from_stripe(monkeypatch):
         "status_transitions": {"paid_at": 1790000050},
     }
     monkeypatch.setattr("routes.subscriptions_webhook_handlers._retrieve_stripe_invoice", lambda iid: stripe_invoice)
-    client = _admin_client(db, {"id": "founder-1", "role": "admin", "platform_role": "super_admin", "email": "f@x"})
+    client = _admin_client(db, {"id": "founder-1", "role": "admin", "platform_role": "super_admin", "_privileged_session": proven_verdict(), "email": "f@x"})
     r = client.post("/api/admin/billing/resync", json={"kind": "invoice", "stripe_id": "in_d23_paid"})
     assert r.status_code == 200, r.text
     body = r.json()["object"]
@@ -218,7 +219,7 @@ def test_generic_resync_rewrites_a_succeeded_payment_intent_and_refuses_an_unset
         "pi_d23_pending": {"id": "pi_d23_pending", "customer": "cus_d23", "status": "processing", "amount": 1499, "currency": "usd"},
     }
     monkeypatch.setattr("routes.subscriptions_webhook_handlers._retrieve_stripe_payment_intent", lambda pid: intents[pid])
-    client = _admin_client(db, {"id": "founder-1", "role": "admin", "platform_role": "super_admin", "email": "f@x"})
+    client = _admin_client(db, {"id": "founder-1", "role": "admin", "platform_role": "super_admin", "_privileged_session": proven_verdict(), "email": "f@x"})
     ok = client.post("/api/admin/billing/resync", json={"kind": "payment_intent", "stripe_id": "pi_d23_ok"})
     assert ok.status_code == 200, ok.text
     assert ok.json()["object"]["status"] == "succeeded"
@@ -241,7 +242,7 @@ def test_operator_note_on_a_webhook_event_row_is_stored_and_audited():
     oid = ObjectId()
     db.billing_events.rows.append({"_id": oid, "id": "evt_aug", "stripe_event_id": "evt_aug", "event_type": "invoice.voided",
                                    "processing_status": "unknown_event", "retry_count": 0})
-    client = _admin_client(db, {"id": "founder-1", "role": "admin", "platform_role": "super_admin", "email": "f@x"})
+    client = _admin_client(db, {"id": "founder-1", "role": "admin", "platform_role": "super_admin", "_privileged_session": proven_verdict(), "email": "f@x"})
     ref = f"ae_{oid}"
     r = client.post(f"/api/admin/billing/webhook-events/{ref}/note", json={"note": "19 Aug: unknown event type at the time; no action."})
     assert r.status_code == 200, r.text

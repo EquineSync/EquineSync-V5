@@ -3,6 +3,7 @@ import asyncio,base64,hashlib,json,os
 from uuid import uuid4
 from datetime import datetime,timedelta,timezone
 import httpx,pytest
+from privileged_session_support import proven_verdict  # P01-D: fabricated platform users carry the verdict
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from motor.motor_asyncio import AsyncIOMotorClient
 from fastapi import FastAPI
@@ -50,7 +51,7 @@ def test_private_bytes_encrypted_exact_retry_restore_current_scope_and_export():
         assert 'private-original.pdf' not in str(rows) and '%PDF private' not in str(rows)
         restored=await c.get(path+'/export');assert restored.content==b'%PDF private original file'
         assert restored.headers['cache-control']=='no-store, private'
-        actor['id']='founder';actor['platform_role']='super_admin';assert (await c.get(path+'/export')).status_code==404
+        actor['id']='founder';actor['platform_role']='super_admin';actor['_privileged_session']=proven_verdict();assert (await c.get(path+'/export')).status_code==404
         actor['id']='author';actor['barn_id']='other';assert (await c.get(path+'/export')).status_code==404
         actor['barn_id']='barn';actor['account_status']='suspended';assert (await c.get(path+'/export')).status_code==403
     scenario(run)
@@ -110,7 +111,7 @@ def test_branch_ack_is_exact_revision_and_unknown_devices_not_claimed_complete()
 def test_proposals_survive_restart_revalidation_finds_changes_and_never_deletes():
     async def run(c,db,actor):
         opened,attachment,path,_,_=await setup_file(c)
-        actor['platform_role']='super_admin'
+        actor['platform_role']='super_admin';actor['_privileged_session']=proven_verdict()
         prepared=await c.post('/api/admin/retention/recovery/proposals',json={'draft_ids':[opened['draft_id']]});assert prepared.status_code==200,prepared.text
         data=prepared.json();assert data['physical_deletion_authorized'] is False
         assert set(data['items'][0]['blockers'])>={'active_or_late_branch','all_device_review_required','backup_inventory_review_required','retained_private_source'}
@@ -120,7 +121,7 @@ def test_proposals_survive_restart_revalidation_finds_changes_and_never_deletes(
         assert (await c.post(check)).json()['unchanged'] is False
         assert await db.private_input_recovery.count_documents({})==1
         assert await db.private_recovery_attachment_chunks.count_documents({})==1
-        actor.pop('platform_role');assert (await c.get('/api/admin/retention/recovery/proposals')).status_code==403
+        actor.pop('platform_role');actor.pop('_privileged_session',None);assert (await c.get('/api/admin/retention/recovery/proposals')).status_code==403
     scenario(run)
 
 
@@ -212,7 +213,7 @@ def test_closure_file_pagination_freezes_lifetime_history_and_does_not_revive_ex
 def test_backup_evidence_requires_complete_current_key_pair_and_stays_a_review_blocker():
     async def run(c,db,actor):
         opened,attachment,path,_,_=await setup_file(c)
-        actor['platform_role']='super_admin'
+        actor['platform_role']='super_admin';actor['_privileged_session']=proven_verdict()
         row=await db.private_input_recovery.find_one({'draft_id':opened['draft_id']})
         key_id=row['wrapped_key']['key_id']
         body={'backup_id':'synthetic-backup-1','draft_ids':[opened['draft_id']],
@@ -231,7 +232,7 @@ def test_backup_evidence_requires_complete_current_key_pair_and_stays_a_review_b
         proposal=await c.post('/api/admin/retention/recovery/proposals',json={'draft_ids':[opened['draft_id']]})
         assert 'retained_backup_key_dependency' in proposal.json()['items'][0]['blockers']
         assert (await c.get(path+'/export')).content==b'%PDF private original file'
-        actor.pop('platform_role')
+        actor.pop('platform_role');actor.pop('_privileged_session',None)
         assert (await c.post(url,json=body)).status_code==403
     scenario(run)
 
