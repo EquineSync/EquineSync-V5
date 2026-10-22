@@ -1,0 +1,11 @@
+[
+  "src/components/AppShell.aiEntry.test.jsx",
+  "src/components/AppShell.setupEntry.test.jsx",
+  "src/pages/Dashboard.careReadState.test.jsx",
+  "src/components/CarePlanChangesPanel.readState.test.jsx",
+  "src/components/CarePlanChangesPanel.test.jsx",
+  "src/components/MfaCard.test.jsx",
+  "src/pages/admin/AdminLogin.test.jsx",
+  "src/pages/admin/AdminLayout.privilegedSession.test.jsx",
+  "src/pages/admin/AdminReauth.integration.test.jsx"
+]

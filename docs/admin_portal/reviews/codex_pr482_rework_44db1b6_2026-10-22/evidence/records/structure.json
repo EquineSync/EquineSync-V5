@@ -1,0 +1,52 @@
+{
+  "APG_BACKLOG.csv": {
+    "row_count": 54,
+    "column_count": 27,
+    "changed_rows": [
+      {
+        "id": "ADM-003",
+        "changed_fields": [
+          "status",
+          "verification_status",
+          "technical_review_status",
+          "founder_acceptance_status",
+          "evidence_reference",
+          "verified_build_sha",
+          "verified_environment"
+        ]
+      }
+    ],
+    "utf8_bom": true,
+    "crlf_count": 55,
+    "bare_lf_count": 0,
+    "all_rows_match_columns": true
+  },
+  "APG_GATE_REGISTER.csv": {
+    "row_count": 10,
+    "column_count": 26,
+    "changed_rows": [
+      {
+        "id": "APG-01",
+        "changed_fields": [
+          "technical_review_status",
+          "founder_acceptance_status",
+          "evidence_reference"
+        ]
+      }
+    ],
+    "utf8_bom": true,
+    "crlf_count": 11,
+    "bare_lf_count": 0,
+    "all_rows_match_columns": true
+  },
+  "unique_task_ids": true,
+  "missing_membership": [],
+  "apg01_preserved": {
+    "task_ids": "ADM-002;ADM-003;ADM-004;ADM-005;ADM-008;ADM-009",
+    "gate_status": "IN_PROGRESS",
+    "test_status": "NOT_RUN",
+    "release_authorization_status": "NOT_RECORDED"
+  },
+  "d25_log_cells": 4,
+  "source_tracked_clean": true
+}

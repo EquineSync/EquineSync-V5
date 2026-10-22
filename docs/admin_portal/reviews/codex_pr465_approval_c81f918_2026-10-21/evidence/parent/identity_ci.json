@@ -1,0 +1,94 @@
+{
+  "captured_at": "2026-10-21T23:58:09.877031+00:00",
+  "pr": {
+    "autoMergeRequest": null,
+    "baseRefOid": "894b2b5d9ddf96868b79d2b60a7b58eabcef3e07",
+    "headRefOid": "c81f9186a1fd7a1bb5c3a1db2c6460ef49aded79",
+    "mergeStateStatus": "BEHIND",
+    "number": 465,
+    "reviewDecision": "REVIEW_REQUIRED",
+    "state": "OPEN",
+    "statusCheckRollup": [
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-21T23:19:47Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/39692568713/job/119542060764",
+        "name": "Backend suite is collectable",
+        "startedAt": "2026-10-21T23:18:39Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-21T23:41:58Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/39692568713/job/119542060776",
+        "name": "Backend known-failure non-regression gate",
+        "startedAt": "2026-10-21T23:18:40Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-21T23:22:34Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/39692568713/job/119542060365",
+        "name": "Frontend component tests",
+        "startedAt": "2026-10-21T23:18:39Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-21T23:21:28Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/39692568713/job/119542060701",
+        "name": "Frontend build",
+        "startedAt": "2026-10-21T23:18:40Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "StatusContext",
+        "context": "Vercel",
+        "startedAt": "2026-10-21T23:20:14Z",
+        "state": "SUCCESS",
+        "targetUrl": "https://vercel.com/equine-sync/equine-sync-v5/HXUGRD87Q9uKfdHrPfRo69gRHFee"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-21T23:20:15Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://vercel.com/github",
+        "name": "Vercel Preview Comments",
+        "startedAt": "2026-10-21T23:20:15Z",
+        "status": "COMPLETED",
+        "workflowName": ""
+      }
+    ],
+    "url": "https://github.com/rianray2012-coder/EquineSync-V5/pull/465"
+  },
+  "current_main": "4a70f76f3213896b46edbf83c5fc5de0ed095c62",
+  "head_tree": "fd6351c2a25d1a0963116e396e47e098fac550f6",
+  "head_parent": "3a6fdd83db6c1dc2705bbb929cb3451a2e45c82a",
+  "review_base": "894b2b5d9ddf96868b79d2b60a7b58eabcef3e07",
+  "tracked_clean": true,
+  "integration_preview_tree": "31de09553d83301a7e7ca4eea0bbe329deb09887",
+  "main_paths": [
+    "frontend/src/components/AppShell.aiEntry.test.jsx",
+    "frontend/src/components/AppShell.setupEntry.test.jsx",
+    "frontend/src/components/dashboard/SmallCards.jsx",
+    "frontend/src/pages/Dashboard.careReadState.test.jsx",
+    "frontend/src/pages/Dashboard.jsx"
+  ],
+  "authored_path_overlap": [],
+  "preview_vs_current_head_paths": [
+    "frontend/src/components/AppShell.aiEntry.test.jsx",
+    "frontend/src/components/AppShell.setupEntry.test.jsx",
+    "frontend/src/components/dashboard/SmallCards.jsx",
+    "frontend/src/pages/Dashboard.careReadState.test.jsx",
+    "frontend/src/pages/Dashboard.jsx"
+  ],
+  "note": "merge-tree produced a conflict-free object only; no branch or checkout moved; preview is not the published PR head and has no CI of its own."
+}

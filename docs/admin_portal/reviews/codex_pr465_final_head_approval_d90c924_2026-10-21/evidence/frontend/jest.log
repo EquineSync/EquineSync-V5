@@ -1,0 +1,16 @@
+PASS frontend/src/pages/Dashboard.careReadState.test.jsx
+PASS frontend/src/components/MfaCard.test.jsx
+PASS frontend/src/pages/admin/AdminLogin.test.jsx
+PASS frontend/src/components/CarePlanChangesPanel.readState.test.jsx
+PASS frontend/src/pages/admin/AdminReauth.integration.test.jsx
+PASS frontend/src/pages/admin/AdminLayout.privilegedSession.test.jsx
+PASS frontend/src/components/AppShell.setupEntry.test.jsx
+PASS frontend/src/components/AppShell.aiEntry.test.jsx
+PASS frontend/src/components/CarePlanChangesPanel.test.jsx
+
+Test Suites: 9 passed, 9 total
+Tests:       171 passed, 171 total
+Snapshots:   0 total
+Time:        10.131 s
+Ran all test suites within paths "frontend/src/components/AppShell.aiEntry.test.jsx", "frontend/src/components/AppShell.setupEntry.test.jsx", "frontend/src/pages/Dashboard.careReadState.test.jsx", "frontend/src/components/CarePlanChangesPanel.readState.test.jsx", "frontend/src/components/CarePlanChangesPanel.test.jsx", "frontend/src/components/MfaCard.test.jsx", "frontend/src/pages/admin/AdminLogin.test.jsx", "frontend/src/pages/admin/AdminLayout.privilegedSession.test.jsx", "frontend/src/pages/admin/AdminReauth.integration.test.jsx".
+Test results written to: ../evidence/frontend/jest_results.json
