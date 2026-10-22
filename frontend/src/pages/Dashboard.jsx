@@ -138,7 +138,9 @@ function DashboardWorkspace({ actorId, barnId }) {
     const overviewVersion = confirmedOverviewVersion();
     // A care-only success cannot lift an overview barrier. A newly confirmed
     // session needs its own full attempt, which also discards old care in loadCare.
-    if (overviewVersion != null && overviewBarrier.current?.version !== overviewVersion) {
+    // An unknown prior authority version cannot prove a new confirmation.
+    if (overviewVersion != null && overviewBarrier.current?.version != null
+      && overviewBarrier.current.version !== overviewVersion) {
       overviewBarrier.current = null;
     }
     setOverviewFallback(null);

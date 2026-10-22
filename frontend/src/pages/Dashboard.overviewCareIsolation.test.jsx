@@ -407,6 +407,25 @@ test("T07 newly confirmed authority can recover a denial only with a fresh overv
   expect(checkedAt()).toBe(LATER);
 });
 
+test("T07 invalid attempt authority cannot clear its denial by merely restoring credentials", async () => {
+  mockCredentialsCurrent = false;
+  readSummary = () => Promise.reject(httpError(403));
+  render(shell());
+  await settle();
+  expectClosed();
+  mockCredentialsCurrent = true; // no new confirmed session/version
+  readSummary = () => Promise.reject(httpError(503));
+  readTasks = () => Promise.resolve(response([visit("still-denied")]));
+  await fullRetry();
+  expectClosed();
+  expectSummaryGated();
+  readSummary = () => Promise.resolve({ data: summary });
+  readTasks = () => Promise.resolve(response([visit("authorized-overview")]));
+  await fullRetry();
+  expect(care().getByText("Synthetic authorized-overview")).toBeInTheDocument();
+  expect(screen.queryByText("Synthetic still-denied")).not.toBeInTheDocument();
+});
+
 test.each(["actor", "barn", "role", "platform_role"])("T07 %s remount fences old overview denial and care success", async (dimension) => {
   const oldOverview = deferred();
   const oldCare = deferred();
