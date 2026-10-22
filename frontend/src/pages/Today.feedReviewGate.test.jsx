@@ -20,7 +20,7 @@ const valid={data:{horse_id:'horse',meals:[{feed_template_id:'meal',task_templat
 let feedRead;
 beforeEach(()=>{jest.clearAllMocks();sessionStorage.clear();feedRead=()=>Promise.reject({response:{status:404}});api.get.mockImplementation(path=>path==='/tasks/today'?Promise.resolve({data:{groups:{due_now:tasks},counts:{}}}):path==='/horses'?Promise.resolve({data:[{id:'horse',name:'Juniper'}]}):feedRead());});
 test('selected unreviewed feed keeps bulk confirmation disabled; current successful review permits exactly one unchanged bulk handoff',async()=>{
- render(<MemoryRouter><Today/></MemoryRouter>);await screen.findByRole('alert');fireEvent.click(screen.getByTestId('bulk-mode-toggle'));fireEvent.click(screen.getByTestId('group-due_now-select-all'));
+ await act(async () => { render(<MemoryRouter><Today/></MemoryRouter>); });await screen.findByRole('alert');fireEvent.click(screen.getByTestId('bulk-mode-toggle'));fireEvent.click(screen.getByTestId('group-due_now-select-all'));
  const confirm=screen.getByTestId('bulk-complete-confirm');expect(confirm).toBeDisabled();fireEvent.click(confirm);expect(enqueueBulkComplete).not.toHaveBeenCalled();
  feedRead=()=>Promise.resolve(valid);fireEvent.click(screen.getByRole('button',{name:'Refresh feed instructions'}));await screen.findByText('Current instruction');expect(confirm).toBeDisabled();
  fireEvent.click(screen.getByRole('button',{name:'I reviewed the current feed instructions'}));expect(confirm).toBeEnabled();
@@ -29,6 +29,6 @@ test('selected unreviewed feed keeps bulk confirmation disabled; current success
  await waitFor(()=>expect(enqueueBulkComplete).toHaveBeenCalledTimes(1));expect(enqueueBulkComplete).toHaveBeenCalledWith(['feed','custom'],{shared_note:'Bulk completed via Today view',turnout_task_ids:[]});
 });
 test('a held feed does not block an unrelated nonfeed completion',async()=>{
- render(<MemoryRouter><Today/></MemoryRouter>);await screen.findByRole('alert');expect(screen.getByTestId('complete-btn-feed')).toBeDisabled();
+ await act(async () => { render(<MemoryRouter><Today/></MemoryRouter>); });await screen.findByRole('alert');expect(screen.getByTestId('complete-btn-feed')).toBeDisabled();
  fireEvent.click(screen.getByTestId('complete-btn-custom'));await waitFor(()=>expect(enqueueComplete).toHaveBeenCalledWith('custom',{outcome:'done',evidence_attachments:[]}));
 });
