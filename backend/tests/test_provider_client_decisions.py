@@ -344,7 +344,7 @@ class ApprovalSpecifications(unittest.TestCase):
         for field, value in (("status", "revoked"), ("category", "other"), ("ends_at", NOW.isoformat())):
             self.setUp()
             self.reused()[field] = value
-            with self.subTest(field=field), self.assertRaises(self.c.ContractError):
+            with self.assertRaises(self.c.ContractError, msg=f"grant review: {field}={value!r}"):
                 self.review()
 
     def test_every_write_failure_aborts_attempt(self):
@@ -353,16 +353,15 @@ class ApprovalSpecifications(unittest.TestCase):
         boundary_count = len(self.db.writes)
         self.assertGreater(boundary_count, 7)
         for boundary in range(1, boundary_count + 1):
-            with self.subTest(boundary=boundary):
-                self.setUp()
-                self.reused()
-                reviewed = self.review()
-                before = copy.deepcopy(self.db.data)
-                self.db.fail_at = boundary
-                with self.assertRaises(self.c.OutcomeUnknown):
-                    self.publish(reviewed)
-                self.assertEqual(before, self.db.data)
-                # This is fake rollback evidence, not a real database claim.
+            self.setUp()
+            self.reused()
+            reviewed = self.review()
+            before = copy.deepcopy(self.db.data)
+            self.db.fail_at = boundary
+            with self.assertRaises(self.c.OutcomeUnknown, msg=f"publication: write boundary {boundary}"):
+                self.publish(reviewed)
+            self.assertEqual(before, self.db.data, msg=f"rollback state: write boundary {boundary}")
+            # This is fake rollback evidence, not a real database claim.
 
     def test_same_operation_and_changed_intent(self):
         reviewed = self.review()
@@ -398,16 +397,15 @@ class ApprovalSpecifications(unittest.TestCase):
         self.publish(reviewed)
         original = copy.deepcopy(self.db.data[self.c.REQUESTS][0][self.c.PROOF])
         for malformed in ("source-string", {"source": "dictionary"}, [], [None], [""], False):
-            with self.subTest(malformed_provenance=malformed):
-                proof = copy.deepcopy(original)
-                proof["authority_sources"] = malformed
-                self.db.data[self.c.REQUESTS][0][self.c.PROOF] = proof
-                before = copy.deepcopy(self.db.data)
-                with self.assertRaises(self.c.OutcomeUnknown):
-                    self.proof()
-                with self.assertRaises(self.c.OutcomeUnknown):
-                    self.publish(reviewed)
-                self.assertEqual(before, self.db.data)
+            proof = copy.deepcopy(original)
+            proof["authority_sources"] = malformed
+            self.db.data[self.c.REQUESTS][0][self.c.PROOF] = proof
+            before = copy.deepcopy(self.db.data)
+            with self.assertRaises(self.c.OutcomeUnknown, msg=f"proof read: malformed provenance {malformed!r}"):
+                self.proof()
+            with self.assertRaises(self.c.OutcomeUnknown, msg=f"publication reconciliation: malformed provenance {malformed!r}"):
+                self.publish(reviewed)
+            self.assertEqual(before, self.db.data, msg=f"persisted state: malformed provenance {malformed!r}")
 
     def test_retry_keeps_reviewed_source_and_effect_ids(self):
         reviewed = self.review()
