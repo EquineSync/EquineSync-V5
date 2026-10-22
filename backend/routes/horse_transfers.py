@@ -11,7 +11,8 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pymongo.errors import DuplicateKeyError
 from pydantic import BaseModel, Field
 
@@ -316,21 +317,65 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         return _transfer_projection(transfer)
 
     @router.get("/{transfer_id}/export-preview")
-    async def export_preview(transfer_id: str, user=Depends(get_current_user)):
+    async def export_preview(
+        transfer_id: str,
+        request: Request,
+        user=Depends(get_current_user),
+        creds: Optional[HTTPAuthorizationCredentials] = Depends(HTTPBearer(auto_error=False)),
+    ):
+        def require_current_preview(transfer, horse, actor):
+            # Policy v1 permits a live pre-acceptance preview to current owners
+            # and source management. Request history is not a continuing grant.
+            source = transfer.get("source_barn_id")
+            categories = transfer.get("categories")
+            if (
+                transfer.get("status") not in ACTIVE_TRANSFER_STATUSES
+                or transfer.get("policy_version") != TRANSFER_POLICY_VERSION
+                or not source
+                or not horse
+                or horse.get("barn_id") != source
+                or (horse.get("primary_owner_id") or horse.get("owner_id"))
+                != transfer.get("from_owner_user_id")
+                or not transfer.get("from_owner_user_id")
+                or not actor.get("id")
+                or resolve_barn_id(actor) != source
+                or actor["id"] in (horse.get("removed_custodian_user_ids") or [])
+                or not (_is_owner(actor, horse) or _is_adminish(actor))
+                or not isinstance(categories, list)
+                or not categories
+                or any(not isinstance(c, str) or c not in SAFE_TRANSFER_CATEGORIES for c in categories)
+            ):
+                raise HTTPException(404, "Transfer request not found.")
+
+        def authority(actor):
+            return {key: actor.get(key) for key in (
+                "id", "barn_id", "role", "home_barn_id", "home_role",
+                "active_membership_id", "session_version", "account_status",
+                "role_status", "signup_source", "email_verified",
+            )}
+
         transfer = await _load_transfer(transfer_id)
-        horse = await db.horses.find_one({"id": transfer["horse_id"]}, {"_id": 0})
-        if not horse:
-            raise HTTPException(404, "Horse not found.")
-        allowed = (
-            _is_adminish(user) and resolve_barn_id(user) == transfer.get("source_barn_id")
-        ) or user.get("id") in {
-            transfer.get("from_owner_user_id"),
-            transfer.get("to_owner_user_id"),
-            transfer.get("created_by_user_id"),
-        }
-        if not allowed:
+        horse = await db.horses.find_one({"id": transfer.get("horse_id")}, {"_id": 0})
+        require_current_preview(transfer, horse, user)
+        initial_authority = authority(user)
+        snapshot = await _build_export_snapshot(transfer, horse)
+
+        # Reuse the supplied authentication dependency, including its current
+        # session and active-barn rules; do not recreate those policies here.
+        # These reads narrow the race window, not an atomic disclosure lock.
+        current_user = await get_current_user(creds=creds, request=request)
+        current_transfer = await _load_transfer(transfer_id)
+        current_horse = await db.horses.find_one(
+            {"id": current_transfer.get("horse_id")}, {"_id": 0}
+        )
+        require_current_preview(current_transfer, current_horse, current_user)
+        if (
+            authority(current_user) != initial_authority
+            or current_transfer != transfer
+            or current_horse != horse
+        ):
             raise HTTPException(404, "Transfer request not found.")
-        return await _build_export_snapshot(transfer, horse)
+        return snapshot
 
     @router.post("/{transfer_id}/cancel")
     async def cancel_transfer(

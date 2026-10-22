@@ -36,7 +36,9 @@ const Row = ({ label, value, accent = "ivory", last = false }) => (
  * Surfaces the next handful of scheduled vet / farrier / rehab tasks from the
  * unified engine. Real data, no analytics theatre.
  */
-export const UpcomingCareCard = ({ upcoming = [], loading = false }) => {
+export const UpcomingCareCard = ({
+  upcoming = [], loading = false, failed = false, checkedAt = null, onRetry,
+}) => {
   const items = upcoming.slice(0, 4);
   return (
     <Card data-testid="upcoming-care-card">
@@ -46,13 +48,35 @@ export const UpcomingCareCard = ({ upcoming = [], loading = false }) => {
           <h3 className="font-display text-2xl text-equine-ivory mt-1">Upcoming visits</h3>
         </div>
       </div>
-      {loading ? (
-        <div className="text-[12.5px] text-equine-platinum/60 py-3">Loading…</div>
-      ) : items.length === 0 ? (
+      {checkedAt && (
+        <p className="text-[12.5px] text-equine-platinum/65 mb-2">
+          Visits last checked: <time dateTime={checkedAt.toISOString()}>{checkedAt.toLocaleString()}</time>
+        </p>
+      )}
+      <div role="status">
+        {loading ? (
+          <p className="text-[12.5px] text-equine-platinum/65 py-3">
+            Checking upcoming visits…{checkedAt && " Showing last successful visit data while checking."}
+          </p>
+        ) : failed ? (
+          <p className="text-[12.5px] text-equine-platinum/65 py-3">
+            {checkedAt
+              ? "Couldn't refresh upcoming visits. Last successful visit data may be out of date."
+              : "Upcoming visits unavailable. We couldn't load scheduled care."}
+          </p>
+        ) : null}
+      </div>
+      {failed && onRetry && (
+        <button type="button" onClick={onRetry} disabled={loading} className="btn-secondary tap-44 mb-3">
+          {loading ? "Retrying upcoming visits…" : "Retry upcoming visits"}
+        </button>
+      )}
+      {!loading && !failed && checkedAt && items.length === 0 && (
         <div className="text-[12.5px] text-equine-platinum/65 py-3 leading-relaxed">
           No scheduled vet, farrier or rehab visits in the next week. A quiet stretch.
         </div>
-      ) : (
+      )}
+      {items.length > 0 && (
         <ul className="space-y-2.5">
           {items.map((t) => (
             <li key={t.id} className="flex items-start gap-3 text-[13px]">
