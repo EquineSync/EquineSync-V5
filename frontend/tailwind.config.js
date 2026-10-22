@@ -5,8 +5,8 @@ module.exports = {
   theme: {
     extend: {
       fontFamily: {
-        display: ['"Cormorant Garamond"', 'serif'],
-        sans: ['Inter', 'ui-sans-serif', 'system-ui'],
+        display: ['var(--font-display)'],
+        sans: ['var(--font-interface)'],
       },
       colors: {
         equine: {

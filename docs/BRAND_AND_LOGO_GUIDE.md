@@ -1,13 +1,13 @@
 # BRAND_AND_LOGO_GUIDE.md
 # EquineSync Brand & Logo Usage Guide
 
-> **This is the authoritative source of truth for EquineSync's visual identity** (palette, typography, logo). Where any other document conflicts, this guide wins. `DESIGN_TOKENS.md` is reconciled to match.
+> **This is the active guide for EquineSync's visual identity** (palette, typography, logo), implementing the applicable Founder decisions. Typography follows [FD-2026-10-19-01](FOUNDER_DECISIONS_2026-10-19.md); shared tokens, component examples and delivery boundaries are in [TYPOGRAPHY.md](TYPOGRAPHY.md). This guide describes approved direction, not proof of deployed coverage.
 >
 > Product naming lock: the product brand is **EquineSync**. Always display it as one word with a capital **E** and capital **S**, with no space or hyphen, including logos, app names, notifications and exported copy. Do not apply uppercase/lowercase text transforms to the brand. Hyphens remain only within literal web and email addresses, such as `equine-sync.com` and `support@equine-sync.com`; they are not an alternate display-name style. Preserve historical asset filenames for traceability, but do not use their spelling as displayed branding. Founder clarification: 2026-10-16.
 
 ## Naming regression protection
 
-Use the shared `frontend/src/components/Logo.jsx` for application wordmarks. Its text remains contiguous even when the two parts use different colors, and its explicit case reset prevents an ancestor's text transform from changing the name. The tagline may retain its own uppercase treatment. Write other product-name copy exactly as **EquineSync**, including accessibility labels, notification subjects, email text, exports and app display metadata.
+Use the shared `frontend/src/components/Logo.jsx` for application wordmarks. Its text remains contiguous even when the two parts use different colors, and its explicit case reset prevents an ancestor's text transform from changing the name. The tagline is exactly **Every Horse. Every Task. In Sync.**, in sentence case with its punctuation preserved; uppercase transformation and wide tracking are superseded. Write other product-name copy exactly as **EquineSync**, including accessibility labels, notification subjects, email text, exports and app display metadata.
 
 The existing required **Frontend build** CI check runs these protections before building the application:
 
@@ -64,17 +64,33 @@ Visual language combines: elite stable aesthetics, refined modern SaaS design, u
 - **Lilac Atmosphere:** `#D8D2E3 → #E8E3EF` — premium highlights, onboarding, empty states
 
 ## Typography System
-- **Primary Display Typeface:** Cormorant Garamond (or Benjamin) — marketing headlines, hero, landing pages, premium statements.
-- **Secondary Interface Typeface:** Inter (or Manrope) — dashboard UI, forms, navigation, analytics, data tables.
-- **Hierarchy:** Hero headlines = elegant serif SemiBold; Section headers = sans-serif uppercase with tracking; Body = sans-serif Regular; Navigation = sans-serif Medium.
+
+**Lora + Source Sans 3** are the two approved families. The four primary treatments are Lora Semibold, Lora, Source Sans 3 Medium and Source Sans 3 Regular.
+
+| Treatment | Exact family / weight | Role |
+| --- | --- | --- |
+| Lora Semibold | `Lora` 600, upright | EquineSync wordmark and selected prominent headings |
+| Lora | `Lora` 500; 400 only for spacious display | Major page/section titles at 500; display text normally at least 32px at 400 |
+| Source Sans 3 Medium | `Source Sans 3` 500, upright | Entire tagline, navigation, tabs, buttons, labels and short functional headings |
+| Source Sans 3 Regular | `Source Sans 3` 400; 600 for meaningful emphasis | Body copy, instructions, care/task records, forms, tables, reports and operational values |
+
+Use genuine supplied weights and italic faces where editorial emphasis requires them. Keep the wordmark and tagline upright. Routine paragraphs, compact component headings, financial amounts, dates, times, doses and other operational information use Source Sans 3. Apply semantic display/interface styles by role while preserving correct HTML heading order; do not force serif text onto every `h1`–`h4`.
+
+Default sizes at a 16px root: major page titles 28px narrow / 32px desktop; major section titles 22px / 24px; functional headings 16–20px; body and editable fields 16px; navigation/labels 14–16px; dense operational text 14–16px. Essential instructions, care information, errors, payment values and actionable statuses must remain at least 14px. Use relative units and accessible line heights, with the full token/default table in [TYPOGRAPHY.md](TYPOGRAPHY.md). Keep role/profile landing headings in Title Case and descriptive text in ordinary sentence case.
+
+This decision supersedes Cormorant Garamond/Benjamin and Inter/Manrope options, conflicting uppercase/tracked headings, and historical `NAV-FD-001` / `NAV-FD-005` font assignments. The [dated decision](FOUNDER_DECISIONS_2026-10-19.md) maps supersession to preserved historical sources. Frozen PIAs remain unchanged. The first implementation stage covers the shared foundation; consumer migration, supported output renderers, actual Capacitor checks and full visual acceptance remain open until evidenced.
 
 ## Logo Usage System
 - **Primary Logo:** Horse icon + "EquineSync" wordmark + tagline "Every Horse. Every Task. In Sync." — website hero, splash, investor/print/pitch/marketing.
 - **Secondary Logo (Horizontal Compact Lockup):** dashboard nav, mobile headers, footer, small-width interfaces.
 - **Icon Mark (horse symbol only):** app icon, favicon, notifications, watermarks, social, mobile launch screen. → `assets/brand/equinesync-icon.png`
 
+The wordmark uses **Lora 600**, approximately `-0.02em` tracking and 1.2 line height. Compact wordmarks are 24px narrow / 28px desktop. Spacious placements use 32–40px narrow / 48–64px desktop, subject to visual kerning/layout checks. The tagline uses **Source Sans 3 500**, normal tracking (`0em`) and 1.5 line height: at least 14px compact, 18–20px in spacious placements. Keep all three phrases in the same treatment. Never uppercase, italicize, stretch, condense or justify it to the wordmark width.
+
+In constrained headers, omit the tagline when it cannot fit legibly. Larger placements may wrap between complete phrases. Do not restore the former 8.5–9.5px tagline. Preserve the approved horse mark, tone colors and logo hierarchy; image/SVG logo treatments need an accessible name and editable source for updated wordmark artwork.
+
 ### Placement Rules
-- **Website desktop nav:** upper-left, 48–56px height, min 32px left padding.
+- **Website desktop nav:** upper-left, min 32px left padding where width permits; allow enough height for the readable lockup and focus treatment. Use the compact name without tagline when header space is constrained.
 - **Dashboard sidebar:** top-left within sidebar.
 - **Mobile:** top-center or top-left; compact or icon-only mark.
 - **Loading screen:** centered icon mark over Midnight Graphite bg with subtle Slate Navy gradient; optional soft pulse through circuit lines.

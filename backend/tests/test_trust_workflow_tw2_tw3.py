@@ -116,7 +116,6 @@ def test_trust_workflow_panel_renders_the_four_confidence_questions():
 def test_role_dashboards_render_north_star_panel_without_new_forbidden_links():
     expected = {
         "features/dashboards/TrainerDashboard.jsx": 'roleKey="trainer"',
-        "features/dashboards/PersonalDashboard.jsx": "roleKey={profile}",
         "features/dashboards/ManagerDashboard.jsx": 'roleKey="manager"',
         "features/dashboards/ServiceProviderDashboard.jsx": 'roleKey="serviceProvider"',
     }
@@ -125,6 +124,15 @@ def test_role_dashboards_render_north_star_panel_without_new_forbidden_links():
         text = _read(FRONTEND / rel)
         assert 'TrustWorkflowPanel' in text
         assert marker in text
+
+    personal = _read(FRONTEND / "features/dashboards/PersonalDashboard.jsx")
+    guidance = _read(FRONTEND / "components/OwnerWellbeingPanel.jsx")
+    assert "OwnerWellbeingPanel profile={profile}" in personal
+    for topic in ["care_status", "request_path", "visibility_boundary", "first_week"]:
+        assert f'["{topic}",' in guidance
+    assert "GUIDANCE_TOPICS.map" in guidance and "{guidance[field]}" in guidance
+    # Personal profiles receive consumer guidance, not engineering/status badges.
+    assert "TrustWorkflowPanel" not in personal
 
     trainer = _read(FRONTEND / "features" / "dashboards" / "TrainerDashboard.jsx")
     forbidden_new_links = [

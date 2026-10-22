@@ -1,7 +1,7 @@
 import React, { useEffect } from "react";
 import { UNSAFE_NavigationContext } from "react-router-dom";
 import { fireEvent, render, screen, waitFor, act } from "@testing-library/react";
-import { InputRecoveryProvider, useInputRecovery } from "./InputRecoveryContext";
+import { InputRecoveryProvider, RecoveryStatus, useInputRecovery } from "./InputRecoveryContext";
 
 let entry, leave;
 function Form() {
@@ -10,6 +10,55 @@ function Form() {
   return <button onClick={() => recovery.requestLeave(leave).catch(() => {})}>Leave</button>;
 }
 const mount = () => render(<InputRecoveryProvider><Form /></InputRecoveryProvider>);
+
+test.each(["account", "ready"])("saved-copy review stays neutral for %s private state", (status) => {
+  const chooseConflict = jest.fn();
+  render(<RecoveryStatus recovery={{ status, ready: true, restored: true, retainedCopies: true,
+    conflicts: [{ id: "retained", label: "Saved private copy on this device", value: { form: { body: "Recorded or unfinished input", attachment_ids: [] } } }], chooseConflict }} />);
+  expect(screen.getByText(/Saved input restored/)).toBeVisible();
+  expect(screen.getByText(/Review a saved copy\./)).toHaveTextContent("no official record changes");
+  expect(screen.queryByText(/Unfinished work restored|continue editing/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Continue with this copy" }));
+  expect(chooseConflict).toHaveBeenCalledWith("retained");
+});
+
+test("read-only saved input keeps private-save protection without an available submit", async () => {
+  entry.canSubmit = () => false;
+  mount(); fireEvent.click(screen.getByText("Leave"));
+  expect(screen.getByRole("alertdialog")).toHaveTextContent("Keep your input");
+  expect(screen.getByRole("button", { name: "Submit changes" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "Submit changes" }));
+  expect(entry.submit).not.toHaveBeenCalled(); expect(leave).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+  await waitFor(() => expect(leave).toHaveBeenCalledTimes(1));
+  expect(entry.flush).toHaveBeenCalledTimes(1); expect(entry.discard).not.toHaveBeenCalled();
+});
+
+test("submit rechecks current availability at the click and retains the open guard", async () => {
+  let available = true; entry.canSubmit = () => available;
+  mount(); fireEvent.click(screen.getByText("Leave"));
+  expect(screen.getByRole("button", { name: "Submit changes" })).toBeEnabled();
+  available = false; // A context cut can precede its next visible render.
+  fireEvent.click(screen.getByRole("button", { name: "Submit changes" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("not available in the current context");
+  expect(entry.submit).not.toHaveBeenCalled(); expect(leave).not.toHaveBeenCalled();
+  expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+});
+
+test("a changed submission context after its await cannot finish leaving", async () => {
+  let available = true, resolve;
+  entry.canSubmit = () => available;
+  entry.submit.mockImplementation(() => new Promise(done => { resolve = done; }));
+  mount(); fireEvent.click(screen.getByText("Leave"));
+  fireEvent.click(screen.getByRole("button", { name: "Submit changes" }));
+  expect(entry.submit).toHaveBeenCalledTimes(1);
+  available = false;
+  await act(async () => resolve(true));
+  expect(await screen.findByRole("alert")).toHaveTextContent("not available in the current context");
+  expect(leave).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled();
+});
 beforeEach(() => { entry = { label: "Draft", dirty: () => true, flush: jest.fn(async () => true), discard: jest.fn(async () => true), submit: jest.fn(async () => true) }; leave = jest.fn(async () => true); });
 test.each([["Save draft", "flush"], ["Submit changes", "submit"], ["Delete draft", "discard"]])("%s awaits its owning action before leaving", async (label, method) => {
   let resolve; entry[method].mockImplementation(() => new Promise((done) => { resolve = done; }));

@@ -23,11 +23,11 @@ export function RecoveryStatus({ recovery, className = "" }) {
   if (recovery.status === "inactive") return null;
   return <div className={`text-[12px] leading-relaxed ${className}`} role="status" data-testid="private-recovery-status">
     <span>{labels[recovery.status] || "Private recovery needs attention"}</span>
-    {recovery.restored && <span> · Unfinished work restored</span>}
+    {recovery.restored && <span> · Saved input restored</span>}
     {recovery.error && <div className="text-equine-clay">{recovery.error}</div>}
     {(recovery.status === "conflict" || (recovery.retainedCopies && recovery.ready)) && <button type="button" className="underline mt-1" onClick={recovery.loadConflicts}>Review retained copies</button>}
     {recovery.conflicts && <div className="mt-2 space-y-3">
-      <p>Choose the copy to continue editing. The other encrypted copies remain on this device; no official record changes.</p>
+      <p>Review a saved copy. The other encrypted copies remain on this device; no official record changes.</p>
       {recovery.conflicts.map((copy, index) => <div key={copy.id} className="border rounded-lg p-3">
         <div className="font-semibold">{copy.label} {index + 1}</div>
         <ul className="max-h-48 overflow-auto break-words my-2">{previewFields(copy.value).map((line, i) => <li key={i}>{line}</li>)}</ul>
@@ -76,7 +76,11 @@ export function InputRecoveryProvider({ children }) {
   }, [actorId]);
   const register = useCallback((id, entry) => {
     entries.current.set(id, entry);
-    return () => { if (entries.current.get(id) === entry) entries.current.delete(id); };
+    if (pending.current) setDialog(old => old ? [...old] : old);
+    return () => {
+      if (entries.current.get(id) === entry) entries.current.delete(id);
+      if (pending.current) setDialog(old => old ? [...old] : old);
+    };
     // Re-register surviving editors for the new account after old entries clear.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [actorId]);
@@ -147,6 +151,8 @@ export function InputRecoveryProvider({ children }) {
     pending.current?.resolve(false); pending.current = null; setDialog(null); setError(null);
     priorFocus.current?.focus?.();
   };
+  const submissionAvailable = (entryId) => dirtyEntries(entryId).every(entry => entry.canSubmit?.() !== false);
+  const unavailableSubmission = "Submitting is not available in the current context. Save private input or stay to review it.";
   const choose = async (choice) => {
     const continuation = pending.current;
     const currentGeneration = generation.current;
@@ -154,13 +160,18 @@ export function InputRecoveryProvider({ children }) {
     if (!continuation || busy) return;
     setBusy(true); setError(null);
     try {
+      if (choice === "submit" && !submissionAvailable(continuation.entryId)) throw new Error(unavailableSubmission);
       for (const entry of dirtyEntries(continuation.entryId)) {
         if (!isCurrent()) return;
         if (choice === "save") await entry.flush();
         if (choice === "delete") await entry.discard();
-        if (choice === "submit" && await entry.submit() !== true) throw new Error("Finish the required validation or confirmation before submitting. Your input remains here.");
+        if (choice === "submit") {
+          if (entry.canSubmit?.() === false) throw new Error(unavailableSubmission);
+          if (await entry.submit() !== true) throw new Error("Finish the required validation or confirmation before submitting. Your input remains here.");
+        }
       }
       if (!isCurrent()) return;
+      if (choice === "submit" && !submissionAvailable(continuation.entryId)) throw new Error(unavailableSubmission);
       const previousBypass = bypass.current;
       // A local close cannot grant permission to leave other editors.
       if (continuation.entryId === undefined) bypass.current = true;
@@ -188,12 +199,12 @@ export function InputRecoveryProvider({ children }) {
           else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
         }
       }}>
-        <h2 id="leave-draft-title" className="text-lg font-semibold">Keep your unfinished work</h2>
-        <p id="leave-draft-description" className="mt-2 text-sm text-equine-inkMuted">{dialog.join(", ")} has unfinished changes. Saving a private draft does not submit or send anything.</p>
+        <h2 id="leave-draft-title" className="text-lg font-semibold">Keep your input</h2>
+        <p id="leave-draft-description" className="mt-2 text-sm text-equine-inkMuted">{dialog.join(", ")} has input to preserve. Saving a private draft does not submit or send anything.</p>
         {error && <p role="alert" className="mt-3 text-sm text-equine-clay">{error}</p>}
         <div className="mt-4 flex flex-wrap gap-2">
           <button disabled={busy} className="btn-primary" onClick={() => choose("save")}>Save draft</button>
-          <button disabled={busy} className="btn-secondary" onClick={() => choose("submit")}>Submit changes</button>
+          <button disabled={busy || !submissionAvailable(pending.current?.entryId)} className="btn-secondary" onClick={() => choose("submit")}>Submit changes</button>
           <button disabled={busy} className="btn-secondary" onClick={() => choose("delete")}>Delete draft</button>
           <button disabled={busy} className="btn-secondary" onClick={stay}>Stay</button>
         </div>

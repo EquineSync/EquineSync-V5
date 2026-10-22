@@ -1,14 +1,14 @@
 import React from "react";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
-import { Check, UtensilsCrossed, Clock, AlertTriangle, CheckCircle2 } from "lucide-react";
-import { fmtTime, fmtQuantity } from "../lib/api";
+import { Check, X, UtensilsCrossed, Clock, CheckCircle2 } from "lucide-react";
+import { fmtTime } from "../lib/api";
 import { useEngineTasksToday, horseLabel, bucketByTimeOfDay } from "../lib/engineTasks";
+import FeedTaskInstructions from "../components/FeedTaskInstructions";
+import useFeedInstructionReview from "../hooks/useFeedInstructionReview";
 
 const FeedRow = ({ task, horses, onComplete, onSkip, syncState }) => {
   const done = task.status === "completed" || task.status === "skipped";
-  const payload = task.payload || {};
-  const detail = [payload.feed_type, payload.amount && fmtQuantity(payload.amount, payload.unit)]
-    .filter(Boolean).join(" · ");
+  const feedReview = useFeedInstructionReview(task);
 
   return (
     <div data-testid={`feed-row-${task.id}`} className="py-3 hairline">
@@ -20,7 +20,7 @@ const FeedRow = ({ task, horses, onComplete, onSkip, syncState }) => {
         <div className="flex-1 min-w-0">
           <div className="text-[14px] text-equine-ink truncate">{horseLabel(task, horses)}</div>
           <div className="text-[12px] text-equine-inkMuted truncate">
-            {task.title}{detail && ` — ${detail}`}
+            {task.title}
           </div>
         </div>
         {syncState && (
@@ -29,7 +29,10 @@ const FeedRow = ({ task, horses, onComplete, onSkip, syncState }) => {
           }`} />
         )}
         {done ? (
-          <CheckCircle2 className="w-5 h-5 text-equine-sage flex-shrink-0" />
+          <span className={`inline-flex items-center gap-1.5 flex-shrink-0 text-[11px] ${task.status === "skipped" ? "text-equine-inkMuted" : "text-equine-sage"}`}>
+            {task.status === "skipped" ? <X aria-hidden="true" className="w-5 h-5" /> : <CheckCircle2 aria-hidden="true" className="w-5 h-5" />}
+            <span>{task.status === "skipped" ? "Not completed" : "Recorded complete"}</span>
+          </span>
         ) : (
           <div className="flex items-center gap-1.5 flex-shrink-0">
             <button
@@ -42,7 +45,8 @@ const FeedRow = ({ task, horses, onComplete, onSkip, syncState }) => {
             </button>
             <button
               data-testid={`feed-complete-${task.id}`}
-              onClick={() => onComplete(task)}
+              disabled={!feedReview.ready}
+              onClick={() => { if(feedReview.capture()())onComplete(task); }}
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-equine-navy text-white text-[12px] hover:bg-equine-navyLift active:scale-95 transition-all"
             >
               <Check className="w-3.5 h-3.5" strokeWidth={2.5} /> Mark
@@ -50,11 +54,7 @@ const FeedRow = ({ task, horses, onComplete, onSkip, syncState }) => {
           </div>
         )}
       </div>
-      {payload.supplements?.length > 0 && (
-        <div className="ml-9 mt-1.5 text-[11.5px] text-equine-amber inline-flex items-center gap-1.5">
-          <AlertTriangle className="w-3 h-3" /> {payload.supplements.join(", ")}
-        </div>
-      )}
+      <FeedTaskInstructions task={task} horses={horses} onReviewChange={feedReview.update}/>
     </div>
   );
 };
@@ -63,7 +63,9 @@ export default function Feed() {
   const { tasks, horses, loading, complete, skip, syncStateForTask } =
     useEngineTasksToday(["feed"]);
   const buckets = bucketByTimeOfDay(tasks);
-  const done = tasks.filter((t) => t.status === "completed" || t.status === "skipped").length;
+  // Returned status is a record, not proof of the amount fed or a full outcome.
+  const recordedComplete = tasks.filter((t) => t.status === "completed").length;
+  const notCompleted = tasks.filter((t) => t.status === "skipped").length;
 
   const groups = [
     { key: "morning", label: "Morning", items: buckets.morning },
@@ -78,8 +80,8 @@ export default function Feed() {
         title="Today's Feeding"
         subtitle="Every meal flows through the unified care engine. Tap to sign off — completions sync to each horse's timeline."
         action={
-          <StatusPill tone={done === tasks.length && tasks.length ? "success" : "info"}>
-            {done} of {tasks.length} completed
+          <StatusPill tone={recordedComplete === tasks.length && tasks.length ? "success" : "info"}>
+            {recordedComplete} recorded complete · {notCompleted} not completed · {tasks.length} {tasks.length === 1 ? "task" : "tasks"}
           </StatusPill>
         }
       />

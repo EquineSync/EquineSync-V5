@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 import { Logo } from "../components/Logo";
@@ -23,25 +23,49 @@ export default function ResetPassword() {
   const token = params.get("token");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
-  const [status, setStatus] = useState("form"); // form | success | error
+  const [status, setStatus] = useState("form"); // form | success | error | unknown
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const dispatching = useRef(null);
+  const currentToken = useRef(token);
+  currentToken.current = token;
+  useEffect(() => {
+    dispatching.current = null;
+    setSubmitting(false); setStatus("form"); setError("");
+  }, [token]);
 
   const submit = async (e) => {
     e.preventDefault();
+    if (dispatching.current?.token === token) return;
     setError("");
     if (!token) { setError("This reset link is missing its token."); return; }
     if (password.length < 8) { setError("Password must be at least 8 characters."); return; }
     if (password !== confirm) { setError("Passwords don't match."); return; }
+    const attempt = { token };
+    dispatching.current = attempt;
+    const current = () => currentToken.current === token && dispatching.current === attempt;
     setSubmitting(true);
     try {
-      await api.post("/auth/reset-password", { token, new_password: password });
+      const { data } = await api.post("/auth/reset-password", { token, new_password: password });
+      if (!current()) return;
+      if (data?.ok !== true) throw new Error("Reset result unconfirmed");
       setStatus("success");
     } catch (err) {
-      setError(err?.response?.data?.detail || "This reset link is invalid or has expired.");
-      setStatus("error");
+      if (!current()) return;
+      const responseStatus = err?.response?.status;
+      if (responseStatus === 400 || responseStatus === 422 || responseStatus === 429) {
+        const detail = err?.response?.data?.detail;
+        setError(responseStatus === 429 ? "Too many reset attempts. Wait a moment, then try again."
+          : typeof detail === "string" ? detail : "Review this reset link and password before continuing.");
+        setStatus("error");
+        setSubmitting(false);
+        dispatching.current = null;
+      } else {
+        setError("The result could not be confirmed. Try signing in with your new password before requesting another reset link. Do not submit this reset again.");
+        setStatus("unknown");
+      }
     } finally {
-      setSubmitting(false);
+      if (current()) setSubmitting(false);
     }
   };
 
@@ -109,7 +133,7 @@ export default function ResetPassword() {
                 )}
 
                 <button
-                  type="submit" disabled={submitting} data-testid="reset-submit"
+                  type="submit" disabled={submitting || status === "unknown"} data-testid="reset-submit"
                   className="w-full rounded-full py-3 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-opacity hover:opacity-90 disabled:opacity-60"
                   style={{ background: C.lilac, color: C.graphite }}
                 >

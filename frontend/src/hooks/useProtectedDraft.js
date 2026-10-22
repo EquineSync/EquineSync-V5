@@ -3,11 +3,12 @@ import { api, activeBarn } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { useInputRecovery } from "../context/InputRecoveryContext";
 import { ProtectedDraftSession, recoveryError } from "../lib/protectedDraftJournal";
+import { createParticipantPreparation, inspectParticipantPreparation, admitParticipantDispatch, bindParticipantCompletion } from "../lib/participantReplyDispatch";
 import { registerRecoveryLifecycle } from "../lib/recoveryLifecycle";
 
 // value contains only the adapter's registered raw fields. onSubmit must
 // return true only after its own validation/confirmation and known outcome.
-export default function useProtectedDraft({ adapter, subjectId = null, recordId = null, sourceVersion = null, resetToken = 0, enabled = true, value, onRestore, onSubmit, label = "This form", dirty: dirtyOverride, onDiscard, onLock }) {
+export default function useProtectedDraft({ adapter, subjectId = null, recordId = null, sourceVersion = null, resetToken = 0, enabled = true, reviewCompletion = false, value, onRestore, onSubmit, canSubmit = true, label = "This form", dirty: dirtyOverride, onDiscard, onLock }) {
   const auth = useAuth();
   const user = auth?.user;
   const context = useInputRecovery();
@@ -15,19 +16,26 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   if (!registrationId.current) registrationId.current = `draft-hook-${Math.random().toString(36).slice(2)}`;
   const session = useRef(null);
   const opened = useRef(null);
-  const callbacks = useRef({ value, onRestore, onSubmit, onDiscard, dirtyOverride, onLock });
-  callbacks.current = { value, onRestore, onSubmit, onDiscard, dirtyOverride, onLock };
+  const callbacks = useRef({ value, onRestore, onSubmit, canSubmit, onDiscard, dirtyOverride, onLock });
+  callbacks.current = { value, onRestore, onSubmit, canSubmit, onDiscard, dirtyOverride, onLock };
   const baseline = useRef(JSON.stringify(value));
   const lastWritten = useRef(null);
+  const participantHandoff = useRef(null);
   const dirty = useRef(false);
   const [state, setState] = useState({ status: "inactive", error: null, restored: false, ready: false });
   const [conflicts, setConflicts] = useState(null);
   const userId = user?.id || null;
   const barnId = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id || null;
-  const identity = JSON.stringify([userId, barnId, adapter, subjectId, recordId, sourceVersion, enabled, resetToken]);
+  const identity = JSON.stringify([userId, barnId, adapter, subjectId, recordId, sourceVersion, enabled, resetToken, reviewCompletion]);
   const update = useCallback((next) => {
     if (session.current?.completed) { dirty.current = false; return Promise.resolve(false); }
     const serialized = JSON.stringify(next);
+    if (participantHandoff.current) {
+      // The component adopts this already-preserved immutable preparation
+      // after its await. Intermediate renders must not mirror its old form.
+      if (serialized === participantHandoff.current) { lastWritten.current = serialized; participantHandoff.current = null; }
+      return Promise.resolve(false);
+    }
     dirty.current = callbacks.current.dirtyOverride === undefined ? serialized !== baseline.current : Boolean(callbacks.current.dirtyOverride);
     const current = session.current;
     if (!dirty.current || serialized === lastWritten.current || opened.current !== current || !current?.key || current.locked || current.conflicted) return Promise.resolve(false);
@@ -37,17 +45,18 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   useEffect(() => {
     let alive = true;
     baseline.current = JSON.stringify(callbacks.current.value);
-    dirty.current = false; lastWritten.current = null; opened.current = null;
+    dirty.current = false; lastWritten.current = null; opened.current = null; participantHandoff.current = null;
     setConflicts(null);
     if (!enabled) { setState({ status: "inactive", error: null, restored: false, ready: false }); return undefined; }
     if (!adapter || !userId) { setState({ status: "unavailable", error: "Private recovery is not available for this form in the current session.", restored: false, ready: false }); return undefined; }
     const current = new ProtectedDraftSession({ api, onState: (change) => {
-      if (alive && change.status === "locked") { setConflicts(null); callbacks.current.onLock?.(); }
+      if (alive && change.status === "locked") { participantHandoff.current = null; setConflicts(null); callbacks.current.onLock?.(); }
       if (alive) setState((old) => ({ ...old, ...change, ready: opened.current === current && !["preparing", "unavailable", "error", "conflict", "locked", "completed"].includes(change.status) }));
     } });
     session.current = current;
     setState({ status: "preparing", error: null, restored: false, ready: false });
     const removeLifecycle = registerRecoveryLifecycle({ seal: async () => {
+      participantHandoff.current = null;
       const sealing = current.seal();
       if (alive) setConflicts(null);
       callbacks.current.onLock?.();
@@ -59,9 +68,9 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
       if (alive && opened.current === current && current.key && !current.locked && !current.completed) current.retryMirror().catch(() => {});
     };
     window.addEventListener("online", reconnect);
-    current.open({ adapter, subject_id: subjectId, record_id: recordId, source_version: sourceVersion }, userId, barnId).then((result) => {
+    current.open({ adapter, subject_id: subjectId, record_id: recordId, source_version: sourceVersion }, userId, barnId, { reviewCompletion }).then((result) => {
       if (!alive || current.locked || current.sealing || !result || result.conflict || result.completed) return;
-      setState((old) => ({ ...old, retainedCopies: Boolean(result.retainedCopies) }));
+      setState((old) => ({ ...old, retainedCopies: Boolean(result.retainedCopies), ...(reviewCompletion ? { completionReviewed: result.completionReviewed === true } : {}) }));
       if (result.restored) {
         if (callbacks.current.dirtyOverride === true || (callbacks.current.dirtyOverride === undefined && JSON.stringify(callbacks.current.value) !== baseline.current)) {
           current.conflicted = true; current.state("conflict", "New input and an existing private draft both exist. Keep this page open while resolving them."); return;
@@ -83,7 +92,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
       current.seal();
       if (alive) setState({ status: error?.response?.status === 409 ? "conflict" : "unavailable", error: recoveryError(error), restored: false, ready: false });
     });
-    return () => { alive = false; window.removeEventListener("online", reconnect); removeLifecycle(); current.seal(); if (session.current === current) session.current = null; };
+    return () => { alive = false; participantHandoff.current = null; window.removeEventListener("online", reconnect); removeLifecycle(); current.seal(); if (session.current === current) session.current = null; };
     // Identity is deliberately primitive: callback/options changes cannot
     // reopen a key or reset a user's draft mid-edit.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -94,15 +103,42 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
     if (!session.current || opened.current !== session.current) throw new Error("Private recovery is still preparing or unavailable. Stay here to keep your input.");
     return session.current.flush();
   }, [update]);
-  const preserve = useCallback(async (next) => {
+  const preserve = useCallback(async (next, { accountAcknowledgement = false, participantPreparation = false } = {}) => {
     const current = session.current;
     if (opened.current !== current || !current?.key || current.locked || current.sealing || current.conflicted) throw new Error("Private recovery is unavailable. Keep this page open; the action has not been submitted.");
     dirty.current = true;
+    if (participantPreparation) {
+      if (adapter !== "participant_reply") throw new Error("This preparation is not registered for this form.");
+      participantHandoff.current = JSON.stringify(next);
+      await current.synchronize();
+    }
     await current.write(next);
+    if (participantPreparation) {
+      lastWritten.current = JSON.stringify(next);
+      await createParticipantPreparation(current,next);
+    }
     await current.flush();
+    if (accountAcknowledgement) {
+      // Consequential online callers may require the exact private reference
+      // acknowledged before their domain command can change its source.
+      await current.synchronize();
+      if (session.current !== current || opened.current !== current || !current.key || current.locked || current.sealing || current.conflicted || !current.record?.acknowledged || JSON.stringify(current.latest) !== JSON.stringify(next)) {
+        throw new Error("Private account preservation was not confirmed. Keep this draft; the action has not been submitted.");
+      }
+    }
     lastWritten.current = JSON.stringify(next);
     return true;
-  }, []);
+  }, [adapter]);
+  const inspectPreparedReply = useCallback(async value => {
+    const current = session.current;
+    if (adapter !== "participant_reply" || opened.current !== current) throw new Error("The reply preparation is unavailable.");
+    return inspectParticipantPreparation(current,value);
+  }, [adapter]);
+  const dispatchPreparedReply = useCallback(async (value,isCurrent) => {
+    const current = session.current;
+    if (adapter !== "participant_reply" || opened.current !== current) throw new Error("The reply preparation is unavailable.");
+    return admitParticipantDispatch(current,value,() => session.current === current && opened.current === current && isCurrent());
+  }, [adapter]);
   const discard = useCallback(async () => {
     if (session.current && !session.current.conflicted && opened.current !== session.current) throw new Error("Private recovery is still preparing. Stay here until retained copies have been checked.");
     if (callbacks.current.value?.pendingApply || callbacks.current.value?.pendingSave || callbacks.current.value?.pendingCreate || callbacks.current.value?.pendingConfirmation || callbacks.current.value?.sendAttempt || Object.keys(callbacks.current.value?.attempts || {}).length || callbacks.current.value?.submission?.state === "unknown") throw new Error("A submitted action has an unresolved outcome. Reconcile it before deleting this draft.");
@@ -110,17 +146,24 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
     await session.current.discard(); dirty.current = false;
     callbacks.current.onDiscard?.(); return true;
   }, []);
-  const complete = useCallback(async () => {
+  const complete = useCallback(async ({ participantPreparation } = {}) => {
     dirty.current = false;
-    try { return await session.current?.complete(); }
+    try {
+      if (participantPreparation) {
+        if (adapter !== "participant_reply") throw new Error("This completion is not registered for this form.");
+        await bindParticipantCompletion(session.current,participantPreparation);
+      }
+      return await session.current?.complete();
+    }
     catch { setState((old) => ({ ...old, status: "error", error: "The action completed, but private draft cleanup needs attention. Do not submit it again." })); return false; }
-    finally { if (session.current) session.current.completed = true; dirty.current = false; }
-  }, []);
+    finally { participantHandoff.current = null; if (session.current) session.current.completed = true; dirty.current = false; }
+  }, [adapter]);
   useEffect(() => {
     if (!context || !enabled) return undefined;
     return context.register(registrationId.current, { label, dirty: () => dirty.current,
-      flush, discard, submit: () => callbacks.current.onSubmit?.() });
-  }, [context, enabled, label, flush, discard]);
+      flush, discard, submit: () => callbacks.current.onSubmit?.(),
+      canSubmit: () => typeof callbacks.current.canSubmit === "function" ? callbacks.current.canSubmit() !== false : callbacks.current.canSubmit !== false });
+  }, [context, enabled, label, flush, discard, canSubmit]);
   const guardLeave = useCallback((action) => context?.requestLeave ? context.requestLeave(action) : action(), [context]);
   const guardLocalLeave = useCallback((action) => context?.requestLeave ? context.requestLeave(action, registrationId.current) : action(), [context]);
   const loadConflicts = useCallback(async () => {
@@ -142,5 +185,5 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
       setConflicts(null); setState((old) => ({ ...old, restored: true, ready: true, retainedCopies: true }));
     } catch (error) { if (available()) setState((old) => ({ ...old, error: error.message || "The retained copy could not be selected." })); }
   }, []);
-  return { ...state, update, preserve, flush, discard, complete, guardLeave, guardLocalLeave, conflicts, loadConflicts, chooseConflict, dirty: dirty.current };
+  return { ...state, update, preserve, flush, discard, complete, guardLeave, guardLocalLeave, inspectPreparedReply, dispatchPreparedReply, conflicts, loadConflicts, chooseConflict, dirty: dirty.current };
 }

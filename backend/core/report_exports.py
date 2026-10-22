@@ -33,6 +33,7 @@ import io
 import json
 import re
 import zipfile
+import textwrap
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -83,6 +84,7 @@ class Sheet:
     rows: List[List[Any]]
     source_key: Optional[str] = None
     collection: Optional[str] = None
+    is_context: bool = False
 
 
 FAMILIES: Dict[str, Family] = {
@@ -184,7 +186,17 @@ def family_view(fam: Family) -> Dict[str, Any]:
 
 # --- records → table ------------------------------------------------------------------------
 
+def sanitize_value(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {str(k): sanitize_value(v) for k, v in value.items()
+                if str(k) not in INTERNAL_KEYS and not SECRET_KEY_PATTERN.search(str(k))}
+    if isinstance(value, (list, tuple)):
+        return [sanitize_value(v) for v in value]
+    return value
+
+
 def _cell(value: Any) -> Any:
+    value = sanitize_value(value)
     if value is None:
         return ""
     if isinstance(value, bool):
@@ -227,6 +239,20 @@ def sheet_from_records(title: str, records: Iterable[Dict[str, Any]], preferred:
     columns = [c for c in preferred if c in seen] + sorted(k for k in seen if k not in preferred)
     rows = [[_cell(row.get(c)) for c in columns] for row in flat]
     return Sheet(title=title, columns=columns, rows=rows, source_key=source_key, collection=collection)
+
+
+def context_lines(context: Dict[str, Any]) -> List[str]:
+    lines = ["Report selection and coverage (" + context["version"] + ")",
+             "Effective criteria: " + json.dumps(context["criteria"], sort_keys=True, ensure_ascii=True),
+             "Requested criteria: " + json.dumps(context["requested_criteria"], sort_keys=True, ensure_ascii=True),
+             "Read window UTC: " + context["read_started_at_utc"] + " to " + context["read_completed_at_utc"],
+             "Generated UTC: " + context["generated_at_utc"],
+             "As of: " + context["as_of"], context["timezone_basis"],
+             "Coverage: " + context["coverage_state"], "Totals: " + context["totals_basis"],
+             "Skipped sources: " + (", ".join(context["skipped_sources"]) or "None"),
+             context["pdf_cell_text"]]
+    lines.extend(json.dumps(source, sort_keys=True, ensure_ascii=True) for source in context["sources"])
+    return lines
 
 
 # --- XLSX (SpreadsheetML, standard library only) ---------------------------------------------
@@ -286,8 +312,10 @@ def _sheet_xml(sheet: Sheet) -> str:
             elif value in (None, ""):
                 continue
             else:
-                cells.append(f'<c r="{ref}" t="inlineStr"><is><t xml:space="preserve">{_xml_text(value)}</t></is></c>')
-        out.append(f'<row r="{r_index}">{"".join(cells)}</row>')
+                alignment = ' s="2"' if sheet.is_context else ''
+                cells.append(f'<c r="{ref}"{alignment} t="inlineStr"><is><t xml:space="preserve">{_xml_text(value)}</t></is></c>')
+        height = ' ht="60" customHeight="1"' if sheet.is_context else ''
+        out.append(f'<row r="{r_index}"{height}>{"".join(cells)}</row>')
     out.append("</sheetData></worksheet>")
     return "".join(out)
 
@@ -328,20 +356,25 @@ _STYLES = (
     '<fill><patternFill patternType="gray125"/></fill></fills>'
     '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
     '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
-    '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
-    '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs>'
+    '<cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+    '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
+    '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment wrapText="1" vertical="top"/></xf></cellXfs>'
     '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
     '</styleSheet>'
 )
 
 
 def write_xlsx(sheets: Sequence[Sheet], *, title: str = "EquineSync report",
-               generated_at: Optional[datetime] = None) -> bytes:
+               generated_at: Optional[datetime] = None, context: Optional[Dict[str, Any]] = None) -> bytes:
     """A complete ``.xlsx`` package. Every sheet gets a bold header row and
     column widths; strings are inline (no shared-string table), numbers
     are numeric cells."""
     if not sheets:
         sheets = [Sheet("Report", ["note"], [["No rows"]])]
+    if context is not None:
+        sheets = list(sheets) + [Sheet("Report context", ["Selection and coverage"],
+            [[part] for line in context_lines(context) for part in textwrap.wrap(line, width=120,
+                replace_whitespace=False, drop_whitespace=False, break_on_hyphens=False)], is_context=True)]
     stamp = (generated_at or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     used: set = set()
     names = [_sheet_title(s.title, i + 1, used) for i, s in enumerate(sheets)]
@@ -424,7 +457,8 @@ def _fit(text: str, width: float, size: float, measure) -> str:
 
 
 def write_pdf(title: str, sheets: Sequence[Sheet], *, subtitle: str = "",
-              generated_at: Optional[datetime] = None, barn_name: str = "") -> bytes:
+              generated_at: Optional[datetime] = None, barn_name: str = "",
+              context: Optional[Dict[str, Any]] = None) -> bytes:
     """A landscape PDF: title block, then each sheet as a section with a
     bold header row and one line per record, cells truncated to their
     column with an ellipsis, page numbers in the footer."""
@@ -448,6 +482,10 @@ def write_pdf(title: str, sheets: Sequence[Sheet], *, subtitle: str = "",
         footer(page, state["n"])
         state["page"] = page
         state["y"] = MARGIN
+        if context is not None:
+            brief = "Coverage: " + context["coverage_state"] + "; business counts exclude report context."
+            page.insert_text((MARGIN, state["y"] + 8), brief, fontsize=7, fontname=FONT)
+            state["y"] += 14
         return page
 
     def ensure(height: float):
@@ -461,6 +499,20 @@ def write_pdf(title: str, sheets: Sequence[Sheet], *, subtitle: str = "",
     page.insert_text((MARGIN, state["y"] + 9), _fit(meta, usable, 9, measure), fontsize=9, fontname=FONT,
                      color=(0.3, 0.3, 0.3))
     state["y"] += 18
+
+    if context is not None:
+        for line in context_lines(context):
+            # Full selection criteria wrap, unlike ordinary shortened data cells.
+            remaining = line
+            while remaining:
+                end = len(remaining)
+                while end > 1 and measure(remaining[:end], BODY_SIZE) > usable:
+                    end -= 1
+                ensure(LINE_H)
+                state["page"].insert_text((MARGIN, state["y"] + 8), remaining[:end], fontsize=BODY_SIZE, fontname=FONT)
+                state["y"] += LINE_H
+                remaining = remaining[end:]
+        state["y"] += LINE_H
 
     for sheet in sheets:
         ensure(LINE_H * 4)
@@ -519,7 +571,8 @@ def write_pdf(title: str, sheets: Sequence[Sheet], *, subtitle: str = "",
 # --- manifest -------------------------------------------------------------------------------------
 
 def manifest(name: str, sheets: Sequence[Sheet], *, family: Optional[str] = None,
-             generated_at: Optional[datetime] = None, filters: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+             generated_at: Optional[datetime] = None, filters: Optional[Dict[str, Any]] = None,
+             context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """The JSON form of the same table set: the manifest download that the
     founder kept alongside the two binary formats."""
     stamp = (generated_at or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
@@ -529,7 +582,8 @@ def manifest(name: str, sheets: Sequence[Sheet], *, family: Optional[str] = None
         "status": "export_manifest_ready",
         "format": FORMAT_MANIFEST,
         "generated_at": stamp,
-        "filters": filters or {},
+        "filters": context["criteria"]["visible"] if context is not None else filters or {},
+        **({"context": context} if context is not None else {}),
         "sections": [
             {"title": s.title, "source_key": s.source_key, "collection": s.collection, "columns": s.columns,
              "row_count": len(s.rows), "rows": [dict(zip(s.columns, r)) for r in s.rows]}
