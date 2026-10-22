@@ -72,10 +72,12 @@ def test_admin_horse_directory_has_mobile_cards_and_keeps_desktop_table():
 
 
 def test_owner_surface_source_does_not_render_private_ledger_terms():
-    src = _without_comments(_read("frontend/src/pages/OwnerCareLedger.jsx")).lower()
+    from core.source_boundary_checks import own_request_note_is_bounded
+    original = _without_comments(_read("frontend/src/pages/OwnerCareLedger.jsx"))
+    assert own_request_note_is_bounded(original)  # FD-28: only the returned own-request note
+    src = original.lower()
     forbidden = [
         "source_check_id",
-        "staff_note",
         "staff notes",
         "raw check",
         "audit_log",

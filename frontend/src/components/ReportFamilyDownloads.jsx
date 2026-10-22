@@ -21,6 +21,8 @@ function DownloadWorkspace() {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(null);
   const [reload, setReload] = useState(0);
+  const [status, setStatus] = useState("");
+  const [category, setCategory] = useState("");
   const gate = useRef(false);
   const { user, capture, requestConfig, locked } = useOperationalContext(() => {
     setFamilies(null); setMessage(""); setError("");
@@ -46,7 +48,8 @@ function DownloadWorkspace() {
     if (!current()) return;
     gate.current = true; setBusy(`${family.key}:${format}`); setError(""); setMessage("");
     try {
-      const response = await api.post(`/reports/families/${family.key}/export`, { format },
+      const filters = { ...(status.trim() ? { status: status.trim() } : {}), ...(category.trim() ? { category: category.trim() } : {}) };
+      const response = await api.post(`/reports/families/${family.key}/export`, { format, ...(Object.keys(filters).length ? { filters } : {}) },
         { ...requestConfig, ...(format === "manifest" ? {} : { responseType: "blob" }) });
       if (!current()) return;
       const content = format === "manifest" ? JSON.stringify(response.data, null, 2) : response.data;
@@ -58,7 +61,8 @@ function DownloadWorkspace() {
         link.click();
       } finally { URL.revokeObjectURL(url); }
       const skipped = format === "manifest" ? response.data?.skipped_sources : response.headers?.["x-equinesync-skipped-sources"];
-      setMessage(`${family.label} download prepared.${skipped?.length ? " Sources you cannot access were omitted." : ""}`);
+      const coverage = format === "manifest" ? response.data?.context?.coverage_state : response.headers?.["x-equinesync-coverage"];
+      setMessage(`${family.label} download prepared.${coverage === "partial_due_to_source_cap" ? " This is a partial report, limited to 2,000 matching records per source. Use filters for a more specific selection." : " Review the file context for selection and coverage."}${skipped?.length ? " Sources you cannot access were omitted." : ""}`);
     } catch {
       if (current()) setError("The report could not be downloaded. Check your current access and try again.");
     } finally {
@@ -71,6 +75,10 @@ function DownloadWorkspace() {
     <p className="mt-2 text-sm text-equine-inkMuted">Download records for the current facility. Each file includes only sources your account can read.</p>
     {locked ? <p role="status" className="mt-3">Report downloads are locked. Reopen after signing in.</p>
       : <>
+        <p>Use a status or category to narrow the records in your file.</p>
+        <label>Status <input value={status} maxLength={120} disabled={Boolean(busy)} onChange={(event) => setStatus(event.target.value)} /></label>
+        <label>Category <input value={category} maxLength={120} disabled={Boolean(busy)} onChange={(event) => setCategory(event.target.value)} /></label>
+        <button type="button" disabled={Boolean(busy)} onClick={() => { setStatus(""); setCategory(""); }}>Clear report filters</button>
         <button type="button" className="btn-secondary mt-3" disabled={Boolean(busy)} onClick={() => setReload((value) => value + 1)}>Refresh report downloads</button>
         {error && <p role="alert" className="mt-3">{error}</p>}
         {message && <p role="status" className="mt-3">{message}</p>}

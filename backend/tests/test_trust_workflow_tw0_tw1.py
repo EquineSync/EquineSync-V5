@@ -168,7 +168,7 @@ def test_high_risk_frontend_copy_uses_status_aware_language():
     for required_phrase in [
         "Choose a linked horse to view the care information currently available to your account.",
         "View current care instructions and the recorded care status for your horse.",
-        "provider-required until approved document workflows and signature status are connected",
+        "Legal signature sending is unavailable here.",
         "stay hidden until your facility shares them",
         "View the lesson times currently linked to your rider profile.",
         "Media records are provider-required",
@@ -220,3 +220,16 @@ def test_current_routes_and_navigation_have_tw1_surfaces_to_guard_later_gates():
 
     assert 'serviceProvider: "/dashboard/service-provider"' in landing
     assert 'export const SERVICE_PROVIDER_ROLES = ["service_provider", "veterinarian", "farrier"];' in landing
+
+
+def test_personal_document_guidance_preserves_status_only_signature_boundary():
+    personal = _read(FRONTEND / "features/dashboards/PersonalDashboard.jsx")
+    documents = _read(FRONTEND / "pages/OwnerDocuments.jsx")
+    assert "recorded status shared with you" in personal
+    assert "Legal signature sending is unavailable here." in personal
+    assert "live_signing_enabled" in documents
+    assert 'liveSigningEnabled ? "Provider enabled" : "Status only"' in documents
+    assert "enabled by the barn" not in personal and "enabled by the barn" not in documents
+    assert "Legal signature sending and provider links are unavailable here." in documents
+    for unsupported in ["signatures are live", "uploads are ready", "sign any document now"]:
+        assert unsupported not in personal.lower()
