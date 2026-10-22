@@ -2533,7 +2533,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 return {"key": key, "label": label, "status": "not_recorded",
                         "message": "Nothing recorded yet."}
             return {"key": key, "label": label, "status": "up_to_date",
-                    "message": "Up to date."}
+                    "message": "Details recorded."}
         cards = [
             _card("identity",        "Identity",         visible_sections["identity"]),
             _card("feeding",         "Feeding",          visible_sections["feeding"]),

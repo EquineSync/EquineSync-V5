@@ -1,5 +1,5 @@
 import React from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
@@ -26,10 +26,43 @@ function open(role) {
   </MemoryRouter>);
 }
 
+const realSetTimeout = window.setTimeout;
+
 beforeEach(() => {
+  jest.useFakeTimers("modern");
   jest.clearAllMocks();
   api.get.mockRejectedValue(new Error("Entity search unavailable"));
 });
+
+afterEach(() => {
+  try {
+    cleanup();
+    // Flush React act bookkeeping microtasks without running pending timers.
+    jest.runAllTicks();
+    // Check after unmounting Sidebar's interval; do not hide leaks by clearing timers.
+    expect(jest.getTimerCount()).toBe(0);
+  } finally {
+    jest.useRealTimers();
+    expect(window.setTimeout).toBe(realSetTimeout);
+  }
+});
+
+const searchRequests = () => api.get.mock.calls.filter(([path]) =>
+  ["/horses", "/owners", "/riders"].includes(path));
+
+async function searchSetupWithRejectedEntities() {
+  fireEvent.change(screen.getByTestId("global-search"), { target: { value: "Setup" } });
+  await act(async () => { jest.advanceTimersByTime(179); });
+  expect(searchRequests()).toEqual([]);
+  expect(screen.queryByTestId("global-search-unavailable")).not.toBeInTheDocument();
+
+  // Async act settles the real mocked rejections and Promise.allSettled state update.
+  await act(async () => { jest.advanceTimersByTime(1); });
+  expect(screen.getByTestId("global-search-unavailable")).toHaveTextContent(
+    "Some records could not be searched. Try again for missing records.");
+  expect(searchRequests()).toEqual([["/horses"], ["/owners"], ["/riders"]]);
+}
+
 
 test("a completed manager can open Setup from the real sidebar and page search without resetting setup", async () => {
   open("barn_manager");
@@ -40,8 +73,7 @@ test("a completed manager can open Setup from the real sidebar and page search w
   expect(screen.getByTestId("location")).toHaveTextContent("/setup/facility");
   fireEvent.click(screen.getByRole("link", { name: "Dashboard", exact: true }));
   expect(screen.getByTestId("location")).toHaveTextContent("/dashboard/manager");
-  fireEvent.change(screen.getByTestId("global-search"), { target: { value: "Setup" } });
-  await screen.findByTestId("global-search-unavailable");
+  await searchSetupWithRejectedEntities();
   fireEvent.click(screen.getByRole("button", { name: /^Setup Open workspace page Page$/ }));
   expect(screen.getByTestId("location")).toHaveTextContent("/setup/facility");
   expect(api.post).not.toHaveBeenCalled();
@@ -57,8 +89,7 @@ test.each(["admin", "barn_owner"])("%s retains exactly one existing Setup entry"
 test.each(["trainer", "groom", "working_student", "horse_owner", "parent", "rider", "veterinarian", "farrier", "service_provider", "unknown"])("%s gains no Setup sidebar or search entry", async (role) => {
   open(role);
   expect(screen.queryByRole("link", { name: "Setup", exact: true })).not.toBeInTheDocument();
-  fireEvent.change(screen.getByTestId("global-search"), { target: { value: "Setup" } });
-  await screen.findByTestId("global-search-unavailable");
+  await searchSetupWithRejectedEntities();
   expect(screen.queryByRole("button", { name: /^Setup Open workspace page Page$/ })).not.toBeInTheDocument();
   expect(screen.getByTestId("location")).toHaveTextContent("/dashboard/manager");
   expect(api.post).not.toHaveBeenCalled();

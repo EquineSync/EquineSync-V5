@@ -37,6 +37,19 @@ export const matchesDiscardReceipt = (record, receipt) => Boolean(
   Number.isSafeInteger(receipt.discarded_revision) && receipt.discarded_revision >= receipt.snapshot_revision
 );
 
+// A prepared reply may use only its exact current encrypted input. Another
+// unfinished raw writer remains a separate copy even when visible text matches.
+export const isolatedParticipantRecord = (records, prepared) => {
+  if (!prepared?.draft_id) return false;
+  const raw = records.filter(record => record.draft_id === prepared.draft_id);
+  const matches = raw.filter(record => record.id === prepared.id && record.write_id === prepared.write_id
+    && record.revision === prepared.revision && sameCiphertext(record, prepared));
+  if (matches.length !== 1 || matches[0].completed || matches[0].conflict_archive) return false;
+  const completedIds = new Set(raw.filter(record => record.completed && !record.conflict_archive).map(record => record.record_id));
+  return raw.every(record => record === matches[0] || record.completed || record.acknowledged
+    || record.conflict_archive || completedIds.has(record.id));
+};
+
 // No payload, key, token or signed URL is stored outside the authenticated
 // ciphertext. Resolve writes on transaction completion, never request success.
 export const createDraftJournal = (indexedDB = globalThis.indexedDB) => {
@@ -62,7 +75,7 @@ export const createDraftJournal = (indexedDB = globalThis.indexedDB) => {
   return {
     draftIds: () => transaction("readonly", (store, done) => {
       const req = store.getAll();
-      req.onsuccess = () => done([...new Set(req.result.map((r) => r.draft_id))]);
+      req.onsuccess = () => done([...new Set(req.result.map((r) => r.draft_id || r.control_for_draft_id).filter((id) => typeof id === "string" && id))]);
     }),
     removeDiscarded: (receipt) => transaction("readwrite", (store, done) => {
       let removed = 0;
@@ -113,6 +126,29 @@ export const createDraftJournal = (indexedDB = globalThis.indexedDB) => {
         };
       }
     }),
+    // Participant dispatch controls are encrypted side records in the same
+    // store, not raw input or domain completion receipts. Generic input
+    // archive/discard paths cannot prune their history.
+    participantControls: (draftId) => transaction("readonly", (store, done) => {
+      const req = store.getAll();
+      req.onsuccess = () => done(req.result.filter((r) => r.control_for_draft_id === draftId));
+    }),
+    createParticipantOrigin: (origin, head) => transaction("readwrite", (store, done) => {
+      const req = store.getAll();
+      req.onsuccess = () => {
+        if (req.result.some((r) => r.control_for_draft_id === origin.control_for_draft_id)) { done(false); return; }
+        store.put(origin); store.put(head); done(true);
+      };
+    }),
+    admitParticipantDispatch: (origin, head, dispatch, nextHead, prepared) => transaction("readwrite", (store, done) => {
+      const req = store.getAll();
+      req.onsuccess = () => {
+        const records = req.result.filter((r) => r.control_for_draft_id === origin.control_for_draft_id);
+        const same = (a,b) => a && b && a.id === b.id && a.write_id === b.write_id && a.revision === b.revision && sameCiphertext(a,b);
+        if (!isolatedParticipantRecord(req.result,prepared) || records.length !== 2 || !same(records.find(r => r.id === origin.id),origin) || !same(records.find(r => r.id === head.id),head) || records.some(r => r.id === dispatch.id)) { done(false); return; }
+        store.put(dispatch); store.put(nextHead); done(true);
+      };
+    }),
     remove: (id) => transaction("readwrite", (store) => store.delete(id)),
     finish: (draftId, record) => transaction("readwrite", (store) => store.put({ ...record, id: `${draftId}:completed:${record.write_id}`, draft_id: draftId, completed: true, record_id: record.id })),
     removeDraft: (draftId) => transaction("readwrite", (store) => {
@@ -157,7 +193,7 @@ export class ProtectedDraftSession {
     if (!data?.binding || data.binding.draft_id !== data.draft_id || data.binding.schema_version !== 1 || Object.entries(expected).some(([key, value]) => data.binding[key] !== value)) throw new Error("Recovery context was not confirmed.");
   }
   requestConfig(extra = {}) { return { ...extra, _expectedUser: this.expectedUser, _expectedBarn: this.expectedBarn }; }
-  async open(descriptor, expectedUser, expectedBarn) {
+  async open(descriptor, expectedUser, expectedBarn, { reviewCompletion = false } = {}) {
     this.descriptor = descriptor; this.expectedUser = expectedUser; this.expectedBarn = expectedBarn;
     this.state("preparing");
     const { data } = await this.api.post("/recovery-drafts/open", descriptor, this.requestConfig());
@@ -209,7 +245,7 @@ export class ProtectedDraftSession {
       await this.journal.archive(records.filter((record) => record.completed || completedIds.has(record.id)), []);
       this.latest = null; this.record = null; this.retainedCopies = records.some((record) => record.conflict_archive && !record.completed);
       this.state("ready");
-      return { restored: false, retainedCopies: this.retainedCopies };
+      return { restored: false, retainedCopies: this.retainedCopies, ...(reviewCompletion ? { completionReviewed: true } : {}) };
     }
     if (pending.length > 1 || pending.some((r) => r.expected_revision !== this.revision)) {
       this.conflicted = true; this.state("conflict", "Separate private revisions are retained. Resolve the conflict before restoring.");
@@ -381,7 +417,7 @@ export class ProtectedDraftSession {
       if (record.completed || completedIds.has(record.id) || sameCiphertext(record, data.snapshot) || completedReceipts.some((receipt) => sameCiphertext(receipt, record))) continue;
       const value = await decryptDraft(key, this.binding, record);
       if (value?._recovery_completed === true) continue;
-      choices.push({ id: record.id, label: record.conflict_archive ? "Previously retained copy on this device" : "Unfinished copy on this device", value });
+      choices.push({ id: record.id, label: record.conflict_archive ? "Previously retained copy on this device" : "Saved private copy on this device", value });
     }
     if (currentValue && !choices.some((choice) => JSON.stringify(choice.value) === JSON.stringify(currentValue))) choices.push({ id: "current", label: "Current input on this screen", value: JSON.parse(JSON.stringify(currentValue)) });
     this.conflictChoices = { choices, records, revision: data.revision, snapshot: data.snapshot };

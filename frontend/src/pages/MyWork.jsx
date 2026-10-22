@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { AlertTriangle, CalendarDays, CheckCircle2, Clock, ClipboardList, FileText, LogIn, LogOut, PauseCircle, PlayCircle, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { api, fmtDateTime as fmtDateTimeShared } from "../lib/api";
@@ -101,6 +102,10 @@ export default function MyWork() {
           </button>
         }
       />
+
+      <div className="mb-5 rounded-xl border border-equine-hairline p-4 text-sm">
+        <p>Personal assignments appear here. For shared daily care, open <Link to="/today" className="underline inline-flex items-center min-h-[44px]">Shared barn care</Link>.</p>
+      </div>
 
       {loading ? (
         <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading your work…</div></Card>

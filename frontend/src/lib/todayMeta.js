@@ -24,7 +24,7 @@ export const GROUP_META = {
   due_now:          { label: "Due now",                  tone: "warning",   always: true },
   upcoming_next_4h: { label: "Upcoming · next 4 hours",  tone: "info",      always: true },
   later_today:      { label: "Later today",              tone: "neutral",   collapsed: true },
-  completed_today:  { label: "Completed today",          tone: "success",   collapsed: true },
+  completed_today:  { label: "Recorded outcomes today", tone: "neutral",   collapsed: true },
   informational:    { label: "Informational",            tone: "neutral",   collapsed: true },
 };
 

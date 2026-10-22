@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from core.source_boundary_checks import frontend_test_fixture_imports
+
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -521,6 +523,8 @@ def _evaluate_source_marker(base: Path, marker: SourceMarker) -> dict[str, Any]:
 
 def _evaluate_capability_probe(base: Path, probe: CapabilityProbe) -> dict[str, Any]:
     matches: list[str] = []
+    if probe.key == "indexeddb_outbox":
+        matches.extend(frontend_test_fixture_imports(base))
     for relative in probe.paths:
         path = base / relative
         if path.is_file():

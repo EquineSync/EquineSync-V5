@@ -30,14 +30,20 @@ function Rows({ record, fields }) {
 function Section({ name, children }) {
   return <section className="rounded-lg border border-equine-hairline bg-equine-card p-5 space-y-3" data-testid={`owner-care-detail-${name}`}><h3 className="font-display text-2xl">{TITLES[name] || name}</h3>{children}</section>;
 }
+export function OwnerCareSection({ name, sections }) {
+  if (!sections || typeof sections !== "object") return <p role="status">Care details are not available. Ask the barn to review the current instructions.</p>;
+  if (name === "health") return <Section name="Health"><Rows record={sections.health} fields={{ medications: "Recorded medications", vet_records_recent: "Recent veterinary records", injuries_active: "Active injuries", wellness_latest: "Latest wellness record", allergies_legacy: "Allergies" }} /></Section>;
+  if (!Object.prototype.hasOwnProperty.call(FIELDS, name)) return null;
+  return <Section name={name}><Rows record={name === "identity" ? sections[name] : sections[name]?.structured} fields={FIELDS[name]} />
+    {sections[name]?.legacy && <p className="text-sm text-equine-inkMuted">Earlier text instructions are recorded. Ask the barn to review the current plan.</p>}
+  </Section>;
+}
 export default function OwnerCareDetails({ sections }) {
   if (!sections || typeof sections !== "object") return <p role="status">Care details are not available. Ask the barn to review the current instructions.</p>;
   return <section className="space-y-4" aria-labelledby="owner-care-details-title" data-testid="owner-care-details">
     <div><h2 id="owner-care-details-title" className="font-display text-3xl">Current care instructions</h2><p className="text-sm text-equine-inkMuted mt-1">Care completion is recorded separately. To request a change, use Ask the barn.</p></div>
-    {Object.entries(FIELDS).map(([name, fields]) => <Section key={name} name={name}><Rows record={name === "identity" ? sections[name] : sections[name]?.structured} fields={fields} />
-      {sections[name]?.legacy && <p className="text-sm text-equine-inkMuted">Earlier text instructions are recorded. Ask the barn to review the current plan.</p>}
-    </Section>)}
+    {Object.keys(FIELDS).map(name => <OwnerCareSection key={name} name={name} sections={sections} />)}
     <Section name="Equipment"><Value value={sections.equipment} /></Section>
-    <Section name="Health"><Rows record={sections.health} fields={{ medications: "Recorded medications", vet_records_recent: "Recent veterinary records", injuries_active: "Active injuries", wellness_latest: "Latest wellness record", allergies_legacy: "Allergies" }} /></Section>
+    <OwnerCareSection name="health" sections={sections} />
   </section>;
 }

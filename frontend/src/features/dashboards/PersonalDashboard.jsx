@@ -8,7 +8,6 @@ import {
   Sparkles,
 } from "lucide-react";
 import { Link } from "react-router-dom";
-import TrustWorkflowPanel from "../../components/TrustWorkflowPanel";
 import OwnerWellbeingPanel from "../../components/OwnerWellbeingPanel";
 import CompactBillingCard from "../../components/CompactBillingCard";
 import { useAuth } from "../../context/AuthContext";
@@ -26,7 +25,7 @@ const DASHBOARDS = {
       ["My Horse", "Choose a linked horse to view the care information currently available to your account.", Heart],
       ["Daily Care", "View current care instructions and the recorded care status for your horse.", ShieldCheck],
       ["Requests", "Open your horse's care page to ask the barn a question or request a change.", ClipboardList],
-      ["Documents", "Document access is provider-required until approved document workflows and signature status are connected.", FileText],
+      ["Documents", "Open Documents to review requests and recorded status shared with you. Legal signature sending is unavailable here.", FileText],
       ["Messages", "Barn-approved conversations stay attached to your account context.", MessageSquare],
     ],
   },
@@ -87,7 +86,6 @@ export default function PersonalDashboard({ profile }) {
       <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
         <div className="md:col-span-2 xl:col-span-3">
           <div className="mb-4"><CompactBillingCard /></div>
-          <TrustWorkflowPanel roleKey={profile} testid={`${config.testId}-north-star`} />
           <OwnerWellbeingPanel profile={profile} testid={`${config.testId}-wellbeing-map`} />
         </div>
         {config.cards.map(([title, body, Icon]) => (
