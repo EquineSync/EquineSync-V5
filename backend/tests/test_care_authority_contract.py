@@ -5,6 +5,7 @@ transactions, authorization policy, providers, or original family acceptance.
 """
 import asyncio
 from copy import deepcopy
+from functools import wraps
 from types import MappingProxyType, SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -19,6 +20,14 @@ OPERATION = ("synthetic-actor", "synthetic-barn", "synthetic-adapter",
              "synthetic-action", "synthetic-request")
 FINGERPRINT = "a" * 64
 ABSENT = object()
+
+
+def _run_async(test):
+    """Run each synthetic coroutine with the repository's standard runner."""
+    @wraps(test)
+    def run(*args, **kwargs):
+        return asyncio.run(test(*args, **kwargs))
+    return run
 
 
 class Cursor:
@@ -134,7 +143,7 @@ async def pending_action(db, session):
     return prepared, pending
 
 
-@pytest.mark.asyncio
+@_run_async
 @pytest.mark.parametrize("action", ["A1", "A2", "A3", "R2", "unknown"])
 async def test_production_actions_deny_before_any_database_access(action):
     # Plain objects have no database/session/actor properties to read.
@@ -145,7 +154,7 @@ async def test_production_actions_deny_before_any_database_access(action):
         )
 
 
-@pytest.mark.asyncio
+@_run_async
 async def test_production_read_denies_before_database_access():
     with pytest.raises(care.CareAuthorityUnavailable, match="unbound_positive_policy"):
         await care.prepare_care_receipt_read(
@@ -153,7 +162,7 @@ async def test_production_read_denies_before_database_access():
         )
 
 
-@pytest.mark.asyncio
+@_run_async
 @pytest.mark.parametrize("revision", [ABSENT, Int64(0), Int64(7)])
 async def test_guard_exact_identity_int64_increment_and_same_session(monkeypatch, revision):
     install_synthetic_policy(monkeypatch)
@@ -177,7 +186,7 @@ async def test_guard_exact_identity_int64_increment_and_same_session(monkeypatch
     assert {care._CARE_GUARD_FIELD: expected_rev} in clauses
 
 
-@pytest.mark.asyncio
+@_run_async
 @pytest.mark.parametrize("revision", [
     None, True, 1, 1.0, "1", Int64(-1), Int64((1 << 63) - 1),
 ])
@@ -189,7 +198,7 @@ async def test_guard_rejects_unbound_types_and_overflow(monkeypatch, revision):
     db.users.update_one.assert_not_awaited()
 
 
-@pytest.mark.asyncio
+@_run_async
 @pytest.mark.parametrize("rows", [[], [
     {"_id": "physical-actor", "id": ACTOR["id"], "role": "synthetic-role"},
     {"_id": "duplicate", "id": ACTOR["id"], "role": "synthetic-role"},
@@ -203,7 +212,7 @@ async def test_ambiguous_missing_or_replaced_identity_denies(monkeypatch, rows):
     db.users.update_one.assert_not_awaited()
 
 
-@pytest.mark.asyncio
+@_run_async
 @pytest.mark.parametrize("matched,modified", [(0, 0), (1, 0), (2, 2)])
 async def test_guard_requires_exactly_one_real_change(monkeypatch, matched, modified):
     install_synthetic_policy(monkeypatch)
@@ -215,7 +224,7 @@ async def test_guard_requires_exactly_one_real_change(monkeypatch, matched, modi
         await prepared_action(db, session)
 
 
-@pytest.mark.asyncio
+@_run_async
 @pytest.mark.parametrize("present", [False, True])
 async def test_guard_preserves_missing_versus_null(monkeypatch, present):
     _, policy = install_synthetic_policy(monkeypatch)
@@ -235,7 +244,7 @@ async def test_guard_preserves_missing_versus_null(monkeypatch, present):
     assert {"account_status": predicate} in clauses
 
 
-@pytest.mark.asyncio
+@_run_async
 async def test_missing_does_not_satisfy_explicit_null(monkeypatch):
     _, policy = install_synthetic_policy(monkeypatch)
     db, session = environment()
@@ -249,7 +258,7 @@ async def test_missing_does_not_satisfy_explicit_null(monkeypatch):
     db.users.update_one.assert_not_awaited()
 
 
-@pytest.mark.asyncio
+@_run_async
 @pytest.mark.parametrize("change", ["session", "client", "attempt", "inactive", "driver"])
 async def test_transaction_binding_rejects_wrong_or_unsupported_context(monkeypatch, change):
     install_synthetic_policy(monkeypatch)
@@ -272,7 +281,7 @@ async def test_transaction_binding_rejects_wrong_or_unsupported_context(monkeypa
         )
 
 
-@pytest.mark.asyncio
+@_run_async
 async def test_unminted_handle_denies():
     with pytest.raises(care.CareAuthorityUnavailable, match="unminted_context"):
         await care.finalize_care_action(
@@ -280,7 +289,7 @@ async def test_unminted_handle_denies():
         )
 
 
-@pytest.mark.asyncio
+@_run_async
 async def test_staged_mismatch_invalidates_and_does_not_persist(monkeypatch):
     calls, _ = install_synthetic_policy(monkeypatch)
     db, session = environment()
@@ -298,7 +307,7 @@ async def test_staged_mismatch_invalidates_and_does_not_persist(monkeypatch):
         )
 
 
-@pytest.mark.asyncio
+@_run_async
 async def test_successful_lifecycle_is_immutable_and_releases_only_after_commit(monkeypatch):
     calls, _ = install_synthetic_policy(monkeypatch)
     db, session = environment()
@@ -321,7 +330,7 @@ async def test_successful_lifecycle_is_immutable_and_releases_only_after_commit(
         )
 
 
-@pytest.mark.asyncio
+@_run_async
 @pytest.mark.parametrize("outcome", ["aborted", "unknown"])
 async def test_abort_or_unknown_releases_nothing_and_cannot_replay(monkeypatch, outcome):
     install_synthetic_policy(monkeypatch)
@@ -337,7 +346,7 @@ async def test_abort_or_unknown_releases_nothing_and_cannot_replay(monkeypatch, 
         )
 
 
-@pytest.mark.asyncio
+@_run_async
 async def test_active_transaction_cannot_release_success(monkeypatch):
     install_synthetic_policy(monkeypatch)
     db, session = environment()
@@ -348,7 +357,7 @@ async def test_active_transaction_cannot_release_success(monkeypatch):
         )
 
 
-@pytest.mark.asyncio
+@_run_async
 async def test_receipt_read_never_persists_or_changes_original_time(monkeypatch):
     calls, _ = install_synthetic_policy(monkeypatch, "R1", kind="read")
     db, session = environment()
@@ -369,7 +378,7 @@ async def test_receipt_read_never_persists_or_changes_original_time(monkeypatch)
     ) == {"proof_id": "synthetic-proof"}
 
 
-@pytest.mark.asyncio
+@_run_async
 async def test_discarded_context_cannot_finalize(monkeypatch):
     install_synthetic_policy(monkeypatch)
     db, session = environment()
@@ -381,7 +390,7 @@ async def test_discarded_context_cannot_finalize(monkeypatch):
         )
 
 
-@pytest.mark.asyncio
+@_run_async
 @pytest.mark.parametrize("suspended_phase", ["verify", "authorize", "persist"])
 async def test_inflight_discard_blocks_later_phases_and_result(monkeypatch, suspended_phase):
     calls, policy = install_synthetic_policy(monkeypatch)
@@ -440,7 +449,7 @@ async def test_inflight_discard_blocks_later_phases_and_result(monkeypatch, susp
     assert prepared not in care._CARE_CONTEXTS
 
 
-@pytest.mark.asyncio
+@_run_async
 async def test_legacy_invalid_actor_still_uses_original_http_denial():
     # Legacy code is byte-preserved. This case checks one existing denial only;
     # it does not establish full compatibility or authored family acceptance.
