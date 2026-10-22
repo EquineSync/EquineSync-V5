@@ -15,8 +15,12 @@ const ADD_FIELDS = [
   { key: "notes", label: "Notes", kind: "textarea", rows: 3, full: true },
 ];
 
+const hasUsableExpiry = (expiresAt) =>
+  typeof expiresAt === "string" && expiresAt.trim() !== "" &&
+  Number.isFinite(new Date(expiresAt).getTime());
+
 const expiryTone = (expiresAt) => {
-  if (!expiresAt) return "neutral";
+  if (!hasUsableExpiry(expiresAt)) return "neutral";
   const days = Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 86400000);
   if (days < 0) return "critical";
   if (days <= 30) return "warning";
@@ -24,7 +28,7 @@ const expiryTone = (expiresAt) => {
 };
 
 const expiryLabel = (expiresAt) => {
-  if (!expiresAt) return "No expiration";
+  if (!hasUsableExpiry(expiresAt)) return "Expiration unknown";
   const days = Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 86400000);
   if (days < 0) return "expired";
   if (days === 0) return "expires today";
@@ -167,7 +171,7 @@ export default function HealthDocuments() {
                   <StatusPill tone={expiryTone(data.expires_at)}>{expiryLabel(data.expires_at)}</StatusPill>
                 </div>
                 <div className="space-y-2 text-[13px] text-equine-inkMuted">
-                  <div>Expires {fmtDate(data.expires_at)}</div>
+                  <div>{hasUsableExpiry(data.expires_at) ? `Expires ${fmtDate(data.expires_at)}` : "Expiration date unavailable"}</div>
                   {data.shared_with && (
                     <div className="flex items-start gap-2">
                       <Share2 className="w-3.5 h-3.5 mt-0.5 flex-shrink-0" />
