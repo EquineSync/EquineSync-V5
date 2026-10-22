@@ -8,6 +8,7 @@ network, no mocked Motor calls.
 from __future__ import annotations
 
 import io
+import pytest
 import json
 import re
 import sys
@@ -146,7 +147,7 @@ def test_premium_export_is_scoped_to_the_provider_and_audited_without_rows(monke
     meta = generated[0]["metadata"]
     assert meta["kind"] == "provider_family" and meta["family"] == "invoices" and meta["format"] == "manifest"
     assert meta["row_count"] == 2 and meta["capability"] == "advanced_reporting"
-    assert meta["active_grants"] == 1 and meta["granted_horses"] == 1
+    assert meta["scope_basis"] == "own_provider" and "active_grants" not in meta and "granted_horses" not in meta
     assert "rows" not in meta and "Comet" not in json.dumps(meta)
 
     # Date filters compare on the family's date field.
@@ -201,7 +202,7 @@ def test_xlsx_and_pdf_downloads_carry_the_filename_and_row_count(monkeypatch):
                         xlsx.headers["content-disposition"])
     assert xlsx.headers["x-equinesync-row-count"] == "2"
     sheets = _xlsx_sheets(xlsx.content)
-    assert len(sheets) == 1
+    assert len(sheets) == 2  # business data + separately labelled context, row_count still2
     text = next(iter(sheets.values()))
     assert "pinv_1" in text and "pinv_2" in text and "pinv_other" not in text and "cs_test_secret" not in text
 
@@ -243,3 +244,92 @@ def test_family_catalogue_matches_the_safe_columns():
     assert pr.date_filter([{"d": "2026-09-05"}, {"d": None}], "d", {"end_date": "2026-09-04"}) == []
     assert pr.date_filter([{"d": "2026-09-05T10:00:00+00:00"}], "d", {"start_date": "2026-09-05"}) == [
         {"d": "2026-09-05T10:00:00+00:00"}]
+
+
+@pytest.fixture(autouse=True)
+def _native_report_cursor_protocol(monkeypatch):
+    from report_cursor_fixture import install
+    from test_service_provider_premium_readiness import _Cursor
+    install(monkeypatch, _Cursor)
+
+
+def test_provider_older_date_match_after_2000_newer_out_of_range_rows(monkeypatch):
+    _capture_audit(monkeypatch);db=_premium_db()
+    db.provider_invoices.rows=[{'id':f'new-{i}','provider_user_id':'prov-1','created_at':'2026-09-01'} for i in range(2000)]+[{'id':'older-only','provider_user_id':'prov-1','created_at':'2026-01-01'}]
+    response=_center_client(_premium_user(),db).post('/api/service-provider/reports/invoices/export',json={'format':'manifest','filters':{'start_date':'2026-01-01','end_date':'2026-01-01'}})
+    assert response.status_code==200
+    assert [row['id'] for row in response.json()['sections'][0]['rows']]==['older-only']
+    assert response.json()['context']['sources'][0]['coverage']['exhaustive'] is True
+
+
+def test_own_provider_invoices_never_depend_on_grant_resolution(monkeypatch):
+    _capture_audit(monkeypatch);db=_premium_db()
+    async def forbidden(*args,**kwargs):raise AssertionError('Own invoices must not read grants')
+    monkeypatch.setattr(pr,'covered_provider_grants',forbidden)
+    response=_center_client(_premium_user(),db).post('/api/service-provider/reports/invoices/export',json={'format':'manifest'})
+    assert response.status_code==200 and response.json()['row_count']==2
+
+
+@pytest.mark.parametrize('source,limit',[('service_providers',500),('horse_provider_assignments',1000),('horse_access_grants',500)])
+def test_upstream_scope_overflow_is_held_without_counts_or_files(monkeypatch,source,limit):
+    _capture_audit(monkeypatch);db=_premium_db()
+    if source=='service_providers':rows=[{'id':str(i),'provider_user_id':'prov-1'} for i in range(limit+1)]
+    elif source=='horse_provider_assignments':rows=[{'id':str(i),'provider_user_id':'prov-1','horse_id':'horse-1','barn_id':'barn-1','status':'active'} for i in range(limit+1)]
+    else:
+        from core import horse_ledger_grants as hlg
+        rows=[{'id':str(i),'grant_type':hlg.GRANT_TYPE,'grantee_user_id':'prov-1','status':hlg.STATUS_ACTIVE} for i in range(limit+1)]
+    setattr(db,source,_Coll(rows))
+    response=_center_client(_premium_user(),db).post('/api/service-provider/reports/horses/export',json={'format':'manifest'})
+    assert response.status_code==409 and 'row_count' not in response.json() and 'x-equinesync-row-count' not in response.headers
+
+
+def test_provider_disabled_lookup_failure_holds_current_scope(monkeypatch):
+    _capture_audit(monkeypatch);db=_premium_db()
+    def unavailable(*args,**kwargs):raise RuntimeError('controlled scope source loss')
+    monkeypatch.setattr(db.barns,'find',unavailable)
+    response=_center_client(_premium_user(),db).post('/api/service-provider/reports/horses/export',json={'format':'manifest'})
+    assert response.status_code==409 and 'row_count' not in response.json()
+
+
+def test_provider_grant_revocation_during_render_never_releases_file(monkeypatch):
+    audit=_capture_audit(monkeypatch);db=_premium_db();original=pr.render
+    def render(*args,**kwargs):
+        result=original(*args,**kwargs);db.horse_provider_assignments.rows[0]['status']='revoked';return result
+    monkeypatch.setattr(pr,'render',render)
+    response=_center_client(_premium_user(),db).post('/api/service-provider/reports/horses/export',json={'format':'xlsx'})
+    assert response.status_code==403 and 'x-equinesync-row-count' not in response.headers
+    assert not any(row['action']=='report_export.generated' for row in audit)
+
+
+def test_provider_nonstandard_private_date_description_never_leaks_into_manifest(monkeypatch):
+    _capture_audit(monkeypatch);db=_premium_db()
+    response=_center_client(_premium_user(),db).post('/api/service-provider/reports/invoices/export',json={'format':'manifest','filters':{'start_date':{'token':'FORBIDDEN'}}})
+    assert response.status_code==200 and 'FORBIDDEN' not in response.text
+    assert response.json()['context']['criteria']['withheld_filter_count']==1
+
+
+@pytest.mark.parametrize('source,limit',[('service_providers',500),('horse_provider_assignments',1000)])
+def test_exact_upstream_resolver_bound_is_not_assumed_overflow(monkeypatch,source,limit):
+    _capture_audit(monkeypatch);db=_premium_db()
+    if source=='service_providers':rows=[{'id':str(i),'provider_user_id':'prov-1'} for i in range(limit)]
+    else:rows=[{'id':str(i),'provider_user_id':'prov-1','horse_id':'horse-1','barn_id':'barn-1','status':'active','category':'vet'} for i in range(limit)]
+    setattr(db,source,_Coll(rows))
+    response=_center_client(_premium_user(),db).post('/api/service-provider/reports/horses/export',json={'format':'manifest'})
+    assert response.status_code==200 and response.json()['context']['coverage_state']=='complete_for_selection'
+
+
+@pytest.mark.parametrize('filters',[{}, {'start_date':'2026-01-01','end_date':'2026-12-31'}])
+@pytest.mark.parametrize('family,expected',[
+    ('invoices',[('provider_invoices','created_at')]),
+    ('visits',[('provider_visit_notes','visit_date')]),
+    ('care',[('vet_records','date'),('farrier_history','date')]),
+    ('horses',[('horses',None),('horse_provider_assignments','last_service_date')]),
+])
+def test_provider_manifest_context_identifies_each_real_section_source(monkeypatch,family,expected,filters):
+    _capture_audit(monkeypatch);db=_premium_db()
+    response=_center_client(_premium_user(),db).post(f'/api/service-provider/reports/{family}/export',json={'format':'manifest','filters':filters})
+    assert response.status_code==200
+    payload=response.json();sources=payload['context']['sources']
+    assert [(source['source_key'],source['date_basis']['field']) for source in sources]==expected
+    assert [section['source_key'] for section in payload['sections']]==[source['source_key'] for source in sources]
+    assert payload['context']['criteria']['visible']==filters

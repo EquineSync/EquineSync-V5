@@ -701,22 +701,47 @@ class RecoveryStore:
                     fail(409, "recovery_conflict", "The recovery context changed. Reopen this form.")
         return await self._response(row, user, keys)
 
-    async def discover(self, user, adapter, after=None):
+    async def discover(self, user, adapter, after=None, subject_id=None):
         # Metadata only. Every candidate receives current authorization;
         # plaintext input, wrapped keys and key material are never listed.
         configuration()
-        if adapter not in {"ai_review", "ai_care_handoff", "owner_update_edit", "owner_update_review"}:
+        if adapter not in {"ai_review", "ai_care_handoff", "owner_update_edit", "owner_update_review", "participant_reply"}:
             fail(422, "recovery_adapter_unknown", "Discovery is not registered for this form.")
+        if adapter == "participant_reply" and subject_id is None:
+            fail(422, "recovery_context_required", "Choose a current conversation before reviewing its saved replies.")
+        # Participant recovery is contextual metadata only. A prior completed
+        # own reply can retain its original request/version without granting a
+        # fresh send. Current authority is checked even on an empty page.
+        participant_context = None
+        participant_root_version = None
+        if adapter == "participant_reply":
+            from core import participant_inbox
+            participant_context = await participant_inbox.current_context(self.db, user)
+            if participant_context is None:
+                participant_inbox.deny(403)
+            if subject_id is not None:
+                from core import participant_replies
+                _, _, current_root = await participant_replies.state(self.db, user, subject_id)
+                participant_root_version = current_root["context_version"]
+        if subject_id is not None and adapter != "participant_reply":
+            fail(422, "recovery_context_invalid", "Context filtering is not registered for this form.")
         query = {"user_id": user["id"], "barn_id": resolve_barn_id(user), "adapter": adapter, "state": "active"}
+        if subject_id is not None:
+            query["subject_id"] = subject_id
         if after:
             query["draft_id"] = {"$gt": after}
         rows = await self.rows.find(query).sort("draft_id", 1).to_list(100)
         drafts = []
+        held_drafts = False
         for row in rows:
             try:
                 access = await authorize(self.db, user, row, allow_historical_ai=True)
             except HTTPException as exc:
                 if exc.status_code in {403, 404, 409}:
+                    # A stale binding may hold another reply only after the
+                    # exact requested root was positively current-readable.
+                    if adapter == "participant_reply" and subject_id is not None and exc.status_code == 409:
+                        held_drafts = True
                     continue
                 raise
             item = {key: row.get(key) for key in ("draft_id", "subject_id", "record_id", "source_version")}
@@ -724,8 +749,38 @@ class RecoveryStore:
                 item.update(historical=bool((access or {}).get("historical")),
                             read_only=bool((access or {}).get("historical")),
                             unconfirmed=True, current_source_version=(access or {}).get("current_source_version"))
+            if adapter == "participant_reply" and (row.get("lifecycle") or {}).get("version") == 1 and (row.get("lifecycle") or {}).get("kind") == "completion_marker":
+                from core import participant_replies
+                claims = await self.db.message_send_commands.find({"action": participant_replies.ACTION, "actor_id": user["id"],
+                    "barn_id": participant_context["barn_id"], "root_id": row.get("subject_id"), "parent_id": row.get("record_id"),
+                    "source_version": row.get("source_version"), "state": "completed"}).to_list(2)
+                if len(claims) == 1 and isinstance(claims[0].get("request_id"), str):
+                    try:
+                        receipt = await participant_replies.get_receipt(self.db, user, row["subject_id"], claims[0]["request_id"])
+                        if receipt.get("state") == "completed" and receipt.get("result", {}).get("id") == claims[0].get("resource_id"):
+                            item["completed_reply"] = True
+                    except HTTPException as exc:
+                        if exc.status_code not in {403, 404, 409}: raise
+                if item.get("completed_reply") is not True and subject_id is not None:
+                    held_drafts = True
             drafts.append(item)
-        return {"drafts": drafts, "has_more": len(rows) == 100, "next_after": rows[-1]["draft_id"] if len(rows) == 100 else None}
+        if adapter == "participant_reply":
+            # No private key/plaintext is projected, and a changed stored
+            # binding cannot survive the per-row authorization awaits.
+            keys = ("draft_id", "subject_id", "record_id", "source_version", "lifecycle")
+            before = {row["draft_id"]: {key: row.get(key) for key in keys} for row in rows}
+            fresh = await self.rows.find({**query, "draft_id": {"$in": list(before)}}).to_list(100)
+            current = {row["draft_id"]: {key: row.get(key) for key in keys} for row in fresh}
+            if current != before:
+                fail(409, "recovery_context_changed", "The saved reply changed. Refresh its current context.")
+            if await participant_inbox.current_context(self.db, user) != participant_context:
+                participant_inbox.deny(403)
+            if subject_id is not None:
+                _, _, current_root = await participant_replies.state(self.db, user, subject_id)
+                if current_root["context_version"] != participant_root_version:
+                    fail(409, "recovery_context_changed", "The conversation changed. Refresh its current context.")
+        return {"drafts": drafts, "has_more": len(rows) == 100, "next_after": rows[-1]["draft_id"] if len(rows) == 100 else None,
+                **({"held_drafts": held_drafts} if adapter == "participant_reply" else {})}
 
     async def get(self, draft_id, user):
         _, keys, _ = configuration()

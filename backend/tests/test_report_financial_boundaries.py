@@ -7,7 +7,7 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from test_report_exports import ADMIN, TRAINER, _client, _db
+from test_report_exports import ADMIN, TRAINER, _client, _db, _native_report_cursor_protocol
 
 
 @pytest.fixture(autouse=True)

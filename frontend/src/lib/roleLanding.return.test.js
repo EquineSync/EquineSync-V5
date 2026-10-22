@@ -61,3 +61,48 @@ test.each([
   expect(resolveLoginReturnPath(user, requested)).toBe(expected);
   expect(resolveLoginReturnPath(user, `${expected}?panel=overview#top`)).toBe(`${expected}?panel=overview#top`);
 });
+
+test.each([
+  [{ id: "manager", role: "barn_manager", facility_setup_complete: true }, "/my-horses/care?horse=opaque%2Fhorse#notes", "/dashboard/manager"],
+  [owner, "/feed?view=today#instructions", "/dashboard/owner"],
+])("signing in as a different role skips the previous role's care destination", (user, requested, expected) => {
+  expect(resolveLoginReturnPath(user, requested)).toBe(expected);
+});
+
+test.each(["/health", "/stall-rest", "/rehab", "/medications", "/turnout", "/feed", "/incidents"])(
+  "an owner does not inherit the staff care destination %s", path => {
+    expect(resolveLoginReturnPath(owner, `${path}/?tab=current#details`)).toBe("/dashboard/owner");
+  },
+);
+
+test.each(["admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"])(
+  "a current %s keeps an authorized staff care destination even without a sidebar entry", role => {
+    const user = { id: role, role, role_intake_completed: true, facility_setup_complete: true };
+    const path = "/feed?horse=opaque%2Fhorse#instructions";
+    expect(resolveLoginReturnPath(user, path)).toBe(path);
+    expect(resolveLoginReturnPath(user, "/rehab?panel=current#details")).toBe("/rehab?panel=current#details");
+    expect(resolveLoginReturnPath(user, "/my-horses/care")).toBe(resolvePostLoginPath(user));
+  },
+);
+
+test.each(["parent", "rider", "service_provider", "veterinarian", "farrier"])(
+  "a current %s cannot inherit either restricted care lane", role => {
+    const user = { id: role, role, role_intake_completed: true };
+    expect(resolveLoginReturnPath(user, "/feed")).toBe(resolvePostLoginPath(user));
+    expect(resolveLoginReturnPath(user, "/my-horses/health/opaque%2Fhorse?panel=history#note")).toBe(resolvePostLoginPath(user));
+  },
+);
+
+test.each([
+  "/my-horses/care?horse=opaque%2Fhorse#history",
+  "/my-horses/training/opaque%2Fhorse?range=this-month#notes",
+  "/owner/horses/opaque%2Fhorse?panel=care#details",
+])("the same eligible owner retains the exact authorized nested destination %s", path => {
+  expect(resolveLoginReturnPath(owner, path)).toBe(path);
+});
+
+test("case and encoded route letters cannot carry another role's care destination through sign-in", () => {
+  expect(resolveLoginReturnPath(owner, "/%66EED/?panel=current#notes")).toBe("/dashboard/owner");
+  const manager = { id: "manager", role: "barn_manager", facility_setup_complete: true };
+  expect(resolveLoginReturnPath(manager, "/MY-HORSES/care")).toBe("/dashboard/manager");
+});

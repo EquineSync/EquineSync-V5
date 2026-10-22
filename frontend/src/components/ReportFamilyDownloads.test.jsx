@@ -84,3 +84,18 @@ test.each(["horse_owner", "parent", "trainer", "rider"])("%s does not acquire th
   mockUser.role = role; render(<ReportFamilyDownloads />);
   expect(api.get).not.toHaveBeenCalled(); expect(api.post).not.toHaveBeenCalled(); expect(screen.queryByRole("heading", { name: "Report downloads" })).not.toBeInTheDocument();
 });
+
+test.each(["pdf", "manifest"])("partial %s report is disclosed and submitted filters are exact", async (format) => {
+  api.post.mockResolvedValue({ data: format === "manifest" ? { context: { coverage_state: "partial_due_to_source_cap" } } : new Blob(["SYNTHETIC"]), headers: { "x-equinesync-coverage": "partial_due_to_source_cap" } });
+  render(<ReportFamilyDownloads />);
+  await screen.findByRole("button", { name: "Download Horse PDF" });
+  await userEvent.type(screen.getByLabelText("Status"), "paid");
+  await userEvent.type(screen.getByLabelText("Category"), "hay");
+  await userEvent.click(screen.getByRole("button", { name: `Download Horse ${format === "manifest" ? "Manifest" : "PDF"}` }));
+  expect(api.post.mock.calls[0][1]).toEqual({ format, filters: { status: "paid", category: "hay" } });
+  expect(screen.getByRole("status")).toHaveTextContent("partial report");
+  expect(screen.getByRole("status")).toHaveTextContent("2,000");
+  expect(api.post).toHaveBeenCalledTimes(1);
+  await userEvent.click(screen.getByRole("button", { name: "Clear report filters" }));
+  expect(screen.getByLabelText("Status")).toHaveValue(""); expect(screen.getByLabelText("Category")).toHaveValue("");
+});

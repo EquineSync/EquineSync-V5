@@ -20,6 +20,7 @@ import PendingWrites from "../components/PendingWrites";
 import LastSyncedBadge from "../components/today/LastSyncedBadge";
 import TodayGroup from "../components/today/TodayGroup";
 import OperationalResources from "../components/OperationalResources";
+import { feedInstructionBinding } from "../hooks/useFeedInstructionReview";
 
 /**
  * Today — the unified operational hub. State + composition only; visual
@@ -45,9 +46,20 @@ export default function Today() {
   // Sync state map: { [task_id]: 'queued' | 'syncing' | 'failed' }
   const [queueState, setQueueState] = useState({});
   const submissions = useRef(new Set());
-  const scope = useOperationalContext(() => { setData(null); setHorses({}); setSelected(new Set()); setOptimistic({}); setQueueState({}); submissions.current.clear(); });
+  const feedReviews = useRef(new Map());
+  const [,setFeedReviewVersion] = useState(0);
+  const scope = useOperationalContext(() => { setData(null); setHorses({}); setSelected(new Set()); setOptimistic({}); setQueueState({}); submissions.current.clear(); feedReviews.current.clear(); });
 
   const { capture, requestConfig } = scope;
+  const reportFeedReview = useCallback((id,state)=>{
+    const previous=feedReviews.current.get(id);
+    if(previous?.binding===state.binding&&previous?.ready===state.ready)return;
+    feedReviews.current.set(id,state);setFeedReviewVersion(value=>value+1);
+  },[]);
+  const feedReady = task => task.category !== "feed" || (
+    feedReviews.current.get(task.id)?.ready === true &&
+    feedReviews.current.get(task.id)?.binding === feedInstructionBinding(task,scope.user,scope.barnId)
+  );
   const reload = useCallback(async () => {
     const current = capture(); if (!current()) return;
     setLoading(true);
@@ -130,6 +142,7 @@ export default function Today() {
 
   const onComplete = async (task, options = {}) => {
     if (scope.locked || submissions.current.has(task.id)) return false;
+    if(!feedReady(task)){toast.error("Review the current feed instructions before recording completion.");return false;}
     submissions.current.add(task.id); const current = scope.capture();
     try {
       if (["turnout_out", "turnout_in"].includes(task.category) && getPendingForTask(task.id).length) { toast.error("Check this turnout’s saved outcome before making another record."); return false; }
@@ -167,6 +180,8 @@ export default function Today() {
   const doBulkComplete = async () => {
     if (selected.size === 0 || scope.locked) return;
     const ids = Array.from(selected); if (ids.some(id => submissions.current.has(id))) return;
+    const chosen=GROUP_ORDER.flatMap(key=>data.groups[key]||[]).filter(task=>ids.includes(task.id));
+    if(chosen.some(task=>!feedReady(task))){toast.error("Review the current feed instructions for each selected feeding task first.");return;}
     ids.forEach(id => submissions.current.add(id)); const current = scope.capture();
     try {
       const turnoutRows = GROUP_ORDER.flatMap(key => data.groups[key] || []).filter(task => ids.includes(task.id) && ["turnout_out", "turnout_in"].includes(task.category));
@@ -215,6 +230,8 @@ export default function Today() {
     for (const key of GROUP_ORDER) (data.groups[key] || []).forEach((t) => set.add(t.category));
     return Array.from(set);
   }, [data]);
+  const selectedFeedHeld = data && GROUP_ORDER.flatMap(key=>data.groups[key]||[])
+    .some(task=>selected.has(task.id)&&!feedReady(task));
 
   return (
     <div data-testid="today-page" className="pb-24 lg:pb-12 max-w-4xl mx-auto">
@@ -307,6 +324,7 @@ export default function Today() {
               bulkMode={bulkMode}
               syncStateForTask={syncStateForTask}
               onSelectGroup={selectGroup}
+              onFeedReviewChange={reportFeedReview}
             />
           ))}
           {!totalActionable && (
@@ -326,6 +344,7 @@ export default function Today() {
           className="fixed left-1/2 -translate-x-1/2 bottom-5 z-30 bg-equine-navy text-white shadow-2xl rounded-full pl-5 pr-2 py-2 flex items-center gap-3 animate-fade-in"
         >
           <span className="text-[13px]">{selected.size} selected</span>
+          {selectedFeedHeld && <span className="text-[12px]">Review selected feed instructions first.</span>}
           <button
             onClick={() => setSelected(new Set())}
             className="text-[12px] text-white/70 hover:text-white px-2"
@@ -335,6 +354,7 @@ export default function Today() {
           <Button
             data-testid="bulk-complete-confirm"
             onClick={doBulkComplete}
+            disabled={Boolean(selectedFeedHeld)}
             className="rounded-full bg-equine-lavender text-equine-navy hover:bg-white"
           >
             <Check className="w-4 h-4 mr-1.5" strokeWidth={2.5} /> Complete all

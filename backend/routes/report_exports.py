@@ -28,10 +28,12 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
+from fastapi.responses import JSONResponse
 
 from core import automation_visibility as automation_access
 from core import audit
 from core import report_exports as rx
+from core import report_selection as selection
 from core.permissions import can, require_capability, require_permission
 from core.financial_report_projection import (
     financial_read_allowed, require_financial_read,
@@ -68,11 +70,13 @@ def _normalise_format(value: Optional[str], *, allow_manifest: bool) -> str:
 
 
 def _file_response(content: bytes, fmt: str, filename: str, *, skipped: Optional[List[str]] = None,
-                   row_count: int = 0) -> Response:
+                   row_count: int = 0, context=None) -> Response:
     headers = {
         "Content-Disposition": f'attachment; filename="{filename}"',
         "X-EquineSync-Row-Count": str(row_count),
     }
+    if context is not None:
+        headers["X-EquineSync-Coverage"] = context["coverage_state"]
     if skipped:
         headers["X-EquineSync-Skipped-Sources"] = ",".join(skipped)
     return Response(content=content, media_type=rx.CONTENT_TYPES[fmt], headers=headers)
@@ -85,44 +89,68 @@ def build_router(*, db, get_current_user) -> APIRouter:
         row = await db.barns.find_one({"id": barn_id}, {"_id": 0, "name": 1})
         return (row or {}).get("name") or ""
 
-    async def _records(collection: str, barn_id: str, filters: Dict[str, Any], sort_field: str,
-                       user=None) -> List[Dict[str, Any]]:
+    async def _records(collection, barn_id, filters, sort_field, user, until):
         query = {"barn_id": barn_id, "archived_at": {"$exists": False}}
-        if collection == automation_access.COLLECTION:query = automation_access.query(user, query)
-        rows = await db[collection].find(query, {"_id": 0}).sort(sort_field, -1).to_list(rx.MAX_ROWS_PER_SOURCE)
-        if collection == automation_access.COLLECTION:rows = automation_access.project(user, rows)
-        return [r for r in rows if _matches_report_filters(r, filters or {})]
+        if collection == automation_access.COLLECTION:
+            query = automation_access.query(user, query)
+        async def project(rows):
+            if collection == automation_access.COLLECTION:
+                rows = automation_access.project(user, rows)
+            if collection == "invoices":
+                return await invoice_report_rows(db, user, rows)
+            if collection == "provider_invoices":
+                return provider_invoice_report_rows(user, rows)
+            return rows
+        return await selection.select_records(db[collection], query, sort_field,
+            lambda raw: _matches_report_filters(raw, filters or {}), project, until=until)
 
-    async def _family_sheets(fam: rx.Family, user: Dict[str, Any], filters: Dict[str, Any]):
+    async def _release(body, request, user, specs, *, kind, fmt, name, description, family=None, skipped=None):
+        until = selection.deadline(); started = selection.utc()
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
-        sheets: List[rx.Sheet] = []
-        skipped: List[str] = []
-        for source in fam.sources:
-            if not can(user, source.read_capability) or (
-                source.read_capability == "financial:read" and not financial_read_allowed(user)
-            ):
-                skipped.append(source.key)
-                continue
-            records = await _records(source.collection, barn_id, filters, source.sort_field)
-            if source.collection == "invoices":
-                records = await invoice_report_rows(db, user, records)
-            elif source.collection == "provider_invoices":
-                records = provider_invoice_report_rows(user, records)
-            sheets.append(rx.sheet_from_records(source.label, records, source.preferred_columns,
-                                                source_key=source.key, collection=source.collection))
-        if not sheets:
-            raise HTTPException(403, "You do not have read access to any source in this report family.")
-        return sheets, skipped
-
-    async def _audit(user, request, *, kind: str, fmt: str, filename: str, row_count: int,
-                     sheets: List[rx.Sheet], skipped: List[str], **extra) -> None:
-        await audit.record(
-            action="report_export.generated", user=user, request=request,
+        sheets = []; sources = []; skipped = skipped or []
+        for spec in specs:
+            records, covered = await _records(spec["collection"], barn_id, body.filters,
+                spec["sort_field"], user, until)
+            sheets.append(rx.sheet_from_records(spec["label"], records, spec["columns"],
+                source_key=spec["key"], collection=spec["collection"]))
+            sources.append(selection.source_context(spec["key"], spec["label"], covered))
+        completed = selection.utc(); now = _now()
+        context = selection.context(body.filters, sources, skipped, started_at=started,
+            completed_at=completed, generated_at=now.isoformat())
+        filename = rx.filename_for(name, fmt, now)
+        row_count = sum(len(s.rows) for s in sheets)
+        async def check():
+            fresh = await selection.current_actor(get_current_user, request, user, until=until, db=db)
+            require_permission(fresh, REPORTING_READ)
+            for spec in specs:
+                require_permission(fresh, spec["capability"])
+                if spec["capability"] == "financial:read":require_financial_read(fresh)
+            return fresh
+        barn_name = await selection.bounded(_barn_name(barn_id), until)
+        await check()
+        if fmt == rx.FORMAT_MANIFEST:
+            content = rx.manifest(name, sheets, family=family, generated_at=now, context=context)
+            content.update(filename=filename, skipped_sources=skipped)
+            content = JSONResponse(content=content)  # Validate actual JSON bytes before success audit.
+        elif fmt == rx.FORMAT_XLSX:
+            content = rx.write_xlsx(sheets, title=name, generated_at=now, context=context)
+        else:
+            content = rx.write_pdf(name, sheets, subtitle=description, generated_at=now,
+                barn_name=barn_name, context=context)
+        fresh = await check()
+        # Successful generation is recorded only once content actually exists.
+        # It is not a claim that a browser received/downloaded it.
+        await selection.bounded(audit.record(
+            action="report_export.generated", user=fresh, request=request,
             resource_type="report_export", resource_id=filename,
             metadata={"kind": kind, "format": fmt, "filename": filename, "row_count": row_count,
-                      "sections": [{"title": s.title, "rows": len(s.rows)} for s in sheets],
-                      "skipped_sources": skipped, **extra},
-        )
+                "sections": [{"title": s.title, "rows": len(s.rows)} for s in sheets],
+                "skipped_sources": skipped, "filters": context["criteria"]["visible"],
+                "coverage": context["coverage_state"], "delivery": "not_asserted",
+                **({"family": family} if family else {"module_keys": [s["key"] for s in specs]})}), until)
+        await check()  # After the last awaited audit/name/read, before release.
+        if fmt == rx.FORMAT_MANIFEST:return content
+        return _file_response(content, fmt, filename, skipped=skipped, row_count=row_count, context=context)
 
     @router.get(
         "/reports/families",
@@ -153,24 +181,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not fam:
             raise HTTPException(404, f"Unknown report family; choose one of: {', '.join(rx.FAMILY_KEYS)}")
         fmt = _normalise_format(body.format, allow_manifest=True)
-        sheets, skipped = await _family_sheets(fam, user, body.filters)
-        now = _now()
-        name = body.name or f"{fam.label} report"
-        filename = rx.filename_for(name, fmt, now)
-        row_count = sum(len(s.rows) for s in sheets)
-        await _audit(user, request, kind="family", fmt=fmt, filename=filename, row_count=row_count,
-                     sheets=sheets, skipped=skipped, family=fam.key, filters=body.filters)
-        if fmt == rx.FORMAT_MANIFEST:
-            payload = rx.manifest(name, sheets, family=fam.key, generated_at=now, filters=body.filters)
-            payload["filename"] = filename
-            payload["skipped_sources"] = skipped
-            return payload
-        barn_name = await _barn_name(user.get("barn_id") or DEFAULT_BARN_ID)
-        if fmt == rx.FORMAT_XLSX:
-            content = rx.write_xlsx(sheets, title=name, generated_at=now)
-        else:
-            content = rx.write_pdf(name, sheets, subtitle=fam.description, generated_at=now, barn_name=barn_name)
-        return _file_response(content, fmt, filename, skipped=skipped, row_count=row_count)
+        specs = []; skipped = []
+        for source in fam.sources:
+            if not can(user, source.read_capability) or (
+                    source.read_capability == "financial:read" and not financial_read_allowed(user)):
+                skipped.append(source.key); continue
+            specs.append({"key": source.key, "label": source.label, "collection": source.collection,
+                "capability": source.read_capability, "sort_field": source.sort_field,
+                "columns": source.preferred_columns})
+        if not specs:raise HTTPException(403, "You do not have read access to any source in this report family.")
+        return await _release(body, request, user, specs, kind="family", fmt=fmt,
+            name=body.name or f"{fam.label} report", description=fam.description,
+            family=fam.key, skipped=skipped)
 
     @router.post(
         "/reports/export/file",
@@ -185,29 +207,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
         fmt = _normalise_format(body.format, allow_manifest=False)
         if not body.module_keys:
             raise HTTPException(422, "Choose at least one data source")
-        barn_id = user.get("barn_id") or DEFAULT_BARN_ID
-        sheets: List[rx.Sheet] = []
+        specs = []
         for key in body.module_keys:
             mod = _module_for(key)
             require_permission(user, mod["read_permission"])
-            if mod["read_permission"] == "financial:read":
-                require_financial_read(user)
-            records = await _records(mod["collection"], barn_id, body.filters, "updated_at", user=user)
+            if mod["read_permission"] == "financial:read":require_financial_read(user)
             field_keys = tuple(f["key"] for f in mod.get("fields") or [])
-            preferred = ("id",) + field_keys + ("created_at", "updated_at", "created_by", "updated_by")
-            sheets.append(rx.sheet_from_records(mod["label"], records, preferred, source_key=mod["key"],
-                                                collection=mod["collection"]))
-        now = _now()
-        filename = rx.filename_for(body.name, fmt, now)
-        row_count = sum(len(s.rows) for s in sheets)
-        await _audit(user, request, kind="custom", fmt=fmt, filename=filename, row_count=row_count,
-                     sheets=sheets, skipped=[], module_keys=body.module_keys, filters=body.filters)
-        barn_name = await _barn_name(barn_id)
-        if fmt == rx.FORMAT_XLSX:
-            content = rx.write_xlsx(sheets, title=body.name, generated_at=now)
-        else:
-            labels = ", ".join(MODULES[k]["label"] for k in body.module_keys)
-            content = rx.write_pdf(body.name, sheets, subtitle=labels, generated_at=now, barn_name=barn_name)
-        return _file_response(content, fmt, filename, row_count=row_count)
+            specs.append({"key": mod["key"], "label": mod["label"], "collection": mod["collection"],
+                "capability": mod["read_permission"], "sort_field": "updated_at",
+                "columns": ("id",) + field_keys + ("created_at", "updated_at", "created_by", "updated_by")})
+        return await _release(body, request, user, specs, kind="custom", fmt=fmt, name=body.name,
+            description=", ".join(s["label"] for s in specs))
 
     return router

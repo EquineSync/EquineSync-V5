@@ -45,7 +45,6 @@ def test_bn17d_direct_legacy_product_routes_are_role_gated():
         "/inventory": ("Inventory", "inventoryWorkflow"),
         "/billing/success": ("SubscriptionSuccess", "checkoutReturn"),
         "/incidents": ("Incidents", "careWorkflow"),
-        "/messaging": ("Messaging", "operationalMessaging"),
         "/settings": ("Settings", "accountSettings"),
     }
 
@@ -57,16 +56,22 @@ def test_bn17d_direct_legacy_product_routes_are_role_gated():
         assert plain not in app
 
 
-def test_owner_guardian_provider_nav_no_longer_links_to_operational_messaging():
+def test_messaging_entry_separates_accepted_participants_from_operational_composer():
     nav = _read(FRONTEND / "lib" / "roleNavigation.js")
 
-    for export_name in [
-        "OWNER_NAVIGATION",
-        "INDIVIDUAL_OWNER_NAVIGATION",
-        "GUARDIAN_NAVIGATION",
-        "SERVICE_PROVIDER_NAVIGATION",
-        "DEFAULT_NAVIGATION",
-    ]:
+    # QR099 participant Inbox is now a separate page, not an operational
+    # composer grant. Actual role dispatch is exercised by MessagingEntry tests.
+    app = _read(FRONTEND / "App.js")
+    entry = _read(FRONTEND / "pages" / "MessagingEntry.jsx")
+    assert 'path="/messaging" element={<MessagingEntry />}' in app
+    assert 'PARTICIPANT_MESSAGING_ROLES.includes(user?.role)' in entry
+    assert 'OPERATIONAL_MESSAGING_ROLES.includes(user?.role)' in entry
+    assert 'return <ParticipantInbox />' in entry
+    assert 'return <Messaging />' in entry
+    assert 'return <Forbidden />' in entry
+    for export_name in ["OWNER_NAVIGATION", "INDIVIDUAL_OWNER_NAVIGATION", "GUARDIAN_NAVIGATION", "RIDER_NAVIGATION"]:
+        assert 'item("/messaging", "Messages", "messages")' in _section(nav, export_name)
+    for export_name in ["SERVICE_PROVIDER_NAVIGATION", "DEFAULT_NAVIGATION"]:
         assert 'item("/messaging", "Messages", "messages")' not in _section(nav, export_name)
 
     assert 'items: [item("/admin/portal/settings", "Profile", "settings")]' in _section(nav, "PLATFORM_NAVIGATION")

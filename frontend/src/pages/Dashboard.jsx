@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { activeBarn, api } from "../lib/api";
+import { activeBarn, api, sessionIdentity } from "../lib/api";
 import { facilityBillingDisplay } from "../lib/facilityBillingSummary";
 import { facilityWellnessDisplay } from "../lib/facilityWellnessSummary";
 import { PageHeader, Stat, SectionEyebrow } from "../components/Primitives";
@@ -45,14 +45,65 @@ function DashboardWorkspace({ actorId, barnId }) {
   const [summaryFailed, setSummaryFailed] = useState(false);
   const [progress, setProgress] = useState(null);
   const [steps, setSteps] = useState([]);
-  const [upcoming, setUpcoming] = useState([]);
-  const [upcomingLoading, setUpcomingLoading] = useState(true);
+  const [care, setCare] = useState({ items: [], checkedAt: null, sessionVersion: null, loading: true, failed: false });
   const [walkthroughOpen, setWalkthroughOpen] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
   const live = useRef(false);
   const generation = useRef(0);
+  const careGeneration = useRef(0);
   const requestConfig = useMemo(() => ({ _expectedUser: actorId, _expectedBarn: barnId }), [actorId, barnId]);
+
+  // A care-only retry must not refetch the overview or replay any command.
+  // Its own generation also fences an older retry when a full refresh follows it.
+  const loadCare = useCallback(async () => {
+    if (!live.current) return;
+    const attempt = ++careGeneration.current;
+    const current = () => live.current && attempt === careGeneration.current;
+    const sessionVersion = sessionIdentity?.version();
+    const authorityCurrent = () => (!sessionIdentity || (
+      sessionIdentity.version() === sessionVersion && sessionIdentity.credentialsCurrent()
+        && sessionIdentity.get()?.userId === actorId
+    )) && (activeBarn?.get?.() || sessionIdentity?.get()?.barnId || barnId) === barnId;
+    setCare((previous) => ({
+      ...previous,
+      ...(previous.sessionVersion !== sessionVersion || !authorityCurrent() ? { items: [], checkedAt: null } : {}),
+      loading: true,
+    }));
+    try {
+      const today = new Date();
+      const in7 = new Date(today.getTime() + 7 * 24 * 3600 * 1000);
+      const response = await api.get("/tasks", {
+        ...requestConfig,
+        params: { start: today.toISOString(), end: in7.toISOString(), limit: 200 },
+      });
+      if (!current()) return;
+      if (!authorityCurrent()) throw new Error("Care request authority changed");
+      // A missing/malformed collection is not evidence of an empty care schedule.
+      if (!Array.isArray(response.data?.items) || response.data.items.some(
+        (task) => !task || typeof task.category !== "string" || !task.category
+          || typeof task.status !== "string" || !task.status,
+      )) throw new Error("Care collection unavailable");
+      const items = response.data.items.filter(
+        (task) => ["vet", "farrier", "rehab"].includes(task.category)
+          && !["completed", "skipped", "cancelled"].includes(task.status),
+      );
+      setCare({ items: items.slice(0, 8), checkedAt: new Date(), sessionVersion, loading: false, failed: false });
+    } catch (error) {
+      if (!current()) return;
+      // api.js also rejects context barriers as plain Errors, and a failed
+      // auth refresh can clear identity before returning a generic error.
+      const denied = [401, 403, 404].includes(error?.response?.status) || error?.sessionChanged
+        || /signed-in session|earlier (?:confirmed )?session|another session|another active barn/.test(error?.message || "");
+      setCare((previous) => ({
+        ...previous,
+        ...(denied || !authorityCurrent() || previous.sessionVersion !== sessionVersion
+          ? { items: [], checkedAt: null, sessionVersion: null } : {}),
+        loading: false,
+        failed: true,
+      }));
+    }
+  }, [requestConfig, actorId, barnId]);
 
   const loadAll = useCallback(async () => {
     if (!live.current) return;
@@ -60,42 +111,35 @@ function DashboardWorkspace({ actorId, barnId }) {
     const current = () => live.current && attempt === generation.current;
     setRefreshing(true);
     try {
-      const today = new Date();
-      const in7 = new Date(today.getTime() + 7 * 24 * 3600 * 1000);
-      const [summaryRes, progressRes, stepsRes, tasksRes] = await Promise.allSettled([
-        api.get("/dashboard/summary", requestConfig),
+      const [summaryRes, progressRes, stepsRes] = await Promise.allSettled([
+        api.get("/dashboard/summary", requestConfig).then((response) => ({
+          data: response.data, checkedAt: new Date(),
+        })),
         api.get("/onboarding/progress", requestConfig),
         api.get("/onboarding/steps", requestConfig),
-        api.get("/tasks", { ...requestConfig, params: { start: today.toISOString(), end: in7.toISOString(), limit: 200 } }),
+        loadCare(),
       ]);
       if (!current()) return;
-      if (summaryRes.status === "fulfilled") { setSummary(summaryRes.value.data); setSummaryFailed(false); }
+      if (summaryRes.status === "fulfilled") {
+        setSummary(summaryRes.value.data);
+        setSummaryFailed(false);
+        setLastSyncedAt(summaryRes.value.checkedAt);
+      }
       else setSummaryFailed(true);
       if (progressRes.status === "fulfilled") setProgress(progressRes.value.data);
       if (stepsRes.status === "fulfilled") setSteps(stepsRes.value.data.steps);
       else setSteps([]);
-      if (tasksRes.status === "fulfilled") {
-        const items = (tasksRes.value.data?.items || []).filter(
-          (t) => ["vet", "farrier", "rehab"].includes(t.category)
-                 && !["completed", "skipped", "cancelled"].includes(t.status),
-        );
-        setUpcoming(items.slice(0, 8));
-      } else {
-        setUpcoming([]);
-      }
-      setLastSyncedAt(new Date());
     } finally {
       if (current()) {
-        setUpcomingLoading(false);
         setRefreshing(false);
       }
     }
-  }, [requestConfig]);
+  }, [requestConfig, loadCare]);
 
   useEffect(() => {
     live.current = true;
     loadAll();
-    return () => { live.current = false; generation.current += 1; };
+    return () => { live.current = false; generation.current += 1; careGeneration.current += 1; };
   }, [loadAll]);
 
   // Calm one-time founder walkthrough auto-open: only for setup roles who
@@ -143,7 +187,7 @@ function DashboardWorkspace({ actorId, barnId }) {
               at={lastSyncedAt}
               onRefresh={loadAll}
               refreshing={refreshing}
-              verb="Updated"
+              verb="Overview · Updated"
               tone="secondary"
             />
             <button
@@ -156,6 +200,12 @@ function DashboardWorkspace({ actorId, barnId }) {
           </div>
         }
       />
+
+      {summaryFailed && (
+        <p role="status" className="text-sm mb-4">
+          Overview refresh failed. Showing the last successful overview; it may be out of date.
+        </p>
+      )}
 
       <FounderWalkthrough
         open={walkthroughOpen}
@@ -235,7 +285,8 @@ function DashboardWorkspace({ actorId, barnId }) {
       <SectionEyebrow>Daily Care · Workflows</SectionEyebrow>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-12 animate-fade-in-delay-1">
         <OperationsCard summary={summary} />
-        <UpcomingCareCard upcoming={upcoming} loading={upcomingLoading} />
+        <UpcomingCareCard upcoming={care.items} loading={care.loading} failed={care.failed}
+          checkedAt={care.checkedAt} onRetry={loadCare} />
       </div>
 
       {/* SECTION 3 · Attention */}

@@ -138,7 +138,7 @@ function MessagingWorkspace({ user }) {
                 <div className="text-equine-ivory">{m.subject}</div>
                 <StatusPill tone="neutral">{m.visibility.replace('_', ' ')}</StatusPill>
               </div>
-              <div className="text-[12.5px] text-equine-platinum/60">From {m.from_name} · {fmtDate(m.created_at)}</div>
+              <div className="text-[12.5px] text-equine-platinum/60">From {typeof m.from_name === "string" && m.from_name.trim() ? m.from_name.trim() : "Member"} · {fmtDate(m.created_at)}</div>
               <div className="text-equine-silver/80 text-[14px] mt-2">{m.body}</div>
               {(m.attachments || []).length > 0 && (
                 <div className="mt-2 flex flex-wrap gap-2" data-testid={`message-attachments-${m.id}`}>
