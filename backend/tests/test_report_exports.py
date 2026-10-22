@@ -214,7 +214,7 @@ def test_family_export_downloads_a_real_xlsx_scoped_to_the_barn_without_archived
     assert r.headers["content-disposition"].endswith('.xlsx"')
     assert r.headers["x-equinesync-row-count"] == "4"
     assert "x-equinesync-skipped-sources" not in r.headers
-    assert _sheet_names(r.content) == ["Owner invoices", "Payments", "Expenses", "Provider invoices"]
+    assert _sheet_names(r.content) == ["Owner invoices", "Payments", "Expenses", "Provider invoices", "Report context"]
     invoices = _sheet_cells(r.content, 1)
     assert invoices[0][:4] == ["id", "owner_id", "horse_id", "status"]
     ids = [row[0] for row in invoices[1:]]
@@ -264,7 +264,7 @@ def test_sources_the_caller_may_not_read_are_skipped_and_named(_quiet_audit):
     r = _client(db, TRAINER).post("/api/reports/families/provider/export", json={"format": "xlsx"})
     assert r.status_code == 200, r.text
     assert r.headers["x-equinesync-skipped-sources"] == "provider_invoices"
-    assert _sheet_names(r.content) == ["Service providers", "Horse assignments", "Service requests"]
+    assert _sheet_names(r.content) == ["Service providers", "Horse assignments", "Service requests", "Report context"]
     assert _quiet_audit[-1]["metadata"]["skipped_sources"] == ["provider_invoices"]
     # Nothing readable at all in the family: refused, nothing generated.
     r = _client(db, TRAINER).post("/api/reports/families/finance/export", json={"format": "pdf"})
@@ -307,7 +307,7 @@ def test_custom_builder_selection_downloads_as_a_real_file(_quiet_audit):
         "name": "Monthly barn performance", "module_keys": ["expenses", "health-reminders"], "format": "xlsx"})
     assert r.status_code == 200, r.text
     assert r.headers["content-disposition"].startswith('attachment; filename="monthly-barn-performance-')
-    assert _sheet_names(r.content) == ["Expenses", "Vaccines & Coggins"]
+    assert _sheet_names(r.content) == ["Expenses", "Vaccines & Coggins", "Report context"]
     expenses = _sheet_cells(r.content, 1)
     assert expenses[0][:3] == ["id", "vendor", "category"]  # the module's declared fields lead
     assert expenses[1][:3] == ["exp-1", "Hay Co", "feed"]
@@ -353,3 +353,10 @@ def test_advanced_reports_page_downloads_native_files_and_keeps_the_manifest():
         assert needle in doc, needle
     rf12 = (BACKEND / "core" / "rf12_billing_payments_exports_financial_truth.py").read_text(encoding="utf-8")
     assert "native_excel_pdf_exports" in rf12 and "core/report_exports.py" in rf12
+
+
+@pytest.fixture(autouse=True)
+def _native_report_cursor_protocol(monkeypatch):
+    from report_cursor_fixture import install
+    from test_provider_kyc_eligibility import _Cursor
+    install(monkeypatch, _Cursor)

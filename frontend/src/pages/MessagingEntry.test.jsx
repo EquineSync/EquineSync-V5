@@ -1,0 +1,13 @@
+import React from "react";
+import { render, screen } from "@testing-library/react";
+let mockRole;
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { role: mockRole } }) }));
+jest.mock("./Messaging", () => () => <div>Staff composer</div>);
+jest.mock("./ParticipantInbox", () => () => <div>Participant conversations</div>);
+jest.mock("./Forbidden", () => () => <div>Forbidden</div>);
+import MessagingEntry from "./MessagingEntry";
+import { getRoleNavigation } from "../lib/roleNavigation";
+test.each(["horse_owner","parent","rider"])("%s gets separate participant page, never staff composer", role => { mockRole=role;render(<MessagingEntry/>);expect(screen.getByText("Participant conversations")).toBeVisible();expect(screen.queryByText("Staff composer")).toBeNull(); });
+test.each(["admin","barn_owner","barn_manager","trainer","groom","working_student"])("existing operational %s retains original composer", role => { mockRole=role;render(<MessagingEntry/>);expect(screen.getByText("Staff composer")).toBeVisible();expect(screen.queryByText("Participant conversations")).toBeNull(); });
+test.each(["service_provider","veterinarian","farrier","unknown",undefined])("%s receives no participant/staff grant", role => { mockRole=role;render(<MessagingEntry/>);expect(screen.getByText("Forbidden")).toBeVisible(); });
+test.each([{role:"horse_owner",barn_id:"b"},{role:"horse_owner",workspace:"private"},{role:"parent",barn_id:"b"},{role:"rider",barn_id:"b"}])("one current Messages entry for %j", user => { const entries=getRoleNavigation(user).flatMap(g=>g.items);expect(entries.filter(i=>i.to==="/messaging")).toEqual([expect.objectContaining({label:"Messages"})]); });

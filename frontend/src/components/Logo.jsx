@@ -20,11 +20,18 @@ export const Logo = ({
   variant = "horizontal",
   tone,
   linkTo = "/",
-  wordmarkSize = 22,
-  taglineSize = 8.5,
+  wordmarkSize,
+  taglineSize,
   withTagline = true,
 }) => {
   const dark = tone ? tone === "dark" : onNavy;
+  // Numeric legacy sizes are CSS-pixel equivalents at a 16px root. Enforce
+  // readable floors in rem so text resizing also enlarges the brand treatment.
+  const constrained = Number.isFinite(wordmarkSize) && wordmarkSize < 24;
+  const typeStyle = {
+    ...(Number.isFinite(wordmarkSize) && { "--es-wordmark-size": `${Math.max(24, wordmarkSize) / 16}rem` }),
+    ...(Number.isFinite(taglineSize) && { "--es-tagline-size": `${Math.max(14, taglineSize) / 16}rem` }),
+  };
 
   // Guide 22 logo color application (logo-color correctness only; not an app-palette change)
   const equineColor = dark ? "#F7F8FA" : "#2A2A32";
@@ -65,21 +72,25 @@ export const Logo = ({
   return (
     <Wrapper
       {...wrapperProps}
-      className="group/logo flex items-center gap-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-equine-lavenderSoft/70 focus-visible:ring-offset-2 focus-visible:ring-offset-transparent"
+      className={`es-logo ${constrained ? "es-logo--constrained" : ""} group/logo flex items-center gap-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-equine-lavenderSoft/70 focus-visible:ring-offset-2 focus-visible:ring-offset-transparent`}
+      style={typeStyle}
       data-testid={linkTo ? "logo-home-link" : "logo"}
     >
       {iconEl}
-      <div className="leading-none">
-        <div className="font-display tracking-wide whitespace-nowrap" style={{ fontSize: wordmarkSize, textTransform: "none" }}>
+      <div className="es-logo-copy">
+        <div className="es-wordmark" style={{ textTransform: "none", fontStyle: "normal" }}>
           <span style={{ color: equineColor }}>Equine</span>
           <span style={{ color: syncColor }}>Sync</span>
         </div>
         {withTagline && (
           <div
-            className="tracking-[0.22em] uppercase mt-1.5 font-medium whitespace-nowrap"
-            style={{ color: taglineColor, fontSize: taglineSize }}
+            className="es-tagline"
+            data-testid="logo-tagline"
+            style={{ color: taglineColor, textTransform: "none", fontStyle: "normal" }}
           >
-            Every Horse. Every Task. In Sync.
+            <span className="whitespace-nowrap">Every Horse.</span>{" "}
+            <span className="whitespace-nowrap">Every Task.</span>{" "}
+            <span className="whitespace-nowrap">In Sync.</span>
           </div>
         )}
       </div>

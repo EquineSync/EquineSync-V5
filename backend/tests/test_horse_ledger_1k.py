@@ -116,10 +116,12 @@ def test_horseops_1j_mobile_evidence_still_exists_and_is_valid():
 
 
 def test_owner_frontend_surface_still_avoids_private_ledger_terms():
-    src = _without_comments(_read("frontend/src/pages/OwnerCareLedger.jsx")).lower()
+    from core.source_boundary_checks import own_request_note_is_bounded
+    original = _without_comments(_read("frontend/src/pages/OwnerCareLedger.jsx"))
+    assert own_request_note_is_bounded(original)  # FD-28: only the returned own-request note
+    src = original.lower()
     forbidden = [
         "source_check_id",
-        "staff_note",
         "staff notes",
         "raw check",
         "audit_log",
