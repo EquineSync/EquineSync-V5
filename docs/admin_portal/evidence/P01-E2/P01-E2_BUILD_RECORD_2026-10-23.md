@@ -1,0 +1,44 @@
+# P01-E2 build record: the 77 Founder-approved audit classes (ADM-005 part 2, D-08a)
+
+Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptance. Built 23 Oct 2026 on branch `claude/admin-portal-p01e2` from `main` `e19b538` (the #483 merge: the permission-matrix records step, P01-E2's entry requirement) under `PACKET_P01-E2_ADM-005.md`, D-08 and its addendum D-08a (18 Oct 2026), third in the Founder's accepted order after P01-D.
+
+## The gap (ADM-005 part 2)
+
+P01-E left 77 privileged routes `UNRESOLVED` in `core/audit_policy.py`: fail-open, losses counted, behaviour unchanged, each awaiting a Founder classification. D-08a classified all 77 (3 routine reads, 45 fail-closed reads, 29 fail-closed actions). Until implemented, a customer record could be disclosed and an administrative or financial-policy change made without a persisted audit row.
+
+## Change set
+
+| Area | Change |
+|---|---|
+| `core/audit_policy.py` | the 77 named route by route in the table's words (`_D08A_FAIL_CLOSED_READS`, `_D08A_ACTION_SUBTYPE`, `_D08A_ROUTINE_READS`), merged into P01-E's sets; `ACTION_CLASS` carries the subtype; `GENERIC_ACCESS_ROWS` = the 45; `UNRESOLVED` empty, kept as a name; `OUTSIDE_P01E_ROUTERS` annotated with the D-08b packets; new `UNCOVERED_PLATFORM_ROUTES` (the sixteen F-PM-4 routes, outside `ALL_CLASSIFIED`, `classify` → `uncovered`) |
+| `core/audit_route.py` | `AuditedRoute` writes the acknowledged access row (`admin.read.access`: route template, path ids ≤ 64 chars, query keys; no values, no record content) for every route in `GENERIC_ACCESS_ROWS` once the handler produced a success response and before it is sent (503 `audit_unavailable`, response discarded, when the store does not acknowledge); the same row fail-open for the three routine reads; the Assist reads keep their in-handler row |
+| `routes/admin_portal/users.py` | approve / reject / reactivate / request-info pass `required=True` through the shared `_apply_user_mutation` (suspend already did) |
+| `routes/admin_portal/facilities.py`, `support.py` | facility PATCH and reenable; support status / assign / notes: `required_action` with `effect_started()` before the write, the former fail-open row as the linked outcome, `act.summary()` on the receipt; the note body never in a row |
+| `routes/admin_billing_actions.py` | fee-tier assign (both PUTs via `_assign_fee_tier`), barn platform-fee assign, KYC review, KYC override, payouts backfill (intent before the provider read; effect at the local records), resync ×2 (`_log_action(..., audit_handle=act)`), webhook-event note (presence and length instead of the note body): the same contract. F-P01E2-3: these handlers returned the ledger dict they had just inserted, and Motor adds `_id` to that dict, which is a 500 on real Mongo; they now insert a copy |
+| `routes/retention.py` | recovery rewrap: apply runs under `required_action` (intent before any key is rewrapped; the content-free counts as the outcome); a dry run writes nothing and leaves no intent |
+| `routes/admin.py` | seed: `required_action` after the attempt row, before the reset |
+
+No permission changed (P01-H). The five outside-router routes and the sixteen uncovered routes are unchanged (F-P01E2-1 proposes their classes to the Founder).
+
+## Acceptance → tests (local, 23 Oct 2026, standalone Mongo, through the real application)
+
+| Evidence | Command / case | Result |
+|---|---|---|
+| AE-1 inventory equals the D-08a table; P01-E's classes untouched; `UNRESOLVED` empty; `ALL_CLASSIFIED` = 112; `UNCOVERED` = the matrix's 16 | `backend/tests/test_admin_audit_p01e2.py` | passed |
+| AE-2 every fail-closed read leaves exactly one access row on a 2xx (twenty routes answer 200; ids bounded; query keys only); none on a refusal; no second row on the Assist reads | same | passed |
+| AE-3 with a refusing store every fail-closed read is 503 `audit_unavailable`, nothing disclosed, the health indication degraded | same | passed |
+| AE-4 the three routine reads answer 200 with the store down and the loss is counted; a fail-open access row on a working store | same | passed |
+| AE-5 eighteen canonical actions: refused before any write with the store down (state probe unchanged); intent then write then the linked outcome with the store up; the receipt carries the action id and outcome | same | passed |
+| AE-6 the facility-edit editor alias carries the same audit id on its receipt and a retry under the same request id repeats no effect and no intent | same | passed |
+| AE-7 note bodies never reach an audit row; the facility edit records changed fields only | same | passed |
+| P01-E suite with AD-19 and AD-27 updated to the Founder's classes | `test_admin_audit_durability_p01e.py` | 47 passed |
+| PD-18 scoped to the D-03 (4) subtypes; PD-19 | `test_privileged_session_p01d.py -k "pd18 or pd19"` | 2 passed |
+| Suites given an acknowledging store beside their own fixtures (P01-E precedent): admin editor recovery (5 cases), admin portal dunning (autouse); the barn-fee proxy captures the fail-closed outcome and its fault test injects on that path | `test_admin_editor_recovery.py`, `test_admin_portal_dunning.py`, `test_barn_platform_fee.py` | passed (94 with the P01-E2 and P01-E suites; barn fee 32) |
+| Broad in-process regression: 42 suites (admin portal, editors, audit, billing, retention, assist, identity, P01-D / P01-F, guards) | `python -m pytest <42 files> -m "not live"` | **535 passed, 8 failed, 27 skipped**; the 8 are the pre-existing `main` failures named below |
+| Guards | brand spelling 829 / 0; `git -c core.whitespace=cr-at-eol diff --cached --check` clean; pyflakes clean on the changed modules | passed |
+
+Pre-existing on `main` `e19b538`, not caused here (verified in a throwaway worktree at that main): seven `test_access_editor_recovery.py` cases and one `test_finance_editor_commands.py` case fail the same way there.
+
+## What this is not
+
+Not Founder acceptance of P01-E2, not ADM-005 completion (P01-H, P01-E3 … E6 remain), not APG-01 closure, not a permission change, not a classification of the sixteen uncovered routes (proposed, F-P01E2-1), not a staging capture or any live action.

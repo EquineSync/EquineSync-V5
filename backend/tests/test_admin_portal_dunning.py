@@ -126,6 +126,17 @@ class _FakeDB:
         return getattr(self, name)
 
 
+import pytest  # noqa: E402
+from audit_test_support import fake_audit_store  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _acknowledging_audit_store(monkeypatch):
+    """P01-E2 (D-08a): the dunning view is a fail-closed read; its access row must be
+    acknowledged before the page is answered, so the fake app gets an in-memory store."""
+    return fake_audit_store(monkeypatch)
+
+
 def _client(user: Dict[str, Any], db: _FakeDB):
     async def get_current_user():
         return dict(user)

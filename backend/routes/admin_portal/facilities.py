@@ -427,26 +427,25 @@ def register(router, ctx) -> None:
             raise HTTPException(404, "Facility not found.")
 
         updates["updated_at"] = datetime.now(timezone.utc).isoformat()
-        await db.barns.update_one({"id": barn_id}, {"$set": updates})
-
-        # Audit — record CHANGED FIELDS ONLY (founder decision 9).
-        await audit.record(
-            action="admin.facility.updated",
-            user=user, request=request,
-            resource_type="facility", resource_id=barn_id,
-            outcome="success", status_code=200,
-            metadata={
-                "barn_id": barn_id,
-                "changed_fields": sorted(k for k in updates if k != "updated_at"),
-                "actor_role": platform_role(user),
-            },
-        )
+        # P01-E2 (D-08a): an administrative mutation, fail-closed. The intent row
+        # is acknowledged before the write; admin.facility.updated is the linked
+        # outcome and records CHANGED FIELDS ONLY (founder decision 9), never
+        # before / after values. The editor alias returns the same receipt.
+        facts = {"barn_id": barn_id, "changed_fields": sorted(k for k in updates if k != "updated_at"),
+                 "actor_role": platform_role(user)}
+        async with audit.required_action(
+            action="admin.facility.updated", user=user, request=request,
+            resource_type="facility", resource_id=barn_id, metadata=facts,
+        ) as act:
+            act.effect_started()  # R-420-02: the write may commit before an acknowledgement is lost
+            await db.barns.update_one({"id": barn_id}, {"$set": updates})
+            act.note(**facts)
 
         # Return the freshly-projected safe view (no Stripe IDs).
         refreshed = await db.barns.find_one(
             {"id": barn_id}, _BARN_SAFE_FIELDS,
         )
-        return {"barn": _strip_barn_response(refreshed)}
+        return {"barn": _strip_barn_response(refreshed), **act.summary()}
 
     @router.post("/admin/portal/facilities/{barn_id}/disable")
     async def disable_facility(barn_id: str, request: Request,
@@ -542,27 +541,26 @@ def register(router, ctx) -> None:
             raise HTTPException(409, "Facility is not disabled.")
 
         now_iso = datetime.now(timezone.utc).isoformat()
-        await db.barns.update_one(
-            {"id": barn_id},
-            {"$set": {
-                "status": "active",
-                "reenabled_at": now_iso,
-                "reenabled_by": user.get("id"),
-                "disabled_reason": "",
-                "disabled_reason_details": "",
-                "updated_at": now_iso,
-            }},
-        )
-
-        await audit.record(
-            action="admin.facility.reenabled",
-            user=user, request=request,
-            resource_type="facility", resource_id=barn_id,
-            outcome="success", status_code=200,
-            metadata={
-                "barn_id": barn_id,
-                "actor_role": platform_role(user),
-            },
-        )
-        return {"ok": True, "barn_id": barn_id, "status": "active"}
+        # P01-E2 (D-08a): an access change (critical under D-02 / D-05), fail-closed:
+        # intent before the write, admin.facility.reenabled the linked outcome.
+        facts = {"barn_id": barn_id, "actor_role": platform_role(user)}
+        async with audit.required_action(
+            action="admin.facility.reenabled", user=user, request=request,
+            resource_type="facility", resource_id=barn_id, metadata=facts,
+        ) as act:
+            act.effect_started()  # R-420-02: the write may commit before an acknowledgement is lost
+            await db.barns.update_one(
+                {"id": barn_id},
+                {"$set": {
+                    "status": "active",
+                    "reenabled_at": now_iso,
+                    "reenabled_by": user.get("id"),
+                    "disabled_reason": "",
+                    "disabled_reason_details": "",
+                    "updated_at": now_iso,
+                }},
+            )
+            after = await db.barns.find_one({"id": barn_id}, {"_id": 0, "status": 1})
+            act.note(**facts, after_status=(after or {}).get("status"))
+        return {"ok": True, "barn_id": barn_id, "status": "active", **act.summary()}
 

@@ -7,6 +7,7 @@ from routes.admin_portal import build_router
 from core.editor_commands import COLLECTION
 from test_onboarding_recovery_commands import run_db
 from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
+from audit_test_support import fake_audit_store  # noqa: E402  (P01-E2: the fail-closed tier needs an acknowledging store)
 
 async def app_for(db,user):
     async def current():return user
@@ -19,7 +20,7 @@ def cmd(subject,data,version,key='admin-command'):
 @pytest.mark.requires_mongo
 def test_facility_profile_receipt_scope_stale_source_and_barn_admin_denial(_require_mongo,monkeypatch):
     async def noop(**kwargs):pass
-    monkeypatch.setattr(audit,'record',noop)
+    monkeypatch.setattr(audit,'record',noop);fake_audit_store(monkeypatch)  # P01-E2: the admin editors are fail-closed now; an acknowledging in-memory store
     async def check(db):
         user={'id':'operator','barn_id':'own','role':'admin','platform_role':'super_admin','_privileged_session':proven_verdict()}
         await db.users.insert_one(dict(user));await db.barns.insert_one({'id':'target','name':'Before','status':'active','stripe_customer_id':'private-provider-reference'})
@@ -38,7 +39,7 @@ def test_facility_profile_receipt_scope_stale_source_and_barn_admin_denial(_requ
 def test_support_note_is_single_effect_and_never_enters_receipt_or_audit(_require_mongo,monkeypatch):
     calls=[]
     async def audit_record(**kwargs):calls.append(kwargs)
-    monkeypatch.setattr(audit,'record',audit_record)
+    monkeypatch.setattr(audit,'record',audit_record);store=fake_audit_store(monkeypatch)  # P01-E2: the note is a fail-closed action; its intent / outcome rows land here
     async def check(db):
         user={'id':'support','barn_id':'own','platform_role':'support_admin','_privileged_session':proven_verdict()};await db.users.insert_one(dict(user))
         oid=ObjectId();await db.support_tickets.insert_one({'_id':oid,'id':'ticket','status':'new','internal_notes':[]})
@@ -49,6 +50,7 @@ def test_support_note_is_single_effect_and_never_enters_receipt_or_audit(_requir
             await c.post('/editor-commands/admin_support_editor/notes',json=b)
             assert len((await db.support_tickets.find_one({'id':'ticket'}))['internal_notes'])==1
             assert 'Private ticket note' not in str(await db[COLLECTION].find_one({})) and 'Private ticket note' not in str([x.get('metadata') for x in calls])
+            assert 'Private ticket note' not in str(store.rows) and [r['action'] for r in store.rows if r['action'].startswith('admin.portal.support')]==['admin.portal.support.add_note.intent','admin.portal.support.add_note']
             await db.users.update_one({'id':'support'},{'$set':{'platform_role':'billing_admin','_privileged_session':proven_verdict()}})
             assert (await c.get('/editor-commands/admin_support_editor/notes/admin-command')).status_code==403
     run_db(check)
@@ -56,7 +58,7 @@ def test_support_note_is_single_effect_and_never_enters_receipt_or_audit(_requir
 @pytest.mark.requires_mongo
 def test_actual_admin_write_rejects_racing_new_field(_require_mongo,monkeypatch):
     async def noop(**kwargs):pass
-    monkeypatch.setattr(audit,'record',noop)
+    monkeypatch.setattr(audit,'record',noop);fake_audit_store(monkeypatch)  # P01-E2: the admin editors are fail-closed now; an acknowledging in-memory store
     async def check(db):
         user={'id':'operator','barn_id':'own','platform_role':'super_admin','_privileged_session':proven_verdict()};await db.users.insert_one(dict(user));await db.barns.insert_one({'id':'target','name':'Before'})
         class Collection:
@@ -77,7 +79,7 @@ def test_actual_admin_write_rejects_racing_new_field(_require_mongo,monkeypatch)
 @pytest.mark.requires_mongo
 def test_invalid_admin_input_has_no_claim_and_review_contains_only_allowed_fields(_require_mongo,monkeypatch):
     async def noop(**kwargs):pass
-    monkeypatch.setattr(audit,'record',noop)
+    monkeypatch.setattr(audit,'record',noop);fake_audit_store(monkeypatch)  # P01-E2: the admin editors are fail-closed now; an acknowledging in-memory store
     async def check(db):
         user={'id':'operator','barn_id':'own','platform_role':'super_admin','_privileged_session':proven_verdict()}
         await db.users.insert_one(dict(user));await db.barns.insert_one({'id':'target','name':'Before','status':'active','stripe_customer_id':'secret-reference'})
@@ -95,7 +97,7 @@ def test_invalid_admin_input_has_no_claim_and_review_contains_only_allowed_field
 @pytest.mark.requires_mongo
 def test_admin_lost_receipt_recovers_atomic_effect_without_duplicate_note(_require_mongo,monkeypatch):
     async def noop(**kwargs):pass
-    monkeypatch.setattr(audit,'record',noop)
+    monkeypatch.setattr(audit,'record',noop);fake_audit_store(monkeypatch)  # P01-E2: the admin editors are fail-closed now; an acknowledging in-memory store
     async def check(db):
         user={'id':'support','barn_id':'own','platform_role':'support_admin','_privileged_session':proven_verdict()};await db.users.insert_one(dict(user))
         oid=ObjectId();subject='st_'+str(oid)
@@ -133,7 +135,7 @@ def test_private_admin_pending_reference_is_bound_to_action_and_editor():
 @pytest.mark.requires_mongo
 def test_admin_noop_has_exact_proof_even_if_final_receipt_is_lost(_require_mongo,monkeypatch):
     async def noop(**kwargs):pass
-    monkeypatch.setattr(audit,'record',noop)
+    monkeypatch.setattr(audit,'record',noop);fake_audit_store(monkeypatch)  # P01-E2: the admin editors are fail-closed now; an acknowledging in-memory store
     async def check(db):
         user={'id':'operator','barn_id':'own','platform_role':'super_admin','_privileged_session':proven_verdict()}
         await db.users.insert_many([dict(user),{'id':'target','barn_id':'own','role_status':'active','account_status':'active'}])

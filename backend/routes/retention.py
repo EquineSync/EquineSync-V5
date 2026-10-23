@@ -107,12 +107,26 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return await inventory(db, limit=limit, after=after)
 
     @router.post("/recovery/rewrap")
-    async def recovery_rewrap(body: RecoveryRunIn, user=Depends(get_current_user)):
+    async def recovery_rewrap(body: RecoveryRunIn, request: Request, user=Depends(get_current_user)):
         require_platform_role(user, "super_admin")
         if body.apply:
             privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): an apply run rewraps keys; a dry run does not
         from core.recovery_disposition import rewrap_batch
-        return await rewrap_batch(db, apply=body.apply, limit=body.limit or 500, after=body.after)
+        if not body.apply:
+            return await rewrap_batch(db, apply=False, limit=body.limit or 500, after=body.after)
+        # P01-E2 (D-08a): cryptographic custody, fail-closed on apply: the intent row
+        # is acknowledged before any key is rewrapped; the linked outcome carries the
+        # content-free counts the batch returns. A dry run has no apply authority
+        # and writes nothing, so it leaves no intent.
+        async with audit.required_action(
+            action="admin.retention.recovery.rewrap", user=user, request=request,
+            resource_type="private_input_recovery", resource_id="rewrap_batch",
+            metadata={"limit": body.limit or 500, "after": body.after},
+        ) as act:
+            act.effect_started()  # R-420-02: a rewrap may commit before an acknowledgement is lost
+            result = await rewrap_batch(db, apply=True, limit=body.limit or 500, after=body.after)
+            act.note(**{k: v for k, v in (result or {}).items() if isinstance(v, (int, bool, str)) and k != "after"})
+        return {**result, **act.summary()} if isinstance(result, dict) else result
 
     @router.get("/legal-holds")
     async def list_holds(status: Optional[str] = None, user=Depends(get_current_user)):

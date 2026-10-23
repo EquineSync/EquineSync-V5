@@ -523,12 +523,16 @@ def test_ad19_the_classification_is_disjoint_and_names_real_routes():
     assert len(editor) == 26 and editor <= policy.ALL_CLASSIFIED  # an editor URL does not evade the inventory
     assert policy.classify("POST", "/api/editor-commands/admin_user_action_editor/suspend") == "fail_closed_action:critical"
     assert policy.classify("POST", "/api/editor-commands/admin_facility_status_editor/disable") == "fail_closed_action:critical"
-    assert policy.classify("GET", "/api/editor-sources/admin_user_action_editor") == "unresolved"
+    # P01-E2 (D-08a, 18 Oct 2026): the three routes below were "unresolved" at P01-E;
+    # the Founder classified them (editor source and users: fail-closed reads; alerts:
+    # fail-closed read, R-420-05's reason being why it is not routine).
+    assert policy.classify("GET", "/api/editor-sources/admin_user_action_editor") == "fail_closed_read"
     assert policy.classify("GET", "/api/admin/portal/assist/accounts/{user_id}") == "fail_closed_read"
     assert policy.classify("POST", "/api/admin/billing/dunning/tick") == "fail_closed_action:money"
     assert policy.classify("POST", "/api/admin/billing/operations/{operation_id}/reconcile") == "fail_closed_action:critical"
-    assert policy.classify("GET", "/api/admin/portal/users") == "unresolved"
-    assert policy.classify("GET", "/api/admin/portal/alerts") == "unresolved"  # R-420-05
+    assert policy.classify("GET", "/api/admin/portal/users") == "fail_closed_read"
+    assert policy.classify("GET", "/api/admin/portal/alerts") == "fail_closed_read"  # R-420-05, then D-08a
+    assert policy.UNRESOLVED == frozenset()
 
 
 # ---------------------------------------------------------------------------
@@ -937,16 +941,24 @@ def test_ad27_alerts_names_customers_so_it_is_unresolved_not_routine(store):
     db.audit_log.aggregate = lambda pipeline: _Empty()
     db.users.rows.append({"id": "cust_pending_123", "role": "horse_owner", "barn_id": "b1", "role_status": "pending_review",
                           "created_at": "2020-01-01T00:00:00+00:00", "email": "customer@fixtures.equinesync.invalid"})
+    # the payload is customer-specific: the classification must not call it routine.
+    # At P01-E it was "unresolved" (fail-open, the loss counted); the Founder classified
+    # it a fail-closed read on 18 Oct 2026 (D-08a) and P01-E2 implements that: with a
+    # store that does not acknowledge, the read is refused and nothing is disclosed.
+    assert policy.classify("GET", "/api/admin/portal/alerts") == "fail_closed_read"
+    assert ("GET", "/api/admin/portal/alerts") not in policy.ROUTINE_READS
     store.fail = True
-    r = _app(db, SA, with_outside=False).get("/api/admin/portal/alerts")
+    c = _app(db, SA, with_outside=False)
+    r = c.get("/api/admin/portal/alerts")
+    assert r.status_code == 503 and r.json()["detail"]["code"] == "audit_unavailable"
+    assert "cust_pending_123" not in r.text
+    assert store.rows == [] and audit.health()["failures_in_window"] == 2  # the handler's own row and the access row
+    store.fail = False
+    r = c.get("/api/admin/portal/alerts")
     assert r.status_code == 200
     item = next(i for i in r.json()["items"] if i["key"] == "pending_user_approval_stale")
     assert item["drill_in"]["admin_ref"] == "cust_pending_123" and item["facility_id"] == "b1"
-    # the payload is customer-specific: the classification must not call it routine
-    assert policy.classify("GET", "/api/admin/portal/alerts") == "unresolved"
-    assert ("GET", "/api/admin/portal/alerts") not in policy.ROUTINE_READS
-    # unresolved means unchanged behaviour (fail-open) and the loss is counted, not hidden
-    assert store.rows == [] and audit.health()["failures_in_window"] == 1
+    assert [row["action"] for row in store.rows][-1] == "admin.read.access"
 
 
 # ---------------------------------------------------------------------------

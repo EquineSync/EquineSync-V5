@@ -417,6 +417,7 @@ def register(router, ctx) -> None:
             user_id=user_id, action="approve", actor=user, request=request,
             set_doc=set_doc,
             noop_when={"role_status": "active"},
+            required=True,  # P01-E2 (D-08a): access change, fail-closed
         )
 
     @router.post("/admin/portal/users/{user_id}/reject")
@@ -434,6 +435,7 @@ def register(router, ctx) -> None:
             user_id=user_id, action="reject", actor=user, request=request,
             set_doc=set_doc, note=note,
             noop_when={"role_status": "rejected"},
+            required=True,  # P01-E2 (D-08a): access change, fail-closed
         )
 
     @router.post("/admin/portal/users/{user_id}/request-info")
@@ -449,6 +451,7 @@ def register(router, ctx) -> None:
         return await _apply_user_mutation(
             user_id=user_id, action="request-info", actor=user, request=request,
             set_doc=set_doc, note=note,
+            required=True,  # P01-E2 (D-08a): administrative mutation, fail-closed
         )
 
     @router.post("/admin/portal/users/{user_id}/suspend")
@@ -497,5 +500,6 @@ def register(router, ctx) -> None:
             user_id=user_id, action="reactivate", actor=user, request=request,
             set_doc=set_doc,
             noop_when={"account_status": "active"},
+            required=True,  # P01-E2 (D-08a): access change, fail-closed
         )
 

@@ -1,0 +1,133 @@
+{
+  "retrieved_at_utc": "2026-10-23T05:09:14.365895+00:00",
+  "reviewed_head": "22c4f36e63e34788466f0fa8911b20c453465abf",
+  "tree": "d7a3160f57e138d43820684ff59a0a929401e7dd",
+  "branch_base": "d741fb2f426d7dd157d74bf8c5ce8d7c2b359a02",
+  "published_pr": {
+    "autoMergeRequest": null,
+    "baseRefOid": "d741fb2f426d7dd157d74bf8c5ce8d7c2b359a02",
+    "headRefOid": "22c4f36e63e34788466f0fa8911b20c453465abf",
+    "mergeStateStatus": "BEHIND",
+    "mergeable": "MERGEABLE",
+    "reviewDecision": "REVIEW_REQUIRED",
+    "state": "OPEN",
+    "statusCheckRollup": [
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-23T04:04:16Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/39898144640/job/120233416250",
+        "name": "Backend suite is collectable",
+        "startedAt": "2026-10-23T04:02:43Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-23T04:24:56Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/39898144640/job/120233415972",
+        "name": "Backend known-failure non-regression gate",
+        "startedAt": "2026-10-23T04:02:43Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-23T04:07:28Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/39898144640/job/120233416093",
+        "name": "Frontend component tests",
+        "startedAt": "2026-10-23T04:02:43Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-23T04:05:05Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/39898144640/job/120233416115",
+        "name": "Frontend build",
+        "startedAt": "2026-10-23T04:02:43Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "StatusContext",
+        "context": "Vercel",
+        "startedAt": "2026-10-23T04:03:18Z",
+        "state": "SUCCESS",
+        "targetUrl": "https://vercel.com/equine-sync/equine-sync-v5/BFX1DrfBZA7EPAmLnoQ1uJQGfpFz"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-23T04:03:19Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://vercel.com/github",
+        "name": "Vercel Preview Comments",
+        "startedAt": "2026-10-23T04:03:19Z",
+        "status": "COMPLETED",
+        "workflowName": ""
+      }
+    ],
+    "url": "https://github.com/rianray2012-coder/EquineSync-V5/pull/483"
+  },
+  "current_main": "ba9ddef59dcf69f981ec6bfff9bf308af9571e70",
+  "successful_checks": [
+    {
+      "name": "Backend suite is collectable",
+      "result": "SUCCESS"
+    },
+    {
+      "name": "Backend known-failure non-regression gate",
+      "result": "SUCCESS"
+    },
+    {
+      "name": "Frontend component tests",
+      "result": "SUCCESS"
+    },
+    {
+      "name": "Frontend build",
+      "result": "SUCCESS"
+    },
+    {
+      "name": "Vercel",
+      "result": "SUCCESS"
+    },
+    {
+      "name": "Vercel Preview Comments",
+      "result": "SUCCESS"
+    }
+  ],
+  "main_changed_paths_since_base": [
+    "backend/core/editor_commands.py",
+    "backend/tests/test_care_instruction_chain_routes.py"
+  ],
+  "authored_overlap": [],
+  "current_main_matrix_sources_unchanged": true,
+  "prior_bare_merge_tree": "cba86635d495b7a6a42079735ec64a66aba4194c",
+  "record_commit_paths": [
+    "docs/admin_portal/APG-01_PERMISSION_MATRIX_D02_D05.md",
+    "docs/admin_portal/HANDOFF.md",
+    "docs/admin_portal/reviews/codex_pr483_approval_58e73c2_2026-10-22/CLAUDE_FOLLOWUP.md",
+    "docs/admin_portal/reviews/codex_pr483_approval_58e73c2_2026-10-22/README.md",
+    "docs/admin_portal/reviews/codex_pr483_approval_58e73c2_2026-10-22/REVIEW.md",
+    "docs/admin_portal/reviews/codex_pr483_approval_58e73c2_2026-10-22/SHA256SUMS",
+    "docs/admin_portal/reviews/codex_pr483_approval_58e73c2_2026-10-22/evidence/identity/final_identity_ci.json",
+    "docs/admin_portal/reviews/codex_pr483_approval_58e73c2_2026-10-22/evidence/integrity/INTEGRITY_REVIEW.md",
+    "docs/admin_portal/reviews/codex_pr483_approval_58e73c2_2026-10-22/evidence/integrity/authored.diff",
+    "docs/admin_portal/reviews/codex_pr483_approval_58e73c2_2026-10-22/evidence/integrity/integrity.json",
+    "docs/admin_portal/reviews/codex_pr483_approval_58e73c2_2026-10-22/evidence/integrity/verify_integrity.py",
+    "docs/admin_portal/reviews/codex_pr483_approval_58e73c2_2026-10-22/evidence/invariants/INVARIANT_REVIEW.md",
+    "docs/admin_portal/reviews/codex_pr483_approval_58e73c2_2026-10-22/evidence/invariants/REVIEW.md",
+    "docs/admin_portal/reviews/codex_pr483_approval_58e73c2_2026-10-22/evidence/invariants/invariant_review.json",
+    "docs/admin_portal/reviews/codex_pr483_approval_58e73c2_2026-10-22/evidence/invariants/isolated_pytest.txt",
+    "docs/admin_portal/reviews/codex_pr483_approval_58e73c2_2026-10-22/evidence/invariants/run_isolated_pytest.py",
+    "docs/admin_portal/reviews/codex_pr483_approval_58e73c2_2026-10-22/evidence/policy/REVIEW_POLICY.md",
+    "docs/admin_portal/reviews/codex_pr483_approval_58e73c2_2026-10-22/evidence/policy/policy_results.json",
+    "docs/admin_portal/reviews/codex_pr483_approval_58e73c2_2026-10-22/evidence/policy/selected_policy_rows.json"
+  ],
+  "next_merge_exit": 0,
+  "next_merge_preview_tree": "21662af8c857bed09eae4adf766be745d31c95a0",
+  "next_merge_stderr": ""
+}

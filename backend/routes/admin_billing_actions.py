@@ -796,21 +796,26 @@ def build_router(*, db, get_current_user) -> APIRouter:
         resolved = await kyc.resolve_account_target(db, {"id": body.account_id})
         if not resolved:
             raise HTTPException(404, "No provider, trainer, practice or barn carries that Connected Account")
-        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
-        try:
-            listing = client.v1.payouts.list(params={"limit": body.limit}, options={"stripe_account": body.account_id})
-        except stripe.StripeError as exc:
-            logger.warning("payout backfill refused by Stripe: %s", type(exc).__name__)
-            raise HTTPException(502, "Stripe refused the payout read. Check that the platform key holds Payouts read; nothing was recorded.")
-        recorded = await payouts.record_listed_payouts(db, body.account_id, payouts.payouts_from_listing(listing), request=request)
-        target, owner, _ = resolved
-        await audit.record(
+        # P01-E2 (D-08a): financial reconciliation, fail-closed: intent before the
+        # provider read; a Stripe refusal is a refused outcome (no effect yet); the
+        # local payout records are the effect; the linked outcome carries the count.
+        async with audit.required_action(
             action="admin.billing.payouts_backfilled", user=user, request=request,
             resource_type="stripe_connect_account", resource_id=body.account_id,
-            metadata={"owner_kind": target["kind"], "owner_id": owner.get("id"), "count": len(recorded)},
-        )
+            metadata={"limit": body.limit},
+        ) as act:
+            client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+            try:
+                listing = client.v1.payouts.list(params={"limit": body.limit}, options={"stripe_account": body.account_id})
+            except stripe.StripeError as exc:
+                logger.warning("payout backfill refused by Stripe: %s", type(exc).__name__)
+                raise HTTPException(502, "Stripe refused the payout read. Check that the platform key holds Payouts read; nothing was recorded.")
+            act.effect_started()  # R-420-02: the local write is inside the effect boundary
+            recorded = await payouts.record_listed_payouts(db, body.account_id, payouts.payouts_from_listing(listing), request=request)
+            target, owner, _ = resolved
+            act.note(**{"owner_kind": target["kind"], "owner_id": owner.get("id"), "count": len(recorded)})
         return {"account_id": body.account_id, "owner_kind": target["kind"], "owner_id": owner.get("id"),
-                "count": len(recorded), "payouts": recorded}
+                "count": len(recorded), "payouts": recorded, **act.summary()}
 
     @router.post("/admin/billing/resync")
     async def resync_object(body: ResyncBody, request: Request, user=Depends(get_current_user)):
@@ -827,13 +832,22 @@ def build_router(*, db, get_current_user) -> APIRouter:
         stripe_id = (body.stripe_id or "").strip()
         if kind == "subscription":
             _refuse_store_managed(await _load_subscription(stripe_id), "resync")
-        result = await resync_from_stripe(db, kind, stripe_id)
-        entry = await _log_action(
-            db, action="resync", user=user, request=request,
-            subscription_id=result.get("subscription_id") or (stripe_id if kind == "subscription" else ""),
-            metadata={"reason": f"operator resync of {kind} from Stripe", "kind": kind, "result": result},
-        )
-        return {"ok": True, "object": result, "action": entry}
+        # P01-E2 (D-08a): financial reconciliation, fail-closed: the intent row is
+        # acknowledged before the provider read and the local rewrite; the ledger
+        # row carries the action id and the audit row is the linked outcome.
+        async with audit.required_action(
+            action="admin.billing.resync", user=user, request=request,
+            resource_type=kind, resource_id=stripe_id, metadata={"kind": kind},
+        ) as act:
+            act.effect_started()  # R-420-02: the local write is inside the effect boundary
+            result = await resync_from_stripe(db, kind, stripe_id)
+            entry = await _log_action(
+                db, action="resync", user=user, request=request,
+                subscription_id=result.get("subscription_id") or (stripe_id if kind == "subscription" else ""),
+                metadata={"reason": f"operator resync of {kind} from Stripe", "kind": kind, "result": result},
+                audit_handle=act,
+            )
+        return {"ok": True, "object": result, "action": entry, **act.summary()}
 
     @router.post("/admin/billing/webhook-events/{admin_ref}/note")
     async def note_webhook_event(admin_ref: str, body: WebhookEventNoteBody, request: Request,
@@ -848,19 +862,22 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not note or len(note) > 500:
             raise HTTPException(422, "A note is 1 to 500 characters.")
         oid = _resolve_admin_ref("ae", admin_ref)
-        now = _now_iso()
-        res = await db.billing_events.update_one(
-            {"_id": oid},
-            {"$set": {"operator_note": note, "operator_note_at": now, "operator_note_by": user.get("id")}},
-        )
-        if not getattr(res, "matched_count", 0):
-            raise HTTPException(404, "Not found.")
-        await audit.record(
+        # P01-E2 (D-08a): an administrative mutation, fail-closed; the note body
+        # stays out of the audit row (presence and length only), like support notes.
+        async with audit.required_action(
             action="admin.billing.webhook_event_note", user=user, request=request,
-            resource_type="billing_event", resource_id=admin_ref, outcome="success", status_code=200,
-            metadata={"note": note},
-        )
-        return {"ok": True, "admin_ref": admin_ref, "operator_note": note, "operator_note_at": now}
+            resource_type="billing_event", resource_id=admin_ref, metadata={"note_present": True, "note_length": len(note)},
+        ) as act:
+            act.effect_started()  # R-420-02: the local write is inside the effect boundary
+            now = _now_iso()
+            res = await db.billing_events.update_one(
+                {"_id": oid},
+                {"$set": {"operator_note": note, "operator_note_at": now, "operator_note_by": user.get("id")}},
+            )
+            if not getattr(res, "matched_count", 0):
+                raise HTTPException(404, "Not found.")
+            act.note(note_present=True, note_length=len(note))
+        return {"ok": True, "admin_ref": admin_ref, "operator_note": note, "operator_note_at": now, **act.summary()}
 
     @router.post("/admin/billing/subscriptions/{subscription_id}/resync")
     async def resync_subscription(subscription_id: str, request: Request,
@@ -874,12 +891,19 @@ def build_router(*, db, get_current_user) -> APIRouter:
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         _refuse_store_managed(await _load_subscription(subscription_id), "resync")
         from routes.subscriptions_webhook_handlers import resync_subscription_from_stripe
-        result = await resync_subscription_from_stripe(db, subscription_id)
-        entry = await _log_action(
-            db, action="resync", user=user, request=request, subscription_id=subscription_id,
-            metadata={"reason": "operator resync from Stripe", "result": result},
-        )
-        return {"ok": True, "subscription": result, "action": entry}
+        # P01-E2 (D-08a): financial reconciliation, fail-closed (see resync_object).
+        async with audit.required_action(
+            action="admin.billing.resync", user=user, request=request,
+            resource_type="subscription", resource_id=subscription_id, metadata={"kind": "subscription"},
+        ) as act:
+            act.effect_started()  # R-420-02: the local write is inside the effect boundary
+            result = await resync_subscription_from_stripe(db, subscription_id)
+            entry = await _log_action(
+                db, action="resync", user=user, request=request, subscription_id=subscription_id,
+                metadata={"reason": "operator resync from Stripe", "result": result},
+                audit_handle=act,
+            )
+        return {"ok": True, "subscription": result, "action": entry, **act.summary()}
 
     @router.post("/admin/billing/subscriptions/{subscription_id}/refund")
     async def refund_subscription(subscription_id: str, body: RefundBody,
@@ -1391,63 +1415,64 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 and target.get("provider_billing_fee_bps_override") == override_bps):
             return {"ok": True, "noop": True, "previous": previous, "current": previous}
 
-        now = _now_iso()
-        await getattr(db, collection).update_one(
-            {"id": target_id},
-            {"$set": {
+        # P01-E2 (D-08a): a financial-policy change, fail-closed: the intent row is
+        # acknowledged before the assignment is written; admin.billing.fee_tier.assign
+        # is the linked outcome; the ledger row follows inside the effect boundary.
+        async with audit.required_action(
+            action="admin.billing.fee_tier.assign", user=user, request=request,
+            resource_type="provider_fee_tier", resource_id=target_id,
+            metadata={"new_fee_tier": tier, "new_override_bps": override_bps, "reason": body.reason,
+                      **({"practice_id": ledger_ident["practice_id"]} if ledger_ident.get("practice_id") else {})},
+        ) as act:
+            act.effect_started()  # R-420-02: the local write is inside the effect boundary
+            now = _now_iso()
+            await getattr(db, collection).update_one(
+                {"id": target_id},
+                {"$set": {
+                    "provider_billing_tier": tier,
+                    # Always written, so a non-enterprise assignment CLEARS a
+                    # stale negotiated override rather than leaving it to win
+                    # silently in effective_fee_bps.
+                    "provider_billing_fee_bps_override": override_bps,
+                    "provider_billing_tier_updated_at": now,
+                    "provider_billing_tier_updated_by": user.get("id"),
+                    "provider_billing_tier_reason": body.reason,
+                }},
+            )
+            current = _assignment_view({
+                **target,
                 "provider_billing_tier": tier,
-                # Always written, so a non-enterprise assignment CLEARS a
-                # stale negotiated override rather than leaving it to win
-                # silently in effective_fee_bps.
                 "provider_billing_fee_bps_override": override_bps,
                 "provider_billing_tier_updated_at": now,
                 "provider_billing_tier_updated_by": user.get("id"),
                 "provider_billing_tier_reason": body.reason,
-            }},
-        )
-        current = _assignment_view({
-            **target,
-            "provider_billing_tier": tier,
-            "provider_billing_fee_bps_override": override_bps,
-            "provider_billing_tier_updated_at": now,
-            "provider_billing_tier_updated_by": user.get("id"),
-            "provider_billing_tier_reason": body.reason,
-        })
+            })
 
-        entry = {
-            "id": f"billing_action_{uuid.uuid4().hex[:12]}",
-            "action": "fee_tier.assign",
-            "tier": "platform",
-            **ledger_ident,
-            "previous_fee_tier": previous["tier"] if previous["assigned"] else None,
-            "previous_override_bps": previous["override_bps"],
-            "new_fee_tier": tier,
-            "new_override_bps": override_bps,
-            "effective_bps": current["effective_bps"],
-            "reason": body.reason,
-            "performed_by": user.get("id"),
-            "performed_by_platform_role": user.get("platform_role"),
-            "created_at": now,
-        }
-        await db.billing_actions.insert_one(entry)
-        await audit.record(
-            action="admin.billing.fee_tier.assign",
-            user=user,
-            request=request,
-            resource_type="provider_fee_tier",
-            resource_id=target_id,
-            outcome="success",
-            status_code=200,
-            metadata={
-                "previous_fee_tier": entry["previous_fee_tier"],
+            entry = {
+                "id": f"billing_action_{uuid.uuid4().hex[:12]}",
+                "action": "fee_tier.assign",
+                "tier": "platform",
+                **ledger_ident,
+                "previous_fee_tier": previous["tier"] if previous["assigned"] else None,
+                "previous_override_bps": previous["override_bps"],
                 "new_fee_tier": tier,
                 "new_override_bps": override_bps,
                 "effective_bps": current["effective_bps"],
                 "reason": body.reason,
-                **({"practice_id": ledger_ident["practice_id"]} if ledger_ident.get("practice_id") else {}),
-            },
-        )
-        return {"ok": True, "previous": previous, "current": current, "action": entry}
+                "performed_by": user.get("id"),
+                "performed_by_platform_role": user.get("platform_role"),
+                "created_at": now,
+            }
+            await db.billing_actions.insert_one(dict(entry))  # F-P01E2-3: Motor adds _id to the dict it is given
+            act.note(**{
+                    "previous_fee_tier": entry["previous_fee_tier"],
+                    "new_fee_tier": tier,
+                    "new_override_bps": override_bps,
+                    "effective_bps": current["effective_bps"],
+                    "reason": body.reason,
+                    **({"practice_id": ledger_ident["practice_id"]} if ledger_ident.get("practice_id") else {}),
+                })
+        return {"ok": True, "previous": previous, "current": current, "action": entry, **act.summary()}
 
     @router.put("/admin/billing/providers/{user_id}/fee-tier")
     async def assign_provider_fee_tier(user_id: str, body: FeeTierBody,
@@ -1641,37 +1666,40 @@ def build_router(*, db, get_current_user) -> APIRouter:
         _require_platform_billing_authority(user)
         target = await _load_kyc_target(kind, account_id)
         row = target["row"]
-        now = _now_iso()
-        status = target["view"]["status"]
-        review = {
-            "id": f"kyc_review_{uuid.uuid4().hex[:12]}",
-            **target["review_ident"],
-            "outcome": body.outcome, "note": body.note,
-            "status_at_review": status,
-            "reviewed_by": user.get("id"), "reviewed_by_platform_role": user.get("platform_role"),
-            "created_at": now,
-        }
-        await db.provider_kyc_reviews.insert_one(review)
-        entry = {
-            "id": f"billing_action_{uuid.uuid4().hex[:12]}",
-            "action": "kyc.review", "tier": "platform",
-            **target["ledger"],
-            "outcome": body.outcome, "status_at_review": status, "review_id": review["id"],
-            "reason": body.note,
-            "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
-            "created_at": now,
-        }
-        await db.billing_actions.insert_one(entry)
-        await db[target["collection"]].update_one(
-            {"id": account_id}, {"$set": {"payout_eligibility.last_admin_action_id": entry["id"]}})
-        await audit.record(
+        # P01-E2 (D-08a): an administrative mutation, fail-closed (intent before the
+        # review and ledger rows; admin.billing.kyc.review the linked outcome).
+        async with audit.required_action(
             action="admin.billing.kyc.review", user=user, request=request,
             resource_type="stripe_connect_account", resource_id=row.get("stripe_connect_account_id") or account_id,
-            outcome="success", status_code=200,
-            metadata={**target["audit_ident"], "kind": kind, "outcome": body.outcome, "status_at_review": status,
-                      "review_id": review["id"]},
-        )
-        return {"ok": True, "review": review, "action": entry}
+            metadata={**target["audit_ident"], "kind": kind, "outcome": body.outcome},
+        ) as act:
+            now = _now_iso()
+            status = target["view"]["status"]
+            review = {
+                "id": f"kyc_review_{uuid.uuid4().hex[:12]}",
+                **target["review_ident"],
+                "outcome": body.outcome, "note": body.note,
+                "status_at_review": status,
+                "reviewed_by": user.get("id"), "reviewed_by_platform_role": user.get("platform_role"),
+                "created_at": now,
+            }
+            act.effect_started()  # R-420-02: the local write is inside the effect boundary
+            await db.provider_kyc_reviews.insert_one(dict(review))  # F-P01E2-3: Motor adds _id to the dict it is given
+            entry = {
+                "id": f"billing_action_{uuid.uuid4().hex[:12]}",
+                "action": "kyc.review", "tier": "platform",
+                **target["ledger"],
+                "outcome": body.outcome, "status_at_review": status, "review_id": review["id"],
+                "reason": body.note,
+                "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
+                "created_at": now,
+            }
+            await db.billing_actions.insert_one(dict(entry))  # F-P01E2-3: Motor adds _id to the dict it is given
+            await db[target["collection"]].update_one(
+                {"id": account_id}, {"$set": {"payout_eligibility.last_admin_action_id": entry["id"]}})
+            act.note(**{**target["audit_ident"], "kind": kind, "outcome": body.outcome, "status_at_review": status,
+                          "review_id": review["id"]})
+        return {"ok": True, "review": review, "action": entry, **act.summary()}
 
     @router.post("/admin/billing/kyc/accounts/{kind}/{account_id}/override")
     async def override_kyc_account(kind: str, account_id: str, body: KycOverrideBody, request: Request,
@@ -1704,28 +1732,32 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if before != kyc.ADMIN_HOLD:
                 return {"ok": True, "noop": True, "status": before}
             updated = kyc.lift_hold(elig, reason=body.reason, actor_id=user.get("id"), action_id=action_id, now=now_dt)
-        await db[target["collection"]].update_one({"id": account_id}, {"$set": {"payout_eligibility": updated}})
-        after = kyc.effective_status(updated, now_dt)
-        entry = {
-            "id": action_id,
-            "action": f"kyc.override.{body.action}", "tier": "platform",
-            **target["ledger"],
-            "previous_status": before, "new_status": after, "stripe_status": updated.get("stripe_status"),
-            "expires_at": expires_at, "reason": body.reason,
-            "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
-            "created_at": kyc.iso(now_dt),
-        }
-        await db.billing_actions.insert_one(entry)
-        await audit.record(
+        # P01-E2 (D-08a): an eligibility override (critical under D-02 / D-05),
+        # fail-closed: intent before the eligibility write; the linked outcome follows.
+        async with audit.required_action(
             action=f"admin.billing.kyc.override.{body.action}", user=user, request=request,
             resource_type="stripe_connect_account", resource_id=row.get("stripe_connect_account_id"),
-            outcome="success", status_code=200,
-            metadata={**target["audit_ident"], "kind": kind, "previous_status": before, "new_status": after,
-                      "stripe_status": updated.get("stripe_status"), "expires_at": expires_at,
+            metadata={**target["audit_ident"], "kind": kind, "previous_status": before, "expires_at": expires_at,
                       "reason": body.reason},
-        )
+        ) as act:
+            act.effect_started()  # R-420-02: the local write is inside the effect boundary
+            await db[target["collection"]].update_one({"id": account_id}, {"$set": {"payout_eligibility": updated}})
+            after = kyc.effective_status(updated, now_dt)
+            entry = {
+                "id": action_id,
+                "action": f"kyc.override.{body.action}", "tier": "platform",
+                **target["ledger"],
+                "previous_status": before, "new_status": after, "stripe_status": updated.get("stripe_status"),
+                "expires_at": expires_at, "reason": body.reason,
+                "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
+                "created_at": kyc.iso(now_dt),
+            }
+            await db.billing_actions.insert_one(dict(entry))  # F-P01E2-3: Motor adds _id to the dict it is given
+            act.note(**{**target["audit_ident"], "kind": kind, "previous_status": before, "new_status": after,
+                          "stripe_status": updated.get("stripe_status"), "expires_at": expires_at,
+                          "reason": body.reason})
         return {"ok": True, "previous_status": before, "status": after, "action": entry,
-                "eligibility": target["eligibility_view"]({**row, "payout_eligibility": updated}, now=now_dt)}
+                "eligibility": target["eligibility_view"]({**row, "payout_eligibility": updated}, now=now_dt), **act.summary()}
 
     @router.post("/admin/billing/kyc/reminders/run")
     async def run_kyc_reminders(request: Request, user=Depends(get_current_user)):
@@ -1843,65 +1875,66 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if same_terms and previous_view["effective"]["pending"] is None and body.effective_from is None:
             return {"ok": True, "noop": True, "previous": previous_view, "current": previous_view}
 
-        now = _now_iso()
-        new_policy = {
-            **assignment,
-            "reason": body.reason,
-            "set_at": now,
-            "set_by": user.get("id"),
-            "set_by_platform_role": user.get("platform_role"),
-        }
-        history_entry = {
-            "previous": stored or None,
-            "new": new_policy,
-            "changed_at": now,
-            "changed_by": user.get("id"),
-        }
-        await db.barns.update_one(
-            {"id": barn_id},
-            {"$set": {barn_fee.POLICY_FIELD: new_policy},
-             "$push": {barn_fee.HISTORY_FIELD: history_entry}},
-        )
-        current_view = _barn_fee_view({
-            **barn,
-            barn_fee.POLICY_FIELD: new_policy,
-            barn_fee.HISTORY_FIELD: list(barn.get(barn_fee.HISTORY_FIELD) or []) + [history_entry],
-        })
-
-        entry = {
-            "id": f"billing_action_{uuid.uuid4().hex[:12]}",
-            "action": "barn_platform_fee.assign",
-            "tier": "platform",
-            "barn_id": barn_id,
-            "previous_policy": stored or None,
-            "new_policy": new_policy,
-            "effective_bps": current_view["effective"]["bps"],
-            "effective_cap_cents": current_view["effective"]["cap_cents"],
-            "effective_mode": current_view["effective"]["mode"],
-            "scheduled": current_view["effective"]["pending"] is not None,
-            "reason": body.reason,
-            "performed_by": user.get("id"),
-            "performed_by_platform_role": user.get("platform_role"),
-            "created_at": now,
-        }
-        await db.billing_actions.insert_one(entry)
-        await audit.record(
-            action="admin.billing.barn_platform_fee.assign",
-            user=user,
-            request=request,
-            resource_type="barn_platform_fee",
-            resource_id=barn_id,
-            outcome="success",
-            status_code=200,
-            metadata={
-                "previous_mode": stored_mode if stored else None,
-                "new_mode": assignment["mode"],
-                "new_bps": assignment["bps"],
-                "new_cap_cents": assignment["cap_cents"],
-                "effective_from": assignment["effective_from"],
+        # P01-E2 (D-08a): a financial-policy change, fail-closed (intent before the
+        # policy write; admin.billing.barn_platform_fee.assign the linked outcome).
+        async with audit.required_action(
+            action="admin.billing.barn_platform_fee.assign", user=user, request=request,
+            resource_type="barn_platform_fee", resource_id=barn_id,
+            metadata={"new_mode": assignment["mode"], "new_bps": assignment["bps"],
+                      "new_cap_cents": assignment["cap_cents"], "effective_from": assignment["effective_from"],
+                      "reason": body.reason},
+        ) as act:
+            now = _now_iso()
+            new_policy = {
+                **assignment,
                 "reason": body.reason,
-            },
-        )
-        return {"ok": True, "previous": previous_view, "current": current_view, "action": entry}
+                "set_at": now,
+                "set_by": user.get("id"),
+                "set_by_platform_role": user.get("platform_role"),
+            }
+            history_entry = {
+                "previous": stored or None,
+                "new": new_policy,
+                "changed_at": now,
+                "changed_by": user.get("id"),
+            }
+            act.effect_started()  # R-420-02: the local write is inside the effect boundary
+            await db.barns.update_one(
+                {"id": barn_id},
+                {"$set": {barn_fee.POLICY_FIELD: new_policy},
+                 "$push": {barn_fee.HISTORY_FIELD: history_entry}},
+            )
+            current_view = _barn_fee_view({
+                **barn,
+                barn_fee.POLICY_FIELD: new_policy,
+                barn_fee.HISTORY_FIELD: list(barn.get(barn_fee.HISTORY_FIELD) or []) + [history_entry],
+            })
+
+            entry = {
+                "id": f"billing_action_{uuid.uuid4().hex[:12]}",
+                "action": "barn_platform_fee.assign",
+                "tier": "platform",
+                "barn_id": barn_id,
+                "previous_policy": stored or None,
+                "new_policy": new_policy,
+                "effective_bps": current_view["effective"]["bps"],
+                "effective_cap_cents": current_view["effective"]["cap_cents"],
+                "effective_mode": current_view["effective"]["mode"],
+                "scheduled": current_view["effective"]["pending"] is not None,
+                "reason": body.reason,
+                "performed_by": user.get("id"),
+                "performed_by_platform_role": user.get("platform_role"),
+                "created_at": now,
+            }
+            await db.billing_actions.insert_one(dict(entry))  # F-P01E2-3: Motor adds _id to the dict it is given
+            act.note(**{
+                    "previous_mode": stored_mode if stored else None,
+                    "new_mode": assignment["mode"],
+                    "new_bps": assignment["bps"],
+                    "new_cap_cents": assignment["cap_cents"],
+                    "effective_from": assignment["effective_from"],
+                    "reason": body.reason,
+                })
+        return {"ok": True, "previous": previous_view, "current": current_view, "action": entry, **act.summary()}
 
     return router

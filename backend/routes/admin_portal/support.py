@@ -225,15 +225,17 @@ def register(router, ctx) -> None:
         update: Dict[str, Any] = {"status": body.status, "updated_at": now_iso}
         if body.status == "resolved":
             update["resolved_at"] = now_iso
-        await db.support_tickets.update_one({"_id": oid}, {"$set": update})
-        await audit.record(
-            action="admin.portal.support.status_change",
-            user=user, request=request,
-            resource_type="support_ticket", resource_id=ticket["id"],
-            outcome="success", status_code=200,
-            metadata={"before": before, "after": body.status},
-        )
-        return {"ok": True, "status": body.status}
+        # P01-E2 (D-08a): administrative mutation, fail-closed (intent, then the
+        # linked admin.portal.support.status_change outcome).
+        facts = {"before": before, "after": body.status}
+        async with audit.required_action(
+            action="admin.portal.support.status_change", user=user, request=request,
+            resource_type="support_ticket", resource_id=ticket["id"], metadata=facts,
+        ) as act:
+            act.effect_started()  # R-420-02
+            await db.support_tickets.update_one({"_id": oid}, {"$set": update})
+            act.note(**facts)
+        return {"ok": True, "status": body.status, **act.summary()}
 
     @router.post("/admin/portal/support/{ticket_ref}/assign")
     async def support_assign(ticket_ref: str, body: _SupportAssignBody,
@@ -265,23 +267,23 @@ def register(router, ctx) -> None:
                     400, "Assignee must be a support-capable platform admin.",
                 )
             assignee_email = assignee.get("email")
-        await db.support_tickets.update_one(
-            {"_id": oid},
-            {"$set": {
-                "assignee_user_id": body.assignee_user_id,
-                "assignee_email": assignee_email,
-                "updated_at": datetime.now(timezone.utc).isoformat(),
-            }},
-        )
-        await audit.record(
-            action="admin.portal.support.assign",
-            user=user, request=request,
-            resource_type="support_ticket", resource_id=ticket["id"],
-            outcome="success", status_code=200,
-            metadata={"before_user_id": before,
-                      "after_user_id": body.assignee_user_id},
-        )
-        return {"ok": True, "assignee_user_id": body.assignee_user_id}
+        # P01-E2 (D-08a): administrative mutation, fail-closed.
+        facts = {"before_user_id": before, "after_user_id": body.assignee_user_id}
+        async with audit.required_action(
+            action="admin.portal.support.assign", user=user, request=request,
+            resource_type="support_ticket", resource_id=ticket["id"], metadata=facts,
+        ) as act:
+            act.effect_started()  # R-420-02
+            await db.support_tickets.update_one(
+                {"_id": oid},
+                {"$set": {
+                    "assignee_user_id": body.assignee_user_id,
+                    "assignee_email": assignee_email,
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                }},
+            )
+            act.note(**facts)
+        return {"ok": True, "assignee_user_id": body.assignee_user_id, **act.summary()}
 
     @router.post("/admin/portal/support/{ticket_ref}/notes")
     async def support_add_note(ticket_ref: str, body: _SupportNoteBody,
@@ -300,18 +302,19 @@ def register(router, ctx) -> None:
             "ts": datetime.now(timezone.utc).isoformat(),
             "body": body.body,
         }
-        await db.support_tickets.update_one(
-            {"_id": oid},
-            {"$push": {"internal_notes": note},
-             "$set": {"updated_at": note["ts"]}},
-        )
-        # CRITICAL: note body MUST NEVER reach audit metadata. Only
-        # `note_present: true` is logged (founder-locked guardrail).
-        await audit.record(
-            action="admin.portal.support.add_note",
-            user=user, request=request,
-            resource_type="support_ticket", resource_id=ticket["id"],
-            outcome="success", status_code=200,
-            metadata={"note_present": True},
-        )
-        return {"ok": True, "note_id": note["id"]}
+        # P01-E2 (D-08a): administrative mutation, fail-closed. CRITICAL: the note
+        # body MUST NEVER reach audit metadata; the intent and the linked
+        # admin.portal.support.add_note outcome carry `note_present` only
+        # (founder-locked guardrail).
+        async with audit.required_action(
+            action="admin.portal.support.add_note", user=user, request=request,
+            resource_type="support_ticket", resource_id=ticket["id"], metadata={"note_present": True},
+        ) as act:
+            act.effect_started()  # R-420-02
+            await db.support_tickets.update_one(
+                {"_id": oid},
+                {"$push": {"internal_notes": note},
+                 "$set": {"updated_at": note["ts"]}},
+            )
+            act.note(note_present=True)
+        return {"ok": True, "note_id": note["id"], **act.summary()}

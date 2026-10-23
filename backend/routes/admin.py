@@ -95,7 +95,16 @@ def build_router(*, db, get_current_user, track, run_seed) -> APIRouter:
         )
         if not allowed:
             raise HTTPException(status_code=code, detail=detail, headers=headers)
-        return await run_seed(db)
+        # P01-E2 (D-08a): destructive maintenance, fail-closed: the intent row is
+        # acknowledged before the reset runs; the linked outcome follows it. The
+        # attempt row above stays (it also records refusals).
+        async with audit.required_action(
+            action="admin.seed", request=request, user=user,
+            resource_type="system", resource_id="seed", metadata={"is_production": is_production()},
+        ) as act:
+            act.effect_started()  # R-420-02: the reset writes before any acknowledgement can be lost
+            result = await run_seed(db)
+        return {**result, **act.summary()} if isinstance(result, dict) else result
 
     @router.post("/admin/tenant-reset")
     async def tenant_reset(body: TenantResetBody, request: Request,
