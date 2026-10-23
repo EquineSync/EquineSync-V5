@@ -37,7 +37,7 @@ The matrix is `APG-01_PERMISSION_MATRIX_D02_D05.csv` (**136 rows**, plain LF, no
 12. **Inventory absence is not absence of privilege** (R-483-04): a platform-gated route that the P01-E routers do not wire is labelled a coverage gap in `d08_audit_class` with a follow-up owner (F-PM-4); no audit class is invented for it here and P01-E2 is not widened silently.
 13. D-03 step-up and D-08 audit apply independently of role (D-02); an audit class is not a permission (D-08a).
 
-## What P01-H must change (61 rows, plus the audit-log detail row that follows its list; every other row keeps its roles, enforced server-side, or belongs to another packet)
+## What P01-H must change: 61 role / gate changes (the CSV rows whose `p01h_change_from_current` is a role or gate change; they sum below) plus two audit-list / detail scope updates (counted separately in the last line; every other row keeps its roles, enforced server-side, or belongs to another packet)
 
 | Change | Rows |
 |---|---|
@@ -51,7 +51,7 @@ The matrix is `APG-01_PERMISSION_MATRIX_D02_D05.csv` (**136 rows**, plain LF, no
 | The barn-role double gate removed on the legacy `/api/admin/*` routes (overview also loses SUP; subscriptions ×2, stuck events / emails, barns, grant-facility-access, email-pass) and the barn-role seed gate replaced | 9 |
 | Section map enforced on portal reads: Users loses BA, Approvals loses SUP BA AUD, Facilities loses BA AUD, retention runs loses SUP BA, legal-holds read loses BA | 7 |
 | AUD added to the legacy billing reads and the operation receipt (billing section) | 10 |
-| BA reads its own `admin.billing.*` audit rows (list and detail) | 1 (+1) |
+| Scope updates, not role / gate changes (not in the 61): BA reads its own `admin.billing.*` audit rows on the audit-log list and its detail | 2 |
 
 The tests APG-00 named as locking the wider behaviour (`test_admin_portal_admin4.py:96-110`, the batch-1 fixtures, `test_platform_role_isolation.py`) change deliberately in P01-H, never by bypass; `test_admin_portal_route_lock_guard.py` extends to every platform route (F-06-11).
 

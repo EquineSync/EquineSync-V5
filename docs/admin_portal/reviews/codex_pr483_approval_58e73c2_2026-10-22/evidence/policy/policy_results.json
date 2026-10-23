@@ -1,0 +1,18 @@
+{
+  "head": "58e73c2f447bdbd9ed3e58269ffcec0c2d74b72e",
+  "compared_parent": "20694cc666d688a18b74f831e23b05bcd94884c3",
+  "accepted_policy_paths_unchanged": [
+    "docs/admin_portal/APG_DECISION_LOG.md",
+    "docs/admin_portal/decisions",
+    "docs/admin_portal/PACKET_P01-E3_ADM-005-outside.md",
+    "docs/admin_portal/PACKET_P01-E4_ADM-005-outside.md",
+    "docs/admin_portal/PACKET_P01-E5_ADM-005-outside.md",
+    "docs/admin_portal/PACKET_P01-E6_ADM-005-outside.md"
+  ],
+  "findings": {
+    "R-483-01": "resolved",
+    "R-483-02": "resolved",
+    "R-483-03": "resolved"
+  },
+  "new_blocking_policy_findings": []
+}
