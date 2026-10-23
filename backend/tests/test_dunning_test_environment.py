@@ -1,0 +1,422 @@
+"""Exercise the real startup gate/loop without sharing the session app's state.
+
+The complete, unchanged lifecycle and audit modules load into private namespaces.
+Only their external dependencies are synthetic; no loop is copied or extracted.
+Normal pytest still starts the assembled app through the ordinary conftest.
+"""
+from __future__ import annotations
+
+import asyncio
+import builtins
+from contextlib import asynccontextmanager
+from copy import deepcopy
+import importlib.util
+import os
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+
+import pytest
+from fastapi import FastAPI
+
+import conftest as suite_config
+
+
+BACKEND = Path(__file__).resolve().parents[1]
+_MISSING = object()
+_REAL_IMPORT = builtins.__import__
+_ALLOWED_IMPORTS = frozenset({
+    "__future__", "asyncio", "collections", "contextlib", "contextvars",
+    "datetime", "fastapi", "logging", "re", "typing", "uuid",
+})
+_OTHER_LOOPS = (
+    "DISABLE_TASK_MATERIALIZER", "DISABLE_NOTIFICATIONS", "DISABLE_OWNER_DIGEST",
+    "DISABLE_OWNER_WEEKLY_RECAP", "DISABLE_AUTO_NUDGES", "DISABLE_CARE_REMINDERS",
+    "DISABLE_PROVIDER_INVOICE_AUTOMATION", "DISABLE_BARN_RECURRING_AUTOMATION",
+    "DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER", "DISABLE_COMMUNITY_HELP_ESCALATION",
+    "DISABLE_RETENTION_JOB",
+)
+
+
+def _private_module(name, path, imports, unexpected):
+    """Override imports for this module only, never sys.modules or builtins."""
+    def local_import(module, globals=None, locals=None, fromlist=(), level=0):
+        if not level and module in imports:
+            return imports[module]
+        if not level and module in _ALLOWED_IMPORTS:
+            return _REAL_IMPORT(module, globals, locals, fromlist, level)
+        unexpected.append(("import", module, fromlist, level))
+        raise AssertionError(f"Unplanned application import: {module}")
+
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    module.__dict__["__builtins__"] = {**vars(builtins), "__import__": local_import}
+    spec.loader.exec_module(module)
+    return module
+
+
+class _Collection:
+    def __init__(self, owner, name):
+        self.owner, self.name, self.rows = owner, name, []
+
+    def _call(self, operation):
+        self.owner.operations.append((self.name, operation))
+        assert len(self.owner.operations) <= 512, "Unbounded synthetic DB work"
+
+    async def create_index(self, *args, **kwargs):
+        self._call("create_index")
+        return "synthetic_index"
+
+    async def drop_index(self, *args, **kwargs):
+        self._call("drop_index")
+
+    def list_indexes(self):
+        self._call("list_indexes")
+        return self
+
+    async def to_list(self, length):
+        return []
+
+    async def update_many(self, *args, **kwargs):
+        self._call("update_many")
+        return SimpleNamespace(modified_count=0)
+
+    async def find_one(self, *args, **kwargs):
+        self._call("find_one")
+        return None
+
+    async def count_documents(self, *args, **kwargs):
+        self._call("count_documents")
+        return 0
+
+    async def insert_one(self, row):
+        self._call("insert_one")
+        self.rows.append(deepcopy(row))
+        return SimpleNamespace(acknowledged=True)
+
+
+class _Database:
+    def __init__(self):
+        self.collections, self.operations = {}, []
+
+    def __getitem__(self, name):
+        assert isinstance(name, str) and not name.startswith("_")
+        assert len(self.collections) < 100 or name in self.collections
+        return self.collections.setdefault(name, _Collection(self, name))
+
+    def __getattr__(self, name):
+        return self[name]
+
+    async def command(self, name):
+        assert name == "ping"
+        self.operations.append(("database", "ping"))
+        return {"ok": 1}
+
+
+class _Timer:
+    def __init__(self):
+        self.arrivals = asyncio.Queue()
+        self.release_initial, self.park = asyncio.Event(), asyncio.Event()
+        self.delays = []
+        self.fail_initial = False
+
+    async def sleep(self, delay):
+        self.delays.append(delay)
+        self.arrivals.put_nowait(delay)
+        if len(self.delays) == 1:
+            await self.release_initial.wait()
+            if self.fail_initial:
+                raise RuntimeError("synthetic timer failure")
+        else:
+            await self.park.wait()
+
+    async def next_delay(self):
+        return await asyncio.wait_for(self.arrivals.get(), timeout=2)
+
+
+class _Probe:
+    def __init__(self, flag, tick_raises):
+        self.unexpected, self.errors, self.tasks, self.tick_calls = [], [], [], []
+        self.index_results, self.skipped, self.dependency_calls = [], [], []
+        self.timer, self.db, self.original_store = _Timer(), _Database(), _Database()
+        self.client_closed = False
+        self.env = {name: "true" for name in _OTHER_LOOPS}
+        if flag is not _MISSING:
+            self.env["DISABLE_DUNNING_TICK"] = flag
+        # The real helper runs before the real startup handler sees this mapping.
+        suite_config.apply_test_env_defaults(self.env)
+
+        def log_error(message, *args, **kwargs):
+            self.errors.append(message)
+
+        logger = SimpleNamespace(info=lambda *a, **k: None, warning=lambda *a, **k: None,
+                                 debug=lambda *a, **k: None, error=log_error, exception=log_error)
+        logging = SimpleNamespace(getLogger=lambda name: logger)
+        self.audit = _private_module("_dunning_test_audit", BACKEND / "core/audit.py", {
+            "logging": logging,
+            "core.db": SimpleNamespace(db=self.original_store),
+            "core.tenancy": SimpleNamespace(PRIMARY_BARN_ID="synthetic-primary",
+                                             resolve_barn_id=lambda user: user.get("barn_id")),
+        }, self.unexpected)
+        self.original_state, self.original_record = self.audit._state, self.audit.record
+
+        def forbidden(*args, **kwargs):
+            self.unexpected.append("Unplanned sender/provider/background operation")
+            raise AssertionError(self.unexpected[-1])
+
+        def ensure(name, result=None):
+            async def call(database, *args, **kwargs):
+                assert database is self.db
+                self.dependency_calls.append(name)
+                return result
+            return call
+
+        probe = self
+
+        class Engine:
+            def __init__(self, database, track):
+                assert database is probe.db
+
+            async def ensure_indexes(self):
+                probe.dependency_calls.append("task_engine.ensure_indexes")
+
+            async def materialize_all(self):
+                probe.dependency_calls.append("task_engine.materialize_all")
+                return 0
+
+        def close_client():
+            self.client_closed = True
+
+        runtime = SimpleNamespace(
+            mark_started=lambda: self.dependency_calls.append("runtime.started"),
+            mark_index_block=lambda name, ok: self.index_results.append((name, ok)),
+            mark_index_block_skipped=self.skipped.append,
+            snapshot=lambda: {"indexes_ensured": True, "index_blocks_failed": [],
+                              "index_blocks_skipped": self.skipped},
+        )
+
+        async def tick(database):
+            assert database is self.db
+            self.tick_calls.append(database)
+            if tick_raises:
+                raise ValueError("synthetic dunning failure")
+            return {"stats": {"scanned": 0, "advanced": 0}}
+
+        core = SimpleNamespace(audit=self.audit, runtime_state=runtime,
+                               fcm_push=SimpleNamespace(fcm_configured=lambda: False),
+                               horse_ledger_grants=SimpleNamespace(
+                                   ensure_horse_ledger_grant_indexes=ensure("horse_ledger_grants")))
+        imports = {
+            "asyncio": SimpleNamespace(sleep=self.timer.sleep, create_task=self.create_task),
+            "os": SimpleNamespace(environ=self.env), "logging": logging, "core": core,
+            "core.audit": self.audit,
+            "core.db": SimpleNamespace(db=self.db, client=SimpleNamespace(close=close_client)),
+            "core.config": SimpleNamespace(auto_seed_enabled=lambda: False),
+            "core.analytics": SimpleNamespace(_track=forbidden),
+            "seed_data": SimpleNamespace(run_seed=forbidden),
+            "task_engine": SimpleNamespace(TaskEngine=Engine,
+                                             seed_starter_templates=ensure("templates", {"skipped": True})),
+            "notifications": SimpleNamespace(start_dispatcher=forbidden,
+                                              ensure_indexes=ensure("notifications")),
+            "core.account_memberships": SimpleNamespace(
+                ensure_account_membership_indexes=ensure("memberships.indexes"),
+                backfill_account_memberships_from_users=ensure("memberships.backfill", {})),
+            "core.minor_safety": SimpleNamespace(
+                ensure_minor_safety_indexes=ensure("minor_safety"),
+                ensure_guardian_minor_safeguarding_indexes=ensure("guardian_safeguards")),
+            "routes.backlog": SimpleNamespace(BACKLOG_RESET_COLLECTIONS=[],
+                                              ensure_backlog_indexes=ensure("backlog")),
+            "mailer": SimpleNamespace(send=forbidden, render=forbidden),
+            "owner_digest": SimpleNamespace(run_daily_digest_pass=forbidden,
+                                             run_weekly_recap_pass=forbidden,
+                                             ensure_digest_indexes=ensure("digest")),
+            "core.billing_provisioning": SimpleNamespace(ensure_stripe_catalog=ensure("catalog")),
+            "core.ai_workflow_cleanup": SimpleNamespace(enabled=lambda: False, consume=forbidden),
+            "core.dunning": SimpleNamespace(run_dunning_tick=tick),
+        }
+        for module, attribute in (
+            ("auth_security", "ensure_refresh_indexes"),
+            ("core.auth_tokens", "ensure_auth_token_indexes"),
+            ("core.privileged_session", "ensure_indexes"),
+            ("core.provider_documents", "ensure_provider_document_indexes"),
+            ("core.horse_documents", "ensure_horse_document_indexes"),
+            ("routes.billing", "ensure_billing_indexes"),
+        ):
+            imports[module] = SimpleNamespace(**{attribute: ensure(module)})
+        self.lifecycle = _private_module("_dunning_test_lifecycle", BACKEND / "core/lifespan.py",
+                                         imports, self.unexpected)
+        self.app = FastAPI()
+        self.lifecycle.register_lifecycle(self.app, send_nudges=forbidden)
+
+    def create_task(self, coroutine):
+        if coroutine.cr_code.co_name != "_dunning_loop" or self.tasks:
+            coroutine.close()
+            self.unexpected.append("Unexpected or duplicate background task")
+            raise AssertionError(self.unexpected[-1])
+        task = asyncio.create_task(coroutine)
+        self.tasks.append(task)
+        return task
+
+    async def startup(self):
+        assert len(self.app.router.on_startup) == 1
+        for handler in self.app.router.on_startup:
+            await handler()
+        assert not self.unexpected
+        assert not self.errors, "Startup swallowed a synthetic-dependency failure"
+        assert self.index_results and all(ok for _, ok in self.index_results)
+        assert "runtime.started" in self.dependency_calls
+        assert ("database", "ping") in self.db.operations
+
+    def install_memory_store(self):
+        self.memory = _Database()
+        self.audit.db = self.memory
+        self.audit._state = deepcopy(self.original_state)
+        return self.memory
+
+    async def cleanup(self):
+        failures = []
+        try:
+            for task in self.tasks:
+                if not task.done():
+                    task.cancel()
+            if self.tasks:
+                await asyncio.wait_for(asyncio.gather(*self.tasks, return_exceptions=True), timeout=1)
+            assert all(task.done() and task.cancelled() for task in self.tasks), \
+                "Owned dunning task terminated unexpectedly"
+        except BaseException as exc:
+            failures.append(exc)
+        finally:
+            try:
+                for handler in self.app.router.on_shutdown:
+                    try:
+                        await handler()
+                    except BaseException as exc:
+                        failures.append(exc)
+            finally:
+                self.audit.db, self.audit._state = self.original_store, self.original_state
+        if failures:
+            for later in failures[1:]:
+                failures[0].add_note(f"Additional cleanup failure: {later!r}")
+            raise failures[0]
+        assert self.client_closed
+        assert self.audit.record is self.original_record
+
+
+@asynccontextmanager
+async def _running(flag=_MISSING, *, tick_raises=False):
+    # Only these existing module identities are relevant; no global import patch.
+    names = ("core.audit", "core.lifespan", "core.db", "core.dunning")
+    modules_before = {name: sys.modules.get(name) for name in names}
+    env_before, path_before, sleep_before = dict(os.environ), list(sys.path), asyncio.sleep
+    probe = _Probe(flag, tick_raises)
+    try:
+        await probe.startup()
+        yield probe
+    finally:
+        try:
+            await probe.cleanup()
+        finally:
+            assert {name: sys.modules.get(name) for name in names} == modules_before
+            assert dict(os.environ) == env_before
+            assert sys.path == path_before
+            assert asyncio.sleep is sleep_before
+
+
+def _run(coroutine):
+    async def bounded():
+        return await asyncio.wait_for(coroutine, timeout=8)
+    return asyncio.run(bounded())
+
+
+def test_missing_flag_disables_dunning_before_real_startup():
+    async def scenario():
+        async with _running() as probe:
+            assert probe.env["DISABLE_DUNNING_TICK"] == "true"
+            assert probe.tasks == []
+            assert probe.timer.delays == []
+            assert probe.tick_calls == []
+        assert probe.client_closed
+    _run(scenario())
+
+
+@pytest.mark.parametrize("flag", ["false", ""])
+def test_explicit_opt_in_schedules_exactly_one_real_loop(flag):
+    async def scenario():
+        async with _running(flag) as probe:
+            assert probe.env["DISABLE_DUNNING_TICK"] == flag
+            assert len(probe.tasks) == 1
+            assert await probe.timer.next_delay() == 180
+            assert probe.tick_calls == []
+        assert probe.tasks[0].cancelled()
+        assert probe.original_store.audit_log.rows == []
+    _run(scenario())
+
+
+@pytest.mark.parametrize("tick_raises", [False, True], ids=["success", "error"])
+def test_real_loop_audits_into_rebound_memory_store(tick_raises):
+    async def scenario():
+        async with _running("false", tick_raises=tick_raises) as probe:
+            assert await probe.timer.next_delay() == 180
+            memory = probe.install_memory_store()
+            probe.timer.release_initial.set()
+            assert await probe.timer.next_delay() == 3600
+            assert len(probe.tick_calls) == 1
+            assert probe.timer.delays == [180, 3600]
+            assert probe.original_store.audit_log.rows == []
+            assert [row["action"] for row in memory.audit_log.rows] == ["job.dunning_tick"]
+            row = memory.audit_log.rows[0]
+            assert row["outcome"] == ("failed" if tick_raises else "success")
+            assert row["actor_role"] == "system"
+            assert row["resource_type"] == "job" and row["resource_id"] == "dunning_tick"
+            assert row["metadata"] == ({"error_type": "ValueError"} if tick_raises else
+                                        {"stats": {"scanned": 0, "advanced": 0}})
+            assert probe.errors == (["Dunning tick loop iteration failed"] if tick_raises else [])
+            assert probe.unexpected == []
+        assert probe.audit.db is probe.original_store
+        assert probe.audit._state is probe.original_state
+        assert probe.tasks[0].cancelled()
+        assert len(memory.audit_log.rows) == 1  # cancellation adds no second job row
+    _run(scenario())
+
+
+@pytest.mark.parametrize("after_tick", [False, True], ids=["warmup", "interval"])
+def test_assertion_failure_still_reaps_task_and_restores_private_state(after_tick):
+    async def scenario():
+        probe = None
+        with pytest.raises(AssertionError, match="synthetic assertion failure"):
+            async with _running("false") as probe:
+                assert await probe.timer.next_delay() == 180
+                memory = probe.install_memory_store()
+                if after_tick:
+                    probe.timer.release_initial.set()
+                    assert await probe.timer.next_delay() == 3600
+                raise AssertionError("synthetic assertion failure")
+        assert probe is not None and probe.client_closed
+        assert probe.tasks[0].done() and probe.tasks[0].cancelled()
+        assert probe.audit.db is probe.original_store
+        assert probe.audit._state is probe.original_state
+        assert probe.audit.record is probe.original_record
+        assert len(memory.audit_log.rows) == int(after_tick)
+    _run(scenario())
+
+
+def test_unexpected_task_failure_still_closes_client_and_restores_state():
+    async def scenario():
+        probe = None
+        with pytest.raises(AssertionError, match="Owned dunning task terminated unexpectedly"):
+            async with _running("false") as probe:
+                assert await probe.timer.next_delay() == 180
+                memory = probe.install_memory_store()
+                probe.timer.fail_initial = True
+                probe.timer.release_initial.set()
+                with pytest.raises(RuntimeError, match="synthetic timer failure"):
+                    await probe.tasks[0]
+        assert probe is not None and probe.client_closed
+        assert probe.tasks[0].done() and not probe.tasks[0].cancelled()
+        assert probe.audit.db is probe.original_store
+        assert probe.audit._state is probe.original_state
+        assert probe.audit.record is probe.original_record
+        assert probe.tick_calls == []
+        assert memory.audit_log.rows == []
+        assert probe.original_store.audit_log.rows == []
+    _run(scenario())
