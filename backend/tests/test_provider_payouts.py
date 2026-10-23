@@ -21,6 +21,17 @@ from test_provider_kyc_eligibility import (  # noqa: E402
     BILLING_ADMIN, VET, _DB, _capture_audit, _client, _webhook_client, build_admin_router, build_provider_router,
 )
 from core import provider_payouts as payouts  # noqa: E402
+import pytest  # noqa: E402
+from audit_test_support import fake_audit_store  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _acknowledging_audit_store(monkeypatch):
+    """P01-E2 (D-08a): the payouts backfill is a fail-closed financial
+    reconciliation (intent row before the Stripe read), so the fake app gets an in-memory
+    acknowledging audit store; the row is refused with 503 otherwise."""
+    return fake_audit_store(monkeypatch)
+
 
 ACCOUNT = "acct_proof"
 
