@@ -1,0 +1,52 @@
+{
+  "head": "ecd115ae5cb7124768218b83cec6bdbeefef52a3",
+  "head_tree": "0a7999c33153593b48872ed0721b8916ecb0b62f",
+  "previous_reviewed_head": "44db1b68b123351b40f7b5a012f9b01e75e2a263",
+  "base": "314842eeaa7a92d60b8830b6de3047f4d1b8ccb8",
+  "runtime_diff_against_base_empty": true,
+  "source_clean": true,
+  "changed_maintained_files": [
+    "docs/admin_portal/APG_DECISION_LOG.md",
+    "docs/admin_portal/HANDOFF.md",
+    "docs/admin_portal/PACKET_P01-D_ADM-003.md",
+    "docs/admin_portal/evidence/P01-D/P01-D_BUILD_RECORD_2026-10-19.md",
+    "docs/admin_portal/evidence/P01-D/SHA256SUMS.txt"
+  ],
+  "new_stored_rework_pack": {
+    "manifest": "docs/admin_portal/reviews/codex_pr482_rework_44db1b6_2026-10-22/SHA256SUMS",
+    "verified": 15,
+    "members": 16,
+    "resident_members_identical": 16
+  },
+  "prior_packs": [
+    {
+      "manifest": "docs/admin_portal/reviews/codex_pr465_approval_c81f918_2026-10-21/SHA256SUMS",
+      "verified": 30,
+      "members": 31,
+      "unchanged_from_prior_head": true
+    },
+    {
+      "manifest": "docs/admin_portal/reviews/codex_pr465_final_head_approval_d90c924_2026-10-21/SHA256SUMS",
+      "verified": 25,
+      "members": 26,
+      "unchanged_from_prior_head": true
+    }
+  ],
+  "build_evidence_manifest": {
+    "manifest": "docs/admin_portal/evidence/P01-D/SHA256SUMS.txt",
+    "verified": 1,
+    "members": 2
+  },
+  "decision_log_only_exact_r48202_replacement": true,
+  "backlog_unchanged_rows_columns": [
+    54,
+    27
+  ],
+  "gate_register_unchanged_rows_columns": [
+    10,
+    26
+  ],
+  "csv_bom_crlf_and_membership_preserved": true,
+  "apg01_gate_and_release_not_closed": true,
+  "authored_delta_whitespace_clean": true
+}

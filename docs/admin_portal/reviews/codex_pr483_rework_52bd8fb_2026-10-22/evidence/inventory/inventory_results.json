@@ -1,0 +1,261 @@
+{
+  "matrix_rows": 136,
+  "unique_keys": 136,
+  "baseline_rows": 100,
+  "baseline_missing": [],
+  "d08a_rows": 77,
+  "d08a_missing": [],
+  "d08a_notes_not_verbatim": [],
+  "audit_all_classified": 112,
+  "audit_classified_missing": [],
+  "step_up_actions": 41,
+  "step_up_apply_only": 2,
+  "step_inventory_missing": [],
+  "step_label_errors": [],
+  "audit_P01E_label_errors": [],
+  "outside_P01E_router_rows": [
+    {
+      "line": 96,
+      "method": "POST",
+      "path": "/api/admin/billing/trainer-package-purchases/{purchase_id}/resync",
+      "current_allowed": "SA PA BA",
+      "d03_step_up": "yes (financial_repair)",
+      "d08_audit_class": "not a privileged route (outside the audit inventory)",
+      "owning_packet": "P01-E5"
+    },
+    {
+      "line": 95,
+      "method": "POST",
+      "path": "/api/admin/provider-invoices/run",
+      "current_allowed": "SA PA BA (+ops_admin never matches)",
+      "d03_step_up": "yes (messaging)",
+      "d08_audit_class": "not a privileged route (outside the audit inventory)",
+      "owning_packet": "P01-E3"
+    },
+    {
+      "line": 130,
+      "method": "POST",
+      "path": "/api/minor-contact-restrictions",
+      "current_allowed": "see owning packet (domain gate)",
+      "d03_step_up": "no (verdict only; not on the D-03 inventory)",
+      "d08_audit_class": "not a privileged route (outside the audit inventory)",
+      "owning_packet": "P01-E6"
+    },
+    {
+      "line": 131,
+      "method": "POST",
+      "path": "/api/minor-contact-restrictions/{restriction_id}/withdraw",
+      "current_allowed": "see owning packet (domain gate)",
+      "d03_step_up": "no (verdict only; not on the D-03 inventory)",
+      "d08_audit_class": "not a privileged route (outside the audit inventory)",
+      "owning_packet": "P01-E6"
+    },
+    {
+      "line": 129,
+      "method": "PUT",
+      "path": "/api/pulse/visibility-policy",
+      "current_allowed": "see owning packet (domain gate)",
+      "d03_step_up": "no (verdict only; not on the D-03 inventory)",
+      "d08_audit_class": "not a privileged route (outside the audit inventory)",
+      "owning_packet": "P01-E4"
+    }
+  ],
+  "verdict_only_inventory_not_covered": [
+    [
+      "POST",
+      "/api/notifications/push-proof/send-me"
+    ]
+  ],
+  "unclassified_rows_called_not_privileged": [
+    {
+      "line": 49,
+      "method": "GET",
+      "path": "/api/admin/billing/overview",
+      "current_allowed": "barn role=admin AND (SA PA BA SUP AUD)",
+      "d03_step_up": "no (privileged-session verdict only)",
+      "d08_audit_class": "not a privileged route (outside the audit inventory)",
+      "owning_packet": "P01-H"
+    },
+    {
+      "line": 50,
+      "method": "GET",
+      "path": "/api/admin/billing/subscriptions",
+      "current_allowed": "barn role=admin AND platform any",
+      "d03_step_up": "no (privileged-session verdict only)",
+      "d08_audit_class": "not a privileged route (outside the audit inventory)",
+      "owning_packet": "P01-H"
+    },
+    {
+      "line": 51,
+      "method": "GET",
+      "path": "/api/admin/billing/subscriptions/{subscription_id}",
+      "current_allowed": "barn role=admin AND platform any",
+      "d03_step_up": "no (privileged-session verdict only)",
+      "d08_audit_class": "not a privileged route (outside the audit inventory)",
+      "owning_packet": "P01-H"
+    },
+    {
+      "line": 52,
+      "method": "GET",
+      "path": "/api/admin/billing/stuck-events",
+      "current_allowed": "barn role=admin AND platform any",
+      "d03_step_up": "no (privileged-session verdict only)",
+      "d08_audit_class": "not a privileged route (outside the audit inventory)",
+      "owning_packet": "P01-H"
+    },
+    {
+      "line": 53,
+      "method": "GET",
+      "path": "/api/admin/billing/stuck-emails",
+      "current_allowed": "barn role=admin AND platform any",
+      "d03_step_up": "no (privileged-session verdict only)",
+      "d08_audit_class": "not a privileged route (outside the audit inventory)",
+      "owning_packet": "P01-H"
+    },
+    {
+      "line": 54,
+      "method": "GET",
+      "path": "/api/admin/barns",
+      "current_allowed": "barn role=admin AND platform any",
+      "d03_step_up": "no (privileged-session verdict only)",
+      "d08_audit_class": "not a privileged route (outside the audit inventory)",
+      "owning_packet": "P01-H"
+    },
+    {
+      "line": 55,
+      "method": "POST",
+      "path": "/api/admin/users/{user_id}/grant-facility-access",
+      "current_allowed": "barn role=admin AND (SA PA)",
+      "d03_step_up": "yes (access_change)",
+      "d08_audit_class": "not a privileged route (outside the audit inventory)",
+      "owning_packet": "P01-H"
+    },
+    {
+      "line": 57,
+      "method": "GET",
+      "path": "/api/admin/review-queue",
+      "current_allowed": "SA PA SUP",
+      "d03_step_up": "no (privileged-session verdict only)",
+      "d08_audit_class": "not a privileged route (outside the audit inventory)",
+      "owning_packet": "P01-H"
+    },
+    {
+      "line": 58,
+      "method": "GET",
+      "path": "/api/admin/review-queue/history",
+      "current_allowed": "SA PA SUP",
+      "d03_step_up": "no (privileged-session verdict only)",
+      "d08_audit_class": "not a privileged route (outside the audit inventory)",
+      "owning_packet": "P01-H"
+    },
+    {
+      "line": 59,
+      "method": "POST",
+      "path": "/api/admin/review-queue/{user_id}/approve",
+      "current_allowed": "SA PA SUP",
+      "d03_step_up": "yes (access_change)",
+      "d08_audit_class": "not a privileged route (outside the audit inventory)",
+      "owning_packet": "P01-H"
+    },
+    {
+      "line": 60,
+      "method": "POST",
+      "path": "/api/admin/review-queue/{user_id}/reject",
+      "current_allowed": "SA PA SUP",
+      "d03_step_up": "yes (access_change)",
+      "d08_audit_class": "not a privileged route (outside the audit inventory)",
+      "owning_packet": "P01-H"
+    },
+    {
+      "line": 95,
+      "method": "POST",
+      "path": "/api/admin/provider-invoices/run",
+      "current_allowed": "SA PA BA (+ops_admin never matches)",
+      "d03_step_up": "yes (messaging)",
+      "d08_audit_class": "not a privileged route (outside the audit inventory)",
+      "owning_packet": "P01-E3"
+    },
+    {
+      "line": 96,
+      "method": "POST",
+      "path": "/api/admin/billing/trainer-package-purchases/{purchase_id}/resync",
+      "current_allowed": "SA PA BA",
+      "d03_step_up": "yes (financial_repair)",
+      "d08_audit_class": "not a privileged route (outside the audit inventory)",
+      "owning_packet": "P01-E5"
+    },
+    {
+      "line": 97,
+      "method": "POST",
+      "path": "/api/admin/recurring-charges/run",
+      "current_allowed": "barn capability recurring_charge:manage (caller's barn)",
+      "d03_step_up": "no (verdict only; not on the D-03 inventory)",
+      "d08_audit_class": "not a privileged route (outside the audit inventory)",
+      "owning_packet": "P01-H"
+    },
+    {
+      "line": 98,
+      "method": "POST",
+      "path": "/api/admin/send-nudges",
+      "current_allowed": "barn setup role (require_setup_role)",
+      "d03_step_up": "no (verdict only; not on the D-03 inventory)",
+      "d08_audit_class": "not a privileged route (outside the audit inventory)",
+      "owning_packet": "P01-H"
+    },
+    {
+      "line": 99,
+      "method": "GET",
+      "path": "/api/minor-contact-restrictions",
+      "current_allowed": "three branches: (1) guardian of a linked student -> own students' rows with reason; (2) barn ADMIN_READ_ROLES in the effective authorized barn -> existence only; (3) any platform role -> existence only for its effective authorized barn (_is_admin :32)",
+      "d03_step_up": "no (privileged-session verdict only)",
+      "d08_audit_class": "not a privileged route (outside the audit inventory)",
+      "owning_packet": "P01-H"
+    },
+    {
+      "line": 100,
+      "method": "POST",
+      "path": "/api/subscriptions/checkout",
+      "current_allowed": "any customer for own workspace; platform billing roles only for the live founder-proof mode",
+      "d03_step_up": "no (verdict only; not on the D-03 inventory)",
+      "d08_audit_class": "not a privileged route (outside the audit inventory)",
+      "owning_packet": "P01-H"
+    },
+    {
+      "line": 101,
+      "method": "GET",
+      "path": "/api/pulse/today",
+      "current_allowed": "any authenticated user; a recognised platform role (5) takes the platform branch and receives global counts (all users, all barns rows, open owner requests, open ledger alerts); others get their facility/owner cards",
+      "d03_step_up": "no (privileged-session verdict only)",
+      "d08_audit_class": "not a privileged route (outside the audit inventory)",
+      "owning_packet": "P01-H"
+    },
+    {
+      "line": 129,
+      "method": "PUT",
+      "path": "/api/pulse/visibility-policy",
+      "current_allowed": "see owning packet (domain gate)",
+      "d03_step_up": "no (verdict only; not on the D-03 inventory)",
+      "d08_audit_class": "not a privileged route (outside the audit inventory)",
+      "owning_packet": "P01-E4"
+    },
+    {
+      "line": 130,
+      "method": "POST",
+      "path": "/api/minor-contact-restrictions",
+      "current_allowed": "see owning packet (domain gate)",
+      "d03_step_up": "no (verdict only; not on the D-03 inventory)",
+      "d08_audit_class": "not a privileged route (outside the audit inventory)",
+      "owning_packet": "P01-E6"
+    },
+    {
+      "line": 131,
+      "method": "POST",
+      "path": "/api/minor-contact-restrictions/{restriction_id}/withdraw",
+      "current_allowed": "see owning packet (domain gate)",
+      "d03_step_up": "no (verdict only; not on the D-03 inventory)",
+      "d08_audit_class": "not a privileged route (outside the audit inventory)",
+      "owning_packet": "P01-E6"
+    }
+  ],
+  "d08a_class_mismatches": []
+}

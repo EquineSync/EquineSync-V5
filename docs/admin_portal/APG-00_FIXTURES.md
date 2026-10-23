@@ -156,5 +156,6 @@ One active writer. Each packet has its own branch and worktree, review session a
 | P01-I (F-P01A-1) | ADM-002 follow-up | Horse-view minor-owner flag and audit classification correct (owner lookup gains `minor_status`); secrets still excluded | P01-A merged; required before APG-01 closes and before ADM-011 | small / minors + audit |
 | P03-GRANT (proposed; owner D-14) | new APG-03 row, or ADM-017 extension per D-14 | Restore a revoked horse-ledger grant through a grant policy (who may restore, owner consent) on the ADM-016 action contract | ADM-013, ADM-016, D-14 | medium / access |
 | P01-H | ADM-006 follow-through | Server-enforced section map; legacy billing double gate removed; route lock extended to all platform routes | D-02 | medium / access |
+| PM-D02 | ADM-005 entry / ADM-006 | Records step: `APG-01_PERMISSION_MATRIX_D02_D05.csv` (136 rows) + `.md`: the 77 D-08a routes' permission notes reconciled into the D-02 / D-04 / D-05 target per route, the P01-H change list (61 rows), findings F-PM-1 … 4, invariant test `test_permission_matrix_records.py`. **PRODUCED 22 Oct 2026**; Codex REWORK R-483-01..04 applied the same day; delta review pending; P01-E2 may start after it | D-02, D-04, D-05, D-08a | records / none |
 
 The first dependency-ready build packet is **P01-A**. Its full packet text is in `PACKET_P01-A_ADM-002.md`.
