@@ -99,16 +99,232 @@ def validate_projection(value):
     return value
 
 
+def _held():
+    return HTTPException(409, {"code": "editor_receipt_pending",
+                              "message": "The acknowledgement is unconfirmed. Check its receipt; do not repeat this action."})
+
+
+def _bounded_json(value, limit):
+    """Copy strict JSON; no default=str coercion or mutable caller references."""
+    nodes = 0
+    def inspect(node, depth=0):
+        nonlocal nodes
+        nodes += 1
+        if depth > 32 or nodes > 4096:
+            raise ValueError("Internal command value exceeds its structural bound.")
+        if isinstance(node, dict):
+            if any(not isinstance(key, str) for key in node):
+                raise ValueError("JSON object keys must be strings.")
+            for item in node.values():
+                inspect(item, depth + 1)
+        elif isinstance(node, list):
+            for item in node:
+                inspect(item, depth + 1)
+        elif node is not None and not isinstance(node, (str, int, float, bool)):
+            raise ValueError("Internal command values must already be JSON values.")
+    inspect(value)
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    if len(encoded.encode()) > limit:
+        raise ValueError("Internal command value exceeds its bound.")
+    return json.loads(encoded), hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def _operation_scope(receipt_key, fingerprint, context, base_version):
+    fields = {"actor_id", "barn_id", "adapter", "action", "request_id"}
+    if (not isinstance(receipt_key, dict) or set(receipt_key) != fields | {"_id"}
+            or any(not isinstance(v, str) or not v or len(v) > 256 for v in receipt_key.values())
+            or receipt_key["_id"] != version({k: receipt_key[k] for k in fields})
+            or not isinstance(fingerprint, str) or len(fingerprint) != 64
+            or any(c not in "0123456789abcdef" for c in fingerprint)
+            or not isinstance(base_version, str) or not 1 <= len(base_version) <= 256
+            or not isinstance(context, dict) or context.get("adapter") != receipt_key["adapter"]):
+        raise _held()
+    try:
+        parsed = Context.model_validate({k: v for k, v in context.items() if k != "adapter"})
+        canonical = {"adapter": receipt_key["adapter"], **parsed.model_dump()}
+        if context != canonical:
+            raise ValueError("Incomplete command context.")
+    except (ValueError, TypeError) as error:
+        raise _held() from error
+    return {**receipt_key, "fingerprint": fingerprint, "context": canonical, "base_version": base_version}
+
+
+def _plan_snapshot(value, receipt_key):
+    if not isinstance(value, dict):
+        raise _held()
+    try:
+        plan, digest = _bounded_json(value, 65536)
+    except (ValueError, TypeError, OverflowError) as error:
+        raise _held() from error
+    if (type(plan.get("schema_version")) is not int or plan["schema_version"] != 1
+            or plan.get("receipt_id") != receipt_key["_id"]
+            or not isinstance(plan.get("proof_id"), str) or not 1 <= len(plan["proof_id"]) <= 256):
+        raise _held()
+    return {"plan": plan, "digest": digest}
+
+
+def _stored_plan(row, receipt_key):
+    if not row or "operation_plan" not in row:
+        raise _held()
+    frozen = _plan_snapshot(row["operation_plan"], receipt_key)
+    if row.get("operation_plan_digest") != frozen["digest"]:
+        raise _held()
+    return frozen
+
+
+async def read_operation_plan(db, *, receipt_key, fingerprint, context, base_version):
+    """Internal exact-claim read; a frozen plan confers no execution authority."""
+    scope = _operation_scope(receipt_key, fingerprint, context, base_version)
+    try:
+        row = await db[COLLECTION].find_one(scope, session=None)
+        if not row or row.get("state") not in {"pending", "completed"}:
+            raise _held()
+        return _stored_plan(row, receipt_key)
+    except HTTPException:
+        raise
+    except Exception as error:
+        raise _held() from error
+
+
+async def freeze_operation_plan(db, *, receipt_key, fingerprint, context, base_version, candidate_plan):
+    """Acknowledge a single server plan BEFORE starting the domain transaction.
+
+    Explicit session=None keeps this write outside the caller's later abortable
+    attempt. The caller validates its domain schema/eligibility separately. No
+    historical pending claim may execute merely because this plan exists.
+    """
+    scope = _operation_scope(receipt_key, fingerprint, context, base_version)
+    candidate = _plan_snapshot(candidate_plan, receipt_key)
+    pending = {**scope, "state": "pending"}
+    try:
+        row = await db[COLLECTION].find_one(pending, session=None)
+        if not row:
+            raise _held()
+        if "operation_plan" not in row:
+            if "operation_plan_digest" in row:
+                raise _held()
+            acknowledgement = await db[COLLECTION].update_one(
+                {**pending, "operation_plan": {"$exists": False},
+                 "operation_plan_digest": {"$exists": False}},
+                {"$set": {"operation_plan": candidate["plan"], "operation_plan_digest": candidate["digest"]}},
+                session=None)
+            if not acknowledgement.acknowledged or acknowledgement.matched_count not in (0, 1):
+                raise _held()
+            row = await db[COLLECTION].find_one(pending, session=None)
+        winner = _stored_plan(row, receipt_key)
+        if winner != candidate:
+            raise _held()
+        return winner
+    except HTTPException:
+        raise
+    except Exception as error:
+        raise _held() from error
+
+
+def _protected_projection(value, receipt_key):
+    """Closed dormant Care acknowledgement shape; global projection is unchanged."""
+    strings = {"receipt_id", "proof_id", "plan_digest", "binding_id", "version_id", "template_id",
+               "state", "audit_action_id", "audit_outcome"}
+    counts = {"created", "count"}
+    allowed = strings | counts | {"audit_outcome_recorded"}
+    if (not isinstance(value, dict) or not {"receipt_id", "proof_id", "plan_digest"} <= value.keys()
+            or set(value) - allowed):
+        raise _held()
+    for key, item in value.items():
+        if key in strings and (not isinstance(item, str) or not 1 <= len(item) <= 256):
+            raise _held()
+        if key in counts and (type(item) is not int or not 0 <= item <= 2**53 - 1):
+            raise _held()
+        if key == "audit_outcome_recorded" and item is not None and type(item) is not bool:
+            raise _held()
+    if (value["receipt_id"] != receipt_key["_id"] or len(value["plan_digest"]) != 64
+            or any(c not in "0123456789abcdef" for c in value["plan_digest"])):
+        raise _held()
+    try:
+        return _bounded_json(validate_projection(value), 16384)[0]
+    except (ValueError, TypeError, OverflowError) as error:
+        raise _held() from error
+
+
+def _protected_envelope(value, receipt_key):
+    if (not isinstance(value, dict) or set(value) - {"state", "request_id", "adapter", "action", "result"}
+            or value.get("state") not in {"pending", "completed", "rejected"}
+            or any(value.get(k) != receipt_key[k] for k in ("request_id", "adapter", "action"))):
+        raise _held()
+    view = {k: value[k] for k in ("state", "request_id", "adapter", "action")}
+    if value["state"] == "completed":
+        view["result"] = _protected_projection(value.get("result"), receipt_key)
+    elif "result" in value:
+        raise _held()
+    return view
+
+
+async def _fresh_protected_result(db, *, receipt_key, fingerprint, context, base_version, result):
+    """Cache only a committed, locally held canonical result; never enrich it.
+
+    The opted-in execute owner proves the domain commit. This cache protocol
+    cannot prove that commit or authorize a new transaction. Cache uncertainty
+    is held and subsequently resolved by the protected read handler.
+    """
+    safe = _protected_projection(result, receipt_key)
+    scope = _operation_scope(receipt_key, fingerprint, context, base_version)
+    try:
+        row = await db[COLLECTION].find_one(scope, session=None)
+        frozen = _stored_plan(row, receipt_key)
+        if safe["plan_digest"] != frozen["digest"] or safe["proof_id"] != frozen["plan"]["proof_id"]:
+            raise _held()
+        if row.get("state") == "pending":
+            acknowledgement = await db[COLLECTION].update_one(
+                {**scope, "state": "pending", "operation_plan": frozen["plan"],
+                 "operation_plan_digest": frozen["digest"]},
+                {"$set": {"state": "completed", "result": safe,
+                          "completed_at": datetime.now(timezone.utc).isoformat()}}, session=None)
+            if not acknowledgement.acknowledged or acknowledgement.matched_count not in (0, 1):
+                raise _held()
+            row = await db[COLLECTION].find_one(scope, session=None)
+        if (not row or row.get("state") != "completed" or _stored_plan(row, receipt_key) != frozen
+                or _protected_projection(row.get("result"), receipt_key) != safe):
+            raise _held()
+        return {"state": "completed", **{k: receipt_key[k] for k in ("request_id", "adapter", "action")},
+                "result": safe}
+    except HTTPException:
+        raise
+    except Exception as error:
+        raise _held() from error
+
+
 def register_editor_command(router, *, db, get_current_user, adapter, action, model,
                             authorize, execute, preflight=None,
                             project_result=default_projection, reconcile=None,
-                            data_fields=None, dependencies=None):
+                            data_fields=None, dependencies=None, protected_receipt_handler=None):
     """A reconciliation callback may read durable proof, never rerun effects.
 
     authorize(db,user,context); preflight(parsed,user,context,base_version);
     execute(parsed,request,user,context,base_version,request_id). The explicit
     projection is stored, not the command input or a full domain response.
+
+    Dormant opt-in: protected_receipt_handler(db,user,locator,
+    expected_fingerprint=None) owns a complete current-authority transaction,
+    proof lookup, cache reconciliation and final bounded envelope for ALL stored
+    states. No generic recovery follows it. A fresh execute must supply canonical
+    proof/plan linkage through an explicit projection. No production registration
+    is enabled here. Semantic plan/authority/transaction validation stays with
+    the separately admitted domain owner, never client-selected callbacks.
     """
+    if protected_receipt_handler is not None and (
+            not callable(protected_receipt_handler) or not callable(project_result)
+            or project_result is default_projection or reconcile is not None):
+        raise ValueError("Protected receipts require an explicit projection and a complete handler, not generic reconciliation.")
+
+    async def protected_read(key, user, expected_fingerprint=None):
+        try:
+            value = await protected_receipt_handler(db, user, dict(key), expected_fingerprint=expected_fingerprint)
+            return _protected_envelope(value, key)
+        except HTTPException:
+            raise
+        except Exception as error:
+            raise _held() from error
+
     async def financial_attempt(user, context, request_id, outcome):
         if adapter not in {'financial_reconciliation', 'financial_disclosure'} or not context.get('record_id'):
             return
@@ -140,6 +356,8 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
 
     async def receipt(request_id: str, response: Response, user=Depends(get_current_user)):
         response.headers["Cache-Control"] = "no-store"
+        if protected_receipt_handler is not None:
+            return await protected_read(identity(user, adapter, action, request_id), user)
         row = await db[COLLECTION].find_one(identity(user, adapter, action, request_id))
         if not row:
             raise HTTPException(404, {"code": "editor_receipt_unknown", "message": "The original action has no available receipt. Keep this input held."})
@@ -158,6 +376,8 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
         fingerprint = version({"context": context, "data": body.data, "base_version": body.base_version})
         prior = await db[COLLECTION].find_one(key)
         if prior:
+            if protected_receipt_handler is not None:
+                return await protected_read(key, user, fingerprint)
             if prior["fingerprint"] != fingerprint:
                 raise HTTPException(409, {"code": "editor_command_mismatch", "message": "This request reference belongs to different input."})
             await financial_attempt(user, context, body.request_id, 'receipt_checked')
@@ -179,6 +399,8 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
         try:
             await db[COLLECTION].insert_one(dict(row))
         except DuplicateKeyError:
+            if protected_receipt_handler is not None:
+                return await protected_read(key, user, fingerprint)
             prior = await db[COLLECTION].find_one(key)
             if not prior or prior["fingerprint"] != fingerprint:
                 raise HTTPException(409, {"code": "editor_command_mismatch", "message": "This request reference belongs to different input."})
@@ -189,6 +411,8 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
         try:
             result = await execute(parsed, request, user, context, body.base_version, body.request_id)
         except LessonCompletionNotApplied as error:
+            if protected_receipt_handler is not None:
+                raise _held() from error
             expected = {"actor_id": user["id"], "barn_id": key["barn_id"], "request_id": body.request_id,
                         "lesson_id": context.get("record_id"), "action": action, "effect": "not_recorded"}
             if adapter != "lesson_completion" or action not in {"complete", "reopen"} or any(error.proof.get(k) != v for k,v in expected.items()):
@@ -202,6 +426,8 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
                 raise HTTPException(409, "The rejection acknowledgement is unconfirmed. Check the saved action.")
             return receipt_view(saved)
         except ManualPaymentNotApplied as error:
+            if protected_receipt_handler is not None:
+                raise _held() from error
             proof = error.proof
             expected = {"actor_id": user["id"], "barn_id": key["barn_id"], "request_id": body.request_id,
                         "invoice_id": context.get("record_id"), "kind": "allocation", "matched_count": 0}
@@ -221,6 +447,13 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
         except Exception:
             await financial_attempt(user, context, body.request_id, 'outcome_unknown')
             raise
+        if protected_receipt_handler is not None:
+            try:
+                projected = project_result(result)
+            except Exception as error:
+                raise _held() from error
+            return await _fresh_protected_result(db, receipt_key=key, fingerprint=fingerprint,
+                                                context=context, base_version=body.base_version, result=projected)
         safe = validate_projection(project_result(result))
         await db[COLLECTION].update_one({"_id": row["_id"], "state": "pending"}, {"$set": {"state": "completed", "result": safe, "completed_at": datetime.now(timezone.utc).isoformat()}})
         saved = await db[COLLECTION].find_one(key)
