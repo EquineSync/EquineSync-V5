@@ -96,6 +96,8 @@ _ALLOWED_WRAPPER_IMPORTS = frozenset({
     ("hashlib", (), 0),
     ("json", (), 0),
     ("datetime", ("datetime", "timezone"), 0),
+    ("weakref", ("WeakKeyDictionary",), 0),
+    ("bson.int64", ("Int64",), 0),
     ("fastapi", ("Depends", "HTTPException", "Request", "Response"), 0),
     ("pydantic", ("BaseModel", "ConfigDict", "Field", "ValidationError"), 0),
     ("pymongo.errors", ("DuplicateKeyError",), 0),

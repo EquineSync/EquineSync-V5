@@ -7,7 +7,9 @@ be enforced by the owning domain write, not merely a preflight read.
 import hashlib
 import json
 from datetime import datetime, timezone
+from weakref import WeakKeyDictionary
 
+from bson.int64 import Int64
 from fastapi import Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pymongo.errors import DuplicateKeyError
@@ -172,11 +174,15 @@ def _stored_plan(row, receipt_key):
     return frozen
 
 
-async def read_operation_plan(db, *, receipt_key, fingerprint, context, base_version):
-    """Internal exact-claim read; a frozen plan confers no execution authority."""
+async def read_operation_plan(db, *, receipt_key, fingerprint, context, base_version, session=None):
+    """Read the exact frozen winner in the caller's optional protected attempt.
+
+    The legacy default stays outside a transaction. Supplying a session only
+    propagates it; it grants no execution/read authority or transaction proof.
+    """
     scope = _operation_scope(receipt_key, fingerprint, context, base_version)
     try:
-        row = await db[COLLECTION].find_one(scope, session=None)
+        row = await db[COLLECTION].find_one(scope, session=session)
         if not row or row.get("state") not in {"pending", "completed"}:
             raise _held()
         return _stored_plan(row, receipt_key)
@@ -293,10 +299,396 @@ async def _fresh_protected_result(db, *, receipt_key, fingerprint, context, base
         raise _held() from error
 
 
+class OriginalOperationScope(BaseModel):
+    """Persisted selectors, never evidence of current actor/read authority."""
+    model_config = ConfigDict(extra="forbid")
+    actor_id: str = Field(min_length=1, max_length=256, strict=True)
+    barn_id: str = Field(min_length=1, max_length=256, strict=True)
+
+
+class DomainCommand(Command):
+    original_scope: OriginalOperationScope
+
+
+def domain_receipt_locator(*, original_scope, adapter, action, request_id):
+    """Resolve one exact original key without looking across actors or barns.
+
+    Consumers persist these selectors with the FIRST reviewed attempt. They
+    must bind their reviewed intent/base to this key; changing selectors is
+    not a retry. Possession of the selectors or the key grants no read access.
+    """
+    scope = OriginalOperationScope.model_validate(original_scope)
+    values = {**scope.model_dump(), "adapter": adapter, "action": action,
+              "request_id": request_id}
+    if any(not isinstance(v, str) or not v or len(v) > 256 for v in values.values()):
+        raise ValueError("Invalid original operation locator.")
+    return {"_id": version(values), **values}
+
+
+def _domain_operation_scope(value, locator, expected_fingerprint=None):
+    if not isinstance(value, dict) or set(value) != {
+            "receipt_key", "fingerprint", "context", "base_version"}:
+        raise _held()
+    if value["receipt_key"] != locator:
+        raise _held()
+    _operation_scope(**value)
+    if expected_fingerprint is not None and value["fingerprint"] != expected_fingerprint:
+        raise _held()
+    return _bounded_json(value, 65536)[0]
+
+
+async def read_domain_operation(db, *, locator, session, expected_fingerprint=None):
+    """Read/validate the existing original claim in the owner's chosen session.
+
+    This is a mechanical lookup, not ProofAccess or effect evidence. The
+    handler must check current permission, exact immutable plan/domain proof
+    and compatible fences in its complete authorized attempt before release.
+    Explicit session=None is possible, but provides no transaction guarantee.
+    No missing row is interpreted as proof of no effect.
+    """
+    try:
+        if not isinstance(locator, dict) or set(locator) != {
+                "_id", "actor_id", "barn_id", "adapter", "action", "request_id"}:
+            raise _held()
+        expected = domain_receipt_locator(
+            original_scope={k: locator[k] for k in ("actor_id", "barn_id")},
+            adapter=locator["adapter"], action=locator["action"], request_id=locator["request_id"])
+        if locator != expected:
+            raise _held()
+        row = await db[COLLECTION].find_one(dict(locator), session=session)
+        if not row or row.get("state") not in {"pending", "completed", "rejected"}:
+            raise _held()
+        value = {"receipt_key": {k: row.get(k) for k in locator},
+                 **{k: row.get(k) for k in ("fingerprint", "context", "base_version")}}
+        scope = _domain_operation_scope(value, locator, expected_fingerprint)
+        return {"scope": scope, "state": row["state"]}
+    except HTTPException:
+        raise
+    except Exception as error:
+        raise _held() from error
+
+
+# Source-owned qualification only. No route, environment variable or caller
+# can opt itself in. Empty until the exact native driver/attempt and all row
+# participants (including retention and revision initialization) are reviewed.
+_DOMAIN_GUARD_BINDINGS = ()
+_DOMAIN_GUARD_REVISION = "_domain_guard_revision"
+_DOMAIN_GUARD_BSON_TYPES = {
+    "_id": "string", "actor_id": "string", "barn_id": "string",
+    "adapter": "string", "action": "string", "request_id": "string",
+    "fingerprint": "string", "base_version": "string", "state": "string",
+    "operation_plan_digest": "string", "context": "object",
+    "operation_plan": "object", _DOMAIN_GUARD_REVISION: "long",
+}
+_DOMAIN_GUARD_CONTRACTS = (
+    "driver", "index", "participants", "retention", "revision_initialization",
+)
+
+
+class _DomainGuardBinding:
+    """Private source registration; references are not self-certifying proof.
+
+    attempt_id(db, session, view) must validate the native transaction and the
+    consumer's active view, returning stable bytes unique to that attempt. It
+    must change across callback retries on the same session, and reject ended
+    views. No writes, clocks, policy decisions or external effects are allowed.
+    A synthetic registration does not qualify a production binding.
+    """
+    def __init__(self, *, db, session_type, attempt_id, contracts):
+        if (not isinstance(session_type, type) or not callable(attempt_id)
+                or not isinstance(contracts, dict) or set(contracts) != set(_DOMAIN_GUARD_CONTRACTS)
+                or any(type(v) is not str or len(v) != 64 or
+                       any(c not in "0123456789abcdef" for c in v) for v in contracts.values())):
+            raise ValueError("Incomplete shared-claim qualification contract.")
+        self.db, self.client = db, db.client
+        self.session_type, self.attempt_id = session_type, attempt_id
+        self.contracts = tuple(contracts[k] for k in _DOMAIN_GUARD_CONTRACTS)
+
+
+class _DomainOperationGuard:
+    __slots__ = ("__weakref__",)
+
+
+_DOMAIN_GUARD_WITNESSES = WeakKeyDictionary()
+
+
+def _domain_guard_attempt(db, session, view):
+    matches = [b for b in _DOMAIN_GUARD_BINDINGS
+               if type(b) is _DomainGuardBinding and b.db is db]
+    if len(matches) != 1:
+        raise _held()
+    binding = matches[0]
+    if (binding.client is None or db.client is not binding.client
+            or type(session) is not binding.session_type
+            or session.client is not binding.client
+            or session.in_transaction is not True or session.has_ended is not False
+            or view is None or isinstance(view, (bool, str, int, float, bytes, dict, list, tuple))):
+        raise _held()
+    attempt = binding.attempt_id(db, session, view)
+    if type(attempt) is not bytes or not 1 <= len(attempt) <= 256:
+        raise _held()
+    return binding, binding.client, attempt, binding.contracts, binding.attempt_id
+
+
+def _domain_guard_expected(locator, expected_scope, expected_plan_digest):
+    scope = _domain_operation_scope(expected_scope, locator)
+    # This collection's existing identity is a canonical string hash. Never
+    # stringify another physical type or invent a logical id for a shared row.
+    if (any(type(v) is not str for v in scope["receipt_key"].values())
+            or type(expected_plan_digest) is not str or len(expected_plan_digest) != 64
+            or any(c not in "0123456789abcdef" for c in expected_plan_digest)):
+        raise _held()
+    return scope, _bounded_json(scope, 65536)[1]
+
+
+def _same_domain_guard_attempt(left, right):
+    return (left[0] is right[0] and left[1] is right[1]
+            and left[2:4] == right[2:4] and left[4] is right[4])
+
+
+async def guard_domain_operation(db, *, locator, expected_scope, expected_plan_digest, session, view):
+    """Fence one existing physical claim; no permission or completion proof.
+
+    The owning transaction must abort on any raised/uncertain result. A real
+    acknowledged revision change conflicts with writes to this same row, but
+    only a qualified driver/participant binding may rely on that property.
+    Missing claims/revisions are held, never repaired, reinserted or replayed.
+    """
+    try:
+        attempt = _domain_guard_attempt(db, session, view)
+        scope, scope_digest = _domain_guard_expected(locator, expected_scope, expected_plan_digest)
+        key = scope["receipt_key"]
+        operation = await read_domain_operation(
+            db, locator=key, session=session, expected_fingerprint=scope["fingerprint"])
+        if operation["scope"] != scope:
+            raise _held()
+        frozen = await read_operation_plan(db, **scope, session=session)
+        if frozen["digest"] != expected_plan_digest:
+            raise _held()
+        row = await db[COLLECTION].find_one(_operation_scope(**scope), session=session)
+        if (not row or row.get("state") not in {"pending", "completed"}
+                or _stored_plan(row, key) != frozen):
+            raise _held()
+        revision = row.get(_DOMAIN_GUARD_REVISION)
+        # Int64 is deliberate: bool, int32, null, missing and overflow cannot
+        # silently participate. Initialization needs its own source contract.
+        if type(revision) is not Int64 or not 0 <= revision < 2**63 - 1:
+            raise _held()
+        query = {**_operation_scope(**scope), "operation_plan": frozen["plan"],
+                 "operation_plan_digest": frozen["digest"],
+                 "state": row["state"],
+                 _DOMAIN_GUARD_REVISION: {"$eq": revision},
+                 # Field-query predicates can match array elements. Check
+                 # whole fields, including the native long counter, instead.
+                 "$expr": {"$and": [{"$eq": [{"$type": "$" + field}, kind]}
+                                    for field, kind in _DOMAIN_GUARD_BSON_TYPES.items()]}}
+        ack = await db[COLLECTION].update_one(
+            query, {"$set": {_DOMAIN_GUARD_REVISION: Int64(revision + 1)}}, session=session)
+        if (ack.acknowledged is not True or type(ack.matched_count) is not int
+                or ack.matched_count != 1 or type(ack.modified_count) is not int
+                or ack.modified_count != 1
+                or not _same_domain_guard_attempt(_domain_guard_attempt(db, session, view), attempt)):
+            raise _held()
+        witness = _DomainOperationGuard()
+        _DOMAIN_GUARD_WITNESSES[witness] = (db, session, view, attempt, scope_digest, expected_plan_digest)
+        return witness
+    except HTTPException:
+        raise
+    except Exception as error:
+        raise _held() from error
+
+
+def require_domain_operation_guard(witness, *, db, locator, expected_scope,
+                                   expected_plan_digest, session, view):
+    """Consume only the original opaque witness in its still-active attempt.
+
+    The consumer separately verifies its current permission and domain proof.
+    This performs no row lookup, write, projection or transaction management.
+    """
+    try:
+        if type(witness) is not _DomainOperationGuard:
+            raise _held()
+        saved = _DOMAIN_GUARD_WITNESSES.get(witness)
+        _, scope_digest = _domain_guard_expected(locator, expected_scope, expected_plan_digest)
+        if (saved is None or saved[0] is not db or saved[1] is not session or saved[2] is not view
+                or not _same_domain_guard_attempt(saved[3], _domain_guard_attempt(db, session, view))
+                or saved[4:] != (scope_digest, expected_plan_digest)):
+            raise _held()
+    except HTTPException:
+        raise
+    except Exception as error:
+        raise _held() from error
+
+
+_DOMAIN_OPERATION_ATTRIBUTE = "_registered_editor_domain_operation"
+
+
+def command_operation(request):
+    """Server-bound scope for the opted-in execute callback; copy, not a token.
+
+    Pass this exact scope to the existing frozen-plan helpers. Do not rebuild
+    it from a possibly changed current barn, parsed DTO or a current source.
+    Available only during the newly claimed invocation's execute callback.
+    """
+    try:
+        value = getattr(request.state, _DOMAIN_OPERATION_ATTRIBUTE)
+        return _domain_operation_scope(value, value["receipt_key"])
+    except HTTPException:
+        raise
+    except Exception as error:
+        raise _held() from error
+
+
+def _domain_response(value, locator, expected_fingerprint, expected_scope=None):
+    """Validate internal association, return ONLY the authorized public view.
+
+    The registered owner validates its closed result/proof schema. This
+    structural bound cannot establish permission or certify domain effects.
+    No generic receipt reread, projection or audit enrichment follows it.
+    """
+    try:
+        if not isinstance(value, dict) or set(value) != {"operation", "response"}:
+            raise _held()
+        returned_scope = _domain_operation_scope(value["operation"], locator, expected_fingerprint)
+        if expected_scope is not None and returned_scope != expected_scope:
+            raise _held()
+        response = value["response"]
+        if (not isinstance(response, dict) or set(response) - {"state", "result"}
+                or response.get("state") not in {"pending", "unknown", "completed", "rejected", "conflict"}):
+            raise _held()
+        if response["state"] == "completed" and "result" not in response:
+            raise _held()
+        if "result" in response:
+            validate_projection(response["result"])
+        return _bounded_json(response, 16384)[0]
+    except HTTPException:
+        raise
+    except Exception as error:
+        raise _held() from error
+
+
+def _domain_public_error(error):
+    """A trusted callback's HTTP detail/headers are not a public receipt."""
+    if error.status_code in {401, 403, 404}:
+        return HTTPException(error.status_code, {
+            "code": "editor_operation_unavailable",
+            "message": "This operation is not currently available. Keep the original request for review."})
+    return _held()
+
+
+def _register_domain_command(router, *, db, get_current_user, adapter, action,
+                             model, authorize, execute, preflight, data_fields,
+                             dependencies, receipt_handler):
+    """Opt-in only; the legacy and Care protected registrations stay separate."""
+    async def deliver(locator, user, expected_fingerprint=None, expected_scope=None):
+        try:
+            result = await receipt_handler(
+                db, user, dict(locator), expected_fingerprint=expected_fingerprint)
+            return _domain_response(result, locator, expected_fingerprint, expected_scope)
+        except HTTPException as error:
+            raise _domain_public_error(error) from error
+        except Exception as error:
+            raise _held() from error
+
+    async def receipt(request_id: str, response: Response, original_actor_id: str,
+                      original_barn_id: str, user=Depends(get_current_user)):
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            locator = domain_receipt_locator(
+                original_scope={"actor_id": original_actor_id, "barn_id": original_barn_id},
+                adapter=adapter, action=action, request_id=request_id)
+        except (ValidationError, ValueError) as error:
+            raise _held() from error
+        # The handler resolves/verifies the actual original row and ProofAccess;
+        # selectors from another actor/barn are never promoted to permission.
+        return await deliver(locator, user)
+
+    async def command(body: DomainCommand, request: Request, response: Response,
+                      user=Depends(get_current_user)):
+        response.headers["Cache-Control"] = "no-store"
+        context = {"adapter": adapter, **body.context.model_dump()}
+        fingerprint = version({"context": context, "data": body.data, "base_version": body.base_version})
+        locator = domain_receipt_locator(original_scope=body.original_scope, adapter=adapter,
+                                         action=action, request_id=body.request_id)
+        scope = _domain_operation_scope(
+            {"receipt_key": locator, "fingerprint": fingerprint, "context": context,
+             "base_version": body.base_version}, locator, fingerprint)
+        try:
+            prior = await db[COLLECTION].find_one(dict(locator))
+        except Exception:
+            return await deliver(locator, user, fingerprint, scope)
+        if prior:
+            # The complete handler validates original scope/fingerprint in its
+            # own current authorized attempt, including already completed rows.
+            return await deliver(locator, user, fingerprint, scope)
+        if locator != identity(user, adapter, action, body.request_id):
+            # A missing old-context claim is uncertain, not a new current-barn
+            # command. Never scan barns or generate a replacement identity.
+            return await deliver(locator, user, fingerprint, scope)
+        try:
+            await authorize(db, user, _bounded_json(scope["context"], 65536)[0])
+        except HTTPException as error:
+            raise _domain_public_error(error) from error
+        try:
+            allowed = set(data_fields) if data_fields is not None else (
+                set(model.model_fields) if model is not dict else None)
+            if allowed is not None and set(body.data) - allowed:
+                raise HTTPException(422, "This editor cannot change those fields.")
+            parsed = dict(body.data) if model is dict else model.model_validate(body.data)
+            if preflight:
+                await preflight(parsed, user, _bounded_json(scope["context"], 65536)[0], body.base_version)
+        except (HTTPException, ValidationError, ValueError) as error:
+            status = error.status_code if isinstance(error, HTTPException) else 422
+            raise HTTPException(status, {"code": "editor_command_rejected",
+                                        "message": "Review the current requirements before trying again."}) from error
+        # Domain callbacks receive copies; neither validation nor user-context
+        # mutation may silently change the already reviewed claim association.
+        if locator != identity(user, adapter, action, body.request_id):
+            raise _held()
+        row = {**locator, "context": scope["context"], "fingerprint": fingerprint,
+               "base_version": body.base_version, "state": "pending",
+               "started_at": datetime.now(timezone.utc).isoformat()}
+        acquired = False
+        try:
+            acknowledgement = await db[COLLECTION].insert_one(dict(row))
+            acquired = (acknowledgement.acknowledged is True
+                        and acknowledgement.inserted_id == locator["_id"])
+        except Exception:
+            # Includes duplicate, landed-but-unacknowledged, and unreadable
+            # acknowledgement. None supplies permission to execute again.
+            pass
+        if not acquired:
+            return await deliver(locator, user, fingerprint, scope)
+        previous = getattr(request.state, _DOMAIN_OPERATION_ATTRIBUTE, None)
+        if previous is not None:
+            raise _held()
+        setattr(request.state, _DOMAIN_OPERATION_ATTRIBUTE, scope)
+        try:
+            try:
+                await execute(parsed, request, user, _bounded_json(scope["context"], 65536)[0],
+                              body.base_version, body.request_id)
+            except Exception:
+                # Ordinary post-claim/HTTP failures can follow a committed
+                # effect. Only the authorized original proof decides its view.
+                pass
+        finally:
+            delattr(request.state, _DOMAIN_OPERATION_ATTRIBUTE)
+        # Cancellation/BaseException deliberately propagates; later receipt
+        # recovery preserves the original pending identity without execution.
+        return await deliver(locator, user, fingerprint, scope)
+
+    prefix = "/editor-commands/" + adapter + "/" + action
+    router.add_api_route(prefix, command, methods=["POST"],
+                         name="editor_command_" + adapter + "_" + action, dependencies=dependencies)
+    router.add_api_route(prefix + "/{request_id}", receipt, methods=["GET"],
+                         name="editor_receipt_" + adapter + "_" + action)
+
+
 def register_editor_command(router, *, db, get_current_user, adapter, action, model,
                             authorize, execute, preflight=None,
                             project_result=default_projection, reconcile=None,
-                            data_fields=None, dependencies=None, protected_receipt_handler=None):
+                            data_fields=None, dependencies=None, protected_receipt_handler=None,
+                            receipt_handler=None):
     """A reconciliation callback may read durable proof, never rerun effects.
 
     authorize(db,user,context); preflight(parsed,user,context,base_version);
@@ -310,7 +702,26 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
     proof/plan linkage through an explicit projection. No production registration
     is enabled here. Semantic plan/authority/transaction validation stays with
     the separately admitted domain owner, never client-selected callbacks.
+
+    Domain opt-in: receipt_handler(db,user,locator,expected_fingerprint=None)
+    owns complete current-read/plan/proof/finalization for every result path.
+    POST requires DomainCommand.original_scope; GET requires original_actor_id
+    and original_barn_id selectors. The handler reads the original claim with
+    read_domain_operation in its authorized attempt, and returns exactly
+    {operation: scope, response: {state, result?}}. Only response is public.
+    New execute callbacks obtain the exact scope with command_operation(request).
+    Consumer schema, authority and transport admission remain separately owned.
     """
+    if receipt_handler is not None:
+        if dependencies or getattr(router, "dependencies", None):
+            raise ValueError("Domain receipt mutation gates belong in authorize, not route dependencies.")
+        if (not callable(receipt_handler) or protected_receipt_handler is not None
+                or reconcile is not None or project_result is not default_projection):
+            raise ValueError("Domain receipts require only a complete receipt_handler, not another receipt/projection path.")
+        return _register_domain_command(
+            router, db=db, get_current_user=get_current_user, adapter=adapter, action=action,
+            model=model, authorize=authorize, execute=execute, preflight=preflight,
+            data_fields=data_fields, dependencies=dependencies, receipt_handler=receipt_handler)
     if protected_receipt_handler is not None and (
             not callable(protected_receipt_handler) or not callable(project_result)
             or project_result is default_projection or reconcile is not None):
