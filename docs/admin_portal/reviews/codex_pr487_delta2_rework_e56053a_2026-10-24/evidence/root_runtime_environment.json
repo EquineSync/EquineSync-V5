@@ -1,0 +1,7 @@
+{
+  "blocked_network": [],
+  "mongo": "dedicated loopback 27187",
+  "source": "/private/tmp/equinesync-pr487-e56053a/source",
+  "lifespan": "disabled; assembled real router",
+  "exit": 0
+}

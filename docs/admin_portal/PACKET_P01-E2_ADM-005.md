@@ -20,9 +20,11 @@ Status: BUILT 23 Oct 2026 on claude/admin-portal-p01e2 from main e19b538
   945a5ca. Codex reviewed 945a5ca on 23 Oct: REWORK (R-487-D01 … D07,
   N-487-D01 / D02), repaired as e56053a. Codex reviewed e56053a on 24 Oct:
   REWORK (R-487-D07 open, R-487-D08 new, R-487-D02 and R-487-D06 narrowed);
-  D08, D02 and D06 repaired on the same branch; D07 awaits agreement on a shared
-  editor contract (see "Delta-2 dispositions"); awaiting Codex review of the
-  repaired head; auto-merge off. Not Founder acceptance, not ADM-005 completion, not APG-01
+  D08, D02 and D06 repaired as 37788f2. Codex reviewed 37788f2 on 24 Oct:
+  REWORK (D08 resolved; D02 and D06 remaining; D07 open with six amendments to
+  the proposal); D02 and D06 repaired on the same branch and the D07 proposal
+  amended (v2) for Care and the G3 coordinator (see "Delta-3 dispositions");
+  awaiting Codex review of the repaired head; auto-merge off. Not Founder acceptance, not ADM-005 completion, not APG-01
   closure. Packet row: APG-00_FIXTURES.md §3 (P01-E2, medium / high).
 
 Problem: P01-E (merged d77dac9, accepted D-22) left 77 privileged routes named
@@ -142,9 +144,12 @@ Design:
       proposal is "Claude outputs/P01-E2_D07_SHARED_EDITOR_CONTRACT_PROPOSAL_
       2026-10-24.md", awaiting the shared-file owner's agreement. No shared
       editor code or frontend code changed.
-    Historical evidence (R-487-D02, narrowed): a completion records what the
-      action itself did, from its plan: the barn-fee ledger's effective terms
-      resolved as of the plan's own time, a user action's after-state as its
+    Historical evidence (R-487-D02): a completion records what the action
+      itself did, from its plan: the barn-fee ledger's effective terms (the
+      platform default included) resolved when the action was planned and
+      frozen in the plan, the fee tier's rate frozen the same way (a plan
+      without frozen terms is reported with historical_terms_recorded false,
+      never reconstructed from today's configuration), a user action's after-state as its
       before-state with its own write applied, a facility re-enable's after
       status from its write. The record as read at completion is a separate,
       named observation (observed_now / observed_status_now).
@@ -158,14 +163,13 @@ Design:
   Starter reset (R-487-02, R-487-D06): core/seed_data.run_seed no longer
     clears audit_log; the attempt row, this action's intent and its outcome, and
     all earlier history survive the reset (a guard refuses the list if audit_log
-    is ever added back). Membership is proven by each record's own age
-    (R-487-D06, narrowed): a record is removed only when its ObjectId was
-    generated in a second strictly before the reset started, or, for any other
-    id type, its created_at is before the start. A record created in the start
-    second or later, from any process, and a record whose age cannot be proven
-    (another id type with no created_at) is left and counted (records_left).
-    No snapshot read is needed, so it holds on a standalone server and a replica
-    set alike. Assumption: writers' clocks agree to within the second.
+    is ever added back). R-487-D06 (delta-3): the /api/seed route refuses the
+    reset (409 starter_reset_unavailable) after its access and step-up gates and
+    before any claim, intent or effect, recording the attempt as denied, until a
+    writer-enforced maintenance boundary exists. Nothing the server can read
+    proves a record predates a reset (a client-generated id or timestamp can
+    predate a delayed insert; a standalone server has no snapshot). run_seed is
+    used only by the startup auto-seed, which runs on a database with no users.
   Rewrap counters (N-487-02): the outcome keeps an explicit allowlist of the
     real service's nested integer counters (rewrapped, held, already_current,
     key_unavailable, changed_during_rotation, policy_migration_required,
@@ -197,8 +201,8 @@ Acceptance → tests (backend/tests/test_admin_audit_p01e2.py, real app on the
         that answers 404 / 422 is not counted as a measured denial).
   AE-4  the three routine reads answer 200 with the store down and the loss is
         counted; on a working store they leave a fail-open access row.
-  AE-5  every one of the twenty canonical actions (N-487-01: the practice fee
-        tier and the starter reset added): with the store down the intent is refused
+  AE-5  nineteen of the twenty canonical actions (N-487-01: the practice fee
+        tier added; the starter reset is refused before any effect, AE-5b): with the store down the intent is refused
         before any write (the target row is unchanged, 503); with the store up
         an intent row precedes the write and the outcome row shares its
         action_id; the receipt carries audit_action_id / audit_outcome.
@@ -233,15 +237,14 @@ Acceptance → tests (backend/tests/test_admin_audit_p01e2.py, real app on the
         landed assignment (ledger row, resolution) before answering no-op.
   AC-8  an outcome row lost after a completed action is written as a
         resolution row on the next answer under the key; one ledger row.
-  AC-9  the starter reset through the endpoint and the real seeder: earlier
-        history, the attempt row, the intent and the outcome all survive.
+  AC-9  (delta-3) an enabled reset is refused 409 before any effect; every record,
+        the earlier history and a denied attempt row remain; no intent, no claim.
   AC-10 an interruption after the destructive boundary: the trail survives,
         the answer is uncertain, the retry settles it under the same id.
-  AC-11 the reset stays off by default, refused before any effect with the
-        audit store down, and blocked in production.
-  AC-10 (reworked for D06) an uncertain reset is held under its key and a
-        horse created after it survives; AC-10b a late reset delete spares a
-        record created after the reset started.
+  AC-11 the reset stays off by default and blocked in production.
+  AC-10 / AC-10b (delta-1 / delta-2 reset retry and late-delete cases) were
+        retired at delta-3: the reset route no longer runs, so they are replaced
+        by AC-9, AE-5b and the delta-matrix D06 refusal case.
   Rewrap (test_recovery_disposition.py): the real rewrap_batch through the
         route; the outcome carries counts {already_current: 1} and no
         plaintext, ciphertext or key material; a replayed page keeps its
@@ -270,7 +273,8 @@ Acceptance → tests (backend/tests/test_admin_audit_p01e2.py, real app on the
   Delta-2: D02 a scheduled barn-fee policy settled after its activation keeps
         its as-of ledger (default terms, scheduled); a rejection settled after a
         later approval records its own after-state (rejected) and the live one
-        as observed_now (active). D06 records created while the reset runs (same
+        as observed_now (active). D06 (superseded at delta-3 by the refusal
+        regressions) records created while the reset runs (same
         second from another process, this process, a new undated string id)
         survive; proven-older records are removed; an undated old string-id
         record is left and counted. These and AC-2 fail on e56053a; AC-2b is a
@@ -293,8 +297,33 @@ Findings for the Founder (proposals, not implemented; D-08 makes every class
     with the detail metadata is a later records-free change; proposed for
     P01-H or a cleanup packet, not done here to keep this packet to D-08a.
 
-Delta-2 dispositions (Codex review of e56053a, 24 Oct 2026; the pack was not
-  supplied to the builder and is stored when it is):
+Delta-3 dispositions (Codex review of 37788f2, 24 Oct 2026):
+  Packs: reviews/codex_pr487_delta2_rework_e56053a_2026-10-24/ (50 / 50) and
+    reviews/codex_pr487_delta3_rework_37788f2_2026-10-24/ (43 / 43), both
+    byte-for-byte with this substantive records touch.
+  R-487-D08 resolved by Codex (bounded to the examined callers).
+  R-487-D02 repaired: the barn-fee terms (default included) and the fee-tier
+    rate are frozen in the plan; a changed default before settlement no longer
+    reaches the ledger; plans without frozen terms are reported, not invented.
+  R-487-D06 repaired by refusal: the reset route refuses before any effect until
+    a writer-enforced boundary exists (Codex's stated alternative).
+  R-487-D07 open: proposal v2 ("Claude outputs/P01-E2_D07_SHARED_EDITOR_
+    CONTRACT_PROPOSAL_v2_2026-10-24.md") applies the six amendments: a sealed
+    terminal no-effect claim state that fences stale owners, both fingerprints
+    bound explicitly, lost acknowledgements as unknown with read-back, the
+    seal-then-receipt order with contradictions held, authority and protected-
+    protocol boundaries kept with a default-off opt-in, and the hook saving
+    recovery state before releasing the UI. Care writes the shared symbols, P01-E2
+    the seal, binding and alias; the G3 coordinator serializes them.
+  Wording: _apply_user_mutation states the required key; seed_data no longer
+    promises a reset the route performs.
+  New regressions: D02 a default-configuration change before settlement, for a
+    scheduled override and a default-policy assignment; D06 a reset around a
+    preallocated-id insert removes nothing; AE-5b / AC-9 / AC-11 refusal and
+    controls.
+
+Delta-2 dispositions (Codex review of e56053a, 24 Oct 2026; the pack is stored
+  with the delta-3 records touch):
   R-487-D08 repaired: the key is required (428 before any effect); callers
     migrated: the suites that test domain behaviour send one fresh key per
     operation (backend/tests/idempotency_test_support.auto_keyed), the six live

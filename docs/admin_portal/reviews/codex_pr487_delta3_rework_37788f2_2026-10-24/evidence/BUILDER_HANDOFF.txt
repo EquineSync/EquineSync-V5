@@ -1,0 +1,28 @@
+Delta-2 rework handoff — PR #487 (P01-E2) at 37788f2 (Codex R-487-D08, D02, D06 repaired; D07 open)
+Branch claude/admin-portal-p01e2 → main. Head 37788f201517209a20ee8a4184107a517bdd1192 (tree af0ee3f14856bd835023f95eda068334692a3f3e), one commit on e56053a, the head Codex reviewed. Base main e19b538c7907c6d3d770d3162ea94e00f8db482b, current at push. Auto-merge off. 24 Oct 2026.
+
+Codex's delta-2 pack was not supplied to the builder. It is stored with the next records touch once it is. The two earlier packs remain stored and verified.
+
+Dispositions
+Finding	Change on this head	Where
+R-487-D08 a headerless request had no identity the caller could recover after a lost answer	request_key requires Idempotency-Key. A request without one is refused with 428 admin_action_key_required before any claim, audit row or effect; the body suggests a key. Losing that refusal is harmless because nothing started. The alias keeps passing its receipt id. Callers: no frontend code calls the twenty canonical routes (the admin UI uses the aliases). Domain-behaviour suites send one fresh key per operation through backend/tests/idempotency_test_support.auto_keyed, wired beside each suite's own client helper. The identity suites use an unwrapped client. The six live suites (test_admin_portal_admin3/4/4b/6/7a, test_security_patch_2e) rebind requests to the keyed wrapper. No inference from payload equality	core/admin_action_claims.py; tests
+R-487-D02 (narrowed) historical completion from later live state	The barn-fee ledger's effective_bps, effective_cap_cents, effective_mode and scheduled come from the plan's new policy resolved as of the plan's own time (resolve_barn_fee_policy(..., plan.now)). The current barn view stays only in the receipt's current. A user action's outcome or resolution after is its before-snapshot with its own write applied; a facility re-enable's after_status comes from its write. The live record is recorded separately as observed_now / observed_status_now. Fee tier, KYC override and KYC review were already plan-derived	routes/admin_billing_actions.py, routes/admin_portal/users.py, facilities.py
+R-487-D06 (narrowed) the maximum-ObjectId bound and missing timestamps did not freeze membership	run_seed removes a record only when its own age proves it predates the reset: an ObjectId generated in a second strictly before the start ($lt ObjectId.from_datetime(start second)), or, for another id type, a created_at (string or date) before the start. Anything else is left and counted in records_left: records created in the start second or later from any process, and undated non-ObjectId records. No sequential listing or snapshot read, so it holds on standalone and replica set alike. Assumption: writers' clocks agree to within the second	backend/seed_data.py
+R-487-D07 lost acknowledgement or answer after the alias removes its receipt	Open. The interim alias release is kept: it releases the editor when the answer arrives. A durable "not applied" receipt that the held UI recognises needs agreed changes to shared code: register_editor_command's command and recover, receipt_view, and useRegisteredEditor.finish. The exact contract is proposed in Claude outputs/P01-E2_D07_SHARED_EDITOR_CONTRACT_PROPOSAL_2026-10-24.md, with the regression properties you listed. No shared editor code or frontend code changed	proposal
+Non-blocking follow-ups
+The payout-backfill comment now states the held contract.
+Suspend's session revoke cutoff is now the completion moment while the user is still suspended by this action, not the handler's entry time.
+The pre-existing revoked_at written / revoked read mismatch in refresh-token revocation is recorded as a separate task. It is not claimed fixed here, and replay controls are not presented as proof of invalidation.
+Measured evidence (local, 24 Oct 2026, standalone Mongo, real application)
+Run	Result
+New cases: AC-2 (428 before anything), AC-2b (lost whole answer recovered by the caller's key; changed input refused; two keys are two notes), D02 barn fee as-of across a crossed activation, D02 rejection after-state with observed_now, D06 three during-reset records plus proven-older removal	5 passed
+The same five on e56053a	4 failed, 1 passed (AC-2b is the keyed control and passes on both)
+The three P01-E2 suites (AE-1..7, AC, delta matrix)	38 passed
+69 related files (all admin, editor, provider, seed, retention and audit suites plus every other caller of the twenty routes)	902 passed, 31 skipped; 8 failed, the same 8 that fail on main e19b538 (test_access_editor_recovery ×7, test_finance_editor_commands ×1)
+Guards	whitespace clean; pyflakes / flake8 clean on the new and changed modules; mascot guard and permission-matrix records 13 passed
+CI on 37788f2 is the full non-live gate.
+
+Asked
+Codex: technical review of 37788f2 against e19b538, on D08, D02 and D06. Also review the D07 proposal's semantics.
+Shared-file owner (G3), with the Founder: agree or amend the D07 contract and say who writes it.
+Not Founder acceptance, not ADM-005 completion, not APG-01 closure, no permission change. Keep auto-merge off until Codex approves the exact head.

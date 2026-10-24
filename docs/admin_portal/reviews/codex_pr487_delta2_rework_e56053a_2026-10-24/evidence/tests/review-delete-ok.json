@@ -1,0 +1,85 @@
+{
+  "initial_http": 503,
+  "initial_body": {
+    "detail": {
+      "code": "editor_command_rejected",
+      "cause": "audit_unavailable",
+      "message": "The audit store did not confirm this action, so nothing was saved. Try again once audit is healthy."
+    }
+  },
+  "receipt_checks": [
+    {
+      "http": 404,
+      "body": {
+        "detail": {
+          "code": "editor_receipt_unknown",
+          "message": "The original action has no available receipt. Keep this input held."
+        }
+      }
+    },
+    {
+      "http": 404,
+      "body": {
+        "detail": {
+          "code": "editor_receipt_unknown",
+          "message": "The original action has no available receipt. Keep this input held."
+        }
+      }
+    }
+  ],
+  "domain_status": "new",
+  "delete_queries": [
+    {
+      "_id": "c6a4cadb801cb956e4bb268c985a3ca5de82e45e68d92ebcf6b6915475fc451f",
+      "state": "pending"
+    }
+  ],
+  "remaining_receipts": [
+    {
+      "_id": "unrelated-other-actor-receipt",
+      "state": "pending"
+    },
+    {
+      "_id": "c6a4cadb801cb956e4bb268c985a3ca5de82e45e68d92ebcf6b6915475fc451f",
+      "actor_id": "es-super",
+      "barn_id": "barn-1",
+      "adapter": "admin_support_editor",
+      "action": "status",
+      "request_id": "review-delete-ok",
+      "context": {
+        "adapter": "admin_support_editor",
+        "subject_id": "st_6adc3b1661e979dddd86494e",
+        "record_id": "status",
+        "source_version": "everyday-editor:v1"
+      },
+      "fingerprint": "55998e6641fe3eba1eb0cef59cc678462cef89271f7255e18567b48d14b1f28e",
+      "base_version": "62b27578c7c4d0ce2d86c06fd7dec45da898ae5d7d9570900f726a90e2514282",
+      "state": "completed",
+      "started_at": "2026-10-24T04:59:02.751063+00:00",
+      "result": {
+        "id": "st_6adc3b1661e979dddd86494e",
+        "ok": true,
+        "audit_action_id": "6b201bf72c7c449e9b27265a0da0ad7c",
+        "audit_outcome": "success",
+        "audit_outcome_recorded": true
+      },
+      "completed_at": "2026-10-24T04:59:02.751567+00:00"
+    }
+  ],
+  "direct_retry": {
+    "http": 200,
+    "body": {
+      "state": "completed",
+      "request_id": "review-delete-ok",
+      "adapter": "admin_support_editor",
+      "action": "status",
+      "result": {
+        "id": "st_6adc3b1661e979dddd86494e",
+        "ok": true,
+        "audit_action_id": "6b201bf72c7c449e9b27265a0da0ad7c",
+        "audit_outcome": "success",
+        "audit_outcome_recorded": true
+      }
+    }
+  }
+}

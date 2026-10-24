@@ -1,9 +1,10 @@
 """Launch-safe starter reset.
 
 This module intentionally does not create starter users, horses, invoices, medical
-records, schedules, or other customer-visible records. The guarded `/api/seed`
-route uses this only when explicitly enabled outside production, and the result
-is an empty workspace that sends users through onboarding.
+records, schedules, or other customer-visible records. The startup auto-seed uses
+it on a database with no users, outside production, and the result is an empty
+workspace that sends users through onboarding. The guarded `/api/seed` route
+refuses the reset (R-487-D06, P01-E2).
 """
 from __future__ import annotations
 
@@ -16,28 +17,14 @@ def _iso_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _proven_older(started: datetime) -> dict:
-    """R-487-D06: reset membership is proven by each record's own age, never by a
-    list read while writers run. A record is removed only when its ObjectId was
-    generated in a second strictly before the reset started, or, for any other id
-    type, its created_at (a string or a date) is before the start. A record created
-    in the start second or later, from any process, and a record whose age cannot
-    be proven (another id type with no created_at) is left in place and counted.
-    Holds on a standalone server and a replica set alike (no snapshot read)."""
-    from bson import ObjectId
-    boundary = ObjectId.from_datetime(started.replace(microsecond=0))  # the smallest id of the start second
-    return {"$or": [
-        {"_id": {"$lt": boundary}},
-        {"_id": {"$not": {"$type": "objectId"}}, "created_at": {"$lt": started.isoformat()}},
-        {"_id": {"$not": {"$type": "objectId"}}, "created_at": {"$lt": started}},
-    ]}
-
-
 async def run_seed(db):
     """Clear launch-workspace collections and create only a blank starter barn.
-    The audit trail (``audit_log``) and the action records are never cleared, and
-    only records proven older than the reset's start are removed (R-487-D06); the
-    count of records left in the collections is returned."""
+    The audit trail (``audit_log``) and the action records are never cleared.
+
+    Since R-487-D06 the only caller is the startup auto-seed, which runs only on
+    a database with no users (core/lifespan.py); the guarded ``/api/seed`` route
+    refuses the reset until a maintenance boundary that stops other writers
+    exists, because nothing here can prove which records predate a reset."""
     reset_collections = [
         "horses", "owners", "riders", "medications", "medication_logs",
         "feed_tasks", "vet_records", "farrier_history", "injuries", "wellness",
@@ -52,9 +39,8 @@ async def run_seed(db):
     # its outcome after, so the trail must not be one of the reset collections.
     if "audit_log" in reset_collections:  # pragma: no cover - a guard on the list above
         raise RuntimeError("the starter reset must not clear the audit trail")
-    scope = _proven_older(datetime.now(timezone.utc))
     for collection in reset_collections:
-        await db[collection].delete_many(scope)
+        await db[collection].delete_many({})
 
     await db.barns.update_one(  # F-25-3: the barn's one record
         {"id": "primary"},
@@ -75,7 +61,4 @@ async def run_seed(db):
         }},
         upsert=True,
     )
-    left = 0
-    for collection in reset_collections:
-        left += await db[collection].count_documents({})
-    return {"ok": True, "starter_workspace": True, "records_created": 0, "records_left": left}
+    return {"ok": True, "starter_workspace": True, "records_created": 0}

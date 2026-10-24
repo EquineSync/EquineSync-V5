@@ -20,7 +20,6 @@ from pydantic import BaseModel
 from core.config import is_production, allow_seed_route, evaluate_seed_access
 from core.permissions import require, require_capability, require_platform_role
 from core.tenancy import resolve_barn_id
-from core import admin_action_claims as claims
 from core import audit
 from core import privileged_session
 from core.audit_route import AuditedRoute, remember_user
@@ -86,6 +85,19 @@ def build_router(*, db, get_current_user, track, run_seed) -> APIRouter:
                 privileged_session.enforce_step_up(user)
             except HTTPException as exc:
                 allowed, code, detail, headers = False, exc.status_code, exc.detail, exc.headers
+        # R-487-D06 (P01-E2): the destructive reset is refused until a writer-
+        # enforced maintenance boundary exists. Nothing the server can read today
+        # proves which records existed before a reset began (client-generated ids
+        # and caller timestamps can predate a delayed insert, and a standalone
+        # server offers no snapshot), so a delete could remove data created after
+        # it started. Every request that passes the gates above is refused here,
+        # before any claim, intent or effect, and the attempt row records it.
+        if allowed:
+            allowed, code, detail = False, 409, {
+                "code": "starter_reset_unavailable",
+                "message": "The starter reset is disabled until a maintenance boundary that stops other writers "
+                           "exists. Nothing was changed.",
+            }
         await audit.record(
             action="admin.seed.attempt", request=request, user=user, actor_role=role,
             resource_type="system", resource_id="seed",
@@ -94,32 +106,7 @@ def build_router(*, db, get_current_user, track, run_seed) -> APIRouter:
             metadata={"is_production": is_production(), "role": role,
                       "confirm_ok": confirm_ok, "code": code},
         )
-        if not allowed:
-            raise HTTPException(status_code=code, detail=detail, headers=headers)
-        # P01-E2 (D-08a): destructive maintenance, fail-closed: the intent row is
-        # acknowledged before the reset runs; the linked outcome follows it.
-        # R-487-02: the reset never clears the audit trail (core.seed_data keeps
-        # audit_log out of its collections), so the attempt row above, this intent
-        # and the outcome all survive it. R-487-D06: the reset is bounded to the
-        # records that existed when it started (core.seed_data captures the
-        # generation first), so a late delete never removes data created after
-        # it; an uncertain reset is held, never re-run automatically.
-        async def prepare() -> Dict[str, Any]:
-            return {"intent": {"is_production": is_production()}}
-
-        async def effect(attempt) -> Optional[bool]:
-            result = await run_seed(db)
-            attempt.evidence["result"] = {k: v for k, v in (result or {}).items()
-                                          if isinstance(v, (bool, int, str))} if isinstance(result, dict) else {}
-            return True
-
-        async def receipt(attempt) -> Dict[str, Any]:
-            return dict(attempt.evidence.get("result") or {"ok": True})
-
-        return await claims.run(
-            db, request=request, user=user, action="admin.seed", resource_type="system", resource_id="seed",
-            payload={"confirm": body.confirm if body else None},
-            prepare=prepare, effect=effect, complete=receipt, receipt=receipt, landed=None)
+        raise HTTPException(status_code=code, detail=detail, headers=headers)
 
     @router.post("/admin/tenant-reset")
     async def tenant_reset(body: TenantResetBody, request: Request,

@@ -1,0 +1,7 @@
+{
+  "pid": 92242,
+  "dedicated_dbpath": "/private/tmp/equinesync-pr487-e56053a/mongo",
+  "port": 27187,
+  "stopped": true,
+  "checked_at_utc": "2026-10-24T05:06:49.629142+00:00"
+}

@@ -1,0 +1,44 @@
+{
+  "initial_http": 503,
+  "initial_body": {
+    "detail": {
+      "code": "audit_unavailable",
+      "message": "The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.",
+      "action": "admin.portal.support.status_change.intent",
+      "action_id": "dcccc46f5ca64cbc95e25601672abbac"
+    }
+  },
+  "receipt_checks": [
+    {
+      "http": 404,
+      "body": {
+        "detail": {
+          "code": "editor_receipt_unknown",
+          "message": "The original action has no available receipt. Keep this input held."
+        }
+      }
+    },
+    {
+      "http": 404,
+      "body": {
+        "detail": {
+          "code": "editor_receipt_unknown",
+          "message": "The original action has no available receipt. Keep this input held."
+        }
+      }
+    }
+  ],
+  "domain_status": "new",
+  "delete_queries": [
+    {
+      "_id": "be03d6a5796bf5edd1d05dc10a6ea82ca5757ecc2e0b68f115634dd3d300c84e",
+      "state": "pending"
+    }
+  ],
+  "remaining_receipts": [
+    {
+      "_id": "unrelated-other-actor-receipt",
+      "state": "pending"
+    }
+  ]
+}

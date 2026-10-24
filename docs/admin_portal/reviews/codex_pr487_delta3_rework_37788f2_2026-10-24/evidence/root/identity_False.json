@@ -1,0 +1,13 @@
+{
+  "known_key": false,
+  "notes_after_first": 0,
+  "notes_after_retry": 0,
+  "retry_status": 428,
+  "body": {
+    "detail": {
+      "code": "admin_action_key_required",
+      "message": "Send this action with an Idempotency-Key header that names it; repeat the same key to confirm it after a lost answer. Nothing was applied.",
+      "suggested_key": "key_6648942470e34dc8a1bd9ac65733e729"
+    }
+  }
+}

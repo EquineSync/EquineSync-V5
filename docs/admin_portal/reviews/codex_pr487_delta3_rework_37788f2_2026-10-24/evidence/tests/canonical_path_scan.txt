@@ -1,0 +1,80 @@
+./backend/seed_data.py:4:records, schedules, or other customer-visible records. The guarded `/api/seed`
+./backend/core/config.py:189:    """Whether the public POST /api/seed route is reachable at all.
+./backend/core/config.py:227:    """Pure decision function for the POST /api/seed route.
+./backend/core/config.py:258:    ``email_verified`` field is treated as verified so legacy/backfilled users
+./backend/core/trainer_billing_packages.py:31:scripts/backfill_trainer_package_pricing.py writes the derived fields.
+./backend/core/rf8_staff_workforce_model.py:198:            next_action="Founder should approve a data migration/backfill plan before changing historical records.",
+./backend/core/lifespan.py:90:# `user.get("barn_id")` is falsy, and scripts/seed_bn12_uat_accounts.py
+./backend/core/lifespan.py:207:            # foundation. Isolated so an additive membership-index/backfill
+./backend/routes/admin_billing_actions.py:49:And it hosts fee-tier assignment (G1, the "self-serve tier-assignment UI"
+./backend/routes/admin_billing_actions.py:234:    """Per-barn platform-fee policy on barn-collected owner invoices.
+./backend/routes/admin_billing_actions.py:791:    @router.post("/admin/billing/payouts/backfill")
+./backend/routes/admin_billing_actions.py:848:    @router.post("/admin/billing/resync")
+./backend/routes/admin_billing_actions.py:895:    @router.post("/admin/billing/webhook-events/{admin_ref}/note")
+./backend/routes/admin_billing_actions.py:939:    @router.post("/admin/billing/subscriptions/{subscription_id}/resync")
+./backend/routes/admin_billing_actions.py:1464:    @router.get("/admin/billing/fee-tiers")
+./backend/routes/admin_billing_actions.py:1469:    @router.get("/admin/billing/providers/{user_id}/fee-tier")
+./backend/routes/admin_billing_actions.py:1582:    @router.put("/admin/billing/providers/{user_id}/fee-tier")
+./backend/routes/admin_billing_actions.py:1616:    @router.get("/admin/billing/practices/{practice_id}/fee-tier")
+./backend/routes/admin_billing_actions.py:1621:    @router.put("/admin/billing/practices/{practice_id}/fee-tier")
+./backend/routes/admin_billing_actions.py:1699:    @router.get("/admin/billing/kyc/accounts")
+./backend/routes/admin_billing_actions.py:1729:    @router.get("/admin/billing/kyc/accounts/{kind}/{account_id}")
+./backend/routes/admin_billing_actions.py:1768:    @router.post("/admin/billing/kyc/accounts/{kind}/{account_id}/review")
+./backend/routes/admin_billing_actions.py:1842:    @router.post("/admin/billing/kyc/accounts/{kind}/{account_id}/override")
+./backend/routes/admin_billing_actions.py:1976:    @router.get("/admin/billing/barn-platform-fee")
+./backend/routes/admin_billing_actions.py:1987:    @router.get("/admin/billing/barn-platform-fee/revenue")
+./backend/routes/admin_billing_actions.py:2029:    @router.get("/admin/billing/barns/{barn_id}/platform-fee")
+./backend/routes/admin_billing_actions.py:2034:    @router.put("/admin/billing/barns/{barn_id}/platform-fee")
+./backend/scripts/backfill_trainer_package_pricing.py:135:                    "script": "scripts/backfill_trainer_package_pricing.py",
+./backend/core/privileged_session.py:135:    ("POST", "/api/seed"),
+./backend/core/privileged_session.py:147:    ("PUT", "/api/admin/billing/providers/{user_id}/fee-tier"),
+./backend/core/privileged_session.py:148:    ("PUT", "/api/admin/billing/practices/{practice_id}/fee-tier"),
+./backend/core/privileged_session.py:149:    ("PUT", "/api/admin/billing/barns/{barn_id}/platform-fee"),
+./backend/core/privileged_session.py:150:    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/override"),
+./backend/core/privileged_session.py:153:    ("POST", "/api/admin/billing/resync"),
+./backend/core/privileged_session.py:154:    ("POST", "/api/admin/billing/subscriptions/{subscription_id}/resync"),
+./backend/core/privileged_session.py:155:    ("POST", "/api/admin/billing/trainer-package-purchases/{purchase_id}/resync"),
+./backend/core/privileged_session.py:156:    ("POST", "/api/admin/billing/payouts/backfill"),
+./backend/core/privileged_session.py:178:    ("POST", "/api/admin/retention/recovery/rewrap"),
+./backend/core/auth.py:151:    # Missing email_verified is treated as verified (legacy/backfilled users).
+./backend/core/rf18_qa_uat_public_launch_readiness.py:247:        "decision": "Approve or defer remaining migration/backfill work.",
+./frontend/src/pages/admin/AdminBilling.jsx:8: * Historical fee-tier authoring was retired by FD-2026-09-28-39.
+./frontend/src/pages/admin/AdminBilling.jsx:11: *   - READ-ONLY; legacy fee-tier assignments remain historical records.
+./frontend/src/pages/admin/AdminBilling.jsx:511:// from /admin/billing/kyc/accounts with each account's payout summary, and
+./frontend/src/pages/admin/AdminBilling.jsx:529:    api.get("/admin/billing/kyc/accounts")
+./frontend/src/pages/admin/AdminBilling.jsx:536:    api.get(`/admin/billing/kyc/accounts/${selected.kind}/${selected.id}`)
+./backend/core/rf2_identity_access_migration_proof.py:87:            next_action="RF8 should migrate/backfill all legacy staff records to these stable ID fields.",
+./backend/core/rf2_identity_access_migration_proof.py:127:            next_action="RF8 should add audited correction/backfill tooling for legacy time-clock rows.",
+./backend/core/rf2_identity_access_migration_proof.py:202:        "| Accept strict staff self-service matching for stable user-ID records only. | accepted in RF2 lock | RF2, RF8 | RF2 intentionally does not expose staff self-service records that only match a display/free-text staff name. Legacy records need RF8 migration/backfill. |",
+./backend/scripts/backfill_connect_payouts.py:3:The same backfill as ``POST /admin/billing/payouts/backfill``, for an operator
+./backend/scripts/backfill_connect_payouts.py:85:                     "script": "scripts/backfill_connect_payouts.py"},
+./backend/scripts/seed_demo_account.py:1:"""scripts/seed_demo_account.py — Phase Admin-8 Part C.
+./backend/core/rf19_staging_uat_evidence_capture.py:224:        "decision": "Reset/seed or correct the official online UAT account roster.",
+./backend/core/tenancy.py:28:    Missing/empty => ``PRIMARY_BARN_ID`` so legacy/backfilled users are never
+./backend/core/audit_policy.py:27:cannot escape the inventory), plus ``/api/admin/*`` and ``/api/seed`` on the
+./backend/core/audit_policy.py:109:    ("GET", "/api/admin/billing/barn-platform-fee/revenue"),
+./backend/core/audit_policy.py:110:    ("GET", "/api/admin/billing/barns/{barn_id}/platform-fee"),
+./backend/core/audit_policy.py:111:    ("GET", "/api/admin/billing/kyc/accounts"),
+./backend/core/audit_policy.py:112:    ("GET", "/api/admin/billing/kyc/accounts/{kind}/{account_id}"),
+./backend/core/audit_policy.py:114:    ("GET", "/api/admin/billing/practices/{practice_id}/fee-tier"),
+./backend/core/audit_policy.py:116:    ("GET", "/api/admin/billing/providers/{user_id}/fee-tier"),
+./backend/core/audit_policy.py:162:    ("PUT", "/api/admin/billing/barns/{barn_id}/platform-fee"): "financial_configuration",
+./backend/core/audit_policy.py:163:    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/override"): "eligibility_override",
+./backend/core/audit_policy.py:164:    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/review"): "administrative_mutation",
+./backend/core/audit_policy.py:165:    ("POST", "/api/admin/billing/payouts/backfill"): "financial_reconciliation",
+./backend/core/audit_policy.py:166:    ("PUT", "/api/admin/billing/practices/{practice_id}/fee-tier"): "financial_configuration",
+./backend/core/audit_policy.py:167:    ("PUT", "/api/admin/billing/providers/{user_id}/fee-tier"): "financial_configuration",
+./backend/core/audit_policy.py:168:    ("POST", "/api/admin/billing/resync"): "financial_reconciliation",
+./backend/core/audit_policy.py:169:    ("POST", "/api/admin/billing/subscriptions/{subscription_id}/resync"): "financial_reconciliation",
+./backend/core/audit_policy.py:170:    ("POST", "/api/admin/billing/webhook-events/{admin_ref}/note"): "administrative_mutation",
+./backend/core/audit_policy.py:180:    ("POST", "/api/admin/retention/recovery/rewrap"): "cryptographic_custody",
+./backend/core/audit_policy.py:190:    ("POST", "/api/seed"): "destructive_maintenance",
+./backend/core/audit_policy.py:198:    ("GET", "/api/admin/billing/barn-platform-fee"),
+./backend/core/audit_policy.py:199:    ("GET", "/api/admin/billing/fee-tiers"),
+./backend/core/audit_policy.py:225:    ("POST", "/api/admin/billing/trainer-package-purchases/{purchase_id}/resync"),  # routes/trainer_billing_packages.py: P01-E5
+./backend/core/provider_payee.py:31:admin fee-tier endpoint for practices. Refunds reverse the transfer from the
+./backend/core/provider_payments.py:149:    """Validate a platform admin's fee-tier assignment against the policy
+./backend/scripts/seed_initial_admins.py:1:"""scripts/seed_initial_admins.py — Phase Admin-8 Part A.
+./backend/routes/retention.py:121:    @router.post("/recovery/rewrap")
+./backend/routes/admin.py:58:    @router.post("/seed")
+./backend/routes/trainer_billing_packages.py:868:    @router.post("/admin/billing/trainer-package-purchases/{purchase_id}/resync")

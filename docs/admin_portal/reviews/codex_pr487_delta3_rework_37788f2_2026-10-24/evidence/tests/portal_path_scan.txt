@@ -1,0 +1,66 @@
+./backend/routes/admin_portal/facilities.py:226:    @router.get("/admin/portal/facilities")
+./backend/routes/admin_portal/facilities.py:293:    @router.get("/admin/portal/facilities/{barn_id}")
+./backend/routes/admin_portal/facilities.py:397:    @router.patch("/admin/portal/facilities/{barn_id}")
+./backend/routes/admin_portal/facilities.py:461:    @router.post("/admin/portal/facilities/{barn_id}/disable")
+./backend/routes/admin_portal/facilities.py:534:    @router.post("/admin/portal/facilities/{barn_id}/reenable")
+./backend/core/privileged_session.py:133:    ("POST", "/api/admin/portal/users/{user_id}/suspend"),
+./backend/core/privileged_session.py:134:    ("POST", "/api/admin/portal/facilities/{barn_id}/disable"),
+./backend/core/privileged_session.py:138:    ("POST", "/api/admin/portal/users/{user_id}/approve"),
+./backend/core/privileged_session.py:139:    ("POST", "/api/admin/portal/users/{user_id}/reject"),
+./backend/core/privileged_session.py:140:    ("POST", "/api/admin/portal/users/{user_id}/reactivate"),
+./backend/core/privileged_session.py:141:    ("POST", "/api/admin/portal/facilities/{barn_id}/reenable"),
+./backend/core/privileged_session.py:162:    "/api/editor-commands/admin_user_action_editor/approve": "/api/admin/portal/users/{user_id}/approve",
+./backend/core/privileged_session.py:163:    "/api/editor-commands/admin_user_action_editor/reject": "/api/admin/portal/users/{user_id}/reject",
+./backend/core/privileged_session.py:164:    "/api/editor-commands/admin_user_action_editor/suspend": "/api/admin/portal/users/{user_id}/suspend",
+./backend/core/privileged_session.py:165:    "/api/editor-commands/admin_user_action_editor/reactivate": "/api/admin/portal/users/{user_id}/reactivate",
+./backend/core/privileged_session.py:166:    "/api/editor-commands/admin_facility_status_editor/disable": "/api/admin/portal/facilities/{barn_id}/disable",
+./backend/core/privileged_session.py:167:    "/api/editor-commands/admin_facility_status_editor/reenable": "/api/admin/portal/facilities/{barn_id}/reenable",
+./backend/routes/admin_portal/users.py:321:    @router.get("/admin/portal/users")
+./backend/routes/admin_portal/users.py:379:    @router.get("/admin/portal/users/{user_id}")
+./backend/routes/admin_portal/users.py:450:    @router.post("/admin/portal/users/{user_id}/approve")
+./backend/routes/admin_portal/users.py:473:    @router.post("/admin/portal/users/{user_id}/reject")
+./backend/routes/admin_portal/users.py:491:    @router.post("/admin/portal/users/{user_id}/request-info")
+./backend/routes/admin_portal/users.py:507:    @router.post("/admin/portal/users/{user_id}/suspend")
+./backend/routes/admin_portal/users.py:554:    @router.post("/admin/portal/users/{user_id}/reactivate")
+./backend/routes/admin_portal/support.py:112:    @router.get("/admin/portal/support")
+./backend/routes/admin_portal/support.py:171:    @router.get("/admin/portal/support/{ticket_ref}")
+./backend/routes/admin_portal/support.py:210:    @router.post("/admin/portal/support/{ticket_ref}/status")
+./backend/routes/admin_portal/support.py:253:    @router.post("/admin/portal/support/{ticket_ref}/assign")
+./backend/routes/admin_portal/support.py:312:    @router.post("/admin/portal/support/{ticket_ref}/notes")
+./backend/core/readiness_rubric.py:970:        "own tickets, the /support and /admin/portal/support channels, the urgent/high/medium/low ladder with the "
+./frontend/src/pages/PrivateDrafts.jsx:40:  if (adapter.startsWith("admin_")) return adapter === "admin_assist_editor" ? "/admin/portal/assist" : adapter === "admin_support_editor" ? `/admin/portal/support?ticket=${encoded}` : adapter.startsWith("admin_facility_") ? `/admin/portal/facilities?facility=${encoded}` : `/admin/portal/users?user=${encoded}&action=${encodeURIComponent(record || "")}`;
+./backend/core/admin_editor_commands.py:63:        specs.append(('admin_facility_editor' if action=='edit' else 'admin_facility_status_editor',action,method,'/admin/portal/facilities/{barn_id}'+suffix,'barn_id',fields))
+./backend/core/admin_editor_commands.py:64:    for action,fields in [('status',{'status'}),('assign',{'assignee_user_id'}),('notes',{'body'})]:specs.append(('admin_support_editor',action,'POST','/admin/portal/support/{ticket_ref}/'+action,'ticket_ref',fields))
+./backend/core/admin_editor_commands.py:65:    for action,fields in [('approve',{'barn_id'}),('reject',{'review_note'}),('request-info',{'review_note'}),('suspend',set()),('reactivate',set())]:specs.append(('admin_user_action_editor',action,'POST','/admin/portal/users/{user_id}/'+action,'user_id',fields))
+./backend/core/audit_policy.py:62:    ("POST", "/api/admin/portal/users/{user_id}/suspend"),
+./backend/core/audit_policy.py:63:    ("POST", "/api/admin/portal/facilities/{barn_id}/disable"),
+./backend/core/audit_policy.py:124:    ("GET", "/api/admin/portal/facilities"),
+./backend/core/audit_policy.py:125:    ("GET", "/api/admin/portal/facilities/{barn_id}"),
+./backend/core/audit_policy.py:132:    ("GET", "/api/admin/portal/support"),
+./backend/core/audit_policy.py:133:    ("GET", "/api/admin/portal/support/{ticket_ref}"),
+./backend/core/audit_policy.py:134:    ("GET", "/api/admin/portal/users"),
+./backend/core/audit_policy.py:135:    ("GET", "/api/admin/portal/users/{user_id}"),
+./backend/core/audit_policy.py:171:    ("PATCH", "/api/admin/portal/facilities/{barn_id}"): "administrative_mutation",
+./backend/core/audit_policy.py:172:    ("POST", "/api/admin/portal/facilities/{barn_id}/reenable"): "access_change",
+./backend/core/audit_policy.py:173:    ("POST", "/api/admin/portal/support/{ticket_ref}/assign"): "administrative_mutation",
+./backend/core/audit_policy.py:174:    ("POST", "/api/admin/portal/support/{ticket_ref}/notes"): "administrative_mutation",
+./backend/core/audit_policy.py:175:    ("POST", "/api/admin/portal/support/{ticket_ref}/status"): "administrative_mutation",
+./backend/core/audit_policy.py:176:    ("POST", "/api/admin/portal/users/{user_id}/approve"): "access_change",
+./backend/core/audit_policy.py:177:    ("POST", "/api/admin/portal/users/{user_id}/reactivate"): "access_change",
+./backend/core/audit_policy.py:178:    ("POST", "/api/admin/portal/users/{user_id}/reject"): "access_change",
+./backend/core/audit_policy.py:179:    ("POST", "/api/admin/portal/users/{user_id}/request-info"): "administrative_mutation",
+./frontend/src/pages/admin/AdminSidebar.jsx:22:  { key: "users",         label: "Users",         path: "/admin/portal/users",         Icon: Users },
+./frontend/src/pages/admin/AdminSidebar.jsx:24:  { key: "facilities",    label: "Facilities",    path: "/admin/portal/facilities",    Icon: Building2 },
+./frontend/src/pages/admin/AdminSidebar.jsx:30:  { key: "support",       label: "Support",       path: "/admin/portal/support",       Icon: LifeBuoy },
+./frontend/src/pages/admin/AdminSupport.jsx:63:    api.get(`/admin/portal/support?${params.toString()}`,requestConfig)
+./frontend/src/pages/admin/AdminSupportDrawer.jsx:42:    api.get(`/admin/portal/support/${ticketRef}`,requestConfig)
+./frontend/src/pages/admin/AdminSupportDrawer.jsx:51:    api.get(`/admin/portal/support/${ticketRef}`,requestConfig)
+./frontend/src/pages/admin/AdminUsers.jsx:63:      const { data } = await api.get(`/admin/portal/users?${params.toString()}`,requestConfig);
+./frontend/src/pages/admin/AdminFacilities.jsx:69:    api.get(`/admin/portal/facilities?${params.toString()}`,requestConfig)
+./frontend/src/pages/admin/UserDetailDrawer.jsx:47:    api.get(`/admin/portal/users/${encodeURIComponent(userId)}`,requestConfig)
+./frontend/src/pages/admin/AdminFacilityDrawer.jsx:10: *   1. PATCH /admin/portal/facilities/{barn_id}
+./frontend/src/pages/admin/AdminFacilityDrawer.jsx:13: *   2. POST  /admin/portal/facilities/{barn_id}/disable
+./frontend/src/pages/admin/AdminFacilityDrawer.jsx:15: *   3. POST  /admin/portal/facilities/{barn_id}/reenable
+./frontend/src/pages/admin/AdminFacilityDrawer.jsx:345:      api.get(`/admin/portal/facilities/${barnId}`,requestConfig),
+./frontend/src/lib/roleNavigation.js:15:      item("/admin/portal/users", "Users", "users"),
+./frontend/src/lib/roleNavigation.js:16:      item("/admin/portal/facilities", "Facilities", "facility"),

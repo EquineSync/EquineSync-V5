@@ -1,0 +1,16 @@
+{
+  "known_key": true,
+  "notes_after_first": 1,
+  "notes_after_retry": 1,
+  "retry_status": 200,
+  "body": {
+    "ok": true,
+    "note_id": "note_43bbe34e-d9fd-432c-81c6-c4aeb1f69dcb",
+    "audit_action_id": "fac8388b231c491cae4639a629c17cbe",
+    "audit_intent_recorded": true,
+    "audit_outcome": "success",
+    "audit_outcome_recorded": true,
+    "replayed": true,
+    "idempotency_key": "review-known-781e51df376840bab8e9a513bfa98388"
+  }
+}

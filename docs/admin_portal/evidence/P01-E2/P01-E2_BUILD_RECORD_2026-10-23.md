@@ -1,6 +1,6 @@
 # P01-E2 build record: the 77 Founder-approved audit classes (ADM-005 part 2, D-08a)
 
-Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptance. Built 23 Oct 2026 on branch `claude/admin-portal-p01e2` from `main` `e19b538` (the #483 merge: the permission-matrix records step, P01-E2's entry requirement) under `PACKET_P01-E2_ADM-005.md`, D-08 and its addendum D-08a (18 Oct 2026), third in the Founder's accepted order after P01-D. Reworked the same day after Codex's review of `9589afb` (REWORK: R-487-01, R-487-02, N-487-01, N-487-02); see "Rework" below. Reworked again after Codex's delta review of `945a5ca` (REWORK: R-487-D01 … D07, N-487-D01 / D02); see "Delta rework" below. Reworked a third time after Codex's delta-2 review of `e56053a` (24 Oct: R-487-D08 new, R-487-D02 and D06 narrowed, R-487-D07 open pending a shared editor contract); see "Delta-2 rework" below.
+Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptance. Built 23 Oct 2026 on branch `claude/admin-portal-p01e2` from `main` `e19b538` (the #483 merge: the permission-matrix records step, P01-E2's entry requirement) under `PACKET_P01-E2_ADM-005.md`, D-08 and its addendum D-08a (18 Oct 2026), third in the Founder's accepted order after P01-D. Reworked the same day after Codex's review of `9589afb` (REWORK: R-487-01, R-487-02, N-487-01, N-487-02); see "Rework" below. Reworked again after Codex's delta review of `945a5ca` (REWORK: R-487-D01 … D07, N-487-D01 / D02); see "Delta rework" below. Reworked a third time after Codex's delta-2 review of `e56053a` (24 Oct: R-487-D08 new, R-487-D02 and D06 narrowed, R-487-D07 open pending a shared editor contract); see "Delta-2 rework" below. Reworked a fourth time after Codex's delta-3 review of `37788f2` (24 Oct: D08 resolved; D02 and D06 repaired; D07 proposal amended); see "Delta-3 rework" below.
 
 ## The gap (ADM-005 part 2)
 
@@ -90,7 +90,7 @@ Tests adapted beside their fixtures: two fakes (`test_stripe_test_mode_activatio
 
 ## Delta-2 rework (Codex review of `e56053a`, 24 Oct 2026)
 
-The delta-2 review pack was not supplied to the builder; it is stored with the next records touch once it is.
+The delta-2 review pack was stored with the delta-3 records touch (below).
 
 | Finding | Change |
 |---|---|
@@ -107,6 +107,25 @@ The delta-2 review pack was not supplied to the builder; it is stored with the n
 | The three P01-E2 suites (AE, AC, delta matrix) | 38 passed |
 | 69 related files (every admin, editor, provider, seed, retention and audit suite plus the other callers) | 902 passed, 31 skipped; 8 failed, the same 8 that fail on `main` `e19b538` (`test_access_editor_recovery` ×7, `test_finance_editor_commands` ×1) |
 | Guards | whitespace clean; pyflakes / flake8 clean on the new and changed modules (pre-existing unused imports only) |
+
+## Delta-3 rework (Codex review of `37788f2`, 24 Oct 2026)
+
+Packs stored byte-for-byte: `reviews/codex_pr487_delta2_rework_e56053a_2026-10-24/` (51 files, 50 / 50 checksums) and `reviews/codex_pr487_delta3_rework_37788f2_2026-10-24/` (44 files, 43 / 43); mismatches after copying 0; mascot guard passes.
+
+| Finding | Change |
+|---|---|
+| R-487-D08 | resolved by Codex (bounded to the examined callers); no change |
+| R-487-D02 historical settlement read current defaults | the barn-fee plan freezes the fully resolved terms (`historical_effective`: bps, cap, mode, scheduled, with the platform default as configured when planned); the fee-tier plan freezes `effective_bps`; ledgers read only the frozen values; a plan without them is reported (`historical_terms_recorded: false`, nulls), never reconstructed; the receipt's `current` stays live |
+| R-487-D06 an old ObjectId does not establish membership | `/api/seed` refuses the reset after its access and step-up gates, before any claim, intent or effect (409 `starter_reset_unavailable`, attempt row denied), until a writer-enforced maintenance boundary exists; `run_seed` returns to a plain clear used only by the startup auto-seed on a database with no users |
+| R-487-D07 | open; proposal v2 applies the six amendments (`Claude outputs/P01-E2_D07_SHARED_EDITOR_CONTRACT_PROPOSAL_v2_2026-10-24.md`); Care writes the shared symbols, P01-E2 the seal, binding and alias, serialized by the G3 coordinator |
+| Wording | `_apply_user_mutation` states the required key; `seed_data` no longer promises a reset the route performs |
+
+| Evidence (local, 24 Oct 2026, standalone Mongo, real application) | Result |
+|---|---|
+| New: D02 default change before settlement (scheduled override; default-policy assignment), D06 reset around a preallocated-id insert, AE-5b (refusal with the store up and down), AC-9 (refusal, history and records kept), AC-11 (default off, production) | all pass |
+| The three P01-E2 suites | 39 passed |
+| 71 related files | 944 passed, 31 skipped; 9 failed: the 8 that fail on `main` `e19b538` and AD-26, which failed once in that run because a background job wrote into the test's patched audit store (`job.subscription_email_pass`); AD-26 passes alone three times and with its suite (47 passed) |
+| Guards | whitespace clean; pyflakes clean on the changed modules (pre-existing unused imports only) |
 
 ## What this is not
 

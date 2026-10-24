@@ -193,11 +193,11 @@ def register(router, ctx) -> None:
         linked outcome; the result carries ``audit_action_id`` and whether
         that outcome row was confirmed.
 
-        P01-E2 (R-487-01): the fail-closed branch runs under a durable action
-        identity (``core.admin_action_claims``): the ``Idempotency-Key`` (or a
-        minted one, returned) names the action, the user row carries the
-        action's proof in the same update, and a retry under the same key
-        confirms the action instead of repeating it. ``payload`` is the
+        P01-E2 (R-487-01, D08): the fail-closed branch runs under a durable action
+        identity (``core.admin_action_claims``): the caller's ``Idempotency-Key``
+        (required) or an alias's own receipt id names the action, the user row
+        carries the action's proof in the same update, and a retry under the
+        same key confirms the action instead of repeating it. ``payload`` is the
         caller's input, for the identity's fingerprint."""
         action_name = f"admin.user.{action.replace('-', '_')}"
         if required:

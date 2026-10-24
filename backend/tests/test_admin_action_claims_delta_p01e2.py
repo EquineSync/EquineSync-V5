@@ -486,43 +486,58 @@ def test_d02_a_rejection_settled_by_a_later_approval_records_its_own_after_state
 
 
 # ---------------------------------------------------------------------------
-# D06 (narrowed): the reset removes only records proven older than its start
+# D06 (delta-3): the reset is refused, so no record created around it can be removed
 
-def _during_reset(monkeypatch, db, docs):
-    """Insert ``docs`` into horses while the reset runs, just before its horses delete."""
-    from motor.motor_asyncio import AsyncIOMotorCollection
-    original = AsyncIOMotorCollection.delete_many
-    state = {"armed": True}
-
-    async def patched(self, *args, **kwargs):
-        if state["armed"] and self.name == "horses":
-            state["armed"] = False
-            db.horses.insert_many([dict(d) for d in docs])
-        return await original(self, *args, **kwargs)
-    monkeypatch.setattr(AsyncIOMotorCollection, "delete_many", patched)
-
-
-def test_d06_records_created_while_the_reset_runs_survive_it_whatever_their_id(actor, monkeypatch):
-    import struct
-    import time
+def test_d06_a_reset_around_a_preallocated_id_insert_removes_nothing(actor, monkeypatch):
+    """Codex's schedule: an ObjectId allocated ten seconds before the reset, the
+    row inserted after the reset is requested with a later created_at. The reset
+    is refused before any effect, so both the original and the new row remain."""
     db = actor.db
     monkeypatch.setenv("ALLOW_SEED_ROUTE", "true")
-    old = ObjectId.from_datetime(datetime.now(timezone.utc) - timedelta(minutes=5))
-    db.horses.insert_many([
-        {"_id": old, "id": "old"},
-        {"_id": "old-undated-string-id", "id": "old-undated"},
-        {"_id": "old-dated-string-id", "id": "old-dated", "created_at": "2026-01-01T00:00:00+00:00"},
-    ])
-    low_prefix = ObjectId(struct.pack(">I", int(time.time())) + bytes(8))  # this second, another process, sorts low
-    _during_reset(monkeypatch, db, [
-        {"_id": low_prefix, "id": "other-process", "created_at": datetime.now(timezone.utc).isoformat()},
-        {"id": "this-process"},
-        {"_id": "new-undated-string-id", "id": "new-undated"},
-    ])
+    early = ObjectId.from_datetime(datetime.now(timezone.utc) - timedelta(seconds=10))
+    db.horses.insert_one({"id": "original"})
     r = actor.client.post("/api/seed", headers=actor.headers, json={"confirm": "SEED"})
-    assert r.status_code == 200, r.text
-    left = {h["id"] for h in db.horses.find({})}
-    assert {"other-process", "this-process", "new-undated"} <= left  # created during the reset: kept
-    assert "old" not in left and "old-dated" not in left               # proven older: removed
-    assert "old-undated" in left                                      # age unprovable: left, and counted
-    assert r.json()["records_left"] >= 4
+    db.horses.insert_one({"_id": early, "id": "preallocated", "created_at": datetime.now(timezone.utc).isoformat()})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "starter_reset_unavailable"
+    assert {h["id"] for h in db.horses.find({})} == {"original", "preallocated"}
+
+
+# ---------------------------------------------------------------------------
+# D02 (delta-3): the frozen terms survive a configuration change before settlement
+
+@pytest.mark.parametrize("mode", ["scheduled_override", "default_policy"])
+def test_d02_a_barn_fee_settled_after_a_default_configuration_change_keeps_its_frozen_terms(actor, monkeypatch, mode):
+    import routes.admin_billing_actions as billing
+    from core import barn_platform_fee as bf
+    db = actor.db
+    monkeypatch.setenv(bf.ENV_BPS, "75")
+    monkeypatch.setenv(bf.ENV_CAP_CENTS, "2500")
+    url = f"/api/admin/billing/barns/{actor.barn}/platform-fee"
+    start = datetime.now(timezone.utc)
+    if mode == "default_policy":  # the barn starts on an override and is moved back to the default
+        db.barns.update_one({"id": actor.barn}, {"$set": {bf.POLICY_FIELD: {"mode": "override", "bps": 40, "cap_cents": 900,
+                                                                              "effective_from": None}}})
+        body = {"mode": "default", "reason": "d02 back to default"}
+    else:
+        body = {"mode": "override", "bps": 50, "cap_cents": 1000, "reason": "d02 scheduled",
+                "effective_from": datetime.fromtimestamp(start.timestamp() + 1800, timezone.utc).isoformat()}
+    _fault(monkeypatch, "barns", mode="after")
+    key = "d02c-" + uuid.uuid4().hex[:10]
+    assert actor.client.put(url, headers=_hdr(actor, key), json=body).status_code == 503
+
+    monkeypatch.setenv(bf.ENV_BPS, "100")  # the platform default changes before settlement
+    monkeypatch.setenv(bf.ENV_CAP_CENTS, "3000")
+
+    class _Later(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(hours=1)
+    monkeypatch.setattr(billing, "datetime", _Later)
+    retry = actor.client.put(url, headers=_hdr(actor, key), json=body)
+    assert retry.status_code == 200 and retry.json()["reconciled"] is True, retry.text
+    entry = db.billing_actions.find_one({"action": "barn_platform_fee.assign", "barn_id": actor.barn})
+    assert (entry["effective_bps"], entry["effective_cap_cents"]) == (75, 2500)
+    assert entry["historical_terms_recorded"] is True
+    assert entry["scheduled"] is (mode == "scheduled_override")
+    current = retry.json()["current"]["effective"]  # the receipt's live view stays live and separate
+    assert current["bps"] == (100 if mode == "default_policy" else 50)

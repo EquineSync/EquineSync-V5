@@ -1,0 +1,2113 @@
+diff --git a/backend/core/admin_action_claims.py b/backend/core/admin_action_claims.py
+index 2eee406c..31a30909 100644
+--- a/backend/core/admin_action_claims.py
++++ b/backend/core/admin_action_claims.py
+@@ -1,57 +1,69 @@
+-"""Canonical admin action identity, proof and reconciliation (P01-E2, R-487-01).
++"""Canonical admin action identity, proof and reconciliation (P01-E2, R-487 / R-487-D).
+ 
+ The Founder-approved D-08a contract for a fail-closed action reads: persist
+ intent before a mutation, link its outcome by stable action identity, preserve
+ safe before/after evidence and reconcile uncertainty; aliases use the same
+ contract; a retry must not repeat an effect (FOUNDER_DECISIONS_APPROVED.md,
+-18 Oct 2026). The editor aliases meet it through ``core.editor_commands``.
+-This module gives the canonical routes the same guarantees without changing
+-their request bodies.
++18 Oct 2026). This module gives the twenty canonical routes that contract
++without changing their request bodies; the editor aliases reach it through the
++canonical handlers and pass their own receipt id as the identity.
+ 
+ Identity
+-    A request names its action with an ``Idempotency-Key`` header (6 to 128
+-    of A-Z a-z 0-9 ``_`` ``-``). Without one the server mints a key and
+-    returns it on every answer, including an uncertain one, so the caller
+-    confirms the action with it instead of repeating it. An alias passes its
+-    editor receipt id instead (``alias_key``). The claim id is a digest of the
+-    actor, the action, the target and the key. The same key with different
+-    input is refused (409 ``admin_action_mismatch``). One claim carries one
+-    ``action_id`` for every attempt.
+-
+-Proof
+-    Each single-record write stamps
+-    ``_editor_command_proofs["admin_action:<claim>"]`` in the same atomic
+-    update as the effect (under an alias, the alias's own receipt key, which
+-    the alias already writes in that update). That field is the one every read serializer already
+-    strips (``core.helpers.clean``, ``USER_SECRET_FIELDS``, the facility
+-    response). Whether an uncertain write landed is read from the record,
+-    never inferred from a missing row.
++    ``Idempotency-Key`` (6 to 128 of A-Z a-z 0-9 ``_`` ``-``) names the action;
++    without one the server mints a key and returns it on every answer. The claim
++    id digests the actor, the action, the target and the key; the same key with
++    different input is refused (409 ``admin_action_mismatch``). One claim has
++    one ``action_id`` for every attempt and records the initiating actor.
++
++Authority (R-487-D01)
++    The route's own gates run before ``run``; ``authorize`` (the target-level
++    check, where a route has one) runs inside ``run`` before ANY other path:
++    a replay or a reconciliation is refused exactly as a fresh request would be.
++
++One plan, one owner (R-487-D02, D04)
++    The claim is held by a lease. Every transition (storing the plan, marking
++    the effect as started, settling) is a compare-and-set on the holder's lease
++    token that must match; a holder whose lease was taken over is fenced and
++    applies nothing. The first stored plan is immutable and every later attempt
++    adopts it; completion reads only the plan and the initiating actor, never
++    the request that happens to trigger it.
++
++Proof and fencing (R-487-D03)
++    A single-record write is filtered on its own proof being absent and stamps
++    ``_editor_command_proofs[<proof key>]`` in the same update (the field every
++    read serializer strips; an alias's receipt key under an alias). A write
++    delivered late, after the action already applied, matches nothing,
++    whatever else changed in between.
+ 
+ Retry under the same identity
+-    * completed: the receipt is rebuilt by the idempotent ``complete`` step and
+-      returned with ``replayed``; the effect never runs again. A lost outcome
+-      row is settled then by a resolution row.
+-    * another attempt holds the lease: 409 ``admin_action_in_progress``,
+-      nothing done.
+-    * an earlier attempt was uncertain or never finished: the proof is read.
+-      Landed: ``complete`` (ledger row keyed to the claim, receipt) and a
+-      ``resolution`` audit row on the same ``action_id``. Unreadable: 409
+-      ``admin_action_unresolved``, held. Absent: the write runs again under
+-      the same ``action_id``; it is keyed to the claim, so it cannot apply twice.
+-
+-    A request under a new identity first settles any earlier uncertain claim
+-    on the same target whose proof is present, so a desired-state no-op never
+-    hides a landed write that still lacks its ledger row and outcome.
+-
+-Re-derivations
++    * completed: ``receipt`` rebuilds the answer read-only (no domain write);
++      a lost outcome row is settled by a resolution row.
++    * held by a live lease: 409 ``admin_action_in_progress``, nothing done.
++    * effect never started: the action runs (preconditions checked again).
++    * effect possibly started: the record's proof is read. Landed: the bounded
++      completion runs from the stored plan and a resolution row links to the
++      same ``action_id`` (initiating and resolving actors both recorded).
++      Unreadable: 409 ``admin_action_unresolved``, held. Absent: the fenced
++      write runs again under the same ``action_id``.
++
++Re-derivations (R-487-D06)
+     Payout backfill, Stripe resync, recovery rewrap and the starter reset have
+-    no single-record proof. Their effect is an idempotent re-derivation (the
+-    same Stripe read, the same payout ids, keys already current, an empty
+-    workspace), so a retry runs it again under the same ``action_id`` and their
+-    ledger rows are keyed to the claim.
+-
+-Ordering between two different identities on one record is unchanged: each
+-applies or is refused on its own terms.
++    no single-record proof. An uncertain one is held (409
++    ``admin_action_unresolved``), never run again automatically; the operator
++    checks the result and sends a new key to run it again.
++
++Siblings (R-487-D05)
++    Before a new identity acts on a record it reads every unsettled claim on
++    that record (no page cap) and settles those whose proof is present; a
++    claim that cannot be read or taken is an explicit held answer.
++
++Stored data (N-487-D01)
++    The claim keeps the fingerprint, the initiating actor's id and platform
++    role, the plan (timestamps, ids, before evidence, and the reason strings a
++    financial ledger row records, which the intent audit row already carries)
++    and sanitized evidence for a replay. It never keeps a note body, a review
++    note or changed contact values: an effect takes those from its own request,
++    whose fingerprint the claim pins. No retention rule yet.
+ """
+ from __future__ import annotations
+ 
+@@ -87,8 +99,7 @@ alias_key: ContextVar[Optional[str]] = ContextVar("admin_action_alias_key", defa
+ 
+ class NoEffect(Exception):
+     """Raised by ``prepare`` when the target already holds the desired state.
+-    Nothing is applied, no audit row is written (unchanged behaviour), and the
+-    claim is released, so a later request under the same key evaluates again."""
++    Nothing is applied and no audit row is written (unchanged behaviour)."""
+ 
+     def __init__(self, receipt: Dict[str, Any]):
+         super().__init__("no effect")
+@@ -143,7 +154,7 @@ class _Cursor:
+         self.rows = rows
+ 
+     async def to_list(self, length=None):
+-        return [dict(r) for r in self.rows[: length or len(self.rows)]]
++        return [dict(r) for r in (self.rows if length is None else self.rows[:length])]
+ 
+ 
+ class _MemoryClaims:
+@@ -152,7 +163,13 @@ class _MemoryClaims:
+ 
+     @staticmethod
+     def _match(row: Dict[str, Any], query: Dict[str, Any]) -> bool:
+-        return all(row.get(k) == v for k, v in query.items())
++        for k, v in query.items():
++            if isinstance(v, dict) and "$in" in v:
++                if row.get(k) not in v["$in"]:
++                    return False
++            elif row.get(k) != v:
++                return False
++        return True
+ 
+     async def find_one(self, query, projection=None):
+         row = next((r for r in self.rows.values() if self._match(r, query)), None)
+@@ -161,7 +178,7 @@ class _MemoryClaims:
+     async def insert_one(self, doc):
+         if doc["_id"] in self.rows:
+             raise DuplicateKeyError("duplicate claim")
+-        self.rows[doc["_id"]] = json.loads(json.dumps(doc, default=str))
++        self.rows[doc["_id"]] = _storable(doc)
+         return _Result(1)
+ 
+     async def update_one(self, query, update):
+@@ -207,7 +224,7 @@ def _store(db: Any):
+ # ---------------------------------------------------------------------------
+ 
+ class _Resolution:
+-    """Stands in for the audit handle while a landed action is completed."""
++    """Stands in for the audit handle while a landed action is completed or replayed."""
+ 
+     def __init__(self, action_id: str):
+         self.action_id = action_id
+@@ -220,16 +237,25 @@ class _Resolution:
+ 
+ 
+ class Attempt:
+-    def __init__(self, claim: Dict[str, Any], key: str):
++    """One claim as a callback sees it.
++
++    ``plan`` is the first attempt's stored plan; ``actor`` the initiating actor
++    (id and platform role); ``same_input`` whether the request now running
++    carries the claim's own input (False only while settling a sibling claim,
++    whose completion must not read the current request)."""
++
++    def __init__(self, claim: Dict[str, Any], key: str, *, same_input: bool):
+         self.claim_id: str = claim["_id"]
+-        # An alias names the action by its receipt id and already stamps
+-        # _editor_command_proofs[<receipt id>] in the same update, so the
+-        # canonical proof uses that key: one record, one proof (R-420-03).
+-        self.proof_key: str = claim.get("proof_key") or f"admin_action:{claim['_id']}"
+         self.action_id: str = claim["action_id"]
+         self.key = key
++        self.same_input = same_input
++        self.actor: Dict[str, Any] = dict(claim.get("actor") or {})
+         self.plan: Dict[str, Any] = dict(claim.get("plan") or {})
+         self.evidence: Dict[str, Any] = dict(claim.get("evidence") or {})
++        # An alias names the action by its receipt id and already stamps
++        # _editor_command_proofs[<receipt id>] in the same update, so the
++        # canonical proof uses that key: one record, one proof (R-420-03).
++        self.proof_key: str = claim.get("proof_key") or f"admin_action:{claim['_id']}"
+         self.handle: Any = None
+ 
+     @property
+@@ -244,7 +270,7 @@ class Attempt:
+         return out
+ 
+     def absent(self) -> Dict[str, Any]:
+-        """Filter clause: this action has not been applied to the record yet."""
++        """Filter clause for EVERY single-record write: not applied yet (R-487-D03)."""
+         return {self.proof_path: {"$exists": False}}
+ 
+     def entry_id(self, prefix: str) -> str:
+@@ -264,7 +290,7 @@ def matched(result: Any) -> Optional[bool]:
+ 
+ async def insert_once(collection: Any, doc: Dict[str, Any]) -> bool:
+     """Insert a row with a deterministic ``_id``; True when it is (now) stored.
+-    A duplicate key is the earlier attempt's row, not a second row."""
++    A duplicate key is the earlier attempt's row, never overwritten."""
+     try:
+         await collection.insert_one(dict(doc))
+     except DuplicateKeyError:
+@@ -293,7 +319,7 @@ async def landed_on(collection: Any, query: Dict[str, Any], attempt: Attempt) ->
+ # Answers
+ # ---------------------------------------------------------------------------
+ 
+-def _detail(code: str, message: str, claim: Optional[Dict[str, Any]], key: str, **extra: Any) -> Dict[str, Any]:
++def _detail(code: str, message: str, claim: Optional[Dict[str, Any]], key: Optional[str], **extra: Any) -> Dict[str, Any]:
+     return {"code": code, "message": message, "action_id": (claim or {}).get("action_id"),
+             "idempotency_key": key, **extra}
+ 
+@@ -305,14 +331,26 @@ def _mismatch(key):
+ 
+ def _in_progress(claim, key):
+     return HTTPException(409, _detail("admin_action_in_progress",
+-                                      "This action is still being applied. Repeat it with the same Idempotency-Key "
+-                                      "in a moment; it will not be applied twice.", claim, key))
++                                      "This action is being applied by another attempt. Repeat it with the same "
++                                      "Idempotency-Key in a moment; it will not be applied twice.", claim, key))
++
++
++def _unresolved(claim, key, message=None):
++    return HTTPException(409, _detail("admin_action_unresolved", message or (
++        "Whether this action was applied could not be confirmed yet. Repeat it with the same "
++        "Idempotency-Key later; do not use a new key."), claim, key))
++
++
++def _held_rederivation(claim, key):
++    return _unresolved(claim, key, "This action may already have run and its result could not be confirmed, so it "
++                                   "is not run again automatically. Check the current state; to run it again, send a "
++                                   "new Idempotency-Key.")
+ 
+ 
+-def _unresolved(claim, key):
++def _sibling_unresolved(key):
+     return HTTPException(409, _detail("admin_action_unresolved",
+-                                      "Whether this action was applied could not be read yet. Repeat it with the same "
+-                                      "Idempotency-Key later; do not use a new key.", claim, key))
++                                      "An earlier action on this record is still unconfirmed. Try again shortly; "
++                                      "nothing was applied.", None, key))
+ 
+ 
+ def _uncertain(claim, key):
+@@ -324,12 +362,12 @@ def _uncertain(claim, key):
+ 
+ def _store_unavailable(key):
+     return HTTPException(503, {"code": "admin_action_store_unavailable",
+-                               "message": "The action record could not be saved, so nothing was applied. Try again.",
++                               "message": "The action record could not be read or saved, so nothing was applied. Try again.",
+                                "idempotency_key": key})
+ 
+ 
+ # ---------------------------------------------------------------------------
+-# Claim transitions
++# Claim transitions: every one is a compare-and-set on the holder's lease.
+ # ---------------------------------------------------------------------------
+ 
+ async def _read(store, claim_id: str, key: str) -> Optional[Dict[str, Any]]:
+@@ -340,18 +378,33 @@ async def _read(store, claim_id: str, key: str) -> Optional[Dict[str, Any]]:
+         raise _store_unavailable(key) from exc
+ 
+ 
++async def _cas(store, claim: Dict[str, Any], fields: Dict[str, Any], **conditions: Any) -> bool:
++    """Update the claim only while ``claim['lease']`` still holds it (and the extra
++    ``conditions`` match); True only for an acknowledged single match."""
++    try:
++        result = await store.update_one({"_id": claim["_id"], "lease": claim["lease"], **conditions},
++                                        {"$set": {**_storable(fields), "updated_at": _iso(_now())}})
++    except Exception:
++        logger.exception("admin action claim update failed claim=%s", claim["_id"])
++        return False
++    if matched(result):
++        claim.update(_storable(fields))
++        return True
++    return False
++
++
+ async def _take(store, claim: Dict[str, Any], key: str, now: datetime) -> Dict[str, Any]:
+     """Hold an existing, unfinished claim under a new lease, or refuse."""
+     if claim.get("state") == RUNNING and (claim.get("lease_until") or "") > _iso(now):
+         raise _in_progress(claim, key)
+     token = uuid.uuid4().hex
+     try:
+-        await store.update_one(
+-            {"_id": claim["_id"], "lease": claim.get("lease")},
++        result = await store.update_one(
++            {"_id": claim["_id"], "lease": claim.get("lease"), "state": claim.get("state")},
+             {"$set": {"state": RUNNING, "lease": token,
+                       "lease_until": _iso(now + timedelta(seconds=LEASE_SECONDS)), "updated_at": _iso(now)},
+              "$inc": {"attempts": 1}})
+-        held = await store.find_one({"_id": claim["_id"]})
++        held = await store.find_one({"_id": claim["_id"]}) if matched(result) is not False else None
+     except Exception as exc:
+         logger.exception("admin action claim takeover failed")
+         raise _store_unavailable(key) from exc
+@@ -360,26 +413,17 @@ async def _take(store, claim: Dict[str, Any], key: str, now: datetime) -> Dict[s
+     return held
+ 
+ 
+-async def _set(store, claim: Dict[str, Any], fields: Dict[str, Any]) -> bool:
+-    """Best-effort update under this attempt's lease; True when stored."""
+-    try:
+-        await store.update_one({"_id": claim["_id"], "lease": claim["lease"]},
+-                               {"$set": {**_storable(fields), "updated_at": _iso(_now())}})
+-        return True
+-    except Exception:
+-        logger.exception("admin action claim update failed claim=%s", claim["_id"])
+-        return False
+-
+-
+-async def _release(store, claim, state: str, attempt: Optional[Attempt] = None) -> None:
++async def _release(store, claim, state: str, attempt: Optional[Attempt] = None, *, no_effect: bool = False) -> None:
+     fields: Dict[str, Any] = {"state": state, "lease": None, "lease_until": None}
+     if attempt is not None:
+         fields["evidence"] = attempt.evidence
+-    await _set(store, claim, fields)
++    if no_effect:  # proven: nothing of this action is on the record
++        fields.update(effect_started_at=None, unresolved=None)
++    await _cas(store, claim, fields)
+ 
+ 
+ async def _finish(store, claim, attempt: Attempt, *, outcome: Optional[str], recorded: Optional[bool]) -> None:
+-    await _set(store, claim, {"state": COMPLETED, "lease": None, "lease_until": None, "unresolved": None,
++    await _cas(store, claim, {"state": COMPLETED, "lease": None, "lease_until": None, "unresolved": None,
+                               "evidence": attempt.evidence, "outcome": outcome, "outcome_recorded": recorded,
+                               "completed_at": _iso(_now())})
+ 
+@@ -388,6 +432,7 @@ async def _finish(store, claim, attempt: Attempt, *, outcome: Optional[str], rec
+ # The runner
+ # ---------------------------------------------------------------------------
+ 
++Authorize = Optional[Callable[[], Awaitable[None]]]
+ Prepare = Callable[[], Awaitable[Dict[str, Any]]]
+ Effect = Callable[[Attempt], Awaitable[Optional[bool]]]
+ Complete = Callable[[Attempt], Awaitable[Dict[str, Any]]]
+@@ -396,39 +441,44 @@ Landed = Optional[Callable[[Attempt], Awaitable[Optional[bool]]]]
+ 
+ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, Any]], action: str,
+               resource_type: str, resource_id: Optional[str], payload: Any,
+-              prepare: Prepare, effect: Effect, complete: Complete, landed: Landed) -> Dict[str, Any]:
++              prepare: Prepare, effect: Effect, complete: Complete, receipt: Complete, landed: Landed,
++              authorize: Authorize = None) -> Dict[str, Any]:
+     """Run one canonical fail-closed action under a durable identity.
+ 
+-    ``prepare()`` checks the current state and returns the plan: ``intent`` is
+-    the intent row's safe before evidence; the rest is stored on the claim so a
+-    retry writes exactly the same values (no free text). It raises
+-    ``HTTPException`` to refuse or ``NoEffect`` when nothing is needed.
+-    ``effect(attempt)`` performs the domain write, stamped with
+-    ``attempt.stamp``; it returns False when the write was acknowledged and
+-    matched nothing. ``complete(attempt)`` runs the idempotent remainder
+-    (ledger rows keyed with ``attempt.entry_id``) and returns the receipt; it
+-    also rebuilds the receipt on a replay. ``landed(attempt)`` reads the
+-    record's proof; None marks a re-derivation action.
++    ``authorize()`` the current actor's target-level authority (every path).
++    ``prepare()`` current preconditions and the plan: ``intent`` is the intent
++    row's safe before evidence, the rest is stored once and adopted by every
++    later attempt. It raises ``HTTPException`` to refuse or ``NoEffect``.
++    ``effect(attempt)`` the domain write, filtered with ``attempt.absent()`` and
++    stamped with ``attempt.stamp``; False when acknowledged with no match.
++    ``complete(attempt)`` the bounded remainder (rows keyed with
++    ``attempt.entry_id``, compare-and-set pointers), from ``attempt.plan`` and
++    ``attempt.actor`` only, returning the receipt. ``receipt(attempt)`` the same
++    answer rebuilt read-only for a replay. ``landed(attempt)`` the proof read;
++    None marks a re-derivation.
+     """
+     key, supplied = request_key(request)
+-    actor_id = (user or {}).get("id")
+-    claim_id = _digest({"actor": actor_id, "action": action, "type": resource_type, "id": resource_id, "key": key})
++    if authorize is not None:
++        await authorize()
++    actor = {"id": (user or {}).get("id"), "platform_role": (user or {}).get("platform_role")}
++    claim_id = _digest({"actor": actor["id"], "action": action, "type": resource_type, "id": resource_id, "key": key})
+     fingerprint = _digest(payload)
+     store = _store(db)
+     target = f"{action}|{resource_type}|{resource_id}"
+-    now = _now()
+-    ctx = {"db": db, "store": store, "user": user, "request": request, "action": action,
+-           "resource_type": resource_type, "resource_id": resource_id, "complete": complete, "key": key}
++    ctx = {"store": store, "user": user, "request": request, "action": action, "resource_type": resource_type,
++           "resource_id": resource_id, "complete": complete, "receipt": receipt, "landed": landed, "key": key}
+ 
++    now = _now()
+     claim = await _read(store, claim_id, key)
+     fresh = claim is None
+     if fresh:
+         claim = {"_id": claim_id, "action": action, "resource_type": resource_type, "resource_id": resource_id,
+-                 "actor_id": actor_id, "fingerprint": fingerprint, "key_supplied": supplied,
++                 "actor": actor, "fingerprint": fingerprint, "key_supplied": supplied,
+                  "proof_key": alias_key.get() or f"admin_action:{claim_id}",
+                  "action_id": uuid.uuid4().hex, "state": RUNNING, "lease": uuid.uuid4().hex,
+                  "lease_until": _iso(now + timedelta(seconds=LEASE_SECONDS)), "attempts": 1,
+-                 "unresolved": target, "plan": None, "evidence": {}, "created_at": _iso(now)}
++                 "unresolved": None, "plan": None, "effect_started_at": None, "evidence": {},
++                 "created_at": _iso(now)}
+         try:
+             await store.insert_one(dict(claim))
+         except DuplicateKeyError:
+@@ -443,9 +493,13 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
+         if claim.get("state") == COMPLETED:
+             return await _replay(ctx, claim)
+         claim = await _take(store, claim, key, now)
+-    attempt = Attempt(claim, key)
++    attempt = Attempt(claim, key, same_input=True)
++    prior_started = bool(claim.get("effect_started_at"))
+ 
+-    if not fresh and landed is not None:
++    if prior_started:
++        if landed is None:
++            await _release(store, claim, UNCERTAIN)
++            raise _held_rederivation(claim, key)
+         found = await landed(attempt)
+         if found is None:
+             await _release(store, claim, UNCERTAIN)
+@@ -454,24 +508,29 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
+             return await _settle(ctx, claim, attempt)
+ 
+     if landed is not None:
+-        await _settle_siblings(ctx, target, claim_id, landed)
++        try:
++            await _settle_siblings(ctx, target, claim_id)
++        except HTTPException:
++            await _release(store, claim, UNCERTAIN if prior_started else OPEN, no_effect=not prior_started)
++            raise
+ 
+     try:
+         plan = await prepare()
+     except NoEffect as done:
+-        await _release(store, claim, OPEN)
++        await _release(store, claim, UNCERTAIN if prior_started else OPEN, no_effect=not prior_started)
+         return {**done.receipt, "idempotency_key": key}
+     except HTTPException:
+-        if not fresh and landed is not None and await landed(attempt):
++        if prior_started and await landed(attempt):
+             return await _settle(ctx, claim, attempt)
+-        await _release(store, claim, OPEN)
++        await _release(store, claim, UNCERTAIN if prior_started else OPEN, no_effect=not prior_started)
+         raise
+-    if attempt.plan:
+-        plan = {**plan, **attempt.plan}  # a retry writes the first attempt's values
++    if claim.get("plan"):
++        attempt.plan = dict(claim["plan"])  # immutable: every attempt writes the first plan
+     else:
+-        attempt.plan = _storable(plan)
+-        if not await _set(store, claim, {"plan": attempt.plan}):
+-            raise _store_unavailable(key)
++        stored = _storable(plan)
++        if not await _cas(store, claim, {"plan": stored}, plan=None):
++            raise _in_progress(claim, key)  # fenced: another attempt owns the claim; nothing applied
++        attempt.plan = stored
+ 
+     intent = {**(attempt.plan.get("intent") or {}), "claim_id": claim_id, "idempotency_key_supplied": supplied,
+               "attempt": int(claim.get("attempts") or 1)}
+@@ -480,6 +539,10 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
+                                          resource_id=resource_id, metadata=intent,
+                                          action_id=attempt.action_id) as act:
+             attempt.handle = act
++            # The effect is marked under the lease before it can start; a holder
++            # fenced out by a takeover stops here (R-487-D04).
++            if not await _cas(store, claim, {"effect_started_at": _iso(_now()), "unresolved": target}):
++                raise _in_progress(claim, key)
+             act.effect_started()
+             try:
+                 applied = await effect(attempt)
+@@ -496,46 +559,47 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
+                         "The record changed before this action could be saved; nothing was applied. "
+                         "Review the current record and try again.", claim, key))
+                 act.note(applied_by_earlier_attempt=True)
+-            receipt = await complete(attempt)
++            result = await complete(attempt)
+     except Exception as exc:
+         started = attempt.handle is not None and attempt.handle.external_started_at
+-        if not started:  # the intent was refused, or the refusal came before any effect
+-            await _release(store, claim, OPEN, attempt)
++        if not started:  # the intent was refused, the holder was fenced, or nothing was applied
++            await _release(store, claim, UNCERTAIN if prior_started else OPEN, attempt, no_effect=not prior_started)
+             raise
+         await _release(store, claim, UNCERTAIN, attempt)
+         raise _uncertain(claim, key) from exc
+     await _finish(store, claim, attempt, outcome=act.outcome, recorded=act.outcome_recorded)
+-    return {**receipt, **act.summary(), "idempotency_key": key}
++    return {**result, **act.summary(), "idempotency_key": key}
+ 
+ 
+ async def _settle(ctx: Dict[str, Any], claim: Dict[str, Any], attempt: Attempt) -> Dict[str, Any]:
+-    """The effect is proven: finish what the lost attempt did not, and settle it."""
+-    store, key = ctx["store"], ctx["key"]
++    """The effect is proven: finish what the lost attempt did not, from its own plan."""
++    store, key, user = ctx["store"], ctx["key"], ctx["user"]
+     resolution = _Resolution(attempt.action_id)
+     attempt.handle = resolution
+     try:
+-        receipt = await ctx["complete"](attempt)
++        result = await ctx["complete"](attempt)
+     except Exception as exc:
+         await _release(store, claim, UNCERTAIN, attempt)
+         raise _uncertain(claim, key) from exc
+     recorded = await audit.record_resolution(
+-        action=ctx["action"], action_id=attempt.action_id, user=ctx["user"], request=ctx["request"],
++        action=ctx["action"], action_id=attempt.action_id, user=user, request=ctx["request"],
+         resource_type=ctx["resource_type"], resource_id=ctx["resource_id"],
+-        metadata={**resolution.metadata, "claim_id": attempt.claim_id})
++        metadata={**resolution.metadata, "claim_id": attempt.claim_id,
++                  "initiated_by": attempt.actor.get("id"), "resolved_by": (user or {}).get("id")})
+     if recorded:
+         await _finish(store, claim, attempt, outcome="success", recorded=True)
+     else:
+         await _release(store, claim, UNCERTAIN, attempt)
+-    return {**receipt, "audit_action_id": attempt.action_id, "audit_intent_recorded": True,
++    return {**result, "audit_action_id": attempt.action_id, "audit_intent_recorded": True,
+             "audit_outcome": "success", "audit_outcome_recorded": recorded, "reconciled": True,
+             "idempotency_key": key}
+ 
+ 
+ async def _replay(ctx: Dict[str, Any], claim: Dict[str, Any]) -> Dict[str, Any]:
+-    """A completed action answered again: the receipt, never the effect."""
+-    attempt = Attempt(claim, ctx["key"])
++    """A completed action answered again: a read-only receipt, never a domain write."""
++    attempt = Attempt(claim, ctx["key"], same_input=True)
+     attempt.handle = _Resolution(attempt.action_id)
+-    receipt = await ctx["complete"](attempt)
++    result = await ctx["receipt"](attempt)
+     recorded = claim.get("outcome_recorded")
+     if recorded is not True and claim.get("outcome"):
+         # The outcome row was lost after the effect. If it reached the store after
+@@ -544,41 +608,51 @@ async def _replay(ctx: Dict[str, Any], claim: Dict[str, Any]) -> Dict[str, Any]:
+         recorded = status.get("audit_outcome_recorded") is True or await audit.record_resolution(
+             action=ctx["action"], action_id=attempt.action_id, user=ctx["user"], request=ctx["request"],
+             resource_type=ctx["resource_type"], resource_id=ctx["resource_id"],
+-            metadata={"claim_id": attempt.claim_id, "outcome_row_lost": True})
++            metadata={"claim_id": attempt.claim_id, "outcome_row_lost": True,
++                      "initiated_by": attempt.actor.get("id"), "resolved_by": (ctx["user"] or {}).get("id")})
+         if recorded:
+             try:
+-                await ctx["store"].update_one({"_id": claim["_id"]}, {"$set": {"outcome_recorded": True}})
++                await ctx["store"].update_one({"_id": claim["_id"], "state": COMPLETED},
++                                              {"$set": {"outcome_recorded": True}})
+             except Exception:
+                 logger.exception("admin action claim update failed claim=%s", claim["_id"])
+-    return {**receipt, "audit_action_id": attempt.action_id, "audit_intent_recorded": True,
++    return {**result, "audit_action_id": attempt.action_id, "audit_intent_recorded": True,
+             "audit_outcome": claim.get("outcome"), "audit_outcome_recorded": recorded, "replayed": True,
+             "idempotency_key": ctx["key"]}
+ 
+ 
+-async def _settle_siblings(ctx: Dict[str, Any], target: str, own_id: str, landed) -> None:
+-    """Before a new identity acts on a record, settle an earlier uncertain one."""
+-    store = ctx["store"]
++async def _settle_siblings(ctx: Dict[str, Any], target: str, own_id: str) -> None:
++    """Before a new identity acts on a record, settle every earlier claim on it
++    whose effect may have landed. The query selects unsettled claims only and
++    reads all of them; one that cannot be read or taken is a held answer."""
++    store, key, landed = ctx["store"], ctx["key"], ctx["landed"]
+     try:
+-        rows = await store.find({"unresolved": target}).to_list(20)
++        rows = await store.find({"unresolved": target, "state": {"$in": [UNCERTAIN, RUNNING]}}).to_list(None)
+     except Exception as exc:
+         logger.exception("admin action sibling read failed")
+-        raise _store_unavailable(ctx["key"]) from exc
++        raise _store_unavailable(key) from exc
+     now = _now()
+     for row in rows:
+-        if row["_id"] == own_id or row.get("state") not in (UNCERTAIN, RUNNING):
++        if row["_id"] == own_id:
+             continue
+         if row.get("state") == RUNNING and (row.get("lease_until") or "") > _iso(now):
+-            continue
++            continue  # another request is applying its own action now
+         try:
+-            held = await _take(store, row, ctx["key"], now)
++            held = await _take(store, row, key, now)
+         except HTTPException:
+-            continue  # another request is settling it
+-        sibling = Attempt(held, ctx["key"])
++            raise _sibling_unresolved(key)
++        sibling = Attempt(held, key, same_input=False)
++        if not held.get("effect_started_at"):
++            await _release(store, held, OPEN, no_effect=True)
++            continue
+         found = await landed(sibling)
+         if found is None:
+             await _release(store, held, UNCERTAIN)
+-            raise _unresolved(held, ctx["key"])
++            raise _sibling_unresolved(key)
+         if found:
+-            await _settle(ctx, held, sibling)
++            try:
++                await _settle(ctx, held, sibling)
++            except HTTPException:
++                raise _sibling_unresolved(key)
+         else:
+             await _release(store, held, UNCERTAIN)
+diff --git a/backend/core/admin_editor_commands.py b/backend/core/admin_editor_commands.py
+index 9e733d98..bfaab6d7 100644
+--- a/backend/core/admin_editor_commands.py
++++ b/backend/core/admin_editor_commands.py
+@@ -9,6 +9,7 @@ from core import admin_action_claims as claims
+ from core import audit
+ from core import recovery_admin_editors as recovery
+ from core.editor_commands import AUDIT_RECEIPT_FIELDS,register_editor_command,version,identity
++from core.editor_commands import COLLECTION as EDITOR_RECEIPTS
+ _guard=ContextVar('admin_editor_source',default=None)
+ 
+ class GuardedCollection:
+@@ -38,6 +39,25 @@ class GuardedDB:
+     def __getattr__(self,key):return self[key]
+ 
+ def install(router,db,get_current_user):
++    async def _release_refused(refused,context,key):
++        """R-487-D07: the canonical action's intent was refused before any effect.
++        The editor framework saved this command's receipt as pending first, and a
++        pending receipt only completes from a domain proof, which correctly does
++        not exist; the admin editor would be held for ever. With the identity-bound
++        witnesses (the refusal precedes any effect, and no proof for this receipt is
++        on the record) this command's own pending receipt is removed and the answer
++        is the framework's pre-claim rejection, which releases the held attempt in
++        the editor. Without both witnesses nothing is removed and the receipt stays
++        held. No shared editor code changes."""
++        if not getattr(refused,'before_effect',False):return
++        try:
++            _,_,row=await recovery.target(db,context)
++            if (row.get('_editor_command_proofs') or {}).get(key):return
++            removed=await db[EDITOR_RECEIPTS].delete_one({'_id':key,'state':'pending'})
++        except Exception:return
++        if getattr(removed,'deleted_count',0)==1:
++            raise HTTPException(503,{'code':'editor_command_rejected','cause':'audit_unavailable',
++                'message':'The audit store did not confirm this action, so nothing was saved. Try again once audit is healthy.'}) from refused
+     specs=[]
+     for action,method,suffix,fields in [('edit','PATCH','',recovery.FORM_FIELDS['admin_facility_editor']),('disable','POST','/disable',{'reason_category','reason_details'}),('reenable','POST','/reenable',set())]:
+         specs.append(('admin_facility_editor' if action=='edit' else 'admin_facility_status_editor',action,method,'/admin/portal/facilities/{barn_id}'+suffix,'barn_id',fields))
+@@ -106,8 +126,13 @@ def install(router,db,get_current_user):
+                     result=await callback(**args)
+                     if result.get("_noop"):
+                         await GuardedCollection(db[collection],collection).update_one(query,{"$set":{}})
++                except audit.AuditUnavailable as refused:
++                    claims.alias_key.reset(claim_token);_guard.reset(token);claim_token=token=None
++                    await _release_refused(refused,context,key)
++                    raise
+                 finally:
+-                    claims.alias_key.reset(claim_token);_guard.reset(token)
++                    if claim_token is not None:claims.alias_key.reset(claim_token)
++                    if token is not None:_guard.reset(token)
+                 # R-420-03: the audit fields of a fail-closed action ride on the acknowledgement
+                 return {'id':context['subject_id'],'ok':True,**({'note_id':result['note_id']} if result.get('note_id') else {}),**{k:result[k] for k in AUDIT_RECEIPT_FIELDS if k in result}}
+             async def reconcile(user,context,receipt):
+diff --git a/backend/core/audit.py b/backend/core/audit.py
+index 50daaf58..8b6641a5 100644
+--- a/backend/core/audit.py
++++ b/backend/core/audit.py
+@@ -282,6 +282,7 @@ class AuditUnavailable(HTTPException):
+         )
+         self.action = action
+         self.action_id = action_id
++        self.before_effect = False  # set by required_action when its intent row is refused
+ 
+ 
+ async def record_required(
+@@ -442,15 +443,21 @@ async def required_action(
+     """
+     stable = action_id is not None
+     action_id = action_id or uuid.uuid4().hex
+-    intent = await record_required(
+-        action=f"{action}.intent", user=user, request=request,
+-        resource_type=resource_type, resource_id=resource_id,
+-        outcome="intent", status_code=None,
+-        metadata={**(metadata or {}), "action_id": action_id, "phase": "intent",
+-                  **({"operation_id": operation_id} if operation_id else {})},
+-        **({"entry_id": f"{action_id}:intent"} if stable else {}),
+-        _db=_db,
+-    )
++    try:
++        intent = await record_required(
++            action=f"{action}.intent", user=user, request=request,
++            resource_type=resource_type, resource_id=resource_id,
++            outcome="intent", status_code=None,
++            metadata={**(metadata or {}), "action_id": action_id, "phase": "intent",
++                      **({"operation_id": operation_id} if operation_id else {})},
++            **({"entry_id": f"{action_id}:intent"} if stable else {}),
++            _db=_db,
++        )
++    except AuditUnavailable as refused:
++        # R-487-D07: the refusal precedes any effect, so a caller holding a durable
++        # receipt for this action may release it as confirmed no-effect.
++        refused.before_effect = True
++        raise
+     handle = ActionHandle(action, action_id, intent, operation_id=operation_id)
+     token = current_action_id.set(action_id)
+     try:
+diff --git a/backend/routes/admin.py b/backend/routes/admin.py
+index f9aad14d..93df916c 100644
+--- a/backend/routes/admin.py
++++ b/backend/routes/admin.py
+@@ -100,9 +100,10 @@ def build_router(*, db, get_current_user, track, run_seed) -> APIRouter:
+         # acknowledged before the reset runs; the linked outcome follows it.
+         # R-487-02: the reset never clears the audit trail (core.seed_data keeps
+         # audit_log out of its collections), so the attempt row above, this intent
+-        # and the outcome all survive it. R-487-01: under a durable action identity;
+-        # the reset is a re-derivation (an empty starter workspace), so a retry
+-        # under the same key runs it again under the same action id.
++        # and the outcome all survive it. R-487-D06: the reset is bounded to the
++        # records that existed when it started (core.seed_data captures the
++        # generation first), so a late delete never removes data created after
++        # it; an uncertain reset is held, never re-run automatically.
+         async def prepare() -> Dict[str, Any]:
+             return {"intent": {"is_production": is_production()}}
+ 
+@@ -112,13 +113,13 @@ def build_router(*, db, get_current_user, track, run_seed) -> APIRouter:
+                                           if isinstance(v, (bool, int, str))} if isinstance(result, dict) else {}
+             return True
+ 
+-        async def complete(attempt) -> Dict[str, Any]:
++        async def receipt(attempt) -> Dict[str, Any]:
+             return dict(attempt.evidence.get("result") or {"ok": True})
+ 
+         return await claims.run(
+             db, request=request, user=user, action="admin.seed", resource_type="system", resource_id="seed",
+             payload={"confirm": body.confirm if body else None},
+-            prepare=prepare, effect=effect, complete=complete, landed=None)
++            prepare=prepare, effect=effect, complete=receipt, receipt=receipt, landed=None)
+ 
+     @router.post("/admin/tenant-reset")
+     async def tenant_reset(body: TenantResetBody, request: Request,
+diff --git a/backend/routes/admin_billing_actions.py b/backend/routes/admin_billing_actions.py
+index fb36f596..126bb27b 100644
+--- a/backend/routes/admin_billing_actions.py
++++ b/backend/routes/admin_billing_actions.py
+@@ -822,24 +822,28 @@ def build_router(*, db, get_current_user) -> APIRouter:
+                 logger.warning("payout backfill refused by Stripe: %s", type(exc).__name__)
+                 raise HTTPException(502, "Stripe refused the payout read. Check that the platform key holds Payouts read; nothing was recorded.")
+             recorded_now[:] = await payouts.record_listed_payouts(db, body.account_id, payouts.payouts_from_listing(listing), request=request)
+-            attempt.evidence["payout_ids"] = [p.get("payout_id") or p.get("id") for p in recorded_now]
++            attempt.evidence["payout_ids"] = [p.get("id") for p in recorded_now]
+             return True
+ 
+-        async def complete(attempt) -> Dict[str, Any]:
+-            listed = recorded_now
+-            if not listed and attempt.evidence.get("payout_ids"):
+-                wanted = set(attempt.evidence["payout_ids"])
+-                listed = [p for p in await payouts.list_payouts(db, body.account_id)
+-                          if (p.get("payout_id") or p.get("id")) in wanted]
+-            attempt.note(owner_kind=attempt.plan.get("owner_kind"), owner_id=attempt.plan.get("owner_id"), count=len(listed))
++        def _answer(attempt, listed) -> Dict[str, Any]:
+             return {"account_id": body.account_id, "owner_kind": attempt.plan.get("owner_kind"),
+                     "owner_id": attempt.plan.get("owner_id"), "count": len(listed), "payouts": listed}
+ 
++        async def receipt(attempt) -> Dict[str, Any]:
++            wanted = set(attempt.evidence.get("payout_ids") or [])
++            listed = [p for p in await payouts.list_payouts(db, body.account_id) if p.get("id") in wanted] if wanted else []
++            return _answer(attempt, listed)
++
++        async def complete(attempt) -> Dict[str, Any]:
++            attempt.note(owner_kind=attempt.plan.get("owner_kind"), owner_id=attempt.plan.get("owner_id"),
++                         count=len(recorded_now))
++            return _answer(attempt, list(recorded_now))
++
+         return await claims.run(
+             db, request=request, user=user, action="admin.billing.payouts_backfilled",
+             resource_type="stripe_connect_account", resource_id=body.account_id,
+             payload={"account_id": body.account_id, "limit": body.limit},
+-            prepare=prepare, effect=effect, complete=complete, landed=None)
++            prepare=prepare, effect=effect, complete=complete, receipt=receipt, landed=None)
+ 
+     @router.post("/admin/billing/resync")
+     async def resync_object(body: ResyncBody, request: Request, user=Depends(get_current_user)):
+@@ -869,6 +873,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
+             attempt.evidence["result"] = await resync_from_stripe(db, kind, stripe_id)
+             return True
+ 
++        async def receipt(attempt) -> Dict[str, Any]:
++            entry = await db.billing_actions.find_one({"id": attempt.entry_id("billing_action_claim")}, {"_id": 0})
++            return {"ok": True, "object": attempt.evidence.get("result") or {}, "action": entry}
++
+         async def complete(attempt) -> Dict[str, Any]:
+             result = attempt.evidence.get("result") or {}
+             entry = await _log_action(
+@@ -882,7 +890,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
+         return await claims.run(
+             db, request=request, user=user, action="admin.billing.resync", resource_type=kind, resource_id=stripe_id,
+             payload={"kind": kind, "stripe_id": stripe_id},
+-            prepare=prepare, effect=effect, complete=complete, landed=None)
++            prepare=prepare, effect=effect, complete=complete, receipt=receipt, landed=None)
+ 
+     @router.post("/admin/billing/webhook-events/{admin_ref}/note")
+     async def note_webhook_event(admin_ref: str, body: WebhookEventNoteBody, request: Request,
+@@ -907,19 +915,25 @@ def build_router(*, db, get_current_user) -> APIRouter:
+             return {"intent": {"note_present": True, "note_length": len(note)}, "at": _now_iso()}
+ 
+         async def effect(attempt) -> Optional[bool]:
++            # R-487-D03: fenced on this action's proof, stamped in the same update.
+             return claims.matched(await db.billing_events.update_one(
+-                {"_id": oid},
++                {"_id": oid, **attempt.absent()},
+                 attempt.stamp({"$set": {"operator_note": note, "operator_note_at": attempt.plan["at"],
+-                                        "operator_note_by": user.get("id")}})))
++                                        "operator_note_by": attempt.actor.get("id")}})))
++
++        async def receipt(attempt) -> Dict[str, Any]:
++            # The note is this request's own input (the claim pins it); never stored on the claim.
++            return {"ok": True, "admin_ref": admin_ref, "operator_note": note if attempt.same_input else None,
++                    "operator_note_at": attempt.plan["at"]}
+ 
+         async def complete(attempt) -> Dict[str, Any]:
+-            attempt.note(note_present=True, note_length=len(note))
+-            return {"ok": True, "admin_ref": admin_ref, "operator_note": note, "operator_note_at": attempt.plan["at"]}
++            attempt.note(**(attempt.plan.get("intent") or {}))
++            return await receipt(attempt)
+ 
+         return await claims.run(
+             db, request=request, user=user, action="admin.billing.webhook_event_note",
+             resource_type="billing_event", resource_id=admin_ref, payload={"admin_ref": admin_ref, "note": note},
+-            prepare=prepare, effect=effect, complete=complete,
++            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
+             landed=lambda attempt: claims.landed_on(db.billing_events, {"_id": oid}, attempt))
+ 
+     @router.post("/admin/billing/subscriptions/{subscription_id}/resync")
+@@ -943,6 +957,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
+             attempt.evidence["result"] = await resync_subscription_from_stripe(db, subscription_id)
+             return True
+ 
++        async def receipt(attempt) -> Dict[str, Any]:
++            entry = await db.billing_actions.find_one({"id": attempt.entry_id("billing_action_claim")}, {"_id": 0})
++            return {"ok": True, "subscription": attempt.evidence.get("result") or {}, "action": entry}
++
+         async def complete(attempt) -> Dict[str, Any]:
+             result = attempt.evidence.get("result") or {}
+             entry = await _log_action(
+@@ -955,7 +973,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
+         return await claims.run(
+             db, request=request, user=user, action="admin.billing.resync", resource_type="subscription",
+             resource_id=subscription_id, payload={"subscription_id": subscription_id},
+-            prepare=prepare, effect=effect, complete=complete, landed=None)
++            prepare=prepare, effect=effect, complete=complete, receipt=receipt, landed=None)
+ 
+     @router.post("/admin/billing/subscriptions/{subscription_id}/refund")
+     async def refund_subscription(subscription_id: str, body: RefundBody,
+@@ -1482,64 +1500,83 @@ def build_router(*, db, get_current_user) -> APIRouter:
+             if (row.get("provider_billing_tier") == tier
+                     and row.get("provider_billing_fee_bps_override") == override_bps):
+                 raise claims.NoEffect({"ok": True, "noop": True, "previous": previous, "current": previous})
++            # R-487-D02: the inputs the ledger records are fixed here, once; a later
++            # completion (a retry, or a later request settling this one) reads them
++            # from the plan, never from its own request.
+             return {"intent": {"new_fee_tier": tier, "new_override_bps": override_bps, "reason": body.reason,
+                                "previous_fee_tier": previous["tier"] if previous["assigned"] else None,
+                                "previous_override_bps": previous["override_bps"], **practice},
++                    "inputs": {"tier": tier, "override_bps": override_bps, "reason": body.reason},
+                     "previous": previous, "now": _now_iso()}
+ 
+-        async def effect(attempt) -> Optional[bool]:
+-            return claims.matched(await getattr(db, collection).update_one(
+-                {"id": target_id},
+-                attempt.stamp({"$set": {
+-                    "provider_billing_tier": tier,
+-                    # Always written, so a non-enterprise assignment CLEARS a
+-                    # stale negotiated override rather than leaving it to win
+-                    # silently in effective_fee_bps.
+-                    "provider_billing_fee_bps_override": override_bps,
+-                    "provider_billing_tier_updated_at": attempt.plan["now"],
+-                    "provider_billing_tier_updated_by": user.get("id"),
+-                    "provider_billing_tier_reason": body.reason,
+-                }})))
+-
+-        async def complete(attempt) -> Dict[str, Any]:
+-            previous = attempt.plan["previous"]
+-            current = _assignment_view({
+-                **(await current_row()),
+-                "provider_billing_tier": tier,
+-                "provider_billing_fee_bps_override": override_bps,
++        def _assigned(attempt, row: Dict[str, Any]) -> Dict[str, Any]:
++            inputs = attempt.plan["inputs"]
++            return _assignment_view({
++                **row,
++                "provider_billing_tier": inputs["tier"],
++                "provider_billing_fee_bps_override": inputs["override_bps"],
+                 "provider_billing_tier_updated_at": attempt.plan["now"],
+-                "provider_billing_tier_updated_by": user.get("id"),
+-                "provider_billing_tier_reason": body.reason,
++                "provider_billing_tier_updated_by": attempt.actor.get("id"),
++                "provider_billing_tier_reason": inputs["reason"],
+             })
+-            entry = {
++
++        def _entry(attempt, current: Dict[str, Any]) -> Dict[str, Any]:
++            inputs, previous = attempt.plan["inputs"], attempt.plan["previous"]
++            return {
+                 "id": attempt.entry_id("billing_action_claim"),
+                 "action": "fee_tier.assign",
+                 "tier": "platform",
+                 **ledger_ident,
+                 "previous_fee_tier": previous["tier"] if previous["assigned"] else None,
+                 "previous_override_bps": previous["override_bps"],
+-                "new_fee_tier": tier,
+-                "new_override_bps": override_bps,
++                "new_fee_tier": inputs["tier"],
++                "new_override_bps": inputs["override_bps"],
+                 "effective_bps": current["effective_bps"],
+-                "reason": body.reason,
+-                "performed_by": user.get("id"),
+-                "performed_by_platform_role": user.get("platform_role"),
++                "reason": inputs["reason"],
++                "performed_by": attempt.actor.get("id"),
++                "performed_by_platform_role": attempt.actor.get("platform_role"),
+                 "audit_action_id": attempt.action_id,
+                 "created_at": attempt.plan["now"],
+             }
+-            # one row per action (F-P01E2-3: a copy, so Motor's _id stays off the receipt)
++
++        async def effect(attempt) -> Optional[bool]:
++            inputs = attempt.plan["inputs"]
++            # R-487-D03: fenced on this action's proof, stamped in the same update.
++            return claims.matched(await getattr(db, collection).update_one(
++                {"id": target_id, **attempt.absent()},
++                attempt.stamp({"$set": {
++                    "provider_billing_tier": inputs["tier"],
++                    # Always written, so a non-enterprise assignment CLEARS a
++                    # stale negotiated override rather than leaving it to win
++                    # silently in effective_fee_bps.
++                    "provider_billing_fee_bps_override": inputs["override_bps"],
++                    "provider_billing_tier_updated_at": attempt.plan["now"],
++                    "provider_billing_tier_updated_by": attempt.actor.get("id"),
++                    "provider_billing_tier_reason": inputs["reason"],
++                }})))
++
++        async def receipt(attempt) -> Dict[str, Any]:
++            current = _assigned(attempt, await current_row())
++            entry = await db.billing_actions.find_one({"id": attempt.entry_id("billing_action_claim")}, {"_id": 0})
++            return {"ok": True, "previous": attempt.plan["previous"], "current": current,
++                    "action": entry or _entry(attempt, current)}
++
++        async def complete(attempt) -> Dict[str, Any]:
++            current = _assigned(attempt, await current_row())
++            entry = _entry(attempt, current)
++            # one row per action, never rewritten (F-P01E2-3: a copy, so Motor's _id stays off the receipt)
+             await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
+-            attempt.note(previous_fee_tier=entry["previous_fee_tier"], new_fee_tier=tier,
+-                         new_override_bps=override_bps, effective_bps=current["effective_bps"],
+-                         reason=body.reason, billing_action_id=entry["id"], **practice)
+-            return {"ok": True, "previous": previous, "current": current, "action": entry}
++            attempt.note(previous_fee_tier=entry["previous_fee_tier"], new_fee_tier=entry["new_fee_tier"],
++                         new_override_bps=entry["new_override_bps"], effective_bps=entry["effective_bps"],
++                         reason=entry["reason"], billing_action_id=entry["id"], **practice)
++            return {"ok": True, "previous": attempt.plan["previous"], "current": current, "action": entry}
+ 
+         return await claims.run(
+             db, request=request, user=user, action="admin.billing.fee_tier.assign",
+             resource_type="provider_fee_tier", resource_id=target_id,
+             payload={"collection": collection, "target_id": target_id, "tier": body.tier,
+                      "override_bps": body.override_bps, "reason": body.reason},
+-            prepare=prepare, effect=effect, complete=complete,
++            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
+             landed=lambda attempt: claims.landed_on(getattr(db, collection), {"id": target_id}, attempt))
+ 
+     @router.put("/admin/billing/providers/{user_id}/fee-tier")
+@@ -1745,14 +1782,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
+             return {"intent": {**current["audit_ident"], "kind": kind, "outcome": body.outcome},
+                     "review_id": f"kyc_review_{uuid.uuid4().hex[:12]}",
+                     "ledger_id": f"billing_action_{uuid.uuid4().hex[:12]}",
+-                    "status": current["view"]["status"], "now": _now_iso()}
+-
+-        def _review(attempt) -> Dict[str, Any]:
+-            return {"id": attempt.plan["review_id"], **target["review_ident"],
+-                    "outcome": body.outcome, "note": body.note,
+-                    "status_at_review": attempt.plan["status"],
+-                    "reviewed_by": user.get("id"), "reviewed_by_platform_role": user.get("platform_role"),
+-                    "created_at": attempt.plan["now"]}
++                    "status": current["view"]["status"], "now": _now_iso(),
++                    # R-487-D01: the account pointer moves only from the value it had
++                    # when this review was planned, so a later review is never overwritten.
++                    "previous_pointer": (current["row"].get("payout_eligibility") or {}).get("last_admin_action_id")}
+ 
+         async def review_landed(attempt) -> Optional[bool]:
+             if not attempt.plan.get("review_id"):
+@@ -1760,33 +1793,51 @@ def build_router(*, db, get_current_user) -> APIRouter:
+             return await claims.exists(db.provider_kyc_reviews, {"_id": attempt.plan["review_id"]})
+ 
+         async def effect(attempt) -> Optional[bool]:
+-            # F-P01E2-3: a copy goes to the store, so Motor's _id stays off the receipt
+-            return await claims.insert_once(db.provider_kyc_reviews, {**_review(attempt), "_id": attempt.plan["review_id"]})
+-
+-        async def complete(attempt) -> Dict[str, Any]:
+-            review = _review(attempt)
+-            entry = {
++            review = {"id": attempt.plan["review_id"], **target["review_ident"],
++                      "outcome": body.outcome, "note": body.note,
++                      "status_at_review": attempt.plan["status"],
++                      "reviewed_by": attempt.actor.get("id"), "reviewed_by_platform_role": attempt.actor.get("platform_role"),
++                      "created_at": attempt.plan["now"]}
++            # one review per action: the id is fixed by the plan (F-P01E2-3: a copy goes to the store)
++            return await claims.insert_once(db.provider_kyc_reviews, {**review, "_id": review["id"]})
++
++        async def _review(attempt) -> Dict[str, Any]:
++            # the stored review row is the record of what was filed (its note included)
++            return await db.provider_kyc_reviews.find_one({"id": attempt.plan["review_id"]}, {"_id": 0}) or {}
++
++        def _entry(attempt, review: Dict[str, Any]) -> Dict[str, Any]:
++            return {
+                 "id": attempt.plan["ledger_id"],
+                 "action": "kyc.review", "tier": "platform",
+                 **target["ledger"],
+-                "outcome": body.outcome, "status_at_review": attempt.plan["status"], "review_id": review["id"],
+-                "reason": body.note,
+-                "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
++                "outcome": review.get("outcome"), "status_at_review": attempt.plan["status"], "review_id": review.get("id"),
++                "reason": review.get("note"),
++                "performed_by": attempt.actor.get("id"), "performed_by_platform_role": attempt.actor.get("platform_role"),
+                 "audit_action_id": attempt.action_id,
+                 "created_at": attempt.plan["now"],
+             }
++
++        async def receipt(attempt) -> Dict[str, Any]:
++            review = await _review(attempt)
++            entry = await db.billing_actions.find_one({"id": attempt.plan["ledger_id"]}, {"_id": 0})
++            return {"ok": True, "review": review, "action": entry or _entry(attempt, review)}
++
++        async def complete(attempt) -> Dict[str, Any]:
++            review = await _review(attempt)
++            entry = _entry(attempt, review)
+             await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
+             await db[target["collection"]].update_one(
+-                {"id": account_id}, {"$set": {"payout_eligibility.last_admin_action_id": entry["id"]}})
+-            attempt.note(**{**target["audit_ident"], "kind": kind, "outcome": body.outcome,
+-                            "status_at_review": attempt.plan["status"], "review_id": review["id"]})
++                {"id": account_id, "payout_eligibility.last_admin_action_id": attempt.plan["previous_pointer"]},
++                {"$set": {"payout_eligibility.last_admin_action_id": entry["id"]}})
++            attempt.note(**{**target["audit_ident"], "kind": kind, "outcome": review.get("outcome"),
++                            "status_at_review": attempt.plan["status"], "review_id": review.get("id")})
+             return {"ok": True, "review": review, "action": entry}
+ 
+         return await claims.run(
+             db, request=request, user=user, action="admin.billing.kyc.review",
+             resource_type="stripe_connect_account", resource_id=resource_id,
+             payload={"kind": kind, "account_id": account_id, "outcome": body.outcome, "note": body.note},
+-            prepare=prepare, effect=effect, complete=complete, landed=review_landed)
++            prepare=prepare, effect=effect, complete=complete, receipt=receipt, landed=review_landed)
+ 
+     @router.post("/admin/billing/kyc/accounts/{kind}/{account_id}/override")
+     async def override_kyc_account(kind: str, account_id: str, body: KycOverrideBody, request: Request,
+@@ -1834,38 +1885,54 @@ def build_router(*, db, get_current_user) -> APIRouter:
+                     "updated": updated, "before": before, "ledger_id": action_id, "now": kyc.iso(now_dt)}
+ 
+         async def effect(attempt) -> Optional[bool]:
++            # R-487-D03: fenced on this action's proof, stamped in the same update.
+             return claims.matched(await db[target["collection"]].update_one(
+-                {"id": account_id}, attempt.stamp({"$set": {"payout_eligibility": attempt.plan["updated"]}})))
++                {"id": account_id, **attempt.absent()},
++                attempt.stamp({"$set": {"payout_eligibility": attempt.plan["updated"]}})))
+ 
+-        async def complete(attempt) -> Dict[str, Any]:
++        def _entry(attempt) -> Dict[str, Any]:
+             plan = attempt.plan
+             now_dt = kyc.parse_iso(plan["now"]) or datetime.now(timezone.utc)
+             updated = plan["updated"]
+-            after = kyc.effective_status(updated, now_dt)
+-            entry = {
++            return {
+                 "id": plan["ledger_id"],
+                 "action": f"kyc.override.{body.action}", "tier": "platform",
+                 **target["ledger"],
+-                "previous_status": plan["before"], "new_status": after, "stripe_status": updated.get("stripe_status"),
+-                "expires_at": expires_at, "reason": body.reason,
+-                "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
++                "previous_status": plan["before"], "new_status": kyc.effective_status(updated, now_dt),
++                "stripe_status": updated.get("stripe_status"),
++                "expires_at": (plan.get("intent") or {}).get("expires_at"),
++                "reason": (plan.get("intent") or {}).get("reason"),
++                "performed_by": attempt.actor.get("id"), "performed_by_platform_role": attempt.actor.get("platform_role"),
+                 "audit_action_id": attempt.action_id,
+                 "created_at": plan["now"],
+             }
+-            await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
+-            attempt.note(**{**target["audit_ident"], "kind": kind, "previous_status": plan["before"], "new_status": after,
+-                            "stripe_status": updated.get("stripe_status"), "expires_at": expires_at,
+-                            "reason": body.reason, "billing_action_id": entry["id"]})
++
++        async def _answer(attempt, entry: Dict[str, Any]) -> Dict[str, Any]:
++            now_dt = kyc.parse_iso(attempt.plan["now"]) or datetime.now(timezone.utc)
+             fresh = (await _load_kyc_target(kind, account_id))["row"]
+-            return {"ok": True, "previous_status": plan["before"], "status": after, "action": entry,
+-                    "eligibility": target["eligibility_view"]({**fresh, "payout_eligibility": updated}, now=now_dt)}
++            return {"ok": True, "previous_status": attempt.plan["before"], "status": entry["new_status"], "action": entry,
++                    "eligibility": target["eligibility_view"]({**fresh, "payout_eligibility": attempt.plan["updated"]},
++                                                              now=now_dt)}
++
++        async def receipt(attempt) -> Dict[str, Any]:
++            entry = await db.billing_actions.find_one({"id": attempt.plan["ledger_id"]}, {"_id": 0})
++            return await _answer(attempt, entry or _entry(attempt))
++
++        async def complete(attempt) -> Dict[str, Any]:
++            entry = _entry(attempt)
++            await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
++            attempt.note(**{**target["audit_ident"], "kind": kind, "previous_status": entry["previous_status"],
++                            "new_status": entry["new_status"], "stripe_status": entry["stripe_status"],
++                            "expires_at": entry["expires_at"], "reason": entry["reason"],
++                            "billing_action_id": entry["id"]})
++            return await _answer(attempt, entry)
+ 
+         return await claims.run(
+             db, request=request, user=user, action=f"admin.billing.kyc.override.{body.action}",
+             resource_type="stripe_connect_account", resource_id=row.get("stripe_connect_account_id"),
+             payload={"kind": kind, "account_id": account_id, "action": body.action, "reason": body.reason,
+                      "expires_at": body.expires_at},
+-            prepare=prepare, effect=effect, complete=complete,
++            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
+             landed=lambda attempt: claims.landed_on(db[target["collection"]], {"id": account_id}, attempt))
+ 
+     @router.post("/admin/billing/kyc/reminders/run")
+@@ -2009,10 +2076,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
+                 attempt.stamp({"$set": {barn_fee.POLICY_FIELD: plan["new_policy"]},
+                                "$push": {barn_fee.HISTORY_FIELD: plan["history_entry"]}})))
+ 
+-        async def complete(attempt) -> Dict[str, Any]:
++        def _entry(attempt, current_view: Dict[str, Any]) -> Dict[str, Any]:
+             plan = attempt.plan
+-            current_view = _barn_fee_view(await _load_barn_for_fee(barn_id))
+-            entry = {
++            return {
+                 "id": attempt.entry_id("billing_action_claim"),
+                 "action": "barn_platform_fee.assign",
+                 "tier": "platform",
+@@ -2023,18 +2089,29 @@ def build_router(*, db, get_current_user) -> APIRouter:
+                 "effective_cap_cents": current_view["effective"]["cap_cents"],
+                 "effective_mode": current_view["effective"]["mode"],
+                 "scheduled": current_view["effective"]["pending"] is not None,
+-                "reason": body.reason,
+-                "performed_by": user.get("id"),
+-                "performed_by_platform_role": user.get("platform_role"),
++                "reason": plan["new_policy"].get("reason"),
++                "performed_by": attempt.actor.get("id"),
++                "performed_by_platform_role": attempt.actor.get("platform_role"),
+                 "audit_action_id": attempt.action_id,
+                 "created_at": plan["now"],
+             }
+-            # one row per action (F-P01E2-3: a copy, so Motor's _id stays off the receipt)
++
++        async def receipt(attempt) -> Dict[str, Any]:
++            current_view = _barn_fee_view(await _load_barn_for_fee(barn_id))
++            entry = await db.billing_actions.find_one({"id": attempt.entry_id("billing_action_claim")}, {"_id": 0})
++            return {"ok": True, "previous": attempt.plan["previous_view"], "current": current_view,
++                    "action": entry or _entry(attempt, current_view)}
++
++        async def complete(attempt) -> Dict[str, Any]:
++            plan = attempt.plan
++            current_view = _barn_fee_view(await _load_barn_for_fee(barn_id))
++            entry = _entry(attempt, current_view)
++            # one row per action, never rewritten (F-P01E2-3: a copy, so Motor's _id stays off the receipt)
+             await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
+             intent = plan.get("intent") or {}
+-            attempt.note(previous_mode=intent.get("previous_mode"), new_mode=assignment["mode"],
+-                         new_bps=assignment["bps"], new_cap_cents=assignment["cap_cents"],
+-                         effective_from=assignment["effective_from"], reason=body.reason,
++            attempt.note(previous_mode=intent.get("previous_mode"), new_mode=intent.get("new_mode"),
++                         new_bps=intent.get("new_bps"), new_cap_cents=intent.get("new_cap_cents"),
++                         effective_from=intent.get("effective_from"), reason=intent.get("reason"),
+                          billing_action_id=entry["id"])
+             return {"ok": True, "previous": plan["previous_view"], "current": current_view, "action": entry}
+ 
+@@ -2043,7 +2120,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
+             resource_type="barn_platform_fee", resource_id=barn_id,
+             payload={"barn_id": barn_id, "mode": body.mode, "bps": body.bps, "cap_cents": body.cap_cents,
+                      "effective_from": body.effective_from, "reason": body.reason},
+-            prepare=prepare, effect=effect, complete=complete,
++            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
+             landed=lambda attempt: claims.landed_on(db.barns, {"id": barn_id}, attempt))
+ 
+     return router
+diff --git a/backend/routes/admin_portal/facilities.py b/backend/routes/admin_portal/facilities.py
+index c7345caa..e6e55df1 100644
+--- a/backend/routes/admin_portal/facilities.py
++++ b/backend/routes/admin_portal/facilities.py
+@@ -434,21 +434,28 @@ def register(router, ctx) -> None:
+             if not barn:
+                 raise HTTPException(404, "Facility not found.")
+             facts = {"barn_id": barn_id, "changed_fields": sorted(updates), "actor_role": platform_role(user)}
+-            return {"intent": facts, "set": {**updates, "updated_at": datetime.now(timezone.utc).isoformat()}}
++            # N-487-D01: the changed values are not kept on the action record; the
++            # effect takes them from its own request (the claim pins the input).
++            return {"intent": facts, "updated_at": datetime.now(timezone.utc).isoformat()}
+ 
+         async def effect(attempt) -> Optional[bool]:
+-            return claims.matched(await db.barns.update_one({"id": barn_id}, attempt.stamp({"$set": attempt.plan["set"]})))
++            # R-487-D03: fenced on this action's proof, stamped in the same update.
++            return claims.matched(await db.barns.update_one(
++                {"id": barn_id, **attempt.absent()},
++                attempt.stamp({"$set": {**updates, "updated_at": attempt.plan["updated_at"]}})))
++
++        async def receipt(attempt) -> Dict[str, Any]:
++            # The freshly-projected safe view (no Stripe IDs); read only.
++            return {"barn": _strip_barn_response(await db.barns.find_one({"id": barn_id}, _BARN_SAFE_FIELDS))}
+ 
+         async def complete(attempt) -> Dict[str, Any]:
+             attempt.note(**(attempt.plan.get("intent") or {}))
+-            # Return the freshly-projected safe view (no Stripe IDs).
+-            refreshed = await db.barns.find_one({"id": barn_id}, _BARN_SAFE_FIELDS)
+-            return {"barn": _strip_barn_response(refreshed)}
++            return await receipt(attempt)
+ 
+         return await claims.run(
+             db, request=request, user=user, action="admin.facility.updated", resource_type="facility",
+             resource_id=barn_id, payload={"barn_id": barn_id, "patch": payload},
+-            prepare=prepare, effect=effect, complete=complete,
++            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
+             landed=lambda attempt: claims.landed_on(db.barns, {"id": barn_id}, attempt))
+ 
+     @router.post("/admin/portal/facilities/{barn_id}/disable")
+@@ -553,17 +560,22 @@ def register(router, ctx) -> None:
+                             "disabled_reason": "", "disabled_reason_details": "", "updated_at": now_iso}}
+ 
+         async def effect(attempt) -> Optional[bool]:
+-            return claims.matched(await db.barns.update_one({"id": barn_id}, attempt.stamp({"$set": attempt.plan["set"]})))
++            # R-487-D03: fenced on this action's proof, stamped in the same update.
++            return claims.matched(await db.barns.update_one(
++                {"id": barn_id, **attempt.absent()}, attempt.stamp({"$set": attempt.plan["set"]})))
++
++        async def receipt(attempt) -> Dict[str, Any]:
++            return {"ok": True, "barn_id": barn_id, "status": "active"}
+ 
+         async def complete(attempt) -> Dict[str, Any]:
+             after = await db.barns.find_one({"id": barn_id}, {"_id": 0, "status": 1})
+             intent = attempt.plan.get("intent") or {}
+             attempt.note(barn_id=barn_id, actor_role=intent.get("actor_role"), after_status=(after or {}).get("status"))
+-            return {"ok": True, "barn_id": barn_id, "status": "active"}
++            return await receipt(attempt)
+ 
+         return await claims.run(
+             db, request=request, user=user, action="admin.facility.reenabled", resource_type="facility",
+             resource_id=barn_id, payload={"barn_id": barn_id},
+-            prepare=prepare, effect=effect, complete=complete,
++            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
+             landed=lambda attempt: claims.landed_on(db.barns, {"id": barn_id}, attempt))
+ 
+diff --git a/backend/routes/admin_portal/support.py b/backend/routes/admin_portal/support.py
+index 9759c2e8..5d1bf22a 100644
+--- a/backend/routes/admin_portal/support.py
++++ b/backend/routes/admin_portal/support.py
+@@ -232,18 +232,22 @@ def register(router, ctx) -> None:
+             return {"intent": {"before": current.get("status"), "after": body.status}, "set": update}
+ 
+         async def effect(attempt) -> Optional[bool]:
++            # R-487-D03: fenced on this action's proof, stamped in the same update.
+             return claims.matched(await db.support_tickets.update_one(
+-                {"_id": oid}, attempt.stamp({"$set": attempt.plan["set"]})))
++                {"_id": oid, **attempt.absent()}, attempt.stamp({"$set": attempt.plan["set"]})))
++
++        async def receipt(attempt) -> Dict[str, Any]:
++            return {"ok": True, "status": (attempt.plan.get("set") or {}).get("status")}
+ 
+         async def complete(attempt) -> Dict[str, Any]:
+             attempt.note(**(attempt.plan.get("intent") or {}))
+-            return {"ok": True, "status": body.status}
++            return await receipt(attempt)
+ 
+         return await claims.run(
+             db, request=request, user=user, action="admin.portal.support.status_change",
+             resource_type="support_ticket", resource_id=ticket["id"],
+             payload={"ticket_ref": ticket_ref, "status": body.status},
+-            prepare=prepare, effect=effect, complete=complete,
++            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
+             landed=lambda attempt: claims.landed_on(db.support_tickets, {"_id": oid}, attempt))
+ 
+     @router.post("/admin/portal/support/{ticket_ref}/assign")
+@@ -279,24 +283,30 @@ def register(router, ctx) -> None:
+         # durable action identity; the ticket carries the action's proof.
+         async def prepare() -> Dict[str, Any]:
+             current = await db.support_tickets.find_one({"_id": oid}, {"_id": 0, "assignee_user_id": 1}) or {}
++            # N-487-D01: the assignee's email stays off the action record.
+             return {"intent": {"before_user_id": current.get("assignee_user_id"),
+                                "after_user_id": body.assignee_user_id},
+-                    "set": {"assignee_user_id": body.assignee_user_id, "assignee_email": assignee_email,
+-                            "updated_at": datetime.now(timezone.utc).isoformat()}}
++                    "updated_at": datetime.now(timezone.utc).isoformat()}
+ 
+         async def effect(attempt) -> Optional[bool]:
++            # R-487-D03: fenced on this action's proof, stamped in the same update.
+             return claims.matched(await db.support_tickets.update_one(
+-                {"_id": oid}, attempt.stamp({"$set": attempt.plan["set"]})))
++                {"_id": oid, **attempt.absent()},
++                attempt.stamp({"$set": {"assignee_user_id": body.assignee_user_id, "assignee_email": assignee_email,
++                                        "updated_at": attempt.plan["updated_at"]}})))
++
++        async def receipt(attempt) -> Dict[str, Any]:
++            return {"ok": True, "assignee_user_id": (attempt.plan.get("intent") or {}).get("after_user_id")}
+ 
+         async def complete(attempt) -> Dict[str, Any]:
+             attempt.note(**(attempt.plan.get("intent") or {}))
+-            return {"ok": True, "assignee_user_id": body.assignee_user_id}
++            return await receipt(attempt)
+ 
+         return await claims.run(
+             db, request=request, user=user, action="admin.portal.support.assign",
+             resource_type="support_ticket", resource_id=ticket["id"],
+             payload={"ticket_ref": ticket_ref, "assignee_user_id": body.assignee_user_id},
+-            prepare=prepare, effect=effect, complete=complete,
++            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
+             landed=lambda attempt: claims.landed_on(db.support_tickets, {"_id": oid}, attempt))
+ 
+     @router.post("/admin/portal/support/{ticket_ref}/notes")
+@@ -327,13 +337,16 @@ def register(router, ctx) -> None:
+                 {"_id": oid, **attempt.absent()},
+                 attempt.stamp({"$push": {"internal_notes": note}, "$set": {"updated_at": attempt.plan["ts"]}})))
+ 
++        async def receipt(attempt) -> Dict[str, Any]:
++            return {"ok": True, "note_id": attempt.plan["note_id"]}
++
+         async def complete(attempt) -> Dict[str, Any]:
+             attempt.note(note_present=True)
+-            return {"ok": True, "note_id": attempt.plan["note_id"]}
++            return await receipt(attempt)
+ 
+         return await claims.run(
+             db, request=request, user=user, action="admin.portal.support.add_note",
+             resource_type="support_ticket", resource_id=ticket["id"],
+             payload={"ticket_ref": ticket_ref, "body": body.body},
+-            prepare=prepare, effect=effect, complete=complete,
++            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
+             landed=lambda attempt: claims.landed_on(db.support_tickets, {"_id": oid}, attempt))
+diff --git a/backend/routes/admin_portal/users.py b/backend/routes/admin_portal/users.py
+index 35d6739f..c44f8ced 100644
+--- a/backend/routes/admin_portal/users.py
++++ b/backend/routes/admin_portal/users.py
+@@ -181,6 +181,7 @@ def register(router, ctx) -> None:
+                                    noop_when: Optional[Dict[str, Any]] = None,
+                                    required: bool = False,
+                                    payload: Optional[Dict[str, Any]] = None,
++                                   after_effect=None,
+                                   ) -> Dict[str, Any]:
+         """Shared mutation pipeline: fetch + permission + idempotent
+         early-return + update + audit + safe-return. Every mutation
+@@ -199,41 +200,55 @@ def register(router, ctx) -> None:
+         confirms the action instead of repeating it. ``payload`` is the
+         caller's input, for the identity's fingerprint."""
+         action_name = f"admin.user.{action.replace('-', '_')}"
+-        if note is not None:
+-            set_doc["review_note"] = note
+         if required:
+-            def _common(row: Dict[str, Any]) -> Dict[str, Any]:
+-                return {"note_present": bool(note),
+-                        "target_email_masked": (row.get("email") or "").split("@")[0][:3] + "…"}
++            # R-487-D01: the actor's authority over the target is checked on every
++            # path (fresh, replay, reconciliation); the target read is reused by
++            # the preconditions of a fresh run.
++            seen: Dict[str, Any] = {}
++
++            async def authorize() -> None:
++                seen["before"] = await _fetch_target_user(user_id)
++                _check_user_mutation_allowed(actor, seen["before"], action)
+ 
+             async def prepare() -> Dict[str, Any]:
+-                before = await _fetch_target_user(user_id)
+-                _check_user_mutation_allowed(actor, before, action)
++                before = seen.pop("before", None) or await _fetch_target_user(user_id)
+                 # Idempotency: the desired terminal state already holds.
+                 if noop_when and all(before.get(k) == v for k, v in noop_when.items()):
+                     raise claims.NoEffect({**before, "_noop": True})
+-                return {"intent": {"before": _user_status_snapshot(before), **_common(before)}, "set": set_doc}
++                # N-487-D01: the review note is not kept on the action record; the
++                # effect takes it from its own request (the claim pins the input).
++                return {"intent": {"before": _user_status_snapshot(before), "note_present": bool(note),
++                                   "target_email_masked": (before.get("email") or "").split("@")[0][:3] + "…"},
++                        "set": dict(set_doc)}
+ 
+             async def effect(attempt) -> Optional[bool]:
+-                # R-420-02: the effect boundary is before the write; the proof rides
+-                # in the same update, so a lost acknowledgement is read back later.
++                # R-420-02 / R-487-D03: the write is fenced on this action's proof and
++                # stamps it in the same update; a late delivery matches nothing.
++                values = {**attempt.plan["set"], **({"review_note": note} if note is not None else {})}
+                 return claims.matched(await db.users.update_one(
+-                    {"id": user_id}, attempt.stamp({"$set": attempt.plan["set"]})))
++                    {"id": user_id, **attempt.absent()}, attempt.stamp({"$set": values})))
++
++            async def receipt(attempt) -> Dict[str, Any]:
++                return await db.users.find_one({"id": user_id}, _USER_SAFE_FIELDS) or {"id": user_id}
+ 
+             async def complete(attempt) -> Dict[str, Any]:
+-                after = await db.users.find_one({"id": user_id}, _USER_SAFE_FIELDS) or {}
++                after = await receipt(attempt)
+                 intent = attempt.plan.get("intent") or {}
+                 attempt.note(before=intent.get("before"), after=_user_status_snapshot(after),
+                              note_present=intent.get("note_present"),
+                              target_email_masked=intent.get("target_email_masked"))
+-                return after or {"id": user_id}
++                if after_effect is not None:
++                    await after_effect(attempt)
++                return after
+ 
+             return await claims.run(
+                 db, request=request, user=actor, action=action_name, resource_type="user", resource_id=user_id,
+-                payload={"user_id": user_id, "action": action, **(payload or {})},
+-                prepare=prepare, effect=effect, complete=complete,
++                payload={"user_id": user_id, "action": action, **(payload or {})}, authorize=authorize,
++                prepare=prepare, effect=effect, complete=complete, receipt=receipt,
+                 landed=lambda attempt: claims.landed_on(db.users, {"id": user_id}, attempt))
+ 
++        if note is not None:
++            set_doc["review_note"] = note
+         before = await _fetch_target_user(user_id)
+         _check_user_mutation_allowed(actor, before, action)
+ 
+@@ -492,12 +507,6 @@ def register(router, ctx) -> None:
+             "suspended_at": datetime.now(timezone.utc).isoformat(),
+             "suspended_by": user["id"],
+         }
+-        result = await _apply_user_mutation(
+-            user_id=user_id, action="suspend", actor=user, request=request,
+-            set_doc=set_doc,
+-            noop_when={"account_status": "suspended"},
+-            required=True,  # P01-E (D-08): critical user-state action, fail-closed
+-        )
+         # Admin-3 (round-2 Codex blocker): suspension MUST be real, not
+         # cosmetic. Revoke every outstanding refresh token for the target
+         # so the suspended user cannot mint a new session via refresh
+@@ -505,16 +514,32 @@ def register(router, ctx) -> None:
+         # gate already blocks the LIVE token on the next request — this
+         # closes the refresh window. Best-effort: if the collection is
+         # missing or the call errors we still return success on suspend.
+-        if not result.get("_noop"):
++        # R-487-D01: the revoke is part of this action's completion, bounded to
++        # the original operation: only while the target is still suspended by
++        # THIS action, and only tokens issued before it. A replay never runs it;
++        # a later reactivation's new sessions are never touched.
++        async def revoke_sessions(attempt) -> None:
++            suspended_at = (attempt.plan.get("set") or {}).get("suspended_at")
+             try:
++                current = await db.users.find_one({"id": user_id}, {"_id": 0, "account_status": 1, "suspended_at": 1})
++                if not suspended_at or not current or current.get("account_status") != "suspended" \
++                        or current.get("suspended_at") != suspended_at:
++                    return
+                 await db.refresh_tokens.update_many(
+-                    {"user_id": user_id, "revoked_at": None},
++                    {"user_id": user_id, "revoked_at": None, "created_at": {"$lte": suspended_at}},
+                     {"$set": {"revoked_at": datetime.now(timezone.utc).isoformat(),
+                               "revoked_reason": "admin.user.suspend"}},
+                 )
+             except Exception:
+                 logger.exception("admin.user.suspend: refresh-token revoke failed")
+-        return result
++
++        return await _apply_user_mutation(
++            user_id=user_id, action="suspend", actor=user, request=request,
++            set_doc=set_doc,
++            noop_when={"account_status": "suspended"},
++            required=True,  # P01-E (D-08): critical user-state action, fail-closed
++            after_effect=revoke_sessions,
++        )
+ 
+     @router.post("/admin/portal/users/{user_id}/reactivate")
+     async def reactivate_user(user_id: str, request: Request, user=Depends(get_current_user)):
+diff --git a/backend/routes/retention.py b/backend/routes/retention.py
+index fde0ace0..14f55fcc 100644
+--- a/backend/routes/retention.py
++++ b/backend/routes/retention.py
+@@ -132,8 +132,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
+         # integers, never plaintext, ciphertext or key material). A dry run has no
+         # apply authority and writes nothing, so it leaves no intent. R-487-01: under
+         # a durable action identity; a rewrap is a re-derivation (a row already
+-        # current is counted, not rewrapped twice), so a retry under the same key
+-        # runs the batch again under the same action id.
++        # current is counted), but an uncertain batch is held, never re-run
++        # automatically (R-487-D06): the key configuration may have changed since.
+         limit = body.limit or 500
+         result_now: Dict[str, Any] = {}
+ 
+@@ -142,21 +142,25 @@ def build_router(*, db, get_current_user) -> APIRouter:
+ 
+         async def effect(attempt) -> Optional[bool]:
+             result_now.update(await rewrap_batch(db, apply=True, limit=limit, after=body.after) or {})
+-            attempt.evidence["counts"] = _rewrap_counts(result_now)
+-            attempt.evidence["truncated"] = bool(result_now.get("truncated"))
++            # N-487-D02: the sanitized receipt a replay answers with: the counters,
++            # the truncation flag and the non-secret continuation id; no key material.
++            attempt.evidence.update(counts=_rewrap_counts(result_now), truncated=bool(result_now.get("truncated")),
++                                    next_after=result_now.get("next_after"))
+             return True
+ 
++        async def receipt(attempt) -> Dict[str, Any]:
++            return {"mode": "apply", "counts": attempt.evidence.get("counts") or {},
++                    "truncated": bool(attempt.evidence.get("truncated")), "next_after": attempt.evidence.get("next_after")}
++
+         async def complete(attempt) -> Dict[str, Any]:
+-            counts = attempt.evidence.get("counts") or {}
+-            attempt.note(counts=counts, truncated=bool(attempt.evidence.get("truncated")))
+-            return dict(result_now) if result_now else {"mode": "apply", "counts": counts,
+-                                                         "truncated": bool(attempt.evidence.get("truncated"))}
++            attempt.note(counts=attempt.evidence.get("counts") or {}, truncated=bool(attempt.evidence.get("truncated")))
++            return dict(result_now)
+ 
+         return await claims.run(
+             db, request=request, user=user, action="admin.retention.recovery.rewrap",
+             resource_type="private_input_recovery", resource_id="rewrap_batch",
+             payload={"apply": True, "limit": limit, "after": body.after},
+-            prepare=prepare, effect=effect, complete=complete, landed=None)
++            prepare=prepare, effect=effect, complete=complete, receipt=receipt, landed=None)
+ 
+     @router.get("/legal-holds")
+     async def list_holds(status: Optional[str] = None, user=Depends(get_current_user)):
+diff --git a/backend/seed_data.py b/backend/seed_data.py
+index 7afcfb6c..10d6f930 100644
+--- a/backend/seed_data.py
++++ b/backend/seed_data.py
+@@ -16,9 +16,33 @@ def _iso_now() -> str:
+     return datetime.now(timezone.utc).isoformat()
+ 
+ 
++async def _generation(db, collections):
++    """R-487-D06: the reset's generation, captured before anything is deleted:
++    each collection's highest existing ObjectId and the start time. Every delete
++    is bounded by it, so a late or repeated delete never removes a record created
++    after the reset started."""
++    started = _iso_now()
++    max_ids = {}
++    for name in collections:
++        row = await db[name].find_one({"_id": {"$type": "objectId"}}, {"_id": 1}, sort=[("_id", -1)])
++        max_ids[name] = row["_id"] if row else None
++    return started, max_ids
++
++
++def _bounded(max_id, started):
++    clauses = [
++        {"_id": {"$not": {"$type": "objectId"}}, "created_at": {"$lt": started}},
++        {"_id": {"$not": {"$type": "objectId"}}, "created_at": {"$exists": False}},
++    ]
++    if max_id is not None:
++        clauses.insert(0, {"_id": {"$lte": max_id}})
++    return {"$or": clauses}
++
++
+ async def run_seed(db):
+     """Clear launch-workspace collections and create only a blank starter barn.
+-    The audit trail (``audit_log``) and the action records are never cleared."""
++    The audit trail (``audit_log``) and the action records are never cleared, and
++    only records that existed when the reset started are removed (R-487-D06)."""
+     reset_collections = [
+         "horses", "owners", "riders", "medications", "medication_logs",
+         "feed_tasks", "vet_records", "farrier_history", "injuries", "wellness",
+@@ -33,8 +57,9 @@ async def run_seed(db):
+     # its outcome after, so the trail must not be one of the reset collections.
+     if "audit_log" in reset_collections:  # pragma: no cover - a guard on the list above
+         raise RuntimeError("the starter reset must not clear the audit trail")
++    started, max_ids = await _generation(db, reset_collections)
+     for collection in reset_collections:
+-        await db[collection].delete_many({})
++        await db[collection].delete_many(_bounded(max_ids[collection], started))
+ 
+     await db.barns.update_one(  # F-25-3: the barn's one record
+         {"id": "primary"},
+diff --git a/backend/tests/test_admin_action_claims_delta_p01e2.py b/backend/tests/test_admin_action_claims_delta_p01e2.py
+new file mode 100644
+index 00000000..6c8712aa
+--- /dev/null
++++ b/backend/tests/test_admin_action_claims_delta_p01e2.py
+@@ -0,0 +1,429 @@
++"""P01-E2 second rework (Codex R-487-D01 … D07): the acceptance matrix.
++
++Each case reproduces one of Codex's delta findings through the real
++application on the local database (D04 drives core.admin_action_claims.run
++directly with genuinely overlapping tasks) and asserts the repaired contract:
++current authority on every path and read-only replays (D01), completion from
++the original plan and actor (D02), fenced writes against late delivery (D03),
++one plan and one effect under competing owners (D04), complete sibling
++discovery (D05), held re-derivations and a generation-bounded reset (D06),
++and an alias released after a refused intent (D07).
++"""
++from __future__ import annotations
++
++import asyncio
++import sys
++import uuid
++from datetime import datetime, timezone
++from pathlib import Path
++from types import SimpleNamespace
++
++import pytest
++from bson import ObjectId
++from fastapi import HTTPException
++from pymongo.errors import DuplicateKeyError
++
++ROOT = Path(__file__).resolve().parents[2]
++for path in (ROOT / "backend", Path(__file__).resolve().parent):
++    if str(path) not in sys.path:
++        sys.path.insert(0, str(path))
++
++from core import admin_action_claims as claims  # noqa: E402
++from core import audit  # noqa: E402
++from audit_test_support import FakeAuditColl  # noqa: E402
++from test_admin_action_claims_p01e2 import _fault, _hdr, _ledger, _provider, _rows, _ticket  # noqa: E402
++from test_admin_audit_p01e2 import _Flaky, _super_admin  # noqa: E402
++
++
++@pytest.fixture
++def actor(client, isolated_app_database):
++    uid, barn, headers = _super_admin(isolated_app_database)
++    return SimpleNamespace(db=isolated_app_database, client=client, uid=uid, barn=barn, headers=headers)
++
++
++def _customer(db, **over):
++    uid = uuid.uuid4().hex
++    db.users.insert_one({"id": uid, "email": f"c-{uid[:8]}@example.com", "role": "horse_owner",
++                         "role_status": "active", "account_status": "active", "full_name": "Customer", **over})
++    return uid
++
++
++def _iso(offset_seconds=0):
++    return datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() + offset_seconds, timezone.utc).isoformat()
++
++
++# ---------------------------------------------------------------------------
++# D01: authority on every path; a completed replay writes nothing
++
++def test_d01_a_replay_by_a_demoted_operator_is_refused_like_a_fresh_request(actor):
++    db = actor.db
++    cust = _customer(db)
++    key = "d01a-" + uuid.uuid4().hex[:10]
++    url = f"/api/admin/portal/users/{cust}/suspend"
++    assert actor.client.post(url, headers=_hdr(actor, key)).status_code == 200
++    db.users.update_one({"id": cust}, {"$set": {"account_status": "active", "suspended_at": None}})
++    db.users.update_one({"id": actor.uid}, {"$set": {"platform_role": "support_admin"}})
++    replay = actor.client.post(url, headers=_hdr(actor, key))
++    assert replay.status_code == 403, replay.text
++    fresh = actor.client.post(url, headers=_hdr(actor, "d01a-fresh-" + uuid.uuid4().hex[:8]))
++    assert fresh.status_code == 403
++    assert db.users.find_one({"id": cust})["account_status"] == "active"
++
++
++def test_d01_a_completed_suspend_replay_never_revokes_sessions_issued_after_a_reactivation(actor):
++    db = actor.db
++    cust = _customer(db)
++    db.refresh_tokens.insert_one({"id": "old", "user_id": cust, "token_hash": uuid.uuid4().hex, "revoked_at": None, "created_at": _iso(-60)})
++    key = "d01b-" + uuid.uuid4().hex[:10]
++    url = f"/api/admin/portal/users/{cust}/suspend"
++    assert actor.client.post(url, headers=_hdr(actor, key)).status_code == 200
++    assert db.refresh_tokens.find_one({"id": "old"})["revoked_at"]  # the suspension revoked what existed
++    db.users.update_one({"id": cust}, {"$set": {"account_status": "active", "suspended_at": None}})
++    db.refresh_tokens.insert_one({"id": "new", "user_id": cust, "token_hash": uuid.uuid4().hex, "revoked_at": None, "created_at": _iso(1)})
++    replay = actor.client.post(url, headers=_hdr(actor, key))
++    assert replay.status_code == 200 and replay.json()["replayed"] is True
++    assert db.refresh_tokens.find_one({"id": "new"})["revoked_at"] is None
++    assert db.users.find_one({"id": cust})["account_status"] == "active"
++
++
++def test_d01_a_completed_kyc_review_replay_does_not_move_the_pointer_back(actor):
++    db = actor.db
++    vet = _customer(db, role="veterinarian", stripe_connect_account_id="acct_d01c", stripe_connect_status="pending")
++    url = f"/api/admin/billing/kyc/accounts/individual/{vet}/review"
++    key_a = "d01c-a-" + uuid.uuid4().hex[:8]
++    a = actor.client.post(url, headers=_hdr(actor, key_a), json={"outcome": "cleared", "note": "review A"})
++    b = actor.client.post(url, headers=actor.headers, json={"outcome": "cleared", "note": "review B"})
++    assert a.status_code == 200 and b.status_code == 200, (a.text, b.text)
++    pointer = lambda: db.users.find_one({"id": vet})["payout_eligibility"]["last_admin_action_id"]  # noqa: E731
++    assert pointer() == b.json()["action"]["id"]
++    replay = actor.client.post(url, headers=_hdr(actor, key_a), json={"outcome": "cleared", "note": "review A"})
++    assert replay.status_code == 200 and replay.json()["replayed"] is True
++    assert pointer() == b.json()["action"]["id"]
++    ids = [a.json()["review"]["id"], b.json()["review"]["id"]]
++    assert len(set(ids)) == 2 and db.provider_kyc_reviews.count_documents({"id": {"$in": ids}}) == 2
++
++
++# ---------------------------------------------------------------------------
++# D02: an earlier action is completed from its own plan and its own actor
++
++def test_d02_a_later_request_settles_an_earlier_assignment_with_the_earlier_inputs_and_actor(actor, client, isolated_app_database, monkeypatch):
++    db = actor.db
++    vet, url = _provider(db)
++    _fault(monkeypatch, "users", mode="after")
++    first = actor.client.put(url, headers=actor.headers, json={"tier": "pro", "reason": "first operator"})
++    assert first.status_code == 503
++    aid = first.json()["detail"]["action_id"]
++
++    second_uid, _, second_headers = _super_admin(isolated_app_database)
++    second = client.put(url, headers=second_headers, json={"tier": "standard", "reason": "second operator"})
++    assert second.status_code == 200, second.text
++    ledger = {row["audit_action_id"]: row for row in _ledger(db, vet)}
++    assert len(ledger) == 2
++    a = ledger[aid]
++    assert (a["previous_fee_tier"], a["new_fee_tier"], a["reason"], a["performed_by"]) == \
++        ("standard", "pro", "first operator", actor.uid)
++    b = ledger[second.json()["audit_action_id"]]
++    assert (b["previous_fee_tier"], b["new_fee_tier"], b["reason"], b["performed_by"]) == \
++        ("pro", "standard", "second operator", second_uid)
++    resolution = _rows(db, "admin.billing.fee_tier.assign", action_id=aid, phase="resolution")
++    assert len(resolution) == 1
++    assert resolution[0]["metadata"]["initiated_by"] == actor.uid and resolution[0]["metadata"]["resolved_by"] == second_uid
++    assert resolution[0]["metadata"]["new_fee_tier"] == "pro" and resolution[0]["metadata"]["reason"] == "first operator"
++
++
++# ---------------------------------------------------------------------------
++# D03: a write delivered late, after the action applied and after a newer action, matches nothing
++
++def _families(actor):
++    db = actor.db
++    oid, _ = _ticket(db)
++    barn = uuid.uuid4().hex
++    db.barns.insert_one({"id": barn, "name": "Start", "status": "active"})
++    vet, fee_url = _provider(db)
++    ev = ObjectId()
++    db.billing_events.insert_one({"_id": ev, "type": "invoice.paid"})
++    support = f"/api/admin/portal/support/st_{oid}"
++    return [
++        ("support_tickets", "POST", support + "/status", {"status": "in_progress"}, {"status": "resolved"},
++         lambda: db.support_tickets.find_one({"_id": oid})["status"]),
++        ("support_tickets", "POST", support + "/assign", {"assignee_user_id": actor.uid}, {"assignee_user_id": None},
++         lambda: db.support_tickets.find_one({"_id": oid}).get("assignee_user_id")),
++        ("barns", "PATCH", f"/api/admin/portal/facilities/{barn}", {"name": "Delayed"}, {"name": "Newest"},
++         lambda: db.barns.find_one({"id": barn})["name"]),
++        ("users", "PUT", fee_url, {"tier": "pro", "reason": "d03"}, {"tier": "standard", "reason": "d03 later"},
++         lambda: db.users.find_one({"id": vet})["provider_billing_tier"]),
++        ("billing_events", "POST", f"/api/admin/billing/webhook-events/ae_{ev}/note", {"note": "delayed"},
++         {"note": "newest"}, lambda: db.billing_events.find_one({"_id": ev})["operator_note"]),
++    ]
++
++
++@pytest.mark.parametrize("index", range(5))
++def test_d03_a_delayed_set_write_matches_nothing_after_keyed_recovery_and_a_newer_action(actor, monkeypatch, index):
++    collection, method, url, body_a, body_b, read = _families(actor)[index]
++    send = {"POST": actor.client.post, "PUT": actor.client.put, "PATCH": actor.client.patch}[method]
++    state = _fault(monkeypatch, collection, mode="before")
++    key = "d03-" + uuid.uuid4().hex[:10]
++    assert send(url, headers=_hdr(actor, key), json=body_a).status_code == 503
++    retry = send(url, headers=_hdr(actor, key), json=body_a)
++    assert retry.status_code == 200, retry.text
++    later = send(url, headers=actor.headers, json=body_b)
++    assert later.status_code == 200, later.text
++    newest = read()
++    (args, kwargs) = state["delayed"]
++    assert actor.db[collection].update_one(*args, **kwargs).matched_count == 0
++    assert read() == newest
++
++
++# ---------------------------------------------------------------------------
++# D04: genuinely overlapping owners on one claim (core runner, in-process store)
++
++class _Records:
++    """A domain collection with deterministic inserts and proof-fenced updates."""
++
++    def __init__(self):
++        self.rows = {}
++        self.applied = 0
++
++    async def insert_one(self, doc):
++        if doc["_id"] in self.rows:
++            raise DuplicateKeyError("duplicate")
++        self.rows[doc["_id"]] = dict(doc)
++
++    async def find_one(self, query, projection=None):
++        for row in self.rows.values():
++            if all(self._ok(row, k, v) for k, v in query.items()):
++                return dict(row)
++        return None
++
++    async def update_one(self, query, update):
++        for row in self.rows.values():
++            if all(self._ok(row, k, v) for k, v in query.items()):
++                for k, v in update.get("$set", {}).items():
++                    if k.startswith(claims.PROOF_FIELD + "."):
++                        row.setdefault("_proofs", {})[k] = v
++                    else:
++                        row[k] = v
++                self.applied += 1
++                return SimpleNamespace(matched_count=1)
++        return SimpleNamespace(matched_count=0)
++
++    @staticmethod
++    def _ok(row, k, v):
++        if isinstance(v, dict) and "$exists" in v:
++            return (k in row.get("_proofs", {})) == bool(v["$exists"])
++        return row.get(k) == v
++
++
++class _DB:
++    def __init__(self):
++        self.records = _Records()
++
++
++USER = {"id": "operator-d04", "platform_role": "super_admin", "role": "admin"}
++KEY = "d04-shared-key"
++
++
++def _expire(db):
++    store = claims._store(db)
++    for row in store.rows.values():
++        row["lease_until"] = "2000-01-01T00:00:00+00:00"
++
++
++async def _run(db, *, prepare, effect, landed):
++    claims.alias_key.set(KEY)
++
++    async def complete(attempt):
++        return {"rid": attempt.plan.get("rid")}
++
++    return await claims.run(db, request=None, user=USER, action="test.d04", resource_type="record", resource_id="r1",
++                            payload={"x": 1}, prepare=prepare, effect=effect, complete=complete, receipt=complete,
++                            landed=landed)
++
++
++def _insert_callbacks(db, name, effects, gate=None, entered=None):
++    async def prepare():
++        if gate is not None:
++            entered.set()
++            await gate.wait()
++        return {"intent": {}, "rid": f"review-{name}"}
++
++    async def effect(attempt):
++        await claims.insert_once(db.records, {"_id": attempt.plan["rid"], "by": name})
++        effects.append((name, attempt.plan["rid"]))
++        return True
++
++    async def landed(attempt):
++        rid = attempt.plan.get("rid")
++        return (await claims.exists(db.records, {"_id": rid})) if rid else False
++
++    return prepare, effect, landed
++
++
++def test_d04_an_owner_paused_in_preparation_is_fenced_after_a_takeover(monkeypatch):
++    monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=FakeAuditColl()))
++
++    async def scenario():
++        db, effects = _DB(), []
++        gate, entered = asyncio.Event(), asyncio.Event()
++        names = ("prepare", "effect", "landed")
++        a = asyncio.create_task(_run(db, **dict(zip(names, _insert_callbacks(db, "A", effects, gate, entered)))))
++        await entered.wait()
++        _expire(db)
++        b = await _run(db, **dict(zip(("prepare", "effect", "landed"), _insert_callbacks(db, "B", effects))))
++        gate.set()
++        with pytest.raises(HTTPException) as fenced:
++            await a
++        return db, effects, b, fenced.value
++
++    db, effects, b, fenced = asyncio.run(scenario())
++    assert fenced.status_code == 409 and fenced.detail["code"] == "admin_action_in_progress"
++    assert effects == [("B", "review-B")] and set(db.records.rows) == {"review-B"}
++    assert b["rid"] == "review-B"
++    plans = [row["plan"]["rid"] for row in claims._store(db).rows.values()]
++    assert plans == ["review-B"]
++
++
++def test_d04_a_taker_adopts_the_first_stored_plan_and_the_stalled_owner_applies_nothing(monkeypatch):
++    class _PausingAudit(FakeAuditColl):
++        def __init__(self):
++            super().__init__()
++            self.gate, self.entered, self.paused = asyncio.Event(), asyncio.Event(), False
++
++        async def insert_one(self, doc):
++            if doc.get("action", "").endswith(".intent") and not self.paused:
++                self.paused = True
++                self.entered.set()
++                await self.gate.wait()
++            return await super().insert_one(doc)
++
++    async def scenario():
++        store = _PausingAudit()
++        monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=store))
++        db, effects = _DB(), []
++        a = asyncio.create_task(_run(db, **dict(zip(("prepare", "effect", "landed"), _insert_callbacks(db, "A", effects)))))
++        await store.entered.wait()  # A stored its plan and is writing its intent
++        _expire(db)
++        b = await _run(db, **dict(zip(("prepare", "effect", "landed"), _insert_callbacks(db, "B", effects))))
++        store.gate.set()
++        with pytest.raises(HTTPException) as fenced:
++            await a
++        return db, effects, b, fenced.value
++
++    db, effects, b, fenced = asyncio.run(scenario())
++    assert fenced.status_code == 409
++    assert effects == [("B", "review-A")]  # one effect, written from the first stored plan
++    assert set(db.records.rows) == {"review-A"} and b["rid"] == "review-A"
++
++
++def test_d04_an_owner_resuming_its_write_after_a_takeover_applied_it_matches_nothing(monkeypatch):
++    monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=FakeAuditColl()))
++
++    async def scenario():
++        db = _DB()
++        db.records.rows["target"] = {"_id": "target", "id": "target", "value": 0}
++        gate, entered = asyncio.Event(), asyncio.Event()
++
++        def callbacks(pause):
++            async def prepare():
++                return {"intent": {}, "value": 7}
++
++            async def effect(attempt):
++                if pause:
++                    entered.set()
++                    await gate.wait()
++                return claims.matched(await db.records.update_one(
++                    {"id": "target", **attempt.absent()}, attempt.stamp({"$set": {"value": attempt.plan["value"]}})))
++
++            async def landed(attempt):
++                return await claims.landed_on(db.records, {"id": "target"}, attempt)
++
++            return {"prepare": prepare, "effect": effect, "landed": landed}
++
++        a = asyncio.create_task(_run(db, **callbacks(True)))
++        await entered.wait()  # A marked its effect and is about to write
++        _expire(db)
++        b = await _run(db, **callbacks(False))
++        gate.set()
++        a_result = await a
++        return db, a_result, b
++
++    db, a_result, b = asyncio.run(scenario())
++    assert db.records.applied == 1 and db.records.rows["target"]["value"] == 7
++    assert a_result["audit_action_id"] == b["audit_action_id"]
++
++
++# ---------------------------------------------------------------------------
++# D05: sibling discovery is complete, whatever history sits ahead of it
++
++def test_d05_history_ahead_of_an_uncertain_assignment_never_hides_it(actor, monkeypatch):
++    db = actor.db
++    vet, url = _provider(db, tier="pro")
++    for i in range(21):  # ordinary no-ops: the terms already hold
++        assert actor.client.put(url, headers=actor.headers, json={"tier": "pro", "reason": f"noop {i}"}).json()["noop"]
++    target = f"admin.billing.fee_tier.assign|provider_fee_tier|{vet}"
++    for i in range(25):  # unsettled claims on the record whose writes never landed
++        cid = f"seeded-{i:02d}-" + uuid.uuid4().hex[:8]
++        db[claims.COLLECTION].insert_one({
++            "_id": cid, "action": "admin.billing.fee_tier.assign", "resource_type": "provider_fee_tier",
++            "resource_id": vet, "actor": {"id": actor.uid, "platform_role": "super_admin"}, "fingerprint": "x",
++            "proof_key": f"admin_action:{cid}", "action_id": uuid.uuid4().hex, "state": claims.UNCERTAIN,
++            "lease": None, "lease_until": None, "attempts": 1, "unresolved": target, "plan": {"intent": {}},
++            "effect_started_at": _iso(-120), "evidence": {}})
++    _fault(monkeypatch, "users", mode="after")
++    lost = actor.client.put(url, headers=actor.headers, json={"tier": "standard", "reason": "d05"})
++    assert lost.status_code == 503
++    aid = lost.json()["detail"]["action_id"]
++    assert _ledger(db, vet) == []
++
++    later = actor.client.put(url, headers=actor.headers, json={"tier": "standard", "reason": "d05 again"})
++    assert later.status_code == 200 and later.json()["noop"] is True
++    ledger = _ledger(db, vet)
++    assert len(ledger) == 1 and ledger[0]["audit_action_id"] == aid and ledger[0]["reason"] == "d05"
++    assert db[claims.COLLECTION].count_documents({"unresolved": target, "state": claims.UNCERTAIN}) == 25
++
++
++# ---------------------------------------------------------------------------
++# D07: an alias whose intent is refused is released, not held for ever
++
++def _alias(actor, oid, request_id, status):
++    src = actor.client.get("/api/editor-sources/admin_support_editor", headers=actor.headers,
++                           params={"subject_id": f"st_{oid}"})
++    assert src.status_code == 200, src.text
++    return {"request_id": request_id, "base_version": src.json()["source_version"],
++            "context": {"subject_id": f"st_{oid}", "source_version": "everyday-editor:v1", "record_id": "status"},
++            "data": {"status": status}}
++
++
++def test_d07_an_alias_refused_by_audit_is_released_and_the_same_request_then_completes(actor, monkeypatch):
++    db = actor.db
++    oid, _ = _ticket(db)
++    envelope = _alias(actor, oid, "d07-" + uuid.uuid4().hex[:10], "in_progress")
++    flaky = _Flaky(audit.db.audit_log)
++    flaky.refuse = True
++    monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=flaky))
++    path = "/api/editor-commands/admin_support_editor/status"
++    refused = actor.client.post(path, headers=actor.headers, json=envelope)
++    assert refused.status_code == 503 and refused.json()["detail"]["code"] == "editor_command_rejected", refused.text
++    assert db.support_tickets.find_one({"_id": oid})["status"] == "new"
++    assert actor.client.get(f"{path}/{envelope['request_id']}", headers=actor.headers).status_code == 404
++
++    flaky.refuse = False
++    done = actor.client.post(path, headers=actor.headers, json=envelope)
++    assert done.status_code == 200 and done.json()["state"] == "completed", done.text
++    assert db.support_tickets.find_one({"_id": oid})["status"] == "in_progress"
++
++
++def test_d07_a_lost_domain_acknowledgement_on_an_alias_stays_held_and_reconciles_without_a_second_write(actor, monkeypatch):
++    db = actor.db
++    oid, _ = _ticket(db)
++    envelope = _alias(actor, oid, "d07b-" + uuid.uuid4().hex[:10], "waiting")
++    _fault(monkeypatch, "support_tickets", mode="after")
++    path = "/api/editor-commands/admin_support_editor/status"
++    lost = actor.client.post(path, headers=actor.headers, json=envelope)
++    assert lost.status_code >= 400 and (lost.json().get("detail") or {}).get("code") != "editor_command_rejected"
++    assert db.support_tickets.find_one({"_id": oid})["status"] == "waiting"
++    receipt = actor.client.get(f"{path}/{envelope['request_id']}", headers=actor.headers)
++    assert receipt.status_code == 200 and receipt.json()["state"] == "completed", receipt.text
++    again = actor.client.post(path, headers=actor.headers, json=envelope)
++    assert again.status_code == 200 and again.json()["state"] == "completed"
++    assert len(_rows(db, "admin.portal.support.status_change.intent")) == 1
+diff --git a/backend/tests/test_admin_action_claims_p01e2.py b/backend/tests/test_admin_action_claims_p01e2.py
+index 81b6b7ff..09be5bb1 100644
+--- a/backend/tests/test_admin_action_claims_p01e2.py
++++ b/backend/tests/test_admin_action_claims_p01e2.py
+@@ -315,22 +315,39 @@ def test_ac9_the_reset_runs_and_its_attempt_intent_outcome_and_earlier_history_a
+     assert len(outcome) == 1 and outcome[0]["outcome"] == "success"
+ 
+ 
+-def test_ac10_an_interruption_after_the_destructive_boundary_leaves_the_trail_and_the_retry_settles_it(seedable, monkeypatch):
++def test_ac10_an_uncertain_reset_is_held_and_never_deletes_data_created_after_it(seedable, monkeypatch):
++    """R-487-D06: the reset deletes, then the final barn write loses its
++    acknowledgement; a new horse is created; the same key is held, not re-run;
++    a late delete delivered afterwards removes only what existed before."""
+     db = seedable.db
+-    _fault(monkeypatch, "lessons", mode="after", method="delete_many")
++    _fault(monkeypatch, "barns", mode="after")
+     key = "ac10-" + uuid.uuid4().hex[:12]
+     first = seedable.client.post("/api/seed", headers=_hdr(seedable, key), json={"confirm": "SEED"})
+     assert first.status_code == 503 and first.json()["detail"]["code"] == "admin_action_uncertain"
+     aid = first.json()["detail"]["action_id"]
+-    assert db.horses.count_documents({}) == 0  # part of the reset ran before the interruption
+-    assert db.audit_log.find_one({"id": "pre-existing"})
++    assert db.horses.count_documents({}) == 0 and db.audit_log.find_one({"id": "pre-existing"})
+     assert len(_rows(db, SEED_INTENT, action_id=aid)) == 1
+     assert [r["outcome"] for r in _rows(db, SEED, action_id=aid)] == ["uncertain"]
+ 
+-    retry = seedable.client.post("/api/seed", headers=_hdr(seedable, key), json={"confirm": "SEED"})
+-    assert retry.status_code == 200 and retry.json()["audit_action_id"] == aid
+-    assert [r["outcome"] for r in _rows(db, SEED, action_id=aid)] == ["uncertain", "success"]
+-    assert len(_rows(db, SEED_INTENT, action_id=aid)) == 1
++    db.horses.insert_one({"id": "created-after", "name": "New"})
++    held = seedable.client.post("/api/seed", headers=_hdr(seedable, key), json={"confirm": "SEED"})
++    assert held.status_code == 409 and held.json()["detail"]["code"] == "admin_action_unresolved"
++    assert held.json()["detail"]["action_id"] == aid
++    assert db.horses.find_one({"id": "created-after"})  # preserved
++    assert len(_rows(db, SEED_INTENT, action_id=aid)) == 1 and len(_rows(db, SEED, action_id=aid)) == 1
++
++
++def test_ac10b_a_late_reset_delete_spares_records_created_after_the_reset_started(seedable, monkeypatch):
++    db = seedable.db
++    state = _fault(monkeypatch, "horses", mode="before", method="delete_many")
++    r = seedable.client.post("/api/seed", headers=seedable.headers, json={"confirm": "SEED"})
++    assert r.status_code == 503  # the horses delete never reached the server
++    assert db.horses.find_one({"id": "seed-horse"})
++    db.horses.insert_one({"id": "created-after", "name": "New"})
++    (args, kwargs) = state["delayed"]
++    db.horses.delete_many(*args, **kwargs)  # the lost delete finally arrives
++    assert db.horses.find_one({"id": "seed-horse"}) is None
++    assert db.horses.find_one({"id": "created-after"})
+ 
+ 
+ def test_ac11_the_reset_stays_refused_by_default_and_before_any_effect_when_audit_is_down(actor, monkeypatch):
+diff --git a/backend/tests/test_provider_fee_tier_assignment.py b/backend/tests/test_provider_fee_tier_assignment.py
+index 555dda5c..eb05f23d 100644
+--- a/backend/tests/test_provider_fee_tier_assignment.py
++++ b/backend/tests/test_provider_fee_tier_assignment.py
+@@ -63,7 +63,11 @@ def _acknowledging_audit_store(monkeypatch):
+ # ---------------------------------------------------------------------------
+ 
+ def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
+-    return all(doc.get(k) == v for k, v in (query or {}).items())
++    def ok(k, v):
++        if isinstance(v, dict) and "$exists" in v:  # P01-E2 (R-487-D03): fenced writes
++            return (k in doc) == bool(v["$exists"])
++        return doc.get(k) == v
++    return all(ok(k, v) for k, v in (query or {}).items())
+ 
+ 
+ def _project(doc: Dict[str, Any], projection) -> Dict[str, Any]:
+diff --git a/backend/tests/test_recovery_disposition.py b/backend/tests/test_recovery_disposition.py
+index 6fdc7817..8cba015e 100644
+--- a/backend/tests/test_recovery_disposition.py
++++ b/backend/tests/test_recovery_disposition.py
+@@ -188,3 +188,28 @@ def test_rewrap_apply_outcome_keeps_the_real_services_counters_and_nothing_else(
+     stored = json.dumps(_acknowledging_audit_store.rows, default=str)
+     assert 'ROTATION_PRIVATE_CANARY' not in stored and opened['key_b64'] not in stored
+     assert 'wrapped_key' not in stored and 'ciphertext' not in stored
++
++
++def test_a_replayed_rewrap_page_keeps_its_continuation_id(_acknowledging_audit_store):
++    """N-487-D02: a completed page answered again under its key carries the
++    original truncation flag and next_after, with no key material."""
++    c, db, _ = client()
++    opened = open_draft(c)
++    assert put(c, opened, encrypted(opened, {"form": {"notes": "page"}})).status_code == 200
++    second = deepcopy(db.private_input_recovery.rows[0])
++    second["draft_id"] = second["draft_id"] + "-second"  # a second row on the same page
++    db.private_input_recovery.rows.append(second)
++    install_find(db)
++    actor = {"id": "operator", "role": "admin", "barn_id": "barn", "platform_role": "super_admin",
++             "_privileged_session": proven_verdict()}
++    app = FastAPI(); app.include_router(build_router(db=db, get_current_user=lambda: actor), prefix='/api')
++    api = TestClient(app)
++    headers = {"Idempotency-Key": "rewrap-page-1"}
++    first = api.post('/api/admin/retention/recovery/rewrap', json={'apply': True, 'limit': 1}, headers=headers)
++    assert first.status_code == 200, first.text
++    assert first.json()['truncated'] is True and first.json()['next_after']
++    again = api.post('/api/admin/retention/recovery/rewrap', json={'apply': True, 'limit': 1}, headers=headers)
++    assert again.status_code == 200 and again.json()['replayed'] is True
++    assert (again.json()['truncated'], again.json()['next_after']) == (True, first.json()['next_after'])
++    assert again.json()['counts'] == first.json()['counts']
++    assert 'key_b64' not in json.dumps(again.json())
+diff --git a/backend/tests/test_stripe_test_mode_activation_proof.py b/backend/tests/test_stripe_test_mode_activation_proof.py
+index 4394b09e..d8b6a184 100644
+--- a/backend/tests/test_stripe_test_mode_activation_proof.py
++++ b/backend/tests/test_stripe_test_mode_activation_proof.py
+@@ -56,6 +56,9 @@ def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
+         elif isinstance(expected, dict) and "$in" in expected:
+             if actual not in expected["$in"]:
+                 return False
++        elif isinstance(expected, dict) and "$exists" in expected:  # P01-E2 (R-487-D03): fenced writes
++            if (actual is not None) != bool(expected["$exists"]):
++                return False
+         elif isinstance(actual, list):
+             if expected not in actual:
+                 return False

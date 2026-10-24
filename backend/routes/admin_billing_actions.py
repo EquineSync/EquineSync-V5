@@ -1507,6 +1507,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                "previous_fee_tier": previous["tier"] if previous["assigned"] else None,
                                "previous_override_bps": previous["override_bps"], **practice},
                     "inputs": {"tier": tier, "override_bps": override_bps, "reason": body.reason},
+                    # R-487-D02: the rate this assignment puts in force, frozen when planned
+                    "effective_bps": effective_fee_bps(tier, override_bps),
                     "previous": previous, "now": _now_iso()}
 
         def _assigned(attempt, row: Dict[str, Any]) -> Dict[str, Any]:
@@ -1531,7 +1533,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "previous_override_bps": previous["override_bps"],
                 "new_fee_tier": inputs["tier"],
                 "new_override_bps": inputs["override_bps"],
-                "effective_bps": current["effective_bps"],
+                "effective_bps": attempt.plan.get("effective_bps"),
+                "historical_terms_recorded": "effective_bps" in attempt.plan,
                 "reason": inputs["reason"],
                 "performed_by": attempt.actor.get("id"),
                 "performed_by_platform_role": attempt.actor.get("platform_role"),
@@ -2061,9 +2064,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
             now = _now_iso()
             new_policy = {**assignment, "reason": body.reason, "set_at": now, "set_by": user.get("id"),
                           "set_by_platform_role": user.get("platform_role")}
+            # R-487-D02: the terms this assignment puts in force, resolved now (the
+            # platform default included) and frozen in the plan; a later settlement
+            # never re-reads configuration or the clock for them.
+            as_of = barn_fee.resolve_barn_fee_policy({barn_fee.POLICY_FIELD: new_policy}, datetime.fromisoformat(now))
+            historical = {"bps": as_of["bps"], "cap_cents": as_of["cap_cents"], "mode": as_of["mode"],
+                          "scheduled": as_of["pending"] is not None}
             return {"intent": {"new_mode": assignment["mode"], "new_bps": assignment["bps"],
                                "new_cap_cents": assignment["cap_cents"], "effective_from": assignment["effective_from"],
                                "reason": body.reason, "previous_mode": stored_mode if stored else None},
+                    "historical_effective": historical,
                     "previous_view": previous_view, "stored": stored or None, "new_policy": new_policy,
                     "history_entry": {"previous": stored or None, "new": new_policy, "changed_at": now,
                                       "changed_by": user.get("id")},
@@ -2078,11 +2088,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
         def _entry(attempt, current_view: Dict[str, Any]) -> Dict[str, Any]:
             plan = attempt.plan
-            # R-487-D02: the ledger states what this assignment put in force AS OF its
-            # own time (the plan's), never the barn's live view when a later request
-            # happens to complete it; a scheduled policy stays "scheduled" here.
-            as_of = barn_fee.resolve_barn_fee_policy({barn_fee.POLICY_FIELD: plan["new_policy"]},
-                                                     datetime.fromisoformat(plan["now"]))
+            # R-487-D02: the ledger states the terms frozen in the plan when the action
+            # was planned. A plan without them (written before they were frozen) is
+            # reported as missing, never reconstructed from today's configuration.
+            frozen = plan.get("historical_effective")
+            as_of = frozen or {"bps": None, "cap_cents": None, "mode": None, "scheduled": None}
             return {
                 "id": attempt.entry_id("billing_action_claim"),
                 "action": "barn_platform_fee.assign",
@@ -2093,7 +2103,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "effective_bps": as_of["bps"],
                 "effective_cap_cents": as_of["cap_cents"],
                 "effective_mode": as_of["mode"],
-                "scheduled": as_of["pending"] is not None,
+                "scheduled": as_of["scheduled"],
+                "historical_terms_recorded": frozen is not None,
                 "reason": plan["new_policy"].get("reason"),
                 "performed_by": attempt.actor.get("id"),
                 "performed_by_platform_role": attempt.actor.get("platform_role"),

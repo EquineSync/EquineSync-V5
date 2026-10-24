@@ -52,8 +52,9 @@ Re-derivations (R-487-D06)
     Payout backfill, Stripe resync, recovery rewrap and the starter reset have
     no single-record proof. An uncertain one is held (409
     ``admin_action_unresolved``), never run again automatically; the operator
-    checks the result and sends a new key to run it again. The reset removes
-    only records whose own age proves they predate it (``core.seed_data``).
+    checks the result and sends a new key to run it again. The starter reset
+    route is refused before any effect until a maintenance boundary that stops
+    other writers exists (R-487-D06), so it never reaches this runner today.
 
 Siblings (R-487-D05)
     Before a new identity acts on a record it reads every unsettled claim on

@@ -236,7 +236,8 @@ def actions(actor, monkeypatch):
     canonical routes + 9 editor aliases = the 29 approved action rows), each
     with its fixture rows, request, the audit action name and a probe that
     reads the state the action changes. Provider calls are stubbed; nothing
-    leaves. The starter reset runs last: it clears workspace collections."""
+    leaves. Nineteen are driven here; the twentieth, the starter reset, is
+    refused before any effect since R-487-D06 (AE-5b)."""
     import routes.admin_billing_actions as billing
     import routes.subscriptions_webhook_handlers as handlers
     from core import recovery_disposition
@@ -263,13 +264,9 @@ def actions(actor, monkeypatch):
     # N-487-01: the practice fee tier (shared assignment helper) and the starter reset
     from core.provider_practices import FLAG as PRACTICE_FLAG
     monkeypatch.setenv(PRACTICE_FLAG, "true")
-    monkeypatch.setenv("ALLOW_SEED_ROUTE", "true")
     practice = "prac_" + uuid.uuid4().hex[:10]
     db.provider_practices.insert_one({"id": practice, "name": "P01-E2 Practice", "legal_name": "P01-E2 Practice LLC",
                                       "category": "veterinary"})
-    from datetime import datetime, timedelta, timezone
-    db.horses.insert_one({"_id": ObjectId.from_datetime(datetime.now(timezone.utc) - timedelta(minutes=5)),
-                          "id": "p01e2-seed-horse", "barn_id": barn, "name": "Reset me"})  # R-487-D06: proven older
 
     class _Listing(list):
         pass
@@ -330,7 +327,6 @@ def actions(actor, monkeypatch):
         ("POST", f"/api/admin/billing/webhook-events/{e_ref}/note", {"note": "SECRET-WEBHOOK-NOTE-p01e2"}, "admin.billing.webhook_event_note", lambda: db.billing_events.find_one({"_id": e_oid}).get("operator_note")),
         ("POST", "/api/admin/retention/recovery/rewrap", {"apply": True, "limit": 1}, "admin.retention.recovery.rewrap", lambda: calls["rewrap"]),
         ("PUT", f"/api/admin/billing/practices/{practice}/fee-tier", {"tier": "standard", "reason": "p01e2"}, "admin.billing.fee_tier.assign", lambda: db.provider_practices.find_one({"id": practice}).get("provider_billing_tier")),
-        ("POST", "/api/seed", {"confirm": "SEED"}, "admin.seed", lambda: db.horses.count_documents({"id": "p01e2-seed-horse"})),
     ]
 
 
@@ -396,3 +392,23 @@ def test_ae7_note_bodies_never_reach_an_audit_row_and_a_facility_edit_records_ch
     assert "SECRET-NOTE-BODY-p01e2" not in text and "SECRET-WEBHOOK-NOTE-p01e2" not in text
     row = actor.db.audit_log.find_one({"action": "admin.facility.updated"}, sort=[("_id", -1)])
     assert row["metadata"]["changed_fields"] == ["name"] and "After" not in str(row["metadata"])
+
+
+def test_ae5b_the_starter_reset_is_refused_before_any_effect_with_the_store_up_or_down(actor, monkeypatch):
+    """R-487-D06: no writer-enforced boundary exists, so the reset is refused
+    after its gates and before any claim, intent or effect."""
+    db = actor.db
+    monkeypatch.setenv("ALLOW_SEED_ROUTE", "true")
+    db.horses.insert_one({"id": "keep-me"})
+    for refuse in (False, True):
+        flaky = _Flaky(audit.db.audit_log)
+        flaky.refuse = refuse
+        monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=flaky))
+        r = actor.client.post("/api/seed", headers=actor.headers, json={"confirm": "SEED"})
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "starter_reset_unavailable", r.text
+        monkeypatch.undo()
+        monkeypatch.setenv("ALLOW_SEED_ROUTE", "true")
+    assert db.horses.find_one({"id": "keep-me"})
+    assert not list(db.audit_log.find({"action": {"$in": ["admin.seed.intent", "admin.seed"]}}))
+    attempt = list(db.audit_log.find({"action": "admin.seed.attempt"}))
+    assert attempt and attempt[-1]["outcome"] == "denied" and attempt[-1]["status_code"] == 409

@@ -1,0 +1,798 @@
+diff --git a/backend/core/admin_action_claims.py b/backend/core/admin_action_claims.py
+index 31a30909..a41cd380 100644
+--- a/backend/core/admin_action_claims.py
++++ b/backend/core/admin_action_claims.py
+@@ -8,12 +8,14 @@ contract; a retry must not repeat an effect (FOUNDER_DECISIONS_APPROVED.md,
+ without changing their request bodies; the editor aliases reach it through the
+ canonical handlers and pass their own receipt id as the identity.
+ 
+-Identity
+-    ``Idempotency-Key`` (6 to 128 of A-Z a-z 0-9 ``_`` ``-``) names the action;
+-    without one the server mints a key and returns it on every answer. The claim
+-    id digests the actor, the action, the target and the key; the same key with
+-    different input is refused (409 ``admin_action_mismatch``). One claim has
+-    one ``action_id`` for every attempt and records the initiating actor.
++Identity (R-487-D08)
++    ``Idempotency-Key`` (6 to 128 of A-Z a-z 0-9 ``_`` ``-``) names the action and
++    is required: the caller holds it before anything happens, so a lost answer
++    never strands a retry. A request without one is refused with 428 before any
++    claim, audit row or effect. The claim id digests the actor, the action, the
++    target and the key; the same key with different input is refused (409
++    ``admin_action_mismatch``). One claim has one ``action_id`` for every attempt
++    and records the initiating actor.
+ 
+ Authority (R-487-D01)
+     The route's own gates run before ``run``; ``authorize`` (the target-level
+@@ -50,7 +52,8 @@ Re-derivations (R-487-D06)
+     Payout backfill, Stripe resync, recovery rewrap and the starter reset have
+     no single-record proof. An uncertain one is held (409
+     ``admin_action_unresolved``), never run again automatically; the operator
+-    checks the result and sends a new key to run it again.
++    checks the result and sends a new key to run it again. The reset removes
++    only records whose own age proves they predate it (``core.seed_data``).
+ 
+ Siblings (R-487-D05)
+     Before a new identity acts on a record it reads every unsettled claim on
+@@ -124,18 +127,28 @@ def _storable(value: Any) -> Any:
+ 
+ 
+ def request_key(request: Optional[Request]) -> Tuple[str, bool]:
+-    """The caller's identity for this action and whether the caller supplied it."""
++    """The caller's identity for this action (R-487-D08).
++
++    The identity must be known to the caller BEFORE anything can happen, so that
++    losing the whole answer never leaves a retry without it: an alias passes its
++    own editor receipt id; a direct caller sends ``Idempotency-Key``. A request
++    without one is refused (428 ``admin_action_key_required``) before any claim,
++    audit row or effect; the refusal suggests a fresh key, and losing that answer
++    is harmless because nothing was started."""
+     supplied = alias_key.get()
+     if supplied:
+         return supplied, True
+     raw = request.headers.get(HEADER) if request is not None else None
+-    if raw is not None:
+-        raw = raw.strip()
+-        if not _KEY.match(raw):
+-            raise HTTPException(422, {"code": "admin_action_key_invalid",
+-                                      "message": f"{HEADER} must be 6 to 128 letters, digits, '-' or '_'."})
+-        return raw, True
+-    return "srv_" + uuid.uuid4().hex, False
++    if raw is None:
++        raise HTTPException(428, {"code": "admin_action_key_required",
++                                  "message": f"Send this action with an {HEADER} header that names it; repeat the same "
++                                             "key to confirm it after a lost answer. Nothing was applied.",
++                                  "suggested_key": "key_" + uuid.uuid4().hex})
++    raw = raw.strip()
++    if not _KEY.match(raw):
++        raise HTTPException(422, {"code": "admin_action_key_invalid",
++                                  "message": f"{HEADER} must be 6 to 128 letters, digits, '-' or '_'."})
++    return raw, True
+ 
+ 
+ # ---------------------------------------------------------------------------
+diff --git a/backend/routes/admin_billing_actions.py b/backend/routes/admin_billing_actions.py
+index 126bb27b..2fb5313a 100644
+--- a/backend/routes/admin_billing_actions.py
++++ b/backend/routes/admin_billing_actions.py
+@@ -804,10 +804,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
+         # P01-E2 (D-08a): financial reconciliation, fail-closed: intent before the
+         # provider read; a Stripe refusal is a refused outcome (no effect yet); the
+         # local payout records are the effect; the linked outcome carries the count.
+-        # R-487-01: under a durable action identity. The effect is a re-derivation
+-        # (the recorder keys each payout by its Stripe id), so a retry under the
+-        # same key reads Stripe again under the same action id and records nothing
+-        # twice; a replay answers from the stored payout ids.
++        # R-487-01 / D06: under a durable action identity. The effect is a
++        # re-derivation (the recorder keys each payout by its Stripe id); an
++        # uncertain one is held under its key, never re-read automatically; a
++        # replay answers read-only from the stored payout ids.
+         recorded_now: List[Dict[str, Any]] = []
+ 
+         async def prepare() -> Dict[str, Any]:
+@@ -2078,6 +2078,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
+ 
+         def _entry(attempt, current_view: Dict[str, Any]) -> Dict[str, Any]:
+             plan = attempt.plan
++            # R-487-D02: the ledger states what this assignment put in force AS OF its
++            # own time (the plan's), never the barn's live view when a later request
++            # happens to complete it; a scheduled policy stays "scheduled" here.
++            as_of = barn_fee.resolve_barn_fee_policy({barn_fee.POLICY_FIELD: plan["new_policy"]},
++                                                     datetime.fromisoformat(plan["now"]))
+             return {
+                 "id": attempt.entry_id("billing_action_claim"),
+                 "action": "barn_platform_fee.assign",
+@@ -2085,10 +2090,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
+                 "barn_id": barn_id,
+                 "previous_policy": plan["stored"],
+                 "new_policy": plan["new_policy"],
+-                "effective_bps": current_view["effective"]["bps"],
+-                "effective_cap_cents": current_view["effective"]["cap_cents"],
+-                "effective_mode": current_view["effective"]["mode"],
+-                "scheduled": current_view["effective"]["pending"] is not None,
++                "effective_bps": as_of["bps"],
++                "effective_cap_cents": as_of["cap_cents"],
++                "effective_mode": as_of["mode"],
++                "scheduled": as_of["pending"] is not None,
+                 "reason": plan["new_policy"].get("reason"),
+                 "performed_by": attempt.actor.get("id"),
+                 "performed_by_platform_role": attempt.actor.get("platform_role"),
+diff --git a/backend/routes/admin_portal/facilities.py b/backend/routes/admin_portal/facilities.py
+index e6e55df1..17d0fb7b 100644
+--- a/backend/routes/admin_portal/facilities.py
++++ b/backend/routes/admin_portal/facilities.py
+@@ -570,7 +570,11 @@ def register(router, ctx) -> None:
+         async def complete(attempt) -> Dict[str, Any]:
+             after = await db.barns.find_one({"id": barn_id}, {"_id": 0, "status": 1})
+             intent = attempt.plan.get("intent") or {}
+-            attempt.note(barn_id=barn_id, actor_role=intent.get("actor_role"), after_status=(after or {}).get("status"))
++            # R-487-D02: this action's after-state comes from its own write; the live
++            # status is a separate, named observation.
++            attempt.note(barn_id=barn_id, actor_role=intent.get("actor_role"),
++                         after_status=(attempt.plan.get("set") or {}).get("status"),
++                         observed_status_now=(after or {}).get("status"))
+             return await receipt(attempt)
+ 
+         return await claims.run(
+diff --git a/backend/routes/admin_portal/users.py b/backend/routes/admin_portal/users.py
+index c44f8ced..be13af6d 100644
+--- a/backend/routes/admin_portal/users.py
++++ b/backend/routes/admin_portal/users.py
+@@ -234,7 +234,13 @@ def register(router, ctx) -> None:
+             async def complete(attempt) -> Dict[str, Any]:
+                 after = await receipt(attempt)
+                 intent = attempt.plan.get("intent") or {}
+-                attempt.note(before=intent.get("before"), after=_user_status_snapshot(after),
++                before_snapshot = intent.get("before") or {}
++                # R-487-D02: the action's after-state is its before-state with its own
++                # write applied (from the plan); the record as read now is a separate,
++                # named observation (a later action may already have changed it).
++                own_after = {**before_snapshot, **{k: v for k, v in (attempt.plan.get("set") or {}).items()
++                                                   if k in before_snapshot}}
++                attempt.note(before=before_snapshot, after=own_after, observed_now=_user_status_snapshot(after),
+                              note_present=intent.get("note_present"),
+                              target_email_masked=intent.get("target_email_masked"))
+                 if after_effect is not None:
+@@ -525,8 +531,12 @@ def register(router, ctx) -> None:
+                 if not suspended_at or not current or current.get("account_status") != "suspended" \
+                         or current.get("suspended_at") != suspended_at:
+                     return
++                # While the user is still suspended by this action no session can be
++                # minted, so every session that exists now predates the suspension:
++                # the cutoff is this moment, not the handler's entry time.
+                 await db.refresh_tokens.update_many(
+-                    {"user_id": user_id, "revoked_at": None, "created_at": {"$lte": suspended_at}},
++                    {"user_id": user_id, "revoked_at": None,
++                     "created_at": {"$lte": datetime.now(timezone.utc).isoformat()}},
+                     {"$set": {"revoked_at": datetime.now(timezone.utc).isoformat(),
+                               "revoked_reason": "admin.user.suspend"}},
+                 )
+diff --git a/backend/seed_data.py b/backend/seed_data.py
+index 10d6f930..d29f6f1d 100644
+--- a/backend/seed_data.py
++++ b/backend/seed_data.py
+@@ -16,33 +16,28 @@ def _iso_now() -> str:
+     return datetime.now(timezone.utc).isoformat()
+ 
+ 
+-async def _generation(db, collections):
+-    """R-487-D06: the reset's generation, captured before anything is deleted:
+-    each collection's highest existing ObjectId and the start time. Every delete
+-    is bounded by it, so a late or repeated delete never removes a record created
+-    after the reset started."""
+-    started = _iso_now()
+-    max_ids = {}
+-    for name in collections:
+-        row = await db[name].find_one({"_id": {"$type": "objectId"}}, {"_id": 1}, sort=[("_id", -1)])
+-        max_ids[name] = row["_id"] if row else None
+-    return started, max_ids
+-
+-
+-def _bounded(max_id, started):
+-    clauses = [
++def _proven_older(started: datetime) -> dict:
++    """R-487-D06: reset membership is proven by each record's own age, never by a
++    list read while writers run. A record is removed only when its ObjectId was
++    generated in a second strictly before the reset started, or, for any other id
++    type, its created_at (a string or a date) is before the start. A record created
++    in the start second or later, from any process, and a record whose age cannot
++    be proven (another id type with no created_at) is left in place and counted.
++    Holds on a standalone server and a replica set alike (no snapshot read)."""
++    from bson import ObjectId
++    boundary = ObjectId.from_datetime(started.replace(microsecond=0))  # the smallest id of the start second
++    return {"$or": [
++        {"_id": {"$lt": boundary}},
++        {"_id": {"$not": {"$type": "objectId"}}, "created_at": {"$lt": started.isoformat()}},
+         {"_id": {"$not": {"$type": "objectId"}}, "created_at": {"$lt": started}},
+-        {"_id": {"$not": {"$type": "objectId"}}, "created_at": {"$exists": False}},
+-    ]
+-    if max_id is not None:
+-        clauses.insert(0, {"_id": {"$lte": max_id}})
+-    return {"$or": clauses}
++    ]}
+ 
+ 
+ async def run_seed(db):
+     """Clear launch-workspace collections and create only a blank starter barn.
+     The audit trail (``audit_log``) and the action records are never cleared, and
+-    only records that existed when the reset started are removed (R-487-D06)."""
++    only records proven older than the reset's start are removed (R-487-D06); the
++    count of records left in the collections is returned."""
+     reset_collections = [
+         "horses", "owners", "riders", "medications", "medication_logs",
+         "feed_tasks", "vet_records", "farrier_history", "injuries", "wellness",
+@@ -57,9 +52,9 @@ async def run_seed(db):
+     # its outcome after, so the trail must not be one of the reset collections.
+     if "audit_log" in reset_collections:  # pragma: no cover - a guard on the list above
+         raise RuntimeError("the starter reset must not clear the audit trail")
+-    started, max_ids = await _generation(db, reset_collections)
++    scope = _proven_older(datetime.now(timezone.utc))
+     for collection in reset_collections:
+-        await db[collection].delete_many(_bounded(max_ids[collection], started))
++        await db[collection].delete_many(scope)
+ 
+     await db.barns.update_one(  # F-25-3: the barn's one record
+         {"id": "primary"},
+@@ -80,4 +75,7 @@ async def run_seed(db):
+         }},
+         upsert=True,
+     )
+-    return {"ok": True, "starter_workspace": True, "records_created": 0}
++    left = 0
++    for collection in reset_collections:
++        left += await db[collection].count_documents({})
++    return {"ok": True, "starter_workspace": True, "records_created": 0, "records_left": left}
+diff --git a/backend/tests/idempotency_test_support.py b/backend/tests/idempotency_test_support.py
+new file mode 100644
+index 00000000..9ce25034
+--- /dev/null
++++ b/backend/tests/idempotency_test_support.py
+@@ -0,0 +1,61 @@
++"""Callers of the canonical admin actions name each action (P01-E2, R-487-D08).
++
++The twenty canonical D-08a routes require an ``Idempotency-Key`` header: the
++caller holds the action's identity before anything happens. A suite that tests
++a route's domain behaviour, not the identity protocol, sends one fresh key per
++intended operation through ``auto_keyed``: every POST, PUT and PATCH that
++carries no key gets a new one, so two calls remain two operations. A request
++that sets its own key keeps it (retries and replays are tested that way). The
++identity protocol itself, including the 428 refusal of a request without a key,
++is tested in test_admin_action_claims_p01e2.py with an unwrapped client.
++
++``keyed_requests`` is the same wrapper around the ``requests`` module for the
++live suites that call a deployed API.
++"""
++from __future__ import annotations
++
++import uuid
++from typing import Any
++
++HEADER = "Idempotency-Key"
++_KEYED = ("post", "put", "patch")
++
++
++class AutoKeyed:
++    def __init__(self, inner: Any):
++        self._inner = inner
++
++    def _call(self, method: str):
++        def call(url, *args, headers=None, **kwargs):
++            sent = dict(headers or {})
++            if not any(name.lower() == HEADER.lower() for name in sent):
++                sent[HEADER] = "auto-" + uuid.uuid4().hex
++            return getattr(self._inner, method)(url, *args, headers=sent, **kwargs)
++        return call
++
++    def __getattr__(self, name: str):
++        if name in _KEYED:
++            return self._call(name)
++        return getattr(self._inner, name)
++
++
++def auto_keyed(client: Any) -> AutoKeyed:
++    return AutoKeyed(client)
++
++
++def _requests_module():
++    import requests
++    return requests
++
++
++class _LazyRequests(AutoKeyed):
++    def __init__(self):
++        super().__init__(None)
++
++    def __getattr__(self, name: str):
++        if self._inner is None:
++            self._inner = _requests_module()
++        return super().__getattr__(name)
++
++
++keyed_requests = _LazyRequests()
+diff --git a/backend/tests/test_admin_action_claims_delta_p01e2.py b/backend/tests/test_admin_action_claims_delta_p01e2.py
+index 6c8712aa..3ea42b4e 100644
+--- a/backend/tests/test_admin_action_claims_delta_p01e2.py
++++ b/backend/tests/test_admin_action_claims_delta_p01e2.py
+@@ -14,7 +14,7 @@ from __future__ import annotations
+ import asyncio
+ import sys
+ import uuid
+-from datetime import datetime, timezone
++from datetime import datetime, timedelta, timezone
+ from pathlib import Path
+ from types import SimpleNamespace
+ 
+@@ -30,6 +30,7 @@ for path in (ROOT / "backend", Path(__file__).resolve().parent):
+ 
+ from core import admin_action_claims as claims  # noqa: E402
+ from core import audit  # noqa: E402
++from idempotency_test_support import auto_keyed  # noqa: E402
+ from audit_test_support import FakeAuditColl  # noqa: E402
+ from test_admin_action_claims_p01e2 import _fault, _hdr, _ledger, _provider, _rows, _ticket  # noqa: E402
+ from test_admin_audit_p01e2 import _Flaky, _super_admin  # noqa: E402
+@@ -38,7 +39,9 @@ from test_admin_audit_p01e2 import _Flaky, _super_admin  # noqa: E402
+ @pytest.fixture
+ def actor(client, isolated_app_database):
+     uid, barn, headers = _super_admin(isolated_app_database)
+-    return SimpleNamespace(db=isolated_app_database, client=client, uid=uid, barn=barn, headers=headers)
++    # P01-E2 (R-487-D08): every mutating call names one operation; `raw` sends exactly what a test gives it
++    return SimpleNamespace(db=isolated_app_database, client=auto_keyed(client), raw=client, uid=uid, barn=barn,
++                           headers=headers)
+ 
+ 
+ def _customer(db, **over):
+@@ -115,7 +118,7 @@ def test_d02_a_later_request_settles_an_earlier_assignment_with_the_earlier_inpu
+     aid = first.json()["detail"]["action_id"]
+ 
+     second_uid, _, second_headers = _super_admin(isolated_app_database)
+-    second = client.put(url, headers=second_headers, json={"tier": "standard", "reason": "second operator"})
++    second = auto_keyed(client).put(url, headers=second_headers, json={"tier": "standard", "reason": "second operator"})
+     assert second.status_code == 200, second.text
+     ledger = {row["audit_action_id"]: row for row in _ledger(db, vet)}
+     assert len(ledger) == 2
+@@ -427,3 +430,99 @@ def test_d07_a_lost_domain_acknowledgement_on_an_alias_stays_held_and_reconciles
+     again = actor.client.post(path, headers=actor.headers, json=envelope)
+     assert again.status_code == 200 and again.json()["state"] == "completed"
+     assert len(_rows(db, "admin.portal.support.status_change.intent")) == 1
++
++
++# ---------------------------------------------------------------------------
++# D02 (narrowed): historical evidence comes from the original action, not later live state
++
++def test_d02_a_scheduled_barn_fee_settled_after_its_activation_keeps_its_own_as_of_ledger(actor, monkeypatch):
++    import routes.admin_billing_actions as billing
++    from core import barn_platform_fee as bf
++    db = actor.db
++    db.barns.update_one({"id": actor.barn}, {"$set": {"stripe_connect_account_id": "acct_d02b"}})
++    start = datetime.now(timezone.utc)
++    body = {"mode": "override", "bps": 50, "cap_cents": 1000, "reason": "d02 scheduled",
++            "effective_from": datetime.fromtimestamp(start.timestamp() + 1800, timezone.utc).isoformat()}
++    url = f"/api/admin/billing/barns/{actor.barn}/platform-fee"
++    _fault(monkeypatch, "barns", mode="after")
++    key = "d02b-" + uuid.uuid4().hex[:10]
++    first = actor.client.put(url, headers=_hdr(actor, key), json=body)
++    assert first.status_code == 503, first.text
++
++    class _Later(datetime):  # the billing module's clock moves past the activation
++        @classmethod
++        def now(cls, tz=None):
++            return datetime.now(tz) + timedelta(hours=1)
++    monkeypatch.setattr(billing, "datetime", _Later)
++    retry = actor.client.put(url, headers=_hdr(actor, key), json=body)
++    assert retry.status_code == 200 and retry.json()["reconciled"] is True, retry.text
++    entry = db.billing_actions.find_one({"action": "barn_platform_fee.assign", "barn_id": actor.barn})
++    default = bf.default_policy()
++    assert (entry["effective_bps"], entry["effective_cap_cents"], entry["scheduled"]) == \
++        (default["bps"], default["cap_cents"], True)
++    assert len(db.barns.find_one({"id": actor.barn}).get(bf.HISTORY_FIELD) or []) == 1
++
++
++def test_d02_a_rejection_settled_by_a_later_approval_records_its_own_after_state(actor, monkeypatch):
++    db = actor.db
++    target = _customer(db, role_status="pending_review")
++    _fault(monkeypatch, "users", mode="after")
++    key = "d02u-" + uuid.uuid4().hex[:10]
++    reject_url = f"/api/admin/portal/users/{target}/reject"
++    first = actor.client.post(reject_url, headers=_hdr(actor, key), json={"review_note": "a"})
++    assert first.status_code == 503
++    aid = first.json()["detail"]["action_id"]
++    approve = actor.client.post(f"/api/admin/portal/users/{target}/approve", headers=actor.headers, json={})
++    assert approve.status_code == 200, approve.text
++    retry = actor.client.post(reject_url, headers=_hdr(actor, key), json={"review_note": "a"})
++    assert retry.status_code == 200 and retry.json()["reconciled"] is True, retry.text
++    resolution = _rows(db, "admin.user.reject", action_id=aid, phase="resolution")
++    assert len(resolution) == 1
++    assert resolution[0]["metadata"]["after"]["role_status"] == "rejected"      # its own write
++    assert resolution[0]["metadata"]["observed_now"]["role_status"] == "active"  # the live record, named as such
++    outcome = _rows(db, "admin.user.approve", action_id=approve.json()["audit_action_id"])
++    assert outcome[-1]["metadata"]["after"]["role_status"] == "active"
++    assert db.users.find_one({"id": target})["role_status"] == "active"
++
++
++# ---------------------------------------------------------------------------
++# D06 (narrowed): the reset removes only records proven older than its start
++
++def _during_reset(monkeypatch, db, docs):
++    """Insert ``docs`` into horses while the reset runs, just before its horses delete."""
++    from motor.motor_asyncio import AsyncIOMotorCollection
++    original = AsyncIOMotorCollection.delete_many
++    state = {"armed": True}
++
++    async def patched(self, *args, **kwargs):
++        if state["armed"] and self.name == "horses":
++            state["armed"] = False
++            db.horses.insert_many([dict(d) for d in docs])
++        return await original(self, *args, **kwargs)
++    monkeypatch.setattr(AsyncIOMotorCollection, "delete_many", patched)
++
++
++def test_d06_records_created_while_the_reset_runs_survive_it_whatever_their_id(actor, monkeypatch):
++    import struct
++    import time
++    db = actor.db
++    monkeypatch.setenv("ALLOW_SEED_ROUTE", "true")
++    old = ObjectId.from_datetime(datetime.now(timezone.utc) - timedelta(minutes=5))
++    db.horses.insert_many([
++        {"_id": old, "id": "old"},
++        {"_id": "old-undated-string-id", "id": "old-undated"},
++        {"_id": "old-dated-string-id", "id": "old-dated", "created_at": "2026-01-01T00:00:00+00:00"},
++    ])
++    low_prefix = ObjectId(struct.pack(">I", int(time.time())) + bytes(8))  # this second, another process, sorts low
++    _during_reset(monkeypatch, db, [
++        {"_id": low_prefix, "id": "other-process", "created_at": datetime.now(timezone.utc).isoformat()},
++        {"id": "this-process"},
++        {"_id": "new-undated-string-id", "id": "new-undated"},
++    ])
++    r = actor.client.post("/api/seed", headers=actor.headers, json={"confirm": "SEED"})
++    assert r.status_code == 200, r.text
++    left = {h["id"] for h in db.horses.find({})}
++    assert {"other-process", "this-process", "new-undated"} <= left  # created during the reset: kept
++    assert "old" not in left and "old-dated" not in left               # proven older: removed
++    assert "old-undated" in left                                      # age unprovable: left, and counted
++    assert r.json()["records_left"] >= 4
+diff --git a/backend/tests/test_admin_action_claims_p01e2.py b/backend/tests/test_admin_action_claims_p01e2.py
+index 09be5bb1..10753b5c 100644
+--- a/backend/tests/test_admin_action_claims_p01e2.py
++++ b/backend/tests/test_admin_action_claims_p01e2.py
+@@ -32,13 +32,16 @@ for path in (ROOT / "backend", Path(__file__).resolve().parent):
+ 
+ from core import admin_action_claims as claims  # noqa: E402
+ from core import audit  # noqa: E402
++from idempotency_test_support import auto_keyed  # noqa: E402
+ from test_admin_audit_p01e2 import _Flaky, _super_admin  # noqa: E402
+ 
+ 
+ @pytest.fixture
+ def actor(client, isolated_app_database):
+     uid, barn, headers = _super_admin(isolated_app_database)
+-    return SimpleNamespace(db=isolated_app_database, client=client, uid=uid, barn=barn, headers=headers)
++    # P01-E2 (R-487-D08): every mutating call names one operation; `raw` sends exactly what a test gives it
++    return SimpleNamespace(db=isolated_app_database, client=auto_keyed(client), raw=client, uid=uid, barn=barn,
++                           headers=headers)
+ 
+ 
+ def _fault(monkeypatch, collection: str, *, mode: str, method: str = "update_one"):
+@@ -119,17 +122,35 @@ def test_ac1_lost_ack_note_is_confirmed_by_the_same_key_with_one_note_and_one_ac
+     assert "AC1-PRIVATE-NOTE" not in str(list(db[claims.COLLECTION].find({})))
+ 
+ 
+-def test_ac2_a_minted_key_is_returned_on_an_uncertain_answer_and_confirms_the_action(actor, monkeypatch):
++def test_ac2_a_request_without_a_key_is_refused_before_anything_happens(actor):
++    """R-487-D08: the identity must be the caller's before any effect, so a
++    request without Idempotency-Key is refused (428) with no claim, no audit
++    row and no note; losing that answer is harmless."""
+     db = actor.db
+     oid, url = _ticket(db)
+-    _fault(monkeypatch, "support_tickets", mode="after")
+-    first = actor.client.post(url, headers=actor.headers, json={"body": "minted"})
+-    assert first.status_code == 503
+-    key = first.json()["detail"]["idempotency_key"]
+-    assert key.startswith("srv_")
+-    retry = actor.client.post(url, headers=_hdr(actor, key), json={"body": "minted"})
+-    assert retry.status_code == 200 and retry.json()["reconciled"] is True
++    claims_before = db[claims.COLLECTION].count_documents({})
++    r = actor.raw.post(url, headers=actor.headers, json={"body": "no key"})
++    assert r.status_code == 428 and r.json()["detail"]["code"] == "admin_action_key_required", r.text
++    assert r.json()["detail"]["suggested_key"].startswith("key_")
++    assert _notes(db, oid) == [] and db[claims.COLLECTION].count_documents({}) == claims_before
++    assert not _rows(db, "admin.portal.support.add_note.intent")
++
++
++def test_ac2b_a_whole_lost_answer_is_recovered_by_the_callers_key_and_two_keys_are_two_notes(actor):
++    """R-487-D08: the caller made the key, so losing the whole first answer is
++    recovered by repeating it; different input under that key is refused; a
++    second intended note uses a second key."""
++    db = actor.db
++    oid, url = _ticket(db)
++    key = "ac2b-" + uuid.uuid4().hex[:12]
++    actor.raw.post(url, headers=_hdr(actor, key), json={"body": "once"})  # the answer is never read: lost
+     assert len(_notes(db, oid)) == 1
++    retry = actor.raw.post(url, headers=_hdr(actor, key), json={"body": "once"})
++    assert retry.status_code == 200 and retry.json()["replayed"] is True and len(_notes(db, oid)) == 1
++    changed = actor.raw.post(url, headers=_hdr(actor, key), json={"body": "different"})
++    assert changed.status_code == 409 and changed.json()["detail"]["code"] == "admin_action_mismatch"
++    second = actor.raw.post(url, headers=_hdr(actor, "ac2b-second-" + uuid.uuid4().hex[:8]), json={"body": "once"})
++    assert second.status_code == 200 and len(_notes(db, oid)) == 2
+ 
+ 
+ # ---------------------------------------------------------------------------
+@@ -297,7 +318,9 @@ def seedable(actor, monkeypatch):
+     monkeypatch.setenv("ALLOW_SEED_ROUTE", "true")
+     actor.db.audit_log.insert_one({"id": "pre-existing", "action": "earlier.history", "ts": "2026-01-01T00:00:00+00:00",
+                                    "metadata": {}})
+-    actor.db.horses.insert_one({"id": "seed-horse", "name": "Reset me"})
++    # R-487-D06: the reset removes records whose own age proves they predate it
++    actor.db.horses.insert_one({"_id": ObjectId.from_datetime(datetime.now(timezone.utc) - timedelta(minutes=5)),
++                                "id": "seed-horse", "name": "Reset me"})
+     return actor
+ 
+ 
+diff --git a/backend/tests/test_admin_audit_durability_p01e.py b/backend/tests/test_admin_audit_durability_p01e.py
+index e79166ab..9dc7d600 100644
+--- a/backend/tests/test_admin_audit_durability_p01e.py
++++ b/backend/tests/test_admin_audit_durability_p01e.py
+@@ -71,6 +71,7 @@ from typing import Any, Dict, List, Optional
+ import pytest
+ from fastapi import FastAPI, HTTPException
+ from fastapi.testclient import TestClient
++from idempotency_test_support import auto_keyed  # noqa: E402  (P01-E2 R-487-D08: one key per operation)
+ from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
+ 
+ os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
+@@ -190,7 +191,7 @@ def _app(db, user: Dict[str, Any], *, with_outside=True) -> TestClient:
+         app.include_router(admin_routes.build_router(db=db, get_current_user=get_current_user, track=track,
+                                                      run_seed=run_seed), prefix="/api")
+         app.include_router(care.build_router(db=db, get_current_user=get_current_user), prefix="/api")
+-    return TestClient(app, raise_server_exceptions=False)
++    return auto_keyed(TestClient(app, raise_server_exceptions=False))
+ 
+ 
+ class _FakeStripe:
+diff --git a/backend/tests/test_admin_audit_p01e2.py b/backend/tests/test_admin_audit_p01e2.py
+index ee16aa41..81404b10 100644
+--- a/backend/tests/test_admin_audit_p01e2.py
++++ b/backend/tests/test_admin_audit_p01e2.py
+@@ -27,6 +27,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
+     sys.path.insert(0, str(Path(__file__).resolve().parent))
+ 
+ from core import audit  # noqa: E402
++from idempotency_test_support import auto_keyed  # noqa: E402
+ from core import audit_policy as ap  # noqa: E402
+ from core.audit_route import ACCESS_ACTION  # noqa: E402
+ from privileged_session_support import establish_privileged_session  # noqa: E402
+@@ -114,7 +115,9 @@ def _url(template: str, uid: str, barn: str) -> str:
+ @pytest.fixture
+ def actor(client, isolated_app_database):
+     uid, barn, headers = _super_admin(isolated_app_database)
+-    return SimpleNamespace(db=isolated_app_database, client=client, uid=uid, barn=barn, headers=headers)
++    # P01-E2 (R-487-D08): every mutating call names one operation; `raw` sends exactly what a test gives it
++    return SimpleNamespace(db=isolated_app_database, client=auto_keyed(client), raw=client, uid=uid, barn=barn,
++                           headers=headers)
+ 
+ 
+ def _access_rows(db, template: str):
+@@ -264,7 +267,9 @@ def actions(actor, monkeypatch):
+     practice = "prac_" + uuid.uuid4().hex[:10]
+     db.provider_practices.insert_one({"id": practice, "name": "P01-E2 Practice", "legal_name": "P01-E2 Practice LLC",
+                                       "category": "veterinary"})
+-    db.horses.insert_one({"id": "p01e2-seed-horse", "barn_id": barn, "name": "Reset me"})
++    from datetime import datetime, timedelta, timezone
++    db.horses.insert_one({"_id": ObjectId.from_datetime(datetime.now(timezone.utc) - timedelta(minutes=5)),
++                          "id": "p01e2-seed-horse", "barn_id": barn, "name": "Reset me"})  # R-487-D06: proven older
+ 
+     class _Listing(list):
+         pass
+diff --git a/backend/tests/test_admin_portal_admin3.py b/backend/tests/test_admin_portal_admin3.py
+index a89b58b8..7d53c0f2 100644
+--- a/backend/tests/test_admin_portal_admin3.py
++++ b/backend/tests/test_admin_portal_admin3.py
+@@ -30,7 +30,8 @@ from datetime import datetime, timezone
+ import pytest
+ 
+ from privileged_session_support import establish_privileged_session  # noqa: E402  (P01-D)
+-import requests
++import requests  # noqa: F401
++from idempotency_test_support import keyed_requests as requests  # noqa: E402,F811  (P01-E2 R-487-D08)
+ from pymongo import MongoClient
+ from dotenv import load_dotenv
+ from _signup_fixtures import signup_fields  # noqa: E402
+diff --git a/backend/tests/test_admin_portal_admin4.py b/backend/tests/test_admin_portal_admin4.py
+index b5bd9089..9dd9cac3 100644
+--- a/backend/tests/test_admin_portal_admin4.py
++++ b/backend/tests/test_admin_portal_admin4.py
+@@ -35,7 +35,8 @@ from datetime import datetime, timezone
+ import pytest
+ 
+ from privileged_session_support import establish_privileged_session  # noqa: E402  (P01-D)
+-import requests
++import requests  # noqa: F401
++from idempotency_test_support import keyed_requests as requests  # noqa: E402,F811  (P01-E2 R-487-D08)
+ from pymongo import MongoClient
+ from dotenv import load_dotenv
+ from _signup_fixtures import signup_fields  # noqa: E402
+diff --git a/backend/tests/test_admin_portal_admin4b.py b/backend/tests/test_admin_portal_admin4b.py
+index 449e5477..34e19888 100644
+--- a/backend/tests/test_admin_portal_admin4b.py
++++ b/backend/tests/test_admin_portal_admin4b.py
+@@ -39,7 +39,8 @@ from typing import Any, Dict, Optional
+ import pytest
+ 
+ from privileged_session_support import establish_privileged_session  # noqa: E402  (P01-D)
+-import requests
++import requests  # noqa: F401
++from idempotency_test_support import keyed_requests as requests  # noqa: E402,F811  (P01-E2 R-487-D08)
+ from pymongo import MongoClient
+ from dotenv import load_dotenv
+ from _signup_fixtures import signup_fields  # noqa: E402
+diff --git a/backend/tests/test_admin_portal_admin6.py b/backend/tests/test_admin_portal_admin6.py
+index ea45fa5f..73d94bb2 100644
+--- a/backend/tests/test_admin_portal_admin6.py
++++ b/backend/tests/test_admin_portal_admin6.py
+@@ -27,7 +27,8 @@ from datetime import datetime, timezone, timedelta
+ import pytest
+ 
+ from privileged_session_support import establish_privileged_session  # noqa: E402  (P01-D)
+-import requests
++import requests  # noqa: F401
++from idempotency_test_support import keyed_requests as requests  # noqa: E402,F811  (P01-E2 R-487-D08)
+ from pymongo import MongoClient
+ from dotenv import load_dotenv
+ from _signup_fixtures import signup_fields  # noqa: E402
+diff --git a/backend/tests/test_admin_portal_admin7a.py b/backend/tests/test_admin_portal_admin7a.py
+index 5e2a2f4d..b0721358 100644
+--- a/backend/tests/test_admin_portal_admin7a.py
++++ b/backend/tests/test_admin_portal_admin7a.py
+@@ -21,7 +21,8 @@ import sys
+ import uuid
+ 
+ import pytest
+-import requests
++import requests  # noqa: F401
++from idempotency_test_support import keyed_requests as requests  # noqa: E402,F811  (P01-E2 R-487-D08)
+ from pymongo import MongoClient
+ from dotenv import load_dotenv
+ from _signup_fixtures import signup_fields  # noqa: E402
+diff --git a/backend/tests/test_barn_platform_fee.py b/backend/tests/test_barn_platform_fee.py
+index 976af431..e0d15891 100644
+--- a/backend/tests/test_barn_platform_fee.py
++++ b/backend/tests/test_barn_platform_fee.py
+@@ -27,6 +27,7 @@ from typing import Any, Dict, List
+ import pytest
+ from fastapi import FastAPI
+ from fastapi.testclient import TestClient
++from idempotency_test_support import auto_keyed  # noqa: E402  (P01-E2 R-487-D08: one key per operation)
+ from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
+ 
+ os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
+@@ -80,7 +81,7 @@ def _admin_client(user: Dict[str, Any], db: _DB):
+ 
+     app = FastAPI()
+     app.include_router(build_admin_router(db=db, get_current_user=get_current_user), prefix="/api")
+-    return TestClient(app)
++    return auto_keyed(TestClient(app))
+ 
+ 
+ def _memory_audit_store(monkeypatch):
+diff --git a/backend/tests/test_directive23_webhook_resolution.py b/backend/tests/test_directive23_webhook_resolution.py
+index 6dd3cbb4..4b0a628e 100644
+--- a/backend/tests/test_directive23_webhook_resolution.py
++++ b/backend/tests/test_directive23_webhook_resolution.py
+@@ -14,6 +14,7 @@ from bson import ObjectId
+ 
+ from fastapi import FastAPI
+ from fastapi.testclient import TestClient
++from idempotency_test_support import auto_keyed  # noqa: E402  (P01-E2 R-487-D08: one key per operation)
+ 
+ from routes.admin_billing_actions import build_router as build_admin_billing_actions_router
+ from routes.subscriptions_webhook_handlers import process_event
+@@ -156,7 +157,7 @@ def _admin_client(db: _FakeDB, user: dict) -> TestClient:
+         return dict(user)
+     app = FastAPI()
+     app.include_router(build_admin_billing_actions_router(db=db, get_current_user=get_current_user), prefix="/api")
+-    return TestClient(app)
++    return auto_keyed(TestClient(app))
+ 
+ 
+ def test_operator_resync_rewrites_a_wrongly_mapped_row_from_stripe(monkeypatch):
+diff --git a/backend/tests/test_privileged_session_p01d.py b/backend/tests/test_privileged_session_p01d.py
+index 1e0b499f..86c88065 100644
+--- a/backend/tests/test_privileged_session_p01d.py
++++ b/backend/tests/test_privileged_session_p01d.py
+@@ -86,6 +86,12 @@ from core.auth import create_token  # noqa: E402
+ from core.config import JWT_ALG, JWT_SECRET  # noqa: E402
+ from scripts import reset_platform_mfa as reset_script  # noqa: E402
+ from _signup_fixtures import signup_fields  # noqa: E402
++from idempotency_test_support import auto_keyed  # noqa: E402  (P01-E2 R-487-D08: one key per operation)
++
++
++@pytest.fixture
++def client(client):  # noqa: F811  (P01-E2 R-487-D08: this suite's canonical calls each name one operation)
++    return auto_keyed(client)
+ 
+ SECRET_PWD = "securepass1"
+ 
+diff --git a/backend/tests/test_provider_fee_tier_assignment.py b/backend/tests/test_provider_fee_tier_assignment.py
+index eb05f23d..f34993b2 100644
+--- a/backend/tests/test_provider_fee_tier_assignment.py
++++ b/backend/tests/test_provider_fee_tier_assignment.py
+@@ -35,6 +35,7 @@ from typing import Any, Dict, List
+ import pytest
+ from fastapi import FastAPI, HTTPException
+ from fastapi.testclient import TestClient
++from idempotency_test_support import auto_keyed  # noqa: E402  (P01-E2 R-487-D08: one key per operation)
+ from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
+ 
+ os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
+@@ -113,7 +114,7 @@ def _client(user: Dict[str, Any], db: _FakeDB):
+ 
+     app = FastAPI()
+     app.include_router(build_admin_router(db=db, get_current_user=get_current_user), prefix="/api")
+-    return TestClient(app)
++    return auto_keyed(TestClient(app))
+ 
+ 
+ def _billing_admin(**over):
+diff --git a/backend/tests/test_provider_kyc_eligibility.py b/backend/tests/test_provider_kyc_eligibility.py
+index a046d07b..635a03ff 100644
+--- a/backend/tests/test_provider_kyc_eligibility.py
++++ b/backend/tests/test_provider_kyc_eligibility.py
+@@ -31,6 +31,7 @@ from typing import Any, Dict, List, Optional
+ import pytest
+ from fastapi import FastAPI
+ from fastapi.testclient import TestClient
++from idempotency_test_support import auto_keyed  # noqa: E402  (P01-E2 R-487-D08: one key per operation)
+ from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
+ 
+ os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
+@@ -236,7 +237,7 @@ def _client(router_builder, user, db: _DB) -> TestClient:
+ 
+     app = FastAPI()
+     app.include_router(router_builder(db=db, get_current_user=get_current_user), prefix="/api")
+-    return TestClient(app)
++    return auto_keyed(TestClient(app))
+ 
+ 
+ def _webhook_client(db: _DB) -> TestClient:
+diff --git a/backend/tests/test_recovery_disposition.py b/backend/tests/test_recovery_disposition.py
+index 8cba015e..42043b9c 100644
+--- a/backend/tests/test_recovery_disposition.py
++++ b/backend/tests/test_recovery_disposition.py
+@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
+ import pytest
+ from fastapi import FastAPI
+ from fastapi.testclient import TestClient
++from idempotency_test_support import auto_keyed  # noqa: E402  (P01-E2 R-487-D08: one key per operation)
+ 
+ from core import input_recovery as recovery
+ from core import recovery_disposition as disposition
+@@ -98,7 +99,7 @@ def test_inventory_is_read_only_content_free_and_founder_only():
+     assert before == db.private_input_recovery.rows
+     actor = {"id": "operator", "role": "admin", "barn_id": "barn", "_privileged_session": proven_verdict()}  # P01-D
+     app = FastAPI(); app.include_router(build_router(db=db, get_current_user=lambda: actor), prefix='/api')
+-    api = TestClient(app)
++    api = auto_keyed(TestClient(app))
+     for role in [None, 'platform_admin', 'support_admin', 'read_only_auditor']:
+         actor['platform_role'] = role
+         assert api.get('/api/admin/retention/recovery/inventory').status_code == 403
+@@ -180,7 +181,7 @@ def test_rewrap_apply_outcome_keeps_the_real_services_counters_and_nothing_else(
+     actor = {"id": "operator", "role": "admin", "barn_id": "barn", "platform_role": "super_admin",
+              "_privileged_session": proven_verdict()}
+     app = FastAPI(); app.include_router(build_router(db=db, get_current_user=lambda: actor), prefix='/api')
+-    r = TestClient(app).post('/api/admin/retention/recovery/rewrap', json={'apply': True})
++    r = auto_keyed(TestClient(app)).post('/api/admin/retention/recovery/rewrap', json={'apply': True})
+     assert r.status_code == 200, r.text
+     assert r.json()['counts'] == {'already_current': 1} and r.json()['audit_outcome'] == 'success'
+     outcome = [row for row in _acknowledging_audit_store.rows if row['action'] == 'admin.retention.recovery.rewrap']
+diff --git a/backend/tests/test_security_patch_2e.py b/backend/tests/test_security_patch_2e.py
+index 4bc4ea2d..7984631a 100644
+--- a/backend/tests/test_security_patch_2e.py
++++ b/backend/tests/test_security_patch_2e.py
+@@ -16,7 +16,8 @@ import time
+ import asyncio
+ 
+ import pytest
+-import requests
++import requests  # noqa: F401
++from idempotency_test_support import keyed_requests as requests  # noqa: E402,F811  (P01-E2 R-487-D08)
+ 
+ from fastapi import HTTPException
+ from fastapi.security import HTTPAuthorizationCredentials

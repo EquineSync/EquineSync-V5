@@ -1,0 +1,200 @@
+{
+  "seed_same_second_other_process": {
+    "captured_delete": {
+      "$or": [
+        {
+          "_id": {
+            "$lte": "6adb4c40ffffffffff000001"
+          }
+        },
+        {
+          "_id": {
+            "$not": {
+              "$type": "objectId"
+            }
+          },
+          "created_at": {
+            "$lt": "2026-10-23T12:00:00.100000+00:00"
+          }
+        },
+        {
+          "_id": {
+            "$not": {
+              "$type": "objectId"
+            }
+          },
+          "created_at": {
+            "$exists": false
+          }
+        }
+      ]
+    },
+    "old_id": "6adb4c40ffffffffff000001",
+    "new_id": "6adb4c400101010101000002",
+    "new_sorts_before_old": true,
+    "surviving_horses": []
+  },
+  "seed_row_born_during_generation_scan": {
+    "started": "2026-10-23T12:00:00.100000+00:00",
+    "created_at": "2026-10-23T12:00:01+00:00",
+    "surviving_owners": []
+  },
+  "seed_new_non_objectid_without_created_at": {
+    "captured_delete": {
+      "$or": [
+        {
+          "_id": {
+            "$not": {
+              "$type": "objectId"
+            }
+          },
+          "created_at": {
+            "$lt": "2026-10-23T12:00:00.100000+00:00"
+          }
+        },
+        {
+          "_id": {
+            "$not": {
+              "$type": "objectId"
+            }
+          },
+          "created_at": {
+            "$exists": false
+          }
+        }
+      ]
+    },
+    "surviving_horses": []
+  },
+  "old_rejection_resolution_after_is_later_approval": {
+    "first": {
+      "status": 503,
+      "body": {
+        "detail": {
+          "code": "admin_action_uncertain",
+          "message": "This action may have been applied; its confirmation was lost. Repeat it with the same Idempotency-Key to confirm it. It will not be applied twice.",
+          "action_id": "a01010893b8b4932a7fca9d6ccc0ec80",
+          "idempotency_key": "reject-action",
+          "audit_outcome": "uncertain"
+        }
+      }
+    },
+    "later_approve": {
+      "status": 200,
+      "body": {
+        "id": "audit-after-target",
+        "role": "horse_owner",
+        "role_status": "active",
+        "account_status": "active",
+        "review_note": "first rejection",
+        "review_decided_at": "2026-10-24T04:59:54.661358+00:00",
+        "review_decided_by": "founder-synthetic",
+        "audit_action_id": "38b00f62051b46d1bf149861e54c8273",
+        "audit_intent_recorded": true,
+        "audit_outcome": "success",
+        "audit_outcome_recorded": true,
+        "idempotency_key": "approve-action"
+      }
+    },
+    "reconcile": {
+      "status": 200,
+      "body": {
+        "id": "audit-after-target",
+        "role": "horse_owner",
+        "role_status": "active",
+        "account_status": "active",
+        "review_note": "first rejection",
+        "review_decided_at": "2026-10-24T04:59:54.661358+00:00",
+        "review_decided_by": "founder-synthetic",
+        "audit_action_id": "a01010893b8b4932a7fca9d6ccc0ec80",
+        "audit_intent_recorded": true,
+        "audit_outcome": "success",
+        "audit_outcome_recorded": true,
+        "reconciled": true,
+        "idempotency_key": "reject-action"
+      }
+    },
+    "resolution": {
+      "id": "af8cf1e0-32f6-460a-b418-cee1d63f6ad0",
+      "ts": "2026-10-24T04:59:54.662901+00:00",
+      "barn_id": "primary",
+      "actor_user_id": "founder-synthetic",
+      "actor_email": "founder@example.invalid",
+      "actor_role": "admin",
+      "action": "admin.user.reject",
+      "resource_type": "user",
+      "resource_id": "audit-after-target",
+      "outcome": "success",
+      "status_code": 200,
+      "ip": "testclient",
+      "user_agent": "testclient",
+      "metadata": {
+        "before": {
+          "role_status": "pending",
+          "account_status": "active"
+        },
+        "after": {
+          "role_status": "active",
+          "account_status": "active"
+        },
+        "note_present": true,
+        "target_email_masked": "\u2026",
+        "claim_id": "ed38a13d35749f77b863f816ce3b5cfd80d33798e24ad0a0d1d621e9f1b7621e",
+        "initiated_by": "founder-synthetic",
+        "resolved_by": "founder-synthetic",
+        "action_id": "a01010893b8b4932a7fca9d6ccc0ec80",
+        "phase": "resolution",
+        "reconciled": true
+      },
+      "_id": "a01010893b8b4932a7fca9d6ccc0ec80:resolution"
+    }
+  },
+  "suspend_wallclock_cutoff_and_legacy_schema": {
+    "suspend": {
+      "status": 200,
+      "body": {
+        "id": "suspend-cutoff",
+        "role": "horse_owner",
+        "role_status": "active",
+        "account_status": "suspended",
+        "suspended_at": "2026-10-24T04:59:54.665717+00:00",
+        "audit_action_id": "c765915a76274112b28a7f1acf737c45",
+        "audit_intent_recorded": true,
+        "audit_outcome": "success",
+        "audit_outcome_recorded": true,
+        "idempotency_key": "clock-suspend"
+      }
+    },
+    "reactivate": {
+      "status": 200,
+      "body": {
+        "id": "suspend-cutoff",
+        "role": "horse_owner",
+        "role_status": "active",
+        "account_status": "active",
+        "suspended_at": "2026-10-24T04:59:54.665717+00:00",
+        "reactivated_at": "2026-10-24T04:59:54.667508+00:00",
+        "audit_action_id": "c0192eeb5d794ff4b31cc95112b7e9de",
+        "audit_intent_recorded": true,
+        "audit_outcome": "success",
+        "audit_outcome_recorded": true,
+        "idempotency_key": "clock-reactivate"
+      }
+    },
+    "cutoff": "2026-10-24T04:59:54.665717+00:00",
+    "old_refresh": {
+      "created_at": "2026-10-24T04:59:54.665081+00:00",
+      "revoked": false,
+      "revoked_at": "2026-10-24T04:59:54.666122+00:00",
+      "revoked_reason": "admin.user.suspend"
+    },
+    "during_refresh": {
+      "created_at": "2026-10-24T04:59:54.666044+00:00",
+      "revoked": false,
+      "revoked_at": null,
+      "revoked_reason": null
+    },
+    "old_proof_accepted_after_reactivation": true,
+    "during_proof_accepted_after_reactivation": true
+  }
+}

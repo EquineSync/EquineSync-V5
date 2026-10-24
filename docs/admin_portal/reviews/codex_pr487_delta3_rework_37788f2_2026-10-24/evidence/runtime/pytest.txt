@@ -1,0 +1,32 @@
+...............................................                          [100%]
+=============================== warnings summary ===============================
+backend/tests/test_admin_action_claims_p01e2.py::test_ac1_lost_ack_note_is_confirmed_by_the_same_key_with_one_note_and_one_action_id
+  /private/tmp/equinesync-pr487-37788f2/source/backend/core/lifespan.py:163: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+backend/tests/test_admin_action_claims_p01e2.py::test_ac1_lost_ack_note_is_confirmed_by_the_same_key_with_one_note_and_one_action_id
+backend/tests/test_admin_action_claims_p01e2.py::test_ac1_lost_ack_note_is_confirmed_by_the_same_key_with_one_note_and_one_action_id
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/applications.py:4495: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    return self.router.on_event(event_type)
+
+backend/tests/test_admin_action_claims_p01e2.py::test_ac1_lost_ack_note_is_confirmed_by_the_same_key_with_one_note_and_one_action_id
+  /private/tmp/equinesync-pr487-37788f2/source/backend/core/lifespan.py:841: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("shutdown")
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+47 passed, 4 warnings in 39.05s
