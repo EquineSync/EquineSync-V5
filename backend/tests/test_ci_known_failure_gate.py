@@ -8,10 +8,10 @@ import contextlib
 import importlib.util
 import io
 import json
-import os
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 import xml.etree.ElementTree as ET
@@ -280,7 +280,7 @@ class KnownFailureGateTests(unittest.TestCase):
                    "--pytest-output", str(self.root / "pytest-output.txt"),
                    "--pytest-exit-code-file", str(self.root / "exit.txt"),
                    "--summary-output", str(self.root / "summary.md")]
-        with mock.patch.dict(os.environ, {}, clear=True), contextlib.redirect_stdout(io.StringIO()):
+        with mock.patch.object(gate, "os", SimpleNamespace(environ={})), contextlib.redirect_stdout(io.StringIO()):
             code = gate.main(command)
         return code, (self.root / "summary.md").read_text()
 
