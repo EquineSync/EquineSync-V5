@@ -17,7 +17,9 @@ beforeEach(() => {
 const fill = () => { fireEvent.change(screen.getByPlaceholderText("Subject"), { target: { value: "Current care" } }); fireEvent.change(screen.getByPlaceholderText("Message…"), { target: { value: "Retained message" } }); };
 test("ordinary composer explicitly sends only after selected current contacts are reviewed", async () => {
   render(<Messaging />); fill(); await screen.findByRole("option", { name: "Juniper" });
-  fireEvent.change(screen.getByLabelText("Horse care context"), { target: { value: "horse" } });
+  await act(async () => {
+    fireEvent.change(screen.getByLabelText("Horse care context"), { target: { value: "horse" } });
+  });
   fireEvent.click(await screen.findByLabelText(/Alex Owner/));
   expect(api.post).not.toHaveBeenCalled();
   fireEvent.click(screen.getByTestId("message-send"));
