@@ -32,6 +32,135 @@ class ManualPaymentNotApplied(Exception):
         self.proof = proof
 
 
+
+class CommandEvidenceUnavailable(Exception):
+    """Server-only unknown evidence. Never absence or permission to retry."""
+
+
+class CommandNotApplied(Exception):
+    """Server-only, detached confirmed-seal assertion; always re-read by owner."""
+    def __init__(self, witness):
+        super().__init__("command not applied")
+        self._witness_json = json.dumps(_not_applied_witness(witness), sort_keys=True, allow_nan=False)
+
+    @property
+    def witness(self):
+        return json.loads(self._witness_json)
+
+
+_NOT_APPLIED_CODE = "command_not_applied"
+_NOT_APPLIED_SCHEMA = "admin_action_not_applied/v1"
+_NOT_APPLIED_MESSAGE = "Nothing was saved by this action. Submit it again."
+_NOT_APPLIED_PROOF_FIELDS = ("schema", "claim_id", "action_id", "reason", "sealed_at")
+
+
+def _evidence_unavailable():
+    raise CommandEvidenceUnavailable("Command evidence could not be confirmed")
+
+
+def _evidence_copy(value, limit=8192):
+    try:
+        _bounded_json(value, limit)
+        # Keep stored embedded-document field order for exact Mongo CAS.
+        return json.loads(json.dumps(value, allow_nan=False))
+    except Exception as error:
+        raise CommandEvidenceUnavailable("Command evidence could not be confirmed") from error
+
+
+def _evidence_string(value, maximum, *, minimum=1, nonblank=False):
+    if (type(value) is not str or not minimum <= len(value) <= maximum
+            or (nonblank and not value.strip())):
+        _evidence_unavailable()
+
+
+def _evidence_hash(value):
+    _evidence_string(value,64,minimum=64)
+    if any(c not in "0123456789abcdef" for c in value):
+        _evidence_unavailable()
+
+
+def _evidence_instant(value):
+    _evidence_string(value,64)
+    try:
+        instant = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if instant.tzinfo is None or instant.utcoffset() is None:
+            _evidence_unavailable()
+    except (ValueError, OverflowError) as error:
+        raise CommandEvidenceUnavailable("Command timestamp unavailable") from error
+
+
+def _not_applied_editor_binding(row):
+    try:
+        binding = {"receipt_id": row["_id"], "editor_fingerprint": row["fingerprint"],
+                   **{k: row[k] for k in ("request_id", "adapter", "action", "actor_id", "barn_id", "context", "base_version")}}
+        binding = _evidence_copy(binding)
+        _evidence_hash(binding["receipt_id"]); _evidence_hash(binding["editor_fingerprint"])
+        _evidence_string(binding["request_id"],128,minimum=6)
+        if any(c not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-" for c in binding["request_id"]):
+            _evidence_unavailable()
+        for k in ("adapter", "action"):
+            _evidence_string(binding[k],128,nonblank=True)
+        for k in ("actor_id", "barn_id"):
+            _evidence_string(binding[k],256,nonblank=True)
+        _evidence_string(binding["base_version"],256)
+        context = binding["context"]
+        if type(context) is not dict or set(context) != {"adapter", "subject_id", "record_id", "source_version"}:
+            _evidence_unavailable()
+        if context["adapter"] != binding["adapter"]:
+            _evidence_unavailable()
+        for k in ("subject_id", "record_id"):
+            if context[k] is not None: _evidence_string(context[k],256,minimum=0)
+        _evidence_string(context["source_version"],128)
+        key = {k:row[k] for k in ("_id", "actor_id", "barn_id", "adapter", "action", "request_id")}
+        _operation_scope(key,binding["editor_fingerprint"],context,binding["base_version"])
+        return binding
+    except Exception as error:
+        raise CommandEvidenceUnavailable("Stored command association unavailable") from error
+
+
+def _not_applied_witness(value, row=None):
+    value = _evidence_copy(value)
+    editor = {"receipt_id", "request_id", "adapter", "action", "actor_id", "barn_id", "editor_fingerprint", "context", "base_version"}
+    canonical = {"schema", "claim_id", "action_id", "canonical_action", "resource_type", "resource_id", "canonical_fingerprint", "proof_key", "reason", "sealed_at"}
+    if type(value) is not dict or set(value) != editor | canonical:
+        _evidence_unavailable()
+    synthetic = {"_id":value["receipt_id"],"fingerprint":value["editor_fingerprint"],
+                 **{k:value[k] for k in editor-{"receipt_id","editor_fingerprint"}}}
+    own = _not_applied_editor_binding(synthetic)
+    if row is not None and own != _not_applied_editor_binding(row):
+        _evidence_unavailable()
+    if value["schema"] != _NOT_APPLIED_SCHEMA or value["reason"] != "intent_refused":
+        _evidence_unavailable()
+    _evidence_hash(value["canonical_fingerprint"]); _evidence_hash(value["proof_key"])
+    if value["proof_key"] != value["receipt_id"]: _evidence_unavailable()
+    for k in ("claim_id", "action_id"):_evidence_string(value[k],256,nonblank=True)
+    for k in ("canonical_action", "resource_type"):_evidence_string(value[k],128,nonblank=True)
+    if value["resource_id"] is not None:_evidence_string(value["resource_id"],256,nonblank=True)
+    _evidence_instant(value["sealed_at"])
+    return value
+
+
+def _not_applied_proof(witness):
+    return _evidence_copy({k:witness[k] for k in _NOT_APPLIED_PROOF_FIELDS},2048)
+
+
+def _not_applied_rejection(row):
+    _not_applied_editor_binding(row)
+    proof = _evidence_copy(row.get("no_effect_proof"),2048)
+    if (row.get("state") != "rejected" or row.get("rejection_code") != _NOT_APPLIED_CODE
+            or row.get("retry_with_new_request") is not True
+            or type(proof) is not dict or set(proof) != set(_NOT_APPLIED_PROOF_FIELDS)
+            or proof["schema"] != _NOT_APPLIED_SCHEMA or proof["reason"] != "intent_refused"):
+        _evidence_unavailable()
+    for k in ("claim_id","action_id"):_evidence_string(proof[k],256,nonblank=True)
+    _evidence_instant(proof["sealed_at"]); _evidence_instant(row.get("rejected_at"))
+    return proof
+
+
+def _command_integrity_hold():
+    return HTTPException(409, {"code":"editor_receipt_pending", "reason":"integrity_review",
+        "message":"The action's evidence needs review. Keep this input held; do not repeat the action."})
+
 def version(value):
     if value is None:
         return "new"
@@ -58,10 +187,14 @@ def identity(user, adapter, action, request_id):
     return {"_id": version(values), **values}
 
 
-def receipt_view(row):
+def receipt_view(row, *, not_applied_validated=False):
     out = {key: row[key] for key in ("state", "request_id", "adapter", "action")}
     if row["state"] == "completed":
         out["result"] = row["result"]
+    elif not_applied_validated and row["state"] == "rejected" and row.get("rejection_code") == _NOT_APPLIED_CODE:
+        _not_applied_rejection(row)
+        out.update(rejection_code=_NOT_APPLIED_CODE, retry_with_new_request=True,
+                   message=_NOT_APPLIED_MESSAGE)
     elif row["state"] == "rejected" and row.get("rejection_code") == NO_EFFECT_CODE:
         out.update(rejection_code=NO_EFFECT_CODE, requires_source_review=True,
                    message="This payment was not recorded by this action. Review the current saved information before trying again.")
@@ -688,7 +821,7 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
                             authorize, execute, preflight=None,
                             project_result=default_projection, reconcile=None,
                             data_fields=None, dependencies=None, protected_receipt_handler=None,
-                            receipt_handler=None):
+                            receipt_handler=None, not_applied=None):
     """A reconciliation callback may read durable proof, never rerun effects.
 
     authorize(db,user,context); preflight(parsed,user,context,base_version);
@@ -712,6 +845,9 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
     New execute callbacks obtain the exact scope with command_operation(request).
     Consumer schema, authority and transport admission remain separately owned.
     """
+    if not_applied is not None and (not callable(not_applied) or not callable(reconcile)
+            or protected_receipt_handler is not None or receipt_handler is not None):
+        raise ValueError("No-effect receipts require strict read-only observers and cannot mix receipt protocols.")
     if receipt_handler is not None:
         if dependencies or getattr(router, "dependencies", None):
             raise ValueError("Domain receipt mutation gates belong in authorize, not route dependencies.")
@@ -744,8 +880,97 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
             action='invoice.editor_' + outcome, user=user, outcome=outcome,
             metadata={'request_id':request_id, 'adapter':adapter, 'action':action})
 
+    def matching_effect_result(expected, actual):
+        # Preserve the existing single audit-acknowledgement enrichment only;
+        # an unrelated completed winner cannot replace this observed effect.
+        same = lambda left,right: json.dumps(left,sort_keys=True,allow_nan=False) == json.dumps(right,sort_keys=True,allow_nan=False)
+        if same(expected,actual): return True
+        identity = expected.get("audit_action_id")
+        if not identity or actual.get("audit_action_id") != identity: return False
+        if ("audit_outcome_recorded" not in expected or "audit_outcome_recorded" not in actual
+                or (expected["audit_outcome_recorded"] is not None and actual["audit_outcome_recorded"] is not None)):
+            return False
+        return same({k:v for k,v in expected.items() if k not in AUDIT_RECEIPT_FIELDS},
+                    {k:v for k,v in actual.items() if k not in AUDIT_RECEIPT_FIELDS})
+
+    async def observe_not_applied(row, user, fresh=None):
+        try:
+            _not_applied_editor_binding(row)
+            proof = await reconcile(user, _evidence_copy(row["context"]), _evidence_copy(row,65536))
+            positive = None
+            if proof is not None:
+                if type(proof) is not dict or proof.get("state") != "completed":
+                    _evidence_unavailable()
+                positive = validate_projection(_evidence_copy(proof.get("result"),16384))
+            stored = validate_projection(_evidence_copy(row["result"],16384)) if row["state"] == "completed" else None
+            candidate = fresh if fresh is not None else stored
+            if candidate is not None:
+                candidate = validate_projection(_evidence_copy(candidate,16384))
+                if positive is not None and not matching_effect_result(positive,candidate): raise _held()
+                if stored is not None and not matching_effect_result(candidate,stored): raise _held()
+                positive = candidate
+            witness = await not_applied(db, user, _evidence_copy(row,65536))
+            if witness is not None: witness = _not_applied_witness(witness,row)
+        except Exception as error:
+            # Callback exceptions are untrusted evidence, not public envelopes.
+            raise _held() from error
+        if positive is not None and witness is not None: raise _command_integrity_hold()
+        return positive, witness
+
+    async def recover_not_applied(row, user, *, fresh=None, asserted=None):
+        try:
+            row = _evidence_copy(row,65536)
+            expected = _not_applied_editor_binding(row)
+            if row["state"] not in {"pending","completed","rejected"}: raise _held()
+            if row["state"] == "rejected" and row.get("rejection_code") != _NOT_APPLIED_CODE:
+                return row
+            positive, witness = await observe_not_applied(row,user,fresh)
+            if asserted is not None and (witness is None or _not_applied_witness(asserted,row) != witness):
+                raise _held()
+            if row["state"] == "completed": return row
+            if row["state"] == "rejected":
+                stored = _not_applied_rejection(row)
+                if positive is not None: raise _command_integrity_hold()
+                if witness is None or stored != _not_applied_proof(witness): raise _held()
+                return row
+            if positive is None and witness is None: return row
+            fields = ("_id","actor_id","barn_id","request_id","adapter","action","fingerprint","context","base_version")
+            scope = {k:row[k] for k in fields}
+            query = {**scope,"state":"pending","$expr":{"$and":[
+                {"$eq":[{"$type":"$"+k},"object" if k=="context" else "string"]} for k in (*fields,"state")]}}
+            if witness is not None:
+                update = {"state":"rejected","rejection_code":_NOT_APPLIED_CODE,
+                    "retry_with_new_request":True,"no_effect_proof":_not_applied_proof(witness),
+                    "rejected_at":datetime.now(timezone.utc).isoformat()}
+            else:
+                update = {"state":"completed","result":positive,
+                    "completed_at":datetime.now(timezone.utc).isoformat(),"reconciled_from_domain_proof":fresh is None}
+            try:
+                await db[COLLECTION].update_one(query,{"$set":update})
+            except Exception:
+                # It may have landed. Only exact readback can expose a terminal result.
+                pass
+            saved = await db[COLLECTION].find_one({"_id":row["_id"]})
+            if saved is None or _not_applied_editor_binding(saved) != expected: raise _held()
+            if witness is not None:
+                if saved.get("state") == "completed": raise _command_integrity_hold()
+                if _not_applied_rejection(saved) != update["no_effect_proof"]: raise _held()
+            elif saved.get("state") == "rejected" and saved.get("rejection_code") == _NOT_APPLIED_CODE:
+                raise _command_integrity_hold()
+            elif saved.get("state") != "completed": raise _held()
+            # Recheck the opposite evidence before terminal publication, including races.
+            _, confirmed = await observe_not_applied(saved,user,positive)
+            if witness is not None and confirmed != witness: raise _held()
+            return saved
+        except HTTPException:
+            raise
+        except Exception as error:
+            raise _held() from error
+
     async def recover(row, user):
-        if row["state"] == "pending" and reconcile:
+        if not_applied is not None:
+            row = await recover_not_applied(row,user)
+        if not_applied is None and row["state"] == "pending" and reconcile:
             proof = await reconcile(user, row["context"], row)
             if proof and proof.get("state") == "completed":
                 result = validate_projection(proof.get("result"))
@@ -755,6 +980,8 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
         # (the store could not be read, or the outcome row was not yet visible) is
         # re-read by its exact id, never coerced; only a found row settles it, an absent
         # row leaves it unknown and re-readable. The domain effect is unchanged.
+        checked_binding = _not_applied_editor_binding(row) if not_applied is not None else None
+        checked_result = _evidence_copy(row["result"],16384) if not_applied is not None and row["state"] == "completed" else None
         saved = (row or {}).get("result") or {}
         if row and row.get("state") == "completed" and "audit_outcome_recorded" in saved and saved.get("audit_outcome_recorded") is None and saved.get("audit_action_id"):
             from core import audit as _audit
@@ -763,7 +990,12 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
                 result = {**saved, **fresh}
                 await db[COLLECTION].update_one({"_id": row["_id"], "state": "completed"}, {"$set": {"result": result}})
                 row = await db[COLLECTION].find_one({"_id": row["_id"]})
-        return receipt_view(row)
+        if not_applied is not None:
+            try:
+                if _not_applied_editor_binding(row) != checked_binding: raise _held()
+            except CommandEvidenceUnavailable as error: raise _held() from error
+            row = await recover_not_applied(row,user,fresh=checked_result)
+        return receipt_view(row,not_applied_validated=not_applied is not None)
 
     async def receipt(request_id: str, response: Response, user=Depends(get_current_user)):
         response.headers["Cache-Control"] = "no-store"
@@ -821,6 +1053,11 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
         # rerun; all other post-claim failures (including HTTP409) stay unknown.
         try:
             result = await execute(parsed, request, user, context, body.base_version, body.request_id)
+        except CommandNotApplied as error:
+            if not_applied is None: raise _held() from error
+            saved = await recover_not_applied(row,user,asserted=error.witness)
+            if saved.get("state") != "rejected": raise _held()
+            return receipt_view(saved,not_applied_validated=True)
         except LessonCompletionNotApplied as error:
             if protected_receipt_handler is not None:
                 raise _held() from error
@@ -866,8 +1103,11 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
             return await _fresh_protected_result(db, receipt_key=key, fingerprint=fingerprint,
                                                 context=context, base_version=body.base_version, result=projected)
         safe = validate_projection(project_result(result))
-        await db[COLLECTION].update_one({"_id": row["_id"], "state": "pending"}, {"$set": {"state": "completed", "result": safe, "completed_at": datetime.now(timezone.utc).isoformat()}})
-        saved = await db[COLLECTION].find_one(key)
+        if not_applied is not None:
+            saved = await recover_not_applied(row,user,fresh=safe)
+        else:
+            await db[COLLECTION].update_one({"_id": row["_id"], "state": "pending"}, {"$set": {"state": "completed", "result": safe, "completed_at": datetime.now(timezone.utc).isoformat()}})
+            saved = await db[COLLECTION].find_one(key)
         if not saved or saved.get("state") != "completed":
             raise HTTPException(409, {"code": "editor_receipt_pending", "message": "The acknowledgement is still pending. Do not repeat this action."})
         # R-420-D11: a concurrent receipt read may have completed this receipt from the
@@ -883,6 +1123,11 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
                 {"_id": saved["_id"], "state": "completed", "result.audit_action_id": safe["audit_action_id"], "result.audit_outcome_recorded": None},
                 {"$set": {"result.audit_outcome": safe.get("audit_outcome"), "result.audit_outcome_recorded": safe["audit_outcome_recorded"]}})
             saved = await db[COLLECTION].find_one(key) or saved
+        if not_applied is not None:
+            try:
+                if _not_applied_editor_binding(saved) != _not_applied_editor_binding(row): raise _held()
+            except CommandEvidenceUnavailable as error: raise _held() from error
+            await observe_not_applied(saved,user,safe)
         return receipt_view(saved)
 
     prefix = "/editor-commands/" + adapter + "/" + action
