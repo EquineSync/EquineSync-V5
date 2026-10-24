@@ -441,15 +441,17 @@ async def ensure_principal_identity_index(db):
 
 
 def _principal_transaction(db, session):
+    from bson.int64 import Int64
+
     client = getattr(db, "client", None)
     if (session is None or client is None or getattr(session, "client", None) is not client
             or getattr(session, "in_transaction", None) is not True):
         raise PrincipalStorageUnavailable("principal_session_mismatch")
     native = getattr(session, "delegate", session)
     number = getattr(getattr(native, "_server_session", None), "transaction_id", None)
-    if type(number) is not int or number < 0:
+    if (type(number) is not int and type(number) is not Int64) or number < 0:
         raise PrincipalStorageUnavailable("principal_driver_unbound")
-    return number
+    return int(number)
 
 
 def _principal_attempt(db, session, *, memberships=False):
