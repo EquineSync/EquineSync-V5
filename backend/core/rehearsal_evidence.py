@@ -6,9 +6,12 @@ configuration; this module holds the pass criteria as code and renders the
 evidence record, so a rehearsal is judged the same way every time and the
 record is written by the same tool that judged it.
 
-Everything here is read-only against the API: two health probes, and an
-optional login followed by ``/auth/me`` for the UAT-account check. No token,
-password, or connection string is ever written to the record.
+The collector requests one readiness response and optionally a login followed
+by ``/auth/me`` for the UAT-account check. The CLI uses GET for readiness/me
+and POST for login. Readiness can make a server-side provider lookup when
+configured; login can have authentication/session effects. These actions need
+the run's explicit effect admission and are not a universally read-only probe.
+No token, password, or connection string is written to the evidence record.
 """
 from __future__ import annotations
 
@@ -176,8 +179,9 @@ Fetch = Callable[[str, Optional[Dict[str, Any]]], tuple]
 def collect(fetch: Fetch, *, api_base_url: str, uat_email: Optional[str] = None,
             uat_password: Optional[str] = None) -> Dict[str, Any]:
     """Run the probes through ``fetch(url, json_body) -> (status, body)``.
-    The login body is built here and never returned; only the /auth/me
-    projection is kept."""
+    Readiness and optional login/me requests can have server-side effects;
+    their admission is the caller's responsibility. The login body is built
+    here and never returned; only the /auth/me projection is kept."""
     base = api_base_url.rstrip("/")
     status, body = fetch(f"{base}/api/health/ready", None)
     ready = evaluate_ready(status, body if isinstance(body, dict) else None)
