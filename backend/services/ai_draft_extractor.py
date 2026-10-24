@@ -794,14 +794,23 @@ class AIStorageClient:
         )
 
     def read_bytes(self, *, key: str, mime_type: str, max_bytes: Optional[int] = None) -> StoredSourceBytes:
+        limit = AI_MAX_BYTES if max_bytes is None else min(max_bytes, AI_MAX_BYTES)
+        if limit <= 0:
+            raise ValueError("AI source size out of bounds")
         response = self._s3().get_object(Bucket=self.bucket, Key=key)
-        if max_bytes is None:
-            return StoredSourceBytes(bytes_value=response["Body"].read(), mime_type=mime_type)
         try:
-            content = response["Body"].read(max_bytes + 1)
-            if len(content) > max_bytes:
-                raise ValueError("Image source exceeds its confirmed byte size")
-            return StoredSourceBytes(bytes_value=content, mime_type=mime_type)
+            parts, size = [], 0
+            while True:
+                # Probe at most one byte beyond the bound, including when a
+                # stream returns short chunks before reaching its actual EOF.
+                content = response["Body"].read(limit + 1 - size)
+                if not content:
+                    break
+                size += len(content)
+                if size > limit:
+                    raise ValueError("AI source exceeds its confirmed byte size or upload limit")
+                parts.append(content)
+            return StoredSourceBytes(bytes_value=b"".join(parts), mime_type=mime_type)
         finally:
             response["Body"].close()
 
@@ -837,7 +846,7 @@ def _provider_response_json(response):
 
 
 class AIProviderOutcomeUnknown(RuntimeError):
-    """A POST may have been accepted; its timeout must not authorize another call."""
+    """A POST may have been accepted; its transport failure cannot authorize retry."""
 
     def __init__(self, operation: str):
         self.operation = operation
@@ -847,9 +856,12 @@ class AIProviderOutcomeUnknown(RuntimeError):
 async def _provider_post(client, url, *, operation: str, **kwargs):
     try:
         return await client.post(url, **kwargs)
-    except (httpx.ReadTimeout, httpx.WriteTimeout) as exc:
-        # ConnectTimeout and PoolTimeout occur before dispatch and stay distinct.
-        # A read/write timeout cannot prove that the provider rejected the POST.
+    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+        # These failures positively identify a boundary before POST dispatch.
+        raise
+    except httpx.TransportError as exc:
+        # Missing acknowledgments, broken streams and protocol failures cannot
+        # prove that the provider rejected the POST. Never start a fallback.
         raise AIProviderOutcomeUnknown(operation) from exc
 
 

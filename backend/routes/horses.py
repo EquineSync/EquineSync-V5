@@ -495,3 +495,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
     register_access_editors(router, db, get_current_user, "horses", locals())
 
     return router
+
+
+def build_ownership_completion_router(*, db, get_current_user) -> APIRouter:
+    """Unmounted P0 ownership adapter; existing product router is unchanged.
+
+    G3 must integrate both terminal paths, current source/client transport and
+    action/read/writer participants together before mounting this router.
+    """
+    from core.horse_ownership_transfers import register_ownership_editor
+    router = APIRouter(tags=["horse-ownership-completion"])
+    register_ownership_editor(router, db=db, get_current_user=get_current_user, action="complete")
+    return router
