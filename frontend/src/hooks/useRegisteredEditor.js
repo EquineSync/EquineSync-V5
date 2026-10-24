@@ -17,6 +17,12 @@ const originalAttemptValid = attempt => attempt !== null && typeof attempt === "
 const immutableAttempt = attempt => attempt && typeof attempt === "object" && !Array.isArray(attempt)
   ? Object.freeze({ ...attempt, ...(attempt.original_scope && typeof attempt.original_scope === "object"
     ? { original_scope: Object.freeze({ ...attempt.original_scope }) } : {}) }) : attempt;
+const notAppliedMessage = "Nothing was saved by this action. Submit it again.";
+const notAppliedEnvelope = receipt => receipt !== null && typeof receipt === "object" && !Array.isArray(receipt)
+  && Object.keys(receipt).sort().join(",") === "action,adapter,message,rejection_code,request_id,retry_with_new_request,state"
+  && receipt.state === "rejected" && receipt.rejection_code === "command_not_applied"
+  && receipt.retry_with_new_request === true && receipt.message === notAppliedMessage;
+const usableBaseline = value => typeof value === "string" && value.length > 0 && value.length <= 256;
 const scopeHeld = "This action's original context is unavailable. Keep the saved input and check its original receipt; do not submit it again.";
 
 // Only explicit, server-registered commands may mutate domain records. Recovery
@@ -41,8 +47,14 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
   const pendingRef = useRef(null);
   const attemptGeneration = useRef(0);
   const accepted = useRef(new Map());
+  const attemptedBaseline = useRef(null);
+  const draftNow = useRef(null);
+  draftNow.current = { ...recoveryMetadata, form };
+  // This overlay remains through render adoption. An intermediate render must
+  // not autosave the old pending marker after the confirmed clearing write.
+  const rejectionSave = useRef(null);
   const scope = useOperationalContext(() => {
-    gate.current = false; pendingRef.current = null;
+    gate.current = false; pendingRef.current = null; attemptedBaseline.current = null; rejectionSave.current = null;
     attemptGeneration.current += 1;
     setBusy(false); setPending(null); setRestored(false); setError(""); setForm(emptyForm);
     onLock?.();
@@ -62,21 +74,36 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
   }, [scopeCapture]);
   const locked = scope.locked || changed;
   const hasPending = pending => domainProtocol ? pending !== null && pending !== undefined : Boolean(pending);
-  const value = (pending = pendingCreate, version = baseVersion) => ({ ...recoveryMetadata, form, baseVersion: version, pendingCreate: pending });
-  const assignPending = pending => {
+  const pendingVersion = pending => attemptedBaseline.current?.attempt === pending
+    ? attemptedBaseline.current.version : baseVersion;
+  const value = (pending = pendingCreate, version = pendingVersion(pending)) => ({ ...recoveryMetadata, form, baseVersion: version, pendingCreate: pending });
+  const assignPending = (pending, version) => {
     const retained = domainProtocol ? immutableAttempt(pending) : pending;
     attemptGeneration.current += 1;
     pendingRef.current = retained; setPending(retained);
+    attemptedBaseline.current = retained ? { attempt: retained, generation: attemptGeneration.current, version } : null;
+    rejectionSave.current = null;
     return retained;
   };
+  let recoveryValue = value();
+  const saving = rejectionSave.current;
+  if (saving && saving.current()) {
+    const sameAttempt = pendingRef.current === saving.attempt && attemptGeneration.current === saving.generation;
+    const cleared = pendingRef.current === null && attemptGeneration.current === saving.clearedGeneration;
+    if (sameAttempt || cleared) {
+      if (sameAttempt && JSON.stringify(draftNow.current) !== saving.draftJson) saving.invalidated = true;
+      recoveryValue = { ...draftNow.current, baseVersion: saving.version,
+        pendingCreate: sameAttempt && saving.invalidated ? saving.attempt : null };
+    }
+  }
   const recovery = useProtectedDraft({ adapter, subjectId: subjectId || scope.barnId, recordId, sourceVersion,
-    enabled: enabled && !locked, value: value(), resetToken: epoch, label,
+    enabled: enabled && !locked, value: recoveryValue, resetToken: epoch, label,
     dirty: hasPending(pendingCreate) || restored || (dirtyOverride === undefined ? JSON.stringify(form) !== formBaseline.current : Boolean(dirtyOverride)),
     onRestore: saved => {
       if (locked) return;
       setRestored(true); setForm({ ...emptyForm, ...saved.form }); setBaseVersion?.(saved.baseVersion || "new");
       const savedPending = domainProtocol ? saved.pendingCreate ?? null : saved.pendingCreate || null;
-      assignPending(savedPending);
+      assignPending(savedPending, saved.baseVersion);
       setError(domainProtocol && hasPending(savedPending) && !originalAttemptValid(savedPending) ? scopeHeld : "");
       onRestore?.(saved);
     },
@@ -85,11 +112,12 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
     onSubmit: async () => { setError("Review this form and use its action button before leaving."); return false; },
   });
   const prefix = action => `${routePrefix}/editor-commands/${encodeURIComponent(adapter)}/${encodeURIComponent(action)}`;
-  const finish = async (receipt, attempt, current) => {
-    const generation = attemptGeneration.current;
+  const finish = async (receipt, attempt, current, generation) => {
     const receiptCurrent = () => current() && (!domainProtocol
       || (pendingRef.current === attempt && attemptGeneration.current === generation));
     if (domainProtocol && !receiptCurrent()) return null;
+    if (!domainProtocol && receipt?.rejection_code === "command_not_applied"
+        && (!current() || pendingRef.current !== attempt || attemptGeneration.current !== generation)) return null;
     // Domain receipts intentionally expose only state/result. Their original
     // identity is bound by this captured request, retained attempt and server
     // proof read, never by fabricated client-side echo fields or selectors.
@@ -98,6 +126,44 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
     if (domainProtocol ? !originalAttemptValid(attempt) || !domainEnvelope
       : receipt?.request_id !== attempt.request_id || receipt?.adapter !== adapter || receipt?.action !== attempt.action) {
       throw new Error("This action is still awaiting a verified receipt. Check again without submitting another action.");
+    }
+    if (!domainProtocol && receipt?.rejection_code === "command_not_applied") {
+      const exactAttempt = () => current() && pendingRef.current === attempt && attemptGeneration.current === generation;
+      if (!exactAttempt()) return null;
+      const baseline = attemptedBaseline.current;
+      if (!notAppliedEnvelope(receipt) || baseline?.attempt !== attempt || baseline.generation !== generation
+          || !usableBaseline(baseline.version)) throw new Error("This action is still awaiting a verified receipt. Check again without submitting another action.");
+      const draftJson = JSON.stringify(draftNow.current);
+      const hold = { attempt, generation, current, version: baseline.version, draftJson, invalidated: false };
+      rejectionSave.current = hold;
+      const snapshot = { ...JSON.parse(draftJson), baseVersion: baseline.version, pendingCreate: null };
+      try {
+        const saved = await recovery.preserve(snapshot, { accountAcknowledgement: true });
+        if (!exactAttempt()) return null;
+        if (saved !== true || hold.invalidated || JSON.stringify(draftNow.current) !== draftJson) {
+          throw new Error("The saved input changed before the rejection was confirmed. Keep it held and check the receipt again.");
+        }
+      } catch (failure) {
+        // Keep any newly typed input and the exact old attempt. The overlay also
+        // protects against a late render of the pre-clear pending state.
+        if (exactAttempt()) {
+          hold.invalidated = true;
+          try { await recovery.preserve({ ...JSON.parse(JSON.stringify(draftNow.current)),
+            baseVersion: baseline.version, pendingCreate: attempt }, { accountAcknowledgement: true }); }
+          catch { /* Unknown preservation cannot authorize release. */ }
+        }
+        if (!exactAttempt()) return null;
+        throw failure;
+      }
+      if (!exactAttempt()) return null;
+      assignPending(null);
+      hold.clearedGeneration = attemptGeneration.current;
+      rejectionSave.current = hold;
+      const clearedCurrent = () => current() && pendingRef.current === null
+        && attemptGeneration.current === hold.clearedGeneration;
+      try { await onRejected?.(); } catch { /* A callback cannot undo the confirmed no-effect receipt. */ }
+      if (clearedCurrent()) setError(notAppliedMessage);
+      return null;
     }
     if (receipt.state === "rejected" && adapter === "financial_reconciliation" && attempt.action === "adjust"
         && receipt.rejection_code === "invoice_claim_not_acquired" && receipt.requires_source_review === true) {
@@ -173,6 +239,7 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
     }
     if (gate.current || locked || !attempt?.request_id || !attempt?.action) return null;
     gate.current = true; setBusy(true); setError(""); const current = capture();
+    const generation = attemptGeneration.current;
     try {
       const config = domainProtocol ? { ...scope.requestConfig, params: {
         ...scope.requestConfig?.params, original_actor_id: attempt.original_scope.actor_id,
@@ -180,7 +247,7 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
       } } : scope.requestConfig;
       const response = await api.get(`${prefix(attempt.action)}/${encodeURIComponent(attempt.request_id)}`, config);
       if (!current()) return null;
-      return await finish(response.data, attempt, current);
+      return await finish(response.data, attempt, current, generation);
     } catch (failure) {
       if (current() && (!domainProtocol || pendingRef.current === attempt)) setError(operationError(failure));
       return null;
@@ -208,13 +275,14 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
     try {
       await recovery.preserve(value(attempt, version));
       if (!current() || (domainProtocol && attemptGeneration.current !== generation)) return null;
-      attempt = assignPending(attempt);
+      attempt = assignPending(attempt, version);
+      const assignedGeneration = attemptGeneration.current;
       assigned = true;
       const response = await api.post(prefix(action), { request_id: attempt.request_id, base_version: version,
         context: { subject_id: subjectId || scope.barnId, record_id: recordId, source_version: sourceVersion }, data,
         ...(domainProtocol ? { original_scope: attempt.original_scope } : {}) }, scope.requestConfig);
       if (!current()) return null;
-      const result = await finish(response.data, attempt, current);
+      const result = await finish(response.data, attempt, current, assignedGeneration);
       if(result && current())accepted.current.set(acceptedKey,result.data);
       return result;
     } catch (failure) {
