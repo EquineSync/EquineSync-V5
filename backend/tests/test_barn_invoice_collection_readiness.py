@@ -6,6 +6,49 @@ from test_barn_invoice_payments import _FakeDB, _billing_client, _owner, _invoic
 from core import invoice_financial_commands
 
 
+def _audit_failure_diagnostics(audit, captured_count):
+    """Failure-only observations; counts/list are not an atomic time snapshot."""
+    def attribute(value, name):
+        try:
+            return getattr(value, name, None)
+        except Exception:
+            return None
+
+    def scalar(value):
+        return value if type(value) in (str, int, float, bool) else None
+
+    # Copy once: another thread may append after the assertion has failed.
+    try:
+        sequence = list(audit.await_args_list)
+    except Exception:
+        sequence = None
+    current_count = attribute(audit, 'await_count')
+    boundary = captured_count if type(captured_count) is int else None
+    entries = []
+    for ordinal, call in enumerate(sequence or [], start=1):
+        kwargs = attribute(call, 'kwargs')
+        kwargs = kwargs if type(kwargs) is dict else {}
+        scope = attribute(kwargs.get('request'), 'scope')
+        scope = scope if type(scope) is dict else {}
+        path = scope.get('path')
+        path = path.split('?', 1)[0].split('#', 1)[0] if type(path) is str and path.startswith('/') else None
+        entries.append({
+            'ordinal': ordinal,
+            'after_captured_count': ordinal > boundary if boundary is not None else None,
+            **{key: scalar(kwargs.get(key)) for key in
+               ('action', 'resource_type', 'resource_id', 'outcome', 'status_code')},
+            'request_method': scalar(scope.get('method')),
+            'request_path': path,
+        })
+    return {
+        'captured_count': boundary,
+        'diagnostic_await_count': current_count if type(current_count) is int else None,
+        'copied_sequence_length': len(sequence) if sequence is not None else None,
+        'count_boundary_after_ordinal': boundary,
+        'audit_calls': entries,
+    }
+
+
 def setup(monkeypatch, *, key='sk_test_local_only', barn_changes=None, invoice_changes=None):
     monkeypatch.setattr("routes.billing.audit.record", AsyncMock())
     calls = _patch_stripe(monkeypatch, key=key)
@@ -200,7 +243,7 @@ def test_accepted_designated_payer_quote_uses_invoice_version_without_relaxing_c
         assert result.status_code == 200, result.text
         assert result.json()['collectable'] is True and result.json()['payment_options']['status'] == 'ready'
         assert result.json()['merchant'] == {'id': 'barn', 'display_name': 'Synthetic barn'}
-        assert await db.invoices.find_one({'id': inv['id']}) == before and audit.await_count == count and calls == []
+        assert await db.invoices.find_one({'id': inv['id']}) == before and audit.await_count == count and calls == [], _audit_failure_diagnostics(audit, count)
         # A preview is not the payer's acceptance of a checkout quote/version.
         for body in ({}, {'payer_assignment_version': 2}):
             denied = await c.post('/api/invoices/' + inv['id'] + '/checkout', json=body)
