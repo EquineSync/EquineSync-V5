@@ -163,10 +163,15 @@ async def _current_safety(db, user, subjects, session=None):
     if not subjects or any(not row or not row.get('id') for row in subjects):
         return _safety_hold(unavailable=True)
     for row in subjects:
+        safety_stop_active = row.get('safety_stop_active')
+        # Missing/null remains optional; malformed data cannot establish an
+        # inactive flag. Do not coerce or disclose the stored value.
+        if safety_stop_active is not None and type(safety_stop_active) is not bool:
+            return _safety_hold(unavailable=True)
         suitability = row.get('suitability_status')
         if suitability is not None and not isinstance(suitability, str):
             return _safety_hold(unavailable=True)
-        if row.get('safety_stop_active') is True or (suitability or '').strip().lower() in {'blocked', 'not_suitable', 'safety_stop'}:
+        if safety_stop_active is True or (suitability or '').strip().lower() in {'blocked', 'not_suitable', 'safety_stop'}:
             return _safety_hold()
     stops = getattr(db, 'safety_stops', None)
     if stops is None:
