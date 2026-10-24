@@ -81,7 +81,8 @@ export default function AppShell() {
   }, [desktop]);
   const [searchValue, setSearchValue] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
-  const [searchState, setSearchState] = useState({ loading: false, error: false, records: [] });
+  const [searchState, setSearchState] = useState({ query: "", generation: 0, loading: false, error: false, records: [] });
+  const searchGeneration = useRef(0);
   const { user } = useAuth();
   const navigate = useNavigate();
   const searchBoxRef = useRef(null);
@@ -104,19 +105,22 @@ export default function AppShell() {
 
   useEffect(() => {
     const query = normalize(searchValue.trim());
+    const generation = ++searchGeneration.current;
     if (query.length < MIN_SEARCH_LENGTH) {
-      setSearchState({ loading: false, error: false, records: [] });
+      setSearchState({ query, generation, loading: false, error: false, records: [] });
       return undefined;
     }
 
     let alive = true;
-    setSearchState((current) => ({ ...current, loading: true, error: false }));
+    setSearchState({ query, generation, loading: true, error: false, records: [] });
 
     const timer = window.setTimeout(async () => {
       const settled = await Promise.allSettled(
         searchSources.map(async (source) => {
           const response = await api.get(source.endpoint);
-          return (Array.isArray(response.data) ? response.data : [])
+          // A malformed collection cannot establish that there are no matches.
+          if (!Array.isArray(response.data)) throw new Error("Search collection unavailable");
+          return response.data
             .filter((record) => recordMatches(record, source.fields, query))
             .slice(0, MAX_ENTITY_RESULTS)
             .map((record) => ({
@@ -125,17 +129,20 @@ export default function AppShell() {
               title: source.title(record),
               subtitle: source.subtitle(record),
               to: source.to(record),
+              generation,
             }));
         }),
       );
 
-      if (!alive) return;
+      if (!alive || generation !== searchGeneration.current) return;
 
       const availableRecords = settled
         .filter((result) => result.status === "fulfilled")
         .flatMap((result) => result.value);
       const hasFailure = settled.some((result) => result.status === "rejected");
       setSearchState({
+        query,
+        generation,
         loading: false,
         error: hasFailure,
         records: availableRecords.slice(0, MAX_ENTITY_RESULTS),
@@ -150,15 +157,26 @@ export default function AppShell() {
 
   const searchQuery = searchValue.trim();
   const showSearchPanel = searchOpen && searchQuery.length >= MIN_SEARCH_LENGTH;
-  const combinedResults = [...navResults, ...searchState.records];
+  const currentRecords = searchState.query === normalize(searchQuery)
+    && searchState.generation === searchGeneration.current ? searchState.records : [];
+  const combinedResults = [...navResults, ...currentRecords];
+
+  const changeSearch = (value) => {
+    // Invalidate before effects run, including A -> B -> A and same-query reopen.
+    const generation = ++searchGeneration.current;
+    const query = normalize(value.trim());
+    setSearchState({ query, generation, loading: query.length >= MIN_SEARCH_LENGTH, error: false, records: [] });
+    setSearchValue(value);
+  };
 
   const closeSearch = () => {
     setSearchOpen(false);
-    setSearchValue("");
+    changeSearch("");
   };
 
-  const goTo = (path) => {
-    navigate(path);
+  const goTo = (result) => {
+    if (result.generation !== undefined && result.generation !== searchGeneration.current) return;
+    navigate(result.to);
     closeSearch();
   };
 
@@ -169,7 +187,7 @@ export default function AppShell() {
     }
     if (event.key === "Enter" && combinedResults[0]?.to) {
       event.preventDefault();
-      goTo(combinedResults[0].to);
+      goTo(combinedResults[0]);
     }
   };
 
@@ -209,7 +227,7 @@ export default function AppShell() {
             <input
               value={searchValue}
               onChange={(event) => {
-                setSearchValue(event.target.value);
+                changeSearch(event.target.value);
                 setSearchOpen(true);
               }}
               onFocus={() => setSearchOpen(true)}
@@ -249,7 +267,7 @@ export default function AppShell() {
                         key={result.key}
                         type="button"
                         onMouseDown={(event) => event.preventDefault()}
-                        onClick={() => goTo(result.to)}
+                        onClick={() => goTo(result)}
                         data-testid={`global-search-result-${result.label.toLowerCase()}`}
                         className="w-full text-left px-4 py-3 hover:bg-equine-soft/70 focus:bg-equine-soft/70 focus:outline-none"
                       >
