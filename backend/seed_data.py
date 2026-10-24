@@ -16,33 +16,28 @@ def _iso_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-async def _generation(db, collections):
-    """R-487-D06: the reset's generation, captured before anything is deleted:
-    each collection's highest existing ObjectId and the start time. Every delete
-    is bounded by it, so a late or repeated delete never removes a record created
-    after the reset started."""
-    started = _iso_now()
-    max_ids = {}
-    for name in collections:
-        row = await db[name].find_one({"_id": {"$type": "objectId"}}, {"_id": 1}, sort=[("_id", -1)])
-        max_ids[name] = row["_id"] if row else None
-    return started, max_ids
-
-
-def _bounded(max_id, started):
-    clauses = [
+def _proven_older(started: datetime) -> dict:
+    """R-487-D06: reset membership is proven by each record's own age, never by a
+    list read while writers run. A record is removed only when its ObjectId was
+    generated in a second strictly before the reset started, or, for any other id
+    type, its created_at (a string or a date) is before the start. A record created
+    in the start second or later, from any process, and a record whose age cannot
+    be proven (another id type with no created_at) is left in place and counted.
+    Holds on a standalone server and a replica set alike (no snapshot read)."""
+    from bson import ObjectId
+    boundary = ObjectId.from_datetime(started.replace(microsecond=0))  # the smallest id of the start second
+    return {"$or": [
+        {"_id": {"$lt": boundary}},
+        {"_id": {"$not": {"$type": "objectId"}}, "created_at": {"$lt": started.isoformat()}},
         {"_id": {"$not": {"$type": "objectId"}}, "created_at": {"$lt": started}},
-        {"_id": {"$not": {"$type": "objectId"}}, "created_at": {"$exists": False}},
-    ]
-    if max_id is not None:
-        clauses.insert(0, {"_id": {"$lte": max_id}})
-    return {"$or": clauses}
+    ]}
 
 
 async def run_seed(db):
     """Clear launch-workspace collections and create only a blank starter barn.
     The audit trail (``audit_log``) and the action records are never cleared, and
-    only records that existed when the reset started are removed (R-487-D06)."""
+    only records proven older than the reset's start are removed (R-487-D06); the
+    count of records left in the collections is returned."""
     reset_collections = [
         "horses", "owners", "riders", "medications", "medication_logs",
         "feed_tasks", "vet_records", "farrier_history", "injuries", "wellness",
@@ -57,9 +52,9 @@ async def run_seed(db):
     # its outcome after, so the trail must not be one of the reset collections.
     if "audit_log" in reset_collections:  # pragma: no cover - a guard on the list above
         raise RuntimeError("the starter reset must not clear the audit trail")
-    started, max_ids = await _generation(db, reset_collections)
+    scope = _proven_older(datetime.now(timezone.utc))
     for collection in reset_collections:
-        await db[collection].delete_many(_bounded(max_ids[collection], started))
+        await db[collection].delete_many(scope)
 
     await db.barns.update_one(  # F-25-3: the barn's one record
         {"id": "primary"},
@@ -80,4 +75,7 @@ async def run_seed(db):
         }},
         upsert=True,
     )
-    return {"ok": True, "starter_workspace": True, "records_created": 0}
+    left = 0
+    for collection in reset_collections:
+        left += await db[collection].count_documents({})
+    return {"ok": True, "starter_workspace": True, "records_created": 0, "records_left": left}

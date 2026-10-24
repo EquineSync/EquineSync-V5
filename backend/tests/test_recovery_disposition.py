@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from idempotency_test_support import auto_keyed  # noqa: E402  (P01-E2 R-487-D08: one key per operation)
 
 from core import input_recovery as recovery
 from core import recovery_disposition as disposition
@@ -98,7 +99,7 @@ def test_inventory_is_read_only_content_free_and_founder_only():
     assert before == db.private_input_recovery.rows
     actor = {"id": "operator", "role": "admin", "barn_id": "barn", "_privileged_session": proven_verdict()}  # P01-D
     app = FastAPI(); app.include_router(build_router(db=db, get_current_user=lambda: actor), prefix='/api')
-    api = TestClient(app)
+    api = auto_keyed(TestClient(app))
     for role in [None, 'platform_admin', 'support_admin', 'read_only_auditor']:
         actor['platform_role'] = role
         assert api.get('/api/admin/retention/recovery/inventory').status_code == 403
@@ -180,7 +181,7 @@ def test_rewrap_apply_outcome_keeps_the_real_services_counters_and_nothing_else(
     actor = {"id": "operator", "role": "admin", "barn_id": "barn", "platform_role": "super_admin",
              "_privileged_session": proven_verdict()}
     app = FastAPI(); app.include_router(build_router(db=db, get_current_user=lambda: actor), prefix='/api')
-    r = TestClient(app).post('/api/admin/retention/recovery/rewrap', json={'apply': True})
+    r = auto_keyed(TestClient(app)).post('/api/admin/retention/recovery/rewrap', json={'apply': True})
     assert r.status_code == 200, r.text
     assert r.json()['counts'] == {'already_current': 1} and r.json()['audit_outcome'] == 'success'
     outcome = [row for row in _acknowledging_audit_store.rows if row['action'] == 'admin.retention.recovery.rewrap']

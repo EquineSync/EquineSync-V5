@@ -570,7 +570,11 @@ def register(router, ctx) -> None:
         async def complete(attempt) -> Dict[str, Any]:
             after = await db.barns.find_one({"id": barn_id}, {"_id": 0, "status": 1})
             intent = attempt.plan.get("intent") or {}
-            attempt.note(barn_id=barn_id, actor_role=intent.get("actor_role"), after_status=(after or {}).get("status"))
+            # R-487-D02: this action's after-state comes from its own write; the live
+            # status is a separate, named observation.
+            attempt.note(barn_id=barn_id, actor_role=intent.get("actor_role"),
+                         after_status=(attempt.plan.get("set") or {}).get("status"),
+                         observed_status_now=(after or {}).get("status"))
             return await receipt(attempt)
 
         return await claims.run(

@@ -234,7 +234,13 @@ def register(router, ctx) -> None:
             async def complete(attempt) -> Dict[str, Any]:
                 after = await receipt(attempt)
                 intent = attempt.plan.get("intent") or {}
-                attempt.note(before=intent.get("before"), after=_user_status_snapshot(after),
+                before_snapshot = intent.get("before") or {}
+                # R-487-D02: the action's after-state is its before-state with its own
+                # write applied (from the plan); the record as read now is a separate,
+                # named observation (a later action may already have changed it).
+                own_after = {**before_snapshot, **{k: v for k, v in (attempt.plan.get("set") or {}).items()
+                                                   if k in before_snapshot}}
+                attempt.note(before=before_snapshot, after=own_after, observed_now=_user_status_snapshot(after),
                              note_present=intent.get("note_present"),
                              target_email_masked=intent.get("target_email_masked"))
                 if after_effect is not None:
@@ -525,8 +531,12 @@ def register(router, ctx) -> None:
                 if not suspended_at or not current or current.get("account_status") != "suspended" \
                         or current.get("suspended_at") != suspended_at:
                     return
+                # While the user is still suspended by this action no session can be
+                # minted, so every session that exists now predates the suspension:
+                # the cutoff is this moment, not the handler's entry time.
                 await db.refresh_tokens.update_many(
-                    {"user_id": user_id, "revoked_at": None, "created_at": {"$lte": suspended_at}},
+                    {"user_id": user_id, "revoked_at": None,
+                     "created_at": {"$lte": datetime.now(timezone.utc).isoformat()}},
                     {"$set": {"revoked_at": datetime.now(timezone.utc).isoformat(),
                               "revoked_reason": "admin.user.suspend"}},
                 )

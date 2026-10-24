@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -30,6 +30,7 @@ for path in (ROOT / "backend", Path(__file__).resolve().parent):
 
 from core import admin_action_claims as claims  # noqa: E402
 from core import audit  # noqa: E402
+from idempotency_test_support import auto_keyed  # noqa: E402
 from audit_test_support import FakeAuditColl  # noqa: E402
 from test_admin_action_claims_p01e2 import _fault, _hdr, _ledger, _provider, _rows, _ticket  # noqa: E402
 from test_admin_audit_p01e2 import _Flaky, _super_admin  # noqa: E402
@@ -38,7 +39,9 @@ from test_admin_audit_p01e2 import _Flaky, _super_admin  # noqa: E402
 @pytest.fixture
 def actor(client, isolated_app_database):
     uid, barn, headers = _super_admin(isolated_app_database)
-    return SimpleNamespace(db=isolated_app_database, client=client, uid=uid, barn=barn, headers=headers)
+    # P01-E2 (R-487-D08): every mutating call names one operation; `raw` sends exactly what a test gives it
+    return SimpleNamespace(db=isolated_app_database, client=auto_keyed(client), raw=client, uid=uid, barn=barn,
+                           headers=headers)
 
 
 def _customer(db, **over):
@@ -115,7 +118,7 @@ def test_d02_a_later_request_settles_an_earlier_assignment_with_the_earlier_inpu
     aid = first.json()["detail"]["action_id"]
 
     second_uid, _, second_headers = _super_admin(isolated_app_database)
-    second = client.put(url, headers=second_headers, json={"tier": "standard", "reason": "second operator"})
+    second = auto_keyed(client).put(url, headers=second_headers, json={"tier": "standard", "reason": "second operator"})
     assert second.status_code == 200, second.text
     ledger = {row["audit_action_id"]: row for row in _ledger(db, vet)}
     assert len(ledger) == 2
@@ -427,3 +430,99 @@ def test_d07_a_lost_domain_acknowledgement_on_an_alias_stays_held_and_reconciles
     again = actor.client.post(path, headers=actor.headers, json=envelope)
     assert again.status_code == 200 and again.json()["state"] == "completed"
     assert len(_rows(db, "admin.portal.support.status_change.intent")) == 1
+
+
+# ---------------------------------------------------------------------------
+# D02 (narrowed): historical evidence comes from the original action, not later live state
+
+def test_d02_a_scheduled_barn_fee_settled_after_its_activation_keeps_its_own_as_of_ledger(actor, monkeypatch):
+    import routes.admin_billing_actions as billing
+    from core import barn_platform_fee as bf
+    db = actor.db
+    db.barns.update_one({"id": actor.barn}, {"$set": {"stripe_connect_account_id": "acct_d02b"}})
+    start = datetime.now(timezone.utc)
+    body = {"mode": "override", "bps": 50, "cap_cents": 1000, "reason": "d02 scheduled",
+            "effective_from": datetime.fromtimestamp(start.timestamp() + 1800, timezone.utc).isoformat()}
+    url = f"/api/admin/billing/barns/{actor.barn}/platform-fee"
+    _fault(monkeypatch, "barns", mode="after")
+    key = "d02b-" + uuid.uuid4().hex[:10]
+    first = actor.client.put(url, headers=_hdr(actor, key), json=body)
+    assert first.status_code == 503, first.text
+
+    class _Later(datetime):  # the billing module's clock moves past the activation
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(hours=1)
+    monkeypatch.setattr(billing, "datetime", _Later)
+    retry = actor.client.put(url, headers=_hdr(actor, key), json=body)
+    assert retry.status_code == 200 and retry.json()["reconciled"] is True, retry.text
+    entry = db.billing_actions.find_one({"action": "barn_platform_fee.assign", "barn_id": actor.barn})
+    default = bf.default_policy()
+    assert (entry["effective_bps"], entry["effective_cap_cents"], entry["scheduled"]) == \
+        (default["bps"], default["cap_cents"], True)
+    assert len(db.barns.find_one({"id": actor.barn}).get(bf.HISTORY_FIELD) or []) == 1
+
+
+def test_d02_a_rejection_settled_by_a_later_approval_records_its_own_after_state(actor, monkeypatch):
+    db = actor.db
+    target = _customer(db, role_status="pending_review")
+    _fault(monkeypatch, "users", mode="after")
+    key = "d02u-" + uuid.uuid4().hex[:10]
+    reject_url = f"/api/admin/portal/users/{target}/reject"
+    first = actor.client.post(reject_url, headers=_hdr(actor, key), json={"review_note": "a"})
+    assert first.status_code == 503
+    aid = first.json()["detail"]["action_id"]
+    approve = actor.client.post(f"/api/admin/portal/users/{target}/approve", headers=actor.headers, json={})
+    assert approve.status_code == 200, approve.text
+    retry = actor.client.post(reject_url, headers=_hdr(actor, key), json={"review_note": "a"})
+    assert retry.status_code == 200 and retry.json()["reconciled"] is True, retry.text
+    resolution = _rows(db, "admin.user.reject", action_id=aid, phase="resolution")
+    assert len(resolution) == 1
+    assert resolution[0]["metadata"]["after"]["role_status"] == "rejected"      # its own write
+    assert resolution[0]["metadata"]["observed_now"]["role_status"] == "active"  # the live record, named as such
+    outcome = _rows(db, "admin.user.approve", action_id=approve.json()["audit_action_id"])
+    assert outcome[-1]["metadata"]["after"]["role_status"] == "active"
+    assert db.users.find_one({"id": target})["role_status"] == "active"
+
+
+# ---------------------------------------------------------------------------
+# D06 (narrowed): the reset removes only records proven older than its start
+
+def _during_reset(monkeypatch, db, docs):
+    """Insert ``docs`` into horses while the reset runs, just before its horses delete."""
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    original = AsyncIOMotorCollection.delete_many
+    state = {"armed": True}
+
+    async def patched(self, *args, **kwargs):
+        if state["armed"] and self.name == "horses":
+            state["armed"] = False
+            db.horses.insert_many([dict(d) for d in docs])
+        return await original(self, *args, **kwargs)
+    monkeypatch.setattr(AsyncIOMotorCollection, "delete_many", patched)
+
+
+def test_d06_records_created_while_the_reset_runs_survive_it_whatever_their_id(actor, monkeypatch):
+    import struct
+    import time
+    db = actor.db
+    monkeypatch.setenv("ALLOW_SEED_ROUTE", "true")
+    old = ObjectId.from_datetime(datetime.now(timezone.utc) - timedelta(minutes=5))
+    db.horses.insert_many([
+        {"_id": old, "id": "old"},
+        {"_id": "old-undated-string-id", "id": "old-undated"},
+        {"_id": "old-dated-string-id", "id": "old-dated", "created_at": "2026-01-01T00:00:00+00:00"},
+    ])
+    low_prefix = ObjectId(struct.pack(">I", int(time.time())) + bytes(8))  # this second, another process, sorts low
+    _during_reset(monkeypatch, db, [
+        {"_id": low_prefix, "id": "other-process", "created_at": datetime.now(timezone.utc).isoformat()},
+        {"id": "this-process"},
+        {"_id": "new-undated-string-id", "id": "new-undated"},
+    ])
+    r = actor.client.post("/api/seed", headers=actor.headers, json={"confirm": "SEED"})
+    assert r.status_code == 200, r.text
+    left = {h["id"] for h in db.horses.find({})}
+    assert {"other-process", "this-process", "new-undated"} <= left  # created during the reset: kept
+    assert "old" not in left and "old-dated" not in left               # proven older: removed
+    assert "old-undated" in left                                      # age unprovable: left, and counted
+    assert r.json()["records_left"] >= 4

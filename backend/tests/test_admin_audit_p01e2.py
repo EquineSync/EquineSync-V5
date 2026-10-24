@@ -27,6 +27,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from core import audit  # noqa: E402
+from idempotency_test_support import auto_keyed  # noqa: E402
 from core import audit_policy as ap  # noqa: E402
 from core.audit_route import ACCESS_ACTION  # noqa: E402
 from privileged_session_support import establish_privileged_session  # noqa: E402
@@ -114,7 +115,9 @@ def _url(template: str, uid: str, barn: str) -> str:
 @pytest.fixture
 def actor(client, isolated_app_database):
     uid, barn, headers = _super_admin(isolated_app_database)
-    return SimpleNamespace(db=isolated_app_database, client=client, uid=uid, barn=barn, headers=headers)
+    # P01-E2 (R-487-D08): every mutating call names one operation; `raw` sends exactly what a test gives it
+    return SimpleNamespace(db=isolated_app_database, client=auto_keyed(client), raw=client, uid=uid, barn=barn,
+                           headers=headers)
 
 
 def _access_rows(db, template: str):
@@ -264,7 +267,9 @@ def actions(actor, monkeypatch):
     practice = "prac_" + uuid.uuid4().hex[:10]
     db.provider_practices.insert_one({"id": practice, "name": "P01-E2 Practice", "legal_name": "P01-E2 Practice LLC",
                                       "category": "veterinary"})
-    db.horses.insert_one({"id": "p01e2-seed-horse", "barn_id": barn, "name": "Reset me"})
+    from datetime import datetime, timedelta, timezone
+    db.horses.insert_one({"_id": ObjectId.from_datetime(datetime.now(timezone.utc) - timedelta(minutes=5)),
+                          "id": "p01e2-seed-horse", "barn_id": barn, "name": "Reset me"})  # R-487-D06: proven older
 
     class _Listing(list):
         pass

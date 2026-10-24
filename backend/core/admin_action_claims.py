@@ -8,12 +8,14 @@ contract; a retry must not repeat an effect (FOUNDER_DECISIONS_APPROVED.md,
 without changing their request bodies; the editor aliases reach it through the
 canonical handlers and pass their own receipt id as the identity.
 
-Identity
-    ``Idempotency-Key`` (6 to 128 of A-Z a-z 0-9 ``_`` ``-``) names the action;
-    without one the server mints a key and returns it on every answer. The claim
-    id digests the actor, the action, the target and the key; the same key with
-    different input is refused (409 ``admin_action_mismatch``). One claim has
-    one ``action_id`` for every attempt and records the initiating actor.
+Identity (R-487-D08)
+    ``Idempotency-Key`` (6 to 128 of A-Z a-z 0-9 ``_`` ``-``) names the action and
+    is required: the caller holds it before anything happens, so a lost answer
+    never strands a retry. A request without one is refused with 428 before any
+    claim, audit row or effect. The claim id digests the actor, the action, the
+    target and the key; the same key with different input is refused (409
+    ``admin_action_mismatch``). One claim has one ``action_id`` for every attempt
+    and records the initiating actor.
 
 Authority (R-487-D01)
     The route's own gates run before ``run``; ``authorize`` (the target-level
@@ -50,7 +52,8 @@ Re-derivations (R-487-D06)
     Payout backfill, Stripe resync, recovery rewrap and the starter reset have
     no single-record proof. An uncertain one is held (409
     ``admin_action_unresolved``), never run again automatically; the operator
-    checks the result and sends a new key to run it again.
+    checks the result and sends a new key to run it again. The reset removes
+    only records whose own age proves they predate it (``core.seed_data``).
 
 Siblings (R-487-D05)
     Before a new identity acts on a record it reads every unsettled claim on
@@ -124,18 +127,28 @@ def _storable(value: Any) -> Any:
 
 
 def request_key(request: Optional[Request]) -> Tuple[str, bool]:
-    """The caller's identity for this action and whether the caller supplied it."""
+    """The caller's identity for this action (R-487-D08).
+
+    The identity must be known to the caller BEFORE anything can happen, so that
+    losing the whole answer never leaves a retry without it: an alias passes its
+    own editor receipt id; a direct caller sends ``Idempotency-Key``. A request
+    without one is refused (428 ``admin_action_key_required``) before any claim,
+    audit row or effect; the refusal suggests a fresh key, and losing that answer
+    is harmless because nothing was started."""
     supplied = alias_key.get()
     if supplied:
         return supplied, True
     raw = request.headers.get(HEADER) if request is not None else None
-    if raw is not None:
-        raw = raw.strip()
-        if not _KEY.match(raw):
-            raise HTTPException(422, {"code": "admin_action_key_invalid",
-                                      "message": f"{HEADER} must be 6 to 128 letters, digits, '-' or '_'."})
-        return raw, True
-    return "srv_" + uuid.uuid4().hex, False
+    if raw is None:
+        raise HTTPException(428, {"code": "admin_action_key_required",
+                                  "message": f"Send this action with an {HEADER} header that names it; repeat the same "
+                                             "key to confirm it after a lost answer. Nothing was applied.",
+                                  "suggested_key": "key_" + uuid.uuid4().hex})
+    raw = raw.strip()
+    if not _KEY.match(raw):
+        raise HTTPException(422, {"code": "admin_action_key_invalid",
+                                  "message": f"{HEADER} must be 6 to 128 letters, digits, '-' or '_'."})
+    return raw, True
 
 
 # ---------------------------------------------------------------------------

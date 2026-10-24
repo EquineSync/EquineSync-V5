@@ -32,13 +32,16 @@ for path in (ROOT / "backend", Path(__file__).resolve().parent):
 
 from core import admin_action_claims as claims  # noqa: E402
 from core import audit  # noqa: E402
+from idempotency_test_support import auto_keyed  # noqa: E402
 from test_admin_audit_p01e2 import _Flaky, _super_admin  # noqa: E402
 
 
 @pytest.fixture
 def actor(client, isolated_app_database):
     uid, barn, headers = _super_admin(isolated_app_database)
-    return SimpleNamespace(db=isolated_app_database, client=client, uid=uid, barn=barn, headers=headers)
+    # P01-E2 (R-487-D08): every mutating call names one operation; `raw` sends exactly what a test gives it
+    return SimpleNamespace(db=isolated_app_database, client=auto_keyed(client), raw=client, uid=uid, barn=barn,
+                           headers=headers)
 
 
 def _fault(monkeypatch, collection: str, *, mode: str, method: str = "update_one"):
@@ -119,17 +122,35 @@ def test_ac1_lost_ack_note_is_confirmed_by_the_same_key_with_one_note_and_one_ac
     assert "AC1-PRIVATE-NOTE" not in str(list(db[claims.COLLECTION].find({})))
 
 
-def test_ac2_a_minted_key_is_returned_on_an_uncertain_answer_and_confirms_the_action(actor, monkeypatch):
+def test_ac2_a_request_without_a_key_is_refused_before_anything_happens(actor):
+    """R-487-D08: the identity must be the caller's before any effect, so a
+    request without Idempotency-Key is refused (428) with no claim, no audit
+    row and no note; losing that answer is harmless."""
     db = actor.db
     oid, url = _ticket(db)
-    _fault(monkeypatch, "support_tickets", mode="after")
-    first = actor.client.post(url, headers=actor.headers, json={"body": "minted"})
-    assert first.status_code == 503
-    key = first.json()["detail"]["idempotency_key"]
-    assert key.startswith("srv_")
-    retry = actor.client.post(url, headers=_hdr(actor, key), json={"body": "minted"})
-    assert retry.status_code == 200 and retry.json()["reconciled"] is True
+    claims_before = db[claims.COLLECTION].count_documents({})
+    r = actor.raw.post(url, headers=actor.headers, json={"body": "no key"})
+    assert r.status_code == 428 and r.json()["detail"]["code"] == "admin_action_key_required", r.text
+    assert r.json()["detail"]["suggested_key"].startswith("key_")
+    assert _notes(db, oid) == [] and db[claims.COLLECTION].count_documents({}) == claims_before
+    assert not _rows(db, "admin.portal.support.add_note.intent")
+
+
+def test_ac2b_a_whole_lost_answer_is_recovered_by_the_callers_key_and_two_keys_are_two_notes(actor):
+    """R-487-D08: the caller made the key, so losing the whole first answer is
+    recovered by repeating it; different input under that key is refused; a
+    second intended note uses a second key."""
+    db = actor.db
+    oid, url = _ticket(db)
+    key = "ac2b-" + uuid.uuid4().hex[:12]
+    actor.raw.post(url, headers=_hdr(actor, key), json={"body": "once"})  # the answer is never read: lost
     assert len(_notes(db, oid)) == 1
+    retry = actor.raw.post(url, headers=_hdr(actor, key), json={"body": "once"})
+    assert retry.status_code == 200 and retry.json()["replayed"] is True and len(_notes(db, oid)) == 1
+    changed = actor.raw.post(url, headers=_hdr(actor, key), json={"body": "different"})
+    assert changed.status_code == 409 and changed.json()["detail"]["code"] == "admin_action_mismatch"
+    second = actor.raw.post(url, headers=_hdr(actor, "ac2b-second-" + uuid.uuid4().hex[:8]), json={"body": "once"})
+    assert second.status_code == 200 and len(_notes(db, oid)) == 2
 
 
 # ---------------------------------------------------------------------------
@@ -297,7 +318,9 @@ def seedable(actor, monkeypatch):
     monkeypatch.setenv("ALLOW_SEED_ROUTE", "true")
     actor.db.audit_log.insert_one({"id": "pre-existing", "action": "earlier.history", "ts": "2026-01-01T00:00:00+00:00",
                                    "metadata": {}})
-    actor.db.horses.insert_one({"id": "seed-horse", "name": "Reset me"})
+    # R-487-D06: the reset removes records whose own age proves they predate it
+    actor.db.horses.insert_one({"_id": ObjectId.from_datetime(datetime.now(timezone.utc) - timedelta(minutes=5)),
+                                "id": "seed-horse", "name": "Reset me"})
     return actor
 
 

@@ -14,6 +14,7 @@ from bson import ObjectId
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from idempotency_test_support import auto_keyed  # noqa: E402  (P01-E2 R-487-D08: one key per operation)
 
 from routes.admin_billing_actions import build_router as build_admin_billing_actions_router
 from routes.subscriptions_webhook_handlers import process_event
@@ -156,7 +157,7 @@ def _admin_client(db: _FakeDB, user: dict) -> TestClient:
         return dict(user)
     app = FastAPI()
     app.include_router(build_admin_billing_actions_router(db=db, get_current_user=get_current_user), prefix="/api")
-    return TestClient(app)
+    return auto_keyed(TestClient(app))
 
 
 def test_operator_resync_rewrites_a_wrongly_mapped_row_from_stripe(monkeypatch):

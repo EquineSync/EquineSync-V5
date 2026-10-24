@@ -804,10 +804,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # P01-E2 (D-08a): financial reconciliation, fail-closed: intent before the
         # provider read; a Stripe refusal is a refused outcome (no effect yet); the
         # local payout records are the effect; the linked outcome carries the count.
-        # R-487-01: under a durable action identity. The effect is a re-derivation
-        # (the recorder keys each payout by its Stripe id), so a retry under the
-        # same key reads Stripe again under the same action id and records nothing
-        # twice; a replay answers from the stored payout ids.
+        # R-487-01 / D06: under a durable action identity. The effect is a
+        # re-derivation (the recorder keys each payout by its Stripe id); an
+        # uncertain one is held under its key, never re-read automatically; a
+        # replay answers read-only from the stored payout ids.
         recorded_now: List[Dict[str, Any]] = []
 
         async def prepare() -> Dict[str, Any]:
@@ -2078,6 +2078,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
         def _entry(attempt, current_view: Dict[str, Any]) -> Dict[str, Any]:
             plan = attempt.plan
+            # R-487-D02: the ledger states what this assignment put in force AS OF its
+            # own time (the plan's), never the barn's live view when a later request
+            # happens to complete it; a scheduled policy stays "scheduled" here.
+            as_of = barn_fee.resolve_barn_fee_policy({barn_fee.POLICY_FIELD: plan["new_policy"]},
+                                                     datetime.fromisoformat(plan["now"]))
             return {
                 "id": attempt.entry_id("billing_action_claim"),
                 "action": "barn_platform_fee.assign",
@@ -2085,10 +2090,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "barn_id": barn_id,
                 "previous_policy": plan["stored"],
                 "new_policy": plan["new_policy"],
-                "effective_bps": current_view["effective"]["bps"],
-                "effective_cap_cents": current_view["effective"]["cap_cents"],
-                "effective_mode": current_view["effective"]["mode"],
-                "scheduled": current_view["effective"]["pending"] is not None,
+                "effective_bps": as_of["bps"],
+                "effective_cap_cents": as_of["cap_cents"],
+                "effective_mode": as_of["mode"],
+                "scheduled": as_of["pending"] is not None,
                 "reason": plan["new_policy"].get("reason"),
                 "performed_by": attempt.actor.get("id"),
                 "performed_by_platform_role": attempt.actor.get("platform_role"),

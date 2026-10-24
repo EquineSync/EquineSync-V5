@@ -71,6 +71,7 @@ from typing import Any, Dict, List, Optional
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from idempotency_test_support import auto_keyed  # noqa: E402  (P01-E2 R-487-D08: one key per operation)
 from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
@@ -190,7 +191,7 @@ def _app(db, user: Dict[str, Any], *, with_outside=True) -> TestClient:
         app.include_router(admin_routes.build_router(db=db, get_current_user=get_current_user, track=track,
                                                      run_seed=run_seed), prefix="/api")
         app.include_router(care.build_router(db=db, get_current_user=get_current_user), prefix="/api")
-    return TestClient(app, raise_server_exceptions=False)
+    return auto_keyed(TestClient(app, raise_server_exceptions=False))
 
 
 class _FakeStripe:

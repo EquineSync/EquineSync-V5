@@ -86,6 +86,12 @@ from core.auth import create_token  # noqa: E402
 from core.config import JWT_ALG, JWT_SECRET  # noqa: E402
 from scripts import reset_platform_mfa as reset_script  # noqa: E402
 from _signup_fixtures import signup_fields  # noqa: E402
+from idempotency_test_support import auto_keyed  # noqa: E402  (P01-E2 R-487-D08: one key per operation)
+
+
+@pytest.fixture
+def client(client):  # noqa: F811  (P01-E2 R-487-D08: this suite's canonical calls each name one operation)
+    return auto_keyed(client)
 
 SECRET_PWD = "securepass1"
 

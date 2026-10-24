@@ -18,8 +18,11 @@ Status: BUILT 23 Oct 2026 on claude/admin-portal-p01e2 from main e19b538
   (evidence/P01-E2/P01-E2_BUILD_RECORD_2026-10-23.md). Codex reviewed 9589afb
   on 23 Oct: REWORK (R-487-01, R-487-02, N-487-01, N-487-02), repaired as
   945a5ca. Codex reviewed 945a5ca on 23 Oct: REWORK (R-487-D01 … D07,
-  N-487-D01 / D02), repaired on the same branch (see "Rework dispositions");
-  awaiting Codex review of the repaired head; auto-merge off. Not Founder acceptance, not ADM-005 completion, not APG-01
+  N-487-D01 / D02), repaired as e56053a. Codex reviewed e56053a on 24 Oct:
+  REWORK (R-487-D07 open, R-487-D08 new, R-487-D02 and R-487-D06 narrowed);
+  D08, D02 and D06 repaired on the same branch; D07 awaits agreement on a shared
+  editor contract (see "Delta-2 dispositions"); awaiting Codex review of the
+  repaired head; auto-merge off. Not Founder acceptance, not ADM-005 completion, not APG-01
   closure. Packet row: APG-00_FIXTURES.md §3 (P01-E2, medium / high).
 
 Problem: P01-E (merged d77dac9, accepted D-22) left 77 privileged routes named
@@ -89,8 +92,11 @@ Design:
       attempt row, before the reset).
   Action identity (R-487-01, reworked for R-487-D01 … D07): every one of the
     twenty runs through core/admin_action_claims.run. The Idempotency-Key header
-    (or a key the server mints and returns on every answer) names the action; an
-    alias passes its own receipt id. A claim record (admin_action_claims) holds
+    names the action and is required (R-487-D08): the caller holds the identity
+    before anything happens, so a whole lost answer never strands a retry; a
+    request without one is refused with 428 admin_action_key_required before any
+    claim, audit row or effect (the refusal suggests a key). An alias passes its
+    own receipt id. A claim record (admin_action_claims) holds
     the input fingerprint, one action_id for every attempt, the initiating actor
     (id, platform role), a lease and the plan.
     Authority (D01): the route's own gates run first, and a route's target-level
@@ -125,14 +131,23 @@ Design:
       admin_action_unresolved), never re-run automatically; their ledger rows are
       keyed to the claim. An uncertain answer is 503 admin_action_uncertain with
       the action_id and the key.
-    Alias refusal (D07): when the canonical intent is refused before any effect,
-      the alias (core/admin_editor_commands.install, admin-specific) confirms
-      that no proof for its receipt is on the record, removes its own pending
-      receipt and answers the framework's pre-claim rejection
-      (editor_command_rejected), which releases the held attempt in the editor;
-      the same request then runs fresh. A lost domain acknowledgement stays held
-      and reconciles from the proof. No shared editor code (core/editor_commands)
-      or frontend code changed.
+    Alias refusal (D07, interim; open): when the canonical intent is refused
+      before any effect, the alias (core/admin_editor_commands.install,
+      admin-specific) confirms that no proof for its receipt is on the record,
+      removes its own pending receipt and answers the framework's pre-claim
+      rejection (editor_command_rejected), which releases the held attempt when
+      that answer arrives. If the removal's acknowledgement or the answer is
+      lost, the editor stays held (Codex delta-2). The durable fix needs a shared
+      editor contract (a "not applied" receipt the hook recognises); the exact
+      proposal is "Claude outputs/P01-E2_D07_SHARED_EDITOR_CONTRACT_PROPOSAL_
+      2026-10-24.md", awaiting the shared-file owner's agreement. No shared
+      editor code or frontend code changed.
+    Historical evidence (R-487-D02, narrowed): a completion records what the
+      action itself did, from its plan: the barn-fee ledger's effective terms
+      resolved as of the plan's own time, a user action's after-state as its
+      before-state with its own write applied, a facility re-enable's after
+      status from its write. The record as read at completion is a separate,
+      named observation (observed_now / observed_status_now).
     Stored data (N-487-D01): the plan holds timestamps, ids, before evidence, and
       the reason strings of the financial-policy actions (fee tier, barn fee, KYC
       override: the new reason and, inside the before evidence, the previous
@@ -143,9 +158,14 @@ Design:
   Starter reset (R-487-02, R-487-D06): core/seed_data.run_seed no longer
     clears audit_log; the attempt row, this action's intent and its outcome, and
     all earlier history survive the reset (a guard refuses the list if audit_log
-    is ever added back). It captures its generation first (each collection's
-    highest existing ObjectId and the start time) and bounds every delete by it,
-    so a late delete never removes a record created after the reset started.
+    is ever added back). Membership is proven by each record's own age
+    (R-487-D06, narrowed): a record is removed only when its ObjectId was
+    generated in a second strictly before the reset started, or, for any other
+    id type, its created_at is before the start. A record created in the start
+    second or later, from any process, and a record whose age cannot be proven
+    (another id type with no created_at) is left and counted (records_left).
+    No snapshot read is needed, so it holds on a standalone server and a replica
+    set alike. Assumption: writers' clocks agree to within the second.
   Rewrap counters (N-487-02): the outcome keeps an explicit allowlist of the
     real service's nested integer counters (rewrapped, held, already_current,
     key_unavailable, changed_during_rotation, policy_migration_required,
@@ -195,7 +215,9 @@ Acceptance → tests (backend/tests/test_admin_audit_p01e2.py, real app on the
         key answers reconciled with the same action_id; one note, one intent
         row, an uncertain outcome and one resolution row; a further retry is a
         replay; the note body is in no audit row and not on the action record.
-  AC-2  a minted key returned on the uncertain answer confirms the action.
+  AC-2  (D08) a request without a key is refused 428 with no claim, audit row or
+        note; AC-2b a whole lost answer is recovered by the caller's key, changed
+        input under it is refused, and a second key is a second note.
   AC-3  a delayed write: the first attempt's request never reached the
         server; the retry applies once; the first attempt's write delivered
         afterwards matches nothing; outcomes uncertain then success, one id.
@@ -245,6 +267,14 @@ Acceptance → tests (backend/tests/test_admin_audit_p01e2.py, real app on the
         receipt and no effect, and the same request then completes; a lost
         domain acknowledgement on an alias stays held and reconciles from the
         proof without a second write.
+  Delta-2: D02 a scheduled barn-fee policy settled after its activation keeps
+        its as-of ledger (default terms, scheduled); a rejection settled after a
+        later approval records its own after-state (rejected) and the live one
+        as observed_now (active). D06 records created while the reset runs (same
+        second from another process, this process, a new undated string id)
+        survive; proven-older records are removed; an undated old string-id
+        record is left and counted. These and AC-2 fail on e56053a; AC-2b is a
+        control that passes on both.
 
 Findings for the Founder (proposals, not implemented; D-08 makes every class
   a Founder decision):
@@ -262,6 +292,22 @@ Findings for the Founder (proposals, not implemented; D-08 makes every class
     access row (two rows per read). Consolidation into one required row
     with the detail metadata is a later records-free change; proposed for
     P01-H or a cleanup packet, not done here to keep this packet to D-08a.
+
+Delta-2 dispositions (Codex review of e56053a, 24 Oct 2026; the pack was not
+  supplied to the builder and is stored when it is):
+  R-487-D08 repaired: the key is required (428 before any effect); callers
+    migrated: the suites that test domain behaviour send one fresh key per
+    operation (backend/tests/idempotency_test_support.auto_keyed), the six live
+    suites use the keyed requests wrapper, no frontend code calls the twenty
+    canonical routes, the alias keeps its receipt identity.
+  R-487-D02 repaired: historical fields from the plan, observations named.
+  R-487-D06 repaired: proven-age membership, topology independent.
+  R-487-D07 open: interim alias release kept; durable contract proposed for
+    agreement (shared symbols named in the proposal).
+  Follow-ups: the payout-backfill comment corrected; the suspend revoke cutoff is
+    now the completion moment while the user is still suspended by the action;
+    the pre-existing refresh-token field mismatch (revoked_at written, revoked
+    read) is a separate task, not claimed fixed here.
 
 Delta rework dispositions (Codex review of 945a5ca, 23 Oct 2026):
   Pack: reviews/codex_pr487_delta_rework_945a5ca_2026-10-23/ (byte-for-byte,

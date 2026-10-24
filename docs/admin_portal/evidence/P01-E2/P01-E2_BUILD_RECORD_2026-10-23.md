@@ -1,6 +1,6 @@
 # P01-E2 build record: the 77 Founder-approved audit classes (ADM-005 part 2, D-08a)
 
-Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptance. Built 23 Oct 2026 on branch `claude/admin-portal-p01e2` from `main` `e19b538` (the #483 merge: the permission-matrix records step, P01-E2's entry requirement) under `PACKET_P01-E2_ADM-005.md`, D-08 and its addendum D-08a (18 Oct 2026), third in the Founder's accepted order after P01-D. Reworked the same day after Codex's review of `9589afb` (REWORK: R-487-01, R-487-02, N-487-01, N-487-02); see "Rework" below. Reworked again after Codex's delta review of `945a5ca` (REWORK: R-487-D01 … D07, N-487-D01 / D02); see "Delta rework" below.
+Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptance. Built 23 Oct 2026 on branch `claude/admin-portal-p01e2` from `main` `e19b538` (the #483 merge: the permission-matrix records step, P01-E2's entry requirement) under `PACKET_P01-E2_ADM-005.md`, D-08 and its addendum D-08a (18 Oct 2026), third in the Founder's accepted order after P01-D. Reworked the same day after Codex's review of `9589afb` (REWORK: R-487-01, R-487-02, N-487-01, N-487-02); see "Rework" below. Reworked again after Codex's delta review of `945a5ca` (REWORK: R-487-D01 … D07, N-487-D01 / D02); see "Delta rework" below. Reworked a third time after Codex's delta-2 review of `e56053a` (24 Oct: R-487-D08 new, R-487-D02 and D06 narrowed, R-487-D07 open pending a shared editor contract); see "Delta-2 rework" below.
 
 ## The gap (ADM-005 part 2)
 
@@ -87,6 +87,26 @@ Tests adapted beside their fixtures: two fakes (`test_stripe_test_mode_activatio
 | The 27 suites this change touches | 462 passed, 1 skipped, 11 live deselected |
 | Every admin, editor, provider, seed, retention and audit suite (55 files) | 646 passed, 30 skipped; 8 failed, the same 8 that fail on `main` `e19b538` (`test_access_editor_recovery` ×7, `test_finance_editor_commands` ×1) |
 | Guards | whitespace clean; pyflakes clean on the new and changed modules (pre-existing unused imports only); flake8 clean on the new module and suite |
+
+## Delta-2 rework (Codex review of `e56053a`, 24 Oct 2026)
+
+The delta-2 review pack was not supplied to the builder; it is stored with the next records touch once it is.
+
+| Finding | Change |
+|---|---|
+| R-487-D08 a headerless request had no identity the caller could recover | `request_key` requires `Idempotency-Key`: a request without one is refused with 428 `admin_action_key_required` (a suggested key in the body) before any claim, audit row or effect. Callers migrated: `backend/tests/idempotency_test_support.auto_keyed` gives each mutating call in the domain suites its own key (the identity suites use an unwrapped client); the six live suites rebind `requests` to the keyed wrapper; the alias keeps its receipt id; no frontend code calls the twenty canonical routes |
+| R-487-D02 (narrowed) historical completion from later live state | the barn-fee ledger's effective terms are resolved from the plan's policy as of the plan's own time; a user action's outcome `after` is its before-state with its own write applied, a facility re-enable's `after_status` comes from its write; the live record is recorded separately as `observed_now` / `observed_status_now` |
+| R-487-D06 (narrowed) the reset's membership was not a start-time snapshot | `run_seed` removes a record only when its own age proves it predates the reset (ObjectId second strictly before the start, or another id type with `created_at` before it); anything else is left and counted (`records_left`); no snapshot read, so standalone and replica set alike |
+| R-487-D07 a lost acknowledgement or answer after the alias removes its receipt | open: the interim alias release is kept; the durable fix needs agreed changes to the shared editor contract (`core/editor_commands.register_editor_command` command / recover / `receipt_view`, and `useRegisteredEditor.finish`), proposed in `Claude outputs/P01-E2_D07_SHARED_EDITOR_CONTRACT_PROPOSAL_2026-10-24.md` |
+| Follow-ups | payout-backfill comment corrected; suspend's revoke cutoff is the completion moment while the user is still suspended by the action; the pre-existing `revoked_at` / `revoked` mismatch in refresh-token revocation is a separate task, not claimed fixed |
+
+| Evidence (local, 24 Oct 2026, standalone Mongo, real application) | Result |
+|---|---|
+| New cases: AC-2 (428 before anything), AC-2b (caller-held key recovers a lost answer; control), D02 barn fee as-of, D02 user after-state, D06 records created during the reset | 5 passed |
+| The same five on the previous head `e56053a` | 4 failed, 1 passed (AC-2b, the keyed-recovery control, passes on both) |
+| The three P01-E2 suites (AE, AC, delta matrix) | 38 passed |
+| 69 related files (every admin, editor, provider, seed, retention and audit suite plus the other callers) | 902 passed, 31 skipped; 8 failed, the same 8 that fail on `main` `e19b538` (`test_access_editor_recovery` ×7, `test_finance_editor_commands` ×1) |
+| Guards | whitespace clean; pyflakes / flake8 clean on the new and changed modules (pre-existing unused imports only) |
 
 ## What this is not
 

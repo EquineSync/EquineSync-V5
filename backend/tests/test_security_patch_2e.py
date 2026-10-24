@@ -16,7 +16,8 @@ import time
 import asyncio
 
 import pytest
-import requests
+import requests  # noqa: F401
+from idempotency_test_support import keyed_requests as requests  # noqa: E402,F811  (P01-E2 R-487-D08)
 
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
