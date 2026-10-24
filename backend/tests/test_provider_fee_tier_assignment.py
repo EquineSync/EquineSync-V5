@@ -63,7 +63,11 @@ def _acknowledging_audit_store(monkeypatch):
 # ---------------------------------------------------------------------------
 
 def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
-    return all(doc.get(k) == v for k, v in (query or {}).items())
+    def ok(k, v):
+        if isinstance(v, dict) and "$exists" in v:  # P01-E2 (R-487-D03): fenced writes
+            return (k in doc) == bool(v["$exists"])
+        return doc.get(k) == v
+    return all(ok(k, v) for k, v in (query or {}).items())
 
 
 def _project(doc: Dict[str, Any], projection) -> Dict[str, Any]:

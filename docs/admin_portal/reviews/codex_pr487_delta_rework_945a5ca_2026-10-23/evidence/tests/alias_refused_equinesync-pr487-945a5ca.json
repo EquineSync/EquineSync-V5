@@ -1,0 +1,32 @@
+{
+  "source": "/private/tmp/equinesync-pr487-945a5ca/source/backend/core/admin_editor_commands.py",
+  "first_status": 503,
+  "first": {
+    "detail": {
+      "code": "audit_unavailable",
+      "message": "The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.",
+      "action": "admin.portal.support.status_change.intent",
+      "action_id": "2f8aa4a7925448489a84e804a380ee62"
+    }
+  },
+  "retry_status": 200,
+  "retry": {
+    "state": "pending",
+    "request_id": "review-alias-request",
+    "adapter": "admin_support_editor",
+    "action": "status",
+    "message": "This action is not yet confirmed. Check its receipt; do not repeat it."
+  },
+  "receipt_status": 200,
+  "receipt": {
+    "state": "pending",
+    "request_id": "review-alias-request",
+    "adapter": "admin_support_editor",
+    "action": "status",
+    "message": "This action is not yet confirmed. Check its receipt; do not repeat it."
+  },
+  "domain_status": "new",
+  "outer_states": [
+    "pending"
+  ]
+}

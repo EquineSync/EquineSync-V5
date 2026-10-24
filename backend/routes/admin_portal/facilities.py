@@ -434,21 +434,28 @@ def register(router, ctx) -> None:
             if not barn:
                 raise HTTPException(404, "Facility not found.")
             facts = {"barn_id": barn_id, "changed_fields": sorted(updates), "actor_role": platform_role(user)}
-            return {"intent": facts, "set": {**updates, "updated_at": datetime.now(timezone.utc).isoformat()}}
+            # N-487-D01: the changed values are not kept on the action record; the
+            # effect takes them from its own request (the claim pins the input).
+            return {"intent": facts, "updated_at": datetime.now(timezone.utc).isoformat()}
 
         async def effect(attempt) -> Optional[bool]:
-            return claims.matched(await db.barns.update_one({"id": barn_id}, attempt.stamp({"$set": attempt.plan["set"]})))
+            # R-487-D03: fenced on this action's proof, stamped in the same update.
+            return claims.matched(await db.barns.update_one(
+                {"id": barn_id, **attempt.absent()},
+                attempt.stamp({"$set": {**updates, "updated_at": attempt.plan["updated_at"]}})))
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            # The freshly-projected safe view (no Stripe IDs); read only.
+            return {"barn": _strip_barn_response(await db.barns.find_one({"id": barn_id}, _BARN_SAFE_FIELDS))}
 
         async def complete(attempt) -> Dict[str, Any]:
             attempt.note(**(attempt.plan.get("intent") or {}))
-            # Return the freshly-projected safe view (no Stripe IDs).
-            refreshed = await db.barns.find_one({"id": barn_id}, _BARN_SAFE_FIELDS)
-            return {"barn": _strip_barn_response(refreshed)}
+            return await receipt(attempt)
 
         return await claims.run(
             db, request=request, user=user, action="admin.facility.updated", resource_type="facility",
             resource_id=barn_id, payload={"barn_id": barn_id, "patch": payload},
-            prepare=prepare, effect=effect, complete=complete,
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
             landed=lambda attempt: claims.landed_on(db.barns, {"id": barn_id}, attempt))
 
     @router.post("/admin/portal/facilities/{barn_id}/disable")
@@ -553,17 +560,22 @@ def register(router, ctx) -> None:
                             "disabled_reason": "", "disabled_reason_details": "", "updated_at": now_iso}}
 
         async def effect(attempt) -> Optional[bool]:
-            return claims.matched(await db.barns.update_one({"id": barn_id}, attempt.stamp({"$set": attempt.plan["set"]})))
+            # R-487-D03: fenced on this action's proof, stamped in the same update.
+            return claims.matched(await db.barns.update_one(
+                {"id": barn_id, **attempt.absent()}, attempt.stamp({"$set": attempt.plan["set"]})))
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            return {"ok": True, "barn_id": barn_id, "status": "active"}
 
         async def complete(attempt) -> Dict[str, Any]:
             after = await db.barns.find_one({"id": barn_id}, {"_id": 0, "status": 1})
             intent = attempt.plan.get("intent") or {}
             attempt.note(barn_id=barn_id, actor_role=intent.get("actor_role"), after_status=(after or {}).get("status"))
-            return {"ok": True, "barn_id": barn_id, "status": "active"}
+            return await receipt(attempt)
 
         return await claims.run(
             db, request=request, user=user, action="admin.facility.reenabled", resource_type="facility",
             resource_id=barn_id, payload={"barn_id": barn_id},
-            prepare=prepare, effect=effect, complete=complete,
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
             landed=lambda attempt: claims.landed_on(db.barns, {"id": barn_id}, attempt))
 

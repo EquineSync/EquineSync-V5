@@ -132,8 +132,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # integers, never plaintext, ciphertext or key material). A dry run has no
         # apply authority and writes nothing, so it leaves no intent. R-487-01: under
         # a durable action identity; a rewrap is a re-derivation (a row already
-        # current is counted, not rewrapped twice), so a retry under the same key
-        # runs the batch again under the same action id.
+        # current is counted), but an uncertain batch is held, never re-run
+        # automatically (R-487-D06): the key configuration may have changed since.
         limit = body.limit or 500
         result_now: Dict[str, Any] = {}
 
@@ -142,21 +142,25 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
         async def effect(attempt) -> Optional[bool]:
             result_now.update(await rewrap_batch(db, apply=True, limit=limit, after=body.after) or {})
-            attempt.evidence["counts"] = _rewrap_counts(result_now)
-            attempt.evidence["truncated"] = bool(result_now.get("truncated"))
+            # N-487-D02: the sanitized receipt a replay answers with: the counters,
+            # the truncation flag and the non-secret continuation id; no key material.
+            attempt.evidence.update(counts=_rewrap_counts(result_now), truncated=bool(result_now.get("truncated")),
+                                    next_after=result_now.get("next_after"))
             return True
 
+        async def receipt(attempt) -> Dict[str, Any]:
+            return {"mode": "apply", "counts": attempt.evidence.get("counts") or {},
+                    "truncated": bool(attempt.evidence.get("truncated")), "next_after": attempt.evidence.get("next_after")}
+
         async def complete(attempt) -> Dict[str, Any]:
-            counts = attempt.evidence.get("counts") or {}
-            attempt.note(counts=counts, truncated=bool(attempt.evidence.get("truncated")))
-            return dict(result_now) if result_now else {"mode": "apply", "counts": counts,
-                                                         "truncated": bool(attempt.evidence.get("truncated"))}
+            attempt.note(counts=attempt.evidence.get("counts") or {}, truncated=bool(attempt.evidence.get("truncated")))
+            return dict(result_now)
 
         return await claims.run(
             db, request=request, user=user, action="admin.retention.recovery.rewrap",
             resource_type="private_input_recovery", resource_id="rewrap_batch",
             payload={"apply": True, "limit": limit, "after": body.after},
-            prepare=prepare, effect=effect, complete=complete, landed=None)
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt, landed=None)
 
     @router.get("/legal-holds")
     async def list_holds(status: Optional[str] = None, user=Depends(get_current_user)):

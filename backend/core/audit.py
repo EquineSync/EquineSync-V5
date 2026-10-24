@@ -282,6 +282,7 @@ class AuditUnavailable(HTTPException):
         )
         self.action = action
         self.action_id = action_id
+        self.before_effect = False  # set by required_action when its intent row is refused
 
 
 async def record_required(
@@ -442,15 +443,21 @@ async def required_action(
     """
     stable = action_id is not None
     action_id = action_id or uuid.uuid4().hex
-    intent = await record_required(
-        action=f"{action}.intent", user=user, request=request,
-        resource_type=resource_type, resource_id=resource_id,
-        outcome="intent", status_code=None,
-        metadata={**(metadata or {}), "action_id": action_id, "phase": "intent",
-                  **({"operation_id": operation_id} if operation_id else {})},
-        **({"entry_id": f"{action_id}:intent"} if stable else {}),
-        _db=_db,
-    )
+    try:
+        intent = await record_required(
+            action=f"{action}.intent", user=user, request=request,
+            resource_type=resource_type, resource_id=resource_id,
+            outcome="intent", status_code=None,
+            metadata={**(metadata or {}), "action_id": action_id, "phase": "intent",
+                      **({"operation_id": operation_id} if operation_id else {})},
+            **({"entry_id": f"{action_id}:intent"} if stable else {}),
+            _db=_db,
+        )
+    except AuditUnavailable as refused:
+        # R-487-D07: the refusal precedes any effect, so a caller holding a durable
+        # receipt for this action may release it as confirmed no-effect.
+        refused.before_effect = True
+        raise
     handle = ActionHandle(action, action_id, intent, operation_id=operation_id)
     token = current_action_id.set(action_id)
     try:

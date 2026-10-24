@@ -1,0 +1,486 @@
+{
+  "sibling_settlement_uses_other_input": {
+    "first": {
+      "status": 503,
+      "body": {
+        "detail": {
+          "code": "admin_action_uncertain",
+          "message": "This action may have been applied; its confirmation was lost. Repeat it with the same Idempotency-Key to confirm it. It will not be applied twice.",
+          "action_id": "e38d5e765d3e437e9bdb5876dd7bc935",
+          "idempotency_key": "fee-first",
+          "audit_outcome": "uncertain"
+        }
+      }
+    },
+    "second": {
+      "status": 200,
+      "body": {
+        "ok": true,
+        "previous": {
+          "user_id": "provider-A",
+          "role": "veterinarian",
+          "full_name": null,
+          "tier": "pro",
+          "assigned": true,
+          "override_bps": null,
+          "effective_bps": 100,
+          "updated_at": "2026-10-24T01:56:31.370899+00:00",
+          "updated_by": "founder-synthetic",
+          "reason": "reason-A"
+        },
+        "current": {
+          "user_id": "provider-A",
+          "role": "veterinarian",
+          "full_name": null,
+          "tier": "standard",
+          "assigned": true,
+          "override_bps": null,
+          "effective_bps": 150,
+          "updated_at": "2026-10-24T01:56:31.375597+00:00",
+          "updated_by": "second-founder-synthetic",
+          "reason": "reason-B"
+        },
+        "action": {
+          "id": "billing_action_claim_166bae22a2927bca50a74f1df7ecd0f7",
+          "action": "fee_tier.assign",
+          "tier": "platform",
+          "provider_user_id": "provider-A",
+          "provider_role": "veterinarian",
+          "practice_id": null,
+          "previous_fee_tier": "pro",
+          "previous_override_bps": null,
+          "new_fee_tier": "standard",
+          "new_override_bps": null,
+          "effective_bps": 150,
+          "reason": "reason-B",
+          "performed_by": "second-founder-synthetic",
+          "performed_by_platform_role": "super_admin",
+          "audit_action_id": "7608954acc7647eba5d030c739239ad3",
+          "created_at": "2026-10-24T01:56:31.375597+00:00"
+        },
+        "audit_action_id": "7608954acc7647eba5d030c739239ad3",
+        "audit_intent_recorded": true,
+        "audit_outcome": "success",
+        "audit_outcome_recorded": true,
+        "idempotency_key": "fee-second"
+      }
+    },
+    "original_action_ledger": {
+      "id": "billing_action_claim_2246eb9861dc99e4409492329374d4e6",
+      "action": "fee_tier.assign",
+      "tier": "platform",
+      "provider_user_id": "provider-A",
+      "provider_role": "veterinarian",
+      "practice_id": null,
+      "previous_fee_tier": "standard",
+      "previous_override_bps": null,
+      "new_fee_tier": "standard",
+      "new_override_bps": null,
+      "effective_bps": 150,
+      "reason": "reason-B",
+      "performed_by": "second-founder-synthetic",
+      "performed_by_platform_role": "super_admin",
+      "audit_action_id": "e38d5e765d3e437e9bdb5876dd7bc935",
+      "created_at": "2026-10-24T01:56:31.370899+00:00",
+      "_id": "billing_action_claim_2246eb9861dc99e4409492329374d4e6"
+    },
+    "original_resolution": {
+      "id": "4d76dd97-e42e-4422-b5d0-9af439bf0ea8",
+      "ts": "2026-10-24T01:56:31.375410+00:00",
+      "barn_id": "primary",
+      "actor_user_id": "second-founder-synthetic",
+      "actor_email": "founder@example.invalid",
+      "actor_role": "admin",
+      "action": "admin.billing.fee_tier.assign",
+      "resource_type": "provider_fee_tier",
+      "resource_id": "provider-A",
+      "outcome": "success",
+      "status_code": 200,
+      "ip": "testclient",
+      "user_agent": "testclient",
+      "metadata": {
+        "previous_fee_tier": "standard",
+        "new_fee_tier": "standard",
+        "new_override_bps": null,
+        "effective_bps": 150,
+        "reason": "reason-B",
+        "billing_action_id": "billing_action_claim_2246eb9861dc99e4409492329374d4e6",
+        "claim_id": "2246eb9861dc99e4409492329374d4e6596efa2ee91694a4a599113e725430c3",
+        "action_id": "e38d5e765d3e437e9bdb5876dd7bc935",
+        "phase": "resolution",
+        "reconciled": true
+      },
+      "_id": "e38d5e765d3e437e9bdb5876dd7bc935:resolution"
+    },
+    "first_actual_tier": "pro"
+  },
+  "late_set_write_overwrites_new_action": {
+    "first": {
+      "status": 503,
+      "body": {
+        "detail": {
+          "code": "admin_action_uncertain",
+          "message": "This action may have been applied; its confirmation was lost. Repeat it with the same Idempotency-Key to confirm it. It will not be applied twice.",
+          "action_id": "b213a8133a1f4437976bc01e4888a666",
+          "idempotency_key": "status-first",
+          "audit_outcome": "uncertain"
+        }
+      }
+    },
+    "retry": {
+      "status": 200,
+      "body": {
+        "ok": true,
+        "status": "in_progress",
+        "audit_action_id": "b213a8133a1f4437976bc01e4888a666",
+        "audit_intent_recorded": true,
+        "audit_outcome": "success",
+        "audit_outcome_recorded": true,
+        "idempotency_key": "status-first"
+      }
+    },
+    "second_action": {
+      "status": 200,
+      "body": {
+        "ok": true,
+        "status": "resolved",
+        "audit_action_id": "965d6871543f440ca04d08ce1a6dca8f",
+        "audit_intent_recorded": true,
+        "audit_outcome": "success",
+        "audit_outcome_recorded": true,
+        "idempotency_key": "status-second"
+      }
+    },
+    "before_late": "resolved",
+    "late_matched": 1,
+    "after_late": "in_progress"
+  },
+  "suspend_replay_bypasses_authority_and_revokes_again": {
+    "first": {
+      "status": 200,
+      "body": {
+        "id": "target-suspend",
+        "role": "horse_owner",
+        "role_status": "active",
+        "account_status": "suspended",
+        "suspended_at": "2026-10-24T01:56:31.399794+00:00",
+        "audit_action_id": "8cf84c4f554e43bda1683922a9354901",
+        "audit_intent_recorded": true,
+        "audit_outcome": "success",
+        "audit_outcome_recorded": true,
+        "idempotency_key": "suspend-first"
+      }
+    },
+    "replay_after_actor_demoted": {
+      "status": 200,
+      "body": {
+        "id": "target-suspend",
+        "role": "horse_owner",
+        "role_status": "active",
+        "account_status": "active",
+        "suspended_at": "2026-10-24T01:56:31.399794+00:00",
+        "audit_action_id": "8cf84c4f554e43bda1683922a9354901",
+        "audit_intent_recorded": true,
+        "audit_outcome": "success",
+        "audit_outcome_recorded": true,
+        "replayed": true,
+        "idempotency_key": "suspend-first"
+      }
+    },
+    "fresh_request_same_demoted_actor": {
+      "status": 403,
+      "body": {
+        "detail": "Your platform role cannot suspend users."
+      }
+    },
+    "new_refresh_row": {
+      "user_id": "target-suspend",
+      "revoked_at": "2026-10-24T01:56:31.405330+00:00",
+      "token_hash": "synthetic-new-session",
+      "_id": "dea148424bcd4e3e9b2a9437e360fc16",
+      "revoked_reason": "admin.user.suspend"
+    },
+    "target_account_status": "active"
+  },
+  "seed_retry_deletes_new_records": {
+    "first": {
+      "status": 503,
+      "body": {
+        "detail": {
+          "code": "admin_action_uncertain",
+          "message": "This action may have been applied; its confirmation was lost. Repeat it with the same Idempotency-Key to confirm it. It will not be applied twice.",
+          "action_id": "e281237a7bfb4975810ae50ff753f546",
+          "idempotency_key": "seed-first",
+          "audit_outcome": "uncertain"
+        }
+      }
+    },
+    "retry": {
+      "status": 200,
+      "body": {
+        "ok": true,
+        "starter_workspace": true,
+        "records_created": 0,
+        "audit_action_id": "e281237a7bfb4975810ae50ff753f546",
+        "audit_intent_recorded": true,
+        "audit_outcome": "success",
+        "audit_outcome_recorded": true,
+        "idempotency_key": "seed-first"
+      }
+    },
+    "new_horse_survived": false,
+    "seed_intents": 1
+  },
+  "review_note_persisted_in_claim": {
+    "response": {
+      "status": 200,
+      "body": {
+        "id": "target-note",
+        "role": "horse_owner",
+        "role_status": "pending_review",
+        "account_status": "active",
+        "review_note": "SYNTHETIC-PRIVATE-REVIEW-NOTE",
+        "info_requested_at": "2026-10-24T01:56:31.429286+00:00",
+        "audit_action_id": "9738b89245c84015904da4b21bf6b732",
+        "audit_intent_recorded": true,
+        "audit_outcome": "success",
+        "audit_outcome_recorded": true,
+        "idempotency_key": "review-note-key"
+      }
+    },
+    "claim_plan": {
+      "intent": {
+        "before": {
+          "role_status": "pending_review",
+          "account_status": "active"
+        },
+        "note_present": true,
+        "target_email_masked": "\u2026"
+      },
+      "set": {
+        "info_requested_at": "2026-10-24T01:56:31.429286+00:00",
+        "info_requested_by": "founder-synthetic",
+        "review_note": "SYNTHETIC-PRIVATE-REVIEW-NOTE"
+      }
+    }
+  },
+  "completed_kyc_replay_reverts_pointer": {
+    "first": {
+      "status": 200,
+      "body": {
+        "ok": true,
+        "review": {
+          "id": "kyc_review_f65013996bca",
+          "user_id": "kyc-person",
+          "kind": "individual",
+          "outcome": "needs_follow_up",
+          "note": "original review",
+          "status_at_review": "restricted",
+          "reviewed_by": "founder-synthetic",
+          "reviewed_by_platform_role": "super_admin",
+          "created_at": "2026-10-24T01:56:31.436870+00:00"
+        },
+        "action": {
+          "id": "billing_action_d948942d90dc",
+          "action": "kyc.review",
+          "tier": "platform",
+          "provider_user_id": "kyc-person",
+          "provider_role": "veterinarian",
+          "practice_id": null,
+          "outcome": "needs_follow_up",
+          "status_at_review": "restricted",
+          "review_id": "kyc_review_f65013996bca",
+          "reason": "original review",
+          "performed_by": "founder-synthetic",
+          "performed_by_platform_role": "super_admin",
+          "audit_action_id": "37f1a68a91a548c987c2b5c87885de69",
+          "created_at": "2026-10-24T01:56:31.436870+00:00"
+        },
+        "audit_action_id": "37f1a68a91a548c987c2b5c87885de69",
+        "audit_intent_recorded": true,
+        "audit_outcome": "success",
+        "audit_outcome_recorded": true,
+        "idempotency_key": "kyc-first"
+      }
+    },
+    "second": {
+      "status": 200,
+      "body": {
+        "ok": true,
+        "review": {
+          "id": "kyc_review_b15ab9f91f1c",
+          "user_id": "kyc-person",
+          "kind": "individual",
+          "outcome": "cleared",
+          "note": "later review",
+          "status_at_review": "restricted",
+          "reviewed_by": "founder-synthetic",
+          "reviewed_by_platform_role": "super_admin",
+          "created_at": "2026-10-24T01:56:31.439767+00:00"
+        },
+        "action": {
+          "id": "billing_action_e4203d710814",
+          "action": "kyc.review",
+          "tier": "platform",
+          "provider_user_id": "kyc-person",
+          "provider_role": "veterinarian",
+          "practice_id": null,
+          "outcome": "cleared",
+          "status_at_review": "restricted",
+          "review_id": "kyc_review_b15ab9f91f1c",
+          "reason": "later review",
+          "performed_by": "founder-synthetic",
+          "performed_by_platform_role": "super_admin",
+          "audit_action_id": "c8c4bbb275eb448fb2bf4ce0f2683fb2",
+          "created_at": "2026-10-24T01:56:31.439767+00:00"
+        },
+        "audit_action_id": "c8c4bbb275eb448fb2bf4ce0f2683fb2",
+        "audit_intent_recorded": true,
+        "audit_outcome": "success",
+        "audit_outcome_recorded": true,
+        "idempotency_key": "kyc-second"
+      }
+    },
+    "replay": {
+      "status": 200,
+      "body": {
+        "ok": true,
+        "review": {
+          "id": "kyc_review_f65013996bca",
+          "user_id": "kyc-person",
+          "kind": "individual",
+          "outcome": "needs_follow_up",
+          "note": "original review",
+          "status_at_review": "restricted",
+          "reviewed_by": "founder-synthetic",
+          "reviewed_by_platform_role": "super_admin",
+          "created_at": "2026-10-24T01:56:31.436870+00:00"
+        },
+        "action": {
+          "id": "billing_action_d948942d90dc",
+          "action": "kyc.review",
+          "tier": "platform",
+          "provider_user_id": "kyc-person",
+          "provider_role": "veterinarian",
+          "practice_id": null,
+          "outcome": "needs_follow_up",
+          "status_at_review": "restricted",
+          "review_id": "kyc_review_f65013996bca",
+          "reason": "original review",
+          "performed_by": "founder-synthetic",
+          "performed_by_platform_role": "super_admin",
+          "audit_action_id": "37f1a68a91a548c987c2b5c87885de69",
+          "created_at": "2026-10-24T01:56:31.436870+00:00"
+        },
+        "audit_action_id": "37f1a68a91a548c987c2b5c87885de69",
+        "audit_intent_recorded": true,
+        "audit_outcome": "success",
+        "audit_outcome_recorded": true,
+        "replayed": true,
+        "idempotency_key": "kyc-first"
+      }
+    },
+    "pointer_before_replay": "billing_action_e4203d710814",
+    "pointer_after_replay": "billing_action_d948942d90dc",
+    "review_count": 2
+  },
+  "rewrap_replay_drops_pagination": {
+    "first": {
+      "status": 200,
+      "body": {
+        "mode": "apply",
+        "counts": {
+          "rewrapped": 1
+        },
+        "truncated": true,
+        "next_after": "draft-1",
+        "keys_retired": 0,
+        "key_retirement_requires": "Full current-row inventory plus retained backup restore evidence",
+        "audit_action_id": "d2802b3910e54a899bf76f38e9f10b61",
+        "audit_intent_recorded": true,
+        "audit_outcome": "success",
+        "audit_outcome_recorded": true,
+        "idempotency_key": "rewrap-page"
+      }
+    },
+    "replay": {
+      "status": 200,
+      "body": {
+        "mode": "apply",
+        "counts": {
+          "rewrapped": 1
+        },
+        "truncated": true,
+        "audit_action_id": "d2802b3910e54a899bf76f38e9f10b61",
+        "audit_intent_recorded": true,
+        "audit_outcome": "success",
+        "audit_outcome_recorded": true,
+        "replayed": true,
+        "idempotency_key": "rewrap-page"
+      }
+    }
+  },
+  "rewrap_retry_uses_changed_configuration": {
+    "first": {
+      "status": 503,
+      "body": {
+        "detail": {
+          "code": "admin_action_uncertain",
+          "message": "This action may have been applied; its confirmation was lost. Repeat it with the same Idempotency-Key to confirm it. It will not be applied twice.",
+          "action_id": "b2d3a58b1b22439cb741a01e3ad5a511",
+          "idempotency_key": "rewrap-uncertain",
+          "audit_outcome": "uncertain"
+        }
+      }
+    },
+    "retry": {
+      "status": 200,
+      "body": {
+        "mode": "apply",
+        "counts": {
+          "rewrapped": 1
+        },
+        "truncated": true,
+        "next_after": "draft-1",
+        "keys_retired": 0,
+        "key_retirement_requires": "Full current-row inventory plus retained backup restore evidence",
+        "audit_action_id": "b2d3a58b1b22439cb741a01e3ad5a511",
+        "audit_intent_recorded": true,
+        "audit_outcome": "success",
+        "audit_outcome_recorded": true,
+        "idempotency_key": "rewrap-uncertain"
+      }
+    },
+    "wrap_calls": [
+      {
+        "draft_id": "draft-1",
+        "key_id": "key-two"
+      },
+      {
+        "draft_id": "draft-1",
+        "key_id": "key-three"
+      },
+      {
+        "draft_id": "draft-1",
+        "key_id": "key-two"
+      }
+    ],
+    "draft": {
+      "draft_id": "draft-1",
+      "state": "active",
+      "revision": 1,
+      "retention_policy_id": "synthetic-policy",
+      "wrapped_key": {
+        "key_id": "key-two",
+        "ciphertext": "synthetic-placeholder"
+      },
+      "_id": "7c89c428a56647ff92550109348b9155",
+      "last_key_rotation": {
+        "from_key_id": "key-three",
+        "to_key_id": "key-two",
+        "at": "2026-10-24T01:56:31.509591+00:00",
+        "policy_id": "synthetic-policy"
+      }
+    }
+  }
+}

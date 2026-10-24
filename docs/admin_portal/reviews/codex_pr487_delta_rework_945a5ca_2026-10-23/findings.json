@@ -1,0 +1,62 @@
+{
+  "head": "945a5cafaf92a6c305540413a747f5f55f858500",
+  "verdict": "REWORK",
+  "findings": [
+    {
+      "id": "R-487-D01",
+      "priority": 1,
+      "title": "Replay bypasses current authority and performs new side effects",
+      "path": "backend/core/admin_action_claims.py",
+      "start": 443,
+      "end": 444
+    },
+    {
+      "id": "R-487-D02",
+      "priority": 2,
+      "title": "Sibling settlement uses the later request inputs and actor",
+      "path": "backend/core/admin_action_claims.py",
+      "start": 581,
+      "end": 582
+    },
+    {
+      "id": "R-487-D03",
+      "priority": 2,
+      "title": "Delayed scalar write reapplies a completed action",
+      "path": "backend/routes/admin_portal/support.py",
+      "start": 234,
+      "end": 236
+    },
+    {
+      "id": "R-487-D04",
+      "priority": 2,
+      "title": "Unmatched stale lease plan update still permits execution",
+      "path": "backend/core/admin_action_claims.py",
+      "start": 363,
+      "end": 368
+    },
+    {
+      "id": "R-487-D05",
+      "priority": 2,
+      "title": "Sibling scan truncates before filtering eligible uncertainty",
+      "path": "backend/core/admin_action_claims.py",
+      "start": 560,
+      "end": 569
+    },
+    {
+      "id": "R-487-D06",
+      "priority": 2,
+      "title": "Retry of uncertain reset deletes post-operation data",
+      "path": "backend/routes/admin.py",
+      "start": 103,
+      "end": 112
+    },
+    {
+      "id": "R-487-D07",
+      "priority": 2,
+      "title": "Audit refusal leaves admin editor receipt pending indefinitely",
+      "path": "backend/core/admin_editor_commands.py",
+      "start": 113,
+      "end": 128
+    }
+  ]
+}

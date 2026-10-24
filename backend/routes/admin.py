@@ -100,9 +100,10 @@ def build_router(*, db, get_current_user, track, run_seed) -> APIRouter:
         # acknowledged before the reset runs; the linked outcome follows it.
         # R-487-02: the reset never clears the audit trail (core.seed_data keeps
         # audit_log out of its collections), so the attempt row above, this intent
-        # and the outcome all survive it. R-487-01: under a durable action identity;
-        # the reset is a re-derivation (an empty starter workspace), so a retry
-        # under the same key runs it again under the same action id.
+        # and the outcome all survive it. R-487-D06: the reset is bounded to the
+        # records that existed when it started (core.seed_data captures the
+        # generation first), so a late delete never removes data created after
+        # it; an uncertain reset is held, never re-run automatically.
         async def prepare() -> Dict[str, Any]:
             return {"intent": {"is_production": is_production()}}
 
@@ -112,13 +113,13 @@ def build_router(*, db, get_current_user, track, run_seed) -> APIRouter:
                                           if isinstance(v, (bool, int, str))} if isinstance(result, dict) else {}
             return True
 
-        async def complete(attempt) -> Dict[str, Any]:
+        async def receipt(attempt) -> Dict[str, Any]:
             return dict(attempt.evidence.get("result") or {"ok": True})
 
         return await claims.run(
             db, request=request, user=user, action="admin.seed", resource_type="system", resource_id="seed",
             payload={"confirm": body.confirm if body else None},
-            prepare=prepare, effect=effect, complete=complete, landed=None)
+            prepare=prepare, effect=effect, complete=receipt, receipt=receipt, landed=None)
 
     @router.post("/admin/tenant-reset")
     async def tenant_reset(body: TenantResetBody, request: Request,

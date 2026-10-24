@@ -822,24 +822,28 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 logger.warning("payout backfill refused by Stripe: %s", type(exc).__name__)
                 raise HTTPException(502, "Stripe refused the payout read. Check that the platform key holds Payouts read; nothing was recorded.")
             recorded_now[:] = await payouts.record_listed_payouts(db, body.account_id, payouts.payouts_from_listing(listing), request=request)
-            attempt.evidence["payout_ids"] = [p.get("payout_id") or p.get("id") for p in recorded_now]
+            attempt.evidence["payout_ids"] = [p.get("id") for p in recorded_now]
             return True
 
-        async def complete(attempt) -> Dict[str, Any]:
-            listed = recorded_now
-            if not listed and attempt.evidence.get("payout_ids"):
-                wanted = set(attempt.evidence["payout_ids"])
-                listed = [p for p in await payouts.list_payouts(db, body.account_id)
-                          if (p.get("payout_id") or p.get("id")) in wanted]
-            attempt.note(owner_kind=attempt.plan.get("owner_kind"), owner_id=attempt.plan.get("owner_id"), count=len(listed))
+        def _answer(attempt, listed) -> Dict[str, Any]:
             return {"account_id": body.account_id, "owner_kind": attempt.plan.get("owner_kind"),
                     "owner_id": attempt.plan.get("owner_id"), "count": len(listed), "payouts": listed}
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            wanted = set(attempt.evidence.get("payout_ids") or [])
+            listed = [p for p in await payouts.list_payouts(db, body.account_id) if p.get("id") in wanted] if wanted else []
+            return _answer(attempt, listed)
+
+        async def complete(attempt) -> Dict[str, Any]:
+            attempt.note(owner_kind=attempt.plan.get("owner_kind"), owner_id=attempt.plan.get("owner_id"),
+                         count=len(recorded_now))
+            return _answer(attempt, list(recorded_now))
 
         return await claims.run(
             db, request=request, user=user, action="admin.billing.payouts_backfilled",
             resource_type="stripe_connect_account", resource_id=body.account_id,
             payload={"account_id": body.account_id, "limit": body.limit},
-            prepare=prepare, effect=effect, complete=complete, landed=None)
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt, landed=None)
 
     @router.post("/admin/billing/resync")
     async def resync_object(body: ResyncBody, request: Request, user=Depends(get_current_user)):
@@ -869,6 +873,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             attempt.evidence["result"] = await resync_from_stripe(db, kind, stripe_id)
             return True
 
+        async def receipt(attempt) -> Dict[str, Any]:
+            entry = await db.billing_actions.find_one({"id": attempt.entry_id("billing_action_claim")}, {"_id": 0})
+            return {"ok": True, "object": attempt.evidence.get("result") or {}, "action": entry}
+
         async def complete(attempt) -> Dict[str, Any]:
             result = attempt.evidence.get("result") or {}
             entry = await _log_action(
@@ -882,7 +890,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return await claims.run(
             db, request=request, user=user, action="admin.billing.resync", resource_type=kind, resource_id=stripe_id,
             payload={"kind": kind, "stripe_id": stripe_id},
-            prepare=prepare, effect=effect, complete=complete, landed=None)
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt, landed=None)
 
     @router.post("/admin/billing/webhook-events/{admin_ref}/note")
     async def note_webhook_event(admin_ref: str, body: WebhookEventNoteBody, request: Request,
@@ -907,19 +915,25 @@ def build_router(*, db, get_current_user) -> APIRouter:
             return {"intent": {"note_present": True, "note_length": len(note)}, "at": _now_iso()}
 
         async def effect(attempt) -> Optional[bool]:
+            # R-487-D03: fenced on this action's proof, stamped in the same update.
             return claims.matched(await db.billing_events.update_one(
-                {"_id": oid},
+                {"_id": oid, **attempt.absent()},
                 attempt.stamp({"$set": {"operator_note": note, "operator_note_at": attempt.plan["at"],
-                                        "operator_note_by": user.get("id")}})))
+                                        "operator_note_by": attempt.actor.get("id")}})))
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            # The note is this request's own input (the claim pins it); never stored on the claim.
+            return {"ok": True, "admin_ref": admin_ref, "operator_note": note if attempt.same_input else None,
+                    "operator_note_at": attempt.plan["at"]}
 
         async def complete(attempt) -> Dict[str, Any]:
-            attempt.note(note_present=True, note_length=len(note))
-            return {"ok": True, "admin_ref": admin_ref, "operator_note": note, "operator_note_at": attempt.plan["at"]}
+            attempt.note(**(attempt.plan.get("intent") or {}))
+            return await receipt(attempt)
 
         return await claims.run(
             db, request=request, user=user, action="admin.billing.webhook_event_note",
             resource_type="billing_event", resource_id=admin_ref, payload={"admin_ref": admin_ref, "note": note},
-            prepare=prepare, effect=effect, complete=complete,
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
             landed=lambda attempt: claims.landed_on(db.billing_events, {"_id": oid}, attempt))
 
     @router.post("/admin/billing/subscriptions/{subscription_id}/resync")
@@ -943,6 +957,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             attempt.evidence["result"] = await resync_subscription_from_stripe(db, subscription_id)
             return True
 
+        async def receipt(attempt) -> Dict[str, Any]:
+            entry = await db.billing_actions.find_one({"id": attempt.entry_id("billing_action_claim")}, {"_id": 0})
+            return {"ok": True, "subscription": attempt.evidence.get("result") or {}, "action": entry}
+
         async def complete(attempt) -> Dict[str, Any]:
             result = attempt.evidence.get("result") or {}
             entry = await _log_action(
@@ -955,7 +973,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return await claims.run(
             db, request=request, user=user, action="admin.billing.resync", resource_type="subscription",
             resource_id=subscription_id, payload={"subscription_id": subscription_id},
-            prepare=prepare, effect=effect, complete=complete, landed=None)
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt, landed=None)
 
     @router.post("/admin/billing/subscriptions/{subscription_id}/refund")
     async def refund_subscription(subscription_id: str, body: RefundBody,
@@ -1482,64 +1500,83 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if (row.get("provider_billing_tier") == tier
                     and row.get("provider_billing_fee_bps_override") == override_bps):
                 raise claims.NoEffect({"ok": True, "noop": True, "previous": previous, "current": previous})
+            # R-487-D02: the inputs the ledger records are fixed here, once; a later
+            # completion (a retry, or a later request settling this one) reads them
+            # from the plan, never from its own request.
             return {"intent": {"new_fee_tier": tier, "new_override_bps": override_bps, "reason": body.reason,
                                "previous_fee_tier": previous["tier"] if previous["assigned"] else None,
                                "previous_override_bps": previous["override_bps"], **practice},
+                    "inputs": {"tier": tier, "override_bps": override_bps, "reason": body.reason},
                     "previous": previous, "now": _now_iso()}
 
-        async def effect(attempt) -> Optional[bool]:
-            return claims.matched(await getattr(db, collection).update_one(
-                {"id": target_id},
-                attempt.stamp({"$set": {
-                    "provider_billing_tier": tier,
-                    # Always written, so a non-enterprise assignment CLEARS a
-                    # stale negotiated override rather than leaving it to win
-                    # silently in effective_fee_bps.
-                    "provider_billing_fee_bps_override": override_bps,
-                    "provider_billing_tier_updated_at": attempt.plan["now"],
-                    "provider_billing_tier_updated_by": user.get("id"),
-                    "provider_billing_tier_reason": body.reason,
-                }})))
-
-        async def complete(attempt) -> Dict[str, Any]:
-            previous = attempt.plan["previous"]
-            current = _assignment_view({
-                **(await current_row()),
-                "provider_billing_tier": tier,
-                "provider_billing_fee_bps_override": override_bps,
+        def _assigned(attempt, row: Dict[str, Any]) -> Dict[str, Any]:
+            inputs = attempt.plan["inputs"]
+            return _assignment_view({
+                **row,
+                "provider_billing_tier": inputs["tier"],
+                "provider_billing_fee_bps_override": inputs["override_bps"],
                 "provider_billing_tier_updated_at": attempt.plan["now"],
-                "provider_billing_tier_updated_by": user.get("id"),
-                "provider_billing_tier_reason": body.reason,
+                "provider_billing_tier_updated_by": attempt.actor.get("id"),
+                "provider_billing_tier_reason": inputs["reason"],
             })
-            entry = {
+
+        def _entry(attempt, current: Dict[str, Any]) -> Dict[str, Any]:
+            inputs, previous = attempt.plan["inputs"], attempt.plan["previous"]
+            return {
                 "id": attempt.entry_id("billing_action_claim"),
                 "action": "fee_tier.assign",
                 "tier": "platform",
                 **ledger_ident,
                 "previous_fee_tier": previous["tier"] if previous["assigned"] else None,
                 "previous_override_bps": previous["override_bps"],
-                "new_fee_tier": tier,
-                "new_override_bps": override_bps,
+                "new_fee_tier": inputs["tier"],
+                "new_override_bps": inputs["override_bps"],
                 "effective_bps": current["effective_bps"],
-                "reason": body.reason,
-                "performed_by": user.get("id"),
-                "performed_by_platform_role": user.get("platform_role"),
+                "reason": inputs["reason"],
+                "performed_by": attempt.actor.get("id"),
+                "performed_by_platform_role": attempt.actor.get("platform_role"),
                 "audit_action_id": attempt.action_id,
                 "created_at": attempt.plan["now"],
             }
-            # one row per action (F-P01E2-3: a copy, so Motor's _id stays off the receipt)
+
+        async def effect(attempt) -> Optional[bool]:
+            inputs = attempt.plan["inputs"]
+            # R-487-D03: fenced on this action's proof, stamped in the same update.
+            return claims.matched(await getattr(db, collection).update_one(
+                {"id": target_id, **attempt.absent()},
+                attempt.stamp({"$set": {
+                    "provider_billing_tier": inputs["tier"],
+                    # Always written, so a non-enterprise assignment CLEARS a
+                    # stale negotiated override rather than leaving it to win
+                    # silently in effective_fee_bps.
+                    "provider_billing_fee_bps_override": inputs["override_bps"],
+                    "provider_billing_tier_updated_at": attempt.plan["now"],
+                    "provider_billing_tier_updated_by": attempt.actor.get("id"),
+                    "provider_billing_tier_reason": inputs["reason"],
+                }})))
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            current = _assigned(attempt, await current_row())
+            entry = await db.billing_actions.find_one({"id": attempt.entry_id("billing_action_claim")}, {"_id": 0})
+            return {"ok": True, "previous": attempt.plan["previous"], "current": current,
+                    "action": entry or _entry(attempt, current)}
+
+        async def complete(attempt) -> Dict[str, Any]:
+            current = _assigned(attempt, await current_row())
+            entry = _entry(attempt, current)
+            # one row per action, never rewritten (F-P01E2-3: a copy, so Motor's _id stays off the receipt)
             await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
-            attempt.note(previous_fee_tier=entry["previous_fee_tier"], new_fee_tier=tier,
-                         new_override_bps=override_bps, effective_bps=current["effective_bps"],
-                         reason=body.reason, billing_action_id=entry["id"], **practice)
-            return {"ok": True, "previous": previous, "current": current, "action": entry}
+            attempt.note(previous_fee_tier=entry["previous_fee_tier"], new_fee_tier=entry["new_fee_tier"],
+                         new_override_bps=entry["new_override_bps"], effective_bps=entry["effective_bps"],
+                         reason=entry["reason"], billing_action_id=entry["id"], **practice)
+            return {"ok": True, "previous": attempt.plan["previous"], "current": current, "action": entry}
 
         return await claims.run(
             db, request=request, user=user, action="admin.billing.fee_tier.assign",
             resource_type="provider_fee_tier", resource_id=target_id,
             payload={"collection": collection, "target_id": target_id, "tier": body.tier,
                      "override_bps": body.override_bps, "reason": body.reason},
-            prepare=prepare, effect=effect, complete=complete,
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
             landed=lambda attempt: claims.landed_on(getattr(db, collection), {"id": target_id}, attempt))
 
     @router.put("/admin/billing/providers/{user_id}/fee-tier")
@@ -1745,14 +1782,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             return {"intent": {**current["audit_ident"], "kind": kind, "outcome": body.outcome},
                     "review_id": f"kyc_review_{uuid.uuid4().hex[:12]}",
                     "ledger_id": f"billing_action_{uuid.uuid4().hex[:12]}",
-                    "status": current["view"]["status"], "now": _now_iso()}
-
-        def _review(attempt) -> Dict[str, Any]:
-            return {"id": attempt.plan["review_id"], **target["review_ident"],
-                    "outcome": body.outcome, "note": body.note,
-                    "status_at_review": attempt.plan["status"],
-                    "reviewed_by": user.get("id"), "reviewed_by_platform_role": user.get("platform_role"),
-                    "created_at": attempt.plan["now"]}
+                    "status": current["view"]["status"], "now": _now_iso(),
+                    # R-487-D01: the account pointer moves only from the value it had
+                    # when this review was planned, so a later review is never overwritten.
+                    "previous_pointer": (current["row"].get("payout_eligibility") or {}).get("last_admin_action_id")}
 
         async def review_landed(attempt) -> Optional[bool]:
             if not attempt.plan.get("review_id"):
@@ -1760,33 +1793,51 @@ def build_router(*, db, get_current_user) -> APIRouter:
             return await claims.exists(db.provider_kyc_reviews, {"_id": attempt.plan["review_id"]})
 
         async def effect(attempt) -> Optional[bool]:
-            # F-P01E2-3: a copy goes to the store, so Motor's _id stays off the receipt
-            return await claims.insert_once(db.provider_kyc_reviews, {**_review(attempt), "_id": attempt.plan["review_id"]})
+            review = {"id": attempt.plan["review_id"], **target["review_ident"],
+                      "outcome": body.outcome, "note": body.note,
+                      "status_at_review": attempt.plan["status"],
+                      "reviewed_by": attempt.actor.get("id"), "reviewed_by_platform_role": attempt.actor.get("platform_role"),
+                      "created_at": attempt.plan["now"]}
+            # one review per action: the id is fixed by the plan (F-P01E2-3: a copy goes to the store)
+            return await claims.insert_once(db.provider_kyc_reviews, {**review, "_id": review["id"]})
 
-        async def complete(attempt) -> Dict[str, Any]:
-            review = _review(attempt)
-            entry = {
+        async def _review(attempt) -> Dict[str, Any]:
+            # the stored review row is the record of what was filed (its note included)
+            return await db.provider_kyc_reviews.find_one({"id": attempt.plan["review_id"]}, {"_id": 0}) or {}
+
+        def _entry(attempt, review: Dict[str, Any]) -> Dict[str, Any]:
+            return {
                 "id": attempt.plan["ledger_id"],
                 "action": "kyc.review", "tier": "platform",
                 **target["ledger"],
-                "outcome": body.outcome, "status_at_review": attempt.plan["status"], "review_id": review["id"],
-                "reason": body.note,
-                "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
+                "outcome": review.get("outcome"), "status_at_review": attempt.plan["status"], "review_id": review.get("id"),
+                "reason": review.get("note"),
+                "performed_by": attempt.actor.get("id"), "performed_by_platform_role": attempt.actor.get("platform_role"),
                 "audit_action_id": attempt.action_id,
                 "created_at": attempt.plan["now"],
             }
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            review = await _review(attempt)
+            entry = await db.billing_actions.find_one({"id": attempt.plan["ledger_id"]}, {"_id": 0})
+            return {"ok": True, "review": review, "action": entry or _entry(attempt, review)}
+
+        async def complete(attempt) -> Dict[str, Any]:
+            review = await _review(attempt)
+            entry = _entry(attempt, review)
             await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
             await db[target["collection"]].update_one(
-                {"id": account_id}, {"$set": {"payout_eligibility.last_admin_action_id": entry["id"]}})
-            attempt.note(**{**target["audit_ident"], "kind": kind, "outcome": body.outcome,
-                            "status_at_review": attempt.plan["status"], "review_id": review["id"]})
+                {"id": account_id, "payout_eligibility.last_admin_action_id": attempt.plan["previous_pointer"]},
+                {"$set": {"payout_eligibility.last_admin_action_id": entry["id"]}})
+            attempt.note(**{**target["audit_ident"], "kind": kind, "outcome": review.get("outcome"),
+                            "status_at_review": attempt.plan["status"], "review_id": review.get("id")})
             return {"ok": True, "review": review, "action": entry}
 
         return await claims.run(
             db, request=request, user=user, action="admin.billing.kyc.review",
             resource_type="stripe_connect_account", resource_id=resource_id,
             payload={"kind": kind, "account_id": account_id, "outcome": body.outcome, "note": body.note},
-            prepare=prepare, effect=effect, complete=complete, landed=review_landed)
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt, landed=review_landed)
 
     @router.post("/admin/billing/kyc/accounts/{kind}/{account_id}/override")
     async def override_kyc_account(kind: str, account_id: str, body: KycOverrideBody, request: Request,
@@ -1834,38 +1885,54 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     "updated": updated, "before": before, "ledger_id": action_id, "now": kyc.iso(now_dt)}
 
         async def effect(attempt) -> Optional[bool]:
+            # R-487-D03: fenced on this action's proof, stamped in the same update.
             return claims.matched(await db[target["collection"]].update_one(
-                {"id": account_id}, attempt.stamp({"$set": {"payout_eligibility": attempt.plan["updated"]}})))
+                {"id": account_id, **attempt.absent()},
+                attempt.stamp({"$set": {"payout_eligibility": attempt.plan["updated"]}})))
 
-        async def complete(attempt) -> Dict[str, Any]:
+        def _entry(attempt) -> Dict[str, Any]:
             plan = attempt.plan
             now_dt = kyc.parse_iso(plan["now"]) or datetime.now(timezone.utc)
             updated = plan["updated"]
-            after = kyc.effective_status(updated, now_dt)
-            entry = {
+            return {
                 "id": plan["ledger_id"],
                 "action": f"kyc.override.{body.action}", "tier": "platform",
                 **target["ledger"],
-                "previous_status": plan["before"], "new_status": after, "stripe_status": updated.get("stripe_status"),
-                "expires_at": expires_at, "reason": body.reason,
-                "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
+                "previous_status": plan["before"], "new_status": kyc.effective_status(updated, now_dt),
+                "stripe_status": updated.get("stripe_status"),
+                "expires_at": (plan.get("intent") or {}).get("expires_at"),
+                "reason": (plan.get("intent") or {}).get("reason"),
+                "performed_by": attempt.actor.get("id"), "performed_by_platform_role": attempt.actor.get("platform_role"),
                 "audit_action_id": attempt.action_id,
                 "created_at": plan["now"],
             }
-            await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
-            attempt.note(**{**target["audit_ident"], "kind": kind, "previous_status": plan["before"], "new_status": after,
-                            "stripe_status": updated.get("stripe_status"), "expires_at": expires_at,
-                            "reason": body.reason, "billing_action_id": entry["id"]})
+
+        async def _answer(attempt, entry: Dict[str, Any]) -> Dict[str, Any]:
+            now_dt = kyc.parse_iso(attempt.plan["now"]) or datetime.now(timezone.utc)
             fresh = (await _load_kyc_target(kind, account_id))["row"]
-            return {"ok": True, "previous_status": plan["before"], "status": after, "action": entry,
-                    "eligibility": target["eligibility_view"]({**fresh, "payout_eligibility": updated}, now=now_dt)}
+            return {"ok": True, "previous_status": attempt.plan["before"], "status": entry["new_status"], "action": entry,
+                    "eligibility": target["eligibility_view"]({**fresh, "payout_eligibility": attempt.plan["updated"]},
+                                                              now=now_dt)}
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            entry = await db.billing_actions.find_one({"id": attempt.plan["ledger_id"]}, {"_id": 0})
+            return await _answer(attempt, entry or _entry(attempt))
+
+        async def complete(attempt) -> Dict[str, Any]:
+            entry = _entry(attempt)
+            await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
+            attempt.note(**{**target["audit_ident"], "kind": kind, "previous_status": entry["previous_status"],
+                            "new_status": entry["new_status"], "stripe_status": entry["stripe_status"],
+                            "expires_at": entry["expires_at"], "reason": entry["reason"],
+                            "billing_action_id": entry["id"]})
+            return await _answer(attempt, entry)
 
         return await claims.run(
             db, request=request, user=user, action=f"admin.billing.kyc.override.{body.action}",
             resource_type="stripe_connect_account", resource_id=row.get("stripe_connect_account_id"),
             payload={"kind": kind, "account_id": account_id, "action": body.action, "reason": body.reason,
                      "expires_at": body.expires_at},
-            prepare=prepare, effect=effect, complete=complete,
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
             landed=lambda attempt: claims.landed_on(db[target["collection"]], {"id": account_id}, attempt))
 
     @router.post("/admin/billing/kyc/reminders/run")
@@ -2009,10 +2076,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 attempt.stamp({"$set": {barn_fee.POLICY_FIELD: plan["new_policy"]},
                                "$push": {barn_fee.HISTORY_FIELD: plan["history_entry"]}})))
 
-        async def complete(attempt) -> Dict[str, Any]:
+        def _entry(attempt, current_view: Dict[str, Any]) -> Dict[str, Any]:
             plan = attempt.plan
-            current_view = _barn_fee_view(await _load_barn_for_fee(barn_id))
-            entry = {
+            return {
                 "id": attempt.entry_id("billing_action_claim"),
                 "action": "barn_platform_fee.assign",
                 "tier": "platform",
@@ -2023,18 +2089,29 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "effective_cap_cents": current_view["effective"]["cap_cents"],
                 "effective_mode": current_view["effective"]["mode"],
                 "scheduled": current_view["effective"]["pending"] is not None,
-                "reason": body.reason,
-                "performed_by": user.get("id"),
-                "performed_by_platform_role": user.get("platform_role"),
+                "reason": plan["new_policy"].get("reason"),
+                "performed_by": attempt.actor.get("id"),
+                "performed_by_platform_role": attempt.actor.get("platform_role"),
                 "audit_action_id": attempt.action_id,
                 "created_at": plan["now"],
             }
-            # one row per action (F-P01E2-3: a copy, so Motor's _id stays off the receipt)
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            current_view = _barn_fee_view(await _load_barn_for_fee(barn_id))
+            entry = await db.billing_actions.find_one({"id": attempt.entry_id("billing_action_claim")}, {"_id": 0})
+            return {"ok": True, "previous": attempt.plan["previous_view"], "current": current_view,
+                    "action": entry or _entry(attempt, current_view)}
+
+        async def complete(attempt) -> Dict[str, Any]:
+            plan = attempt.plan
+            current_view = _barn_fee_view(await _load_barn_for_fee(barn_id))
+            entry = _entry(attempt, current_view)
+            # one row per action, never rewritten (F-P01E2-3: a copy, so Motor's _id stays off the receipt)
             await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
             intent = plan.get("intent") or {}
-            attempt.note(previous_mode=intent.get("previous_mode"), new_mode=assignment["mode"],
-                         new_bps=assignment["bps"], new_cap_cents=assignment["cap_cents"],
-                         effective_from=assignment["effective_from"], reason=body.reason,
+            attempt.note(previous_mode=intent.get("previous_mode"), new_mode=intent.get("new_mode"),
+                         new_bps=intent.get("new_bps"), new_cap_cents=intent.get("new_cap_cents"),
+                         effective_from=intent.get("effective_from"), reason=intent.get("reason"),
                          billing_action_id=entry["id"])
             return {"ok": True, "previous": plan["previous_view"], "current": current_view, "action": entry}
 
@@ -2043,7 +2120,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             resource_type="barn_platform_fee", resource_id=barn_id,
             payload={"barn_id": barn_id, "mode": body.mode, "bps": body.bps, "cap_cents": body.cap_cents,
                      "effective_from": body.effective_from, "reason": body.reason},
-            prepare=prepare, effect=effect, complete=complete,
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
             landed=lambda attempt: claims.landed_on(db.barns, {"id": barn_id}, attempt))
 
     return router

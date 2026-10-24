@@ -1,0 +1,178 @@
+{
+  "delayed_set": {
+    "statuses": [
+      503,
+      200,
+      200
+    ],
+    "before_late": "in_progress",
+    "after_late": "resolved",
+    "late_matched_count": 1,
+    "delayed_filter": {
+      "_id": "6adc10281a9abbc86fe38ec8"
+    },
+    "retry_action_id": "03cafb26c6fa4fccb388a297d02610e7",
+    "later_action_id": "f1a8480ceb514d95af3604b02cbc75b8"
+  },
+  "sibling_new_payload": {
+    "statuses": [
+      503,
+      200
+    ],
+    "original_intent": {
+      "new_fee_tier": "pro",
+      "new_override_bps": null,
+      "reason": "original intent",
+      "previous_fee_tier": "standard",
+      "previous_override_bps": null,
+      "claim_id": "09e72c7d6d38674efd035f44a801888a5ca68dd71e83093ad43e6da1d08c69c6",
+      "idempotency_key_supplied": true,
+      "attempt": 1,
+      "action_id": "bdb15467d9b3404e8c13c12ef093af15",
+      "phase": "intent"
+    },
+    "original_action_ledger": {
+      "_id": "billing_action_claim_09e72c7d6d38674efd035f44a801888a",
+      "id": "billing_action_claim_09e72c7d6d38674efd035f44a801888a",
+      "action": "fee_tier.assign",
+      "tier": "platform",
+      "provider_user_id": "d142b0767bf9416d8b57fbd504052155",
+      "provider_role": "veterinarian",
+      "practice_id": null,
+      "previous_fee_tier": "standard",
+      "previous_override_bps": null,
+      "new_fee_tier": "standard",
+      "new_override_bps": null,
+      "effective_bps": 150,
+      "reason": "different intent",
+      "performed_by": "efe7a29864ef4de0ad1bdbe0f50d6476",
+      "performed_by_platform_role": "super_admin",
+      "audit_action_id": "bdb15467d9b3404e8c13c12ef093af15",
+      "created_at": "2026-10-24T01:55:52.513263+00:00"
+    },
+    "resolution": {
+      "previous_fee_tier": "standard",
+      "new_fee_tier": "standard",
+      "new_override_bps": null,
+      "effective_bps": 150,
+      "reason": "different intent",
+      "billing_action_id": "billing_action_claim_09e72c7d6d38674efd035f44a801888a",
+      "claim_id": "09e72c7d6d38674efd035f44a801888a5ca68dd71e83093ad43e6da1d08c69c6",
+      "action_id": "bdb15467d9b3404e8c13c12ef093af15",
+      "phase": "resolution",
+      "reconciled": true
+    },
+    "all_ledgers": [
+      {
+        "_id": "billing_action_claim_09e72c7d6d38674efd035f44a801888a",
+        "id": "billing_action_claim_09e72c7d6d38674efd035f44a801888a",
+        "action": "fee_tier.assign",
+        "tier": "platform",
+        "provider_user_id": "d142b0767bf9416d8b57fbd504052155",
+        "provider_role": "veterinarian",
+        "practice_id": null,
+        "previous_fee_tier": "standard",
+        "previous_override_bps": null,
+        "new_fee_tier": "standard",
+        "new_override_bps": null,
+        "effective_bps": 150,
+        "reason": "different intent",
+        "performed_by": "efe7a29864ef4de0ad1bdbe0f50d6476",
+        "performed_by_platform_role": "super_admin",
+        "audit_action_id": "bdb15467d9b3404e8c13c12ef093af15",
+        "created_at": "2026-10-24T01:55:52.513263+00:00"
+      },
+      {
+        "_id": "billing_action_claim_e30bcdb7760f091c657a241ea3cd2496",
+        "id": "billing_action_claim_e30bcdb7760f091c657a241ea3cd2496",
+        "action": "fee_tier.assign",
+        "tier": "platform",
+        "provider_user_id": "d142b0767bf9416d8b57fbd504052155",
+        "provider_role": "veterinarian",
+        "practice_id": null,
+        "previous_fee_tier": "pro",
+        "previous_override_bps": null,
+        "new_fee_tier": "standard",
+        "new_override_bps": null,
+        "effective_bps": 150,
+        "reason": "different intent",
+        "performed_by": "efe7a29864ef4de0ad1bdbe0f50d6476",
+        "performed_by_platform_role": "super_admin",
+        "audit_action_id": "730017e0095041f3870bf76a0a687138",
+        "created_at": "2026-10-24T01:55:52.523427+00:00"
+      }
+    ]
+  },
+  "suspend_replay": {
+    "first_status": 200,
+    "replay_status": 200,
+    "replay_body": {
+      "id": "review-target-289e9136ca2e4fc2a9ccf4baec8bb10c",
+      "email": "target@example.invalid",
+      "role": "horse_owner",
+      "role_status": "active",
+      "account_status": "active",
+      "barn_id": "94ed099c5c39440395215c757bf18658",
+      "suspended_at": "2026-10-24T01:55:52.545277+00:00",
+      "audit_action_id": "62299008d3a64bd9b35fd72a2153ad73",
+      "audit_intent_recorded": true,
+      "audit_outcome": "success",
+      "audit_outcome_recorded": true,
+      "replayed": true,
+      "idempotency_key": "suspend-fc82c43c65214874a2cfcfe2616920ef"
+    },
+    "fresh_status": 403,
+    "fresh_body": {
+      "detail": "Your platform role cannot suspend users."
+    },
+    "new_session_revoked": true,
+    "target_status": "active"
+  },
+  "seed_retry": {
+    "statuses": [
+      503,
+      200
+    ],
+    "survived": false,
+    "action_id": "055bd2bede3e4ea1bf8219a07fe2bb70",
+    "retry_action_id": "055bd2bede3e4ea1bf8219a07fe2bb70"
+  },
+  "sibling_scan_cap": {
+    "open_history": 20,
+    "statuses": [
+      503,
+      200
+    ],
+    "new_response": {
+      "ok": true,
+      "noop": true,
+      "previous": {
+        "user_id": "0a447c1e7904483783974aed11e0cb45",
+        "role": "veterinarian",
+        "full_name": "Vet",
+        "tier": "pro",
+        "assigned": true,
+        "override_bps": null,
+        "effective_bps": 100,
+        "updated_at": "2026-10-24T01:55:52.755757+00:00",
+        "updated_by": "8de5f82ebd944d609a1f3b9ba43ad832",
+        "reason": "new assignment"
+      },
+      "current": {
+        "user_id": "0a447c1e7904483783974aed11e0cb45",
+        "role": "veterinarian",
+        "full_name": "Vet",
+        "tier": "pro",
+        "assigned": true,
+        "override_bps": null,
+        "effective_bps": 100,
+        "updated_at": "2026-10-24T01:55:52.755757+00:00",
+        "updated_by": "8de5f82ebd944d609a1f3b9ba43ad832",
+        "reason": "new assignment"
+      },
+      "idempotency_key": "reconcile-e36a9917ddd94968bc1aa6f57484bfd5"
+    },
+    "prior_action_ledger_count": 0,
+    "prior_claim_state": "uncertain"
+  }
+}

@@ -232,18 +232,22 @@ def register(router, ctx) -> None:
             return {"intent": {"before": current.get("status"), "after": body.status}, "set": update}
 
         async def effect(attempt) -> Optional[bool]:
+            # R-487-D03: fenced on this action's proof, stamped in the same update.
             return claims.matched(await db.support_tickets.update_one(
-                {"_id": oid}, attempt.stamp({"$set": attempt.plan["set"]})))
+                {"_id": oid, **attempt.absent()}, attempt.stamp({"$set": attempt.plan["set"]})))
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            return {"ok": True, "status": (attempt.plan.get("set") or {}).get("status")}
 
         async def complete(attempt) -> Dict[str, Any]:
             attempt.note(**(attempt.plan.get("intent") or {}))
-            return {"ok": True, "status": body.status}
+            return await receipt(attempt)
 
         return await claims.run(
             db, request=request, user=user, action="admin.portal.support.status_change",
             resource_type="support_ticket", resource_id=ticket["id"],
             payload={"ticket_ref": ticket_ref, "status": body.status},
-            prepare=prepare, effect=effect, complete=complete,
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
             landed=lambda attempt: claims.landed_on(db.support_tickets, {"_id": oid}, attempt))
 
     @router.post("/admin/portal/support/{ticket_ref}/assign")
@@ -279,24 +283,30 @@ def register(router, ctx) -> None:
         # durable action identity; the ticket carries the action's proof.
         async def prepare() -> Dict[str, Any]:
             current = await db.support_tickets.find_one({"_id": oid}, {"_id": 0, "assignee_user_id": 1}) or {}
+            # N-487-D01: the assignee's email stays off the action record.
             return {"intent": {"before_user_id": current.get("assignee_user_id"),
                                "after_user_id": body.assignee_user_id},
-                    "set": {"assignee_user_id": body.assignee_user_id, "assignee_email": assignee_email,
-                            "updated_at": datetime.now(timezone.utc).isoformat()}}
+                    "updated_at": datetime.now(timezone.utc).isoformat()}
 
         async def effect(attempt) -> Optional[bool]:
+            # R-487-D03: fenced on this action's proof, stamped in the same update.
             return claims.matched(await db.support_tickets.update_one(
-                {"_id": oid}, attempt.stamp({"$set": attempt.plan["set"]})))
+                {"_id": oid, **attempt.absent()},
+                attempt.stamp({"$set": {"assignee_user_id": body.assignee_user_id, "assignee_email": assignee_email,
+                                        "updated_at": attempt.plan["updated_at"]}})))
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            return {"ok": True, "assignee_user_id": (attempt.plan.get("intent") or {}).get("after_user_id")}
 
         async def complete(attempt) -> Dict[str, Any]:
             attempt.note(**(attempt.plan.get("intent") or {}))
-            return {"ok": True, "assignee_user_id": body.assignee_user_id}
+            return await receipt(attempt)
 
         return await claims.run(
             db, request=request, user=user, action="admin.portal.support.assign",
             resource_type="support_ticket", resource_id=ticket["id"],
             payload={"ticket_ref": ticket_ref, "assignee_user_id": body.assignee_user_id},
-            prepare=prepare, effect=effect, complete=complete,
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
             landed=lambda attempt: claims.landed_on(db.support_tickets, {"_id": oid}, attempt))
 
     @router.post("/admin/portal/support/{ticket_ref}/notes")
@@ -327,13 +337,16 @@ def register(router, ctx) -> None:
                 {"_id": oid, **attempt.absent()},
                 attempt.stamp({"$push": {"internal_notes": note}, "$set": {"updated_at": attempt.plan["ts"]}})))
 
+        async def receipt(attempt) -> Dict[str, Any]:
+            return {"ok": True, "note_id": attempt.plan["note_id"]}
+
         async def complete(attempt) -> Dict[str, Any]:
             attempt.note(note_present=True)
-            return {"ok": True, "note_id": attempt.plan["note_id"]}
+            return await receipt(attempt)
 
         return await claims.run(
             db, request=request, user=user, action="admin.portal.support.add_note",
             resource_type="support_ticket", resource_id=ticket["id"],
             payload={"ticket_ref": ticket_ref, "body": body.body},
-            prepare=prepare, effect=effect, complete=complete,
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
             landed=lambda attempt: claims.landed_on(db.support_tickets, {"_id": oid}, attempt))

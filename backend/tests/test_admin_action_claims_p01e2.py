@@ -315,22 +315,39 @@ def test_ac9_the_reset_runs_and_its_attempt_intent_outcome_and_earlier_history_a
     assert len(outcome) == 1 and outcome[0]["outcome"] == "success"
 
 
-def test_ac10_an_interruption_after_the_destructive_boundary_leaves_the_trail_and_the_retry_settles_it(seedable, monkeypatch):
+def test_ac10_an_uncertain_reset_is_held_and_never_deletes_data_created_after_it(seedable, monkeypatch):
+    """R-487-D06: the reset deletes, then the final barn write loses its
+    acknowledgement; a new horse is created; the same key is held, not re-run;
+    a late delete delivered afterwards removes only what existed before."""
     db = seedable.db
-    _fault(monkeypatch, "lessons", mode="after", method="delete_many")
+    _fault(monkeypatch, "barns", mode="after")
     key = "ac10-" + uuid.uuid4().hex[:12]
     first = seedable.client.post("/api/seed", headers=_hdr(seedable, key), json={"confirm": "SEED"})
     assert first.status_code == 503 and first.json()["detail"]["code"] == "admin_action_uncertain"
     aid = first.json()["detail"]["action_id"]
-    assert db.horses.count_documents({}) == 0  # part of the reset ran before the interruption
-    assert db.audit_log.find_one({"id": "pre-existing"})
+    assert db.horses.count_documents({}) == 0 and db.audit_log.find_one({"id": "pre-existing"})
     assert len(_rows(db, SEED_INTENT, action_id=aid)) == 1
     assert [r["outcome"] for r in _rows(db, SEED, action_id=aid)] == ["uncertain"]
 
-    retry = seedable.client.post("/api/seed", headers=_hdr(seedable, key), json={"confirm": "SEED"})
-    assert retry.status_code == 200 and retry.json()["audit_action_id"] == aid
-    assert [r["outcome"] for r in _rows(db, SEED, action_id=aid)] == ["uncertain", "success"]
-    assert len(_rows(db, SEED_INTENT, action_id=aid)) == 1
+    db.horses.insert_one({"id": "created-after", "name": "New"})
+    held = seedable.client.post("/api/seed", headers=_hdr(seedable, key), json={"confirm": "SEED"})
+    assert held.status_code == 409 and held.json()["detail"]["code"] == "admin_action_unresolved"
+    assert held.json()["detail"]["action_id"] == aid
+    assert db.horses.find_one({"id": "created-after"})  # preserved
+    assert len(_rows(db, SEED_INTENT, action_id=aid)) == 1 and len(_rows(db, SEED, action_id=aid)) == 1
+
+
+def test_ac10b_a_late_reset_delete_spares_records_created_after_the_reset_started(seedable, monkeypatch):
+    db = seedable.db
+    state = _fault(monkeypatch, "horses", mode="before", method="delete_many")
+    r = seedable.client.post("/api/seed", headers=seedable.headers, json={"confirm": "SEED"})
+    assert r.status_code == 503  # the horses delete never reached the server
+    assert db.horses.find_one({"id": "seed-horse"})
+    db.horses.insert_one({"id": "created-after", "name": "New"})
+    (args, kwargs) = state["delayed"]
+    db.horses.delete_many(*args, **kwargs)  # the lost delete finally arrives
+    assert db.horses.find_one({"id": "seed-horse"}) is None
+    assert db.horses.find_one({"id": "created-after"})
 
 
 def test_ac11_the_reset_stays_refused_by_default_and_before_any_effect_when_audit_is_down(actor, monkeypatch):

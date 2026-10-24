@@ -9,6 +9,7 @@ from core import admin_action_claims as claims
 from core import audit
 from core import recovery_admin_editors as recovery
 from core.editor_commands import AUDIT_RECEIPT_FIELDS,register_editor_command,version,identity
+from core.editor_commands import COLLECTION as EDITOR_RECEIPTS
 _guard=ContextVar('admin_editor_source',default=None)
 
 class GuardedCollection:
@@ -38,6 +39,25 @@ class GuardedDB:
     def __getattr__(self,key):return self[key]
 
 def install(router,db,get_current_user):
+    async def _release_refused(refused,context,key):
+        """R-487-D07: the canonical action's intent was refused before any effect.
+        The editor framework saved this command's receipt as pending first, and a
+        pending receipt only completes from a domain proof, which correctly does
+        not exist; the admin editor would be held for ever. With the identity-bound
+        witnesses (the refusal precedes any effect, and no proof for this receipt is
+        on the record) this command's own pending receipt is removed and the answer
+        is the framework's pre-claim rejection, which releases the held attempt in
+        the editor. Without both witnesses nothing is removed and the receipt stays
+        held. No shared editor code changes."""
+        if not getattr(refused,'before_effect',False):return
+        try:
+            _,_,row=await recovery.target(db,context)
+            if (row.get('_editor_command_proofs') or {}).get(key):return
+            removed=await db[EDITOR_RECEIPTS].delete_one({'_id':key,'state':'pending'})
+        except Exception:return
+        if getattr(removed,'deleted_count',0)==1:
+            raise HTTPException(503,{'code':'editor_command_rejected','cause':'audit_unavailable',
+                'message':'The audit store did not confirm this action, so nothing was saved. Try again once audit is healthy.'}) from refused
     specs=[]
     for action,method,suffix,fields in [('edit','PATCH','',recovery.FORM_FIELDS['admin_facility_editor']),('disable','POST','/disable',{'reason_category','reason_details'}),('reenable','POST','/reenable',set())]:
         specs.append(('admin_facility_editor' if action=='edit' else 'admin_facility_status_editor',action,method,'/admin/portal/facilities/{barn_id}'+suffix,'barn_id',fields))
@@ -106,8 +126,13 @@ def install(router,db,get_current_user):
                     result=await callback(**args)
                     if result.get("_noop"):
                         await GuardedCollection(db[collection],collection).update_one(query,{"$set":{}})
+                except audit.AuditUnavailable as refused:
+                    claims.alias_key.reset(claim_token);_guard.reset(token);claim_token=token=None
+                    await _release_refused(refused,context,key)
+                    raise
                 finally:
-                    claims.alias_key.reset(claim_token);_guard.reset(token)
+                    if claim_token is not None:claims.alias_key.reset(claim_token)
+                    if token is not None:_guard.reset(token)
                 # R-420-03: the audit fields of a fail-closed action ride on the acknowledgement
                 return {'id':context['subject_id'],'ok':True,**({'note_id':result['note_id']} if result.get('note_id') else {}),**{k:result[k] for k in AUDIT_RECEIPT_FIELDS if k in result}}
             async def reconcile(user,context,receipt):

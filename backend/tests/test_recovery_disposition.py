@@ -188,3 +188,28 @@ def test_rewrap_apply_outcome_keeps_the_real_services_counters_and_nothing_else(
     stored = json.dumps(_acknowledging_audit_store.rows, default=str)
     assert 'ROTATION_PRIVATE_CANARY' not in stored and opened['key_b64'] not in stored
     assert 'wrapped_key' not in stored and 'ciphertext' not in stored
+
+
+def test_a_replayed_rewrap_page_keeps_its_continuation_id(_acknowledging_audit_store):
+    """N-487-D02: a completed page answered again under its key carries the
+    original truncation flag and next_after, with no key material."""
+    c, db, _ = client()
+    opened = open_draft(c)
+    assert put(c, opened, encrypted(opened, {"form": {"notes": "page"}})).status_code == 200
+    second = deepcopy(db.private_input_recovery.rows[0])
+    second["draft_id"] = second["draft_id"] + "-second"  # a second row on the same page
+    db.private_input_recovery.rows.append(second)
+    install_find(db)
+    actor = {"id": "operator", "role": "admin", "barn_id": "barn", "platform_role": "super_admin",
+             "_privileged_session": proven_verdict()}
+    app = FastAPI(); app.include_router(build_router(db=db, get_current_user=lambda: actor), prefix='/api')
+    api = TestClient(app)
+    headers = {"Idempotency-Key": "rewrap-page-1"}
+    first = api.post('/api/admin/retention/recovery/rewrap', json={'apply': True, 'limit': 1}, headers=headers)
+    assert first.status_code == 200, first.text
+    assert first.json()['truncated'] is True and first.json()['next_after']
+    again = api.post('/api/admin/retention/recovery/rewrap', json={'apply': True, 'limit': 1}, headers=headers)
+    assert again.status_code == 200 and again.json()['replayed'] is True
+    assert (again.json()['truncated'], again.json()['next_after']) == (True, first.json()['next_after'])
+    assert again.json()['counts'] == first.json()['counts']
+    assert 'key_b64' not in json.dumps(again.json())

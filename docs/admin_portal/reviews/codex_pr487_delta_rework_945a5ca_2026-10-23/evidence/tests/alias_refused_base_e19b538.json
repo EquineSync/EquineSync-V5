@@ -1,0 +1,29 @@
+{
+  "source": "/private/tmp/equinesync-pr487-945a5ca/base-e19b538/backend/core/admin_editor_commands.py",
+  "first_status": 200,
+  "first": {
+    "state": "completed",
+    "request_id": "review-base-request",
+    "adapter": "admin_support_editor",
+    "action": "status",
+    "result": {
+      "id": "st_6adc10fbca182f110e90e730",
+      "ok": true
+    }
+  },
+  "retry_status": 200,
+  "retry": {
+    "state": "completed",
+    "request_id": "review-base-request",
+    "adapter": "admin_support_editor",
+    "action": "status",
+    "result": {
+      "id": "st_6adc10fbca182f110e90e730",
+      "ok": true
+    }
+  },
+  "domain_status": "in_progress",
+  "outer_states": [
+    "completed"
+  ]
+}

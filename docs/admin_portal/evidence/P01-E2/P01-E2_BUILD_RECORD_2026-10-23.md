@@ -1,6 +1,6 @@
 # P01-E2 build record: the 77 Founder-approved audit classes (ADM-005 part 2, D-08a)
 
-Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptance. Built 23 Oct 2026 on branch `claude/admin-portal-p01e2` from `main` `e19b538` (the #483 merge: the permission-matrix records step, P01-E2's entry requirement) under `PACKET_P01-E2_ADM-005.md`, D-08 and its addendum D-08a (18 Oct 2026), third in the Founder's accepted order after P01-D. Reworked the same day after Codex's review of `9589afb` (REWORK: R-487-01, R-487-02, N-487-01, N-487-02); see "Rework" below.
+Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptance. Built 23 Oct 2026 on branch `claude/admin-portal-p01e2` from `main` `e19b538` (the #483 merge: the permission-matrix records step, P01-E2's entry requirement) under `PACKET_P01-E2_ADM-005.md`, D-08 and its addendum D-08a (18 Oct 2026), third in the Founder's accepted order after P01-D. Reworked the same day after Codex's review of `9589afb` (REWORK: R-487-01, R-487-02, N-487-01, N-487-02); see "Rework" below. Reworked again after Codex's delta review of `945a5ca` (REWORK: R-487-D01 … D07, N-487-D01 / D02); see "Delta rework" below.
 
 ## The gap (ADM-005 part 2)
 
@@ -60,6 +60,33 @@ Existing tests adapted beside their fixtures: AE-5 orders rows by write time (th
 | The 25 suites this change touches (the above, P01-E2, P01-E, P01-D, editor recovery, billing, KYC, practices, barn fee, payouts, recovery, store subscriptions, dunning, admin console, assist projection, staging specimens, mascot guard, permission-matrix records, seed suites) | 434 passed, 1 skipped (the opt-in real-Mongo concurrency case), 11 live deselected |
 | Full non-live suite, stopped at 4 203 of 6 034 to push | 292 failures in 27 files whose code this change does not touch (owner messages, AI workflow, invoice drafts, participant replies, guardian authority, arena admission and others); three of those files run on a clean `main` `e19b538` worktree fail the same way ("conversation context could not be verified"), a local standalone-Mongo limit. CI on the pushed head is the authoritative full run |
 | Guards | whitespace clean; pyflakes clean on the new and changed modules (pre-existing unused imports only) |
+
+## Delta rework (Codex review of `945a5ca`, 23 Oct 2026)
+
+Codex's delta pack is stored byte-for-byte under `reviews/codex_pr487_delta_rework_945a5ca_2026-10-23/` (52 files, 51 / 51 checksums verified after copying; mascot guard passes).
+
+| Finding | Change |
+|---|---|
+| R-487-D01 replay bypassed current authority and repeated side effects | `run(authorize=…)`: the user mutations' actor-over-target check runs before every path; a completed replay calls a read-only `receipt` callback, never `complete`; suspend's session revoke moved into the action's completion, bounded to "still suspended by this action" and sessions issued before it; the KYC review's account pointer moves only from the value it had at planning |
+| R-487-D02 sibling completion used the next request | completion callbacks read only `attempt.plan` and `attempt.actor` (the initiating actor); fee tier, barn fee, KYC review and KYC override ledgers rebuilt from the plan; resolution rows record `initiated_by` and `resolved_by` |
+| R-487-D03 scalar writes not fenced | every single-record write filters on `attempt.absent()` (users, facilities, support status / assign, fee tier, webhook note, KYC override; the note and history pushes already did) |
+| R-487-D04 stale owner after takeover | `_cas` requires an acknowledged single match on the holder's lease for the plan, the new effect marker and settlement; the first stored plan is immutable and adopted; a fenced holder stops before its effect |
+| R-487-D05 sibling page cap | the sibling query selects `unresolved` and the unsettled states and reads all rows; a refused or no-op claim clears its marker; a claim that cannot be read or taken is a held answer |
+| R-487-D06 uncertain reset repeated destruction | a re-derivation with its effect possibly started is held (409 `admin_action_unresolved`); `run_seed` captures its generation first and bounds every delete by it |
+| R-487-D07 refused alias held for ever | `required_action` marks an intent refusal `before_effect`; the alias confirms no proof for its receipt exists, removes its own pending receipt and answers `editor_command_rejected` (admin-specific; `core/editor_commands.py` and the frontend unchanged) |
+| N-487-D01 claim data | plans no longer hold the user review note, facility values or the assignee email; the module docstring and the packet state the stored data exactly |
+| N-487-D02 rewrap replay | evidence and the replay receipt keep `next_after` |
+
+Tests adapted beside their fixtures: two fakes (`test_stripe_test_mode_activation_proof`, `test_provider_fee_tier_assignment`) understand `$exists`; AC-10 now expects the held reset.
+
+| Evidence (local, 23 Oct 2026, standalone Mongo, real application) | Result |
+|---|---|
+| `test_admin_action_claims_delta_p01e2.py` (D01 ×3, D02, D03 ×5, D04 ×3, D05, D07 ×2) | 15 passed |
+| The same router-level cases (12) and AC-10 / AC-10b on the previous head `945a5ca` | 13 failed, 1 passed (the D07 lost-acknowledgement control, which must pass on both) |
+| `test_admin_action_claims_p01e2.py` and the recovery suite (rewrap continuation added) | 12 and 9 passed |
+| The 27 suites this change touches | 462 passed, 1 skipped, 11 live deselected |
+| Every admin, editor, provider, seed, retention and audit suite (55 files) | 646 passed, 30 skipped; 8 failed, the same 8 that fail on `main` `e19b538` (`test_access_editor_recovery` ×7, `test_finance_editor_commands` ×1) |
+| Guards | whitespace clean; pyflakes clean on the new and changed modules (pre-existing unused imports only); flake8 clean on the new module and suite |
 
 ## What this is not
 

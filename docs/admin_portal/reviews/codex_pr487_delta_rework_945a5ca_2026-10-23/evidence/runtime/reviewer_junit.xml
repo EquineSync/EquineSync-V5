@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="5" skipped="0" tests="5" time="3.833" timestamp="2026-10-23T20:55:48.941662-05:00" hostname="Mac"><testcase classname="evidence.runtime.test_reviewer_probes" name="test_delayed_status_write_must_not_overwrite_a_later_action" time="2.634"><failure message="AssertionError: a delayed first write reapplied an already completed action&#10;assert (1 == 0)&#10; +  where 1 = &lt;pymongo.results.UpdateResult object at 0x111490df0&gt;.matched_count">actor = namespace(db=Database(MongoClient(host=['127.0.0.1:27187'], document_class=dict, tz_aware=False, connect=True, servers...5KzAwOjAwIiwiYmFybl9pZCI6IjAzZjU2ZDVjOGM2OTRiOThhY2IzNjc3YTVhOWY2MzVlIn0.yxIHPfxeJTymIV1Bjfhe9CeN32dbLKY8QgMIKwKlZ2w'})
+monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x110ddcd50&gt;
+
+    def test_delayed_status_write_must_not_overwrite_a_later_action(actor,monkeypatch):
+        db=actor.db
+        oid,url=_ticket(db)
+        url=url.rsplit('/',1)[0]+'/status'
+        state=_fault(monkeypatch,'support_tickets',mode='before')
+        key='review-delay-'+uuid.uuid4().hex
+        first=actor.client.post(url,headers=_hdr(actor,key),json={'status':'resolved'})
+        retry=actor.client.post(url,headers=_hdr(actor,key),json={'status':'resolved'})
+        later=actor.client.post(url,headers=_hdr(actor,'review-new-'+uuid.uuid4().hex),json={'status':'in_progress'})
+        before=db.support_tickets.find_one({'_id':oid})['status']
+        args,kwargs=state['delayed']
+        late=db.support_tickets.update_one(*args,**kwargs)
+        after=db.support_tickets.find_one({'_id':oid})['status']
+        save('delayed_set',{'statuses':[first.status_code,retry.status_code,later.status_code],
+            'before_late':before,'after_late':after,'late_matched_count':late.matched_count,'delayed_filter':args[0],
+            'retry_action_id':retry.json().get('audit_action_id'),'later_action_id':later.json().get('audit_action_id')})
+        assert [first.status_code,retry.status_code,later.status_code]==[503,200,200]
+        assert before=='in_progress'
+&gt;       assert late.matched_count==0 and after=='in_progress', 'a delayed first write reapplied an already completed action'
+E       AssertionError: a delayed first write reapplied an already completed action
+E       assert (1 == 0)
+E        +  where 1 = &lt;pymongo.results.UpdateResult object at 0x111490df0&gt;.matched_count
+
+../../evidence/runtime/test_reviewer_probes.py:29: AssertionError</failure></testcase><testcase classname="evidence.runtime.test_reviewer_probes" name="test_new_payload_must_not_change_prior_actions_ledger" time="0.030"><failure message="AssertionError: reconciliation wrote the later request payload under the first action id&#10;assert ('standard' == 'pro'&#10;  &#10;  - pro&#10;  + standard)">actor = namespace(db=Database(MongoClient(host=['127.0.0.1:27187'], document_class=dict, tz_aware=False, connect=True, servers...0KzAwOjAwIiwiYmFybl9pZCI6IjhiMzQyZjM3ODlmYzQ4NDA4MjIyMTg5MmIyZTAzYzA0In0.yef6aG6Nb31ycWSxtjrslOq1E9T3BClYyU_rHA3xGZk'})
+monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x1102c20d0&gt;
+
+    def test_new_payload_must_not_change_prior_actions_ledger(actor,monkeypatch):
+        db=actor.db
+        uid,url=_provider(db)
+        _fault(monkeypatch,'users',mode='after')
+        first=actor.client.put(url,headers=_hdr(actor,'old-'+uuid.uuid4().hex),json={'tier':'pro','reason':'original intent'})
+        first_aid=first.json()['detail']['action_id']
+        second=actor.client.put(url,headers=_hdr(actor,'new-'+uuid.uuid4().hex),json={'tier':'standard','reason':'different intent'})
+        rows=_ledger(db,uid)
+        prior=next(r for r in rows if r['audit_action_id']==first_aid)
+        intent=db.audit_log.find_one({'metadata.action_id':first_aid,'metadata.phase':'intent'})
+        resolution=db.audit_log.find_one({'metadata.action_id':first_aid,'metadata.phase':'resolution'})
+        save('sibling_new_payload',{'statuses':[first.status_code,second.status_code],
+            'original_intent':intent['metadata'],'original_action_ledger':prior,'resolution':resolution['metadata'] if resolution else None,
+            'all_ledgers':rows})
+        assert [first.status_code,second.status_code]==[503,200]
+&gt;       assert prior['new_fee_tier']=='pro' and prior['reason']=='original intent', 'reconciliation wrote the later request payload under the first action id'
+E       AssertionError: reconciliation wrote the later request payload under the first action id
+E       assert ('standard' == 'pro'
+E         
+E         - pro
+E         + standard)
+
+../../evidence/runtime/test_reviewer_probes.py:46: AssertionError</failure></testcase><testcase classname="evidence.runtime.test_reviewer_probes" name="test_completed_suspend_replay_must_not_revoke_new_sessions_after_demotion" time="0.031"><failure message="AssertionError: completed action replay bypassed current authority and revoked a new session&#10;assert (200 == 403)&#10; +  where 200 = &lt;Response [200 OK]&gt;.status_code">actor = namespace(db=Database(MongoClient(host=['127.0.0.1:27187'], document_class=dict, tz_aware=False, connect=True, servers...3KzAwOjAwIiwiYmFybl9pZCI6Ijk0ZWQwOTljNWMzOTQ0MDM5NTIxNWM3NTdiZjE4NjU4In0.eN8qzbcxNJo1UuqOVimb-xY7cb2Uw0IqyrWQT_nN4qE'})
+
+    def test_completed_suspend_replay_must_not_revoke_new_sessions_after_demotion(actor):
+        db=actor.db
+        target='review-target-'+uuid.uuid4().hex
+        db.users.insert_one({'id':target,'email':'target@example.invalid','role':'horse_owner','role_status':'active','account_status':'active','barn_id':actor.barn})
+        url=f'/api/admin/portal/users/{target}/suspend'
+        key='suspend-'+uuid.uuid4().hex
+        first=actor.client.post(url,headers=_hdr(actor,key))
+        assert first.status_code==200,first.text
+        db.users.update_one({'id':target},{'$set':{'account_status':'active'}})
+        db.refresh_tokens.insert_one({'user_id':target,'token_hash':'synthetic-review-only-'+uuid.uuid4().hex,'revoked_at':None})
+        db.users.update_one({'id':actor.uid},{'$set':{'platform_role':'support_admin'}})
+        replay=actor.client.post(url,headers=_hdr(actor,key))
+        fresh=actor.client.post(url,headers=_hdr(actor,'fresh-'+uuid.uuid4().hex))
+        token_row=db.refresh_tokens.find_one({'user_id':target})
+        save('suspend_replay',{'first_status':first.status_code,'replay_status':replay.status_code,'replay_body':replay.json(),
+            'fresh_status':fresh.status_code,'fresh_body':fresh.json(),'new_session_revoked':token_row.get('revoked_at') is not None,
+            'target_status':db.users.find_one({'id':target})['account_status']})
+        assert fresh.status_code==403
+&gt;       assert replay.status_code==403 and token_row.get('revoked_at') is None, 'completed action replay bypassed current authority and revoked a new session'
+E       AssertionError: completed action replay bypassed current authority and revoked a new session
+E       assert (200 == 403)
+E        +  where 200 = &lt;Response [200 OK]&gt;.status_code
+
+../../evidence/runtime/test_reviewer_probes.py:67: AssertionError</failure></testcase><testcase classname="evidence.runtime.test_reviewer_probes" name="test_uncertain_seed_retry_must_not_delete_post_action_data" time="0.071"><failure message="AssertionError: retry of old reset destroyed a record created after its destructive work had landed&#10;assert False">actor = namespace(db=Database(MongoClient(host=['127.0.0.1:27187'], document_class=dict, tz_aware=False, connect=True, servers...3KzAwOjAwIiwiYmFybl9pZCI6IjBlZWIwOWVlYWM0NjQwYmJhMjVhZWEwNjIyYmZlZDgzIn0.9KVZideoKK_a8pmMz6MH6GytGfQporSufBNNKkQf9N8'})
+monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x110ef94d0&gt;
+
+    def test_uncertain_seed_retry_must_not_delete_post_action_data(actor,monkeypatch):
+        db=actor.db
+        monkeypatch.setenv('ALLOW_SEED_ROUTE','true')
+        db.horses.insert_one({'id':'original-horse','name':'Old fixture'})
+        # Loss after the last destructive collection has been emptied; prior horse deletion landed.
+        _fault(monkeypatch,'barns',mode='after',method='update_one')
+        key='seed-review-'+uuid.uuid4().hex
+        first=actor.client.post('/api/seed',headers=_hdr(actor,key),json={'confirm':'SEED'})
+        assert first.status_code==503,first.text
+        assert db.horses.count_documents({})==0
+        db.horses.insert_one({'id':'post-reset-horse','name':'New independent fixture'})
+        retry=actor.client.post('/api/seed',headers=_hdr(actor,key),json={'confirm':'SEED'})
+        survived=db.horses.find_one({'id':'post-reset-horse'}) is not None
+        save('seed_retry',{'statuses':[first.status_code,retry.status_code],'survived':survived,
+            'action_id':first.json()['detail']['action_id'],'retry_action_id':retry.json().get('audit_action_id')})
+&gt;       assert survived, 'retry of old reset destroyed a record created after its destructive work had landed'
+E       AssertionError: retry of old reset destroyed a record created after its destructive work had landed
+E       assert False
+
+../../evidence/runtime/test_reviewer_probes.py:84: AssertionError</failure></testcase><testcase classname="evidence.runtime.test_reviewer_probes" name="test_sibling_scan_must_not_hide_an_uncertain_action_after_twenty_noops" time="0.120"><failure message="AssertionError: twenty old noops hid the landed uncertain action from sibling reconciliation&#10;assert 0 == 1&#10; +  where 0 = len([])">actor = namespace(db=Database(MongoClient(host=['127.0.0.1:27187'], document_class=dict, tz_aware=False, connect=True, servers...4KzAwOjAwIiwiYmFybl9pZCI6ImU0ZTJhYTk0MmFmODRmOTQ4NTUxNjFlMGI0YWNmZDVmIn0.YG4_6lJeO0_ZF6fx4xb-QB5j506u1HHGUNL4QIs5K9Y'})
+monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x11149b590&gt;
+
+    def test_sibling_scan_must_not_hide_an_uncertain_action_after_twenty_noops(actor,monkeypatch):
+        db=actor.db
+        uid,url=_provider(db)
+        for i in range(20):
+            r=actor.client.put(url,headers=_hdr(actor,'noop-'+uuid.uuid4().hex),json={'tier':'standard','reason':'history'})
+            assert r.status_code==200 and r.json().get('noop'),r.text
+        _fault(monkeypatch,'users',mode='after')
+        first=actor.client.put(url,headers=_hdr(actor,'uncertain-'+uuid.uuid4().hex),json={'tier':'pro','reason':'new assignment'})
+        assert first.status_code==503,first.text
+        aid=first.json()['detail']['action_id']
+        again=actor.client.put(url,headers=_hdr(actor,'reconcile-'+uuid.uuid4().hex),json={'tier':'pro','reason':'new assignment'})
+        ledger=_ledger(db,uid)
+        save('sibling_scan_cap',{'open_history':20,'statuses':[first.status_code,again.status_code],'new_response':again.json(),
+            'prior_action_ledger_count':sum(r.get('audit_action_id')==aid for r in ledger),
+            'prior_claim_state':db.admin_action_claims.find_one({'action_id':aid})['state']})
+&gt;       assert len(ledger)==1, 'twenty old noops hid the landed uncertain action from sibling reconciliation'
+E       AssertionError: twenty old noops hid the landed uncertain action from sibling reconciliation
+E       assert 0 == 1
+E        +  where 0 = len([])
+
+../../evidence/runtime/test_reviewer_probes.py:102: AssertionError</failure></testcase></testsuite></testsuites>

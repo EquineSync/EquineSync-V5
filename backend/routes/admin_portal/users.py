@@ -181,6 +181,7 @@ def register(router, ctx) -> None:
                                    noop_when: Optional[Dict[str, Any]] = None,
                                    required: bool = False,
                                    payload: Optional[Dict[str, Any]] = None,
+                                   after_effect=None,
                                   ) -> Dict[str, Any]:
         """Shared mutation pipeline: fetch + permission + idempotent
         early-return + update + audit + safe-return. Every mutation
@@ -199,41 +200,55 @@ def register(router, ctx) -> None:
         confirms the action instead of repeating it. ``payload`` is the
         caller's input, for the identity's fingerprint."""
         action_name = f"admin.user.{action.replace('-', '_')}"
-        if note is not None:
-            set_doc["review_note"] = note
         if required:
-            def _common(row: Dict[str, Any]) -> Dict[str, Any]:
-                return {"note_present": bool(note),
-                        "target_email_masked": (row.get("email") or "").split("@")[0][:3] + "…"}
+            # R-487-D01: the actor's authority over the target is checked on every
+            # path (fresh, replay, reconciliation); the target read is reused by
+            # the preconditions of a fresh run.
+            seen: Dict[str, Any] = {}
+
+            async def authorize() -> None:
+                seen["before"] = await _fetch_target_user(user_id)
+                _check_user_mutation_allowed(actor, seen["before"], action)
 
             async def prepare() -> Dict[str, Any]:
-                before = await _fetch_target_user(user_id)
-                _check_user_mutation_allowed(actor, before, action)
+                before = seen.pop("before", None) or await _fetch_target_user(user_id)
                 # Idempotency: the desired terminal state already holds.
                 if noop_when and all(before.get(k) == v for k, v in noop_when.items()):
                     raise claims.NoEffect({**before, "_noop": True})
-                return {"intent": {"before": _user_status_snapshot(before), **_common(before)}, "set": set_doc}
+                # N-487-D01: the review note is not kept on the action record; the
+                # effect takes it from its own request (the claim pins the input).
+                return {"intent": {"before": _user_status_snapshot(before), "note_present": bool(note),
+                                   "target_email_masked": (before.get("email") or "").split("@")[0][:3] + "…"},
+                        "set": dict(set_doc)}
 
             async def effect(attempt) -> Optional[bool]:
-                # R-420-02: the effect boundary is before the write; the proof rides
-                # in the same update, so a lost acknowledgement is read back later.
+                # R-420-02 / R-487-D03: the write is fenced on this action's proof and
+                # stamps it in the same update; a late delivery matches nothing.
+                values = {**attempt.plan["set"], **({"review_note": note} if note is not None else {})}
                 return claims.matched(await db.users.update_one(
-                    {"id": user_id}, attempt.stamp({"$set": attempt.plan["set"]})))
+                    {"id": user_id, **attempt.absent()}, attempt.stamp({"$set": values})))
+
+            async def receipt(attempt) -> Dict[str, Any]:
+                return await db.users.find_one({"id": user_id}, _USER_SAFE_FIELDS) or {"id": user_id}
 
             async def complete(attempt) -> Dict[str, Any]:
-                after = await db.users.find_one({"id": user_id}, _USER_SAFE_FIELDS) or {}
+                after = await receipt(attempt)
                 intent = attempt.plan.get("intent") or {}
                 attempt.note(before=intent.get("before"), after=_user_status_snapshot(after),
                              note_present=intent.get("note_present"),
                              target_email_masked=intent.get("target_email_masked"))
-                return after or {"id": user_id}
+                if after_effect is not None:
+                    await after_effect(attempt)
+                return after
 
             return await claims.run(
                 db, request=request, user=actor, action=action_name, resource_type="user", resource_id=user_id,
-                payload={"user_id": user_id, "action": action, **(payload or {})},
-                prepare=prepare, effect=effect, complete=complete,
+                payload={"user_id": user_id, "action": action, **(payload or {})}, authorize=authorize,
+                prepare=prepare, effect=effect, complete=complete, receipt=receipt,
                 landed=lambda attempt: claims.landed_on(db.users, {"id": user_id}, attempt))
 
+        if note is not None:
+            set_doc["review_note"] = note
         before = await _fetch_target_user(user_id)
         _check_user_mutation_allowed(actor, before, action)
 
@@ -492,12 +507,6 @@ def register(router, ctx) -> None:
             "suspended_at": datetime.now(timezone.utc).isoformat(),
             "suspended_by": user["id"],
         }
-        result = await _apply_user_mutation(
-            user_id=user_id, action="suspend", actor=user, request=request,
-            set_doc=set_doc,
-            noop_when={"account_status": "suspended"},
-            required=True,  # P01-E (D-08): critical user-state action, fail-closed
-        )
         # Admin-3 (round-2 Codex blocker): suspension MUST be real, not
         # cosmetic. Revoke every outstanding refresh token for the target
         # so the suspended user cannot mint a new session via refresh
@@ -505,16 +514,32 @@ def register(router, ctx) -> None:
         # gate already blocks the LIVE token on the next request — this
         # closes the refresh window. Best-effort: if the collection is
         # missing or the call errors we still return success on suspend.
-        if not result.get("_noop"):
+        # R-487-D01: the revoke is part of this action's completion, bounded to
+        # the original operation: only while the target is still suspended by
+        # THIS action, and only tokens issued before it. A replay never runs it;
+        # a later reactivation's new sessions are never touched.
+        async def revoke_sessions(attempt) -> None:
+            suspended_at = (attempt.plan.get("set") or {}).get("suspended_at")
             try:
+                current = await db.users.find_one({"id": user_id}, {"_id": 0, "account_status": 1, "suspended_at": 1})
+                if not suspended_at or not current or current.get("account_status") != "suspended" \
+                        or current.get("suspended_at") != suspended_at:
+                    return
                 await db.refresh_tokens.update_many(
-                    {"user_id": user_id, "revoked_at": None},
+                    {"user_id": user_id, "revoked_at": None, "created_at": {"$lte": suspended_at}},
                     {"$set": {"revoked_at": datetime.now(timezone.utc).isoformat(),
                               "revoked_reason": "admin.user.suspend"}},
                 )
             except Exception:
                 logger.exception("admin.user.suspend: refresh-token revoke failed")
-        return result
+
+        return await _apply_user_mutation(
+            user_id=user_id, action="suspend", actor=user, request=request,
+            set_doc=set_doc,
+            noop_when={"account_status": "suspended"},
+            required=True,  # P01-E (D-08): critical user-state action, fail-closed
+            after_effect=revoke_sessions,
+        )
 
     @router.post("/admin/portal/users/{user_id}/reactivate")
     async def reactivate_user(user_id: str, request: Request, user=Depends(get_current_user)):

@@ -1,0 +1,38 @@
+{
+  "first_status": 503,
+  "first_detail": {
+    "detail": {
+      "code": "admin_action_uncertain",
+      "message": "This action may have been applied; its confirmation was lost. Repeat it with the same Idempotency-Key to confirm it. It will not be applied twice.",
+      "action_id": "cfa7d2819a924e8d908b73caab2d01a1",
+      "idempotency_key": "review-key-a",
+      "audit_outcome": "uncertain"
+    }
+  },
+  "retry_status": 200,
+  "retry_body": {
+    "ok": true,
+    "status": "in_progress",
+    "audit_action_id": "cfa7d2819a924e8d908b73caab2d01a1",
+    "audit_intent_recorded": true,
+    "audit_outcome": "success",
+    "audit_outcome_recorded": true,
+    "idempotency_key": "review-key-a"
+  },
+  "later_status": 200,
+  "later_body": {
+    "ok": true,
+    "status": "resolved",
+    "audit_action_id": "044f603c62c4406f9b2a8bd053baaddb",
+    "audit_intent_recorded": true,
+    "audit_outcome": "success",
+    "audit_outcome_recorded": true,
+    "idempotency_key": "review-key-b"
+  },
+  "before_late_delivery": "resolved",
+  "after_late_delivery": "in_progress",
+  "delayed_filter": {
+    "_id": "6adc0fb5aa67cf08f40227a0"
+  },
+  "late_update_matched": 1
+}

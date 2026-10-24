@@ -1,0 +1,14 @@
+{
+  "retained_actions": [
+    "synthetic.earlier",
+    "admin.seed.intent",
+    "admin.seed"
+  ],
+  "summary": {
+    "audit_action_id": "6d2c8d28c45346ce9690045e8d70e29e",
+    "audit_intent_recorded": true,
+    "audit_outcome": "success",
+    "audit_outcome_recorded": true
+  },
+  "audit_delete_calls": []
+}

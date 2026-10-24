@@ -1,57 +1,69 @@
-"""Canonical admin action identity, proof and reconciliation (P01-E2, R-487-01).
+"""Canonical admin action identity, proof and reconciliation (P01-E2, R-487 / R-487-D).
 
 The Founder-approved D-08a contract for a fail-closed action reads: persist
 intent before a mutation, link its outcome by stable action identity, preserve
 safe before/after evidence and reconcile uncertainty; aliases use the same
 contract; a retry must not repeat an effect (FOUNDER_DECISIONS_APPROVED.md,
-18 Oct 2026). The editor aliases meet it through ``core.editor_commands``.
-This module gives the canonical routes the same guarantees without changing
-their request bodies.
+18 Oct 2026). This module gives the twenty canonical routes that contract
+without changing their request bodies; the editor aliases reach it through the
+canonical handlers and pass their own receipt id as the identity.
 
 Identity
-    A request names its action with an ``Idempotency-Key`` header (6 to 128
-    of A-Z a-z 0-9 ``_`` ``-``). Without one the server mints a key and
-    returns it on every answer, including an uncertain one, so the caller
-    confirms the action with it instead of repeating it. An alias passes its
-    editor receipt id instead (``alias_key``). The claim id is a digest of the
-    actor, the action, the target and the key. The same key with different
-    input is refused (409 ``admin_action_mismatch``). One claim carries one
-    ``action_id`` for every attempt.
+    ``Idempotency-Key`` (6 to 128 of A-Z a-z 0-9 ``_`` ``-``) names the action;
+    without one the server mints a key and returns it on every answer. The claim
+    id digests the actor, the action, the target and the key; the same key with
+    different input is refused (409 ``admin_action_mismatch``). One claim has
+    one ``action_id`` for every attempt and records the initiating actor.
 
-Proof
-    Each single-record write stamps
-    ``_editor_command_proofs["admin_action:<claim>"]`` in the same atomic
-    update as the effect (under an alias, the alias's own receipt key, which
-    the alias already writes in that update). That field is the one every read serializer already
-    strips (``core.helpers.clean``, ``USER_SECRET_FIELDS``, the facility
-    response). Whether an uncertain write landed is read from the record,
-    never inferred from a missing row.
+Authority (R-487-D01)
+    The route's own gates run before ``run``; ``authorize`` (the target-level
+    check, where a route has one) runs inside ``run`` before ANY other path:
+    a replay or a reconciliation is refused exactly as a fresh request would be.
+
+One plan, one owner (R-487-D02, D04)
+    The claim is held by a lease. Every transition (storing the plan, marking
+    the effect as started, settling) is a compare-and-set on the holder's lease
+    token that must match; a holder whose lease was taken over is fenced and
+    applies nothing. The first stored plan is immutable and every later attempt
+    adopts it; completion reads only the plan and the initiating actor, never
+    the request that happens to trigger it.
+
+Proof and fencing (R-487-D03)
+    A single-record write is filtered on its own proof being absent and stamps
+    ``_editor_command_proofs[<proof key>]`` in the same update (the field every
+    read serializer strips; an alias's receipt key under an alias). A write
+    delivered late, after the action already applied, matches nothing,
+    whatever else changed in between.
 
 Retry under the same identity
-    * completed: the receipt is rebuilt by the idempotent ``complete`` step and
-      returned with ``replayed``; the effect never runs again. A lost outcome
-      row is settled then by a resolution row.
-    * another attempt holds the lease: 409 ``admin_action_in_progress``,
-      nothing done.
-    * an earlier attempt was uncertain or never finished: the proof is read.
-      Landed: ``complete`` (ledger row keyed to the claim, receipt) and a
-      ``resolution`` audit row on the same ``action_id``. Unreadable: 409
-      ``admin_action_unresolved``, held. Absent: the write runs again under
-      the same ``action_id``; it is keyed to the claim, so it cannot apply twice.
+    * completed: ``receipt`` rebuilds the answer read-only (no domain write);
+      a lost outcome row is settled by a resolution row.
+    * held by a live lease: 409 ``admin_action_in_progress``, nothing done.
+    * effect never started: the action runs (preconditions checked again).
+    * effect possibly started: the record's proof is read. Landed: the bounded
+      completion runs from the stored plan and a resolution row links to the
+      same ``action_id`` (initiating and resolving actors both recorded).
+      Unreadable: 409 ``admin_action_unresolved``, held. Absent: the fenced
+      write runs again under the same ``action_id``.
 
-    A request under a new identity first settles any earlier uncertain claim
-    on the same target whose proof is present, so a desired-state no-op never
-    hides a landed write that still lacks its ledger row and outcome.
-
-Re-derivations
+Re-derivations (R-487-D06)
     Payout backfill, Stripe resync, recovery rewrap and the starter reset have
-    no single-record proof. Their effect is an idempotent re-derivation (the
-    same Stripe read, the same payout ids, keys already current, an empty
-    workspace), so a retry runs it again under the same ``action_id`` and their
-    ledger rows are keyed to the claim.
+    no single-record proof. An uncertain one is held (409
+    ``admin_action_unresolved``), never run again automatically; the operator
+    checks the result and sends a new key to run it again.
 
-Ordering between two different identities on one record is unchanged: each
-applies or is refused on its own terms.
+Siblings (R-487-D05)
+    Before a new identity acts on a record it reads every unsettled claim on
+    that record (no page cap) and settles those whose proof is present; a
+    claim that cannot be read or taken is an explicit held answer.
+
+Stored data (N-487-D01)
+    The claim keeps the fingerprint, the initiating actor's id and platform
+    role, the plan (timestamps, ids, before evidence, and the reason strings a
+    financial ledger row records, which the intent audit row already carries)
+    and sanitized evidence for a replay. It never keeps a note body, a review
+    note or changed contact values: an effect takes those from its own request,
+    whose fingerprint the claim pins. No retention rule yet.
 """
 from __future__ import annotations
 
@@ -87,8 +99,7 @@ alias_key: ContextVar[Optional[str]] = ContextVar("admin_action_alias_key", defa
 
 class NoEffect(Exception):
     """Raised by ``prepare`` when the target already holds the desired state.
-    Nothing is applied, no audit row is written (unchanged behaviour), and the
-    claim is released, so a later request under the same key evaluates again."""
+    Nothing is applied and no audit row is written (unchanged behaviour)."""
 
     def __init__(self, receipt: Dict[str, Any]):
         super().__init__("no effect")
@@ -143,7 +154,7 @@ class _Cursor:
         self.rows = rows
 
     async def to_list(self, length=None):
-        return [dict(r) for r in self.rows[: length or len(self.rows)]]
+        return [dict(r) for r in (self.rows if length is None else self.rows[:length])]
 
 
 class _MemoryClaims:
@@ -152,7 +163,13 @@ class _MemoryClaims:
 
     @staticmethod
     def _match(row: Dict[str, Any], query: Dict[str, Any]) -> bool:
-        return all(row.get(k) == v for k, v in query.items())
+        for k, v in query.items():
+            if isinstance(v, dict) and "$in" in v:
+                if row.get(k) not in v["$in"]:
+                    return False
+            elif row.get(k) != v:
+                return False
+        return True
 
     async def find_one(self, query, projection=None):
         row = next((r for r in self.rows.values() if self._match(r, query)), None)
@@ -161,7 +178,7 @@ class _MemoryClaims:
     async def insert_one(self, doc):
         if doc["_id"] in self.rows:
             raise DuplicateKeyError("duplicate claim")
-        self.rows[doc["_id"]] = json.loads(json.dumps(doc, default=str))
+        self.rows[doc["_id"]] = _storable(doc)
         return _Result(1)
 
     async def update_one(self, query, update):
@@ -207,7 +224,7 @@ def _store(db: Any):
 # ---------------------------------------------------------------------------
 
 class _Resolution:
-    """Stands in for the audit handle while a landed action is completed."""
+    """Stands in for the audit handle while a landed action is completed or replayed."""
 
     def __init__(self, action_id: str):
         self.action_id = action_id
@@ -220,16 +237,25 @@ class _Resolution:
 
 
 class Attempt:
-    def __init__(self, claim: Dict[str, Any], key: str):
+    """One claim as a callback sees it.
+
+    ``plan`` is the first attempt's stored plan; ``actor`` the initiating actor
+    (id and platform role); ``same_input`` whether the request now running
+    carries the claim's own input (False only while settling a sibling claim,
+    whose completion must not read the current request)."""
+
+    def __init__(self, claim: Dict[str, Any], key: str, *, same_input: bool):
         self.claim_id: str = claim["_id"]
+        self.action_id: str = claim["action_id"]
+        self.key = key
+        self.same_input = same_input
+        self.actor: Dict[str, Any] = dict(claim.get("actor") or {})
+        self.plan: Dict[str, Any] = dict(claim.get("plan") or {})
+        self.evidence: Dict[str, Any] = dict(claim.get("evidence") or {})
         # An alias names the action by its receipt id and already stamps
         # _editor_command_proofs[<receipt id>] in the same update, so the
         # canonical proof uses that key: one record, one proof (R-420-03).
         self.proof_key: str = claim.get("proof_key") or f"admin_action:{claim['_id']}"
-        self.action_id: str = claim["action_id"]
-        self.key = key
-        self.plan: Dict[str, Any] = dict(claim.get("plan") or {})
-        self.evidence: Dict[str, Any] = dict(claim.get("evidence") or {})
         self.handle: Any = None
 
     @property
@@ -244,7 +270,7 @@ class Attempt:
         return out
 
     def absent(self) -> Dict[str, Any]:
-        """Filter clause: this action has not been applied to the record yet."""
+        """Filter clause for EVERY single-record write: not applied yet (R-487-D03)."""
         return {self.proof_path: {"$exists": False}}
 
     def entry_id(self, prefix: str) -> str:
@@ -264,7 +290,7 @@ def matched(result: Any) -> Optional[bool]:
 
 async def insert_once(collection: Any, doc: Dict[str, Any]) -> bool:
     """Insert a row with a deterministic ``_id``; True when it is (now) stored.
-    A duplicate key is the earlier attempt's row, not a second row."""
+    A duplicate key is the earlier attempt's row, never overwritten."""
     try:
         await collection.insert_one(dict(doc))
     except DuplicateKeyError:
@@ -293,7 +319,7 @@ async def landed_on(collection: Any, query: Dict[str, Any], attempt: Attempt) ->
 # Answers
 # ---------------------------------------------------------------------------
 
-def _detail(code: str, message: str, claim: Optional[Dict[str, Any]], key: str, **extra: Any) -> Dict[str, Any]:
+def _detail(code: str, message: str, claim: Optional[Dict[str, Any]], key: Optional[str], **extra: Any) -> Dict[str, Any]:
     return {"code": code, "message": message, "action_id": (claim or {}).get("action_id"),
             "idempotency_key": key, **extra}
 
@@ -305,14 +331,26 @@ def _mismatch(key):
 
 def _in_progress(claim, key):
     return HTTPException(409, _detail("admin_action_in_progress",
-                                      "This action is still being applied. Repeat it with the same Idempotency-Key "
-                                      "in a moment; it will not be applied twice.", claim, key))
+                                      "This action is being applied by another attempt. Repeat it with the same "
+                                      "Idempotency-Key in a moment; it will not be applied twice.", claim, key))
 
 
-def _unresolved(claim, key):
+def _unresolved(claim, key, message=None):
+    return HTTPException(409, _detail("admin_action_unresolved", message or (
+        "Whether this action was applied could not be confirmed yet. Repeat it with the same "
+        "Idempotency-Key later; do not use a new key."), claim, key))
+
+
+def _held_rederivation(claim, key):
+    return _unresolved(claim, key, "This action may already have run and its result could not be confirmed, so it "
+                                   "is not run again automatically. Check the current state; to run it again, send a "
+                                   "new Idempotency-Key.")
+
+
+def _sibling_unresolved(key):
     return HTTPException(409, _detail("admin_action_unresolved",
-                                      "Whether this action was applied could not be read yet. Repeat it with the same "
-                                      "Idempotency-Key later; do not use a new key.", claim, key))
+                                      "An earlier action on this record is still unconfirmed. Try again shortly; "
+                                      "nothing was applied.", None, key))
 
 
 def _uncertain(claim, key):
@@ -324,12 +362,12 @@ def _uncertain(claim, key):
 
 def _store_unavailable(key):
     return HTTPException(503, {"code": "admin_action_store_unavailable",
-                               "message": "The action record could not be saved, so nothing was applied. Try again.",
+                               "message": "The action record could not be read or saved, so nothing was applied. Try again.",
                                "idempotency_key": key})
 
 
 # ---------------------------------------------------------------------------
-# Claim transitions
+# Claim transitions: every one is a compare-and-set on the holder's lease.
 # ---------------------------------------------------------------------------
 
 async def _read(store, claim_id: str, key: str) -> Optional[Dict[str, Any]]:
@@ -340,18 +378,33 @@ async def _read(store, claim_id: str, key: str) -> Optional[Dict[str, Any]]:
         raise _store_unavailable(key) from exc
 
 
+async def _cas(store, claim: Dict[str, Any], fields: Dict[str, Any], **conditions: Any) -> bool:
+    """Update the claim only while ``claim['lease']`` still holds it (and the extra
+    ``conditions`` match); True only for an acknowledged single match."""
+    try:
+        result = await store.update_one({"_id": claim["_id"], "lease": claim["lease"], **conditions},
+                                        {"$set": {**_storable(fields), "updated_at": _iso(_now())}})
+    except Exception:
+        logger.exception("admin action claim update failed claim=%s", claim["_id"])
+        return False
+    if matched(result):
+        claim.update(_storable(fields))
+        return True
+    return False
+
+
 async def _take(store, claim: Dict[str, Any], key: str, now: datetime) -> Dict[str, Any]:
     """Hold an existing, unfinished claim under a new lease, or refuse."""
     if claim.get("state") == RUNNING and (claim.get("lease_until") or "") > _iso(now):
         raise _in_progress(claim, key)
     token = uuid.uuid4().hex
     try:
-        await store.update_one(
-            {"_id": claim["_id"], "lease": claim.get("lease")},
+        result = await store.update_one(
+            {"_id": claim["_id"], "lease": claim.get("lease"), "state": claim.get("state")},
             {"$set": {"state": RUNNING, "lease": token,
                       "lease_until": _iso(now + timedelta(seconds=LEASE_SECONDS)), "updated_at": _iso(now)},
              "$inc": {"attempts": 1}})
-        held = await store.find_one({"_id": claim["_id"]})
+        held = await store.find_one({"_id": claim["_id"]}) if matched(result) is not False else None
     except Exception as exc:
         logger.exception("admin action claim takeover failed")
         raise _store_unavailable(key) from exc
@@ -360,26 +413,17 @@ async def _take(store, claim: Dict[str, Any], key: str, now: datetime) -> Dict[s
     return held
 
 
-async def _set(store, claim: Dict[str, Any], fields: Dict[str, Any]) -> bool:
-    """Best-effort update under this attempt's lease; True when stored."""
-    try:
-        await store.update_one({"_id": claim["_id"], "lease": claim["lease"]},
-                               {"$set": {**_storable(fields), "updated_at": _iso(_now())}})
-        return True
-    except Exception:
-        logger.exception("admin action claim update failed claim=%s", claim["_id"])
-        return False
-
-
-async def _release(store, claim, state: str, attempt: Optional[Attempt] = None) -> None:
+async def _release(store, claim, state: str, attempt: Optional[Attempt] = None, *, no_effect: bool = False) -> None:
     fields: Dict[str, Any] = {"state": state, "lease": None, "lease_until": None}
     if attempt is not None:
         fields["evidence"] = attempt.evidence
-    await _set(store, claim, fields)
+    if no_effect:  # proven: nothing of this action is on the record
+        fields.update(effect_started_at=None, unresolved=None)
+    await _cas(store, claim, fields)
 
 
 async def _finish(store, claim, attempt: Attempt, *, outcome: Optional[str], recorded: Optional[bool]) -> None:
-    await _set(store, claim, {"state": COMPLETED, "lease": None, "lease_until": None, "unresolved": None,
+    await _cas(store, claim, {"state": COMPLETED, "lease": None, "lease_until": None, "unresolved": None,
                               "evidence": attempt.evidence, "outcome": outcome, "outcome_recorded": recorded,
                               "completed_at": _iso(_now())})
 
@@ -388,6 +432,7 @@ async def _finish(store, claim, attempt: Attempt, *, outcome: Optional[str], rec
 # The runner
 # ---------------------------------------------------------------------------
 
+Authorize = Optional[Callable[[], Awaitable[None]]]
 Prepare = Callable[[], Awaitable[Dict[str, Any]]]
 Effect = Callable[[Attempt], Awaitable[Optional[bool]]]
 Complete = Callable[[Attempt], Awaitable[Dict[str, Any]]]
@@ -396,39 +441,44 @@ Landed = Optional[Callable[[Attempt], Awaitable[Optional[bool]]]]
 
 async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, Any]], action: str,
               resource_type: str, resource_id: Optional[str], payload: Any,
-              prepare: Prepare, effect: Effect, complete: Complete, landed: Landed) -> Dict[str, Any]:
+              prepare: Prepare, effect: Effect, complete: Complete, receipt: Complete, landed: Landed,
+              authorize: Authorize = None) -> Dict[str, Any]:
     """Run one canonical fail-closed action under a durable identity.
 
-    ``prepare()`` checks the current state and returns the plan: ``intent`` is
-    the intent row's safe before evidence; the rest is stored on the claim so a
-    retry writes exactly the same values (no free text). It raises
-    ``HTTPException`` to refuse or ``NoEffect`` when nothing is needed.
-    ``effect(attempt)`` performs the domain write, stamped with
-    ``attempt.stamp``; it returns False when the write was acknowledged and
-    matched nothing. ``complete(attempt)`` runs the idempotent remainder
-    (ledger rows keyed with ``attempt.entry_id``) and returns the receipt; it
-    also rebuilds the receipt on a replay. ``landed(attempt)`` reads the
-    record's proof; None marks a re-derivation action.
+    ``authorize()`` the current actor's target-level authority (every path).
+    ``prepare()`` current preconditions and the plan: ``intent`` is the intent
+    row's safe before evidence, the rest is stored once and adopted by every
+    later attempt. It raises ``HTTPException`` to refuse or ``NoEffect``.
+    ``effect(attempt)`` the domain write, filtered with ``attempt.absent()`` and
+    stamped with ``attempt.stamp``; False when acknowledged with no match.
+    ``complete(attempt)`` the bounded remainder (rows keyed with
+    ``attempt.entry_id``, compare-and-set pointers), from ``attempt.plan`` and
+    ``attempt.actor`` only, returning the receipt. ``receipt(attempt)`` the same
+    answer rebuilt read-only for a replay. ``landed(attempt)`` the proof read;
+    None marks a re-derivation.
     """
     key, supplied = request_key(request)
-    actor_id = (user or {}).get("id")
-    claim_id = _digest({"actor": actor_id, "action": action, "type": resource_type, "id": resource_id, "key": key})
+    if authorize is not None:
+        await authorize()
+    actor = {"id": (user or {}).get("id"), "platform_role": (user or {}).get("platform_role")}
+    claim_id = _digest({"actor": actor["id"], "action": action, "type": resource_type, "id": resource_id, "key": key})
     fingerprint = _digest(payload)
     store = _store(db)
     target = f"{action}|{resource_type}|{resource_id}"
-    now = _now()
-    ctx = {"db": db, "store": store, "user": user, "request": request, "action": action,
-           "resource_type": resource_type, "resource_id": resource_id, "complete": complete, "key": key}
+    ctx = {"store": store, "user": user, "request": request, "action": action, "resource_type": resource_type,
+           "resource_id": resource_id, "complete": complete, "receipt": receipt, "landed": landed, "key": key}
 
+    now = _now()
     claim = await _read(store, claim_id, key)
     fresh = claim is None
     if fresh:
         claim = {"_id": claim_id, "action": action, "resource_type": resource_type, "resource_id": resource_id,
-                 "actor_id": actor_id, "fingerprint": fingerprint, "key_supplied": supplied,
+                 "actor": actor, "fingerprint": fingerprint, "key_supplied": supplied,
                  "proof_key": alias_key.get() or f"admin_action:{claim_id}",
                  "action_id": uuid.uuid4().hex, "state": RUNNING, "lease": uuid.uuid4().hex,
                  "lease_until": _iso(now + timedelta(seconds=LEASE_SECONDS)), "attempts": 1,
-                 "unresolved": target, "plan": None, "evidence": {}, "created_at": _iso(now)}
+                 "unresolved": None, "plan": None, "effect_started_at": None, "evidence": {},
+                 "created_at": _iso(now)}
         try:
             await store.insert_one(dict(claim))
         except DuplicateKeyError:
@@ -443,9 +493,13 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
         if claim.get("state") == COMPLETED:
             return await _replay(ctx, claim)
         claim = await _take(store, claim, key, now)
-    attempt = Attempt(claim, key)
+    attempt = Attempt(claim, key, same_input=True)
+    prior_started = bool(claim.get("effect_started_at"))
 
-    if not fresh and landed is not None:
+    if prior_started:
+        if landed is None:
+            await _release(store, claim, UNCERTAIN)
+            raise _held_rederivation(claim, key)
         found = await landed(attempt)
         if found is None:
             await _release(store, claim, UNCERTAIN)
@@ -454,24 +508,29 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
             return await _settle(ctx, claim, attempt)
 
     if landed is not None:
-        await _settle_siblings(ctx, target, claim_id, landed)
+        try:
+            await _settle_siblings(ctx, target, claim_id)
+        except HTTPException:
+            await _release(store, claim, UNCERTAIN if prior_started else OPEN, no_effect=not prior_started)
+            raise
 
     try:
         plan = await prepare()
     except NoEffect as done:
-        await _release(store, claim, OPEN)
+        await _release(store, claim, UNCERTAIN if prior_started else OPEN, no_effect=not prior_started)
         return {**done.receipt, "idempotency_key": key}
     except HTTPException:
-        if not fresh and landed is not None and await landed(attempt):
+        if prior_started and await landed(attempt):
             return await _settle(ctx, claim, attempt)
-        await _release(store, claim, OPEN)
+        await _release(store, claim, UNCERTAIN if prior_started else OPEN, no_effect=not prior_started)
         raise
-    if attempt.plan:
-        plan = {**plan, **attempt.plan}  # a retry writes the first attempt's values
+    if claim.get("plan"):
+        attempt.plan = dict(claim["plan"])  # immutable: every attempt writes the first plan
     else:
-        attempt.plan = _storable(plan)
-        if not await _set(store, claim, {"plan": attempt.plan}):
-            raise _store_unavailable(key)
+        stored = _storable(plan)
+        if not await _cas(store, claim, {"plan": stored}, plan=None):
+            raise _in_progress(claim, key)  # fenced: another attempt owns the claim; nothing applied
+        attempt.plan = stored
 
     intent = {**(attempt.plan.get("intent") or {}), "claim_id": claim_id, "idempotency_key_supplied": supplied,
               "attempt": int(claim.get("attempts") or 1)}
@@ -480,6 +539,10 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
                                          resource_id=resource_id, metadata=intent,
                                          action_id=attempt.action_id) as act:
             attempt.handle = act
+            # The effect is marked under the lease before it can start; a holder
+            # fenced out by a takeover stops here (R-487-D04).
+            if not await _cas(store, claim, {"effect_started_at": _iso(_now()), "unresolved": target}):
+                raise _in_progress(claim, key)
             act.effect_started()
             try:
                 applied = await effect(attempt)
@@ -496,46 +559,47 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
                         "The record changed before this action could be saved; nothing was applied. "
                         "Review the current record and try again.", claim, key))
                 act.note(applied_by_earlier_attempt=True)
-            receipt = await complete(attempt)
+            result = await complete(attempt)
     except Exception as exc:
         started = attempt.handle is not None and attempt.handle.external_started_at
-        if not started:  # the intent was refused, or the refusal came before any effect
-            await _release(store, claim, OPEN, attempt)
+        if not started:  # the intent was refused, the holder was fenced, or nothing was applied
+            await _release(store, claim, UNCERTAIN if prior_started else OPEN, attempt, no_effect=not prior_started)
             raise
         await _release(store, claim, UNCERTAIN, attempt)
         raise _uncertain(claim, key) from exc
     await _finish(store, claim, attempt, outcome=act.outcome, recorded=act.outcome_recorded)
-    return {**receipt, **act.summary(), "idempotency_key": key}
+    return {**result, **act.summary(), "idempotency_key": key}
 
 
 async def _settle(ctx: Dict[str, Any], claim: Dict[str, Any], attempt: Attempt) -> Dict[str, Any]:
-    """The effect is proven: finish what the lost attempt did not, and settle it."""
-    store, key = ctx["store"], ctx["key"]
+    """The effect is proven: finish what the lost attempt did not, from its own plan."""
+    store, key, user = ctx["store"], ctx["key"], ctx["user"]
     resolution = _Resolution(attempt.action_id)
     attempt.handle = resolution
     try:
-        receipt = await ctx["complete"](attempt)
+        result = await ctx["complete"](attempt)
     except Exception as exc:
         await _release(store, claim, UNCERTAIN, attempt)
         raise _uncertain(claim, key) from exc
     recorded = await audit.record_resolution(
-        action=ctx["action"], action_id=attempt.action_id, user=ctx["user"], request=ctx["request"],
+        action=ctx["action"], action_id=attempt.action_id, user=user, request=ctx["request"],
         resource_type=ctx["resource_type"], resource_id=ctx["resource_id"],
-        metadata={**resolution.metadata, "claim_id": attempt.claim_id})
+        metadata={**resolution.metadata, "claim_id": attempt.claim_id,
+                  "initiated_by": attempt.actor.get("id"), "resolved_by": (user or {}).get("id")})
     if recorded:
         await _finish(store, claim, attempt, outcome="success", recorded=True)
     else:
         await _release(store, claim, UNCERTAIN, attempt)
-    return {**receipt, "audit_action_id": attempt.action_id, "audit_intent_recorded": True,
+    return {**result, "audit_action_id": attempt.action_id, "audit_intent_recorded": True,
             "audit_outcome": "success", "audit_outcome_recorded": recorded, "reconciled": True,
             "idempotency_key": key}
 
 
 async def _replay(ctx: Dict[str, Any], claim: Dict[str, Any]) -> Dict[str, Any]:
-    """A completed action answered again: the receipt, never the effect."""
-    attempt = Attempt(claim, ctx["key"])
+    """A completed action answered again: a read-only receipt, never a domain write."""
+    attempt = Attempt(claim, ctx["key"], same_input=True)
     attempt.handle = _Resolution(attempt.action_id)
-    receipt = await ctx["complete"](attempt)
+    result = await ctx["receipt"](attempt)
     recorded = claim.get("outcome_recorded")
     if recorded is not True and claim.get("outcome"):
         # The outcome row was lost after the effect. If it reached the store after
@@ -544,41 +608,51 @@ async def _replay(ctx: Dict[str, Any], claim: Dict[str, Any]) -> Dict[str, Any]:
         recorded = status.get("audit_outcome_recorded") is True or await audit.record_resolution(
             action=ctx["action"], action_id=attempt.action_id, user=ctx["user"], request=ctx["request"],
             resource_type=ctx["resource_type"], resource_id=ctx["resource_id"],
-            metadata={"claim_id": attempt.claim_id, "outcome_row_lost": True})
+            metadata={"claim_id": attempt.claim_id, "outcome_row_lost": True,
+                      "initiated_by": attempt.actor.get("id"), "resolved_by": (ctx["user"] or {}).get("id")})
         if recorded:
             try:
-                await ctx["store"].update_one({"_id": claim["_id"]}, {"$set": {"outcome_recorded": True}})
+                await ctx["store"].update_one({"_id": claim["_id"], "state": COMPLETED},
+                                              {"$set": {"outcome_recorded": True}})
             except Exception:
                 logger.exception("admin action claim update failed claim=%s", claim["_id"])
-    return {**receipt, "audit_action_id": attempt.action_id, "audit_intent_recorded": True,
+    return {**result, "audit_action_id": attempt.action_id, "audit_intent_recorded": True,
             "audit_outcome": claim.get("outcome"), "audit_outcome_recorded": recorded, "replayed": True,
             "idempotency_key": ctx["key"]}
 
 
-async def _settle_siblings(ctx: Dict[str, Any], target: str, own_id: str, landed) -> None:
-    """Before a new identity acts on a record, settle an earlier uncertain one."""
-    store = ctx["store"]
+async def _settle_siblings(ctx: Dict[str, Any], target: str, own_id: str) -> None:
+    """Before a new identity acts on a record, settle every earlier claim on it
+    whose effect may have landed. The query selects unsettled claims only and
+    reads all of them; one that cannot be read or taken is a held answer."""
+    store, key, landed = ctx["store"], ctx["key"], ctx["landed"]
     try:
-        rows = await store.find({"unresolved": target}).to_list(20)
+        rows = await store.find({"unresolved": target, "state": {"$in": [UNCERTAIN, RUNNING]}}).to_list(None)
     except Exception as exc:
         logger.exception("admin action sibling read failed")
-        raise _store_unavailable(ctx["key"]) from exc
+        raise _store_unavailable(key) from exc
     now = _now()
     for row in rows:
-        if row["_id"] == own_id or row.get("state") not in (UNCERTAIN, RUNNING):
+        if row["_id"] == own_id:
             continue
         if row.get("state") == RUNNING and (row.get("lease_until") or "") > _iso(now):
-            continue
+            continue  # another request is applying its own action now
         try:
-            held = await _take(store, row, ctx["key"], now)
+            held = await _take(store, row, key, now)
         except HTTPException:
-            continue  # another request is settling it
-        sibling = Attempt(held, ctx["key"])
+            raise _sibling_unresolved(key)
+        sibling = Attempt(held, key, same_input=False)
+        if not held.get("effect_started_at"):
+            await _release(store, held, OPEN, no_effect=True)
+            continue
         found = await landed(sibling)
         if found is None:
             await _release(store, held, UNCERTAIN)
-            raise _unresolved(held, ctx["key"])
+            raise _sibling_unresolved(key)
         if found:
-            await _settle(ctx, held, sibling)
+            try:
+                await _settle(ctx, held, sibling)
+            except HTTPException:
+                raise _sibling_unresolved(key)
         else:
             await _release(store, held, UNCERTAIN)
