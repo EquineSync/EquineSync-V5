@@ -1,0 +1,13 @@
+# Exact-head review pack: PR #487 at 10216db
+
+Verdict: REWORK only for the existing unimplemented R-487-D07. R-487-D02 and R-487-D06 are resolved, D08 remains resolved. Read REVIEW.md and CLAUDE_FOLLOWUP.md. SHA256SUMS covers every other member. The delivered Markdown is byte-identical to REVIEW.md.
+
+Evidence includes 48 focused private-Mongo tests, 421 isolated regression passes (20 skipped, 1 live deselected), ten independent private-Mongo probes, and eleven independent seed gate/no-domain-access probes. Selections overlap; never sum these into a unique test total. D07 review is design/source analysis, not implemented runtime proof. No new frontend/browser test was run.
+
+Reproduce from an archive of exact Git head 10216db42a0766d5659138f9d2b2bbbb2f2ec9ce in a disposable source directory. Harnesses preserve original measured scratch paths /private/tmp/equinesync-pr487-10216db; adjust only source/output paths in copies. run_p01e2_isolated.py and root/run_fixed_cases.py require project Python dependencies and a private empty Mongo on loopback port27187; they clear inherited integration environment, disable dotenv/application lifespan and block other sockets. Never point these tests at shared, staging or production databases. This review's private Mongo is stopped (private_service_shutdown.json).
+
+The tests/run_regressions.py harness uses review_plugin.py to block sockets, disable background work and skip database-required fixtures. For the independent seed probe use the same interpreter, PYTHONPATH of evidence/tests:source/backend/tests:source/backend:source and pytest --noconftest -p review_plugin -p no:cacheprovider -q evidence/tests/test_seed_refusal_review.py. It uses in-process routing and synthetic audit storage with a domain object that rejects all access; it needs no database or external service. Logs, JUnit, scripts and measured JSONs accompany the notes.
+
+source_identity.json and verify_source.py validate tracked blobs. policy/verify_records.py and JSON verify newly stored packs against both their own manifests and original resident bytes, and verify unchanged policy/shared source. final_observation.json, github_final.json and remote_final.txt are time-stamped snapshots, not future guarantees. No production credentials/customer data are included. Synthetic credential literals in harnesses are test-only placeholders; REDACTIONS.json records diagnostic redactions if any.
+
+Builder source, shared services, GitHub approval/merge settings and deployed state were not altered. This packet grants no Founder acceptance, deployment or cross-thread messaging authority.

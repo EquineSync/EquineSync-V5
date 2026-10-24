@@ -8,8 +8,10 @@ from fastapi.routing import APIRoute
 from core import admin_action_claims as claims
 from core import audit
 from core import recovery_admin_editors as recovery
+from types import MappingProxyType
 from core.editor_commands import AUDIT_RECEIPT_FIELDS,register_editor_command,version,identity
 from core.editor_commands import COLLECTION as EDITOR_RECEIPTS
+from core.editor_commands import CommandEvidenceUnavailable,CommandNotApplied,_not_applied_editor_binding
 _guard=ContextVar('admin_editor_source',default=None)
 
 class GuardedCollection:
@@ -33,31 +35,68 @@ class GuardedCollection:
         if result.matched_count!=1:raise HTTPException(409,'The administration record changed while this action was saving.')
         expected['row']=await self.raw.find_one({'_id':row['_id']})
         return result
+# R-487-D07: every admin alias and the canonical action it names (ACK item 2).
+ALIAS_MAP={('admin_facility_editor','edit'):('admin.facility.updated','facility'),
+    ('admin_facility_status_editor','disable'):('admin.facility.disabled','facility'),
+    ('admin_facility_status_editor','reenable'):('admin.facility.reenabled','facility'),
+    ('admin_support_editor','status'):('admin.portal.support.status_change','support_ticket'),
+    ('admin_support_editor','assign'):('admin.portal.support.assign','support_ticket'),
+    ('admin_support_editor','notes'):('admin.portal.support.add_note','support_ticket'),
+    **{('admin_user_action_editor',a):('admin.user.'+a.replace('-','_'),'user') for a in ('approve','reject','request-info','suspend','reactivate')}}
 class GuardedDB:
     def __init__(self,db):self.raw=db
     def __getitem__(self,key):return GuardedCollection(self.raw[key],key)
     def __getattr__(self,key):return self[key]
 
+async def admit(db,user,adapter,action,context,base,request_id):
+    """D07-ACK-02: the acknowledged stored receipt row, admitted before any call
+    into the canonical handler. Missing, unread, not pending, malformed or
+    mismatched: a held answer, and nothing canonical runs."""
+    key=identity(user,adapter,action,request_id)
+    try:
+        stored=await db[EDITOR_RECEIPTS].find_one({'_id':key['_id']})
+        if not stored or stored.get('state')!='pending':raise CommandEvidenceUnavailable('receipt not pending')
+        editor=_not_applied_editor_binding(stored)
+        if any(stored.get(k)!=key[k] for k in ('actor_id','barn_id','adapter','action','request_id')):raise CommandEvidenceUnavailable('identity')
+        if stored.get('context')!=context or stored.get('base_version')!=base:raise CommandEvidenceUnavailable('input')
+    except Exception as error:
+        raise HTTPException(409,{'code':'editor_receipt_pending','reason':'receipt_binding_unconfirmed',
+            'message':'This action could not be matched to its saved request. Nothing was changed; check the record before trying again.'}) from error
+    frozen={**{k:editor[k] for k in claims._EDITOR_FIELDS if k!='context'},'context':MappingProxyType(dict(editor['context']))}
+    return key['_id'],MappingProxyType(frozen)
+async def confirmed_not_applied(db_,user,receipt_row):
+    """D07: read-only. None only when the authoritative lookup found no matching
+    seal; any failure, ambiguity, unrecognised state, inconsistent identity,
+    wrong mapping or malformed present association raises (held)."""
+    try:
+        editor=_not_applied_editor_binding(receipt_row)
+        mapped=ALIAS_MAP.get((receipt_row['adapter'],receipt_row['action']))
+        if mapped is None:raise CommandEvidenceUnavailable('unmapped alias')
+        rows=await claims._store(db_).find({'proof_key':receipt_row['_id']}).to_list(2)
+    except CommandEvidenceUnavailable:raise
+    except Exception as error:raise CommandEvidenceUnavailable('claim read failed') from error
+    if not rows:return None
+    if len(rows)!=1:raise CommandEvidenceUnavailable('ambiguous claims')
+    c=rows[0]
+    try:
+        actor=c.get('actor') or {}
+        ok=(c.get('state') in claims.STATES and type(c.get('_id')) is str and len(c['_id'])==64
+            and c['_id']==claims._digest({'actor':actor.get('id'),'action':c.get('action'),'type':c.get('resource_type'),'id':c.get('resource_id'),'key':c.get('proof_key')})
+            and c.get('proof_key')==receipt_row['_id'] and type(c.get('action_id')) is str and 0<len(c['action_id'].strip())<=256
+            and (c.get('action'),c.get('resource_type'))==mapped and actor.get('id')==receipt_row['actor_id'])
+    except Exception as error:raise CommandEvidenceUnavailable('claim unreadable') from error
+    if not ok:raise CommandEvidenceUnavailable('claim identity')
+    if 'association' in c:
+        expected=claims.association(editor,c)
+        if c['association']!=expected or list(c['association'])!=list(expected):raise CommandEvidenceUnavailable('association')
+    if c['state']!=claims.SEALED:return None
+    if ('association' not in c or c.get('reason')!=claims.NOT_APPLIED_REASON or c.get('effect_started_at') is not None
+            or c.get('lease') is not None or c.get('lease_until') is not None
+            or type(c.get('sealed_at')) is not str or not 0<len(c['sealed_at'])<=64):
+        raise CommandEvidenceUnavailable('seal')
+    return claims.witness_of(c)
+
 def install(router,db,get_current_user):
-    async def _release_refused(refused,context,key):
-        """R-487-D07: the canonical action's intent was refused before any effect.
-        The editor framework saved this command's receipt as pending first, and a
-        pending receipt only completes from a domain proof, which correctly does
-        not exist; the admin editor would be held for ever. With the identity-bound
-        witnesses (the refusal precedes any effect, and no proof for this receipt is
-        on the record) this command's own pending receipt is removed and the answer
-        is the framework's pre-claim rejection, which releases the held attempt in
-        the editor. Without both witnesses nothing is removed and the receipt stays
-        held. No shared editor code changes."""
-        if not getattr(refused,'before_effect',False):return
-        try:
-            _,_,row=await recovery.target(db,context)
-            if (row.get('_editor_command_proofs') or {}).get(key):return
-            removed=await db[EDITOR_RECEIPTS].delete_one({'_id':key,'state':'pending'})
-        except Exception:return
-        if getattr(removed,'deleted_count',0)==1:
-            raise HTTPException(503,{'code':'editor_command_rejected','cause':'audit_unavailable',
-                'message':'The audit store did not confirm this action, so nothing was saved. Try again once audit is healthy.'}) from refused
     specs=[]
     for action,method,suffix,fields in [('edit','PATCH','',recovery.FORM_FIELDS['admin_facility_editor']),('disable','POST','/disable',{'reason_category','reason_details'}),('reenable','POST','/reenable',set())]:
         specs.append(('admin_facility_editor' if action=='edit' else 'admin_facility_status_editor',action,method,'/admin/portal/facilities/{barn_id}'+suffix,'barn_id',fields))
@@ -108,6 +147,8 @@ def install(router,db,get_current_user):
                         if row.get('status','').strip().lower()=='disabled':raise HTTPException(409,'Facility already disabled.')
                     elif row.get('status','').strip().lower()!='disabled':raise HTTPException(409,'Facility is not disabled.')
             async def execute(data,request,user,context,base,request_id):
+                # D07-ACK-02: admit the stored receipt before anything canonical runs
+                key,binding=await admit(db,user,adapter,action,context,base,request_id)
                 await preflight(data,user,context,base)
                 collection,query,row=await recovery.target(db,context)
                 if version(row)!=base:raise HTTPException(409,'The administration record changed before saving.')
@@ -116,39 +157,45 @@ def install(router,db,get_current_user):
                 domain_request=Request(dict(request.scope),receive)
                 args={target_param:context['subject_id'],'user':user,'request':domain_request}
                 if model:args['body']=model.model_validate(data)
-                key=identity(user,adapter,action,request_id)['_id']
                 proof={'id':context['subject_id'],'ok':True}
                 token=_guard.set({'collection':collection,'row':row,'proof_key':key,'proof':proof})
                 # R-487-01 (P01-E2): the canonical handler runs under this receipt's identity,
                 # so the alias and its canonical action name one action and one action id.
-                claim_token=claims.alias_key.set(key)
+                # R-487-D07: the admitted binding rides beside it; both are reset in finally.
+                claim_token=claims.alias_key.set(key);binding_token=claims.alias_binding.set(binding)
                 try:
                     result=await callback(**args)
                     if result.get("_noop"):
                         await GuardedCollection(db[collection],collection).update_one(query,{"$set":{}})
-                except audit.AuditUnavailable as refused:
-                    claims.alias_key.reset(claim_token);_guard.reset(token);claim_token=token=None
-                    await _release_refused(refused,context,key)
-                    raise
+                except claims.NotAppliedWitness as sealed:
+                    # the canonical claim is confirmed sealed: Care's typed no-effect assertion
+                    raise CommandNotApplied(sealed.witness) from sealed
                 finally:
-                    if claim_token is not None:claims.alias_key.reset(claim_token)
-                    if token is not None:_guard.reset(token)
+                    claims.alias_binding.reset(binding_token);claims.alias_key.reset(claim_token);_guard.reset(token)
                 # R-420-03: the audit fields of a fail-closed action ride on the acknowledgement
                 return {'id':context['subject_id'],'ok':True,**({'note_id':result['note_id']} if result.get('note_id') else {}),**{k:result[k] for k in AUDIT_RECEIPT_FIELDS if k in result}}
             async def reconcile(user,context,receipt):
                 # This marker is part of the same atomic target update. Audit
                 # remains observational per core.audit; no domain effect is replayed.
-                _,_,row=await recovery.target(db,context)
-                proof=(row.get('_editor_command_proofs') or {}).get(receipt['_id'])
-                if proof and proof.get('id')==context['subject_id']:
-                    result={'id':proof['id'],'ok':proof.get('ok',True)}
-                    # R-420-03: the outcome audit is read back, never rewritten
-                    if proof.get('audit_action_id'):
-                        # R-420-D11: only a found outcome row settles the verification. The proof is
-                        # saved before the outcome row is written, so an absent row is not a loss:
-                        # the receipt keeps the exact identity with its verification unknown.
-                        fresh=await audit.outcome_status(proof['audit_action_id'])
-                        result.update(fresh if fresh.get('audit_outcome_recorded') is True else {'audit_action_id':proof['audit_action_id'],'audit_outcome_recorded':None})
-                    return {'state':'completed','result':result}
-            register_editor_command(router,db=db,get_current_user=get_current_user,adapter=adapter,action=action,model=dict,authorize=recovery.authorize,execute=execute,preflight=preflight,reconcile=reconcile,data_fields=fields,dependencies=route.dependencies)
+                # D07 (strict positive observer): None only when the target was read and
+                # carries no proof for this receipt; an unread target or a present but
+                # malformed or mismatched proof raises (held), never absence.
+                try:_,_,row=await recovery.target(db,context)
+                except Exception as error:raise CommandEvidenceUnavailable('target unavailable') from error
+                proofs=row.get('_editor_command_proofs')
+                if proofs is None or (isinstance(proofs,dict) and receipt['_id'] not in proofs):return None
+                if not isinstance(proofs,dict):raise CommandEvidenceUnavailable('proofs malformed')
+                proof=proofs[receipt['_id']]
+                if (not isinstance(proof,dict) or proof.get('id')!=context['subject_id'] or proof.get('ok') is not True
+                        or ('audit_action_id' in proof and (type(proof['audit_action_id']) is not str or not proof['audit_action_id'].strip()))):
+                    raise CommandEvidenceUnavailable('proof malformed')
+                result={'id':proof['id'],'ok':True}
+                # R-420-03 / R-420-D11: the outcome audit is read back, never rewritten. D07: this
+                # observer reports domain evidence only, so the identity is carried with its
+                # verification unknown; the shared receipt recovery re-reads it by exact id once
+                # and only a found outcome row settles it.
+                if proof.get('audit_action_id'):
+                    result.update({'audit_action_id':proof['audit_action_id'],'audit_outcome_recorded':None})
+                return {'state':'completed','result':result}
+            register_editor_command(router,db=db,get_current_user=get_current_user,adapter=adapter,action=action,model=dict,authorize=recovery.authorize,execute=execute,preflight=preflight,reconcile=reconcile,data_fields=fields,dependencies=route.dependencies,not_applied=confirmed_not_applied)
         bind(adapter,action,route,target_param,fields)

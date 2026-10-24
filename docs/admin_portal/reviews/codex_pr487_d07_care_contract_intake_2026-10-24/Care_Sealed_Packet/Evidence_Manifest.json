@@ -1,0 +1,85 @@
+{
+  "scope": "D07 metadata proposal and frozen evidence; no product change",
+  "files": [
+    {
+      "path": "Acceptance_Plan.md",
+      "bytes": 6894,
+      "sha256": "3d829eb12b5dce6e0aec840121c3dcae93328b0b6610565034b59238d85b5061"
+    },
+    {
+      "path": "Checkpoint.json",
+      "bytes": 305,
+      "sha256": "99fad240e67027ae2cbc19e6a1e89fc3400e3e80e8d5c321ac5a39f14284c4ca"
+    },
+    {
+      "path": "D07_Shared_Agreement_Review.json",
+      "bytes": 6947,
+      "sha256": "12cd059464c19503e1cd177e3776033363b766d867e3b0f59007ddb1089eb730"
+    },
+    {
+      "path": "D07_Shared_Agreement_Review.md",
+      "bytes": 2994,
+      "sha256": "73badf62ee0008b6d0c4ef8496c4a7ba67942e38a67a9f7f059dd6f870e90f85"
+    },
+    {
+      "path": "Handoff.json",
+      "bytes": 2274,
+      "sha256": "358f8219bdaf73d7926ee924877fef4a071bdda8845cfb0bca7ec3913d26fdc2"
+    },
+    {
+      "path": "Handoff.md",
+      "bytes": 2215,
+      "sha256": "87d0a47bf2c3823a5335cce5af469b94e0eec65f15710ffba7130c49c56c773e"
+    },
+    {
+      "path": "Preservation_Receipt.json",
+      "bytes": 2512,
+      "sha256": "30434c9a1848972c2bf7171283808d0086398c3566e587bec9c9731cd8849966"
+    },
+    {
+      "path": "Shared_Contract_Amendment.md",
+      "bytes": 17449,
+      "sha256": "42e0e09fc56e1fada36aa9978e6432196a9efdb56ff9b949925357d2c3e622ba"
+    },
+    {
+      "path": "Source_Pins.json",
+      "bytes": 2771,
+      "sha256": "4acdc416d1162e0fcee346f7a5dc5069da57f2d6ece4ccc064b3a14754ef12a0"
+    },
+    {
+      "path": "evidence/Approved_Proposal_v3_Exact.txt",
+      "bytes": 9993,
+      "sha256": "6bd7ad9d9df9c8a803324c625074605cc83be453513d7fd74526dfa738d9226e"
+    },
+    {
+      "path": "evidence/D07_Draft_Received.txt",
+      "bytes": 7013,
+      "sha256": "2dcf4743eb7938c206eac12512393fe1b09575c61acafcdd68d03b9c1bc443d2"
+    },
+    {
+      "path": "evidence/G3_Concrete_Callable_Review.json",
+      "bytes": 9584,
+      "sha256": "ed74ff5bfdc2dfe8113794188e2806cf4396cd25c2e564786fa694fc003a0185"
+    },
+    {
+      "path": "evidence/G3_Concrete_Callable_Review.md",
+      "bytes": 6966,
+      "sha256": "070b948a51fc683ac8b4462a33904c0a04028031ec11ccecee42149cfca759f3"
+    },
+    {
+      "path": "evidence/Proposal_v3_Resident.md",
+      "bytes": 10450,
+      "sha256": "f969e973dcdc4fc7bc1660f96e05392f571aa93da606b2f33f9e01d39517b83b"
+    },
+    {
+      "path": "evidence/editor_commands.py",
+      "bytes": 48581,
+      "sha256": "d84589a9a1a6c9520862525329f4a55efcc70b85c496a0ba386ca86ecf623b6a"
+    },
+    {
+      "path": "evidence/useRegisteredEditor.js",
+      "bytes": 16427,
+      "sha256": "4b19700f8593cf714d7454279f8e6519dc5521ae7d2349023a78f65a70145ca9"
+    }
+  ]
+}

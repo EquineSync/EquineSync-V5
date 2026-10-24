@@ -805,7 +805,11 @@ def test_ad24_suspend_and_disable_landed_writes_are_uncertain_not_failed(store, 
 
     monkeypatch.setattr(db2.barns, "update_one", landed2)
     r = _app(db2, SA, with_outside=False).post(DISABLE, json={"reason_category": "security", "reason_details": "synthetic", "operation_id": "op-test-00012"})
-    assert r.status_code == 500 and db2.barns.rows[0]["status"] == "disabled"
+    # P01-E2 (R-487-D07): facility disable now runs under the same durable action identity, so its
+    # landed-but-unacknowledged write answers 503 admin_action_uncertain too (it was a bare 500).
+    assert r.status_code == 503 and r.json()["detail"]["code"] == "admin_action_uncertain"
+    assert r.json()["detail"]["action_id"] and r.json()["detail"]["idempotency_key"]
+    assert db2.barns.rows[0]["status"] == "disabled"
     out = store.by_action("admin.facility.disabled")[0]
     assert out["outcome"] == "uncertain" and out["metadata"]["external_started_at"]
     # a read-back failure after the write is also uncertain

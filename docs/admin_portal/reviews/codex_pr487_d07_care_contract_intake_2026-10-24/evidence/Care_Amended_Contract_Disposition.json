@@ -1,0 +1,244 @@
+{
+  "schema": "D07_contract_integration_disposition/v1",
+  "observed_at_utc": "2026-10-24T10:56:18.770320+00:00",
+  "reviewer": "/root/checkpoint_reconcile",
+  "verdict": "ACCEPT_INTERFACE_PROPOSAL_PENDING_CANONICAL_ACK_AND_IMPLEMENTATION",
+  "scope": "G3 read-only integration readback of amended interface and acceptance plan against the six retained findings and exact v3. This does not replace the retained Care reviewer or certify canonical source.",
+  "packet_root": "/tmp/equinesync-care-d07-shared-agreement-20261024",
+  "author_seal": "SEALED_METADATA_PROPOSAL_PENDING_CANONICAL_ACK",
+  "blocking_interface_findings": [],
+  "exact_v3": {
+    "path": "/tmp/equinesync-care-d07-shared-agreement-20261024/evidence/Approved_Proposal_v3_Exact.txt",
+    "sha256": "6bd7ad9d9df9c8a803324c625074605cc83be453513d7fd74526dfa738d9226e",
+    "bytes": 9993
+  },
+  "prior_six_findings": {
+    "path": "/Users/rianray/LocalDev/EquineSync-family-execution-20261019/Task6_G3/Assignment_Execution_20261024/D07_Contract_Intake/Concrete_Callable_Review.md",
+    "sha256": "070b948a51fc683ac8b4462a33904c0a04028031ec11ccecee42149cfca759f3",
+    "bytes": 6966
+  },
+  "pins": {
+    "Shared_Contract_Amendment.md": {
+      "path": "/tmp/equinesync-care-d07-shared-agreement-20261024/Shared_Contract_Amendment.md",
+      "sha256": "42e0e09fc56e1fada36aa9978e6432196a9efdb56ff9b949925357d2c3e622ba",
+      "bytes": 17449
+    },
+    "Acceptance_Plan.md": {
+      "path": "/tmp/equinesync-care-d07-shared-agreement-20261024/Acceptance_Plan.md",
+      "sha256": "3d829eb12b5dce6e0aec840121c3dcae93328b0b6610565034b59238d85b5061",
+      "bytes": 6894
+    },
+    "D07_Shared_Agreement_Review.json": {
+      "path": "/tmp/equinesync-care-d07-shared-agreement-20261024/D07_Shared_Agreement_Review.json",
+      "sha256": "12cd059464c19503e1cd177e3776033363b766d867e3b0f59007ddb1089eb730",
+      "bytes": 6947
+    },
+    "Handoff.json": {
+      "path": "/tmp/equinesync-care-d07-shared-agreement-20261024/Handoff.json",
+      "sha256": "358f8219bdaf73d7926ee924877fef4a071bdda8845cfb0bca7ec3913d26fdc2",
+      "bytes": 2274
+    },
+    "Checkpoint.json": {
+      "path": "/tmp/equinesync-care-d07-shared-agreement-20261024/Checkpoint.json",
+      "sha256": "99fad240e67027ae2cbc19e6a1e89fc3400e3e80e8d5c321ac5a39f14284c4ca",
+      "bytes": 305
+    },
+    "Evidence_Manifest.json": {
+      "path": "/tmp/equinesync-care-d07-shared-agreement-20261024/Evidence_Manifest.json",
+      "sha256": "a1d2b7986b3a5e8ac1fe42bba6171266a16ca8446e94dbec773ace2abe01b5b1",
+      "bytes": 2684
+    },
+    "Hash_Receipt.json": {
+      "path": "/tmp/equinesync-care-d07-shared-agreement-20261024/Hash_Receipt.json",
+      "sha256": "6995c9443bc788d37804263677ab6a115bf2276213e227ac98fbb6bc24aad78a",
+      "bytes": 589
+    },
+    "Preservation_Receipt.json": {
+      "path": "/tmp/equinesync-care-d07-shared-agreement-20261024/Preservation_Receipt.json",
+      "sha256": "30434c9a1848972c2bf7171283808d0086398c3566e587bec9c9731cd8849966",
+      "bytes": 2512
+    }
+  },
+  "manifest_validation": {
+    "files_verified": 16,
+    "all_bytes_and_sha256_match": true,
+    "entries": [
+      {
+        "path": "/tmp/equinesync-care-d07-shared-agreement-20261024/Acceptance_Plan.md",
+        "sha256": "3d829eb12b5dce6e0aec840121c3dcae93328b0b6610565034b59238d85b5061",
+        "bytes": 6894
+      },
+      {
+        "path": "/tmp/equinesync-care-d07-shared-agreement-20261024/Checkpoint.json",
+        "sha256": "99fad240e67027ae2cbc19e6a1e89fc3400e3e80e8d5c321ac5a39f14284c4ca",
+        "bytes": 305
+      },
+      {
+        "path": "/tmp/equinesync-care-d07-shared-agreement-20261024/D07_Shared_Agreement_Review.json",
+        "sha256": "12cd059464c19503e1cd177e3776033363b766d867e3b0f59007ddb1089eb730",
+        "bytes": 6947
+      },
+      {
+        "path": "/tmp/equinesync-care-d07-shared-agreement-20261024/D07_Shared_Agreement_Review.md",
+        "sha256": "73badf62ee0008b6d0c4ef8496c4a7ba67942e38a67a9f7f059dd6f870e90f85",
+        "bytes": 2994
+      },
+      {
+        "path": "/tmp/equinesync-care-d07-shared-agreement-20261024/Handoff.json",
+        "sha256": "358f8219bdaf73d7926ee924877fef4a071bdda8845cfb0bca7ec3913d26fdc2",
+        "bytes": 2274
+      },
+      {
+        "path": "/tmp/equinesync-care-d07-shared-agreement-20261024/Handoff.md",
+        "sha256": "87d0a47bf2c3823a5335cce5af469b94e0eec65f15710ffba7130c49c56c773e",
+        "bytes": 2215
+      },
+      {
+        "path": "/tmp/equinesync-care-d07-shared-agreement-20261024/Preservation_Receipt.json",
+        "sha256": "30434c9a1848972c2bf7171283808d0086398c3566e587bec9c9731cd8849966",
+        "bytes": 2512
+      },
+      {
+        "path": "/tmp/equinesync-care-d07-shared-agreement-20261024/Shared_Contract_Amendment.md",
+        "sha256": "42e0e09fc56e1fada36aa9978e6432196a9efdb56ff9b949925357d2c3e622ba",
+        "bytes": 17449
+      },
+      {
+        "path": "/tmp/equinesync-care-d07-shared-agreement-20261024/Source_Pins.json",
+        "sha256": "4acdc416d1162e0fcee346f7a5dc5069da57f2d6ece4ccc064b3a14754ef12a0",
+        "bytes": 2771
+      },
+      {
+        "path": "/tmp/equinesync-care-d07-shared-agreement-20261024/evidence/Approved_Proposal_v3_Exact.txt",
+        "sha256": "6bd7ad9d9df9c8a803324c625074605cc83be453513d7fd74526dfa738d9226e",
+        "bytes": 9993
+      },
+      {
+        "path": "/tmp/equinesync-care-d07-shared-agreement-20261024/evidence/D07_Draft_Received.txt",
+        "sha256": "2dcf4743eb7938c206eac12512393fe1b09575c61acafcdd68d03b9c1bc443d2",
+        "bytes": 7013
+      },
+      {
+        "path": "/tmp/equinesync-care-d07-shared-agreement-20261024/evidence/G3_Concrete_Callable_Review.json",
+        "sha256": "ed74ff5bfdc2dfe8113794188e2806cf4396cd25c2e564786fa694fc003a0185",
+        "bytes": 9584
+      },
+      {
+        "path": "/tmp/equinesync-care-d07-shared-agreement-20261024/evidence/G3_Concrete_Callable_Review.md",
+        "sha256": "070b948a51fc683ac8b4462a33904c0a04028031ec11ccecee42149cfca759f3",
+        "bytes": 6966
+      },
+      {
+        "path": "/tmp/equinesync-care-d07-shared-agreement-20261024/evidence/Proposal_v3_Resident.md",
+        "sha256": "f969e973dcdc4fc7bc1660f96e05392f571aa93da606b2f33f9e01d39517b83b",
+        "bytes": 10450
+      },
+      {
+        "path": "/tmp/equinesync-care-d07-shared-agreement-20261024/evidence/editor_commands.py",
+        "sha256": "d84589a9a1a6c9520862525329f4a55efcc70b85c496a0ba386ca86ecf623b6a",
+        "bytes": 48581
+      },
+      {
+        "path": "/tmp/equinesync-care-d07-shared-agreement-20261024/evidence/useRegisteredEditor.js",
+        "sha256": "4b19700f8593cf714d7454279f8e6519dc5521ae7d2349023a78f65a70145ca9",
+        "bytes": 16427
+      }
+    ]
+  },
+  "six_point_resolution": [
+    {
+      "id": "D07-C01",
+      "status": "CLOSED_IN_INTERFACE_PROPOSAL",
+      "amendment_lines": "17-41,83-107",
+      "basis": "Exact async(db,user,receipt_row), detached stored-row/witness snapshots, and strict context including stored adapter. Canonical types/bounds remain an explicit P01-E2 ACK item."
+    },
+    {
+      "id": "D07-C02",
+      "status": "CLOSED_IN_INTERFACE_PROPOSAL",
+      "amendment_lines": "43-67",
+      "basis": "Observe positive and sealed evidence before terminal CAS and public release on refusal, success, recovery and cached terminal paths. Contradiction holds without rewriting terminal state."
+    },
+    {
+      "id": "D07-C03",
+      "status": "CLOSED_IN_INTERFACE_PROPOSAL",
+      "amendment_lines": "33-41,47-53",
+      "basis": "Both readers require authoritative absence; missing callable reconcile, malformed/ambiguous/unavailable evidence and unexpected result states cannot be interpreted as no effect."
+    },
+    {
+      "id": "D07-C04",
+      "status": "CLOSED_IN_INTERFACE_PROPOSAL",
+      "amendment_lines": "61-67,107",
+      "basis": "Normal and uncertain terminal writes require exact readback; no automatic repeat CAS or assumed unchanged pending row. Canonical seal uncertainty bypasses generic OPEN release/settlement."
+    },
+    {
+      "id": "D07-C05",
+      "status": "CLOSED_IN_INTERFACE_PROPOSAL",
+      "amendment_lines": "33,71,127",
+      "basis": "Default-off opt-in rejects noncallable callback and conflicts with both complete-response protocols. Legacy and domain result handling remain separate."
+    },
+    {
+      "id": "D07-C06",
+      "status": "CLOSED_IN_INTERFACE_PROPOSAL",
+      "amendment_lines": "69-79",
+      "basis": "Exact captured attempt/generation/context checks surround recovery save; baseline uses original attempted/restored version; no stale callback/message override. Storage-ordering qualification is explicitly retained."
+    }
+  ],
+  "v3_consistency": [
+    "Terminal sealed_no_effect remains canonical-owned, immutable and fenced before any OPEN release or escaping refusal.",
+    "Editor and canonical fingerprints remain distinct and compared only with their own stored representations.",
+    "Current authorization precedes observations; deleted receipts remain unknown; no replay or effect on recovery.",
+    "Integrity review is a held HTTP response reason, not a newly authorized durable state or marker.",
+    "Shared Care change precedes canonical alias adoption and retirement of interim deletion; explicit default-off remains."
+  ],
+  "remaining_engineering_bindings": [
+    {
+      "owner": "P01-E2 / existing Claude builder",
+      "item": "ACK or concretely amend canonical field representations, bounds, nullability and exact callback/positive-proof observer semantics.",
+      "classification": "Necessary interface/source-fact binding; no new Founder choice."
+    },
+    {
+      "owner": "P01-E2 / existing Claude builder",
+      "item": "Confirm unique canonical selection, acknowledged stored-row binding and ContextVar reset in finally.",
+      "classification": "Canonical implementation detail constrained by the accepted v3 safety invariants."
+    },
+    {
+      "owner": "P01-E2 / existing Claude builder",
+      "item": "Implement and qualify seal under the held lease, every terminal transition fence, uncertain-write readback and cleanup bypass; preserve direct-key behavior.",
+      "classification": "Required implementation and evidence, not established by this metadata review."
+    },
+    {
+      "owner": "Care / retained reviewer and G3",
+      "item": "Qualify protected recovery-save ordering/context and attempt-baseline behavior in admitted fixtures; report any concrete extra source seam before editing unlisted files.",
+      "classification": "Implementation dependency; no storage guarantee inferred from response-side guards."
+    },
+    {
+      "owner": "G3",
+      "item": "After canonical ACK, resolve exact four proposed shared file/test reservations and serialize shared change before canonical adoption; run the agreed finite matrix and integrated evidence.",
+      "classification": "Routine ownership/composition/execution coordination; not granted by this disposition."
+    }
+  ],
+  "genuine_unresolved_product_choices": [],
+  "state": {
+    "D07": "OPEN",
+    "implementation": "Not started by this packet",
+    "all_new_cases": "Not run",
+    "authored_scenario_groups": {
+      "backend": 15,
+      "frontend": 10,
+      "canonical": 7
+    },
+    "collected_test_count": null,
+    "source_lease_granted": false,
+    "canonical_ack_received_in_reviewed_packet": false,
+    "joint_agreement": false,
+    "implementation_accepted": false,
+    "merge_deployment_activation": false
+  },
+  "limits": [
+    "Exact v3 bytes were read and hashed; approval authority is the coordinating G3 relay, not independent access to offloaded approval-file bytes.",
+    "No canonical admin/auth/PR465 source bodies inspected; no source edits, imports, tests, browser, database, CI or GitHub mutation.",
+    "Preservation receipt reports W1 and shared candidates unchanged; this readback did not repeat whole-tree or W1 inspection.",
+    "Early intermediate Checkpoint hashes were superseded by the final matching seal verified here; no outstanding packet-pin mismatch remains.",
+    "No current branch, production, physical-phone, family-exit or owner-case acceptance follows from this proposal."
+  ]
+}

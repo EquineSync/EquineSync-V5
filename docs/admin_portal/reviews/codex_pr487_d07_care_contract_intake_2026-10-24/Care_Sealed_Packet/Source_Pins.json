@@ -1,0 +1,56 @@
+{
+  "wrapper": {
+    "path": "/tmp/equinesync-care-shared-receipt-p0-20261024/candidate/backend/core/editor_commands.py",
+    "sha256": "d84589a9a1a6c9520862525329f4a55efcc70b85c496a0ba386ca86ecf623b6a",
+    "bytes": 48581
+  },
+  "hook": {
+    "path": "/tmp/equinesync-care-original-scope-transport-20261024/candidate/frontend/src/hooks/useRegisteredEditor.js",
+    "sha256": "4b19700f8593cf714d7454279f8e6519dc5521ae7d2349023a78f65a70145ca9",
+    "bytes": 16427
+  },
+  "draft": {
+    "path": "/Users/rianray/.codex/attachments/7300dd06-83d6-4d8a-a702-62207fc71618/Pasted text.txt",
+    "sha256": "2dcf4743eb7938c206eac12512393fe1b09575c61acafcdd68d03b9c1bc443d2",
+    "bytes": 7013
+  },
+  "v3": {
+    "path": "/Users/rianray/EquineSync-V5/Claude outputs/P01-E2_D07_SHARED_EDITOR_CONTRACT_PROPOSAL_v3_2026-10-24.md",
+    "sha256": "f969e973dcdc4fc7bc1660f96e05392f571aa93da606b2f33f9e01d39517b83b",
+    "bytes": 10450
+  },
+  "composition": {
+    "head": "1dd0790db7e17fdaf436ac0b3d561a0cb1a6f47c",
+    "tree": "261b44ddb3968bad2917ffc58b39cf7578425466",
+    "files": {
+      "backend/core/editor_commands.py": {
+        "blob": "5390ae0a1cad7b599593d0d5f3201363462dcd7e",
+        "sha256": "d84589a9a1a6c9520862525329f4a55efcc70b85c496a0ba386ca86ecf623b6a",
+        "equals_accepted_source": true
+      },
+      "frontend/src/hooks/useRegisteredEditor.js": {
+        "blob": "83967b143aa2affa2208545922445d29837099fd",
+        "sha256": "4b19700f8593cf714d7454279f8e6519dc5521ae7d2349023a78f65a70145ca9",
+        "equals_accepted_source": true
+      }
+    }
+  },
+  "w1_preservation_before": {
+    "head": "3051849989b115f51eb025088427d9d6453e8e62",
+    "status": " M backend/core/care_editor_commands.py\n M backend/core/feed_schedule.py\n M backend/routes/horse_feed.py\n M backend/task_engine.py\n?? backend/core/care_instruction_versions.py\n",
+    "files": {
+      "backend/routes/horse_feed.py": "536657967fe120f89e4af971a7d15498f69aa49db45bae5672d88fb45f91652a",
+      "backend/core/feed_schedule.py": "bc6fb9c29766de531a896bb4b061a48f5648f59696b17d2358e831f5ccfd3790",
+      "backend/core/care_instruction_versions.py": "682adbfee3367ba3b12ab5dafe20d35b9d7b882e81dc06a447bb2ae96a9e04dc",
+      "backend/task_engine.py": "66fdbb970c14f553cfd24dfc38a3fca819d9832536506ed0a06f5f148de9db2f",
+      "backend/core/care_editor_commands.py": "959fac89425190b75eeaa1ac1e55187452c9f17ba162c75ae5ef1e15c709ce15",
+      "backend/tests/test_care_instruction_versions.py": null,
+      "backend/tests/test_care_assignment_integration.py": null
+    }
+  },
+  "exact_v3": {
+    "path": "/Users/rianray/.codex/attachments/b7d03c6c-f631-4ab2-9faf-f9a08e342c67/Pasted text.txt",
+    "sha256": "6bd7ad9d9df9c8a803324c625074605cc83be453513d7fd74526dfa738d9226e",
+    "bytes": 9993
+  }
+}

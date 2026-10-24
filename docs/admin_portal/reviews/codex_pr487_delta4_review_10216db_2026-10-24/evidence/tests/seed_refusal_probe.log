@@ -1,0 +1,12 @@
+...........                                                              [100%]
+=============================== warnings summary ===============================
+../../../../Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12: PendingDeprecationWarning: Please use `import python_multipart` instead.
+    import multipart
+
+backend/tests/conftest.py:258
+  /private/tmp/equinesync-pr487-10216db/source/backend/tests/conftest.py:258: PytestUnknownMarkWarning: Unknown pytest.mark.behavioral - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    item.add_marker(getattr(pytest.mark, marker))
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+11 passed, 2 warnings in 0.73s

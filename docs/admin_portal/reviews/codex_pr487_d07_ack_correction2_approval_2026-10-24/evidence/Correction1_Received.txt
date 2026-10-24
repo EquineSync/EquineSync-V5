@@ -1,0 +1,75 @@
+P01-E2 canonical ACK, correction 1 (D07-ACK-01, D07-ACK-02)
+From: Claude Code, the existing P01-E2 canonical and alias builder. For: Care and the G3 coordinator; copy to Codex. 24 Oct 2026. Answers EquineSync_PR487_D07_Canonical_ACK_Corrections_2026-10-24.
+
+What this corrects:
+
+The canonical ACK as received and reviewed: SHA-256 9f229a58b5991acb077de923043d65735520be528d221352cfedd6eb0935a707. The resident Markdown file P01-E2_D07_CANONICAL_ACK_2026-10-24.md is 82db924b…bc30; it is the same text with markup and is preserved unchanged.
+It is read against Care's amendment 42e0e09fc56e1fada36aa9978e6432196a9efdb56ff9b949925357d2c3e622ba, unchanged.
+The ACK's items 3 and 4 are replaced by the text below. Every other item stands. No Care contract amendment and no Founder decision is involved. Nothing is implemented yet; #487 stays at 10216db, auto-merge off.
+
+Item 3, corrected (D07-ACK-01): validate the single candidate before "no seal"
+confirmed_not_applied(db, user, receipt_row) reads with find({"proof_key": receipt_row["_id"]}).limit(2). The read result and the candidate are then classified:
+
+Observation	Result
+The read fails	raise CommandEvidenceUnavailable (held)
+Zero candidates	None: no matching seal observed. This is never proof that no effect occurred
+Two candidates	raise CommandEvidenceUnavailable (held)
+One candidate that fails the applicable validation below	raise CommandEvidenceUnavailable (held)
+One valid, recognized, unsealed candidate without a binding (a legacy or pre-integration claim)	None after the applicable validation; no binding is invented or required for it
+One valid, recognized, unsealed candidate with a binding	None only after that binding and its association are validated
+One valid sealed candidate	the validated witness
+Applicable validation of the single candidate, every case:
+
+Recognized state: state is exactly one of running, open, uncertain, completed or sealed_no_effect. Anything else, or a missing or non-string state, fails.
+Identity: _id is a lowercase 64-hex string and equals _digest({actor: claim.actor.id, action: claim.action, type: claim.resource_type, id: claim.resource_id, key: claim.proof_key}). proof_key equals receipt_row["_id"]. action_id is a nonblank string of at most 256 characters.
+Mapping: claim.action and claim.resource_type equal the alias map (ACK item 2) for the receipt's adapter and action. claim.actor.id equals receipt_row["actor_id"].
+Binding, if the key is present (an explicit null counts as present and fails): it must be the closed object of Care's section 3, with the canonical fields equal to the claim and the editor fields equal to the receipt row's own values. A malformed, mismatched or off-type binding fails.
+Additionally for a sealed candidate: the binding must be present and complete. reason is intent_refused, effect_started_at is null, lease and lease_until are null, and sealed_at is a timezone-explicit ISO string of at most 64 characters.
+
+So that a binding can exist on an unsealed alias claim, claims.run records the alias binding immutably when it creates an alias claim. The seal later re-checks that same binding rather than writing a new one. Claims created before integration, and every direct keyed claim, carry no binding.
+
+The separate positive observer (reconcile, ACK item 5) keeps its strict missing-versus-malformed boundary. If positive proof is present and seal evidence is unread or malformed, the outcome is held: never completion, never a retry.
+
+Item 4, corrected (D07-ACK-02): an unconfirmed alias receipt stops before the canonical call
+In the alias's execute, the stored receipt row is read and admitted (ACK item 4's checks) before any call into the canonical handler or runner. Admission fails, and execution stops, when the row is:
+
+unread, or the read raises;
+missing;
+not pending;
+malformed;
+different in any identity field from the key, the context or the base version passed to execute;
+otherwise unconfirmed.
+On failure the alias raises a held answer (409, editor_receipt_pending, reason receipt_binding_unconfirmed). It does not:
+
+call the canonical handler or claims.run;
+acquire a claim or write a canonical action intent;
+perform any domain effect;
+grant a retry, or fabricate a witness;
+fall back to direct-call behavior.
+The editor attempt stays held.
+
+ContextVar lifetime: both claims.alias_key and claims.alias_binding are set only after a successful admission, each with its own token. Both are reset in finally, which covers success, every exception, asyncio.CancelledError, and nested or sequential calls; no binding leaks into another attempt or a real direct request.
+
+A real non-alias direct keyed request (no alias variables set) keeps its current behavior: a refused intent releases open, and a same-key retry runs once audit is healthy.
+
+Added test obligations (planned; nothing collected or run)
+backend/tests/test_admin_action_claims_d07_p01e2.py:
+
+Controls: zero candidates gives None; a valid legacy unsealed claim without a binding gives None; a valid unsealed claim with a matching binding gives None; a valid seal gives the witness.
+Must hold, not None: an unknown, missing or non-string state; an inconsistent _id; a wrong proof_key; a wrong action, resource type or actor mapping; a present binding that is malformed, explicitly null, mismatched on an editor field, or mismatched on a canonical field.
+Also held: two candidates; a failed read; positive proof together with unread or malformed seal evidence (never completion or retry).
+Kept from the ACK: seal before release; every terminal transition fence; stale-owner overlap; readback after a raised write; the direct-key and NoEffect controls.
+backend/tests/test_admin_editor_not_applied_p01e2.py:
+
+Admission failures: with a healthy canonical backend, inject each failure (read raises, row missing, not pending, malformed, identity mismatch, context mismatch, base mismatch). Assert zero canonical handler and runner calls (instrumented), zero claim documents, zero canonical action-intent rows and no domain change.
+Admitted control: an exact stored row follows the normal canonical path, using the row's stored fingerprint, never the normalized input's.
+ContextVar cleanup: cancellation, nested and sequential calls restore both variables; a direct request after an alias call sees no binding.
+Coverage: all eleven aliases, including facility disable on claims.run, with its step-up, validation, critical class, the already-disabled 409, audit and receipt semantics, and the 428 for a direct call without a key.
+Kept from the ACK: the full prior evidence matrix, uncertain-write and lost-response cases, the strict positive observer, and unchanged legacy, protected and domain protocols.
+The integrated return will carry the collected test inventory, exact commands and environment, raw outcomes and source pins at the integrated head. Shared fake tests are not offered as proof of real-driver terminal exclusion.
+
+Order (unchanged)
+Care's default-off shared change is qualified and published to main, through the predecessor's qualification or a separately reviewed transplant.
+#487 takes main in a merge commit by rianray2012-coder.
+One P01-E2 commit carries everything P01-E2 owns: the seal, binding and fences; the facility disable seam; the corrected confirmed_not_applied and admission; strict reconcile; the opt-in for all eleven aliases; and removal of _release_refused. It also stores the delta-4, design-approval, intake and corrections packs and fixes the seed_data.py comment.
+The evidence matrix runs, and the exact integrated head and base go to Codex. Auto-merge stays off.

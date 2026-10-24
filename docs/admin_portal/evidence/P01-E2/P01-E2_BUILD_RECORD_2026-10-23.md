@@ -1,6 +1,6 @@
 # P01-E2 build record: the 77 Founder-approved audit classes (ADM-005 part 2, D-08a)
 
-Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptance. Built 23 Oct 2026 on branch `claude/admin-portal-p01e2` from `main` `e19b538` (the #483 merge: the permission-matrix records step, P01-E2's entry requirement) under `PACKET_P01-E2_ADM-005.md`, D-08 and its addendum D-08a (18 Oct 2026), third in the Founder's accepted order after P01-D. Reworked the same day after Codex's review of `9589afb` (REWORK: R-487-01, R-487-02, N-487-01, N-487-02); see "Rework" below. Reworked again after Codex's delta review of `945a5ca` (REWORK: R-487-D01 … D07, N-487-D01 / D02); see "Delta rework" below. Reworked a third time after Codex's delta-2 review of `e56053a` (24 Oct: R-487-D08 new, R-487-D02 and D06 narrowed, R-487-D07 open pending a shared editor contract); see "Delta-2 rework" below. Reworked a fourth time after Codex's delta-3 review of `37788f2` (24 Oct: D08 resolved; D02 and D06 repaired; D07 proposal amended); see "Delta-3 rework" below.
+Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptance. Built 23 Oct 2026 on branch `claude/admin-portal-p01e2` from `main` `e19b538` (the #483 merge: the permission-matrix records step, P01-E2's entry requirement) under `PACKET_P01-E2_ADM-005.md`, D-08 and its addendum D-08a (18 Oct 2026), third in the Founder's accepted order after P01-D. Reworked the same day after Codex's review of `9589afb` (REWORK: R-487-01, R-487-02, N-487-01, N-487-02); see "Rework" below. Reworked again after Codex's delta review of `945a5ca` (REWORK: R-487-D01 … D07, N-487-D01 / D02); see "Delta rework" below. Reworked a third time after Codex's delta-2 review of `e56053a` (24 Oct: R-487-D08 new, R-487-D02 and D06 narrowed, R-487-D07 open pending a shared editor contract); see "Delta-2 rework" below. Reworked a fourth time after Codex's delta-3 review of `37788f2` (24 Oct: D08 resolved; D02 and D06 repaired; D07 proposal amended); see "Delta-3 rework" below. Integrated D07 after Codex's delta-4 review of `10216db` (24 Oct: only R-487-D07 open) and the approved D07 contract, on `main` `098fe33` (Care's shared change, #492); see "D07 integration" below.
 
 ## The gap (ADM-005 part 2)
 
@@ -126,6 +126,26 @@ Packs stored byte-for-byte: `reviews/codex_pr487_delta2_rework_e56053a_2026-10-2
 | The three P01-E2 suites | 39 passed |
 | 71 related files | 944 passed, 31 skipped; 9 failed: the 8 that fail on `main` `e19b538` and AD-26, which failed once in that run because a background job wrote into the test's patched audit store (`job.subscription_email_pass`); AD-26 passes alone three times and with its suite (47 passed) |
 | Guards | whitespace clean; pyflakes clean on the changed modules (pre-existing unused imports only) |
+
+## D07 integration (Codex delta-4 review of `10216db` and the D07 agreement, 24 Oct 2026)
+
+`main` `098fe330` (#492: Care's default-off not-applied contract in `core/editor_commands.py` and `useRegisteredEditor.js`) is merged into the branch by a merge commit authored by `rianray2012-coder`; Care's files are not changed beyond it. Packs stored byte-for-byte: `reviews/codex_pr487_delta4_review_10216db_2026-10-24/` (53 files, 52 / 52 checksums), `codex_pr487_d07_v3_design_approval_2026-10-24/` (9, 8 / 8), `codex_pr487_d07_care_contract_intake_2026-10-24/` (29, 28 / 28), `codex_pr487_d07_canonical_ack_corrections_2026-10-24/` (13, 12 / 12), `codex_pr487_d07_ack_correction1_review_2026-10-24/` (12, 11 / 11), `codex_pr487_d07_ack_correction2_approval_2026-10-24/` (13, 12 / 12); mismatches after copying 0; mascot guard passes. One secret-pattern match in the delta-4 pack is the repo's own synthetic guard-test parameter (`test_input_recovery.py`), not a credential.
+
+| Area | Change |
+|---|---|
+| `core/admin_action_claims.py` | `sealed_no_effect` terminal state; a fresh alias claim records the closed sixteen-field association (editor half frozen from the stored receipt, canonical half from the claim) once; a different association on an existing claim is held; an alias intent refused before any effect is sealed under the runner's lease before any release (compare-and-set on exact lease, `running`, no effect marker, unchanged association; writes only state, `intent_refused`, `sealed_at` and the cleared lease); exact readback whatever the write did; witness = association + schema + persisted reason and seal time; an unconfirmed seal is the plain refusal with no release; `_cas` excludes sealed claims and `_take` answers 409 `admin_action_not_applied` |
+| `core/admin_editor_commands.py` | `admit` (module level): the stored receipt row admitted before any canonical call, else 409 `editor_receipt_pending` / `receipt_binding_unconfirmed`; both ContextVars set after admission and reset in `finally`; `confirmed_not_applied` (module level, read-only) validates the single candidate before "no seal"; `reconcile` reports domain proof only (the shared recovery settles the audit verification by one exact re-read); all eleven aliases opt in; `_release_refused` removed |
+| `routes/admin_portal/facilities.py` | facility disable on `claims.run` (prepare / effect / complete / receipt / landed); step-up, validation, 409 and details off the audit row unchanged |
+| Tests updated beside their originals | lost final receipt write on an opted-in alias: held 409, then the read completes (two recovery cases); disable's landed write: 503 `admin_action_uncertain` (AD-24); the D07 delta case: a confirmed `command_not_applied` rejection, replayed, then a new request completes |
+| `seed_data.py` | the comment states the function writes no audit rows of its own |
+
+| Evidence (local, 24 Oct 2026, standalone Mongo, real application) | Result |
+|---|---|
+| `test_admin_action_claims_d07_p01e2.py` (86 collected) and `test_admin_editor_not_applied_p01e2.py` (35 collected) | 121 passed |
+| Mutation checks (each applied alone, then restored): seal without the association condition; observer without key order; witness with a caller time; association checked only on a seal; release before the seal; `_cas` without the sealed fence; admission skipped; admission after the canonical call; binding not reset | every mutation fails at least one case (1 to 30 failures) |
+| 75 related files (the 71 earlier, the two D07 suites and Care's two) | 1,367 passed, 31 skipped; 8 failed, the same 8 that fail on clean `main` `098fe330` (run there: 8 failed, 54 passed) |
+| Collection guardrail | 7,805 collected, no errors; 6,478 selected non-live |
+| Guards | whitespace clean; no new pyflakes warning in a changed module |
 
 ## What this is not
 

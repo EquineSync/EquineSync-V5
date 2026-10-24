@@ -95,10 +95,60 @@ LEASE_SECONDS = 120
 _KEY = re.compile(r"^[A-Za-z0-9_-]{6,128}$")
 
 RUNNING, OPEN, UNCERTAIN, COMPLETED = "running", "open", "uncertain", "completed"
+# R-487-D07: terminal. Written only by the seal (an alias's intent refused before
+# any effect, under the runner's own lease); every later transition refuses it.
+SEALED = "sealed_no_effect"
+STATES = frozenset({RUNNING, OPEN, UNCERTAIN, COMPLETED, SEALED})
+NOT_APPLIED_SCHEMA = "admin_action_not_applied/v1"
+NOT_APPLIED_REASON = "intent_refused"
 
 # Set by the editor alias around its call into the canonical handler: the
 # alias's own receipt id is the identity, so both contracts name one action.
 alias_key: ContextVar[Optional[str]] = ContextVar("admin_action_alias_key", default=None)
+# R-487-D07: the editor half of the closed association (receipt_id, request_id,
+# adapter, action, actor_id, barn_id, editor_fingerprint, context, base_version),
+# frozen by the alias from the acknowledged stored receipt row after admission.
+alias_binding: ContextVar[Optional[Any]] = ContextVar("admin_action_alias_binding", default=None)
+
+_EDITOR_FIELDS = ("receipt_id", "request_id", "adapter", "action", "actor_id", "barn_id",
+                  "editor_fingerprint", "context", "base_version")
+
+
+class NotAppliedWitness(audit.AuditUnavailable):
+    """R-487-D07: the alias's intent was refused before any effect and the claim
+    is confirmed sealed (exact readback). Carries the full witness: the stored
+    association plus the schema and the exact persisted reason and seal time.
+    An ``AuditUnavailable``, so an uncaught one still answers 503."""
+
+    def __init__(self, refused: audit.AuditUnavailable, witness: Dict[str, Any]):
+        super().__init__(refused.action, action_id=refused.action_id)
+        self.before_effect = True
+        self.witness = json.loads(json.dumps(witness))
+
+
+def _plain(value: Any) -> Any:
+    """A frozen binding (mapping proxies) as plain JSON values."""
+    if hasattr(value, "items"):
+        return {k: _plain(v) for k, v in value.items()}
+    return value
+
+
+def association(binding: Any, claim: Dict[str, Any]) -> Dict[str, Any]:
+    """The closed sixteen-field association: the alias's editor half plus the
+    canonical half copied from the claim. Fixed key order, so the stored embedded
+    document compares exactly."""
+    editor = _plain(binding)
+    return {**{k: editor[k] for k in _EDITOR_FIELDS},
+            "claim_id": claim["_id"], "action_id": claim["action_id"], "canonical_action": claim["action"],
+            "resource_type": claim["resource_type"], "resource_id": claim["resource_id"],
+            "canonical_fingerprint": claim["fingerprint"], "proof_key": claim["proof_key"]}
+
+
+def witness_of(claim: Dict[str, Any]) -> Dict[str, Any]:
+    """The witness: the unchanged association plus the schema and the exact
+    persisted terminal fields (never regenerated)."""
+    return {"schema": NOT_APPLIED_SCHEMA, **claim["association"],
+            "reason": claim["reason"], "sealed_at": claim["sealed_at"]}
 
 
 class NoEffect(Exception):
@@ -180,6 +230,9 @@ class _MemoryClaims:
         for k, v in query.items():
             if isinstance(v, dict) and "$in" in v:
                 if row.get(k) not in v["$in"]:
+                    return False
+            elif isinstance(v, dict) and "$ne" in v:
+                if row.get(k) == v["$ne"]:
                     return False
             elif row.get(k) != v:
                 return False
@@ -396,7 +449,8 @@ async def _cas(store, claim: Dict[str, Any], fields: Dict[str, Any], **condition
     """Update the claim only while ``claim['lease']`` still holds it (and the extra
     ``conditions`` match); True only for an acknowledged single match."""
     try:
-        result = await store.update_one({"_id": claim["_id"], "lease": claim["lease"], **conditions},
+        result = await store.update_one({"_id": claim["_id"], "lease": claim["lease"],
+                                         "state": {"$ne": SEALED}, **conditions},
                                         {"$set": {**_storable(fields), "updated_at": _iso(_now())}})
     except Exception:
         logger.exception("admin action claim update failed claim=%s", claim["_id"])
@@ -409,6 +463,10 @@ async def _cas(store, claim: Dict[str, Any], fields: Dict[str, Any], **condition
 
 async def _take(store, claim: Dict[str, Any], key: str, now: datetime) -> Dict[str, Any]:
     """Hold an existing, unfinished claim under a new lease, or refuse."""
+    if claim.get("state") == SEALED:
+        raise HTTPException(409, _detail("admin_action_not_applied",
+                                         "This action was not applied and is closed. Send a new request to try again.",
+                                         claim, key))
     if claim.get("state") == RUNNING and (claim.get("lease_until") or "") > _iso(now):
         raise _in_progress(claim, key)
     token = uuid.uuid4().hex
@@ -493,6 +551,9 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
                  "lease_until": _iso(now + timedelta(seconds=LEASE_SECONDS)), "attempts": 1,
                  "unresolved": None, "plan": None, "effect_started_at": None, "evidence": {},
                  "created_at": _iso(now)}
+        binding = alias_binding.get()
+        if binding is not None:
+            claim["association"] = association(binding, claim)  # immutable from here on
         try:
             await store.insert_one(dict(claim))
         except DuplicateKeyError:
@@ -504,6 +565,10 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
     if not fresh:
         if claim.get("fingerprint") != fingerprint:
             raise _mismatch(key)
+        bound = alias_binding.get()
+        if bound is not None and claim.get("association") != association(bound, claim):
+            # An alias claim's association is fixed at creation; anything else is held.
+            raise _unresolved(claim, key)
         if claim.get("state") == COMPLETED:
             return await _replay(ctx, claim)
         claim = await _take(store, claim, key, now)
@@ -576,6 +641,15 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
             result = await complete(attempt)
     except Exception as exc:
         started = attempt.handle is not None and attempt.handle.external_started_at
+        if (not started and attempt.handle is None and not prior_started and claim.get("association") is not None
+                and isinstance(exc, audit.AuditUnavailable) and getattr(exc, "before_effect", False)):
+            # R-487-D07: an alias's intent was refused before any effect. Seal under
+            # this lease BEFORE any release; only a confirmed seal yields a witness.
+            # Unconfirmed: the plain refusal, no release, no settlement, no retake.
+            sealed = await _seal(store, claim)
+            if sealed is not None:
+                raise NotAppliedWitness(exc, witness_of(sealed)) from exc
+            raise
         if not started:  # the intent was refused, the holder was fenced, or nothing was applied
             await _release(store, claim, UNCERTAIN if prior_started else OPEN, attempt, no_effect=not prior_started)
             raise
@@ -583,6 +657,39 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
         raise _uncertain(claim, key) from exc
     await _finish(store, claim, attempt, outcome=act.outcome, recorded=act.outcome_recorded)
     return {**result, **act.summary(), "idempotency_key": key}
+
+
+async def _seal(store, claim: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The seal compare-and-set (R-487-D07, v3 1a, ACK corrections 1 and 2).
+
+    Requires the exact non-null lease, ``running``, no effect marker and the
+    stored association unchanged; writes only the terminal state, the refusal
+    reason and the seal time, and clears the lease and its expiry. Whatever the
+    write returns or raises, the exact claim is read back; the sealed row is
+    returned only when every terminal field and the unchanged association are
+    confirmed, else None (held)."""
+    if not claim.get("lease"):
+        return None
+    sealed_at = _iso(_now())
+    try:
+        await store.update_one(
+            {"_id": claim["_id"], "lease": claim["lease"], "state": RUNNING, "effect_started_at": None,
+             "association": claim["association"]},
+            {"$set": {"state": SEALED, "reason": NOT_APPLIED_REASON, "sealed_at": sealed_at,
+                      "lease": None, "lease_until": None, "updated_at": sealed_at}})
+    except Exception:
+        logger.exception("admin action seal write raised; reading back claim=%s", claim["_id"])
+    try:
+        row = await store.find_one({"_id": claim["_id"]})
+    except Exception:
+        logger.exception("admin action seal readback failed claim=%s", claim["_id"])
+        return None
+    if (row and row.get("state") == SEALED and row.get("association") == claim["association"]
+            and row.get("reason") == NOT_APPLIED_REASON and row.get("effect_started_at") is None
+            and row.get("lease") is None and row.get("lease_until") is None
+            and type(row.get("sealed_at")) is str and row["sealed_at"]):
+        return row
+    return None
 
 
 async def _settle(ctx: Dict[str, Any], claim: Dict[str, Any], attempt: Attempt) -> Dict[str, Any]:

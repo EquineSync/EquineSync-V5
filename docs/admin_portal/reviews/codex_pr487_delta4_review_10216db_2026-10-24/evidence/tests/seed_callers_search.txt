@@ -1,0 +1,31 @@
+backend/seed_data.py:6:workspace that sends users through onboarding. The guarded `/api/seed` route
+backend/seed_data.py:20:async def run_seed(db):
+backend/seed_data.py:25:    a database with no users (core/lifespan.py); the guarded ``/api/seed`` route
+backend/server.py:138:from seed_data import run_seed
+backend/server.py:661:    run_seed=run_seed,
+backend/core/config.py:189:    """Whether the public POST /api/seed route is reachable at all.
+backend/core/config.py:227:    """Pure decision function for the POST /api/seed route.
+backend/routes/admin.py:39:def build_router(*, db, get_current_user, track, run_seed) -> APIRouter:
+backend/routes/admin.py:45:    - ``run_seed``: ``seed_data.run_seed`` coroutine (db-bound at call time).
+backend/routes/admin.py:57:    @router.post("/seed")
+backend/tests/test_admin_audit_p01e2.py:407:        r = actor.client.post("/api/seed", headers=actor.headers, json={"confirm": "SEED"})
+backend/core/lifespan.py:26:from seed_data import run_seed
+backend/core/lifespan.py:171:                await run_seed(db)
+backend/core/privileged_session.py:135:    ("POST", "/api/seed"),
+backend/tests/test_admin_audit_durability_p01e.py:182:    async def run_seed(*a, **k):
+backend/tests/test_admin_audit_durability_p01e.py:192:                                                     run_seed=run_seed), prefix="/api")
+backend/tests/test_admin_audit_durability_p01e.py:511:    # URL (the #406 editor adapters included), plus /api/admin/* and /api/seed on the
+backend/tests/test_admin_audit_durability_p01e.py:518:    privileged = portal | {k for k in mounted if k[1].startswith("/api/admin/") or k[1] == "/api/seed"}
+backend/tests/test_admin_action_claims_delta_p01e2.py:499:    r = actor.client.post("/api/seed", headers=actor.headers, json={"confirm": "SEED"})
+backend/core/audit_policy.py:27:cannot escape the inventory), plus ``/api/admin/*`` and ``/api/seed`` on the
+backend/core/audit_policy.py:190:    ("POST", "/api/seed"): "destructive_maintenance",
+backend/tests/test_security_patch_2e.py:4:  1. The destructive public POST /api/seed route is locked down (disabled by
+backend/tests/test_privileged_session_p01d.py:713:    # audits the attempt first, and run_seed is its only effect.
+backend/tests/test_privileged_session_p01d.py:714:    first_effect_exempt = {"/api/seed": "resolves credentials and audits the attempt before the gate; run_seed is the only effect"}
+backend/tests/test_privileged_session_p01d.py:809:    "/api/seed": (None, {"confirm": "SEED"}),
+backend/tests/test_dunning_test_environment.py:216:            "seed_data": SimpleNamespace(run_seed=forbidden),
+backend/tests/test_admin_action_claims_p01e2.py:323:    r = actor.client.post("/api/seed", headers=actor.headers, json={"confirm": "SEED"})
+backend/tests/test_admin_action_claims_p01e2.py:336:    off = actor.client.post("/api/seed", headers=actor.headers, json={"confirm": "SEED"})
+backend/tests/test_admin_action_claims_p01e2.py:340:    prod = actor.client.post("/api/seed", headers=actor.headers, json={"confirm": "SEED"})
+backend/tests/test_role_scoping_audit_batch1.py:58:    async def run_seed(_db):
+backend/tests/test_role_scoping_audit_batch1.py:65:    app.include_router(admin_routes.build_router(db=db, get_current_user=get_current_user, track=track, run_seed=run_seed), prefix="/api")

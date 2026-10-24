@@ -1,0 +1,12 @@
+{
+  "checked_at_utc": "2026-10-24T09:53:00.258605+00:00",
+  "head": "10216db42a0766d5659138f9d2b2bbbb2f2ec9ce",
+  "tree": "3be449ff2308605635ae379ddce6a9b9dc9868e6",
+  "parent": "37788f201517209a20ee8a4184107a517bdd1192",
+  "tracked_blobs_checked": 3544,
+  "errors": [],
+  "published_head_matches": true,
+  "base_main_match": true,
+  "checks_success": 5,
+  "auto_merge": null
+}

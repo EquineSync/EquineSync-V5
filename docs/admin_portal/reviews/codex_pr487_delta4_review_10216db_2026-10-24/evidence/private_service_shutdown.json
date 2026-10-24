@@ -1,0 +1,8 @@
+{
+  "pid": 24185,
+  "verified_command": "/opt/homebrew/bin/mongod --dbpath /private/tmp/equinesync-pr487-10216db/mongo --bind_ip 127.0.0.1 --port 27187 --logpath /private/tmp/equinesync-pr487-10216db/mongo.log --pidfilepath /private/tmp/equinesync-pr487-10216db/mongo.pid --fork",
+  "signal": "SIGTERM",
+  "process_absent": true,
+  "shared_services_changed": false,
+  "checked_at_utc": "2026-10-24T09:54:10.868087+00:00"
+}

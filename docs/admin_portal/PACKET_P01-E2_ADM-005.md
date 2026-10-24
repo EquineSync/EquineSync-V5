@@ -22,9 +22,14 @@ Status: BUILT 23 Oct 2026 on claude/admin-portal-p01e2 from main e19b538
   REWORK (R-487-D07 open, R-487-D08 new, R-487-D02 and R-487-D06 narrowed);
   D08, D02 and D06 repaired as 37788f2. Codex reviewed 37788f2 on 24 Oct:
   REWORK (D08 resolved; D02 and D06 remaining; D07 open with six amendments to
-  the proposal); D02 and D06 repaired on the same branch and the D07 proposal
-  amended (v2) for Care and the G3 coordinator (see "Delta-3 dispositions");
-  awaiting Codex review of the repaired head; auto-merge off. Not Founder acceptance, not ADM-005 completion, not APG-01
+  the proposal); D02 and D06 repaired as 10216db and the D07 proposal amended
+  (v2). Codex reviewed 10216db on 24 Oct: REWORK with only R-487-D07 open (D02,
+  D06, D08 resolved). The D07 design (proposal v3) was approved, Care's shared
+  contract amendment accepted as a shared-interface proposal, and the canonical
+  ACK approved after two corrections (D07-ACK-01, D07-ACK-02). Care's default-off
+  shared change merged to main as 098fe330 (#492); main is merged into this
+  branch and D07 is implemented to that contract (see "D07 integration
+  dispositions"); awaiting Codex review of the integrated head; auto-merge off. Not Founder acceptance, not ADM-005 completion, not APG-01
   closure. Packet row: APG-00_FIXTURES.md §3 (P01-E2, medium / high).
 
 Problem: P01-E (merged d77dac9, accepted D-22) left 77 privileged routes named
@@ -98,7 +103,10 @@ Design:
     before anything happens, so a whole lost answer never strands a retry; a
     request without one is refused with 428 admin_action_key_required before any
     claim, audit row or effect (the refusal suggests a key). An alias passes its
-    own receipt id. A claim record (admin_action_claims) holds
+    own receipt id. P01-E's facility disable (critical, D-08) runs through the
+    same runner since D07, so its alias can seal a refused intent like the
+    others; its step-up, validation, already-disabled 409 and the details kept
+    off the audit row are unchanged. A claim record (admin_action_claims) holds
     the input fingerprint, one action_id for every attempt, the initiating actor
     (id, platform role), a lease and the plan.
     Authority (D01): the route's own gates run first, and a route's target-level
@@ -133,17 +141,39 @@ Design:
       admin_action_unresolved), never re-run automatically; their ledger rows are
       keyed to the claim. An uncertain answer is 503 admin_action_uncertain with
       the action_id and the key.
-    Alias refusal (D07, interim; open): when the canonical intent is refused
-      before any effect, the alias (core/admin_editor_commands.install,
-      admin-specific) confirms that no proof for its receipt is on the record,
-      removes its own pending receipt and answers the framework's pre-claim
-      rejection (editor_command_rejected), which releases the held attempt when
-      that answer arrives. If the removal's acknowledgement or the answer is
-      lost, the editor stays held (Codex delta-2). The durable fix needs a shared
-      editor contract (a "not applied" receipt the hook recognises); the exact
-      proposal is "Claude outputs/P01-E2_D07_SHARED_EDITOR_CONTRACT_PROPOSAL_
-      2026-10-24.md", awaiting the shared-file owner's agreement. No shared
-      editor code or frontend code changed.
+    Alias not applied (D07, on Care's contract from main 098fe330): every one of
+      the eleven aliases opts in (register_editor_command not_applied=, with the
+      strict positive observer as reconcile). Admission (D07-ACK-02): before any
+      call into the canonical handler the alias reads its stored receipt row and
+      requires it pending, well formed (Care's _not_applied_editor_binding) and
+      equal to the request in identity, context and base version; otherwise 409
+      editor_receipt_pending, reason receipt_binding_unconfirmed, and nothing
+      canonical runs. Only then are claims.alias_key and claims.alias_binding set,
+      each with its own token, reset in finally. Association (correction 2): a
+      fresh alias claim records the closed sixteen-field association (the
+      receipt's editor half, frozen from the stored row, and the claim's
+      canonical half) once, at creation; a later attempt with a different
+      association is held (409 admin_action_unresolved). Seal: when the intent
+      is refused before any effect, the runner seals the claim under its own
+      lease BEFORE any release: the compare-and-set requires the exact lease,
+      state running, no effect marker and the unchanged association, and writes
+      only state sealed_no_effect, reason intent_refused, sealed_at and the
+      cleared lease and expiry. The claim is read back whatever the write
+      returned or raised; only a confirmed seal yields the witness (the
+      association, the fixed schema admin_action_not_applied/v1 and the exact
+      persisted reason and sealed_at), raised as Care's CommandNotApplied; an
+      unconfirmed seal answers the plain refusal with no release. A sealed claim
+      refuses every later transition (_cas excludes it; _take answers 409
+      admin_action_not_applied). Observer (D07-ACK-01): confirmed_not_applied
+      reads at most two claims by proof key and validates the single candidate
+      (recognised state, self-consistent id, proof key, action id, alias
+      mapping, actor, and any present association exactly, key order included)
+      before it may answer no seal; a valid seal is the witness; anything else
+      holds. The positive observer reports domain proof only: the audit
+      identity is carried with its verification unknown and the shared recovery
+      re-reads it once by exact id. The interim release (_release_refused) is
+      removed. Direct keyed requests carry no association and keep their
+      behaviour (a refused intent releases open; the same key then runs).
     Historical evidence (R-487-D02): a completion records what the action
       itself did, from its plan: the barn-fee ledger's effective terms (the
       platform default included) resolved when the action was planned and
@@ -266,10 +296,41 @@ Acceptance → tests (backend/tests/test_admin_audit_p01e2.py, real app on the
         takeover applied it matches nothing; one plan, one effect each time.
   D05   21 no-op claims and 25 unsettled unlanded claims ahead of a landed
         assignment never hide it: its ledger row and resolution are written.
-  D07   an alias refused by audit answers editor_command_rejected with no
-        receipt and no effect, and the same request then completes; a lost
-        domain acknowledgement on an alias stays held and reconciles from the
-        proof without a second write.
+  D07   (updated at integration) an alias refused by audit is a confirmed
+        command_not_applied rejection from a sealed claim; the reload and the
+        same request replay it and a new request completes; a lost domain
+        acknowledgement on an alias stays held and reconciles from the proof
+        without a second write.
+  D07 claim suite (backend/tests/test_admin_action_claims_d07_p01e2.py; the
+        runner on the in-process store with every write recorded, and the real
+        local driver for exact embedded-document matching and a raised-write
+        readback): the association recorded once and never on a direct claim;
+        seal before any release with only the terminal fields written; a lost
+        seal acknowledgement confirmed with the persisted seal time; an unread
+        or unapplied seal answers the plain refusal and releases nothing; each
+        seal precondition (lease, state, effect marker, association, held
+        lease); a sealed claim refuses every transition; a stale owner cannot
+        seal a claim taken over; direct-key, NoEffect and precondition controls;
+        a changed association on an existing claim is held; confirmed_not_
+        applied controls (none, valid unsealed with and without association,
+        valid seal), 21 invalid-candidate kinds (each unsealed and sealed) and
+        10 incomplete-seal kinds that hold, failed reads, two candidates, malformed or unmapped rows, and
+        no writes.
+  D07 editor suite (backend/tests/test_admin_editor_not_applied_p01e2.py; the
+        real portal router on the local database): all eleven aliases refused
+        before effect give the confirmed rejection, reload and same-request
+        replay, nothing changed, then a new request completes; seven admission
+        failures on two aliases with a healthy backend give zero handler and
+        runner calls (instrumented), zero claims, zero audit rows, no domain
+        change and a pending receipt; an admitted row carries its stored
+        fingerprint; ContextVars restored after nested, sequential, exception and
+        cancellation paths, with a same-context positive control; a direct
+        request after aliases has no binding; lost rejection acknowledgements
+        (applied or not) confirm or converge; positive proof with a malformed or
+        unread seal record is held; proof and seal together are an integrity
+        hold; the positive observer completes from exact proof and holds on a
+        malformed one; facility disable keeps its 428, validation, step-up,
+        critical class, replay and already-disabled 409.
   Delta-2: D02 a scheduled barn-fee policy settled after its activation keeps
         its as-of ledger (default terms, scheduled); a rejection settled after a
         later approval records its own after-state (rejected) and the live one
@@ -296,6 +357,30 @@ Findings for the Founder (proposals, not implemented; D-08 makes every class
     access row (two rows per read). Consolidation into one required row
     with the detail metadata is a later records-free change; proposed for
     P01-H or a cleanup packet, not done here to keep this packet to D-08a.
+
+D07 integration dispositions (Codex delta-4 review of 10216db and the D07
+  agreement, 24 Oct 2026):
+  Packs stored byte-for-byte with this substantive records touch:
+    reviews/codex_pr487_delta4_review_10216db_2026-10-24/ (52 / 52),
+    reviews/codex_pr487_d07_v3_design_approval_2026-10-24/ (8 / 8),
+    reviews/codex_pr487_d07_care_contract_intake_2026-10-24/ (28 / 28),
+    reviews/codex_pr487_d07_canonical_ack_corrections_2026-10-24/ (12 / 12),
+    reviews/codex_pr487_d07_ack_correction1_review_2026-10-24/ (11 / 11),
+    reviews/codex_pr487_d07_ack_correction2_approval_2026-10-24/ (12 / 12).
+  R-487-D02, D06, D08: resolved by Codex at 10216db; unchanged.
+  R-487-D07 implemented to the approved contract (v3, Care's amendment
+    42e0e09f…, the canonical ACK with corrections 1 and 2): main 098fe330 merged
+    by rianray2012-coder; the P01-E2 side as described under "Alias not
+    applied" above; Care's shared files untouched beyond the merge.
+  Behaviour changes asserted beside the earlier cases: an opted-in alias
+    answers a lost final receipt write held (409 editor_receipt_pending) rather
+    than a 500, and the following read completes it; facility disable's landed
+    but unacknowledged write answers 503 admin_action_uncertain like its
+    neighbours (it was a bare 500).
+  Wording: seed_data's comment states that it writes no audit rows of its own.
+  Held by design: an alias retry of a claim created without an association is
+    held (no such claim exists outside tests: aliases first ran under the
+    runner in this PR).
 
 Delta-3 dispositions (Codex review of 37788f2, 24 Oct 2026):
   Packs: reviews/codex_pr487_delta2_rework_e56053a_2026-10-24/ (50 / 50) and
@@ -379,6 +464,9 @@ Rework dispositions (Codex review of 9589afb, 23 Oct 2026):
 Data change: none (new rows `admin.read.access`, `<action>.intent`, and on a
   settled uncertainty `<action>` with phase resolution; new action names
   admin.billing.resync, admin.retention.recovery.rewrap, admin.seed;
+  alias claims carry an association and may be sealed_no_effect with reason
+  and sealed_at; an editor receipt may be rejected with command_not_applied
+  and its no_effect_proof (Care's contract);
   webhook-note rows carry presence / length instead of the note; a new
   admin_action_claims collection; proofs under _editor_command_proofs on the
   target records; audit_log is no longer cleared by the dev-only starter

@@ -386,7 +386,7 @@ def test_d05_history_ahead_of_an_uncertain_assignment_never_hides_it(actor, monk
 
 
 # ---------------------------------------------------------------------------
-# D07: an alias whose intent is refused is released, not held for ever
+# D07: an alias whose intent is refused is sealed as a confirmed not-applied rejection
 
 def _alias(actor, oid, request_id, status):
     src = actor.client.get("/api/editor-sources/admin_support_editor", headers=actor.headers,
@@ -397,7 +397,9 @@ def _alias(actor, oid, request_id, status):
             "data": {"status": status}}
 
 
-def test_d07_an_alias_refused_by_audit_is_released_and_the_same_request_then_completes(actor, monkeypatch):
+def test_d07_an_alias_refused_by_audit_is_sealed_not_applied_and_a_new_request_then_completes(actor, monkeypatch):
+    # R-487-D07 (Care contract + ACK corrections 1-2): the refused alias claim is sealed
+    # under its own lease and the editor attempt becomes a confirmed not-applied rejection.
     db = actor.db
     oid, _ = _ticket(db)
     envelope = _alias(actor, oid, "d07-" + uuid.uuid4().hex[:10], "in_progress")
@@ -406,12 +408,24 @@ def test_d07_an_alias_refused_by_audit_is_released_and_the_same_request_then_com
     monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=flaky))
     path = "/api/editor-commands/admin_support_editor/status"
     refused = actor.client.post(path, headers=actor.headers, json=envelope)
-    assert refused.status_code == 503 and refused.json()["detail"]["code"] == "editor_command_rejected", refused.text
+    body = refused.json()
+    assert refused.status_code == 200 and body["state"] == "rejected", refused.text
+    assert body["rejection_code"] == "command_not_applied" and body["retry_with_new_request"] is True
     assert db.support_tickets.find_one({"_id": oid})["status"] == "new"
-    assert actor.client.get(f"{path}/{envelope['request_id']}", headers=actor.headers).status_code == 404
+    from core.editor_commands import COLLECTION as EDITOR_RECEIPTS
+    receipt_row = db[EDITOR_RECEIPTS].find_one({"request_id": envelope["request_id"], "adapter": "admin_support_editor"})
+    sealed = list(db[claims.COLLECTION].find({"proof_key": receipt_row["_id"]}))
+    assert len(sealed) == 1 and sealed[0]["state"] == claims.SEALED and sealed[0]["reason"] == "intent_refused"
+    assert sealed[0]["effect_started_at"] is None and sealed[0]["lease"] is None and sealed[0]["lease_until"] is None
 
-    flaky.refuse = False
-    done = actor.client.post(path, headers=actor.headers, json=envelope)
+    flaky.refuse = False  # a receipt read is itself an audited admin read
+    reread = actor.client.get(f"{path}/{envelope['request_id']}", headers=actor.headers)
+    assert reread.status_code == 200 and reread.json() == body, reread.text
+    same = actor.client.post(path, headers=actor.headers, json=envelope)
+    assert same.status_code == 200 and same.json() == body, same.text
+    assert db.support_tickets.find_one({"_id": oid})["status"] == "new"
+    fresh = _alias(actor, oid, "d07n-" + uuid.uuid4().hex[:10], "in_progress")
+    done = actor.client.post(path, headers=actor.headers, json=fresh)
     assert done.status_code == 200 and done.json()["state"] == "completed", done.text
     assert db.support_tickets.find_one({"_id": oid})["status"] == "in_progress"
 

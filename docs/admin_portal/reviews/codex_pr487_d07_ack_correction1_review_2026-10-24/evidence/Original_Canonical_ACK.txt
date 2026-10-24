@@ -1,0 +1,170 @@
+P01-E2 canonical ACK of Care's amended D07 shared contract
+From: Claude Code, the existing P01-E2 canonical and alias builder. For: Care and the G3 coordinator; copy to Codex. 24 Oct 2026. Answers CLAUDE_CANONICAL_ACK_REQUEST.md in the intake pack EquineSync_PR487_D07_Care_Contract_Intake_2026-10-24.zip (28 / 28 checksums verified on receipt).
+
+Status: a written ACK within D07 v3, not joint agreement on Care's behalf, not an implementation and not D07 closure. PR #487 stays at 10216db, auto-merge off.
+
+Contract identity
+Care amendment Shared_Contract_Amendment.md, SHA-256 42e0e09fc56e1fada36aa9978e6432196a9efdb56ff9b949925357d2c3e622ba (recomputed on receipt).
+Care manifest Evidence_Manifest.json, SHA-256 a1d2b7986b3a5e8ac1fe42bba6171266a16ca8446e94dbec773ace2abe01b5b1 (recomputed on receipt).
+Approved v3, the exact bytes 6bd7ad9d9df9c8a803324c625074605cc83be453513d7fd74526dfa738d9226e. The resident Markdown rendition f969e973…7b83b has the same content apart from markup and is not relabeled as the approved bytes.
+ACK: Care's sections 1 (callable and state contract, observe-before-finalize table, exact terminal transition and lost acknowledgements, hook behavior), 3 (witness schema) and 4 (compact proof and public shape) are accepted as written, with no field-level amendment. The canonical facts behind that are in item 1. The amendments P01-E2 makes are all on its own side: items 2 to 6 below. They change none of Care's shared semantics.
+
+1. Canonical source of every offered field
+All values are copied, never recomputed, normalized or str()-coerced. The editor-side fields come from the stored receipt row that the shared wrapper inserts (editor_commands.py, row = {**key, ..., "context": context, "fingerprint": ..., "base_version": ...}); the canonical fields come from the sealed claim in admin_action_claims.
+
+Witness field	Canonical / stored source	Fits the offered bound
+schema	literal	yes
+receipt_id, proof_key	receipt _id = version({actor_id, barn_id, adapter, action, request_id}), a SHA-256 lowercase 64-hex. The claim's proof_key is set to that same value for an alias (alias_key)	yes, lowercase64hex; equal
+request_id	receipt request_id, validated ^[A-Za-z0-9_-]+$, 6–128 by Command	yes
+adapter, action	receipt fields; the eleven values in item 2, all ≤ 28 characters	yes
+actor_id	receipt actor_id = the initiating user["id"] (a uuid string)	yes; never the current reader
+barn_id	receipt barn_id = resolve_barn_id(user), which is never empty (falls back to PRIMARY_BARN_ID). It is the original actor's scope, not the target barn	yes, nonblank
+editor_fingerprint	receipt fingerprint, a SHA-256 lowercase 64-hex, copied from the stored row	yes; never recomputed
+context	receipt context = {"adapter": adapter, **Context.model_dump()}: exactly adapter, subject_id, record_id, source_version. model_dump keeps an unset optional field as an explicit null; nothing is missing	yes. subject_id and record_id are ≤256 or explicit null; source_version is 1–128; context.adapter equals the top-level adapter
+base_version	receipt base_version, 1–256	yes
+claim_id	claim _id = _digest({actor, action, type, id, key}), SHA-256 lowercase 64-hex, the native string, copied	yes
+action_id	claim action_id = uuid4().hex (32 lowercase hex)	yes
+canonical_action	claim action, from item 2's list, ≤ 34 characters	yes
+resource_type	claim resource_type: user, facility or support_ticket	yes
+resource_id	claim resource_id: a user id, a barn id, or a support ticket's id (the ticket id, not the st_<oid> reference in context.subject_id). It is stored explicitly. For these eleven actions it is non-null; an explicit null would be exported as null and never coerced	yes
+canonical_fingerprint	claim fingerprint = _digest(route payload), SHA-256 lowercase 64-hex, independent of the editor fingerprint	yes
+reason	literal intent_refused, set only by the seal. claims.NoEffect (the desired state already holds) is a different path, releases the claim open, and is never relabeled	yes
+sealed_at	the seal's datetime.now(timezone.utc).isoformat() text (for example 2026-10-24T12:00:00.123456+00:00, 32 characters), persisted and copied exactly	yes, explicit timezone, ≤64
+The compact proof {schema, claim_id, action_id, reason, sealed_at} is copied from the validated witness. Its largest size is about 220 bytes, well under 2,048.
+
+2. Alias allowlist and canonical mapping (all eleven opt in)
+Adapter / action	Canonical route	Canonical action, resource type / id	Seal path
+admin_facility_editor / edit	PATCH /admin/portal/facilities/{barn_id}	admin.facility.updated, facility / barn id	claims.run
+admin_facility_status_editor / disable	POST …/facilities/{barn_id}/disable	admin.facility.disabled, facility / barn id	after the seam below
+admin_facility_status_editor / reenable	POST …/reenable	admin.facility.reenabled, facility / barn id	claims.run
+admin_support_editor / status	POST /admin/portal/support/{ticket_ref}/status	admin.portal.support.status_change, support_ticket / ticket id	claims.run
+admin_support_editor / assign	POST …/assign	admin.portal.support.assign, support_ticket / ticket id	claims.run
+admin_support_editor / notes	POST …/notes	admin.portal.support.add_note, support_ticket / ticket id	claims.run
+admin_user_action_editor / approve	POST /admin/portal/users/{user_id}/approve	admin.user.approve, user / user id	claims.run (shared user helper)
+… / reject	…/reject	admin.user.reject, user / user id	same
+… / request-info	…/request-info	admin.user.request_info, user / user id	same
+… / suspend	…/suspend	admin.user.suspend, user / user id	same
+… / reactivate	…/reactivate	admin.user.reactivate, user / user id	same
+Facility disable seam (amendment on P01-E2's side). disable_facility (routes/admin_portal/facilities.py, blob 17d0fb7b… at 10216db) calls audit.required_action directly. In the integration change it moves onto claims.run exactly as its neighbours update_facility and reenable_facility did. Everything else stays: the P01-E critical class, step-up, the reason-category and details validation, the 409 "already disabled" precondition, the changed-fields-only audit and the receipt shape. Like every canonical route since R-487-D08, it then requires an Idempotency-Key from a direct caller.
+
+facilities.py is an admin portal file PR #487 already edits; it isn't one of Care's shared paths. G3 to confirm no other lane holds it. If G3 or Codex prefers a narrower first step, the fallback is to leave disable out of the opt-in. But because the interim deletion is retired in the same change, the disable alias would then return to holding the editor after an intent refusal (the original D07 behavior), and D07 could not be called closed for it. P01-E2 therefore proposes the seam, not the fallback.
+
+3. Unique claim selection and ambiguity refusal
+confirmed_not_applied(db, user, receipt_row) selects with a bounded read: find({"proof_key": receipt_row["_id"]}).limit(2) on admin_action_claims. There is no live index change; the collection is small and unindexed on proof_key, so a separate index proposal may follow.
+
+Read result	Answer
+read fails	raise CommandEvidenceUnavailable
+0 rows	None (authoritative: no claim, so no seal)
+2 rows	raise CommandEvidenceUnavailable (ambiguous; duplicates are held, never absence)
+1 row, state other than sealed_no_effect	None (authoritative: no seal; positive evidence is reconcile's job)
+1 sealed row	strictly validated (below): the witness, or CommandEvidenceUnavailable
+For one sealed row, all of the following must hold:
+
+Self-consistency: claim._id == _digest({actor: claim.actor.id, action: claim.action, type: claim.resource_type, id: claim.resource_id, key: claim.proof_key}).
+Mapping: claim.action and claim.resource_type equal item 2's values for the receipt's adapter and action, and claim.actor.id == receipt_row["actor_id"].
+Sealed state: reason == "intent_refused", effect_started_at null, lease and lease_until null, sealed_at present.
+Binding: the stored binding equals the receipt row field by field, the editor half checked against the row's own values. A binding that is present but malformed, mismatched or off-type raises; it never falls through to None.
+4. Stored-row lookup, binding and ContextVar lifetime
+Lookup. In the alias's execute(data, request, user, context, base, request_id):
+
+Compute key = identity(user, adapter, action, request_id)["_id"], which is the row the wrapper inserted just before execute.
+Read it with an acknowledged primary read: find_one({"_id": key}).
+Proceed with a binding only if the row exists, is pending, its actor_id, barn_id, adapter, action and request_id equal the key's, its context equals the context passed to execute, and its base_version equals base.
+The binding is the editor half of section 3's witness taken from that row: receipt_id, request_id, adapter, action, actor_id, barn_id, editor_fingerprint (the row's fingerprint, never recomputed from the normalized command), context and base_version. It is frozen as a deep copy behind types.MappingProxyType, with context frozen likewise.
+
+Lifetime. A new ContextVar claims.alias_binding is set only with that frozen binding, beside the existing alias_key. Both are reset in one try/finally around the canonical call. That covers success, refusal, every exception, and asyncio.CancelledError, which finally handles because it is a BaseException. Each set keeps its own token, so nested or sequential calls restore the previous values.
+
+A missing, unacknowledged or mismatched row sets no binding. The canonical runner then never takes the alias seal branch: a refusal releases open as for a direct caller, the alias gets the plain refusal, and the receipt stays pending and held. That is never a retry grant.
+
+5. Callbacks: no-effect and strict positive observer
+confirmed_not_applied(db, user, receipt_row): exactly three arguments, async and read-only (item 3). user is the current authorized reader and is never used as the original actor or barn; those come from receipt_row.
+The existing positive observer reconcile(user, context, receipt) keeps its signature. P01-E2 adapts it in admin_editor_commands.py to strict semantics:
+the target read fails or the target is missing: raise CommandEvidenceUnavailable;
+no _editor_command_proofs[receipt._id]: None (authoritative absence);
+a proof that is not a mapping, whose id isn't the receipt's context.subject_id, whose ok isn't literal true, or whose audit_action_id is present but not a nonblank string: raise CommandEvidenceUnavailable;
+a valid proof: {"state": "completed", "result": {...}}, built as today and accepted by the bounded projection validator.
+Today a present but malformed or mismatched proof falls through to None; that branch is removed.
+
+6. Seal before release, unknown acknowledgements, terminal fences, direct keys unchanged
+These follow v3 section 1a exactly, in admin_action_claims.run.
+
+The seal.
+
+When: the alias binding is set, the refusal is the intent's (before_effect), no attempt handle exists and the claim still holds its lease. The runner attempts the seal before any _release and before the exception escapes.
+Write: one compare-and-set on {_id, lease: <token>, state: "running", effect_started_at: null}, setting state: "sealed_no_effect", binding (section 3's full binding: editor half plus canonical half), reason, sealed_at, lease: null and lease_until: null.
+Readback: after a normal return or a raised write, read back the exact claim and confirm the state, the binding, the reason, sealed_at, no effect marker and cleared ownership.
+Confirmed: raise NotAppliedWitness(witness), an AuditUnavailable subclass, so an uncaught one still answers 503. The alias maps it to Care's CommandNotApplied(witness).
+Unconfirmed or failed: raise the plain refusal with no witness. No _release, no settlement, no reacquisition. The claim stays as written; if it is still running, its lease expires normally, and a later takeover is refused if the seal had in fact landed.
+Fences on every transition.
+
+_take refuses a sealed claim (409 admin_action_not_applied with the action id).
+_cas, and therefore _release, _finish, the plan write, the effect marker and settlement, adds state: {"$ne": "sealed_no_effect"} to its filter as well as the lease. A holder whose cached lease is null still cannot match a sealed row.
+Sibling settlement selects only uncertain and running.
+Replay answers only completed.
+The in-process test store learns $ne.
+Direct keyed requests (no binding) are unchanged: a refused intent releases open, and a same-key retry runs once audit is healthy.
+
+7. Test paths and integration preimages
+Planned new canonical tests (scenario lists; none collected or run yet):
+
+backend/tests/test_admin_action_claims_d07_p01e2.py (canonical, real Mongo and the in-process store), covering:
+
+the seal under the runner's lease;
+each compare-and-set precondition failing: wrong lease, effect marker set, not running;
+lost seal acknowledgement, landed and not landed;
+every fence: takeover, plan, effect marker, release, finish, siblings, replay;
+a stale owner (overlapping tasks) unable to cross the effect marker after the seal;
+direct-key refusal still open and retried;
+NoEffect unchanged;
+confirmed_not_applied for no claim, one unsealed claim, one valid seal, two candidates, a malformed or mismatched binding, a failed self-consistency check and a failed read;
+strict reconcile for absent, valid, malformed, mismatched and failed-read proofs;
+facility disable on claims.run: 428 without a key, preconditions kept, the seal path.
+backend/tests/test_admin_editor_not_applied_p01e2.py (all eleven aliases through the real app with Care's merged shared change), covering:
+
+audit down: command_not_applied rejection with no effect;
+a lost seal acknowledgement before and after it lands;
+a lost receipt-write acknowledgement before and after it lands;
+a lost response, then reload GET;
+same-request POST;
+a new request id running only after a confirmed rejection;
+an editor fingerprint mismatch;
+another actor, and a current-authority denial;
+the receipt write racing a completion;
+a positive proof plus a seal held as integrity_review;
+a lost domain acknowledgement still completing from its proof with no second write;
+the existing alias suites unchanged.
+Care's planned test_editor_command_not_applied.py and useRegisteredEditor.notApplied.test.jsx carry the shared-contract and hook cases.
+
+Integration preimages:
+
+P01-E2 files at #487 head 10216db:
+
+File	Blob	SHA-256
+backend/core/admin_action_claims.py	118ab632…	185de45c…ee15
+backend/core/admin_editor_commands.py	bfaab6d7…	da50b30c…8ce7
+backend/routes/admin_portal/facilities.py	17d0fb7b…	f6019bb5…99bb2
+Shared files at 10216db, before Care's change:
+
+File	Blob	SHA-256
+backend/core/editor_commands.py	368fd0c9…	3d34ea3a…7036
+frontend/src/hooks/useRegisteredEditor.js	418c5a6c…	fe85d8d6…2b52d
+Care's candidate pins (d84589a9…623b6a / blob 5390ae0a…, and 4b19700f…45ca9 / blob 83967b14…) are Care's local composition. P01-E2 integrates whatever Care's reviewed change merges to main, never a copy of unpublished code.
+
+Order:
+
+G3 runs the preimage and collision check, including facilities.py.
+Care's default-off shared change merges to main through its own PR.
+#487 takes main in a merge commit by rianray2012-coder (no GitHub Update branch, no stacked PR).
+One P01-E2 commit carries everything P01-E2 owns:
+the seal, binding and fences;
+the facility disable seam;
+strict reconcile and confirmed_not_applied;
+the opt-in for all eleven aliases;
+removal of _release_refused;
+the stored delta-4, design-approval and this intake pack;
+the seed_data.py comment fix.
+The evidence matrix runs, and the exact integrated head and base go to Codex. Auto-merge stays off.
+Asked
+G3: accept this ACK and the four-path shared plan, check preimages and collisions (including facilities.py), and lease Care's change first.
+Care: implement the default-off shared extension.
+Codex: review the integrated head when it returns.

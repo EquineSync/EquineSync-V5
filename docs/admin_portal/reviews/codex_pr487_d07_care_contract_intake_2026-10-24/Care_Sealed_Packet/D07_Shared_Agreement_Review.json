@@ -1,0 +1,87 @@
+{
+  "reviewer": "/root/care_foundation_exact_review",
+  "reviewer_role": "Same independent reviewer; not the product or metadata proposal author; no new reviewer created.",
+  "reviewed_at_utc": "2026-10-24T10:54:51.154994+00:00",
+  "verdict": "ACCEPTED_AS_SHARED_METADATA_PROPOSAL_PENDING_CANONICAL_ACK",
+  "blocking_metadata_findings": [],
+  "scope": "Static assessment of proposed shared D07 sections 1, 3 and 4 and their acceptance plan against the exact v3 copy and retained, pinned shared-source observations. This is not implementation acceptance or joint canonical agreement.",
+  "inspected_inputs": [
+    {
+      "path": "/tmp/equinesync-care-d07-shared-agreement-20261024/Shared_Contract_Amendment.md",
+      "sha256": "42e0e09fc56e1fada36aa9978e6432196a9efdb56ff9b949925357d2c3e622ba",
+      "bytes": 17449,
+      "review": "full metadata read; resident lstat before read"
+    },
+    {
+      "path": "/tmp/equinesync-care-d07-shared-agreement-20261024/Acceptance_Plan.md",
+      "sha256": "3d829eb12b5dce6e0aec840121c3dcae93328b0b6610565034b59238d85b5061",
+      "bytes": 6894,
+      "review": "full metadata read; resident lstat before read"
+    },
+    {
+      "path": "/tmp/equinesync-care-d07-shared-agreement-20261024/Source_Pins.json",
+      "sha256": "4acdc416d1162e0fcee346f7a5dc5069da57f2d6ece4ccc064b3a14754ef12a0",
+      "bytes": 2771,
+      "review": "full metadata read; resident lstat before read"
+    },
+    {
+      "path": "/tmp/equinesync-care-d07-shared-agreement-20261024/evidence/Approved_Proposal_v3_Exact.txt",
+      "sha256": "6bd7ad9d9df9c8a803324c625074605cc83be453513d7fd74526dfa738d9226e",
+      "bytes": 9993,
+      "review": "full metadata read; resident lstat before read"
+    }
+  ],
+  "shared_source_reverification": [
+    {
+      "path": "/tmp/equinesync-care-shared-receipt-p0-20261024/candidate/backend/core/editor_commands.py",
+      "sha256": "d84589a9a1a6c9520862525329f4a55efcc70b85c496a0ba386ca86ecf623b6a",
+      "git_blob": "5390ae0a1cad7b599593d0d5f3201363462dcd7e",
+      "bytes": 48581,
+      "mode": "100644",
+      "basis": "Fresh resident byte hash/blob calculation; relevant same-file behavior inspected earlier in this D07 assessment."
+    },
+    {
+      "path": "/tmp/equinesync-care-original-scope-transport-20261024/candidate/frontend/src/hooks/useRegisteredEditor.js",
+      "sha256": "4b19700f8593cf714d7454279f8e6519dc5521ae7d2349023a78f65a70145ca9",
+      "git_blob": "83967b143aa2affa2208545922445d29837099fd",
+      "bytes": 16427,
+      "mode": "100644",
+      "basis": "Fresh resident byte hash/blob calculation; hook inspected earlier in this D07 assessment."
+    }
+  ],
+  "accepted_amendments": [
+    "One explicit async confirmed_not_applied(db, user, receipt_row) signature, detached row and immutable witness; P01-E2 must accept/adapt the canonical callable.",
+    "D07 requires a callable reconcile using the existing three-argument signature. None denotes successfully established no-positive-proof; malformed/other states/unavailable lookup hold. Fresh validated success itself is positive evidence. No permissive missing observer.",
+    "Default off and mutually exclusive with both protected_receipt_handler and receipt_handler before route registration. Existing authority-first legacy recovery and unrelated protocols stay distinct.",
+    "Observe positive proof and the seal before terminal CAS or public success/retry, including immediate refusal, fresh success, pending recovery and cached terminal rows. Contradictions hold; cached terminal state is not rewritten by D07.",
+    "Normal or raised/uncertain terminal write is followed by exact full-association readback; idempotent identical rejection is allowed, unknown state does not authorize replay, deletion or an assumed unchanged row.",
+    "Closed bounded witness retains stored editor and canonical fingerprints separately, exact four-field context, explicit missing/null distinctions, canonical unique selection and compact nonpublic proof.",
+    "Legacy hook branch binds exact pending identity, captured generation, current context and original attempted/restored baseline; save confirmation precedes release and reentrant callback/message handling is guarded.",
+    "Storage ordering and canonical cross-collection exclusion are explicitly unproved dependencies; shared fake races are not claimed to establish either."
+  ],
+  "implementation_prerequisites": [
+    "P01-E2 ACK or concrete amendment of the exact callable, positive-proof observer semantics, every canonical field representation/bound/nullability, unique selection, acknowledged stored-row/ContextVar binding and terminal lease/effect exclusion.",
+    "Verify protected recovery-save ordering/context with an admitted fixture. If insufficient, identify the additional seam before changing any unlisted file.",
+    "G3 resolves the exact four proposed shared paths, new test reservations, collision refresh, execution qualification, composition and release. P01-E2 owns canonical/alias implementation and retirement of interim deletion.",
+    "Implement and review the finite field/uncertainty/race matrix before any execution claim. No policy or production opt-in follows from this review."
+  ],
+  "acceptance_plan": {
+    "backend_scenario_groups": 15,
+    "frontend_scenario_groups": 10,
+    "canonical_owner_scenario_groups": 7,
+    "status": "Not run",
+    "counts_are": "Authored scenario groups, not collected test counts; future parametrized inventory remains required."
+  },
+  "provenance_limits": [
+    "Exact approved-proposal copy was read and hashed. Approval status is G3 relay, not independently authenticated approval evidence.",
+    "Draft 2dcf4743eb7938c206eac12512393fe1b09575c61acafcdd68d03b9c1bc443d2 and Markdown rendition f969e973dcdc4fc7bc1660f96e05392f571aa93da606b2f33f9e01d39517b83b were inspected earlier; they are not relabeled as exact approved-v3 bytes.",
+    "G3 six-finding hash 070b948a51fc683ac8b4462a33904c0a04028031ec11ccecee42149cfca759f3 is an author-supplied reference; its underlying file was not independently read for this seal.",
+    "Composition 1dd0790db7e17fdaf436ac0b3d561a0cb1a6f47c/tree261b44ddb3968bad2917ffc58b39cf7578425466 and W1 preservation in Source_Pins are supplied metadata, not a fresh whole-tree or W1 inspection."
+  ],
+  "limits": [
+    "Metadata proposal acceptance only; not a joint P01-E2 canonical ACK, product/code approval, new lease, D07 closure, merge, publication or runtime/clinical/production acceptance.",
+    "No product/test edits, tests, application imports, services, DB/network/CI actions or extra source follows. No administrative/auth/PR465 bodies inspected.",
+    "No placeholder hydration, old-seal recreation or source-access expansion. W1 and prior candidates/seals remain outside this review and unchanged by this reviewer.",
+    "All new/original unexecuted cases remain Not run. Prior unrelated run results confer no D07 execution evidence."
+  ]
+}

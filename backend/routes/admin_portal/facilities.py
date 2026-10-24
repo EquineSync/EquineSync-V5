@@ -494,42 +494,53 @@ def register(router, ctx) -> None:
                 f"reason_details exceeds {_FACILITY_DISABLE_DETAILS_MAX_LEN} chars.",
             )
 
-        barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "id": 1, "status": 1})
-        if not barn:
-            raise HTTPException(404, "Facility not found.")
-        if (barn.get("status") or "").strip().lower() == "disabled":
-            raise HTTPException(409, "Facility already disabled.")
+        # P01-E (D-08): a critical action, fail-closed: the intent row is acknowledged
+        # before the write; admin.facility.disabled is the linked outcome.
+        # R-487-D07 (P01-E2): under the durable action identity like its neighbours,
+        # so its editor alias can seal a refused intent. The free-text details stay
+        # off the action record: the write takes them from its own request, whose
+        # fingerprint the claim pins.
+        async def prepare() -> Dict[str, Any]:
+            barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "id": 1, "status": 1})
+            if not barn:
+                raise HTTPException(404, "Facility not found.")
+            if (barn.get("status") or "").strip().lower() == "disabled":
+                raise HTTPException(409, "Facility already disabled.")
+            return {"intent": {"barn_id": barn_id, "reason_category": category, "reason_provided": bool(details),
+                               "actor_role": platform_role(user), "before_status": barn.get("status")},
+                    "now": datetime.now(timezone.utc).isoformat()}
 
-        now_iso = datetime.now(timezone.utc).isoformat()
-        update_doc: Dict[str, Any] = {
-            "status": "disabled",
-            "disabled_at": now_iso,
-            "disabled_by": user.get("id"),
-            "disabled_reason": category,
-            "updated_at": now_iso,
-        }
-        # Only persist free-text details on the barn doc when supplied —
-        # founder decision 4b allows operator context but it must not
-        # cross the audit boundary.
-        if details:
-            update_doc["disabled_reason_details"] = details
-        else:
-            # Always set the field (cleared on re-enable) for predictability.
-            update_doc["disabled_reason_details"] = ""
+        async def effect(attempt) -> Optional[bool]:
+            now_iso = attempt.plan["now"]
+            update_doc: Dict[str, Any] = {
+                "status": "disabled",
+                "disabled_at": now_iso,
+                "disabled_by": attempt.actor.get("id"),
+                "disabled_reason": category,
+                "updated_at": now_iso,
+                # Always set (cleared on re-enable) for predictability; founder
+                # decision 4b keeps the details on the barn, never in the audit row.
+                "disabled_reason_details": details,
+            }
+            return claims.matched(await db.barns.update_one(
+                {"id": barn_id, **attempt.absent()}, attempt.stamp({"$set": update_doc})))
 
-        # P01-E (D-08): a critical action. The intent row must be acknowledged
-        # before the write; the admin.facility.disabled row is the linked outcome.
-        facts = {"barn_id": barn_id, "reason_category": category, "reason_provided": bool(details),
-                 "actor_role": platform_role(user)}
-        async with audit.required_action(
-            action="admin.facility.disabled", user=user, request=request,
-            resource_type="facility", resource_id=barn_id, metadata=facts,
-        ) as act:
-            act.effect_started()  # R-420-02: the write may commit before an acknowledgement is lost
-            await db.barns.update_one({"id": barn_id}, {"$set": update_doc})
+        async def receipt(attempt) -> Dict[str, Any]:
+            return {"ok": True, "barn_id": barn_id, "status": "disabled"}
+
+        async def complete(attempt) -> Dict[str, Any]:
             after = await db.barns.find_one({"id": barn_id}, {"_id": 0, "status": 1})
-            act.note(**facts, after_status=(after or {}).get("status"))
-        return {"ok": True, "barn_id": barn_id, "status": "disabled", **act.summary()}
+            intent = attempt.plan.get("intent") or {}
+            attempt.note(barn_id=barn_id, reason_category=intent.get("reason_category"),
+                         reason_provided=intent.get("reason_provided"), actor_role=intent.get("actor_role"),
+                         after_status="disabled", observed_status_now=(after or {}).get("status"))
+            return await receipt(attempt)
+
+        return await claims.run(
+            db, request=request, user=user, action="admin.facility.disabled", resource_type="facility",
+            resource_id=barn_id, payload={"barn_id": barn_id, "reason_category": category, "reason_details": details},
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
+            landed=lambda attempt: claims.landed_on(db.barns, {"id": barn_id}, attempt))
 
     @router.post("/admin/portal/facilities/{barn_id}/reenable")
     async def reenable_facility(barn_id: str, request: Request,

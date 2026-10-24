@@ -1,0 +1,73 @@
+{
+  "retrieved_at": "2026-10-24T12:38:05.096382+00:00",
+  "method": "Read-only gh snapshot for auto-merge and status fields not exposed by connector metadata; connector independently returned matching head/base/open state.",
+  "current_main": "e19b538c7907c6d3d770d3162ea94e00f8db482b",
+  "pr": {
+    "autoMergeRequest": null,
+    "baseRefOid": "e19b538c7907c6d3d770d3162ea94e00f8db482b",
+    "headRefOid": "10216db42a0766d5659138f9d2b2bbbb2f2ec9ce",
+    "mergeStateStatus": "BLOCKED",
+    "mergeable": "MERGEABLE",
+    "reviewDecision": "REVIEW_REQUIRED",
+    "state": "OPEN",
+    "statusCheckRollup": [
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-24T09:41:35Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/40082864995/job/120839819313",
+        "name": "Backend suite is collectable",
+        "startedAt": "2026-10-24T09:40:14Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-24T10:00:27Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/40082864995/job/120839819015",
+        "name": "Backend known-failure non-regression gate",
+        "startedAt": "2026-10-24T09:40:14Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-24T09:42:49Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/40082864995/job/120839819326",
+        "name": "Frontend component tests",
+        "startedAt": "2026-10-24T09:40:14Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-24T09:41:49Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/40082864995/job/120839819229",
+        "name": "Frontend build",
+        "startedAt": "2026-10-24T09:40:14Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "StatusContext",
+        "context": "Vercel",
+        "startedAt": "2026-10-24T09:42:10Z",
+        "state": "SUCCESS",
+        "targetUrl": "https://vercel.com/equine-sync/equine-sync-v5/3owf2wxucejDuSbXq5Tps51LXo9C"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-24T09:42:11Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://vercel.com/github",
+        "name": "Vercel Preview Comments",
+        "startedAt": "2026-10-24T09:42:11Z",
+        "status": "COMPLETED",
+        "workflowName": ""
+      }
+    ]
+  }
+}

@@ -1,0 +1,107 @@
+{
+  "verdict": "AMEND_CONCRETE_CALLABLE_DRAFT_WITHIN_ACCEPTED_V3_DESIGN",
+  "reviewer": "/root/checkpoint_reconcile",
+  "reviewed_at_utc": "2026-10-24T10:44:41.605158+00:00",
+  "product_decision_required": false,
+  "draft": {
+    "path": "/Users/rianray/.codex/attachments/7300dd06-83d6-4d8a-a702-62207fc71618/Pasted text.txt",
+    "bytes": 7013,
+    "sha256": "2dcf4743eb7938c206eac12512393fe1b09575c61acafcdd68d03b9c1bc443d2"
+  },
+  "exact_prior_v3": {
+    "path": "/Users/rianray/.codex/attachments/b7d03c6c-f631-4ab2-9faf-f9a08e342c67/Pasted text.txt",
+    "bytes": 9993,
+    "sha256": "6bd7ad9d9df9c8a803324c625074605cc83be453513d7fd74526dfa738d9226e"
+  },
+  "source_baseline": {
+    "checkout": "/Users/rianray/LocalDev/EquineSync-family-integration-20261024",
+    "head": "1dd0790db7e17fdaf436ac0b3d561a0cb1a6f47c",
+    "files": [
+      {
+        "path": "backend/core/editor_commands.py",
+        "commit": "1dd0790db7e17fdaf436ac0b3d561a0cb1a6f47c",
+        "bytes": 48581,
+        "sha256": "d84589a9a1a6c9520862525329f4a55efcc70b85c496a0ba386ca86ecf623b6a"
+      },
+      {
+        "path": "frontend/src/hooks/useRegisteredEditor.js",
+        "commit": "1dd0790db7e17fdaf436ac0b3d561a0cb1a6f47c",
+        "bytes": 16427,
+        "sha256": "4b19700f8593cf714d7454279f8e6519dc5521ae7d2349023a78f65a70145ca9"
+      },
+      {
+        "path": "frontend/src/hooks/useProtectedDraft.js",
+        "commit": "1dd0790db7e17fdaf436ac0b3d561a0cb1a6f47c",
+        "bytes": 13263,
+        "sha256": "38ce4be16586b84678af5845cf8354af5fcc212e1db945dc97aa75496d8667b7"
+      }
+    ]
+  },
+  "findings": [
+    {
+      "id": "D07-C01",
+      "subject": "One callback signature",
+      "source": "Draft sections1 and2",
+      "issue": "The shared registration calls async not_applied(db,user,receipt_row), while confirmed_not_applied is offered as (db,receipt_row) and passed directly. That is an arity mismatch.",
+      "amendment": "Standardize async confirmed_not_applied(db,user,receipt_row), or explicitly provide the three-argument adapter. Current user is supplied after existing authorize and is not substituted for the original receipt actor. Define exact bounded witness types/keys and compare the context projection intentionally: stored context currently contains adapter as well as subject_id,record_id,source_version."
+    },
+    {
+      "id": "D07-C02",
+      "subject": "Observe both kinds of evidence before either terminal write",
+      "source": "Draft section1 recover/command; v3 section4; editor_commands.py:747-755,823,868-872",
+      "issue": "Current recover writes completed as part of reconciliation. Running that first and only then checking the seal can complete a known contradiction. The draft immediate CommandNotApplied branch also has no positive-proof check before pending\u2192rejected.",
+      "amendment": "For opted-in registrations, split read-only proof observation from receipt finalization. Observe positive proof and the exact no-effect witness before selecting a terminal CAS on every relevant new-execute/recovery path. Both present means a held integrity-review response, with no automatic terminal transition. Revalidate exact CAS readback and concurrent completion; never overwrite completed. State whether integrity_review is a held response/marker while the lifecycle state stays unchanged, rather than silently adding a new shared receipt state."
+    },
+    {
+      "id": "D07-C03",
+      "subject": "Confirmed absence must differ from unavailable evidence",
+      "source": "Draft section1 callable contract and recover; v3 sections3-4",
+      "issue": "None is defined as cannot confirm a witness, which collapses no seal, failed read and binding mismatch. With positive completion evidence this can hide an unread or contradictory seal.",
+      "amendment": "Reserve None for an authoritative no-matching-seal result. Raise a typed held/unknown result for read failure, malformed or mismatched claimed binding, or ambiguous identity. Propagate that hold without completing/rejecting. Validate a bounded detached witness against the actual stored receipt and canonical claim; do not accept self-equality of mutable caller data as validation."
+    },
+    {
+      "id": "D07-C04",
+      "subject": "Uncertain writes require exact readback, not unchanged-row assertions",
+      "source": "Draft sections1-2; v3 sections1a,3",
+      "issue": "Any failure leaves the row as it is and the plain-refusal path do not specify the approved lost-ack handling. A write can land before raising; ordinary exception escape may skip readback or re-enter generic OPEN release/cleanup.",
+      "amendment": "On seal or receipt CAS exceptions, still attempt exact readback and accept only the confirmed same terminal binding/state/proof. Otherwise hold unknown without claiming pending or unchanged durable state. The bound alias refusal branch must bypass generic release/settlement on both confirmed seal and uncertain seal outcome; never reacquire/reseal a released claim. Direct keyed requests retain their separate OPEN behavior."
+    },
+    {
+      "id": "D07-C05",
+      "subject": "Preserve both existing complete-response protocols",
+      "source": "Draft section1; editor_commands.py:687-724",
+      "issue": "The draft excludes protected_receipt_handler but omits the newer receipt_handler domain protocol, which returns before the legacy command/recover path. Combining it with not_applied would silently bypass the opt-in or mix incompatible envelopes.",
+      "amendment": "Reject registration with not_applied plus either protected_receipt_handler or receipt_handler, and reject a non-callable non-None not_applied. Keep the default off and opt in only the agreed admin legacy registrations. Add preservation/rejection controls for both complete-response modes."
+    },
+    {
+      "id": "D07-C06",
+      "subject": "Explicit UI attempt identity and baseline source",
+      "source": "Draft section1 hook; v3 section6; useRegisteredEditor.js:59-69,88-100,190-218; useProtectedDraft.js:106-130",
+      "issue": "current() checks operational/subject context, not legacy-admin pending-attempt identity. The existing receiptCurrent adds identity/generation only for domainProtocol. Also baseline in value(null,baseline) is undefined in the offered callable; execute can be given a version different from the rendered baseVersion.",
+      "amendment": "For this legacy rejected branch require the captured pendingRef identity and generation, in addition to current(), before preservation and again afterward. Define baseline as the actual attempted version on immediate POST, or the retained/restored version for receipt GET, and preserve the correct form snapshot. Await preserve successfully before clearing pending/calling onRejected. A failed or stale save must not clear a replacement attempt or publish a new-request-ready message. Cover same-context attempt replacement and explicit version override/reload as well as context switches."
+    }
+  ],
+  "retained_design": [
+    "Confirmed irreversible canonical sealed_no_effect before receipt rejection; both fingerprints remain distinct and bound.",
+    "Care alone writes shared editor/hook; Claude P01-E2 alone writes canonical admin claims/alias. G3 serializes exact shared interface then admin adoption.",
+    "No proof from an OPEN/released claim or absent domain evidence; no deleted receipt recreation; no new attempt while outcome unknown.",
+    "D07 remains open until exact implementation and v3 evidence matrix are reviewed; no merge/activation decision is made here."
+  ],
+  "canonical_side_binding_notes": [
+    "Claude must declare exact field types, nullable context fields, native/string ID representation, maximum lengths, known schema and reason values, and how the claim is uniquely selected from proof_key/claim identity. A find_one by proof_key alone is not evidence of uniqueness. This review did not inspect the current unpublished canonical implementation.",
+    "The alias must obtain the editor binding from the acknowledged stored receipt, because the present execute callback receives context/base/request_id but not receipt_row. Define the exact row read and ContextVar token reset in finally so a binding cannot leak into another canonical call.",
+    "These are concrete server-side schema/adapter bindings under the accepted design, not new guardian/permission/product rules."
+  ],
+  "approval_custody": {
+    "coordinator_reports_v3_design_approved": true,
+    "approval_md": "/Users/rianray/Documents/Codex/2026-10-13/hel/outputs/EquineSync_PR487_D07_Proposal_v3_Design_Approval_2026-10-24.md",
+    "reported_md_sha256": "794e91f9a0ee749ccdd58acd79d43aafca94d9c3180bc820dec708b0c2d02698",
+    "approval_zip_reported_sha256": "85e39f9232dcddf68362f012a17712bcb8250d75c47ae395e73e33442e83a8d3",
+    "local_availability": "Both approval outputs were lstat-confirmed offloaded and not hydrated/read. Exact resident approved-proposal attachment was independently hashed and read; approval status/pins are attributed to coordinator readback, not independently verified approval-file bytes. No permission denial occurred."
+  },
+  "scope_limits": [
+    "Static integration/contract review only; no source edits, tests, app import, runtime, publication, PR mutation or deployment.",
+    "Do not treat this as a replacement full PR487 security review or a new lease for another writer.",
+    "Care and P01-E2 should return one amended agreed callable/schema and the finite tests for these six points, then implement in the existing serialized ownership order."
+  ]
+}

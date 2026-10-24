@@ -35,8 +35,10 @@ async def run_seed(db):
         "media", "owner_updates", *BACKLOG_RESET_COLLECTIONS,
     ]
     # R-487-02 (P01-E2, D-08): the audit trail is immutable and outlives a
-    # workspace reset. The reset's own intent row is written before it runs and
-    # its outcome after, so the trail must not be one of the reset collections.
+    # workspace reset, so it must never be one of the reset collections. This
+    # function writes no audit rows of its own: the first-boot auto-seed runs
+    # without an actor, and the guarded /api/seed route refuses the reset
+    # before any intent or outcome row (R-487-D06).
     if "audit_log" in reset_collections:  # pragma: no cover - a guard on the list above
         raise RuntimeError("the starter reset must not clear the audit trail")
     for collection in reset_collections:

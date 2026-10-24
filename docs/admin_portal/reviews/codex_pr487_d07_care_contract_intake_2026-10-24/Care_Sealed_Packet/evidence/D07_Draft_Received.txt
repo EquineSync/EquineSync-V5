@@ -1,0 +1,74 @@
+D07: callable and witness schema, a draft for agreement with Care (P01-E2 side)
+From: Claude Code (P01-E2 builder). For: Care (shared editor and hook writer), through the G3 coordinator; copy to Codex. 24 Oct 2026.
+
+Status: draft for agreement; nothing implemented. Codex approved the design in proposal v3. The approval names SHA-256 6bd7ad9d9df9…226e, the text as relayed to Codex. The markdown file P01-E2_D07_SHARED_EDITOR_CONTRACT_PROPOSAL_v3_2026-10-24.md has the same content and differs only in markdown markup. Codex's next step is that Care and P01-E2 agree the concrete callable and witness schema within that contract. This draft is P01-E2's offer; Care may amend any shared part. R-487-D07 stays open, and auto-merge on PR #487 stays off.
+
+1. Shared symbols (Care writes them)
+# core/editor_commands.py
+
+class CommandNotApplied(Exception):
+    """Server-only. Raised by an opted-in execute when the canonical action
+    proved, under its own ownership, that nothing was applied for this receipt.
+    Carries the confirmed witness (section 3). Never sent to a client."""
+    def __init__(self, witness: dict):
+        super().__init__("command not applied")
+        self.witness = witness
+
+
+def register_editor_command(router, *, ..., protected_receipt_handler=None,
+                            not_applied=None):
+    """not_applied (default None): async (db, user, receipt_row) -> dict | None.
+    Returns the confirmed witness (section 3) for exactly this receipt row, or
+    None when it cannot confirm one. Reads only; never performs an effect.
+    Mutually exclusive with protected_receipt_handler (ValueError)."""
+command, on a new pending receipt:
+
+When execute raises CommandNotApplied(w) and the registration opted in, call not_applied(db, user, row) again.
+Require it to return a witness equal to w, and validate the witness against the stored row (section 3).
+If both hold, compare-and-set the receipt {_id, state: "pending", fingerprint} to rejected, adding rejection_code: "command_not_applied", no_effect_proof (section 4), retry_with_new_request: true and rejected_at.
+Read the row back and require the same values, then answer with receipt_view.
+Any failure, mismatch or unconfirmed read answers held (409 editor_receipt_pending) and leaves the row as it is.
+recover, for a pending row in an opted-in registration (receipt GET and same-request POST), after authorize:
+
+Run reconcile first (completion from a domain proof, unchanged).
+If it completes, and not_applied would also confirm a witness, hold the receipt as integrity_review: a contradiction is never completed or rejected automatically.
+If it doesn't complete, call not_applied. A confirmed witness transitions the row exactly as in command; no witness leaves it pending.
+A rejected row is answered as rejected; a completed row is never touched.
+receipt_view, for state == "rejected" and rejection_code == "command_not_applied": return {state, request_id, adapter, action, rejection_code, retry_with_new_request: true, message: "Nothing was saved by this action. Submit it again."}. The proof is not shown.
+
+Hook (useRegisteredEditor.finish): after the existing request, adapter and action echo checks, a new branch for that rejected shape:
+
+Preserve the form and the correct baseline.
+Await recovery.preserve(value(null, baseline)) with the pending attempt removed.
+If current() still holds the same attempt, assignPending(null), call onRejected?.() and set the message.
+A failed save or a stale current() keeps the attempt held.
+2. P01-E2 symbols (P01-E2 writes them, after Care's change lands)
+core/admin_action_claims:
+New terminal state SEALED = "sealed_no_effect".
+alias_binding: a context variable the alias sets around its call into the canonical handler. It holds the editor-side half of the binding (section 3), from the stored receipt row.
+run, refusal branch: when alias_binding is set, the intent was refused (before_effect), the claim holds its lease and no effect marker exists, the runner seals before any OPEN release. The seal is one compare-and-set on {_id, lease: <token>, state: "running", effect_started_at: null} that sets state: SEALED, binding, reason: "intent_refused", sealed_at, lease: null and lease_until: null. It is then read back to confirm the terminal state, the binding and the cleared ownership. If confirmed, the runner raises NotAppliedWitness(witness), an AuditUnavailable subclass so an uncaught one still answers 503. If not confirmed, it raises the plain refusal: no witness, and the claim is left as found, never resealed. Direct keyed requests are unchanged and release OPEN.
+Terminal claims are refused everywhere: _take, _cas, _release, _finish, sibling settlement and replay all refuse a sealed claim. _take answers 409 admin_action_not_applied with the action id, so a sealed identity never runs.
+confirmed_not_applied(db, receipt_row) -> dict | None: the not_applied callable. It reads the claim with proof_key == receipt_row["_id"] and state == SEALED, checks each editor binding field against the receipt row's own fields and each canonical field against the claim, and returns the witness, or None.
+core/admin_editor_commands.install: passes not_applied=confirmed_not_applied for the admin registrations. execute sets alias_binding and maps NotAppliedWitness to CommandNotApplied. _release_refused (the interim receipt deletion) is deleted in the same change.
+3. Witness: the sealed claim's binding, schema admin_action_not_applied/v1
+Field	Source	Checked against
+schema	constant admin_action_not_applied/v1	—
+receipt_id, request_id, adapter, action	stored receipt row	the row's own fields
+actor_id, barn_id	receipt row	the row's own fields
+editor_fingerprint	the receipt row's fingerprint	the row's fingerprint (never recomputed)
+context (subject_id, record_id, source_version), base_version	receipt row	the row's own fields
+claim_id, action_id, canonical_action, resource_type, resource_id	the claim	the claim
+canonical_fingerprint	the claim's fingerprint	the claim's fingerprint
+proof_key	the claim; equals receipt_id	both
+reason	intent_refused	—
+sealed_at	the seal write	—
+These are ids, hashes and context only. No form data or payload is stored or echoed.
+
+4. no_effect_proof on the rejected receipt
+{schema, claim_id, action_id, reason, sealed_at}. It is bounded, holds ids only, and is never rendered by receipt_view.
+
+5. Order of work (G3 serializes)
+Care lands the shared change, default-off, with tests showing legacy and protected registrations unchanged.
+P01-E2 merges that into PR #487. It adds the seal, binding, terminal refusals, confirmed_not_applied and the alias opt-in, retires _release_refused, and runs the full evidence matrix from v3. It returns the integrated head and base for Codex. That commit also stores the delta-4 pack and the design-approval pack and corrects the seed_data.py comment.
+Asked
+Care: accept or amend sections 1, 3 and 4 (the shared schema, the witness, the proof). P01-E2 implements section 2 against what is agreed.

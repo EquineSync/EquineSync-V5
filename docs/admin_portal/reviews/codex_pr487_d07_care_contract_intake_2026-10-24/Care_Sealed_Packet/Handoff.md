@@ -1,0 +1,11 @@
+# Care D07 return
+
+**Accept approved v3 with the six concrete G3 amendments, as specified in [Shared_Contract_Amendment.md](Shared_Contract_Amendment.md).** This is Care's offered shared contract, awaiting P01-E2's canonical ACK through G3. It is not implementation acceptance or D07 closure.
+
+The shared signature is async `not_applied(db, user, receipt_row) -> dict | None`; authoritative absence is separate from unavailable/malformed evidence. D07 opt-in also requires the existing read-only `reconcile` callable. Positive and no-effect evidence are evaluated before either terminal transition, including typed refusal and fresh success; both complete-response protocols are excluded. Uncertain writes get exact readback without compensating release/replay. Hook release requires the original baseline, exact attempt/generation and successful private save. Full witness, compact proof and public response schemas are specified, with no proof disclosure.
+
+Care retains sole ownership of the proposed two shared source files and two new test files. P01-E2 retains canonical claims/alias ownership and must ACK field representation/nullability/bounds, unique claim selection, stored-row/ContextVar binding, observer semantics and terminal fencing. No new Founder decision is required. G3 retains lease acceptance, integration and release; no shared implementation begins from this draft return.
+
+[Acceptance_Plan.md](Acceptance_Plan.md) enumerates 15 backend, 10 frontend and 7 canonical scenario groups, all **Not run**. These are planned groups, not collected/passed test counts. The existing reviewer assessment is in `D07_Shared_Agreement_Review.md` and `.json`; exact pins are recorded in `Handoff.json` and the evidence manifest.
+
+No product source, runtime, DB, PR, CI, auto-merge or deployment action occurred. [Preservation_Receipt.json](Preservation_Receipt.json) verifies the W1 candidate and accepted shared source bytes are unchanged. W1 remains saved at `/tmp/equinesync-care-w1-consumer-20261024/candidate`, with implementation unfinished and its original test/acceptance status unchanged. D07 remains open; PR487 auto-merge remains off by coordination instruction, not a fresh GitHub status claim.

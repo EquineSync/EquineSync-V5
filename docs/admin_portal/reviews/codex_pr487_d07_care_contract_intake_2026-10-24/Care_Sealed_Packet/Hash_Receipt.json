@@ -1,0 +1,12 @@
+{
+  "handoff_path": "/tmp/equinesync-care-d07-shared-agreement-20261024/Handoff.json",
+  "handoff_sha256": "358f8219bdaf73d7926ee924877fef4a071bdda8845cfb0bca7ec3913d26fdc2",
+  "amendment_sha256": "42e0e09fc56e1fada36aa9978e6432196a9efdb56ff9b949925357d2c3e622ba",
+  "review_sha256": "12cd059464c19503e1cd177e3776033363b766d867e3b0f59007ddb1089eb730",
+  "manifest_sha256": "a1d2b7986b3a5e8ac1fe42bba6171266a16ca8446e94dbec773ace2abe01b5b1",
+  "manifest_files": 16,
+  "D07": "OPEN",
+  "implementation": "Not started for D07",
+  "tests": "Not run",
+  "canonical_ACK": "Pending through G3"
+}

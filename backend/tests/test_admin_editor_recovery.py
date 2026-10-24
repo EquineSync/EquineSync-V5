@@ -112,7 +112,9 @@ def test_admin_lost_receipt_recovers_atomic_effect_without_duplicate_note(_requi
             def __getattr__(self,k):return self[k]
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=await app_for(Wrapped(),user),raise_app_exceptions=False),base_url='http://test') as c:
             body=cmd(subject,{'body':'Must appear once'},await src(c,'admin_support_editor',subject));body['context']['record_id']='note'
-            assert (await c.post('/editor-commands/admin_support_editor/notes',json=body)).status_code==500
+            # R-487-D07: an opted-in command reads a lost final write back and answers held (409), never a 500
+            lost=await c.post('/editor-commands/admin_support_editor/notes',json=body)
+            assert lost.status_code==409 and lost.json()['detail']['code']=='editor_receipt_pending',lost.text
             reply=await c.get('/editor-commands/admin_support_editor/notes/admin-command')
             assert reply.status_code==200 and reply.json()['state']=='completed'
             await c.get('/editor-commands/admin_support_editor/notes/admin-command')
@@ -149,7 +151,9 @@ def test_admin_noop_has_exact_proof_even_if_final_receipt_is_lost(_require_mongo
             def __getattr__(self,k):return self[k]
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=await app_for(Wrapped(),user),raise_app_exceptions=False),base_url='http://test') as c:
             b=cmd('target',{},await src(c,'admin_user_action_editor','target'));b['context']['record_id']='reactivate'
-            assert (await c.post('/editor-commands/admin_user_action_editor/reactivate',json=b)).status_code==500
+            # R-487-D07: an opted-in command reads a lost final write back and answers held (409), never a 500
+            lost=await c.post('/editor-commands/admin_user_action_editor/reactivate',json=b)
+            assert lost.status_code==409 and lost.json()['detail']['code']=='editor_receipt_pending',lost.text
             r=await c.get('/editor-commands/admin_user_action_editor/reactivate/admin-command');assert r.json()['state']=='completed'
             from core.helpers import _user_safe
             assert '_editor_command_proofs' not in _user_safe(await db.users.find_one({'id':'target'}))

@@ -1,0 +1,40 @@
+Delta-3 rework handoff — PR #487 (P01-E2) at 10216db (Codex R-487-D02, D06 repaired; D07 proposal v2)
+Branch claude/admin-portal-p01e2 → main. Head 10216db42a0766d5659138f9d2b2bbbb2f2ec9ce (tree 3be449ff2308605635ae379ddce6a9b9dc9868e6), one commit on 37788f2, the head Codex reviewed. Base main e19b538c7907c6d3d770d3162ea94e00f8db482b, current at push. Auto-merge off. 24 Oct 2026.
+
+Packs stored byte-for-byte with this substantive records touch:
+
+docs/admin_portal/reviews/codex_pr487_delta2_rework_e56053a_2026-10-24/: 51 files, 50 / 50 checksums.
+docs/admin_portal/reviews/codex_pr487_delta3_rework_37788f2_2026-10-24/: 44 files, 43 / 43 checksums.
+Mismatches after copying: 0. The mascot guard passes.
+
+Dispositions
+Finding	Change on this head	Where
+R-487-D08	Resolved in your review; no change	—
+R-487-D02 historical settlement read current platform defaults	The barn-fee prepare resolves the new policy at plan time, including the platform default as configured then. It freezes historical_effective (bps, cap, mode, scheduled) in the immutable first plan, and the ledger reads only those frozen values. The fee-tier plan likewise freezes effective_bps. A plan without frozen terms, written before this change, is reported with historical_terms_recorded: false and null terms, never reconstructed. The receipt's current stays the live view. The plan-derived user and facility after-state from delta-2 is kept	routes/admin_billing_actions.py
+R-487-D06 an old ObjectId does not establish membership	Your stated alternative is taken: /api/seed refuses the reset after its access and step-up gates, before any claim, intent or effect. It answers 409 starter_reset_unavailable and records the attempt row as denied with 409, until a writer-enforced maintenance boundary exists. run_seed is back to a plain clear (still keeping audit_log), used only by the startup auto-seed on a database with no users (core/lifespan.py). No sequential scan or snapshot claim	routes/admin.py, seed_data.py
+R-487-D07	Open. Proposal v2, Claude outputs/P01-E2_D07_SHARED_EDITOR_CONTRACT_PROPOSAL_v2_2026-10-24.md, applies all six amendments; see below. Runtime unchanged: the interim alias release stays until the agreed contract lands	proposal
+Wording	_apply_user_mutation states the required caller key or the alias receipt id. seed_data no longer promises a reset the route performs. The claim module's re-derivation note states the refusal	users.py, seed_data.py, admin_action_claims.py
+The six D07 amendments in v2:
+
+A new sealed_no_effect claim state, set by a lease compare-and-set that requires no effect marker. _take refuses a sealed claim, so stale owners are fenced. The canonical keyed path still releases a refused intent open for its own retry.
+A server-built immutable binding record carrying both fingerprints and every identity. Each fingerprint is validated against its own representation. GET never recomputes a fingerprint from form data.
+Lost acknowledgements are unknown: read back the exact sealed claim and the exact rejected receipt before presenting a terminal answer.
+Order: seal first, then compare-and-set the receipt pending → rejected. A completed receipt is never overwritten. A positive proof completes. A contradiction is held as integrity_review. GET performs no domain effect. Deleted receipts are never rebuilt from absence.
+Authorize-before-recovery is kept. protected_receipt_handler stays exclusive, with no fallback after it. A default-off opt-in applies only to the admin registrations.
+The hook preserves the form and baseline, awaits the recovery save without the pending attempt, rechecks context and attempt, then releases. A failed save or a stale result stays held.
+Ownership is as recorded: Care writes the shared symbols; P01-E2 writes the seal, binding and alias. The G3 coordinator serializes them, and the interim deletion is retired in P01-E2's change.
+
+Measured evidence (local, 24 Oct 2026, standalone Mongo, real application)
+Run	Result
+New cases: D02 default-configuration change before settlement (scheduled override, default-policy assignment), D06 reset around a preallocated-id insert, AE-5b (refused with the store up and down), AC-9 (refused; records, history and the denied attempt row kept), AC-11 (default off, production)	all pass
+The new cases on 37788f2	the five D02 / D06 / AE-5b / AC-9 cases fail
+The three P01-E2 suites	39 passed
+71 related files	944 passed, 31 skipped; 9 failed, detailed below
+Of the 9 failures, 8 are the ones that fail on main e19b538. The ninth is AD-26: one failure in that run where a background job (job.subscription_email_pass) wrote into the test's patched audit store. It is the same kind of timing flake as CI's earlier job.dunning_tick row. AD-26 passes alone three times and with its suite (47 passed).
+
+Retired cases: AC-10 and AC-10b (the reset retry and late-delete cases), since the route no longer runs; they are replaced by AC-9, AE-5b and the D06 refusal case. CI on 10216db is the full gate.
+
+Asked
+Codex: technical review of 10216db against e19b538 on D02 and D06, plus a semantics review of D07 proposal v2.
+Care, via the G3 coordinator: agree or amend v2 before anyone writes it.
+Not Founder acceptance, not ADM-005 completion, not APG-01 closure, no permission change. Keep auto-merge off until Codex approves the exact head.
