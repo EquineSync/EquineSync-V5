@@ -25,6 +25,7 @@ from bson.errors import InvalidId
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from core import admin_action_claims as claims
 from core import audit
 from core import privileged_session
 from core.permissions import (
@@ -179,6 +180,7 @@ def register(router, ctx) -> None:
                                    note: Optional[str] = None,
                                    noop_when: Optional[Dict[str, Any]] = None,
                                    required: bool = False,
+                                   payload: Optional[Dict[str, Any]] = None,
                                   ) -> Dict[str, Any]:
         """Shared mutation pipeline: fetch + permission + idempotent
         early-return + update + audit + safe-return. Every mutation
@@ -188,7 +190,50 @@ def register(router, ctx) -> None:
         fail-closed: an ``admin.user.<action>.intent`` row must be acknowledged
         before the update, and the ``admin.user.<action>`` row becomes the
         linked outcome; the result carries ``audit_action_id`` and whether
-        that outcome row was confirmed."""
+        that outcome row was confirmed.
+
+        P01-E2 (R-487-01): the fail-closed branch runs under a durable action
+        identity (``core.admin_action_claims``): the ``Idempotency-Key`` (or a
+        minted one, returned) names the action, the user row carries the
+        action's proof in the same update, and a retry under the same key
+        confirms the action instead of repeating it. ``payload`` is the
+        caller's input, for the identity's fingerprint."""
+        action_name = f"admin.user.{action.replace('-', '_')}"
+        if note is not None:
+            set_doc["review_note"] = note
+        if required:
+            def _common(row: Dict[str, Any]) -> Dict[str, Any]:
+                return {"note_present": bool(note),
+                        "target_email_masked": (row.get("email") or "").split("@")[0][:3] + "…"}
+
+            async def prepare() -> Dict[str, Any]:
+                before = await _fetch_target_user(user_id)
+                _check_user_mutation_allowed(actor, before, action)
+                # Idempotency: the desired terminal state already holds.
+                if noop_when and all(before.get(k) == v for k, v in noop_when.items()):
+                    raise claims.NoEffect({**before, "_noop": True})
+                return {"intent": {"before": _user_status_snapshot(before), **_common(before)}, "set": set_doc}
+
+            async def effect(attempt) -> Optional[bool]:
+                # R-420-02: the effect boundary is before the write; the proof rides
+                # in the same update, so a lost acknowledgement is read back later.
+                return claims.matched(await db.users.update_one(
+                    {"id": user_id}, attempt.stamp({"$set": attempt.plan["set"]})))
+
+            async def complete(attempt) -> Dict[str, Any]:
+                after = await db.users.find_one({"id": user_id}, _USER_SAFE_FIELDS) or {}
+                intent = attempt.plan.get("intent") or {}
+                attempt.note(before=intent.get("before"), after=_user_status_snapshot(after),
+                             note_present=intent.get("note_present"),
+                             target_email_masked=intent.get("target_email_masked"))
+                return after or {"id": user_id}
+
+            return await claims.run(
+                db, request=request, user=actor, action=action_name, resource_type="user", resource_id=user_id,
+                payload={"user_id": user_id, "action": action, **(payload or {})},
+                prepare=prepare, effect=effect, complete=complete,
+                landed=lambda attempt: claims.landed_on(db.users, {"id": user_id}, attempt))
+
         before = await _fetch_target_user(user_id)
         _check_user_mutation_allowed(actor, before, action)
 
@@ -197,26 +242,10 @@ def register(router, ctx) -> None:
         if noop_when and all(before.get(k) == v for k, v in noop_when.items()):
             return {**before, "_noop": True}
 
-        if note is not None:
-            set_doc["review_note"] = note
-        action_name = f"admin.user.{action.replace('-', '_')}"
         common = {
             "note_present": bool(note),
             "target_email_masked": (before.get("email") or "").split("@")[0][:3] + "…",
         }
-        if required:
-            async with audit.required_action(
-                action=action_name, user=actor, request=request, resource_type="user", resource_id=user_id,
-                metadata={"before": _user_status_snapshot(before), **common},
-            ) as act:
-                # R-420-02: the update can commit even if its acknowledgement is lost,
-                # so the effect boundary is before the write; the read-back after it is
-                # the proof. An exception past this point is recorded "uncertain".
-                act.effect_started()
-                await db.users.update_one({"id": user_id}, {"$set": set_doc})
-                after = await db.users.find_one({"id": user_id}, _USER_SAFE_FIELDS)
-                act.note(before=_user_status_snapshot(before), after=_user_status_snapshot(after or {}), **common)
-            return {**(after or before), **act.summary()}
         await db.users.update_one({"id": user_id}, {"$set": set_doc})
         after = await db.users.find_one({"id": user_id}, _USER_SAFE_FIELDS)
         await audit.record(
@@ -415,7 +444,7 @@ def register(router, ctx) -> None:
             set_doc["barn_id"] = body.barn_id
         return await _apply_user_mutation(
             user_id=user_id, action="approve", actor=user, request=request,
-            set_doc=set_doc,
+            set_doc=set_doc, payload={"barn_id": body.barn_id},
             noop_when={"role_status": "active"},
             required=True,  # P01-E2 (D-08a): access change, fail-closed
         )
@@ -433,7 +462,7 @@ def register(router, ctx) -> None:
         }
         return await _apply_user_mutation(
             user_id=user_id, action="reject", actor=user, request=request,
-            set_doc=set_doc, note=note,
+            set_doc=set_doc, note=note, payload={"review_note": note},
             noop_when={"role_status": "rejected"},
             required=True,  # P01-E2 (D-08a): access change, fail-closed
         )
@@ -450,7 +479,7 @@ def register(router, ctx) -> None:
         # request-info DOES NOT change role_status — target stays pending.
         return await _apply_user_mutation(
             user_id=user_id, action="request-info", actor=user, request=request,
-            set_doc=set_doc, note=note,
+            set_doc=set_doc, note=note, payload={"review_note": note},
             required=True,  # P01-E2 (D-08a): administrative mutation, fail-closed
         )
 

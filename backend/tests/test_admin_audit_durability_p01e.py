@@ -787,7 +787,10 @@ def test_ad24_suspend_and_disable_landed_writes_are_uncertain_not_failed(store, 
 
     monkeypatch.setattr(db.users, "update_one", landed)
     r = _app(db, SA, with_outside=False).post("/api/admin/portal/users/u1/suspend")
-    assert r.status_code == 500
+    # P01-E2 (R-487-01): suspend runs under a durable action identity, so an uncertain write answers 503
+    # admin_action_uncertain carrying the action id and the key to confirm it with (it was a bare 500).
+    assert r.status_code == 503 and r.json()["detail"]["code"] == "admin_action_uncertain"
+    assert r.json()["detail"]["action_id"] and r.json()["detail"]["idempotency_key"]
     assert next(u for u in db.users.rows if u["id"] == "u1")["account_status"] == "suspended"
     out = store.by_action("admin.user.suspend")[0]
     assert out["outcome"] == "uncertain" and out["metadata"]["external_started_at"]
@@ -817,7 +820,10 @@ def test_ad24_suspend_and_disable_landed_writes_are_uncertain_not_failed(store, 
 
     monkeypatch.setattr(db3.users, "find_one", flaky_find)
     r = _app(db3, SA, with_outside=False).post("/api/admin/portal/users/u1/suspend")
-    assert r.status_code == 500
+    # P01-E2 (R-487-01): suspend runs under a durable action identity, so an uncertain write answers 503
+    # admin_action_uncertain carrying the action id and the key to confirm it with (it was a bare 500).
+    assert r.status_code == 503 and r.json()["detail"]["code"] == "admin_action_uncertain"
+    assert r.json()["detail"]["action_id"] and r.json()["detail"]["idempotency_key"]
     assert store.by_action("admin.user.suspend")[-1]["outcome"] == "uncertain"
     # a pre-write refusal is distinct: already disabled → 409 before any intent row
     db4 = _db()

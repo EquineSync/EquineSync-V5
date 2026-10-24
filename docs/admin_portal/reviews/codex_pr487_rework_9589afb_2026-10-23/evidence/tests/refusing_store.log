@@ -1,0 +1,568 @@
+......F.FF.F.......FFF.F.FF......FF...F...FF.......F....                 [100%]
+=================================== FAILURES ===================================
+________ test_operator_resync_rewrites_a_wrongly_mapped_row_from_stripe ________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10987b390>
+
+    def test_operator_resync_rewrites_a_wrongly_mapped_row_from_stripe(monkeypatch):
+        """The founder's case: the row says renewing, Stripe says cancels at
+        period end, and Stripe's resend is answered as already handled. The
+        resync reads Stripe and writes through the update handler."""
+        db = _FakeDB()
+        _seed_local_sub(db)
+        db.subscriptions.rows[0]["cancel_at_period_end"] = False
+        stripe_obj = {
+            "id": "sub_d23", "customer": "cus_d23", "status": "active",
+            "cancel_at": 1792592000, "cancel_at_period_end": False, "canceled_at": 1790010000,
+            "items": {"data": [{"price": {"id": "price_test_starter_monthly", "unit_amount": 1499},
+                                 "current_period_start": 1790000000, "current_period_end": 1792592000}]},
+        }
+        monkeypatch.setattr("routes.subscriptions_webhook_handlers._retrieve_stripe_subscription", lambda sid: stripe_obj)
+        client = _admin_client(db, {"id": "founder-1", "role": "admin", "platform_role": "super_admin", "_privileged_session": proven_verdict(), "email": "f@x"})
+    
+        r = client.post("/api/admin/billing/subscriptions/sub_d23/resync")
+    
+>       assert r.status_code == 200, r.text
+E       AssertionError: {"detail":{"code":"audit_unavailable","message":"The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.","action":"admin.billing.resync.intent","action_id":"3cb6dbe57be440a6a85a9e07db0c9450"}}
+E       assert 503 == 200
+E        +  where 503 = <Response [503 Service Unavailable]>.status_code
+
+backend/tests/test_directive23_webhook_resolution.py:180: AssertionError
+------------------------------ Captured log call -------------------------------
+ERROR    core.audit:audit.py:320 audit.record_required failed (fail-closed) action=admin.billing.resync.intent
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr487-9589afb/source/backend/core/audit.py", line 315, in record_required
+    result = await (_db if _db is not None else db).audit_log.insert_one(entry)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/equinesync-pr487-9589afb/evidence/tests/refusing_store_plugin.py", line 4, in refuse
+    raise RuntimeError('Independent review negative control: audit insert refused')
+RuntimeError: Independent review negative control: audit insert refused
+___________ test_generic_resync_rewrites_a_paid_invoice_from_stripe ____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x109878d90>
+
+    def test_generic_resync_rewrites_a_paid_invoice_from_stripe(monkeypatch):
+        db = _FakeDB()
+        _seed_local_sub(db)
+        stripe_invoice = {
+            "id": "in_d23_paid", "customer": "cus_d23", "status": "paid", "amount_paid": 1499, "currency": "usd",
+            "parent": {"type": "subscription_details", "subscription_details": {"subscription": "sub_d23"}},
+            "status_transitions": {"paid_at": 1790000050},
+        }
+        monkeypatch.setattr("routes.subscriptions_webhook_handlers._retrieve_stripe_invoice", lambda iid: stripe_invoice)
+        client = _admin_client(db, {"id": "founder-1", "role": "admin", "platform_role": "super_admin", "_privileged_session": proven_verdict(), "email": "f@x"})
+        r = client.post("/api/admin/billing/resync", json={"kind": "invoice", "stripe_id": "in_d23_paid"})
+>       assert r.status_code == 200, r.text
+E       AssertionError: {"detail":{"code":"audit_unavailable","message":"The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.","action":"admin.billing.resync.intent","action_id":"710ea6986c7c4e46ab6909a3256c10c8"}}
+E       assert 503 == 200
+E        +  where 503 = <Response [503 Service Unavailable]>.status_code
+
+backend/tests/test_directive23_webhook_resolution.py:215: AssertionError
+------------------------------ Captured log call -------------------------------
+ERROR    core.audit:audit.py:320 audit.record_required failed (fail-closed) action=admin.billing.resync.intent
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr487-9589afb/source/backend/core/audit.py", line 315, in record_required
+    result = await (_db if _db is not None else db).audit_log.insert_one(entry)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/equinesync-pr487-9589afb/evidence/tests/refusing_store_plugin.py", line 4, in refuse
+    raise RuntimeError('Independent review negative control: audit insert refused')
+RuntimeError: Independent review negative control: audit insert refused
+_ test_generic_resync_rewrites_a_succeeded_payment_intent_and_refuses_an_unsettled_one _
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10987b3d0>
+
+    def test_generic_resync_rewrites_a_succeeded_payment_intent_and_refuses_an_unsettled_one(monkeypatch):
+        db = _FakeDB()
+        _seed_local_sub(db)
+        intents = {
+            "pi_d23_ok": {"id": "pi_d23_ok", "customer": "cus_d23", "status": "succeeded", "amount": 1499, "currency": "usd",
+                          "invoice": None, "last_payment_error": None,
+                          "latest_charge": {"id": "ch_x", "payment_method_details": {"card": {"brand": "visa", "last4": "4242"}}}},
+            "pi_d23_pending": {"id": "pi_d23_pending", "customer": "cus_d23", "status": "processing", "amount": 1499, "currency": "usd"},
+        }
+        monkeypatch.setattr("routes.subscriptions_webhook_handlers._retrieve_stripe_payment_intent", lambda pid: intents[pid])
+        client = _admin_client(db, {"id": "founder-1", "role": "admin", "platform_role": "super_admin", "_privileged_session": proven_verdict(), "email": "f@x"})
+        ok = client.post("/api/admin/billing/resync", json={"kind": "payment_intent", "stripe_id": "pi_d23_ok"})
+>       assert ok.status_code == 200, ok.text
+E       AssertionError: {"detail":{"code":"audit_unavailable","message":"The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.","action":"admin.billing.resync.intent","action_id":"aea95dde433b4af0a3dc2184886d16bc"}}
+E       assert 503 == 200
+E        +  where 503 = <Response [503 Service Unavailable]>.status_code
+
+backend/tests/test_directive23_webhook_resolution.py:234: AssertionError
+------------------------------ Captured log call -------------------------------
+ERROR    core.audit:audit.py:320 audit.record_required failed (fail-closed) action=admin.billing.resync.intent
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr487-9589afb/source/backend/core/audit.py", line 315, in record_required
+    result = await (_db if _db is not None else db).audit_log.insert_one(entry)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/equinesync-pr487-9589afb/evidence/tests/refusing_store_plugin.py", line 4, in refuse
+    raise RuntimeError('Independent review negative control: audit insert refused')
+RuntimeError: Independent review negative control: audit insert refused
+_______ test_operator_note_on_a_webhook_event_row_is_stored_and_audited ________
+
+    def test_operator_note_on_a_webhook_event_row_is_stored_and_audited():
+        db = _FakeDB()
+        oid = ObjectId()
+        db.billing_events.rows.append({"_id": oid, "id": "evt_aug", "stripe_event_id": "evt_aug", "event_type": "invoice.voided",
+                                       "processing_status": "unknown_event", "retry_count": 0})
+        client = _admin_client(db, {"id": "founder-1", "role": "admin", "platform_role": "super_admin", "_privileged_session": proven_verdict(), "email": "f@x"})
+        ref = f"ae_{oid}"
+        r = client.post(f"/api/admin/billing/webhook-events/{ref}/note", json={"note": "19 Aug: unknown event type at the time; no action."})
+>       assert r.status_code == 200, r.text
+E       AssertionError: {"detail":{"code":"audit_unavailable","message":"The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.","action":"admin.billing.webhook_event_note.intent","action_id":"73eac4573d6b42c990264ce915335b3a"}}
+E       assert 503 == 200
+E        +  where 503 = <Response [503 Service Unavailable]>.status_code
+
+backend/tests/test_directive23_webhook_resolution.py:258: AssertionError
+------------------------------ Captured log call -------------------------------
+ERROR    core.audit:audit.py:320 audit.record_required failed (fail-closed) action=admin.billing.webhook_event_note.intent
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr487-9589afb/source/backend/core/audit.py", line 315, in record_required
+    result = await (_db if _db is not None else db).audit_log.insert_one(entry)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/equinesync-pr487-9589afb/evidence/tests/refusing_store_plugin.py", line 4, in refuse
+    raise RuntimeError('Independent review negative control: audit insert refused')
+RuntimeError: Independent review negative control: audit insert refused
+__________ test_read_before_any_assignment_reports_the_policy_default __________
+
+    def test_read_before_any_assignment_reports_the_policy_default():
+        db = _FakeDB()
+        db.users.rows.append(_vet())
+        r = _client(_billing_admin(), db).get(GET)
+>       assert r.status_code == 200, r.text
+E       AssertionError: {"detail":{"code":"audit_unavailable","message":"The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.","action":"admin.read.access","action_id":null}}
+E       assert 503 == 200
+E        +  where 503 = <Response [503 Service Unavailable]>.status_code
+
+backend/tests/test_provider_fee_tier_assignment.py:223: AssertionError
+------------------------------ Captured log call -------------------------------
+ERROR    core.audit:audit.py:320 audit.record_required failed (fail-closed) action=admin.read.access
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr487-9589afb/source/backend/core/audit.py", line 315, in record_required
+    result = await (_db if _db is not None else db).audit_log.insert_one(entry)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/equinesync-pr487-9589afb/evidence/tests/refusing_store_plugin.py", line 4, in refuse
+    raise RuntimeError('Independent review negative control: audit insert refused')
+RuntimeError: Independent review negative control: audit insert refused
+______ test_assign_pro_writes_user_row_ledger_and_reports_effective_rate _______
+
+    def test_assign_pro_writes_user_row_ledger_and_reports_effective_rate():
+        db = _FakeDB()
+        db.users.rows.append(_vet())
+        client = _client(_billing_admin(), db)
+    
+        r = client.put(PUT, json={"tier": "pro", "reason": "Pro plan signed 8 Sep"})
+    
+>       assert r.status_code == 200, r.text
+E       AssertionError: {"detail":{"code":"audit_unavailable","message":"The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.","action":"admin.billing.fee_tier.assign.intent","action_id":"4bee450abffb4c0db5088c3cd776469d"}}
+E       assert 503 == 200
+E        +  where 503 = <Response [503 Service Unavailable]>.status_code
+
+backend/tests/test_provider_fee_tier_assignment.py:237: AssertionError
+------------------------------ Captured log call -------------------------------
+ERROR    core.audit:audit.py:320 audit.record_required failed (fail-closed) action=admin.billing.fee_tier.assign.intent
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr487-9589afb/source/backend/core/audit.py", line 315, in record_required
+    result = await (_db if _db is not None else db).audit_log.insert_one(entry)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/equinesync-pr487-9589afb/evidence/tests/refusing_store_plugin.py", line 4, in refuse
+    raise RuntimeError('Independent review negative control: audit insert refused')
+RuntimeError: Independent review negative control: audit insert refused
+______________ test_assign_enterprise_stores_negotiated_override _______________
+
+    def test_assign_enterprise_stores_negotiated_override():
+        db = _FakeDB()
+        db.users.rows.append(_vet())
+        client = _client(_billing_admin(), db)
+    
+        r = client.put(PUT, json={"tier": "enterprise", "override_bps": 60, "reason": "Contract E-12"})
+    
+>       assert r.status_code == 200, r.text
+E       AssertionError: {"detail":{"code":"audit_unavailable","message":"The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.","action":"admin.billing.fee_tier.assign.intent","action_id":"df832863478a4e93acd09bfbb20bd626"}}
+E       assert 503 == 200
+E        +  where 503 = <Response [503 Service Unavailable]>.status_code
+
+backend/tests/test_provider_fee_tier_assignment.py:262: AssertionError
+------------------------------ Captured log call -------------------------------
+ERROR    core.audit:audit.py:320 audit.record_required failed (fail-closed) action=admin.billing.fee_tier.assign.intent
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr487-9589afb/source/backend/core/audit.py", line 315, in record_required
+    result = await (_db if _db is not None else db).audit_log.insert_one(entry)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/equinesync-pr487-9589afb/evidence/tests/refusing_store_plugin.py", line 4, in refuse
+    raise RuntimeError('Independent review negative control: audit insert refused')
+RuntimeError: Independent review negative control: audit insert refused
+________________ test_moving_off_enterprise_clears_the_override ________________
+
+    def test_moving_off_enterprise_clears_the_override():
+        """The correctness case: an override beats the tier in effective_fee_bps,
+        so a standard assignment that left the old 60 bps behind would keep
+        charging 0.60% while the row claimed 'standard'."""
+        db = _FakeDB()
+        db.users.rows.append(_vet(provider_billing_tier="enterprise", provider_billing_fee_bps_override=60))
+        client = _client(_billing_admin(), db)
+    
+        r = client.put(PUT, json={"tier": "standard", "reason": "Contract ended"})
+    
+>       assert r.status_code == 200, r.text
+E       AssertionError: {"detail":{"code":"audit_unavailable","message":"The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.","action":"admin.billing.fee_tier.assign.intent","action_id":"dbed3099662a42d5b504db5ae554b839"}}
+E       assert 503 == 200
+E        +  where 503 = <Response [503 Service Unavailable]>.status_code
+
+backend/tests/test_provider_fee_tier_assignment.py:295: AssertionError
+------------------------------ Captured log call -------------------------------
+ERROR    core.audit:audit.py:320 audit.record_required failed (fail-closed) action=admin.billing.fee_tier.assign.intent
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr487-9589afb/source/backend/core/audit.py", line 315, in record_required
+    result = await (_db if _db is not None else db).audit_log.insert_one(entry)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/equinesync-pr487-9589afb/evidence/tests/refusing_store_plugin.py", line 4, in refuse
+    raise RuntimeError('Independent review negative control: audit insert refused')
+RuntimeError: Independent review negative control: audit insert refused
+___________________________ test_trainer_is_eligible ___________________________
+
+    def test_trainer_is_eligible():
+        db = _FakeDB()
+        db.users.rows.append({"id": "trainer-1", "role": "trainer", "full_name": "Coach"})
+        client = _client(_billing_admin(), db)
+        r = client.put("/api/admin/billing/providers/trainer-1/fee-tier", json={"tier": "free", "reason": "PAYG"})
+>       assert r.status_code == 200, r.text
+E       AssertionError: {"detail":{"code":"audit_unavailable","message":"The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.","action":"admin.billing.fee_tier.assign.intent","action_id":"fa251b9376f64aa4bba6c9c3c7ee4052"}}
+E       assert 503 == 200
+E        +  where 503 = <Response [503 Service Unavailable]>.status_code
+
+backend/tests/test_provider_fee_tier_assignment.py:324: AssertionError
+------------------------------ Captured log call -------------------------------
+ERROR    core.audit:audit.py:320 audit.record_required failed (fail-closed) action=admin.billing.fee_tier.assign.intent
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr487-9589afb/source/backend/core/audit.py", line 315, in record_required
+    result = await (_db if _db is not None else db).audit_log.insert_one(entry)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/equinesync-pr487-9589afb/evidence/tests/refusing_store_plugin.py", line 4, in refuse
+    raise RuntimeError('Independent review negative control: audit insert refused')
+RuntimeError: Independent review negative control: audit insert refused
+_____________ test_assigned_rate_is_the_rate_checkout_will_charge ______________
+
+    def test_assigned_rate_is_the_rate_checkout_will_charge():
+        """End to end at the data layer: the two fields the endpoint writes are
+        exactly the two fields both Connect checkouts read into
+        platform_fee_cents(), so the assigned rate is the charged rate."""
+        db = _FakeDB()
+        db.users.rows.append(_vet())
+        client = _client(_billing_admin(), db)
+    
+        def charged(total_cents: int) -> int:
+            row = db.users.rows[0]
+            return pp.platform_fee_cents(
+                total_cents,
+                tier=row.get("provider_billing_tier"),
+                override_bps=row.get("provider_billing_fee_bps_override"),
+            )
+    
+        assert charged(10_000) == 150  # nothing assigned yet: standard 1.5%
+>       assert client.put(PUT, json={"tier": "pro", "reason": "x"}).status_code == 200
+E       AssertionError: assert 503 == 200
+E        +  where 503 = <Response [503 Service Unavailable]>.status_code
+E        +    where <Response [503 Service Unavailable]> = put('/api/admin/billing/providers/vet-1/fee-tier', json={'reason': 'x', 'tier': 'pro'})
+E        +      where put = <starlette.testclient.TestClient object at 0x10a08a890>.put
+
+backend/tests/test_provider_fee_tier_assignment.py:345: AssertionError
+------------------------------ Captured log call -------------------------------
+ERROR    core.audit:audit.py:320 audit.record_required failed (fail-closed) action=admin.billing.fee_tier.assign.intent
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr487-9589afb/source/backend/core/audit.py", line 315, in record_required
+    result = await (_db if _db is not None else db).audit_log.insert_one(entry)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/equinesync-pr487-9589afb/evidence/tests/refusing_store_plugin.py", line 4, in refuse
+    raise RuntimeError('Independent review negative control: audit insert refused')
+RuntimeError: Independent review negative control: audit insert refused
+___________ test_operator_backfill_records_past_payouts_from_stripe ____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x1095c4950>
+
+    def test_operator_backfill_records_past_payouts_from_stripe(monkeypatch):
+        """FD-2026-10-02-41 (F-25-10): a payout from before any endpoint subscribed
+        is read from Stripe on the connected account and recorded once."""
+        db = _DB()
+        _seed(db)
+        calls = []
+    
+        class _Payouts:
+            def list(self, params=None, options=None):
+                calls.append({"params": params, "options": options})
+                return {"data": [{"id": "po_old_1", "object": "payout", "amount": 99, "currency": "usd", "status": "paid",
+                                  "arrival_date": 1790640000, "created": 1790553600, "automatic": True}]}
+    
+        class _Client:
+            class v1:  # noqa: N801
+                payouts = _Payouts()
+    
+        monkeypatch.setattr("routes.admin_billing_actions.stripe_client", lambda api_key=None: _Client())
+        admin = _client(build_admin_router, BILLING_ADMIN, db)
+    
+        first = admin.post("/api/admin/billing/payouts/backfill", json={"account_id": ACCOUNT})
+        second = admin.post("/api/admin/billing/payouts/backfill", json={"account_id": ACCOUNT})
+    
+>       assert first.status_code == 200, first.text
+E       AssertionError: {"detail":{"code":"audit_unavailable","message":"The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.","action":"admin.billing.payouts_backfilled.intent","action_id":"c6c40db443e34af9863a2e20ba8fe14f"}}
+E       assert 503 == 200
+E        +  where 503 = <Response [503 Service Unavailable]>.status_code
+
+backend/tests/test_provider_payouts.py:229: AssertionError
+------------------------------ Captured log call -------------------------------
+ERROR    core.audit:audit.py:320 audit.record_required failed (fail-closed) action=admin.billing.payouts_backfilled.intent
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr487-9589afb/source/backend/core/audit.py", line 315, in record_required
+    result = await (_db if _db is not None else db).audit_log.insert_one(entry)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/equinesync-pr487-9589afb/evidence/tests/refusing_store_plugin.py", line 4, in refuse
+    raise RuntimeError('Independent review negative control: audit insert refused')
+RuntimeError: Independent review negative control: audit insert refused
+ERROR    core.audit:audit.py:320 audit.record_required failed (fail-closed) action=admin.billing.payouts_backfilled.intent
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr487-9589afb/source/backend/core/audit.py", line 315, in record_required
+    result = await (_db if _db is not None else db).audit_log.insert_one(entry)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/equinesync-pr487-9589afb/evidence/tests/refusing_store_plugin.py", line 4, in refuse
+    raise RuntimeError('Independent review negative control: audit insert refused')
+RuntimeError: Independent review negative control: audit insert refused
+___ test_operator_backfill_reports_a_refused_stripe_read_and_records_nothing ___
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x109c1d750>
+
+    def test_operator_backfill_reports_a_refused_stripe_read_and_records_nothing(monkeypatch):
+        import stripe
+        db = _DB()
+        _seed(db)
+    
+        class _Payouts:
+            def list(self, params=None, options=None):
+                raise stripe.PermissionError("more_permissions_required")
+    
+        class _Client:
+            class v1:  # noqa: N801
+                payouts = _Payouts()
+    
+        monkeypatch.setattr("routes.admin_billing_actions.stripe_client", lambda api_key=None: _Client())
+        admin = _client(build_admin_router, BILLING_ADMIN, db)
+    
+        r = admin.post("/api/admin/billing/payouts/backfill", json={"account_id": ACCOUNT})
+    
+>       assert r.status_code == 502 and "Payouts read" in r.json()["detail"]
+E       assert (503 == 502)
+E        +  where 503 = <Response [503 Service Unavailable]>.status_code
+
+backend/tests/test_provider_payouts.py:257: AssertionError
+------------------------------ Captured log call -------------------------------
+ERROR    core.audit:audit.py:320 audit.record_required failed (fail-closed) action=admin.billing.payouts_backfilled.intent
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr487-9589afb/source/backend/core/audit.py", line 315, in record_required
+    result = await (_db if _db is not None else db).audit_log.insert_one(entry)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/equinesync-pr487-9589afb/evidence/tests/refusing_store_plugin.py", line 4, in refuse
+    raise RuntimeError('Independent review negative control: audit insert refused')
+RuntimeError: Independent review negative control: audit insert refused
+__________ test_inventory_is_read_only_content_free_and_founder_only ___________
+
+    def test_inventory_is_read_only_content_free_and_founder_only():
+        c, db, _ = client()
+        opened = open_draft(c)
+        assert put(c, opened, encrypted(opened, {"form": {"notes": "SECRET_PRIVATE_CANARY"}})).status_code == 200
+        install_find(db)
+        before = deepcopy(db.private_input_recovery.rows)
+        report = asyncio.run(disposition.inventory(db))
+        assert report['deleted'] == 0 and report['deletion_available'] is False
+        assert 'key_b64' not in json.dumps(report) and 'SECRET_PRIVATE_CANARY' not in json.dumps(report)
+        assert before == db.private_input_recovery.rows
+        actor = {"id": "operator", "role": "admin", "barn_id": "barn", "_privileged_session": proven_verdict()}  # P01-D
+        app = FastAPI(); app.include_router(build_router(db=db, get_current_user=lambda: actor), prefix='/api')
+        api = TestClient(app)
+        for role in [None, 'platform_admin', 'support_admin', 'read_only_auditor']:
+            actor['platform_role'] = role
+            assert api.get('/api/admin/retention/recovery/inventory').status_code == 403
+            assert api.post('/api/admin/retention/recovery/rewrap', json={'apply': False}).status_code == 403
+        actor['platform_role'] = 'super_admin'
+>       assert api.get('/api/admin/retention/recovery/inventory').status_code == 200
+E       AssertionError: assert 503 == 200
+E        +  where 503 = <Response [503 Service Unavailable]>.status_code
+E        +    where <Response [503 Service Unavailable]> = get('/api/admin/retention/recovery/inventory')
+E        +      where get = <starlette.testclient.TestClient object at 0x109e46090>.get
+
+backend/tests/test_recovery_disposition.py:107: AssertionError
+------------------------------ Captured log call -------------------------------
+ERROR    core.audit:audit.py:202 audit.record failed (fail-open) action=permission.denied
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr487-9589afb/source/backend/core/audit.py", line 198, in record
+    await (_db if _db is not None else db).audit_log.insert_one(entry)
+  File "/private/tmp/equinesync-pr487-9589afb/evidence/tests/refusing_store_plugin.py", line 4, in refuse
+    raise RuntimeError('Independent review negative control: audit insert refused')
+RuntimeError: Independent review negative control: audit insert refused
+ERROR    core.audit:audit.py:202 audit.record failed (fail-open) action=permission.denied
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr487-9589afb/source/backend/core/audit.py", line 198, in record
+    await (_db if _db is not None else db).audit_log.insert_one(entry)
+  File "/private/tmp/equinesync-pr487-9589afb/evidence/tests/refusing_store_plugin.py", line 4, in refuse
+    raise RuntimeError('Independent review negative control: audit insert refused')
+RuntimeError: Independent review negative control: audit insert refused
+ERROR    core.audit:audit.py:202 audit.record failed (fail-open) action=permission.denied
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr487-9589afb/source/backend/core/audit.py", line 198, in record
+    await (_db if _db is not None else db).audit_log.insert_one(entry)
+  File "/private/tmp/equinesync-pr487-9589afb/evidence/tests/refusing_store_plugin.py", line 4, in refuse
+    raise RuntimeError('Independent review negative control: audit insert refused')
+RuntimeError: Independent review negative control: audit insert refused
+ERROR    core.audit:audit.py:202 audit.record failed (fail-open) action=permission.denied
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr487-9589afb/source/backend/core/audit.py", line 198, in record
+    await (_db if _db is not None else db).audit_log.insert_one(entry)
+  File "/private/tmp/equinesync-pr487-9589afb/evidence/tests/refusing_store_plugin.py", line 4, in refuse
+    raise RuntimeError('Independent review negative control: audit insert refused')
+RuntimeError: Independent review negative control: audit insert refused
+ERROR    core.audit:audit.py:202 audit.record failed (fail-open) action=permission.denied
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr487-9589afb/source/backend/core/audit.py", line 198, in record
+    await (_db if _db is not None else db).audit_log.insert_one(entry)
+  File "/private/tmp/equinesync-pr487-9589afb/evidence/tests/refusing_store_plugin.py", line 4, in refuse
+    raise RuntimeError('Independent review negative control: audit insert refused')
+RuntimeError: Independent review negative control: audit insert refused
+ERROR    core.audit:audit.py:202 audit.record failed (fail-open) action=permission.denied
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr487-9589afb/source/backend/core/audit.py", line 198, in record
+    await (_db if _db is not None else db).audit_log.insert_one(entry)
+  File "/private/tmp/equinesync-pr487-9589afb/evidence/tests/refusing_store_plugin.py", line 4, in refuse
+    raise RuntimeError('Independent review negative control: audit insert refused')
+RuntimeError: Independent review negative control: audit insert refused
+ERROR    core.audit:audit.py:202 audit.record failed (fail-open) action=permission.denied
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr487-9589afb/source/backend/core/audit.py", line 198, in record
+    await (_db if _db is not None else db).audit_log.insert_one(entry)
+  File "/private/tmp/equinesync-pr487-9589afb/evidence/tests/refusing_store_plugin.py", line 4, in refuse
+    raise RuntimeError('Independent review negative control: audit insert refused')
+RuntimeError: Independent review negative control: audit insert refused
+ERROR    core.audit:audit.py:202 audit.record failed (fail-open) action=permission.denied
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr487-9589afb/source/backend/core/audit.py", line 198, in record
+    await (_db if _db is not None else db).audit_log.insert_one(entry)
+  File "/private/tmp/equinesync-pr487-9589afb/evidence/tests/refusing_store_plugin.py", line 4, in refuse
+    raise RuntimeError('Independent review negative control: audit insert refused')
+RuntimeError: Independent review negative control: audit insert refused
+ERROR    core.audit:audit.py:320 audit.record_required failed (fail-closed) action=admin.read.access
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr487-9589afb/source/backend/core/audit.py", line 315, in record_required
+    result = await (_db if _db is not None else db).audit_log.insert_one(entry)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/equinesync-pr487-9589afb/evidence/tests/refusing_store_plugin.py", line 4, in refuse
+    raise RuntimeError('Independent review negative control: audit insert refused')
+RuntimeError: Independent review negative control: audit insert refused
+___ test_the_portal_roster_and_detail_name_the_source_and_leak_no_identifier ___
+
+_quiet_audit = [{'action': 'admin.portal.read.subscriptions', 'metadata': {'count': 2, 'cursor': 0, 'filter_keys': [], 'limit': 25}, 'outcome': 'success', 'request': <starlette.requests.Request object at 0x10b151a10>, ...}]
+
+    def test_the_portal_roster_and_detail_name_the_source_and_leak_no_identifier(_quiet_audit):
+        db = _PortalDB()
+        store = {"_id": ObjectId(), **_store_row(), "updated_at": "2026-08-03T00:00:00+00:00"}
+        db.subscriptions.rows.append(store)
+        db.subscriptions.rows.append(_stripe_row())
+        db.barns.rows.append({"id": "acct-store", "name": "Store Barn"})
+        db.barns.rows.append({"id": "barn-1", "name": "Barn One"})
+        client = _portal_client({"id": "u", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
+    
+        r = client.get("/api/admin/portal/subscriptions")
+>       assert r.status_code == 200, r.text
+E       AssertionError: {"detail":{"code":"audit_unavailable","message":"The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.","action":"admin.read.access","action_id":null}}
+E       assert 503 == 200
+E        +  where 503 = <Response [503 Service Unavailable]>.status_code
+
+backend/tests/test_store_subscriptions_admin.py:98: AssertionError
+------------------------------ Captured log call -------------------------------
+ERROR    core.audit:audit.py:320 audit.record_required failed (fail-closed) action=admin.read.access
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr487-9589afb/source/backend/core/audit.py", line 315, in record_required
+    result = await (_db if _db is not None else db).audit_log.insert_one(entry)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/equinesync-pr487-9589afb/evidence/tests/refusing_store_plugin.py", line 4, in refuse
+    raise RuntimeError('Independent review negative control: audit insert refused')
+RuntimeError: Independent review negative control: audit insert refused
+___________ test_the_dunning_view_and_health_counts_name_the_source ____________
+
+_quiet_audit = [{'action': 'admin.portal.read.dunning', 'metadata': {'count': 1, 'cursor': 0, 'filter_keys': ['dunning_stage'], 'limit': 25}, 'outcome': 'success', 'request': <starlette.requests.Request object at 0x10b135490>, ...}]
+
+    def test_the_dunning_view_and_health_counts_name_the_source(_quiet_audit):
+        db = _PortalDB()
+        db.subscriptions.rows.append(_stripe_row(status="past_due", dunning_stage="warning",
+                                                 dunning_last_transition_at="2026-08-01T00:00:00+00:00"))
+        db.subscriptions.rows.append({"_id": ObjectId(), **_store_row()})
+        db.subscriptions.rows.append({"_id": ObjectId(), **_store_row(account_id="acct-play", store="play",
+                                                                       billing_provider="google", purchase_platform="android")})
+        db.subscriptions.rows.append({"_id": ObjectId(), "id": "manual-1", "barn_id": "barn-m", "billing_provider": "manual",
+                                      "status": "active", "plan_tier_code": "free"})
+        db.barns.rows.append({"id": "barn-1", "name": "Barn One"})
+        db.billing_events = type(db.subscriptions)([])  # the health card counts webhook rows too
+        client = _portal_client({"id": "u", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
+    
+        dunning = client.get("/api/admin/portal/dunning")
+>       assert dunning.status_code == 200, dunning.text
+E       AssertionError: {"detail":{"code":"audit_unavailable","message":"The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.","action":"admin.read.access","action_id":null}}
+E       assert 503 == 200
+E        +  where 503 = <Response [503 Service Unavailable]>.status_code
+
+backend/tests/test_store_subscriptions_admin.py:136: AssertionError
+------------------------------ Captured log call -------------------------------
+ERROR    core.audit:audit.py:320 audit.record_required failed (fail-closed) action=admin.read.access
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr487-9589afb/source/backend/core/audit.py", line 315, in record_required
+    result = await (_db if _db is not None else db).audit_log.insert_one(entry)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/equinesync-pr487-9589afb/evidence/tests/refusing_store_plugin.py", line 4, in refuse
+    raise RuntimeError('Independent review negative control: audit insert refused')
+RuntimeError: Independent review negative control: audit insert refused
+_____________ test_the_admin_dunning_view_never_lists_a_store_row ______________
+
+    def test_the_admin_dunning_view_never_lists_a_store_row():
+        db = _AdminDB()
+        db.subscriptions.rows.append(_admin_sub_row())
+        db.subscriptions.rows.append({"_id": "oid_store", **_store_row()})
+        db.barns.rows.append({"id": "barn-1", "name": "Barn One"})
+        db.barns.rows.append({"id": "barn-store-1", "name": "Store Barn"})
+        client = _admin_client({"id": "u", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
+        r = client.get("/api/admin/portal/dunning")
+>       assert r.status_code == 200, r.text
+E       AssertionError: {"detail":{"code":"audit_unavailable","message":"The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.","action":"admin.read.access","action_id":null}}
+E       assert 503 == 200
+E        +  where 503 = <Response [503 Service Unavailable]>.status_code
+
+backend/tests/test_store_subscriptions_lifecycle.py:149: AssertionError
+------------------------------ Captured log call -------------------------------
+ERROR    core.audit:audit.py:202 audit.record failed (fail-open) action=admin.portal.read.dunning
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr487-9589afb/source/backend/core/audit.py", line 198, in record
+    await (_db if _db is not None else db).audit_log.insert_one(entry)
+  File "/private/tmp/equinesync-pr487-9589afb/evidence/tests/refusing_store_plugin.py", line 4, in refuse
+    raise RuntimeError('Independent review negative control: audit insert refused')
+RuntimeError: Independent review negative control: audit insert refused
+ERROR    core.audit:audit.py:320 audit.record_required failed (fail-closed) action=admin.read.access
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr487-9589afb/source/backend/core/audit.py", line 315, in record_required
+    result = await (_db if _db is not None else db).audit_log.insert_one(entry)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/equinesync-pr487-9589afb/evidence/tests/refusing_store_plugin.py", line 4, in refuse
+    raise RuntimeError('Independent review negative control: audit insert refused')
+RuntimeError: Independent review negative control: audit insert refused
+=========================== short test summary info ============================
+FAILED backend/tests/test_directive23_webhook_resolution.py::test_operator_resync_rewrites_a_wrongly_mapped_row_from_stripe
+FAILED backend/tests/test_directive23_webhook_resolution.py::test_generic_resync_rewrites_a_paid_invoice_from_stripe
+FAILED backend/tests/test_directive23_webhook_resolution.py::test_generic_resync_rewrites_a_succeeded_payment_intent_and_refuses_an_unsettled_one
+FAILED backend/tests/test_directive23_webhook_resolution.py::test_operator_note_on_a_webhook_event_row_is_stored_and_audited
+FAILED backend/tests/test_provider_fee_tier_assignment.py::test_read_before_any_assignment_reports_the_policy_default
+FAILED backend/tests/test_provider_fee_tier_assignment.py::test_assign_pro_writes_user_row_ledger_and_reports_effective_rate
+FAILED backend/tests/test_provider_fee_tier_assignment.py::test_assign_enterprise_stores_negotiated_override
+FAILED backend/tests/test_provider_fee_tier_assignment.py::test_moving_off_enterprise_clears_the_override
+FAILED backend/tests/test_provider_fee_tier_assignment.py::test_trainer_is_eligible
+FAILED backend/tests/test_provider_fee_tier_assignment.py::test_assigned_rate_is_the_rate_checkout_will_charge
+FAILED backend/tests/test_provider_payouts.py::test_operator_backfill_records_past_payouts_from_stripe
+FAILED backend/tests/test_provider_payouts.py::test_operator_backfill_reports_a_refused_stripe_read_and_records_nothing
+FAILED backend/tests/test_recovery_disposition.py::test_inventory_is_read_only_content_free_and_founder_only
+FAILED backend/tests/test_store_subscriptions_admin.py::test_the_portal_roster_and_detail_name_the_source_and_leak_no_identifier
+FAILED backend/tests/test_store_subscriptions_admin.py::test_the_dunning_view_and_health_counts_name_the_source
+FAILED backend/tests/test_store_subscriptions_lifecycle.py::test_the_admin_dunning_view_never_lists_a_store_row
+16 failed, 40 passed in 2.29s

@@ -133,7 +133,12 @@ def _capture_audit(monkeypatch) -> List[Dict[str, Any]]:
         def __getattr__(self, name):
             return getattr(audit, name)
 
-    monkeypatch.setattr(admin_billing_actions, "audit", RouterAudit())
+    proxy = RouterAudit()
+    monkeypatch.setattr(admin_billing_actions, "audit", proxy)
+    # P01-E2 (R-487-01): the assignment's intent and outcome are written by the
+    # durable action runner, which reaches the audit module through its own import.
+    import core.admin_action_claims as action_claims
+    monkeypatch.setattr(action_claims, "audit", proxy)
     return captured
 
 

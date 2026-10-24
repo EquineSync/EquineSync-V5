@@ -1,6 +1,6 @@
 # P01-E2 build record: the 77 Founder-approved audit classes (ADM-005 part 2, D-08a)
 
-Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptance. Built 23 Oct 2026 on branch `claude/admin-portal-p01e2` from `main` `e19b538` (the #483 merge: the permission-matrix records step, P01-E2's entry requirement) under `PACKET_P01-E2_ADM-005.md`, D-08 and its addendum D-08a (18 Oct 2026), third in the Founder's accepted order after P01-D.
+Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptance. Built 23 Oct 2026 on branch `claude/admin-portal-p01e2` from `main` `e19b538` (the #483 merge: the permission-matrix records step, P01-E2's entry requirement) under `PACKET_P01-E2_ADM-005.md`, D-08 and its addendum D-08a (18 Oct 2026), third in the Founder's accepted order after P01-D. Reworked the same day after Codex's review of `9589afb` (REWORK: R-487-01, R-487-02, N-487-01, N-487-02); see "Rework" below.
 
 ## The gap (ADM-005 part 2)
 
@@ -39,6 +39,27 @@ No permission changed (P01-H). The five outside-router routes and the sixteen un
 | Guards | brand spelling 829 / 0; `git -c core.whitespace=cr-at-eol diff --cached --check` clean; pyflakes clean on the changed modules | passed |
 
 Pre-existing on `main` `e19b538`, not caused here (verified in a throwaway worktree at that main): seven `test_access_editor_recovery.py` cases and one `test_finance_editor_commands.py` case fail the same way there.
+
+## Rework (Codex review of `9589afb`, 23 Oct 2026)
+
+Codex's pack is stored byte-for-byte under `reviews/codex_pr487_rework_9589afb_2026-10-23/` (35 files, 34 / 34 checksums verified after copying; mascot guard passes).
+
+| Finding | Change |
+|---|---|
+| R-487-01 canonical actions had no stable retry identity or reconciliation | New `core/admin_action_claims.py`, used by all twenty canonical routes: the `Idempotency-Key` header (or a minted key returned on every answer) names the action; a claim record holds the input fingerprint, one `action_id` for every attempt, a lease and the first attempt's plan (no note bodies); each single-record write stamps `_editor_command_proofs["admin_action:<claim>"]` in the same update (an alias's receipt key under an alias). `core/audit.required_action` takes a stable `action_id` and gives its intent row a deterministic id; `record_resolution` writes the one row that settles an uncertainty; `ActionHandle.no_effect` marks an acknowledged zero-match write as refused. Retry: completed → replayed receipt; held lease → 409 `admin_action_in_progress`; uncertain → proof read (landed → idempotent remainder + resolution row; unreadable → 409 held; absent → the write runs again under the same id, keyed so it cannot apply twice); changed input → 409 `admin_action_mismatch`. A new identity first settles an earlier landed uncertain claim on the same record. Ledger rows keyed to the action (`_log_action(entry_id=…)`, fixed review and ledger ids). An uncertain answer is 503 `admin_action_uncertain` with the action id and key |
+| R-487-02 the starter reset deleted its own intent | `seed_data.run_seed` no longer clears `audit_log` (a guard refuses the list if it is added back) |
+| N-487-01 counts and coverage | 20 canonical + 9 aliases in the packet; AE-5 drives all twenty (the practice fee tier and the starter reset added); AE-2 / AE-3 claims narrowed to what is measured |
+| N-487-02 rewrap counters | an explicit allowlist of the real service's nested integer counters on the outcome |
+
+Existing tests adapted beside their fixtures: AE-5 orders rows by write time (the intent's id is now a string); AD-24's two suspend cases expect the identity-carrying 503 (the facility-disable case, unchanged code, keeps its 500); five test stubs of `record_required` drop the new `entry_id` argument before rebuilding an entry; the barn-fee audit proxy is also installed on the claim layer's audit import.
+
+| Evidence (local, 23 Oct 2026, standalone Mongo, real application) | Result |
+|---|---|
+| `test_admin_action_claims_p01e2.py` AC-1 … AC-11 (lost acknowledgement, minted key, delayed write, held lease and takeover, changed payload, fee-tier ledger completion with and without the key, lost outcome row, reset trail, reset interruption, reset controls) | 11 passed |
+| `test_recovery_disposition.py` with the real-shape rewrap test | 8 passed |
+| The 25 suites this change touches (the above, P01-E2, P01-E, P01-D, editor recovery, billing, KYC, practices, barn fee, payouts, recovery, store subscriptions, dunning, admin console, assist projection, staging specimens, mascot guard, permission-matrix records, seed suites) | 434 passed, 1 skipped (the opt-in real-Mongo concurrency case), 11 live deselected |
+| Full non-live suite, stopped at 4 203 of 6 034 to push | 292 failures in 27 files whose code this change does not touch (owner messages, AI workflow, invoice drafts, participant replies, guardian authority, arena admission and others); three of those files run on a clean `main` `e19b538` worktree fail the same way ("conversation context could not be verified"), a local standalone-Mongo limit. CI on the pushed head is the authoritative full run |
+| Guards | whitespace clean; pyflakes clean on the new and changed modules (pre-existing unused imports only) |
 
 ## What this is not
 

@@ -5,6 +5,7 @@ from copy import deepcopy
 from typing import get_type_hints
 from fastapi import Depends,HTTPException,Request,Response
 from fastapi.routing import APIRoute
+from core import admin_action_claims as claims
 from core import audit
 from core import recovery_admin_editors as recovery
 from core.editor_commands import AUDIT_RECEIPT_FIELDS,register_editor_command,version,identity
@@ -98,11 +99,15 @@ def install(router,db,get_current_user):
                 key=identity(user,adapter,action,request_id)['_id']
                 proof={'id':context['subject_id'],'ok':True}
                 token=_guard.set({'collection':collection,'row':row,'proof_key':key,'proof':proof})
+                # R-487-01 (P01-E2): the canonical handler runs under this receipt's identity,
+                # so the alias and its canonical action name one action and one action id.
+                claim_token=claims.alias_key.set(key)
                 try:
                     result=await callback(**args)
                     if result.get("_noop"):
                         await GuardedCollection(db[collection],collection).update_one(query,{"$set":{}})
-                finally:_guard.reset(token)
+                finally:
+                    claims.alias_key.reset(claim_token);_guard.reset(token)
                 # R-420-03: the audit fields of a fail-closed action ride on the acknowledgement
                 return {'id':context['subject_id'],'ok':True,**({'note_id':result['note_id']} if result.get('note_id') else {}),**{k:result[k] for k in AUDIT_RECEIPT_FIELDS if k in result}}
             async def reconcile(user,context,receipt):

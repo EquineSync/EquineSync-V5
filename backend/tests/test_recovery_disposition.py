@@ -167,3 +167,24 @@ def test_inventory_pages_past_current_or_held_prefix_and_never_ignores_old_hold(
         asyncio.run(disposition.rewrap_batch(db, apply=True))
     assert failure.value.status_code == 503
     assert before == db.private_input_recovery.rows
+
+
+def test_rewrap_apply_outcome_keeps_the_real_services_counters_and_nothing_else(_acknowledging_audit_store):
+    """N-487-02 (P01-E2): the real rewrap_batch returns its counters nested under
+    `counts`; the linked audit outcome keeps an allowlist of those integers and
+    no plaintext, ciphertext or key material."""
+    c, db, _ = client()
+    opened = open_draft(c)
+    assert put(c, opened, encrypted(opened, {"form": {"notes": "ROTATION_PRIVATE_CANARY"}})).status_code == 200
+    install_find(db)
+    actor = {"id": "operator", "role": "admin", "barn_id": "barn", "platform_role": "super_admin",
+             "_privileged_session": proven_verdict()}
+    app = FastAPI(); app.include_router(build_router(db=db, get_current_user=lambda: actor), prefix='/api')
+    r = TestClient(app).post('/api/admin/retention/recovery/rewrap', json={'apply': True})
+    assert r.status_code == 200, r.text
+    assert r.json()['counts'] == {'already_current': 1} and r.json()['audit_outcome'] == 'success'
+    outcome = [row for row in _acknowledging_audit_store.rows if row['action'] == 'admin.retention.recovery.rewrap']
+    assert len(outcome) == 1 and outcome[0]['metadata']['counts'] == {'already_current': 1}
+    stored = json.dumps(_acknowledging_audit_store.rows, default=str)
+    assert 'ROTATION_PRIVATE_CANARY' not in stored and opened['key_b64'] not in stored
+    assert 'wrapped_key' not in stored and 'ciphertext' not in stored

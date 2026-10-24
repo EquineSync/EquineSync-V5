@@ -25,6 +25,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from core import admin_action_claims as claims
 from core import audit, privileged_session, retention
 from core.audit_route import AuditedRoute, remember_user
 from core.permissions import require_platform_role
@@ -58,6 +59,17 @@ class HoldIn(BaseModel):
 
 class LiftIn(BaseModel):
     note: Optional[str] = Field(default=None, max_length=2000)
+
+
+# N-487-02: the rewrap counters an audit outcome may carry (integers only).
+_REWRAP_COUNTERS = ("rewrapped", "held", "already_current", "key_unavailable",
+                    "changed_during_rotation", "policy_migration_required", "would_rewrap")
+
+
+def _rewrap_counts(result: Dict[str, Any]) -> Dict[str, int]:
+    counts = (result or {}).get("counts") or {}
+    return {k: int(counts[k]) for k in _REWRAP_COUNTERS
+            if isinstance(counts.get(k), int) and not isinstance(counts.get(k), bool)}
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
@@ -116,17 +128,35 @@ def build_router(*, db, get_current_user) -> APIRouter:
             return await rewrap_batch(db, apply=False, limit=body.limit or 500, after=body.after)
         # P01-E2 (D-08a): cryptographic custody, fail-closed on apply: the intent row
         # is acknowledged before any key is rewrapped; the linked outcome carries the
-        # content-free counts the batch returns. A dry run has no apply authority
-        # and writes nothing, so it leaves no intent.
-        async with audit.required_action(
-            action="admin.retention.recovery.rewrap", user=user, request=request,
+        # content-free counters the batch returns (N-487-02: an explicit allowlist of
+        # integers, never plaintext, ciphertext or key material). A dry run has no
+        # apply authority and writes nothing, so it leaves no intent. R-487-01: under
+        # a durable action identity; a rewrap is a re-derivation (a row already
+        # current is counted, not rewrapped twice), so a retry under the same key
+        # runs the batch again under the same action id.
+        limit = body.limit or 500
+        result_now: Dict[str, Any] = {}
+
+        async def prepare() -> Dict[str, Any]:
+            return {"intent": {"limit": limit, "after": body.after}}
+
+        async def effect(attempt) -> Optional[bool]:
+            result_now.update(await rewrap_batch(db, apply=True, limit=limit, after=body.after) or {})
+            attempt.evidence["counts"] = _rewrap_counts(result_now)
+            attempt.evidence["truncated"] = bool(result_now.get("truncated"))
+            return True
+
+        async def complete(attempt) -> Dict[str, Any]:
+            counts = attempt.evidence.get("counts") or {}
+            attempt.note(counts=counts, truncated=bool(attempt.evidence.get("truncated")))
+            return dict(result_now) if result_now else {"mode": "apply", "counts": counts,
+                                                         "truncated": bool(attempt.evidence.get("truncated"))}
+
+        return await claims.run(
+            db, request=request, user=user, action="admin.retention.recovery.rewrap",
             resource_type="private_input_recovery", resource_id="rewrap_batch",
-            metadata={"limit": body.limit or 500, "after": body.after},
-        ) as act:
-            act.effect_started()  # R-420-02: a rewrap may commit before an acknowledgement is lost
-            result = await rewrap_batch(db, apply=True, limit=body.limit or 500, after=body.after)
-            act.note(**{k: v for k, v in (result or {}).items() if isinstance(v, (int, bool, str)) and k != "after"})
-        return {**result, **act.summary()} if isinstance(result, dict) else result
+            payload={"apply": True, "limit": limit, "after": body.after},
+            prepare=prepare, effect=effect, complete=complete, landed=None)
 
     @router.get("/legal-holds")
     async def list_holds(status: Optional[str] = None, user=Depends(get_current_user)):

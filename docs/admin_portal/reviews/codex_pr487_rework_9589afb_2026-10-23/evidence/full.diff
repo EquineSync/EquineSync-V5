@@ -1,0 +1,1937 @@
+diff --git a/backend/core/audit_policy.py b/backend/core/audit_policy.py
+index 91502f4..31bf1fb 100644
+--- a/backend/core/audit_policy.py
++++ b/backend/core/audit_policy.py
+@@ -15,9 +15,11 @@ behaviours and requires every classification to be explicit:
+   customers and facilities). The portal shows the audit-degraded indication
+   and failure count from ``/admin/portal/health`` when their rows are lost.
+   Being a list or a report does not make a route routine.
+-* **UNRESOLVED** — every other privileged route. Behaviour is unchanged by
+-  P01-E (fail-open, counted in ``audit.health``) until the Founder classifies
+-  it; the list is kept here so the gap is visible, not implied.
++* **UNRESOLVED** — every other privileged route. P01-E left 77 here, fail-open
++  and counted in ``audit.health``; the Founder classified all 77 on 18 Oct 2026
++  (D-08a) and P01-E2 implements them (the D-08a sets below), so the set is
++  empty. ``UNCOVERED_PLATFORM_ROUTES`` names the platform-gated routes no
++  P01-E router carries (F-PM-4); they are not classified here.
+ 
+ Paths are the full mounted paths. The tested boundary (AD-19) is: **every**
+ route the admin-portal router mounts, whatever its URL (so the #406 editor
+@@ -29,7 +31,7 @@ inventory by rule; they are not privileged routes.
+ """
+ from __future__ import annotations
+ 
+-FAIL_CLOSED_READS = frozenset({
++_ASSIST_READS = frozenset({
+     ("GET", "/api/admin/portal/assist/search"),
+     ("GET", "/api/admin/portal/assist/accounts/{user_id}"),
+     ("GET", "/api/admin/portal/assist/horses/{horse_id}"),
+@@ -66,11 +68,11 @@ _CRITICAL = {
+     # reconciliation of an uncertain money operation writes the ledger (no new provider effect)
+     ("POST", "/api/admin/billing/operations/{operation_id}/reconcile"),
+ }
+-FAIL_CLOSED_ACTIONS = frozenset(_MONEY | _MESSAGING | _CRITICAL)
+-ACTION_CLASS = {**{p: "money" for p in _MONEY}, **{p: "messaging" for p in _MESSAGING},
+-                **{p: "critical" for p in _CRITICAL}}
++_P01E_FAIL_CLOSED_ACTIONS = frozenset(_MONEY | _MESSAGING | _CRITICAL)
++_P01E_ACTION_CLASS = {**{p: "money" for p in _MONEY}, **{p: "messaging" for p in _MESSAGING},
++                      **{p: "critical" for p in _CRITICAL}}
+ 
+-ROUTINE_READS = frozenset({
++_P01E_ROUTINE_READS = frozenset({
+     ("GET", "/api/admin/portal/me"),
+     ("GET", "/api/admin/portal/health"),                  # no audit row by design
+     ("GET", "/api/admin/portal/kpis"),
+@@ -86,107 +88,168 @@ ROUTINE_READS = frozenset({
+     ("GET", "/api/admin/portal/assist/naming"),           # no audit row by design
+ })
+ 
+-# Named, not implied. Unchanged by P01-E; each needs a Founder classification.
+-UNRESOLVED = frozenset({
+-    # portal reads that return per-customer rows or the audit trail
+-    ("GET", "/api/admin/portal/alerts"),                  # R-420-05: names customers (admin_ref), facilities, actor emails
++
++# ---------------------------------------------------------------------------
++# P01-E2 (ADM-005 part 2): the 77 classes the Founder approved on 18 Oct 2026
++# (D-08a; decisions/founder_decisions_2026-10-18/audit_route_classifications_approved.csv).
++# Named here route by route, in the table's words, so the inventory test can hold
++# this module to the approved table. The permission side of each route is the
++# APG-01 permission matrix (APG-01_PERMISSION_MATRIX_D02_D05.csv); an audit
++# class is not a permission.
++
++# D-08a fail-closed reads (45): a sanitised access row is acknowledged before any
++# customer, financial, support, security or operational receipt data leaves the
++# server. core/audit_route.AuditedRoute writes that row (``admin.read.access``)
++# for every route in GENERIC_ACCESS_ROWS once the handler has produced its
++# response and before it is sent; a store that does not acknowledge turns the
++# read into a 503 with nothing disclosed. The aggregate CSV export is included
++# under the stricter export rule. Receipt GETs may reconcile stored
++# acknowledgements or audit metadata, never replay the domain effect.
++_D08A_FAIL_CLOSED_READS = frozenset({
++    ("GET", "/api/admin/billing/barn-platform-fee/revenue"),
++    ("GET", "/api/admin/billing/barns/{barn_id}/platform-fee"),
++    ("GET", "/api/admin/billing/kyc/accounts"),
++    ("GET", "/api/admin/billing/kyc/accounts/{kind}/{account_id}"),
++    ("GET", "/api/admin/billing/operations/{operation_id}"),
++    ("GET", "/api/admin/billing/practices/{practice_id}/fee-tier"),
++    ("GET", "/api/admin/billing/provider-invoices"),
++    ("GET", "/api/admin/billing/providers/{user_id}/fee-tier"),
+     ("GET", "/api/admin/portal/activity"),
+-    ("GET", "/api/admin/portal/reports/export.csv"),
+-    ("GET", "/api/admin/portal/users"),
+-    ("GET", "/api/admin/portal/users/{user_id}"),
++    ("GET", "/api/admin/portal/alerts"),
+     ("GET", "/api/admin/portal/approvals"),
++    ("GET", "/api/admin/portal/audit-logs"),
++    ("GET", "/api/admin/portal/audit-logs/{audit_ref}"),
++    ("GET", "/api/admin/portal/billing-events"),
++    ("GET", "/api/admin/portal/dunning"),
+     ("GET", "/api/admin/portal/facilities"),
+     ("GET", "/api/admin/portal/facilities/{barn_id}"),
+     ("GET", "/api/admin/portal/horses"),
+     ("GET", "/api/admin/portal/horses/{horse_id}/ledger-summary"),
++    ("GET", "/api/admin/portal/payments"),
++    ("GET", "/api/admin/portal/reports/export.csv"),
+     ("GET", "/api/admin/portal/subscriptions"),
+     ("GET", "/api/admin/portal/subscriptions/{admin_ref}"),
+     ("GET", "/api/admin/portal/support"),
+     ("GET", "/api/admin/portal/support/{ticket_ref}"),
+-    ("GET", "/api/admin/portal/billing-events"),
+-    ("GET", "/api/admin/portal/payments"),
+-    ("GET", "/api/admin/portal/dunning"),
+-    ("GET", "/api/admin/portal/audit-logs"),
+-    ("GET", "/api/admin/portal/audit-logs/{audit_ref}"),
+-    # portal mutations not in the critical list (user-state and configuration changes)
+-    ("POST", "/api/admin/portal/users/{user_id}/approve"),
+-    ("POST", "/api/admin/portal/users/{user_id}/reject"),
+-    ("POST", "/api/admin/portal/users/{user_id}/request-info"),
+-    ("POST", "/api/admin/portal/users/{user_id}/reactivate"),
+-    ("PATCH", "/api/admin/portal/facilities/{barn_id}"),
+-    ("POST", "/api/admin/portal/facilities/{barn_id}/reenable"),
+-    ("POST", "/api/admin/portal/support/{ticket_ref}/status"),
+-    ("POST", "/api/admin/portal/support/{ticket_ref}/assign"),
+-    ("POST", "/api/admin/portal/support/{ticket_ref}/notes"),
+-    # outside the portal: reads F-06-5 names, and mutations that are neither money, messaging nor critical
+-    ("POST", "/api/admin/billing/payouts/backfill"),
+-    ("POST", "/api/admin/billing/resync"),
+-    ("POST", "/api/admin/billing/webhook-events/{admin_ref}/note"),
+-    ("POST", "/api/admin/billing/subscriptions/{subscription_id}/resync"),
+-    ("GET", "/api/admin/billing/provider-invoices"),
+-    ("GET", "/api/admin/billing/fee-tiers"),
+-    ("GET", "/api/admin/billing/providers/{user_id}/fee-tier"),
+-    ("PUT", "/api/admin/billing/providers/{user_id}/fee-tier"),
+-    ("GET", "/api/admin/billing/practices/{practice_id}/fee-tier"),
+-    ("PUT", "/api/admin/billing/practices/{practice_id}/fee-tier"),
+-    ("GET", "/api/admin/billing/kyc/accounts"),
+-    ("GET", "/api/admin/billing/kyc/accounts/{kind}/{account_id}"),
+-    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/review"),
+-    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/override"),
+-    ("GET", "/api/admin/billing/barn-platform-fee"),
+-    ("GET", "/api/admin/billing/barn-platform-fee/revenue"),
+-    ("GET", "/api/admin/billing/barns/{barn_id}/platform-fee"),
+-    ("PUT", "/api/admin/billing/barns/{barn_id}/platform-fee"),            # configuration (barn fee override / waiver)
+-    ("GET", "/api/admin/retention/policy"),
+-    ("GET", "/api/admin/retention/runs"),
++    ("GET", "/api/admin/portal/users"),
++    ("GET", "/api/admin/portal/users/{user_id}"),
+     ("GET", "/api/admin/retention/legal-holds"),
+-    # added by #406 (merged 15 Oct, outside P01-E): private-recovery inventory and key rewrap;
+-    # rewrap is a critical-action candidate for the Founder to classify
+     ("GET", "/api/admin/retention/recovery/inventory"),
+-    ("POST", "/api/admin/retention/recovery/rewrap"),
+-    ("POST", "/api/seed"),
+-    # the money-operation receipt (ids and provider references, no customer fields)
+-    ("GET", "/api/admin/billing/operations/{operation_id}"),
+-    # #406 editor-command adapters on the portal router (R-420-04). The four source
+-    # reads return the current record for review (customer email, support text,
+-    # internal notes) and write no audit row; the receipts return stored
+-    # acknowledgements; the command aliases below call the same portal handlers,
+-    # which are themselves unresolved (not money, messaging or critical).
+-    ("GET", "/api/editor-sources/admin_facility_editor"),
+-    ("GET", "/api/editor-sources/admin_facility_status_editor"),
+-    ("GET", "/api/editor-sources/admin_support_editor"),
+-    ("GET", "/api/editor-sources/admin_user_action_editor"),
+-    ("POST", "/api/editor-commands/admin_facility_editor/edit"),
++    ("GET", "/api/admin/retention/runs"),
+     ("GET", "/api/editor-commands/admin_facility_editor/edit/{request_id}"),
+     ("GET", "/api/editor-commands/admin_facility_status_editor/disable/{request_id}"),
+-    ("POST", "/api/editor-commands/admin_facility_status_editor/reenable"),
+     ("GET", "/api/editor-commands/admin_facility_status_editor/reenable/{request_id}"),
+-    ("POST", "/api/editor-commands/admin_support_editor/status"),
+-    ("GET", "/api/editor-commands/admin_support_editor/status/{request_id}"),
+-    ("POST", "/api/editor-commands/admin_support_editor/assign"),
+     ("GET", "/api/editor-commands/admin_support_editor/assign/{request_id}"),
+-    ("POST", "/api/editor-commands/admin_support_editor/notes"),
+     ("GET", "/api/editor-commands/admin_support_editor/notes/{request_id}"),
+-    ("POST", "/api/editor-commands/admin_user_action_editor/approve"),
++    ("GET", "/api/editor-commands/admin_support_editor/status/{request_id}"),
+     ("GET", "/api/editor-commands/admin_user_action_editor/approve/{request_id}"),
+-    ("POST", "/api/editor-commands/admin_user_action_editor/reject"),
++    ("GET", "/api/editor-commands/admin_user_action_editor/reactivate/{request_id}"),
+     ("GET", "/api/editor-commands/admin_user_action_editor/reject/{request_id}"),
+-    ("POST", "/api/editor-commands/admin_user_action_editor/request-info"),
+     ("GET", "/api/editor-commands/admin_user_action_editor/request-info/{request_id}"),
+     ("GET", "/api/editor-commands/admin_user_action_editor/suspend/{request_id}"),
+-    ("POST", "/api/editor-commands/admin_user_action_editor/reactivate"),
+-    ("GET", "/api/editor-commands/admin_user_action_editor/reactivate/{request_id}"),
++    ("GET", "/api/editor-sources/admin_facility_editor"),
++    ("GET", "/api/editor-sources/admin_facility_status_editor"),
++    ("GET", "/api/editor-sources/admin_support_editor"),
++    ("GET", "/api/editor-sources/admin_user_action_editor"),
+ })
++GENERIC_ACCESS_ROWS = _D08A_FAIL_CLOSED_READS
+ 
+-# Privileged routes on routers P01-E does not touch (their routers are not
+-# wired for the denial route class and their actions are not wrapped). Named
+-# so the gap is explicit; each needs a Founder classification and a packet.
++# D-08a fail-closed actions (29, by the table's action subtype): an intent row is
++# acknowledged before the mutation, the outcome is linked by action_id, before /
++# after evidence is safe, uncertainty is reconciled; an alias shares the handler's
++# contract; a retry never repeats an effect.
++_D08A_ACTION_SUBTYPE = {
++    ("PUT", "/api/admin/billing/barns/{barn_id}/platform-fee"): "financial_configuration",
++    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/override"): "eligibility_override",
++    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/review"): "administrative_mutation",
++    ("POST", "/api/admin/billing/payouts/backfill"): "financial_reconciliation",
++    ("PUT", "/api/admin/billing/practices/{practice_id}/fee-tier"): "financial_configuration",
++    ("PUT", "/api/admin/billing/providers/{user_id}/fee-tier"): "financial_configuration",
++    ("POST", "/api/admin/billing/resync"): "financial_reconciliation",
++    ("POST", "/api/admin/billing/subscriptions/{subscription_id}/resync"): "financial_reconciliation",
++    ("POST", "/api/admin/billing/webhook-events/{admin_ref}/note"): "administrative_mutation",
++    ("PATCH", "/api/admin/portal/facilities/{barn_id}"): "administrative_mutation",
++    ("POST", "/api/admin/portal/facilities/{barn_id}/reenable"): "access_change",
++    ("POST", "/api/admin/portal/support/{ticket_ref}/assign"): "administrative_mutation",
++    ("POST", "/api/admin/portal/support/{ticket_ref}/notes"): "administrative_mutation",
++    ("POST", "/api/admin/portal/support/{ticket_ref}/status"): "administrative_mutation",
++    ("POST", "/api/admin/portal/users/{user_id}/approve"): "access_change",
++    ("POST", "/api/admin/portal/users/{user_id}/reactivate"): "access_change",
++    ("POST", "/api/admin/portal/users/{user_id}/reject"): "access_change",
++    ("POST", "/api/admin/portal/users/{user_id}/request-info"): "administrative_mutation",
++    ("POST", "/api/admin/retention/recovery/rewrap"): "cryptographic_custody",
++    ("POST", "/api/editor-commands/admin_facility_editor/edit"): "administrative_mutation",
++    ("POST", "/api/editor-commands/admin_facility_status_editor/reenable"): "access_change",
++    ("POST", "/api/editor-commands/admin_support_editor/assign"): "administrative_mutation",
++    ("POST", "/api/editor-commands/admin_support_editor/notes"): "administrative_mutation",
++    ("POST", "/api/editor-commands/admin_support_editor/status"): "administrative_mutation",
++    ("POST", "/api/editor-commands/admin_user_action_editor/approve"): "access_change",
++    ("POST", "/api/editor-commands/admin_user_action_editor/reactivate"): "access_change",
++    ("POST", "/api/editor-commands/admin_user_action_editor/reject"): "access_change",
++    ("POST", "/api/editor-commands/admin_user_action_editor/request-info"): "administrative_mutation",
++    ("POST", "/api/seed"): "destructive_maintenance",
++}
++_D08A_FAIL_CLOSED_ACTIONS = frozenset(_D08A_ACTION_SUBTYPE)
++
++# D-08a routine reads (3): static / default configuration with no customer
++# record; they answer during an audit-write failure behind the existing degraded
++# indication and failure count (the route class writes their fail-open access row).
++_D08A_ROUTINE_READS = frozenset({
++    ("GET", "/api/admin/billing/barn-platform-fee"),
++    ("GET", "/api/admin/billing/fee-tiers"),
++    ("GET", "/api/admin/retention/policy"),
++})
++
++FAIL_CLOSED_READS = _ASSIST_READS | _D08A_FAIL_CLOSED_READS
++FAIL_CLOSED_ACTIONS = _P01E_FAIL_CLOSED_ACTIONS | _D08A_FAIL_CLOSED_ACTIONS
++ACTION_CLASS = {**_P01E_ACTION_CLASS, **_D08A_ACTION_SUBTYPE}
++ROUTINE_READS = _P01E_ROUTINE_READS | _D08A_ROUTINE_READS
++
++# Emptied by P01-E2: the 77 routes P01-E named here were classified by the
++# Founder (D-08a) and are implemented above. Kept as a name so a route that
++# loses its class is a visible regression, never a silent one.
++UNRESOLVED: frozenset = frozenset()
++
++# The five routes outside the routers P01-E wires. Their routers carry neither
++# the denial route class nor the fail-closed contract; the Founder assigned each
++# its own packet on 19 Oct 2026 (D-08b): P01-E3 provider-invoices run (platform
++# batch; Founder-only execution and a D-05 batch procedure enforced by P01-H
++# first), P01-E4 Pulse visibility policy (a customer-domain gate: active
++# facility-manager authority), P01-E5 trainer-package resync (Founder-only
++# financial repair, P01-H first), P01-E6 guardian restriction create + withdraw
++# (active-guardian authority; D-08b's atomic creation and stricter withdrawal
++# contracts). Not changed by P01-E2.
+ OUTSIDE_P01E_ROUTERS = frozenset({
+-    ("POST", "/api/admin/provider-invoices/run"),           # routes/service_provider_payments.py (messaging?)
+-    ("PUT", "/api/pulse/visibility-policy"),                 # routes/pulse.py (configuration)
+-    ("POST", "/api/admin/billing/trainer-package-purchases/{purchase_id}/resync"),  # routes/trainer_billing_packages.py
+-    ("POST", "/api/minor-contact-restrictions"),             # routes/minor_contact_restrictions.py (platform or barn admin)
+-    ("POST", "/api/minor-contact-restrictions/{restriction_id}/withdraw"),
++    ("POST", "/api/admin/provider-invoices/run"),           # routes/service_provider_payments.py: P01-E3
++    ("PUT", "/api/pulse/visibility-policy"),                 # routes/pulse.py: P01-E4
++    ("POST", "/api/admin/billing/trainer-package-purchases/{purchase_id}/resync"),  # routes/trainer_billing_packages.py: P01-E5
++    ("POST", "/api/minor-contact-restrictions"),             # routes/minor_contact_restrictions.py: P01-E6
++    ("POST", "/api/minor-contact-restrictions/{restriction_id}/withdraw"),           # P01-E6
++})
++
++# F-PM-4 (APG-01 permission matrix, 22 Oct 2026): platform-gated routes, or the
++# platform branch of a product route, that no router P01-E wires carries. They
++# are privileged (their gates are platform roles) but have no Founder audit
++# class yet; behaviour unchanged, named so the coverage gap is visible. Their
++# classification is a Founder decision (D-08 makes every class explicit) and is
++# proposed in PACKET_P01-E2_ADM-005.md, not assumed here.
++UNCOVERED_PLATFORM_ROUTES = frozenset({
++    ("GET", "/api/admin/billing/overview"),                 # routes/admin_billing.py (legacy observability reads)
++    ("GET", "/api/admin/billing/subscriptions"),
++    ("GET", "/api/admin/billing/subscriptions/{subscription_id}"),
++    ("GET", "/api/admin/billing/stuck-events"),
++    ("GET", "/api/admin/billing/stuck-emails"),
++    ("GET", "/api/admin/barns"),                            # routes/admin_billing.py
++    ("POST", "/api/admin/users/{user_id}/grant-facility-access"),  # routes/admin_billing.py (critical access change)
++    ("GET", "/api/admin/review-queue"),                     # routes/admin_review.py
++    ("GET", "/api/admin/review-queue/history"),
++    ("POST", "/api/admin/review-queue/{user_id}/approve"),  # the portal approve on a second path (F-06-10)
++    ("POST", "/api/admin/review-queue/{user_id}/reject"),
++    ("GET", "/api/minor-contact-restrictions"),             # platform branch only (existence; case reason)
++    ("GET", "/api/pulse/today"),                             # platform branch only (global counts)
++    ("POST", "/api/notifications/sms/proof-send"),          # notifications.py; on the D-03 step-up inventory (R-465-M01)
++    ("POST", "/api/notifications/drain"),
++    ("POST", "/api/editor-commands/notification_sms_proof/send"),
+ })
+ 
+ ALL_CLASSIFIED = FAIL_CLOSED_READS | FAIL_CLOSED_ACTIONS | ROUTINE_READS | UNRESOLVED
+@@ -204,4 +267,6 @@ def classify(method: str, path: str) -> str:
+         return "unresolved"
+     if key in OUTSIDE_P01E_ROUTERS:
+         return "outside_p01e"
++    if key in UNCOVERED_PLATFORM_ROUTES:
++        return "uncovered"
+     return "unclassified"
+diff --git a/backend/core/audit_route.py b/backend/core/audit_route.py
+index a013f6e..b45aaee 100644
+--- a/backend/core/audit_route.py
++++ b/backend/core/audit_route.py
+@@ -18,6 +18,17 @@ are exported by ``core.permissions`` so the match is exact, not a guess.
+ 
+ ``remember_user`` wraps a ``get_current_user`` dependency so the resolved
+ user is available on ``request.state.user`` to the denial row.
++
++P01-E2 (ADM-005 part 2, D-08a): the same route class is where the 45
++Founder-classified fail-closed reads get their **acknowledged access row**.
++Once the handler has produced a success response and before anything is sent,
++``admin.read.access`` (the route template, the path ids, the query keys; no
++values, no record content) is written with ``audit.record_required``; a store
++that does not acknowledge raises ``AuditUnavailable`` (503) and the response
++is discarded, so nothing is disclosed without its row. The three D-08a routine
++reads get the same row fail-open (``audit.record``), so a lost row counts in
++``audit.health`` without refusing static configuration. The four Assist reads
++keep their own in-handler required row (P01-E) and are not written twice.
+ """
+ from __future__ import annotations
+ 
+@@ -27,8 +38,32 @@ from fastapi import Depends, HTTPException, Request, Response
+ from fastapi.routing import APIRoute
+ 
+ from core import audit
++from core import audit_policy
+ from core.permissions import PLATFORM_DENIAL_MESSAGE_PREFIXES
+ 
++ACCESS_ACTION = "admin.read.access"
++
++
++def _resource(path_params: dict) -> tuple:
++    """(resource_type, resource_id) from the first path id, e.g. user_id -> user."""
++    for name, value in path_params.items():
++        kind = name[:-3] if name.endswith("_id") else name.replace("_ref", "")
++        return kind, str(value)[:64]
++    return None, None
++
++
++async def _access_row(request: Request, template: str, *, required: bool) -> None:
++    user = getattr(request.state, "user", None)
++    params = {k: str(v)[:64] for k, v in (request.path_params or {}).items()}
++    resource_type, resource_id = _resource(params)
++    write = audit.record_required if required else audit.record
++    await write(
++        action=ACCESS_ACTION, user=user if isinstance(user, dict) else None, request=request,
++        resource_type=resource_type, resource_id=resource_id, outcome="success", status_code=200,
++        metadata={"route": f"{request.method.upper()} {template}", "params": params,
++                  "query_keys": sorted(request.query_params.keys()), "required": required},
++    )
++
+ 
+ def remember_user(get_current_user: Callable[..., Any]) -> Callable[..., Any]:
+     """Return a dependency that resolves the user and stores it on ``request.state``."""
+@@ -50,9 +85,11 @@ class AuditedRoute(APIRoute):
+     def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+         original = super().get_route_handler()
+ 
++        template = self.path
++
+         async def handler(request: Request) -> Response:
+             try:
+-                return await original(request)
++                response = await original(request)
+             except HTTPException as exc:
+                 if exc.status_code == 403 and not _is_platform_role_denial(exc.detail):
+                     user = getattr(request.state, "user", None)
+@@ -63,5 +100,12 @@ class AuditedRoute(APIRoute):
+                         request=request,
+                     )
+                 raise
++            key = (request.method.upper(), template)
++            if response.status_code < 400:
++                if key in audit_policy.GENERIC_ACCESS_ROWS:
++                    await _access_row(request, template, required=True)   # 503 here: nothing is sent
++                elif key in audit_policy._D08A_ROUTINE_READS:
++                    await _access_row(request, template, required=False)
++            return response
+ 
+         return handler
+diff --git a/backend/routes/admin.py b/backend/routes/admin.py
+index a354cad..4b3a963 100644
+--- a/backend/routes/admin.py
++++ b/backend/routes/admin.py
+@@ -95,7 +95,16 @@ def build_router(*, db, get_current_user, track, run_seed) -> APIRouter:
+         )
+         if not allowed:
+             raise HTTPException(status_code=code, detail=detail, headers=headers)
+-        return await run_seed(db)
++        # P01-E2 (D-08a): destructive maintenance, fail-closed: the intent row is
++        # acknowledged before the reset runs; the linked outcome follows it. The
++        # attempt row above stays (it also records refusals).
++        async with audit.required_action(
++            action="admin.seed", request=request, user=user,
++            resource_type="system", resource_id="seed", metadata={"is_production": is_production()},
++        ) as act:
++            act.effect_started()  # R-420-02: the reset writes before any acknowledgement can be lost
++            result = await run_seed(db)
++        return {**result, **act.summary()} if isinstance(result, dict) else result
+ 
+     @router.post("/admin/tenant-reset")
+     async def tenant_reset(body: TenantResetBody, request: Request,
+diff --git a/backend/routes/admin_billing_actions.py b/backend/routes/admin_billing_actions.py
+index 593e28a..409deff 100644
+--- a/backend/routes/admin_billing_actions.py
++++ b/backend/routes/admin_billing_actions.py
+@@ -796,21 +796,26 @@ def build_router(*, db, get_current_user) -> APIRouter:
+         resolved = await kyc.resolve_account_target(db, {"id": body.account_id})
+         if not resolved:
+             raise HTTPException(404, "No provider, trainer, practice or barn carries that Connected Account")
+-        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+-        try:
+-            listing = client.v1.payouts.list(params={"limit": body.limit}, options={"stripe_account": body.account_id})
+-        except stripe.StripeError as exc:
+-            logger.warning("payout backfill refused by Stripe: %s", type(exc).__name__)
+-            raise HTTPException(502, "Stripe refused the payout read. Check that the platform key holds Payouts read; nothing was recorded.")
+-        recorded = await payouts.record_listed_payouts(db, body.account_id, payouts.payouts_from_listing(listing), request=request)
+-        target, owner, _ = resolved
+-        await audit.record(
++        # P01-E2 (D-08a): financial reconciliation, fail-closed: intent before the
++        # provider read; a Stripe refusal is a refused outcome (no effect yet); the
++        # local payout records are the effect; the linked outcome carries the count.
++        async with audit.required_action(
+             action="admin.billing.payouts_backfilled", user=user, request=request,
+             resource_type="stripe_connect_account", resource_id=body.account_id,
+-            metadata={"owner_kind": target["kind"], "owner_id": owner.get("id"), "count": len(recorded)},
+-        )
++            metadata={"limit": body.limit},
++        ) as act:
++            client = stripe_client(os.environ.get("STRIPE_API_KEY"))
++            try:
++                listing = client.v1.payouts.list(params={"limit": body.limit}, options={"stripe_account": body.account_id})
++            except stripe.StripeError as exc:
++                logger.warning("payout backfill refused by Stripe: %s", type(exc).__name__)
++                raise HTTPException(502, "Stripe refused the payout read. Check that the platform key holds Payouts read; nothing was recorded.")
++            act.effect_started()  # R-420-02: the local write is inside the effect boundary
++            recorded = await payouts.record_listed_payouts(db, body.account_id, payouts.payouts_from_listing(listing), request=request)
++            target, owner, _ = resolved
++            act.note(**{"owner_kind": target["kind"], "owner_id": owner.get("id"), "count": len(recorded)})
+         return {"account_id": body.account_id, "owner_kind": target["kind"], "owner_id": owner.get("id"),
+-                "count": len(recorded), "payouts": recorded}
++                "count": len(recorded), "payouts": recorded, **act.summary()}
+ 
+     @router.post("/admin/billing/resync")
+     async def resync_object(body: ResyncBody, request: Request, user=Depends(get_current_user)):
+@@ -827,13 +832,22 @@ def build_router(*, db, get_current_user) -> APIRouter:
+         stripe_id = (body.stripe_id or "").strip()
+         if kind == "subscription":
+             _refuse_store_managed(await _load_subscription(stripe_id), "resync")
+-        result = await resync_from_stripe(db, kind, stripe_id)
+-        entry = await _log_action(
+-            db, action="resync", user=user, request=request,
+-            subscription_id=result.get("subscription_id") or (stripe_id if kind == "subscription" else ""),
+-            metadata={"reason": f"operator resync of {kind} from Stripe", "kind": kind, "result": result},
+-        )
+-        return {"ok": True, "object": result, "action": entry}
++        # P01-E2 (D-08a): financial reconciliation, fail-closed: the intent row is
++        # acknowledged before the provider read and the local rewrite; the ledger
++        # row carries the action id and the audit row is the linked outcome.
++        async with audit.required_action(
++            action="admin.billing.resync", user=user, request=request,
++            resource_type=kind, resource_id=stripe_id, metadata={"kind": kind},
++        ) as act:
++            act.effect_started()  # R-420-02: the local write is inside the effect boundary
++            result = await resync_from_stripe(db, kind, stripe_id)
++            entry = await _log_action(
++                db, action="resync", user=user, request=request,
++                subscription_id=result.get("subscription_id") or (stripe_id if kind == "subscription" else ""),
++                metadata={"reason": f"operator resync of {kind} from Stripe", "kind": kind, "result": result},
++                audit_handle=act,
++            )
++        return {"ok": True, "object": result, "action": entry, **act.summary()}
+ 
+     @router.post("/admin/billing/webhook-events/{admin_ref}/note")
+     async def note_webhook_event(admin_ref: str, body: WebhookEventNoteBody, request: Request,
+@@ -848,19 +862,22 @@ def build_router(*, db, get_current_user) -> APIRouter:
+         if not note or len(note) > 500:
+             raise HTTPException(422, "A note is 1 to 500 characters.")
+         oid = _resolve_admin_ref("ae", admin_ref)
+-        now = _now_iso()
+-        res = await db.billing_events.update_one(
+-            {"_id": oid},
+-            {"$set": {"operator_note": note, "operator_note_at": now, "operator_note_by": user.get("id")}},
+-        )
+-        if not getattr(res, "matched_count", 0):
+-            raise HTTPException(404, "Not found.")
+-        await audit.record(
++        # P01-E2 (D-08a): an administrative mutation, fail-closed; the note body
++        # stays out of the audit row (presence and length only), like support notes.
++        async with audit.required_action(
+             action="admin.billing.webhook_event_note", user=user, request=request,
+-            resource_type="billing_event", resource_id=admin_ref, outcome="success", status_code=200,
+-            metadata={"note": note},
+-        )
+-        return {"ok": True, "admin_ref": admin_ref, "operator_note": note, "operator_note_at": now}
++            resource_type="billing_event", resource_id=admin_ref, metadata={"note_present": True, "note_length": len(note)},
++        ) as act:
++            act.effect_started()  # R-420-02: the local write is inside the effect boundary
++            now = _now_iso()
++            res = await db.billing_events.update_one(
++                {"_id": oid},
++                {"$set": {"operator_note": note, "operator_note_at": now, "operator_note_by": user.get("id")}},
++            )
++            if not getattr(res, "matched_count", 0):
++                raise HTTPException(404, "Not found.")
++            act.note(note_present=True, note_length=len(note))
++        return {"ok": True, "admin_ref": admin_ref, "operator_note": note, "operator_note_at": now, **act.summary()}
+ 
+     @router.post("/admin/billing/subscriptions/{subscription_id}/resync")
+     async def resync_subscription(subscription_id: str, request: Request,
+@@ -874,12 +891,19 @@ def build_router(*, db, get_current_user) -> APIRouter:
+         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
+         _refuse_store_managed(await _load_subscription(subscription_id), "resync")
+         from routes.subscriptions_webhook_handlers import resync_subscription_from_stripe
+-        result = await resync_subscription_from_stripe(db, subscription_id)
+-        entry = await _log_action(
+-            db, action="resync", user=user, request=request, subscription_id=subscription_id,
+-            metadata={"reason": "operator resync from Stripe", "result": result},
+-        )
+-        return {"ok": True, "subscription": result, "action": entry}
++        # P01-E2 (D-08a): financial reconciliation, fail-closed (see resync_object).
++        async with audit.required_action(
++            action="admin.billing.resync", user=user, request=request,
++            resource_type="subscription", resource_id=subscription_id, metadata={"kind": "subscription"},
++        ) as act:
++            act.effect_started()  # R-420-02: the local write is inside the effect boundary
++            result = await resync_subscription_from_stripe(db, subscription_id)
++            entry = await _log_action(
++                db, action="resync", user=user, request=request, subscription_id=subscription_id,
++                metadata={"reason": "operator resync from Stripe", "result": result},
++                audit_handle=act,
++            )
++        return {"ok": True, "subscription": result, "action": entry, **act.summary()}
+ 
+     @router.post("/admin/billing/subscriptions/{subscription_id}/refund")
+     async def refund_subscription(subscription_id: str, body: RefundBody,
+@@ -1391,63 +1415,64 @@ def build_router(*, db, get_current_user) -> APIRouter:
+                 and target.get("provider_billing_fee_bps_override") == override_bps):
+             return {"ok": True, "noop": True, "previous": previous, "current": previous}
+ 
+-        now = _now_iso()
+-        await getattr(db, collection).update_one(
+-            {"id": target_id},
+-            {"$set": {
++        # P01-E2 (D-08a): a financial-policy change, fail-closed: the intent row is
++        # acknowledged before the assignment is written; admin.billing.fee_tier.assign
++        # is the linked outcome; the ledger row follows inside the effect boundary.
++        async with audit.required_action(
++            action="admin.billing.fee_tier.assign", user=user, request=request,
++            resource_type="provider_fee_tier", resource_id=target_id,
++            metadata={"new_fee_tier": tier, "new_override_bps": override_bps, "reason": body.reason,
++                      **({"practice_id": ledger_ident["practice_id"]} if ledger_ident.get("practice_id") else {})},
++        ) as act:
++            act.effect_started()  # R-420-02: the local write is inside the effect boundary
++            now = _now_iso()
++            await getattr(db, collection).update_one(
++                {"id": target_id},
++                {"$set": {
++                    "provider_billing_tier": tier,
++                    # Always written, so a non-enterprise assignment CLEARS a
++                    # stale negotiated override rather than leaving it to win
++                    # silently in effective_fee_bps.
++                    "provider_billing_fee_bps_override": override_bps,
++                    "provider_billing_tier_updated_at": now,
++                    "provider_billing_tier_updated_by": user.get("id"),
++                    "provider_billing_tier_reason": body.reason,
++                }},
++            )
++            current = _assignment_view({
++                **target,
+                 "provider_billing_tier": tier,
+-                # Always written, so a non-enterprise assignment CLEARS a
+-                # stale negotiated override rather than leaving it to win
+-                # silently in effective_fee_bps.
+                 "provider_billing_fee_bps_override": override_bps,
+                 "provider_billing_tier_updated_at": now,
+                 "provider_billing_tier_updated_by": user.get("id"),
+                 "provider_billing_tier_reason": body.reason,
+-            }},
+-        )
+-        current = _assignment_view({
+-            **target,
+-            "provider_billing_tier": tier,
+-            "provider_billing_fee_bps_override": override_bps,
+-            "provider_billing_tier_updated_at": now,
+-            "provider_billing_tier_updated_by": user.get("id"),
+-            "provider_billing_tier_reason": body.reason,
+-        })
+-
+-        entry = {
+-            "id": f"billing_action_{uuid.uuid4().hex[:12]}",
+-            "action": "fee_tier.assign",
+-            "tier": "platform",
+-            **ledger_ident,
+-            "previous_fee_tier": previous["tier"] if previous["assigned"] else None,
+-            "previous_override_bps": previous["override_bps"],
+-            "new_fee_tier": tier,
+-            "new_override_bps": override_bps,
+-            "effective_bps": current["effective_bps"],
+-            "reason": body.reason,
+-            "performed_by": user.get("id"),
+-            "performed_by_platform_role": user.get("platform_role"),
+-            "created_at": now,
+-        }
+-        await db.billing_actions.insert_one(entry)
+-        await audit.record(
+-            action="admin.billing.fee_tier.assign",
+-            user=user,
+-            request=request,
+-            resource_type="provider_fee_tier",
+-            resource_id=target_id,
+-            outcome="success",
+-            status_code=200,
+-            metadata={
+-                "previous_fee_tier": entry["previous_fee_tier"],
++            })
++
++            entry = {
++                "id": f"billing_action_{uuid.uuid4().hex[:12]}",
++                "action": "fee_tier.assign",
++                "tier": "platform",
++                **ledger_ident,
++                "previous_fee_tier": previous["tier"] if previous["assigned"] else None,
++                "previous_override_bps": previous["override_bps"],
+                 "new_fee_tier": tier,
+                 "new_override_bps": override_bps,
+                 "effective_bps": current["effective_bps"],
+                 "reason": body.reason,
+-                **({"practice_id": ledger_ident["practice_id"]} if ledger_ident.get("practice_id") else {}),
+-            },
+-        )
+-        return {"ok": True, "previous": previous, "current": current, "action": entry}
++                "performed_by": user.get("id"),
++                "performed_by_platform_role": user.get("platform_role"),
++                "created_at": now,
++            }
++            await db.billing_actions.insert_one(dict(entry))  # F-P01E2-3: Motor adds _id to the dict it is given
++            act.note(**{
++                    "previous_fee_tier": entry["previous_fee_tier"],
++                    "new_fee_tier": tier,
++                    "new_override_bps": override_bps,
++                    "effective_bps": current["effective_bps"],
++                    "reason": body.reason,
++                    **({"practice_id": ledger_ident["practice_id"]} if ledger_ident.get("practice_id") else {}),
++                })
++        return {"ok": True, "previous": previous, "current": current, "action": entry, **act.summary()}
+ 
+     @router.put("/admin/billing/providers/{user_id}/fee-tier")
+     async def assign_provider_fee_tier(user_id: str, body: FeeTierBody,
+@@ -1641,37 +1666,40 @@ def build_router(*, db, get_current_user) -> APIRouter:
+         _require_platform_billing_authority(user)
+         target = await _load_kyc_target(kind, account_id)
+         row = target["row"]
+-        now = _now_iso()
+-        status = target["view"]["status"]
+-        review = {
+-            "id": f"kyc_review_{uuid.uuid4().hex[:12]}",
+-            **target["review_ident"],
+-            "outcome": body.outcome, "note": body.note,
+-            "status_at_review": status,
+-            "reviewed_by": user.get("id"), "reviewed_by_platform_role": user.get("platform_role"),
+-            "created_at": now,
+-        }
+-        await db.provider_kyc_reviews.insert_one(review)
+-        entry = {
+-            "id": f"billing_action_{uuid.uuid4().hex[:12]}",
+-            "action": "kyc.review", "tier": "platform",
+-            **target["ledger"],
+-            "outcome": body.outcome, "status_at_review": status, "review_id": review["id"],
+-            "reason": body.note,
+-            "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
+-            "created_at": now,
+-        }
+-        await db.billing_actions.insert_one(entry)
+-        await db[target["collection"]].update_one(
+-            {"id": account_id}, {"$set": {"payout_eligibility.last_admin_action_id": entry["id"]}})
+-        await audit.record(
++        # P01-E2 (D-08a): an administrative mutation, fail-closed (intent before the
++        # review and ledger rows; admin.billing.kyc.review the linked outcome).
++        async with audit.required_action(
+             action="admin.billing.kyc.review", user=user, request=request,
+             resource_type="stripe_connect_account", resource_id=row.get("stripe_connect_account_id") or account_id,
+-            outcome="success", status_code=200,
+-            metadata={**target["audit_ident"], "kind": kind, "outcome": body.outcome, "status_at_review": status,
+-                      "review_id": review["id"]},
+-        )
+-        return {"ok": True, "review": review, "action": entry}
++            metadata={**target["audit_ident"], "kind": kind, "outcome": body.outcome},
++        ) as act:
++            now = _now_iso()
++            status = target["view"]["status"]
++            review = {
++                "id": f"kyc_review_{uuid.uuid4().hex[:12]}",
++                **target["review_ident"],
++                "outcome": body.outcome, "note": body.note,
++                "status_at_review": status,
++                "reviewed_by": user.get("id"), "reviewed_by_platform_role": user.get("platform_role"),
++                "created_at": now,
++            }
++            act.effect_started()  # R-420-02: the local write is inside the effect boundary
++            await db.provider_kyc_reviews.insert_one(dict(review))  # F-P01E2-3: Motor adds _id to the dict it is given
++            entry = {
++                "id": f"billing_action_{uuid.uuid4().hex[:12]}",
++                "action": "kyc.review", "tier": "platform",
++                **target["ledger"],
++                "outcome": body.outcome, "status_at_review": status, "review_id": review["id"],
++                "reason": body.note,
++                "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
++                "created_at": now,
++            }
++            await db.billing_actions.insert_one(dict(entry))  # F-P01E2-3: Motor adds _id to the dict it is given
++            await db[target["collection"]].update_one(
++                {"id": account_id}, {"$set": {"payout_eligibility.last_admin_action_id": entry["id"]}})
++            act.note(**{**target["audit_ident"], "kind": kind, "outcome": body.outcome, "status_at_review": status,
++                          "review_id": review["id"]})
++        return {"ok": True, "review": review, "action": entry, **act.summary()}
+ 
+     @router.post("/admin/billing/kyc/accounts/{kind}/{account_id}/override")
+     async def override_kyc_account(kind: str, account_id: str, body: KycOverrideBody, request: Request,
+@@ -1704,28 +1732,32 @@ def build_router(*, db, get_current_user) -> APIRouter:
+             if before != kyc.ADMIN_HOLD:
+                 return {"ok": True, "noop": True, "status": before}
+             updated = kyc.lift_hold(elig, reason=body.reason, actor_id=user.get("id"), action_id=action_id, now=now_dt)
+-        await db[target["collection"]].update_one({"id": account_id}, {"$set": {"payout_eligibility": updated}})
+-        after = kyc.effective_status(updated, now_dt)
+-        entry = {
+-            "id": action_id,
+-            "action": f"kyc.override.{body.action}", "tier": "platform",
+-            **target["ledger"],
+-            "previous_status": before, "new_status": after, "stripe_status": updated.get("stripe_status"),
+-            "expires_at": expires_at, "reason": body.reason,
+-            "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
+-            "created_at": kyc.iso(now_dt),
+-        }
+-        await db.billing_actions.insert_one(entry)
+-        await audit.record(
++        # P01-E2 (D-08a): an eligibility override (critical under D-02 / D-05),
++        # fail-closed: intent before the eligibility write; the linked outcome follows.
++        async with audit.required_action(
+             action=f"admin.billing.kyc.override.{body.action}", user=user, request=request,
+             resource_type="stripe_connect_account", resource_id=row.get("stripe_connect_account_id"),
+-            outcome="success", status_code=200,
+-            metadata={**target["audit_ident"], "kind": kind, "previous_status": before, "new_status": after,
+-                      "stripe_status": updated.get("stripe_status"), "expires_at": expires_at,
++            metadata={**target["audit_ident"], "kind": kind, "previous_status": before, "expires_at": expires_at,
+                       "reason": body.reason},
+-        )
++        ) as act:
++            act.effect_started()  # R-420-02: the local write is inside the effect boundary
++            await db[target["collection"]].update_one({"id": account_id}, {"$set": {"payout_eligibility": updated}})
++            after = kyc.effective_status(updated, now_dt)
++            entry = {
++                "id": action_id,
++                "action": f"kyc.override.{body.action}", "tier": "platform",
++                **target["ledger"],
++                "previous_status": before, "new_status": after, "stripe_status": updated.get("stripe_status"),
++                "expires_at": expires_at, "reason": body.reason,
++                "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
++                "created_at": kyc.iso(now_dt),
++            }
++            await db.billing_actions.insert_one(dict(entry))  # F-P01E2-3: Motor adds _id to the dict it is given
++            act.note(**{**target["audit_ident"], "kind": kind, "previous_status": before, "new_status": after,
++                          "stripe_status": updated.get("stripe_status"), "expires_at": expires_at,
++                          "reason": body.reason})
+         return {"ok": True, "previous_status": before, "status": after, "action": entry,
+-                "eligibility": target["eligibility_view"]({**row, "payout_eligibility": updated}, now=now_dt)}
++                "eligibility": target["eligibility_view"]({**row, "payout_eligibility": updated}, now=now_dt), **act.summary()}
+ 
+     @router.post("/admin/billing/kyc/reminders/run")
+     async def run_kyc_reminders(request: Request, user=Depends(get_current_user)):
+@@ -1843,65 +1875,66 @@ def build_router(*, db, get_current_user) -> APIRouter:
+         if same_terms and previous_view["effective"]["pending"] is None and body.effective_from is None:
+             return {"ok": True, "noop": True, "previous": previous_view, "current": previous_view}
+ 
+-        now = _now_iso()
+-        new_policy = {
+-            **assignment,
+-            "reason": body.reason,
+-            "set_at": now,
+-            "set_by": user.get("id"),
+-            "set_by_platform_role": user.get("platform_role"),
+-        }
+-        history_entry = {
+-            "previous": stored or None,
+-            "new": new_policy,
+-            "changed_at": now,
+-            "changed_by": user.get("id"),
+-        }
+-        await db.barns.update_one(
+-            {"id": barn_id},
+-            {"$set": {barn_fee.POLICY_FIELD: new_policy},
+-             "$push": {barn_fee.HISTORY_FIELD: history_entry}},
+-        )
+-        current_view = _barn_fee_view({
+-            **barn,
+-            barn_fee.POLICY_FIELD: new_policy,
+-            barn_fee.HISTORY_FIELD: list(barn.get(barn_fee.HISTORY_FIELD) or []) + [history_entry],
+-        })
+-
+-        entry = {
+-            "id": f"billing_action_{uuid.uuid4().hex[:12]}",
+-            "action": "barn_platform_fee.assign",
+-            "tier": "platform",
+-            "barn_id": barn_id,
+-            "previous_policy": stored or None,
+-            "new_policy": new_policy,
+-            "effective_bps": current_view["effective"]["bps"],
+-            "effective_cap_cents": current_view["effective"]["cap_cents"],
+-            "effective_mode": current_view["effective"]["mode"],
+-            "scheduled": current_view["effective"]["pending"] is not None,
+-            "reason": body.reason,
+-            "performed_by": user.get("id"),
+-            "performed_by_platform_role": user.get("platform_role"),
+-            "created_at": now,
+-        }
+-        await db.billing_actions.insert_one(entry)
+-        await audit.record(
+-            action="admin.billing.barn_platform_fee.assign",
+-            user=user,
+-            request=request,
+-            resource_type="barn_platform_fee",
+-            resource_id=barn_id,
+-            outcome="success",
+-            status_code=200,
+-            metadata={
+-                "previous_mode": stored_mode if stored else None,
+-                "new_mode": assignment["mode"],
+-                "new_bps": assignment["bps"],
+-                "new_cap_cents": assignment["cap_cents"],
+-                "effective_from": assignment["effective_from"],
++        # P01-E2 (D-08a): a financial-policy change, fail-closed (intent before the
++        # policy write; admin.billing.barn_platform_fee.assign the linked outcome).
++        async with audit.required_action(
++            action="admin.billing.barn_platform_fee.assign", user=user, request=request,
++            resource_type="barn_platform_fee", resource_id=barn_id,
++            metadata={"new_mode": assignment["mode"], "new_bps": assignment["bps"],
++                      "new_cap_cents": assignment["cap_cents"], "effective_from": assignment["effective_from"],
++                      "reason": body.reason},
++        ) as act:
++            now = _now_iso()
++            new_policy = {
++                **assignment,
+                 "reason": body.reason,
+-            },
+-        )
+-        return {"ok": True, "previous": previous_view, "current": current_view, "action": entry}
++                "set_at": now,
++                "set_by": user.get("id"),
++                "set_by_platform_role": user.get("platform_role"),
++            }
++            history_entry = {
++                "previous": stored or None,
++                "new": new_policy,
++                "changed_at": now,
++                "changed_by": user.get("id"),
++            }
++            act.effect_started()  # R-420-02: the local write is inside the effect boundary
++            await db.barns.update_one(
++                {"id": barn_id},
++                {"$set": {barn_fee.POLICY_FIELD: new_policy},
++                 "$push": {barn_fee.HISTORY_FIELD: history_entry}},
++            )
++            current_view = _barn_fee_view({
++                **barn,
++                barn_fee.POLICY_FIELD: new_policy,
++                barn_fee.HISTORY_FIELD: list(barn.get(barn_fee.HISTORY_FIELD) or []) + [history_entry],
++            })
++
++            entry = {
++                "id": f"billing_action_{uuid.uuid4().hex[:12]}",
++                "action": "barn_platform_fee.assign",
++                "tier": "platform",
++                "barn_id": barn_id,
++                "previous_policy": stored or None,
++                "new_policy": new_policy,
++                "effective_bps": current_view["effective"]["bps"],
++                "effective_cap_cents": current_view["effective"]["cap_cents"],
++                "effective_mode": current_view["effective"]["mode"],
++                "scheduled": current_view["effective"]["pending"] is not None,
++                "reason": body.reason,
++                "performed_by": user.get("id"),
++                "performed_by_platform_role": user.get("platform_role"),
++                "created_at": now,
++            }
++            await db.billing_actions.insert_one(dict(entry))  # F-P01E2-3: Motor adds _id to the dict it is given
++            act.note(**{
++                    "previous_mode": stored_mode if stored else None,
++                    "new_mode": assignment["mode"],
++                    "new_bps": assignment["bps"],
++                    "new_cap_cents": assignment["cap_cents"],
++                    "effective_from": assignment["effective_from"],
++                    "reason": body.reason,
++                })
++        return {"ok": True, "previous": previous_view, "current": current_view, "action": entry, **act.summary()}
+ 
+     return router
+diff --git a/backend/routes/admin_portal/facilities.py b/backend/routes/admin_portal/facilities.py
+index ce55e79..0a1c575 100644
+--- a/backend/routes/admin_portal/facilities.py
++++ b/backend/routes/admin_portal/facilities.py
+@@ -427,26 +427,25 @@ def register(router, ctx) -> None:
+             raise HTTPException(404, "Facility not found.")
+ 
+         updates["updated_at"] = datetime.now(timezone.utc).isoformat()
+-        await db.barns.update_one({"id": barn_id}, {"$set": updates})
+-
+-        # Audit — record CHANGED FIELDS ONLY (founder decision 9).
+-        await audit.record(
+-            action="admin.facility.updated",
+-            user=user, request=request,
+-            resource_type="facility", resource_id=barn_id,
+-            outcome="success", status_code=200,
+-            metadata={
+-                "barn_id": barn_id,
+-                "changed_fields": sorted(k for k in updates if k != "updated_at"),
+-                "actor_role": platform_role(user),
+-            },
+-        )
++        # P01-E2 (D-08a): an administrative mutation, fail-closed. The intent row
++        # is acknowledged before the write; admin.facility.updated is the linked
++        # outcome and records CHANGED FIELDS ONLY (founder decision 9), never
++        # before / after values. The editor alias returns the same receipt.
++        facts = {"barn_id": barn_id, "changed_fields": sorted(k for k in updates if k != "updated_at"),
++                 "actor_role": platform_role(user)}
++        async with audit.required_action(
++            action="admin.facility.updated", user=user, request=request,
++            resource_type="facility", resource_id=barn_id, metadata=facts,
++        ) as act:
++            act.effect_started()  # R-420-02: the write may commit before an acknowledgement is lost
++            await db.barns.update_one({"id": barn_id}, {"$set": updates})
++            act.note(**facts)
+ 
+         # Return the freshly-projected safe view (no Stripe IDs).
+         refreshed = await db.barns.find_one(
+             {"id": barn_id}, _BARN_SAFE_FIELDS,
+         )
+-        return {"barn": _strip_barn_response(refreshed)}
++        return {"barn": _strip_barn_response(refreshed), **act.summary()}
+ 
+     @router.post("/admin/portal/facilities/{barn_id}/disable")
+     async def disable_facility(barn_id: str, request: Request,
+@@ -542,27 +541,26 @@ def register(router, ctx) -> None:
+             raise HTTPException(409, "Facility is not disabled.")
+ 
+         now_iso = datetime.now(timezone.utc).isoformat()
+-        await db.barns.update_one(
+-            {"id": barn_id},
+-            {"$set": {
+-                "status": "active",
+-                "reenabled_at": now_iso,
+-                "reenabled_by": user.get("id"),
+-                "disabled_reason": "",
+-                "disabled_reason_details": "",
+-                "updated_at": now_iso,
+-            }},
+-        )
+-
+-        await audit.record(
+-            action="admin.facility.reenabled",
+-            user=user, request=request,
+-            resource_type="facility", resource_id=barn_id,
+-            outcome="success", status_code=200,
+-            metadata={
+-                "barn_id": barn_id,
+-                "actor_role": platform_role(user),
+-            },
+-        )
+-        return {"ok": True, "barn_id": barn_id, "status": "active"}
++        # P01-E2 (D-08a): an access change (critical under D-02 / D-05), fail-closed:
++        # intent before the write, admin.facility.reenabled the linked outcome.
++        facts = {"barn_id": barn_id, "actor_role": platform_role(user)}
++        async with audit.required_action(
++            action="admin.facility.reenabled", user=user, request=request,
++            resource_type="facility", resource_id=barn_id, metadata=facts,
++        ) as act:
++            act.effect_started()  # R-420-02: the write may commit before an acknowledgement is lost
++            await db.barns.update_one(
++                {"id": barn_id},
++                {"$set": {
++                    "status": "active",
++                    "reenabled_at": now_iso,
++                    "reenabled_by": user.get("id"),
++                    "disabled_reason": "",
++                    "disabled_reason_details": "",
++                    "updated_at": now_iso,
++                }},
++            )
++            after = await db.barns.find_one({"id": barn_id}, {"_id": 0, "status": 1})
++            act.note(**facts, after_status=(after or {}).get("status"))
++        return {"ok": True, "barn_id": barn_id, "status": "active", **act.summary()}
+ 
+diff --git a/backend/routes/admin_portal/support.py b/backend/routes/admin_portal/support.py
+index b99374c..a9bb822 100644
+--- a/backend/routes/admin_portal/support.py
++++ b/backend/routes/admin_portal/support.py
+@@ -225,15 +225,17 @@ def register(router, ctx) -> None:
+         update: Dict[str, Any] = {"status": body.status, "updated_at": now_iso}
+         if body.status == "resolved":
+             update["resolved_at"] = now_iso
+-        await db.support_tickets.update_one({"_id": oid}, {"$set": update})
+-        await audit.record(
+-            action="admin.portal.support.status_change",
+-            user=user, request=request,
+-            resource_type="support_ticket", resource_id=ticket["id"],
+-            outcome="success", status_code=200,
+-            metadata={"before": before, "after": body.status},
+-        )
+-        return {"ok": True, "status": body.status}
++        # P01-E2 (D-08a): administrative mutation, fail-closed (intent, then the
++        # linked admin.portal.support.status_change outcome).
++        facts = {"before": before, "after": body.status}
++        async with audit.required_action(
++            action="admin.portal.support.status_change", user=user, request=request,
++            resource_type="support_ticket", resource_id=ticket["id"], metadata=facts,
++        ) as act:
++            act.effect_started()  # R-420-02
++            await db.support_tickets.update_one({"_id": oid}, {"$set": update})
++            act.note(**facts)
++        return {"ok": True, "status": body.status, **act.summary()}
+ 
+     @router.post("/admin/portal/support/{ticket_ref}/assign")
+     async def support_assign(ticket_ref: str, body: _SupportAssignBody,
+@@ -265,23 +267,23 @@ def register(router, ctx) -> None:
+                     400, "Assignee must be a support-capable platform admin.",
+                 )
+             assignee_email = assignee.get("email")
+-        await db.support_tickets.update_one(
+-            {"_id": oid},
+-            {"$set": {
+-                "assignee_user_id": body.assignee_user_id,
+-                "assignee_email": assignee_email,
+-                "updated_at": datetime.now(timezone.utc).isoformat(),
+-            }},
+-        )
+-        await audit.record(
+-            action="admin.portal.support.assign",
+-            user=user, request=request,
+-            resource_type="support_ticket", resource_id=ticket["id"],
+-            outcome="success", status_code=200,
+-            metadata={"before_user_id": before,
+-                      "after_user_id": body.assignee_user_id},
+-        )
+-        return {"ok": True, "assignee_user_id": body.assignee_user_id}
++        # P01-E2 (D-08a): administrative mutation, fail-closed.
++        facts = {"before_user_id": before, "after_user_id": body.assignee_user_id}
++        async with audit.required_action(
++            action="admin.portal.support.assign", user=user, request=request,
++            resource_type="support_ticket", resource_id=ticket["id"], metadata=facts,
++        ) as act:
++            act.effect_started()  # R-420-02
++            await db.support_tickets.update_one(
++                {"_id": oid},
++                {"$set": {
++                    "assignee_user_id": body.assignee_user_id,
++                    "assignee_email": assignee_email,
++                    "updated_at": datetime.now(timezone.utc).isoformat(),
++                }},
++            )
++            act.note(**facts)
++        return {"ok": True, "assignee_user_id": body.assignee_user_id, **act.summary()}
+ 
+     @router.post("/admin/portal/support/{ticket_ref}/notes")
+     async def support_add_note(ticket_ref: str, body: _SupportNoteBody,
+@@ -300,18 +302,19 @@ def register(router, ctx) -> None:
+             "ts": datetime.now(timezone.utc).isoformat(),
+             "body": body.body,
+         }
+-        await db.support_tickets.update_one(
+-            {"_id": oid},
+-            {"$push": {"internal_notes": note},
+-             "$set": {"updated_at": note["ts"]}},
+-        )
+-        # CRITICAL: note body MUST NEVER reach audit metadata. Only
+-        # `note_present: true` is logged (founder-locked guardrail).
+-        await audit.record(
+-            action="admin.portal.support.add_note",
+-            user=user, request=request,
+-            resource_type="support_ticket", resource_id=ticket["id"],
+-            outcome="success", status_code=200,
+-            metadata={"note_present": True},
+-        )
+-        return {"ok": True, "note_id": note["id"]}
++        # P01-E2 (D-08a): administrative mutation, fail-closed. CRITICAL: the note
++        # body MUST NEVER reach audit metadata; the intent and the linked
++        # admin.portal.support.add_note outcome carry `note_present` only
++        # (founder-locked guardrail).
++        async with audit.required_action(
++            action="admin.portal.support.add_note", user=user, request=request,
++            resource_type="support_ticket", resource_id=ticket["id"], metadata={"note_present": True},
++        ) as act:
++            act.effect_started()  # R-420-02
++            await db.support_tickets.update_one(
++                {"_id": oid},
++                {"$push": {"internal_notes": note},
++                 "$set": {"updated_at": note["ts"]}},
++            )
++            act.note(note_present=True)
++        return {"ok": True, "note_id": note["id"], **act.summary()}
+diff --git a/backend/routes/admin_portal/users.py b/backend/routes/admin_portal/users.py
+index 320d98a..808ac2c 100644
+--- a/backend/routes/admin_portal/users.py
++++ b/backend/routes/admin_portal/users.py
+@@ -417,6 +417,7 @@ def register(router, ctx) -> None:
+             user_id=user_id, action="approve", actor=user, request=request,
+             set_doc=set_doc,
+             noop_when={"role_status": "active"},
++            required=True,  # P01-E2 (D-08a): access change, fail-closed
+         )
+ 
+     @router.post("/admin/portal/users/{user_id}/reject")
+@@ -434,6 +435,7 @@ def register(router, ctx) -> None:
+             user_id=user_id, action="reject", actor=user, request=request,
+             set_doc=set_doc, note=note,
+             noop_when={"role_status": "rejected"},
++            required=True,  # P01-E2 (D-08a): access change, fail-closed
+         )
+ 
+     @router.post("/admin/portal/users/{user_id}/request-info")
+@@ -449,6 +451,7 @@ def register(router, ctx) -> None:
+         return await _apply_user_mutation(
+             user_id=user_id, action="request-info", actor=user, request=request,
+             set_doc=set_doc, note=note,
++            required=True,  # P01-E2 (D-08a): administrative mutation, fail-closed
+         )
+ 
+     @router.post("/admin/portal/users/{user_id}/suspend")
+@@ -497,5 +500,6 @@ def register(router, ctx) -> None:
+             user_id=user_id, action="reactivate", actor=user, request=request,
+             set_doc=set_doc,
+             noop_when={"account_status": "active"},
++            required=True,  # P01-E2 (D-08a): access change, fail-closed
+         )
+ 
+diff --git a/backend/routes/retention.py b/backend/routes/retention.py
+index 21fab7c..886f489 100644
+--- a/backend/routes/retention.py
++++ b/backend/routes/retention.py
+@@ -107,12 +107,26 @@ def build_router(*, db, get_current_user) -> APIRouter:
+         return await inventory(db, limit=limit, after=after)
+ 
+     @router.post("/recovery/rewrap")
+-    async def recovery_rewrap(body: RecoveryRunIn, user=Depends(get_current_user)):
++    async def recovery_rewrap(body: RecoveryRunIn, request: Request, user=Depends(get_current_user)):
+         require_platform_role(user, "super_admin")
+         if body.apply:
+             privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): an apply run rewraps keys; a dry run does not
+         from core.recovery_disposition import rewrap_batch
+-        return await rewrap_batch(db, apply=body.apply, limit=body.limit or 500, after=body.after)
++        if not body.apply:
++            return await rewrap_batch(db, apply=False, limit=body.limit or 500, after=body.after)
++        # P01-E2 (D-08a): cryptographic custody, fail-closed on apply: the intent row
++        # is acknowledged before any key is rewrapped; the linked outcome carries the
++        # content-free counts the batch returns. A dry run has no apply authority
++        # and writes nothing, so it leaves no intent.
++        async with audit.required_action(
++            action="admin.retention.recovery.rewrap", user=user, request=request,
++            resource_type="private_input_recovery", resource_id="rewrap_batch",
++            metadata={"limit": body.limit or 500, "after": body.after},
++        ) as act:
++            act.effect_started()  # R-420-02: a rewrap may commit before an acknowledgement is lost
++            result = await rewrap_batch(db, apply=True, limit=body.limit or 500, after=body.after)
++            act.note(**{k: v for k, v in (result or {}).items() if isinstance(v, (int, bool, str)) and k != "after"})
++        return {**result, **act.summary()} if isinstance(result, dict) else result
+ 
+     @router.get("/legal-holds")
+     async def list_holds(status: Optional[str] = None, user=Depends(get_current_user)):
+diff --git a/backend/tests/test_admin_audit_durability_p01e.py b/backend/tests/test_admin_audit_durability_p01e.py
+index e596c13..1611482 100644
+--- a/backend/tests/test_admin_audit_durability_p01e.py
++++ b/backend/tests/test_admin_audit_durability_p01e.py
+@@ -523,12 +523,16 @@ def test_ad19_the_classification_is_disjoint_and_names_real_routes():
+     assert len(editor) == 26 and editor <= policy.ALL_CLASSIFIED  # an editor URL does not evade the inventory
+     assert policy.classify("POST", "/api/editor-commands/admin_user_action_editor/suspend") == "fail_closed_action:critical"
+     assert policy.classify("POST", "/api/editor-commands/admin_facility_status_editor/disable") == "fail_closed_action:critical"
+-    assert policy.classify("GET", "/api/editor-sources/admin_user_action_editor") == "unresolved"
++    # P01-E2 (D-08a, 18 Oct 2026): the three routes below were "unresolved" at P01-E;
++    # the Founder classified them (editor source and users: fail-closed reads; alerts:
++    # fail-closed read, R-420-05's reason being why it is not routine).
++    assert policy.classify("GET", "/api/editor-sources/admin_user_action_editor") == "fail_closed_read"
+     assert policy.classify("GET", "/api/admin/portal/assist/accounts/{user_id}") == "fail_closed_read"
+     assert policy.classify("POST", "/api/admin/billing/dunning/tick") == "fail_closed_action:money"
+     assert policy.classify("POST", "/api/admin/billing/operations/{operation_id}/reconcile") == "fail_closed_action:critical"
+-    assert policy.classify("GET", "/api/admin/portal/users") == "unresolved"
+-    assert policy.classify("GET", "/api/admin/portal/alerts") == "unresolved"  # R-420-05
++    assert policy.classify("GET", "/api/admin/portal/users") == "fail_closed_read"
++    assert policy.classify("GET", "/api/admin/portal/alerts") == "fail_closed_read"  # R-420-05, then D-08a
++    assert policy.UNRESOLVED == frozenset()
+ 
+ 
+ # ---------------------------------------------------------------------------
+@@ -937,16 +941,24 @@ def test_ad27_alerts_names_customers_so_it_is_unresolved_not_routine(store):
+     db.audit_log.aggregate = lambda pipeline: _Empty()
+     db.users.rows.append({"id": "cust_pending_123", "role": "horse_owner", "barn_id": "b1", "role_status": "pending_review",
+                           "created_at": "2020-01-01T00:00:00+00:00", "email": "customer@fixtures.equinesync.invalid"})
++    # the payload is customer-specific: the classification must not call it routine.
++    # At P01-E it was "unresolved" (fail-open, the loss counted); the Founder classified
++    # it a fail-closed read on 18 Oct 2026 (D-08a) and P01-E2 implements that: with a
++    # store that does not acknowledge, the read is refused and nothing is disclosed.
++    assert policy.classify("GET", "/api/admin/portal/alerts") == "fail_closed_read"
++    assert ("GET", "/api/admin/portal/alerts") not in policy.ROUTINE_READS
+     store.fail = True
+-    r = _app(db, SA, with_outside=False).get("/api/admin/portal/alerts")
++    c = _app(db, SA, with_outside=False)
++    r = c.get("/api/admin/portal/alerts")
++    assert r.status_code == 503 and r.json()["detail"]["code"] == "audit_unavailable"
++    assert "cust_pending_123" not in r.text
++    assert store.rows == [] and audit.health()["failures_in_window"] == 2  # the handler's own row and the access row
++    store.fail = False
++    r = c.get("/api/admin/portal/alerts")
+     assert r.status_code == 200
+     item = next(i for i in r.json()["items"] if i["key"] == "pending_user_approval_stale")
+     assert item["drill_in"]["admin_ref"] == "cust_pending_123" and item["facility_id"] == "b1"
+-    # the payload is customer-specific: the classification must not call it routine
+-    assert policy.classify("GET", "/api/admin/portal/alerts") == "unresolved"
+-    assert ("GET", "/api/admin/portal/alerts") not in policy.ROUTINE_READS
+-    # unresolved means unchanged behaviour (fail-open) and the loss is counted, not hidden
+-    assert store.rows == [] and audit.health()["failures_in_window"] == 1
++    assert [row["action"] for row in store.rows][-1] == "admin.read.access"
+ 
+ 
+ # ---------------------------------------------------------------------------
+diff --git a/backend/tests/test_admin_audit_p01e2.py b/backend/tests/test_admin_audit_p01e2.py
+new file mode 100644
+index 0000000..1450207
+--- /dev/null
++++ b/backend/tests/test_admin_audit_p01e2.py
+@@ -0,0 +1,379 @@
++"""P01-E2 (ADM-005 part 2, D-08a): the 77 Founder-approved audit classes.
++
++AE-1 holds core/audit_policy.py to the approved table (decisions/
++founder_decisions_2026-10-18/audit_route_classifications_approved.csv) and to
++the APG-01 permission matrix's F-PM-4 list. AE-2 … AE-4 exercise the fail-closed
++reads through the real application on the local database: an access row is
++acknowledged before anything is disclosed, a store that does not acknowledge
++turns the read into a 503, the routine reads still answer and count the loss.
++"""
++from __future__ import annotations
++
++import csv
++import io
++import os
++import sys
++import uuid
++from pathlib import Path
++from types import SimpleNamespace
++
++import pytest
++
++ROOT = Path(__file__).resolve().parents[2]
++BACKEND = ROOT / "backend"
++if str(BACKEND) not in sys.path:
++    sys.path.insert(0, str(BACKEND))
++if str(Path(__file__).resolve().parent) not in sys.path:
++    sys.path.insert(0, str(Path(__file__).resolve().parent))
++
++from core import audit  # noqa: E402
++from core import audit_policy as ap  # noqa: E402
++from core.audit_route import ACCESS_ACTION  # noqa: E402
++from privileged_session_support import establish_privileged_session  # noqa: E402
++
++TABLE = ROOT / "docs" / "admin_portal" / "decisions" / "founder_decisions_2026-10-18" / "audit_route_classifications_approved.csv"
++MATRIX = ROOT / "docs" / "admin_portal" / "APG-01_PERMISSION_MATRIX_D02_D05.csv"
++
++
++def _table():
++    with TABLE.open(encoding="utf-8-sig", newline="") as fh:
++        return {(r["method"], r["path"]): r for r in csv.DictReader(fh)}
++
++
++# ---------------------------------------------------------------------------
++# AE-1: the policy module is the approved table, route by route.
++
++def test_ae1_the_77_approved_classes_are_implemented_exactly_and_nothing_stays_unresolved():
++    table = _table()
++    assert len(table) == 77
++    reads = {k for k, r in table.items() if r["approved_audit_class"] == "FAIL_CLOSED_READ"}
++    actions = {k for k, r in table.items() if r["approved_audit_class"] == "FAIL_CLOSED_ACTION"}
++    routine = {k for k, r in table.items() if r["approved_audit_class"] == "ROUTINE_READ"}
++    assert (len(reads), len(actions), len(routine)) == (45, 29, 3)
++    assert ap._D08A_FAIL_CLOSED_READS == reads == ap.GENERIC_ACCESS_ROWS
++    assert ap._D08A_FAIL_CLOSED_ACTIONS == actions
++    assert ap._D08A_ROUTINE_READS == routine
++    for k in actions:
++        assert ap.ACTION_CLASS[k] == table[k]["action_subtype"], k
++        assert ap.classify(*k) == f"fail_closed_action:{table[k]['action_subtype']}"
++    for k in reads:
++        assert ap.classify(*k) == "fail_closed_read", k
++    for k in routine:
++        assert ap.classify(*k) == "routine_read", k
++    # P01-E's own classes are untouched and the sets stay disjoint.
++    assert ap._ASSIST_READS <= ap.FAIL_CLOSED_READS and len(ap._ASSIST_READS) == 4
++    assert ap._P01E_FAIL_CLOSED_ACTIONS <= ap.FAIL_CLOSED_ACTIONS and len(ap._P01E_FAIL_CLOSED_ACTIONS) == 18
++    assert ap._P01E_ROUTINE_READS <= ap.ROUTINE_READS and len(ap._P01E_ROUTINE_READS) == 13
++    assert not (ap.FAIL_CLOSED_READS & ap.FAIL_CLOSED_ACTIONS) and not (ap.FAIL_CLOSED_READS & ap.ROUTINE_READS)
++    assert ap.UNRESOLVED == frozenset() and len(ap.ALL_CLASSIFIED) == 4 + 18 + 13 + 77
++    assert len(ap.OUTSIDE_P01E_ROUTERS) == 5 and not (ap.OUTSIDE_P01E_ROUTERS & ap.ALL_CLASSIFIED)
++    # F-PM-4: the uncovered platform routes are exactly the matrix's list, and not classified.
++    with MATRIX.open(encoding="utf-8", newline="") as fh:
++        uncovered = {(r["method"], r["path"]) for r in csv.DictReader(fh) if "F-PM-4" in r["d08_audit_class"]}
++    assert ap.UNCOVERED_PLATFORM_ROUTES == uncovered and len(uncovered) == 16
++    assert not (ap.UNCOVERED_PLATFORM_ROUTES & ap.ALL_CLASSIFIED)
++    for k in uncovered:
++        assert ap.classify(*k) == "uncovered"
++
++
++# ---------------------------------------------------------------------------
++# AE-2 … AE-4: the fail-closed reads through the real application.
++
++class _Refusing:
++    """An audit store whose inserts fail: the fail-closed tier must refuse."""
++    def __init__(self):
++        self.attempts = 0
++
++    async def insert_one(self, doc):
++        self.attempts += 1
++        raise RuntimeError("audit store unavailable (injected)")
++
++
++def _super_admin(db):
++    uid = uuid.uuid4().hex
++    barn = uuid.uuid4().hex
++    db.barns.insert_one({"id": barn, "name": "P01-E2 barn", "population": "customer"})
++    db.users.insert_one({"id": uid, "email": f"p01e2-{uid[:8]}@example.com", "role": "admin", "barn_id": barn,
++                         "platform_role": "super_admin", "role_status": "active", "account_status": "active",
++                         "email_verified": True, "full_name": "P01-E2 Super"})
++    token = establish_privileged_session(db, uid, role="admin", barn_id=barn)
++    return uid, barn, {"Authorization": f"Bearer {token}"}
++
++
++def _url(template: str, uid: str, barn: str) -> str:
++    out = template
++    for name, value in (("{user_id}", uid), ("{barn_id}", barn)):
++        out = out.replace(name, value)
++    import re
++    out = re.sub(r"\{[^}]+\}", "p01e2-none", out)
++    if out.endswith("/reports/export.csv"):
++        out += "?type=facilities"  # the export requires its report type
++    return out
++
++
++@pytest.fixture
++def actor(client, isolated_app_database):
++    uid, barn, headers = _super_admin(isolated_app_database)
++    return SimpleNamespace(db=isolated_app_database, client=client, uid=uid, barn=barn, headers=headers)
++
++
++def _access_rows(db, template: str):
++    return list(db.audit_log.find({"action": ACCESS_ACTION, "metadata.route": f"GET {template}"}))
++
++
++def test_ae2_every_fail_closed_read_writes_an_acknowledged_access_row_before_it_answers(actor):
++    """Normal path on the local store: a 2xx answer always has exactly one
++    `admin.read.access` row naming the route, the path ids and the query keys
++    (no values, no record content); a refusal (404 / 403 / 422 on a placeholder
++    id) writes none, because nothing was disclosed."""
++    answered = []
++    for method, template in sorted(ap.GENERIC_ACCESS_ROWS):
++        before = len(_access_rows(actor.db, template))
++        r = actor.client.get(_url(template, actor.uid, actor.barn), headers=actor.headers)
++        rows = _access_rows(actor.db, template)
++        if r.status_code < 400:
++            answered.append(template)
++            assert len(rows) == before + 1, (template, r.status_code)
++            row = rows[-1]
++            assert row["actor_user_id"] == actor.uid and row["outcome"] == "success"
++            assert row["metadata"]["required"] is True and "params" in row["metadata"]
++            for v in row["metadata"]["params"].values():
++                assert len(v) <= 64
++            assert "query_values" not in row["metadata"]
++        else:
++            assert len(rows) == before, (template, r.status_code, r.text[:120])
++        assert r.status_code != 500, (template, r.text[:200])
++    # The list routes with no path id must answer on a plain store; the detail routes
++    # with the actor's own ids too.
++    expect_200 = {"/api/admin/portal/users", "/api/admin/portal/facilities", "/api/admin/portal/support",
++                  "/api/admin/portal/subscriptions", "/api/admin/portal/payments", "/api/admin/portal/dunning",
++                  "/api/admin/portal/billing-events", "/api/admin/portal/audit-logs", "/api/admin/portal/activity",
++                  "/api/admin/portal/alerts", "/api/admin/portal/horses", "/api/admin/portal/approvals",
++                  "/api/admin/portal/users/{user_id}", "/api/admin/portal/facilities/{barn_id}",
++                  "/api/admin/billing/kyc/accounts", "/api/admin/billing/provider-invoices",
++                  "/api/admin/billing/barn-platform-fee/revenue", "/api/admin/retention/runs",
++                  "/api/admin/retention/legal-holds", "/api/admin/retention/recovery/inventory"}
++    missing = sorted(expect_200 - set(answered))
++    assert not missing, missing
++    # The four Assist reads keep their own required row and get no second one.
++    for method, template in ap._ASSIST_READS:
++        assert not _access_rows(actor.db, template)
++
++
++def test_ae3_a_store_that_does_not_acknowledge_turns_every_fail_closed_read_into_a_503_with_nothing_disclosed(actor, monkeypatch):
++    store = _Refusing()
++    monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=store))
++    audit.reset_health_for_tests()
++    leaked = []
++    for method, template in sorted(ap.GENERIC_ACCESS_ROWS):
++        r = actor.client.get(_url(template, actor.uid, actor.barn), headers=actor.headers)
++        if r.status_code == 200:
++            leaked.append(template)
++        if template in ("/api/admin/portal/users", "/api/admin/portal/users/{user_id}", "/api/admin/portal/facilities",
++                        "/api/admin/portal/support", "/api/admin/portal/audit-logs", "/api/admin/retention/runs",
++                        "/api/admin/billing/kyc/accounts", "/api/admin/portal/reports/export.csv"):
++            assert r.status_code == 503, (template, r.status_code, r.text[:160])
++            assert r.json()["detail"]["code"] == "audit_unavailable", r.text[:160]
++    assert leaked == [], leaked
++    assert store.attempts >= 20
++    # The refusal is visible on the health indication (process-local, P01-E).
++    h = audit.health()
++    assert h["failures_in_window"] >= 20 and h["degraded"] is True
++
++
++def test_ae4_the_three_routine_reads_still_answer_when_the_store_is_down_and_the_loss_is_counted(actor, monkeypatch):
++    store = _Refusing()
++    monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=store))
++    audit.reset_health_for_tests()
++    for method, template in sorted(ap._D08A_ROUTINE_READS):
++        r = actor.client.get(_url(template, actor.uid, actor.barn), headers=actor.headers)
++        assert r.status_code == 200, (template, r.status_code, r.text[:160])
++    assert store.attempts == 3 and audit.health()["failures_in_window"] == 3
++    # On a working store the same three reads leave a fail-open access row each.
++    monkeypatch.undo()
++    for method, template in sorted(ap._D08A_ROUTINE_READS):
++        before = len(_access_rows(actor.db, template))
++        assert actor.client.get(_url(template, actor.uid, actor.barn), headers=actor.headers).status_code == 200
++        rows = _access_rows(actor.db, template)
++        assert len(rows) == before + 1 and rows[-1]["metadata"]["required"] is False
++
++
++# ---------------------------------------------------------------------------
++# AE-5 … AE-7: the fail-closed actions through the real application.
++
++from bson import ObjectId  # noqa: E402
++
++
++def _intent_and_outcome(db, action: str, since: int):
++    rows = list(db.audit_log.find({"action": {"$in": [action + ".intent", action]}}).sort("_id", 1))[since:]
++    intents = [r for r in rows if r["action"] == action + ".intent"]
++    outcomes = [r for r in rows if r["action"] == action]
++    return intents, outcomes
++
++
++class _Flaky:
++    """An audit store that refuses on demand."""
++    def __init__(self, real):
++        self.real = real
++        self.refuse = False
++        self.attempts = 0
++
++    async def insert_one(self, doc):
++        self.attempts += 1
++        if self.refuse:
++            raise RuntimeError("audit store unavailable (injected)")
++        return await self.real.insert_one(doc)
++
++
++@pytest.fixture
++def actions(actor, monkeypatch):
++    """The eighteen canonical D-08a actions wired in P01-E2, each with its
++    fixture rows, request, the audit action name and a probe that reads the
++    state the action changes. Provider calls are stubbed; nothing leaves."""
++    import routes.admin_billing_actions as billing
++    import routes.subscriptions_webhook_handlers as handlers
++    from core import recovery_disposition
++    db, me, barn = actor.db, actor.uid, actor.barn
++    calls = {"stripe_list": 0, "record_payouts": 0, "resync": 0, "resync_sub": 0, "rewrap": 0}
++
++    def user(**over):
++        uid = uuid.uuid4().hex
++        db.users.insert_one({"id": uid, "email": f"t-{uid[:8]}@example.com", "role": "horse_owner", "barn_id": barn,
++                             "role_status": "active", "account_status": "active", "full_name": "Target", **over})
++        return uid
++    pending_a, pending_b, pending_c = user(role_status="pending_review"), user(role_status="pending_review"), user(role_status="pending_review")
++    suspended = user(account_status="suspended")
++    vet = user(role="veterinarian", stripe_connect_account_id="acct_p01e2", stripe_connect_status="pending")
++    vet2 = user(role="veterinarian", stripe_connect_account_id="acct_p01e2b", stripe_connect_status="pending")
++    db.barns.update_one({"id": barn}, {"$set": {"status": "disabled", "disabled_reason": "x"}})
++    barn2 = uuid.uuid4().hex
++    db.barns.insert_one({"id": barn2, "name": "Before", "status": "active"})
++    t_oid = ObjectId(); db.support_tickets.insert_one({"_id": t_oid, "id": "tk_" + uuid.uuid4().hex[:8], "status": "new", "internal_notes": []})
++    t_ref = f"st_{t_oid}"
++    e_oid = ObjectId(); db.billing_events.insert_one({"_id": e_oid, "type": "invoice.paid"})
++    e_ref = f"ae_{e_oid}"
++    db.subscriptions.insert_one({"id": "sub_row_p01e2", "stripe_subscription_id": "sub_p01e2", "provider": "stripe", "status": "active"})
++
++    class _Listing(list):
++        pass
++
++    class _Stripe:
++        class v1:
++            class payouts:
++                @staticmethod
++                def list(params=None, options=None):
++                    calls["stripe_list"] += 1
++                    return _Listing()
++    monkeypatch.setattr(billing, "stripe_client", lambda key: _Stripe())
++    monkeypatch.setattr(billing.payouts, "payouts_from_listing", lambda listing: [])
++
++    async def _record(dbx, account_id, items, request=None):
++        calls["record_payouts"] += 1
++        return []
++    monkeypatch.setattr(billing.payouts, "record_listed_payouts", _record)
++
++    async def _resolve(dbx, obj):
++        return {"kind": "provider"}, {"id": vet}, None
++    monkeypatch.setattr(billing.kyc, "resolve_account_target", _resolve)
++
++    async def _resync(dbx, kind, stripe_id):
++        calls["resync"] += 1
++        return {"subscription_id": stripe_id, "kind": kind}
++    monkeypatch.setattr(handlers, "resync_from_stripe", _resync)
++
++    async def _resync_sub(dbx, sid):
++        calls["resync_sub"] += 1
++        return {"subscription_id": sid}
++    monkeypatch.setattr(handlers, "resync_subscription_from_stripe", _resync_sub)
++
++    async def _rewrap(dbx, *, apply=False, limit=500, after=None):
++        calls["rewrap"] += 1 if apply else 0
++        return {"applied": 1 if apply else 0, "scanned": 1, "dry_run": not apply}
++    monkeypatch.setattr(recovery_disposition, "rewrap_batch", _rewrap)
++
++    def probe_user(uid, field):
++        return lambda: db.users.find_one({"id": uid}, {"_id": 0, field: 1}).get(field)
++    return calls, [
++        ("POST", f"/api/admin/portal/users/{pending_a}/approve", {}, "admin.user.approve", probe_user(pending_a, "role_status")),
++        ("POST", f"/api/admin/portal/users/{pending_b}/reject", {"review_note": "p01e2"}, "admin.user.reject", probe_user(pending_b, "role_status")),
++        ("POST", f"/api/admin/portal/users/{pending_c}/request-info", {"review_note": "p01e2"}, "admin.user.request_info", probe_user(pending_c, "review_note")),
++        ("POST", f"/api/admin/portal/users/{suspended}/reactivate", {}, "admin.user.reactivate", probe_user(suspended, "account_status")),
++        ("PATCH", f"/api/admin/portal/facilities/{barn2}", {"name": "After"}, "admin.facility.updated", lambda: db.barns.find_one({"id": barn2})["name"]),
++        ("POST", f"/api/admin/portal/facilities/{barn}/reenable", {}, "admin.facility.reenabled", lambda: db.barns.find_one({"id": barn})["status"]),
++        ("POST", f"/api/admin/portal/support/{t_ref}/status", {"status": "in_progress"}, "admin.portal.support.status_change", lambda: db.support_tickets.find_one({"_id": t_oid})["status"]),
++        ("POST", f"/api/admin/portal/support/{t_ref}/assign", {"assignee_user_id": me}, "admin.portal.support.assign", lambda: db.support_tickets.find_one({"_id": t_oid}).get("assignee_user_id")),
++        ("POST", f"/api/admin/portal/support/{t_ref}/notes", {"body": "SECRET-NOTE-BODY-p01e2"}, "admin.portal.support.add_note", lambda: len(db.support_tickets.find_one({"_id": t_oid})["internal_notes"])),
++        ("PUT", f"/api/admin/billing/providers/{vet}/fee-tier", {"tier": "standard", "reason": "p01e2"}, "admin.billing.fee_tier.assign", lambda: db.users.find_one({"id": vet}).get("provider_billing_tier")),
++        ("PUT", f"/api/admin/billing/barns/{barn}/platform-fee", {"mode": "waived", "reason": "p01e2"}, "admin.billing.barn_platform_fee.assign", lambda: (db.barns.find_one({"id": barn}).get("platform_fee_policy") or {}).get("mode")),
++        ("POST", f"/api/admin/billing/kyc/accounts/individual/{vet2}/review", {"outcome": "cleared", "note": "p01e2 review"}, "admin.billing.kyc.review", lambda: db.provider_kyc_reviews.count_documents({"user_id": vet2})),
++        ("POST", f"/api/admin/billing/kyc/accounts/individual/{vet}/override", {"action": "hold", "reason": "p01e2 hold"}, "admin.billing.kyc.override.hold", lambda: ((db.users.find_one({"id": vet}).get("payout_eligibility") or {}).get("admin_hold") or {}).get("active")),
++        ("POST", "/api/admin/billing/payouts/backfill", {"account_id": "acct_p01e2", "limit": 5}, "admin.billing.payouts_backfilled", lambda: calls["record_payouts"]),
++        ("POST", "/api/admin/billing/resync", {"kind": "subscription", "stripe_id": "sub_p01e2"}, "admin.billing.resync", lambda: calls["resync"]),
++        ("POST", "/api/admin/billing/subscriptions/sub_p01e2/resync", {}, "admin.billing.resync", lambda: calls["resync_sub"]),
++        ("POST", f"/api/admin/billing/webhook-events/{e_ref}/note", {"note": "SECRET-WEBHOOK-NOTE-p01e2"}, "admin.billing.webhook_event_note", lambda: db.billing_events.find_one({"_id": e_oid}).get("operator_note")),
++        ("POST", "/api/admin/retention/recovery/rewrap", {"apply": True, "limit": 1}, "admin.retention.recovery.rewrap", lambda: calls["rewrap"]),
++    ]
++
++
++def test_ae5_every_fail_closed_action_is_refused_before_its_write_and_otherwise_links_intent_to_outcome(actor, actions, monkeypatch):
++    calls, table = actions
++    real = audit.db.audit_log
++    flaky = _Flaky(real)
++    monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=flaky))
++    send = {"POST": actor.client.post, "PUT": actor.client.put, "PATCH": actor.client.patch}
++    for method, url, body, action, probe in table:
++        before_state = probe()
++        rows_before = actor.db.audit_log.count_documents({"action": {"$in": [action + ".intent", action]}})
++        # (a) the store does not acknowledge: the intent is refused and nothing is written
++        flaky.refuse = True
++        r = send[method](url, headers=actor.headers, json=body)
++        assert r.status_code == 503 and r.json()["detail"]["code"] == "audit_unavailable", (url, r.status_code, r.text[:200])
++        assert probe() == before_state, (url, "state changed after a refused intent")
++        # (b) the store acknowledges: intent, then the write, then the linked outcome
++        flaky.refuse = False
++        r = send[method](url, headers=actor.headers, json=body)
++        assert r.status_code in (200, 201), (url, r.status_code, r.text[:300])
++        assert probe() != before_state, (url, "the action had no effect")
++        intents, outcomes = _intent_and_outcome(actor.db, action, rows_before)
++        assert len(intents) == 1 and len(outcomes) == 1, (url, len(intents), len(outcomes))
++        aid = intents[0]["metadata"]["action_id"]
++        assert outcomes[0]["metadata"]["action_id"] == aid and intents[0]["_id"] < outcomes[0]["_id"], url
++        assert outcomes[0]["outcome"] == "success", (url, outcomes[0]["outcome"])
++        assert r.json().get("audit_action_id") == aid and r.json().get("audit_outcome") == "success", (url, r.json())
++    assert calls["stripe_list"] == 1 and calls["record_payouts"] == 1 and calls["resync"] == 1 and calls["resync_sub"] == 1 and calls["rewrap"] == 1
++
++
++def test_ae6_an_editor_alias_carries_the_same_audit_id_and_a_retry_repeats_no_effect(actor):
++    db = actor.db
++    target = uuid.uuid4().hex
++    db.barns.insert_one({"id": target, "name": "Before", "status": "active"})
++    src = actor.client.get("/api/editor-sources/admin_facility_editor", headers=actor.headers, params={"subject_id": target})
++    assert src.status_code == 200, src.text
++    envelope = {"request_id": "p01e2-alias-1", "base_version": src.json()["source_version"],
++                "context": {"subject_id": target, "source_version": "everyday-editor:v1"}, "data": {"name": "After"}}
++    before = db.audit_log.count_documents({"action": {"$in": ["admin.facility.updated.intent", "admin.facility.updated"]}})
++    r = actor.client.post("/api/editor-commands/admin_facility_editor/edit", headers=actor.headers, json=envelope)
++    assert r.status_code == 200, r.text
++    assert db.barns.find_one({"id": target})["name"] == "After"
++    intents, outcomes = _intent_and_outcome(db, "admin.facility.updated", before)
++    assert len(intents) == 1 and len(outcomes) == 1
++    aid = intents[0]["metadata"]["action_id"]
++    receipt = r.json()["result"]
++    assert receipt.get("audit_action_id") == aid and receipt.get("audit_outcome") == "success", receipt
++    # the same request id again: the stored receipt, no second write, no second intent
++    again = actor.client.post("/api/editor-commands/admin_facility_editor/edit", headers=actor.headers, json=envelope)
++    assert again.status_code == 200 and again.json()["result"].get("audit_action_id") == aid
++    assert _intent_and_outcome(db, "admin.facility.updated", before)[0].__len__() == 1
++
++
++def test_ae7_note_bodies_never_reach_an_audit_row_and_a_facility_edit_records_changed_fields_only(actor, actions):
++    calls, table = actions
++    for method, url, body, action, probe in table:
++        if "SECRET-" not in str(body) and "facilities" not in url:
++            continue
++        send = {"POST": actor.client.post, "PATCH": actor.client.patch}[method]
++        assert send(url, headers=actor.headers, json=body).status_code in (200, 201), url
++    text = "\n".join(str(r) for r in actor.db.audit_log.find({}))
++    assert "SECRET-NOTE-BODY-p01e2" not in text and "SECRET-WEBHOOK-NOTE-p01e2" not in text
++    row = actor.db.audit_log.find_one({"action": "admin.facility.updated"}, sort=[("_id", -1)])
++    assert row["metadata"]["changed_fields"] == ["name"] and "After" not in str(row["metadata"])
+diff --git a/backend/tests/test_admin_editor_recovery.py b/backend/tests/test_admin_editor_recovery.py
+index 25efde2..cffae50 100644
+--- a/backend/tests/test_admin_editor_recovery.py
++++ b/backend/tests/test_admin_editor_recovery.py
+@@ -7,6 +7,7 @@ from routes.admin_portal import build_router
+ from core.editor_commands import COLLECTION
+ from test_onboarding_recovery_commands import run_db
+ from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
++from audit_test_support import fake_audit_store  # noqa: E402  (P01-E2: the fail-closed tier needs an acknowledging store)
+ 
+ async def app_for(db,user):
+     async def current():return user
+@@ -19,7 +20,7 @@ def cmd(subject,data,version,key='admin-command'):
+ @pytest.mark.requires_mongo
+ def test_facility_profile_receipt_scope_stale_source_and_barn_admin_denial(_require_mongo,monkeypatch):
+     async def noop(**kwargs):pass
+-    monkeypatch.setattr(audit,'record',noop)
++    monkeypatch.setattr(audit,'record',noop);fake_audit_store(monkeypatch)  # P01-E2: the admin editors are fail-closed now; an acknowledging in-memory store
+     async def check(db):
+         user={'id':'operator','barn_id':'own','role':'admin','platform_role':'super_admin','_privileged_session':proven_verdict()}
+         await db.users.insert_one(dict(user));await db.barns.insert_one({'id':'target','name':'Before','status':'active','stripe_customer_id':'private-provider-reference'})
+@@ -38,7 +39,7 @@ def test_facility_profile_receipt_scope_stale_source_and_barn_admin_denial(_requ
+ def test_support_note_is_single_effect_and_never_enters_receipt_or_audit(_require_mongo,monkeypatch):
+     calls=[]
+     async def audit_record(**kwargs):calls.append(kwargs)
+-    monkeypatch.setattr(audit,'record',audit_record)
++    monkeypatch.setattr(audit,'record',audit_record);store=fake_audit_store(monkeypatch)  # P01-E2: the note is a fail-closed action; its intent / outcome rows land here
+     async def check(db):
+         user={'id':'support','barn_id':'own','platform_role':'support_admin','_privileged_session':proven_verdict()};await db.users.insert_one(dict(user))
+         oid=ObjectId();await db.support_tickets.insert_one({'_id':oid,'id':'ticket','status':'new','internal_notes':[]})
+@@ -49,6 +50,7 @@ def test_support_note_is_single_effect_and_never_enters_receipt_or_audit(_requir
+             await c.post('/editor-commands/admin_support_editor/notes',json=b)
+             assert len((await db.support_tickets.find_one({'id':'ticket'}))['internal_notes'])==1
+             assert 'Private ticket note' not in str(await db[COLLECTION].find_one({})) and 'Private ticket note' not in str([x.get('metadata') for x in calls])
++            assert 'Private ticket note' not in str(store.rows) and [r['action'] for r in store.rows if r['action'].startswith('admin.portal.support')]==['admin.portal.support.add_note.intent','admin.portal.support.add_note']
+             await db.users.update_one({'id':'support'},{'$set':{'platform_role':'billing_admin','_privileged_session':proven_verdict()}})
+             assert (await c.get('/editor-commands/admin_support_editor/notes/admin-command')).status_code==403
+     run_db(check)
+@@ -56,7 +58,7 @@ def test_support_note_is_single_effect_and_never_enters_receipt_or_audit(_requir
+ @pytest.mark.requires_mongo
+ def test_actual_admin_write_rejects_racing_new_field(_require_mongo,monkeypatch):
+     async def noop(**kwargs):pass
+-    monkeypatch.setattr(audit,'record',noop)
++    monkeypatch.setattr(audit,'record',noop);fake_audit_store(monkeypatch)  # P01-E2: the admin editors are fail-closed now; an acknowledging in-memory store
+     async def check(db):
+         user={'id':'operator','barn_id':'own','platform_role':'super_admin','_privileged_session':proven_verdict()};await db.users.insert_one(dict(user));await db.barns.insert_one({'id':'target','name':'Before'})
+         class Collection:
+@@ -77,7 +79,7 @@ def test_actual_admin_write_rejects_racing_new_field(_require_mongo,monkeypatch)
+ @pytest.mark.requires_mongo
+ def test_invalid_admin_input_has_no_claim_and_review_contains_only_allowed_fields(_require_mongo,monkeypatch):
+     async def noop(**kwargs):pass
+-    monkeypatch.setattr(audit,'record',noop)
++    monkeypatch.setattr(audit,'record',noop);fake_audit_store(monkeypatch)  # P01-E2: the admin editors are fail-closed now; an acknowledging in-memory store
+     async def check(db):
+         user={'id':'operator','barn_id':'own','platform_role':'super_admin','_privileged_session':proven_verdict()}
+         await db.users.insert_one(dict(user));await db.barns.insert_one({'id':'target','name':'Before','status':'active','stripe_customer_id':'secret-reference'})
+@@ -95,7 +97,7 @@ def test_invalid_admin_input_has_no_claim_and_review_contains_only_allowed_field
+ @pytest.mark.requires_mongo
+ def test_admin_lost_receipt_recovers_atomic_effect_without_duplicate_note(_require_mongo,monkeypatch):
+     async def noop(**kwargs):pass
+-    monkeypatch.setattr(audit,'record',noop)
++    monkeypatch.setattr(audit,'record',noop);fake_audit_store(monkeypatch)  # P01-E2: the admin editors are fail-closed now; an acknowledging in-memory store
+     async def check(db):
+         user={'id':'support','barn_id':'own','platform_role':'support_admin','_privileged_session':proven_verdict()};await db.users.insert_one(dict(user))
+         oid=ObjectId();subject='st_'+str(oid)
+@@ -133,7 +135,7 @@ def test_private_admin_pending_reference_is_bound_to_action_and_editor():
+ @pytest.mark.requires_mongo
+ def test_admin_noop_has_exact_proof_even_if_final_receipt_is_lost(_require_mongo,monkeypatch):
+     async def noop(**kwargs):pass
+-    monkeypatch.setattr(audit,'record',noop)
++    monkeypatch.setattr(audit,'record',noop);fake_audit_store(monkeypatch)  # P01-E2: the admin editors are fail-closed now; an acknowledging in-memory store
+     async def check(db):
+         user={'id':'operator','barn_id':'own','platform_role':'super_admin','_privileged_session':proven_verdict()}
+         await db.users.insert_many([dict(user),{'id':'target','barn_id':'own','role_status':'active','account_status':'active'}])
+diff --git a/backend/tests/test_admin_portal_dunning.py b/backend/tests/test_admin_portal_dunning.py
+index 7cd2522..49b123d 100644
+--- a/backend/tests/test_admin_portal_dunning.py
++++ b/backend/tests/test_admin_portal_dunning.py
+@@ -126,6 +126,17 @@ class _FakeDB:
+         return getattr(self, name)
+ 
+ 
++import pytest  # noqa: E402
++from audit_test_support import fake_audit_store  # noqa: E402
++
++
++@pytest.fixture(autouse=True)
++def _acknowledging_audit_store(monkeypatch):
++    """P01-E2 (D-08a): the dunning view is a fail-closed read; its access row must be
++    acknowledged before the page is answered, so the fake app gets an in-memory store."""
++    return fake_audit_store(monkeypatch)
++
++
+ def _client(user: Dict[str, Any], db: _FakeDB):
+     async def get_current_user():
+         return dict(user)
+diff --git a/backend/tests/test_barn_platform_fee.py b/backend/tests/test_barn_platform_fee.py
+index b1d9557..948f996 100644
+--- a/backend/tests/test_barn_platform_fee.py
++++ b/backend/tests/test_barn_platform_fee.py
+@@ -100,9 +100,36 @@ def _capture_audit(monkeypatch) -> List[Dict[str, Any]]:
+     captured: List[Dict[str, Any]] = []
+ 
+     class RouterAudit:
++        fault = None  # P01-E2: the fault test sets missing / duplicate / unexpected on the outcome path
++
+         async def record(self, **kwargs):
+             captured.append(kwargs)
+ 
++        def required_action(self, **kwargs):
++            # P01-E2 (D-08a): the platform-fee assignment is a fail-closed action now; its
++            # intent and outcome go through the real contract, written to a sink that keeps
++            # the outcome row in `captured` (as the old record call was) and drops the intent.
++            from contextlib import asynccontextmanager
++
++            proxy = self
++
++            class _Sink:
++                async def insert_one(self, doc):
++                    if not str(doc.get("action", "")).endswith(".intent"):
++                        if proxy.fault != "missing":
++                            captured.append(dict(doc))
++                        if proxy.fault == "duplicate":
++                            captured.append(dict(doc))
++                        elif proxy.fault == "unexpected":
++                            captured.append({"action": "unexpected.router.action"})
++                    return SimpleNamespace(acknowledged=True, inserted_id="sink")
++
++            @asynccontextmanager
++            async def _ctx():
++                async with audit.required_action(**kwargs, _db=SimpleNamespace(audit_log=_Sink())) as act:
++                    yield act
++            return _ctx()
++
+         def __getattr__(self, name):
+             return getattr(audit, name)
+ 
+@@ -136,7 +163,9 @@ def test_router_audit_capture_keeps_job_writes_separate(monkeypatch, _audit_stor
+     assert [row["metadata"]["new_mode"] for row in captured] == ["override", "waived", "default"]
+     assert [row["action"] for row in _audit_store.audit_log.rows] == ["job.synthetic_isolation"] * 4
+     assert audit.record is real_record
+-    for name in ("job_pass", "health", "record_required", "required_action", "outcome_status", "ActionHandle"):
++    # P01-E2: required_action is wrapped by the proxy (the platform-fee PUT is a fail-closed
++    # action now); every other audit API is still forwarded unchanged.
++    for name in ("job_pass", "health", "record_required", "outcome_status", "ActionHandle"):
+         assert getattr(admin_billing_actions.audit, name) is getattr(audit, name)
+     # Unexpected router actions must remain visible; no action-prefix filter.
+     asyncio.run(admin_billing_actions.audit.record(action="unexpected.router.action"))
+@@ -167,18 +196,9 @@ def test_original_router_assertions_reject_audit_faults(monkeypatch, fault):
+ 
+     def faulty_capture(patch):
+         captured = real_capture(patch)
+-        real_record = admin_billing_actions.audit.record
+-
+-        async def faulty_record(**kwargs):
+-            if fault == "missing":
+-                return
+-            await real_record(**kwargs)
+-            if fault == "duplicate":
+-                await real_record(**kwargs)
+-            else:
+-                await real_record(action="unexpected.router.action")
+-
+-        patch.setattr(admin_billing_actions.audit, "record", faulty_record)
++        # P01-E2: the platform-fee assignment writes its outcome through the fail-closed
++        # contract, so the fault is injected on the proxy's outcome path, not on record().
++        patch.setattr(admin_billing_actions.audit, "fault", fault)
+         return captured
+ 
+     monkeypatch.setattr(sys.modules[__name__], "_capture_audit", faulty_capture)
+@@ -198,7 +218,9 @@ def test_refund_audit_uses_memory_without_entering_router_capture(monkeypatch, _
+ 
+     monkeypatch.setattr(sys.modules[__name__], "_capture_audit", capture)
+     test_test_mode_collection_and_refund_land_in_the_test_bucket_end_to_end(monkeypatch)
+-    assert [row["action"] for row in _audit_store.audit_log.rows] == ["invoice.checkout_created", "invoice.refunded"]
++    # P01-E2: the admin reads the flow performs leave their fail-closed access rows (admin.read.access)
++    # in the memory store beside the two invoice rows; they are the D-08a gate, not router capture.
++    assert [row["action"] for row in _audit_store.audit_log.rows if row["action"] != "admin.read.access"] == ["invoice.checkout_created", "invoice.refunded"]
+     assert captures == [[]]
+     assert audit.record is real_record
+ 
+diff --git a/backend/tests/test_directive23_webhook_resolution.py b/backend/tests/test_directive23_webhook_resolution.py
+index f71d096..6dd3cbb 100644
+--- a/backend/tests/test_directive23_webhook_resolution.py
++++ b/backend/tests/test_directive23_webhook_resolution.py
+@@ -19,6 +19,16 @@ from routes.admin_billing_actions import build_router as build_admin_billing_act
+ from routes.subscriptions_webhook_handlers import process_event
+ from tests.test_stripe_test_mode_activation_proof import _Collection, _FakeDB
+ from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
++import pytest
++from audit_test_support import fake_audit_store  # noqa: E402
++
++
++@pytest.fixture(autouse=True)
++def _acknowledging_audit_store(monkeypatch):
++    """P01-E2 (D-08a): the resync and webhook-note actions are fail-closed
++    financial reconciliation, so the fake app gets an in-memory
++    acknowledging audit store; the row is refused with 503 otherwise."""
++    return fake_audit_store(monkeypatch)
+ 
+ 
+ def _event(event_type: str, obj: dict, event_id: str) -> dict:
+diff --git a/backend/tests/test_privileged_session_p01d.py b/backend/tests/test_privileged_session_p01d.py
+index 0748957..1e0b499 100644
+--- a/backend/tests/test_privileged_session_p01d.py
++++ b/backend/tests/test_privileged_session_p01d.py
+@@ -739,8 +739,20 @@ def test_pd18_every_platform_gate_enforces_the_session_and_every_sensitive_actio
+     # The inventory is a superset of the D-08 fail-closed actions (money,
+     # messaging, critical) and of every D-08a fail-closed action whose Founder
+     # note names the D-03 step-up.
+-    for method, path in audit_policy.FAIL_CLOSED_ACTIONS:
++    # P01-E2 (D-08a): the fail-closed action set now carries the 29 Founder-classified
++    # actions too; D-03 (4) binds the step-up to money, messaging and critical actions, so
++    # the superset rule covers P01-E's set and the D-08a subtypes that are sensitive under
++    # D-02 / D-04 / D-05 (the permission matrix), not the administrative mutations
++    # (support writes, a facility profile edit, a KYC review, a billing note, request-info).
++    step_up_subtypes = {"access_change", "financial_configuration", "eligibility_override",
++                        "financial_reconciliation", "cryptographic_custody", "destructive_maintenance"}
++    for method, path in audit_policy._P01E_FAIL_CLOSED_ACTIONS:
+         assert (method, path) in ps.STEP_UP_ACTIONS | ps.STEP_UP_ON_APPLY_ACTIONS, f"D-08 {method} {path}"
++    for (method, path), subtype in audit_policy._D08A_ACTION_SUBTYPE.items():
++        if subtype in step_up_subtypes:
++            assert (method, path) in ps.STEP_UP_ACTIONS | ps.STEP_UP_ON_APPLY_ACTIONS, f"D-08a {subtype} {method} {path}"
++        else:
++            assert subtype == "administrative_mutation", (method, path, subtype)
+     import csv
+     approved = ROOT / "docs" / "admin_portal" / "decisions" / "founder_decisions_2026-10-18" / "audit_route_classifications_approved.csv"
+     with approved.open(encoding="utf-8-sig", newline="") as fh:
+diff --git a/backend/tests/test_provider_fee_tier_assignment.py b/backend/tests/test_provider_fee_tier_assignment.py
+index 2e00e24..555dda5 100644
+--- a/backend/tests/test_provider_fee_tier_assignment.py
++++ b/backend/tests/test_provider_fee_tier_assignment.py
+@@ -47,6 +47,15 @@ if str(BACKEND) not in sys.path:
+ 
+ from core import provider_payments as pp  # noqa: E402
+ from routes.admin_billing_actions import build_router as build_admin_router  # noqa: E402
++from audit_test_support import fake_audit_store  # noqa: E402
++
++
++@pytest.fixture(autouse=True)
++def _acknowledging_audit_store(monkeypatch):
++    """P01-E2 (D-08a): the fee-tier read and assignment are fail-closed
++    (access row before the answer, intent before the write), so the fake app gets an in-memory
++    acknowledging audit store; the row is refused with 503 otherwise."""
++    return fake_audit_store(monkeypatch)
+ 
+ 
+ # ---------------------------------------------------------------------------
+diff --git a/backend/tests/test_provider_payouts.py b/backend/tests/test_provider_payouts.py
+index 9c6ab22..341536a 100644
+--- a/backend/tests/test_provider_payouts.py
++++ b/backend/tests/test_provider_payouts.py
+@@ -21,6 +21,17 @@ from test_provider_kyc_eligibility import (  # noqa: E402
+     BILLING_ADMIN, VET, _DB, _capture_audit, _client, _webhook_client, build_admin_router, build_provider_router,
+ )
+ from core import provider_payouts as payouts  # noqa: E402
++import pytest  # noqa: E402
++from audit_test_support import fake_audit_store  # noqa: E402
++
++
++@pytest.fixture(autouse=True)
++def _acknowledging_audit_store(monkeypatch):
++    """P01-E2 (D-08a): the payouts backfill is a fail-closed financial
++    reconciliation (intent row before the Stripe read), so the fake app gets an in-memory
++    acknowledging audit store; the row is refused with 503 otherwise."""
++    return fake_audit_store(monkeypatch)
++
+ 
+ ACCOUNT = "acct_proof"
+ 
+diff --git a/backend/tests/test_recovery_disposition.py b/backend/tests/test_recovery_disposition.py
+index 1f5408d..52200cb 100644
+--- a/backend/tests/test_recovery_disposition.py
++++ b/backend/tests/test_recovery_disposition.py
+@@ -13,6 +13,15 @@ from core import recovery_disposition as disposition
+ from routes.retention import build_router
+ from test_input_recovery import Db, client, open_draft, encrypted, put
+ from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
++from audit_test_support import fake_audit_store  # noqa: E402
++
++
++@pytest.fixture(autouse=True)
++def _acknowledging_audit_store(monkeypatch):
++    """P01-E2 (D-08a): the recovery inventory is a fail-closed read and the
++    rewrap a fail-closed cryptographic-custody action, so the fake app gets an in-memory
++    acknowledging audit store; the row is refused with 503 otherwise."""
++    return fake_audit_store(monkeypatch)
+ 
+ 
+ @pytest.fixture(autouse=True)
+diff --git a/backend/tests/test_store_subscriptions_admin.py b/backend/tests/test_store_subscriptions_admin.py
+index b4c1f6e..440e3be 100644
+--- a/backend/tests/test_store_subscriptions_admin.py
++++ b/backend/tests/test_store_subscriptions_admin.py
+@@ -33,6 +33,16 @@ from routes.admin_billing import _public_sub  # noqa: E402
+ from test_admin_portal_dunning import _FakeDB as _PortalDB, _client as _portal_client  # noqa: E402
+ from test_equinesync_admin_console import PLATFORM, _RichDB  # noqa: E402
+ from test_refund_void_credit_authority import _admin_actions_client, _payment_row, _sub_row  # noqa: E402
++from audit_test_support import fake_audit_store  # noqa: E402
++
++
++@pytest.fixture(autouse=True)
++def _acknowledging_audit_store(monkeypatch):
++    """P01-E2 (D-08a): the portal roster, detail, dunning and health reads are
++    fail-closed (access row acknowledged before the page is answered), so the fake app gets an in-memory
++    acknowledging audit store; the row is refused with 503 otherwise."""
++    return fake_audit_store(monkeypatch)
++
+ 
+ RAW_ORIGINAL = "2000000123456789"
+ BILLING_ADMIN = {"id": "u-billing", "role": "admin", "platform_role": "billing_admin", "_privileged_session": proven_verdict(), "email": "b@x.test"}
+diff --git a/backend/tests/test_store_subscriptions_lifecycle.py b/backend/tests/test_store_subscriptions_lifecycle.py
+index 8344a38..4e2212e 100644
+--- a/backend/tests/test_store_subscriptions_lifecycle.py
++++ b/backend/tests/test_store_subscriptions_lifecycle.py
+@@ -39,6 +39,17 @@ from core.entitlements import is_entitlement_active_status  # noqa: E402
+ from test_account_lifecycle import _FakeDB as _LifecycleDB, _adult  # noqa: E402
+ from test_admin_portal_dunning import _FakeDB as _AdminDB, _client as _admin_client, _sub_row as _admin_sub_row  # noqa: E402
+ from test_dunning_engine import _FakeDB as _DunningDB, _FakeStripeClient, _sub_row as _stripe_sub_row  # noqa: E402
++import pytest  # noqa: E402
++from audit_test_support import fake_audit_store  # noqa: E402
++
++
++@pytest.fixture(autouse=True)
++def _acknowledging_audit_store(monkeypatch):
++    """P01-E2 (D-08a): the admin dunning view is a fail-closed read (the
++    autouse store in test_admin_portal_dunning does not travel with the import), so the fake app gets an in-memory
++    acknowledging audit store; the row is refused with 503 otherwise."""
++    return fake_audit_store(monkeypatch)
++
+ 
+ RAW_ORIGINAL = "2000000123456789"
+ T0 = 1_780_000_000_000

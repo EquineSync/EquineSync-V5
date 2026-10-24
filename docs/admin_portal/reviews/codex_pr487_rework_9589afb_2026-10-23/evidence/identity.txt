@@ -1,0 +1,16 @@
+commit 9589afbc8c91e5f5ce094033a7551a32180bfb02
+Author:     rianray2012-coder <rian.ray2012@gmail.com>
+AuthorDate: Fri Oct 23 01:44:28 2026 -0500
+Commit:     rianray2012-coder <rian.ray2012@gmail.com>
+CommitDate: Fri Oct 23 01:44:28 2026 -0500
+
+    P01-E2 CI repair: acknowledging audit store for six suites the gate found
+    
+    The known-failure gate on 64ef710 reported 16 new failures, all 503
+    audit_unavailable, in six suites outside the local 42-suite regression.
+    Each drives a fail-closed D-08a route from a fake app with no
+    acknowledging audit store. Add one autouse fake_audit_store fixture per
+    suite beside its own fixtures; record the finding and repair in the
+    P01-E2 build record.
+    
+    Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>

@@ -1,0 +1,28 @@
+{
+  "exact_77_mapping": true,
+  "class_counts": {
+    "FAIL_CLOSED_READ": 45,
+    "FAIL_CLOSED_ACTION": 29,
+    "ROUTINE_READ": 3
+  },
+  "p01e_prior_classes_unchanged": true,
+  "all_classified": 112,
+  "outside_five_unchanged": true,
+  "fpm4_exact_16_unchanged_behaviour": true,
+  "sets_disjoint": true,
+  "action_subtypes_match": true,
+  "canonical_action_routes": 20,
+  "editor_aliases": 9,
+  "manifests_verified": {
+    "decisions/founder_decisions_2026-10-18/SHA256SUMS": 9,
+    "reviews/codex_pr483_final_head_approval_22c4f36_2026-10-23/SHA256SUMS": 11,
+    "evidence/P01-E2/SHA256SUMS.txt": 1
+  },
+  "byte_identical_to_base": [
+    "docs/admin_portal/decisions/founder_decisions_2026-10-18/audit_route_classifications_approved.csv",
+    "docs/admin_portal/APG-01_PERMISSION_MATRIX_D02_D05.csv",
+    "docs/admin_portal/APG_DECISION_LOG.md",
+    "backend/core/permissions.py",
+    "backend/core/privileged_session.py"
+  ]
+}

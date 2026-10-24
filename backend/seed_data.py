@@ -17,7 +17,8 @@ def _iso_now() -> str:
 
 
 async def run_seed(db):
-    """Clear launch-workspace collections and create only a blank starter barn."""
+    """Clear launch-workspace collections and create only a blank starter barn.
+    The audit trail (``audit_log``) and the action records are never cleared."""
     reset_collections = [
         "horses", "owners", "riders", "medications", "medication_logs",
         "feed_tasks", "vet_records", "farrier_history", "injuries", "wellness",
@@ -25,8 +26,13 @@ async def run_seed(db):
         "incidents", "locations", "feed_templates", "inventory",
         "recurring_schedules", "staff_invites", "invites", "onboarding_progress",
         "events", "tasks", "task_templates", "task_completions", "task_events",
-        "media", "owner_updates", "audit_log", *BACKLOG_RESET_COLLECTIONS,
+        "media", "owner_updates", *BACKLOG_RESET_COLLECTIONS,
     ]
+    # R-487-02 (P01-E2, D-08): the audit trail is immutable and outlives a
+    # workspace reset. The reset's own intent row is written before it runs and
+    # its outcome after, so the trail must not be one of the reset collections.
+    if "audit_log" in reset_collections:  # pragma: no cover - a guard on the list above
+        raise RuntimeError("the starter reset must not clear the audit trail")
     for collection in reset_collections:
         await db[collection].delete_many({})
 

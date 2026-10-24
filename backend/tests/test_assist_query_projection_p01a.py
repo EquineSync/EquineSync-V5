@@ -232,6 +232,7 @@ def _captured_audit(monkeypatch):
     async def record_required(**kwargs):
         captured.append(kwargs)
         kwargs.pop("_db", None)
+        kwargs.pop("entry_id", None)  # P01-E2 (R-487-01): a durable action's deterministic row id
         return audit_mod.build_entry(**kwargs)
 
     monkeypatch.setattr("core.audit.record", record)

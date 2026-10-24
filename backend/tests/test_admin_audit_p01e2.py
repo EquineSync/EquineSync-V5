@@ -205,7 +205,9 @@ from bson import ObjectId  # noqa: E402
 
 
 def _intent_and_outcome(db, action: str, since: int):
-    rows = list(db.audit_log.find({"action": {"$in": [action + ".intent", action]}}).sort("_id", 1))[since:]
+    # R-487-01: a durable action's intent row has a deterministic string _id, so rows are
+    # ordered by their write time, not by ObjectId.
+    rows = list(db.audit_log.find({"action": {"$in": [action + ".intent", action]}}).sort([("ts", 1), ("_id", 1)]))[since:]
     intents = [r for r in rows if r["action"] == action + ".intent"]
     outcomes = [r for r in rows if r["action"] == action]
     return intents, outcomes
@@ -227,9 +229,11 @@ class _Flaky:
 
 @pytest.fixture
 def actions(actor, monkeypatch):
-    """The eighteen canonical D-08a actions wired in P01-E2, each with its
-    fixture rows, request, the audit action name and a probe that reads the
-    state the action changes. Provider calls are stubbed; nothing leaves."""
+    """The twenty canonical D-08a actions wired in P01-E2 (N-487-01: 20
+    canonical routes + 9 editor aliases = the 29 approved action rows), each
+    with its fixture rows, request, the audit action name and a probe that
+    reads the state the action changes. Provider calls are stubbed; nothing
+    leaves. The starter reset runs last: it clears workspace collections."""
     import routes.admin_billing_actions as billing
     import routes.subscriptions_webhook_handlers as handlers
     from core import recovery_disposition
@@ -253,6 +257,14 @@ def actions(actor, monkeypatch):
     e_oid = ObjectId(); db.billing_events.insert_one({"_id": e_oid, "type": "invoice.paid"})
     e_ref = f"ae_{e_oid}"
     db.subscriptions.insert_one({"id": "sub_row_p01e2", "stripe_subscription_id": "sub_p01e2", "provider": "stripe", "status": "active"})
+    # N-487-01: the practice fee tier (shared assignment helper) and the starter reset
+    from core.provider_practices import FLAG as PRACTICE_FLAG
+    monkeypatch.setenv(PRACTICE_FLAG, "true")
+    monkeypatch.setenv("ALLOW_SEED_ROUTE", "true")
+    practice = "prac_" + uuid.uuid4().hex[:10]
+    db.provider_practices.insert_one({"id": practice, "name": "P01-E2 Practice", "legal_name": "P01-E2 Practice LLC",
+                                      "category": "veterinary"})
+    db.horses.insert_one({"id": "p01e2-seed-horse", "barn_id": barn, "name": "Reset me"})
 
     class _Listing(list):
         pass
@@ -312,6 +324,8 @@ def actions(actor, monkeypatch):
         ("POST", "/api/admin/billing/subscriptions/sub_p01e2/resync", {}, "admin.billing.resync", lambda: calls["resync_sub"]),
         ("POST", f"/api/admin/billing/webhook-events/{e_ref}/note", {"note": "SECRET-WEBHOOK-NOTE-p01e2"}, "admin.billing.webhook_event_note", lambda: db.billing_events.find_one({"_id": e_oid}).get("operator_note")),
         ("POST", "/api/admin/retention/recovery/rewrap", {"apply": True, "limit": 1}, "admin.retention.recovery.rewrap", lambda: calls["rewrap"]),
+        ("PUT", f"/api/admin/billing/practices/{practice}/fee-tier", {"tier": "standard", "reason": "p01e2"}, "admin.billing.fee_tier.assign", lambda: db.provider_practices.find_one({"id": practice}).get("provider_billing_tier")),
+        ("POST", "/api/seed", {"confirm": "SEED"}, "admin.seed", lambda: db.horses.count_documents({"id": "p01e2-seed-horse"})),
     ]
 
 
@@ -337,7 +351,7 @@ def test_ae5_every_fail_closed_action_is_refused_before_its_write_and_otherwise_
         intents, outcomes = _intent_and_outcome(actor.db, action, rows_before)
         assert len(intents) == 1 and len(outcomes) == 1, (url, len(intents), len(outcomes))
         aid = intents[0]["metadata"]["action_id"]
-        assert outcomes[0]["metadata"]["action_id"] == aid and intents[0]["_id"] < outcomes[0]["_id"], url
+        assert outcomes[0]["metadata"]["action_id"] == aid and intents[0]["ts"] <= outcomes[0]["ts"], url
         assert outcomes[0]["outcome"] == "success", (url, outcomes[0]["outcome"])
         assert r.json().get("audit_action_id") == aid and r.json().get("audit_outcome") == "success", (url, r.json())
     assert calls["stripe_list"] == 1 and calls["record_payouts"] == 1 and calls["resync"] == 1 and calls["resync_sub"] == 1 and calls["rewrap"] == 1

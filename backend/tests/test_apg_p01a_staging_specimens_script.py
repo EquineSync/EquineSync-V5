@@ -195,6 +195,7 @@ class FakeHTTP:
             captured.append(kw)
             kw = dict(kw)
             kw.pop("_db", None)
+            kw.pop("entry_id", None)  # P01-E2 (R-487-01): a durable action's deterministic row id
             return audit_mod.build_entry(**kw)
 
         if monkeypatch is not None:

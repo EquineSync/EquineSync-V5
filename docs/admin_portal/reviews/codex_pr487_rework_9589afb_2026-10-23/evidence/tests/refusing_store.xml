@@ -1,0 +1,286 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="16" skipped="0" tests="56" time="2.291" timestamp="2026-10-23T17:59:36.914797-05:00" hostname="Mac"><testcase classname="backend.tests.test_directive23_webhook_resolution" name="test_subscription_created_resolves_from_its_own_metadata_and_item_period" time="0.001" /><testcase classname="backend.tests.test_directive23_webhook_resolution" name="test_invoice_paid_resolves_under_the_parent_shape" time="0.001" /><testcase classname="backend.tests.test_directive23_webhook_resolution" name="test_invoice_created_before_any_local_row_resolves_from_subscription_metadata" time="0.001" /><testcase classname="backend.tests.test_directive23_webhook_resolution" name="test_payment_intent_succeeded_with_null_last_payment_error_and_latest_charge" time="0.001" /><testcase classname="backend.tests.test_directive23_webhook_resolution" name="test_subscription_updated_with_cancel_at_timestamp_reads_as_cancel_at_period_end" time="0.001" /><testcase classname="backend.tests.test_directive23_webhook_resolution" name="test_subscription_updated_without_any_cancellation_reads_as_renewing" time="0.001" /><testcase classname="backend.tests.test_directive23_webhook_resolution" name="test_operator_resync_rewrites_a_wrongly_mapped_row_from_stripe" time="0.025"><failure message="AssertionError: {&quot;detail&quot;:{&quot;code&quot;:&quot;audit_unavailable&quot;,&quot;message&quot;:&quot;The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.&quot;,&quot;action&quot;:&quot;admin.billing.resync.intent&quot;,&quot;action_id&quot;:&quot;3cb6dbe57be440a6a85a9e07db0c9450&quot;}}&#10;assert 503 == 200&#10; +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code">monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x10987b390&gt;
+
+    def test_operator_resync_rewrites_a_wrongly_mapped_row_from_stripe(monkeypatch):
+        """The founder's case: the row says renewing, Stripe says cancels at
+        period end, and Stripe's resend is answered as already handled. The
+        resync reads Stripe and writes through the update handler."""
+        db = _FakeDB()
+        _seed_local_sub(db)
+        db.subscriptions.rows[0]["cancel_at_period_end"] = False
+        stripe_obj = {
+            "id": "sub_d23", "customer": "cus_d23", "status": "active",
+            "cancel_at": 1792592000, "cancel_at_period_end": False, "canceled_at": 1790010000,
+            "items": {"data": [{"price": {"id": "price_test_starter_monthly", "unit_amount": 1499},
+                                 "current_period_start": 1790000000, "current_period_end": 1792592000}]},
+        }
+        monkeypatch.setattr("routes.subscriptions_webhook_handlers._retrieve_stripe_subscription", lambda sid: stripe_obj)
+        client = _admin_client(db, {"id": "founder-1", "role": "admin", "platform_role": "super_admin", "_privileged_session": proven_verdict(), "email": "f@x"})
+    
+        r = client.post("/api/admin/billing/subscriptions/sub_d23/resync")
+    
+&gt;       assert r.status_code == 200, r.text
+E       AssertionError: {"detail":{"code":"audit_unavailable","message":"The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.","action":"admin.billing.resync.intent","action_id":"3cb6dbe57be440a6a85a9e07db0c9450"}}
+E       assert 503 == 200
+E        +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code
+
+backend/tests/test_directive23_webhook_resolution.py:180: AssertionError</failure></testcase><testcase classname="backend.tests.test_directive23_webhook_resolution" name="test_operator_resync_needs_platform_billing_authority" time="0.023" /><testcase classname="backend.tests.test_directive23_webhook_resolution" name="test_generic_resync_rewrites_a_paid_invoice_from_stripe" time="0.020"><failure message="AssertionError: {&quot;detail&quot;:{&quot;code&quot;:&quot;audit_unavailable&quot;,&quot;message&quot;:&quot;The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.&quot;,&quot;action&quot;:&quot;admin.billing.resync.intent&quot;,&quot;action_id&quot;:&quot;710ea6986c7c4e46ab6909a3256c10c8&quot;}}&#10;assert 503 == 200&#10; +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code">monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x109878d90&gt;
+
+    def test_generic_resync_rewrites_a_paid_invoice_from_stripe(monkeypatch):
+        db = _FakeDB()
+        _seed_local_sub(db)
+        stripe_invoice = {
+            "id": "in_d23_paid", "customer": "cus_d23", "status": "paid", "amount_paid": 1499, "currency": "usd",
+            "parent": {"type": "subscription_details", "subscription_details": {"subscription": "sub_d23"}},
+            "status_transitions": {"paid_at": 1790000050},
+        }
+        monkeypatch.setattr("routes.subscriptions_webhook_handlers._retrieve_stripe_invoice", lambda iid: stripe_invoice)
+        client = _admin_client(db, {"id": "founder-1", "role": "admin", "platform_role": "super_admin", "_privileged_session": proven_verdict(), "email": "f@x"})
+        r = client.post("/api/admin/billing/resync", json={"kind": "invoice", "stripe_id": "in_d23_paid"})
+&gt;       assert r.status_code == 200, r.text
+E       AssertionError: {"detail":{"code":"audit_unavailable","message":"The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.","action":"admin.billing.resync.intent","action_id":"710ea6986c7c4e46ab6909a3256c10c8"}}
+E       assert 503 == 200
+E        +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code
+
+backend/tests/test_directive23_webhook_resolution.py:215: AssertionError</failure></testcase><testcase classname="backend.tests.test_directive23_webhook_resolution" name="test_generic_resync_rewrites_a_succeeded_payment_intent_and_refuses_an_unsettled_one" time="0.020"><failure message="AssertionError: {&quot;detail&quot;:{&quot;code&quot;:&quot;audit_unavailable&quot;,&quot;message&quot;:&quot;The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.&quot;,&quot;action&quot;:&quot;admin.billing.resync.intent&quot;,&quot;action_id&quot;:&quot;aea95dde433b4af0a3dc2184886d16bc&quot;}}&#10;assert 503 == 200&#10; +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code">monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x10987b3d0&gt;
+
+    def test_generic_resync_rewrites_a_succeeded_payment_intent_and_refuses_an_unsettled_one(monkeypatch):
+        db = _FakeDB()
+        _seed_local_sub(db)
+        intents = {
+            "pi_d23_ok": {"id": "pi_d23_ok", "customer": "cus_d23", "status": "succeeded", "amount": 1499, "currency": "usd",
+                          "invoice": None, "last_payment_error": None,
+                          "latest_charge": {"id": "ch_x", "payment_method_details": {"card": {"brand": "visa", "last4": "4242"}}}},
+            "pi_d23_pending": {"id": "pi_d23_pending", "customer": "cus_d23", "status": "processing", "amount": 1499, "currency": "usd"},
+        }
+        monkeypatch.setattr("routes.subscriptions_webhook_handlers._retrieve_stripe_payment_intent", lambda pid: intents[pid])
+        client = _admin_client(db, {"id": "founder-1", "role": "admin", "platform_role": "super_admin", "_privileged_session": proven_verdict(), "email": "f@x"})
+        ok = client.post("/api/admin/billing/resync", json={"kind": "payment_intent", "stripe_id": "pi_d23_ok"})
+&gt;       assert ok.status_code == 200, ok.text
+E       AssertionError: {"detail":{"code":"audit_unavailable","message":"The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.","action":"admin.billing.resync.intent","action_id":"aea95dde433b4af0a3dc2184886d16bc"}}
+E       assert 503 == 200
+E        +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code
+
+backend/tests/test_directive23_webhook_resolution.py:234: AssertionError</failure></testcase><testcase classname="backend.tests.test_directive23_webhook_resolution" name="test_generic_resync_needs_platform_billing_authority" time="0.020" /><testcase classname="backend.tests.test_directive23_webhook_resolution" name="test_operator_note_on_a_webhook_event_row_is_stored_and_audited" time="0.019"><failure message="AssertionError: {&quot;detail&quot;:{&quot;code&quot;:&quot;audit_unavailable&quot;,&quot;message&quot;:&quot;The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.&quot;,&quot;action&quot;:&quot;admin.billing.webhook_event_note.intent&quot;,&quot;action_id&quot;:&quot;73eac4573d6b42c990264ce915335b3a&quot;}}&#10;assert 503 == 200&#10; +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code">def test_operator_note_on_a_webhook_event_row_is_stored_and_audited():
+        db = _FakeDB()
+        oid = ObjectId()
+        db.billing_events.rows.append({"_id": oid, "id": "evt_aug", "stripe_event_id": "evt_aug", "event_type": "invoice.voided",
+                                       "processing_status": "unknown_event", "retry_count": 0})
+        client = _admin_client(db, {"id": "founder-1", "role": "admin", "platform_role": "super_admin", "_privileged_session": proven_verdict(), "email": "f@x"})
+        ref = f"ae_{oid}"
+        r = client.post(f"/api/admin/billing/webhook-events/{ref}/note", json={"note": "19 Aug: unknown event type at the time; no action."})
+&gt;       assert r.status_code == 200, r.text
+E       AssertionError: {"detail":{"code":"audit_unavailable","message":"The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.","action":"admin.billing.webhook_event_note.intent","action_id":"73eac4573d6b42c990264ce915335b3a"}}
+E       assert 503 == 200
+E        +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code
+
+backend/tests/test_directive23_webhook_resolution.py:258: AssertionError</failure></testcase><testcase classname="backend.tests.test_provider_fee_tier_assignment" name="test_normalize_accepts_each_fixed_tier_and_clears_override" time="0.000" /><testcase classname="backend.tests.test_provider_fee_tier_assignment" name="test_normalize_enterprise_requires_override_inside_band" time="0.000" /><testcase classname="backend.tests.test_provider_fee_tier_assignment" name="test_normalize_rejects_override_on_fixed_tier_and_unknown_tier" time="0.000" /><testcase classname="backend.tests.test_provider_fee_tier_assignment" name="test_effective_fee_bps_matches_platform_fee_cents_precedence" time="0.000" /><testcase classname="backend.tests.test_provider_fee_tier_assignment" name="test_fee_schedule_lists_every_assignable_tier" time="0.000" /><testcase classname="backend.tests.test_provider_fee_tier_assignment" name="test_requires_platform_billing_authority" time="0.045" /><testcase classname="backend.tests.test_provider_fee_tier_assignment" name="test_unknown_user_is_404_and_non_provider_role_is_409" time="0.020" /><testcase classname="backend.tests.test_provider_fee_tier_assignment" name="test_read_before_any_assignment_reports_the_policy_default" time="0.019"><failure message="AssertionError: {&quot;detail&quot;:{&quot;code&quot;:&quot;audit_unavailable&quot;,&quot;message&quot;:&quot;The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.&quot;,&quot;action&quot;:&quot;admin.read.access&quot;,&quot;action_id&quot;:null}}&#10;assert 503 == 200&#10; +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code">def test_read_before_any_assignment_reports_the_policy_default():
+        db = _FakeDB()
+        db.users.rows.append(_vet())
+        r = _client(_billing_admin(), db).get(GET)
+&gt;       assert r.status_code == 200, r.text
+E       AssertionError: {"detail":{"code":"audit_unavailable","message":"The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.","action":"admin.read.access","action_id":null}}
+E       assert 503 == 200
+E        +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code
+
+backend/tests/test_provider_fee_tier_assignment.py:223: AssertionError</failure></testcase><testcase classname="backend.tests.test_provider_fee_tier_assignment" name="test_assign_pro_writes_user_row_ledger_and_reports_effective_rate" time="0.019"><failure message="AssertionError: {&quot;detail&quot;:{&quot;code&quot;:&quot;audit_unavailable&quot;,&quot;message&quot;:&quot;The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.&quot;,&quot;action&quot;:&quot;admin.billing.fee_tier.assign.intent&quot;,&quot;action_id&quot;:&quot;4bee450abffb4c0db5088c3cd776469d&quot;}}&#10;assert 503 == 200&#10; +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code">def test_assign_pro_writes_user_row_ledger_and_reports_effective_rate():
+        db = _FakeDB()
+        db.users.rows.append(_vet())
+        client = _client(_billing_admin(), db)
+    
+        r = client.put(PUT, json={"tier": "pro", "reason": "Pro plan signed 8 Sep"})
+    
+&gt;       assert r.status_code == 200, r.text
+E       AssertionError: {"detail":{"code":"audit_unavailable","message":"The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.","action":"admin.billing.fee_tier.assign.intent","action_id":"4bee450abffb4c0db5088c3cd776469d"}}
+E       assert 503 == 200
+E        +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code
+
+backend/tests/test_provider_fee_tier_assignment.py:237: AssertionError</failure></testcase><testcase classname="backend.tests.test_provider_fee_tier_assignment" name="test_assign_enterprise_stores_negotiated_override" time="0.021"><failure message="AssertionError: {&quot;detail&quot;:{&quot;code&quot;:&quot;audit_unavailable&quot;,&quot;message&quot;:&quot;The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.&quot;,&quot;action&quot;:&quot;admin.billing.fee_tier.assign.intent&quot;,&quot;action_id&quot;:&quot;df832863478a4e93acd09bfbb20bd626&quot;}}&#10;assert 503 == 200&#10; +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code">def test_assign_enterprise_stores_negotiated_override():
+        db = _FakeDB()
+        db.users.rows.append(_vet())
+        client = _client(_billing_admin(), db)
+    
+        r = client.put(PUT, json={"tier": "enterprise", "override_bps": 60, "reason": "Contract E-12"})
+    
+&gt;       assert r.status_code == 200, r.text
+E       AssertionError: {"detail":{"code":"audit_unavailable","message":"The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.","action":"admin.billing.fee_tier.assign.intent","action_id":"df832863478a4e93acd09bfbb20bd626"}}
+E       assert 503 == 200
+E        +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code
+
+backend/tests/test_provider_fee_tier_assignment.py:262: AssertionError</failure></testcase><testcase classname="backend.tests.test_provider_fee_tier_assignment" name="test_assignment_validation_errors_are_422_and_write_nothing" time="0.024" /><testcase classname="backend.tests.test_provider_fee_tier_assignment" name="test_moving_off_enterprise_clears_the_override" time="0.021"><failure message="AssertionError: {&quot;detail&quot;:{&quot;code&quot;:&quot;audit_unavailable&quot;,&quot;message&quot;:&quot;The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.&quot;,&quot;action&quot;:&quot;admin.billing.fee_tier.assign.intent&quot;,&quot;action_id&quot;:&quot;dbed3099662a42d5b504db5ae554b839&quot;}}&#10;assert 503 == 200&#10; +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code">def test_moving_off_enterprise_clears_the_override():
+        """The correctness case: an override beats the tier in effective_fee_bps,
+        so a standard assignment that left the old 60 bps behind would keep
+        charging 0.60% while the row claimed 'standard'."""
+        db = _FakeDB()
+        db.users.rows.append(_vet(provider_billing_tier="enterprise", provider_billing_fee_bps_override=60))
+        client = _client(_billing_admin(), db)
+    
+        r = client.put(PUT, json={"tier": "standard", "reason": "Contract ended"})
+    
+&gt;       assert r.status_code == 200, r.text
+E       AssertionError: {"detail":{"code":"audit_unavailable","message":"The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.","action":"admin.billing.fee_tier.assign.intent","action_id":"dbed3099662a42d5b504db5ae554b839"}}
+E       assert 503 == 200
+E        +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code
+
+backend/tests/test_provider_fee_tier_assignment.py:295: AssertionError</failure></testcase><testcase classname="backend.tests.test_provider_fee_tier_assignment" name="test_reassigning_the_same_tier_is_a_noop_with_no_ledger_entry" time="0.023" /><testcase classname="backend.tests.test_provider_fee_tier_assignment" name="test_trainer_is_eligible" time="0.019"><failure message="AssertionError: {&quot;detail&quot;:{&quot;code&quot;:&quot;audit_unavailable&quot;,&quot;message&quot;:&quot;The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.&quot;,&quot;action&quot;:&quot;admin.billing.fee_tier.assign.intent&quot;,&quot;action_id&quot;:&quot;fa251b9376f64aa4bba6c9c3c7ee4052&quot;}}&#10;assert 503 == 200&#10; +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code">def test_trainer_is_eligible():
+        db = _FakeDB()
+        db.users.rows.append({"id": "trainer-1", "role": "trainer", "full_name": "Coach"})
+        client = _client(_billing_admin(), db)
+        r = client.put("/api/admin/billing/providers/trainer-1/fee-tier", json={"tier": "free", "reason": "PAYG"})
+&gt;       assert r.status_code == 200, r.text
+E       AssertionError: {"detail":{"code":"audit_unavailable","message":"The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.","action":"admin.billing.fee_tier.assign.intent","action_id":"fa251b9376f64aa4bba6c9c3c7ee4052"}}
+E       assert 503 == 200
+E        +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code
+
+backend/tests/test_provider_fee_tier_assignment.py:324: AssertionError</failure></testcase><testcase classname="backend.tests.test_provider_fee_tier_assignment" name="test_assigned_rate_is_the_rate_checkout_will_charge" time="0.021"><failure message="AssertionError: assert 503 == 200&#10; +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code&#10; +    where &lt;Response [503 Service Unavailable]&gt; = put('/api/admin/billing/providers/vet-1/fee-tier', json={'reason': 'x', 'tier': 'pro'})&#10; +      where put = &lt;starlette.testclient.TestClient object at 0x10a08a890&gt;.put">def test_assigned_rate_is_the_rate_checkout_will_charge():
+        """End to end at the data layer: the two fields the endpoint writes are
+        exactly the two fields both Connect checkouts read into
+        platform_fee_cents(), so the assigned rate is the charged rate."""
+        db = _FakeDB()
+        db.users.rows.append(_vet())
+        client = _client(_billing_admin(), db)
+    
+        def charged(total_cents: int) -&gt; int:
+            row = db.users.rows[0]
+            return pp.platform_fee_cents(
+                total_cents,
+                tier=row.get("provider_billing_tier"),
+                override_bps=row.get("provider_billing_fee_bps_override"),
+            )
+    
+        assert charged(10_000) == 150  # nothing assigned yet: standard 1.5%
+&gt;       assert client.put(PUT, json={"tier": "pro", "reason": "x"}).status_code == 200
+E       AssertionError: assert 503 == 200
+E        +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code
+E        +    where &lt;Response [503 Service Unavailable]&gt; = put('/api/admin/billing/providers/vet-1/fee-tier', json={'reason': 'x', 'tier': 'pro'})
+E        +      where put = &lt;starlette.testclient.TestClient object at 0x10a08a890&gt;.put
+
+backend/tests/test_provider_fee_tier_assignment.py:345: AssertionError</failure></testcase><testcase classname="backend.tests.test_provider_payouts" name="test_payout_events_are_recorded_against_the_provider_and_audited" time="0.034" /><testcase classname="backend.tests.test_provider_payouts" name="test_failed_first_payout_is_the_tripwire_signal_on_connect_status_and_admin" time="0.116" /><testcase classname="backend.tests.test_provider_payouts" name="test_a_payout_for_an_unknown_account_is_kept_without_an_owner" time="0.026" /><testcase classname="backend.tests.test_provider_payouts" name="test_non_payout_events_and_empty_objects_are_ignored_by_the_recorder" time="0.001" /><testcase classname="backend.tests.test_provider_payouts" name="test_connected_account_endpoints_subscribe_to_payout_events_in_the_plan" time="0.002" /><testcase classname="backend.tests.test_provider_payouts" name="test_concurrent_delivery_of_one_payout_event_leaves_one_row" time="0.001" /><testcase classname="backend.tests.test_provider_payouts" name="test_operator_backfill_records_past_payouts_from_stripe" time="0.029"><failure message="AssertionError: {&quot;detail&quot;:{&quot;code&quot;:&quot;audit_unavailable&quot;,&quot;message&quot;:&quot;The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.&quot;,&quot;action&quot;:&quot;admin.billing.payouts_backfilled.intent&quot;,&quot;action_id&quot;:&quot;c6c40db443e34af9863a2e20ba8fe14f&quot;}}&#10;assert 503 == 200&#10; +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code">monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x1095c4950&gt;
+
+    def test_operator_backfill_records_past_payouts_from_stripe(monkeypatch):
+        """FD-2026-10-02-41 (F-25-10): a payout from before any endpoint subscribed
+        is read from Stripe on the connected account and recorded once."""
+        db = _DB()
+        _seed(db)
+        calls = []
+    
+        class _Payouts:
+            def list(self, params=None, options=None):
+                calls.append({"params": params, "options": options})
+                return {"data": [{"id": "po_old_1", "object": "payout", "amount": 99, "currency": "usd", "status": "paid",
+                                  "arrival_date": 1790640000, "created": 1790553600, "automatic": True}]}
+    
+        class _Client:
+            class v1:  # noqa: N801
+                payouts = _Payouts()
+    
+        monkeypatch.setattr("routes.admin_billing_actions.stripe_client", lambda api_key=None: _Client())
+        admin = _client(build_admin_router, BILLING_ADMIN, db)
+    
+        first = admin.post("/api/admin/billing/payouts/backfill", json={"account_id": ACCOUNT})
+        second = admin.post("/api/admin/billing/payouts/backfill", json={"account_id": ACCOUNT})
+    
+&gt;       assert first.status_code == 200, first.text
+E       AssertionError: {"detail":{"code":"audit_unavailable","message":"The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.","action":"admin.billing.payouts_backfilled.intent","action_id":"c6c40db443e34af9863a2e20ba8fe14f"}}
+E       assert 503 == 200
+E        +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code
+
+backend/tests/test_provider_payouts.py:229: AssertionError</failure></testcase><testcase classname="backend.tests.test_provider_payouts" name="test_operator_backfill_reports_a_refused_stripe_read_and_records_nothing" time="0.025"><failure message="assert (503 == 502)&#10; +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code">monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x109c1d750&gt;
+
+    def test_operator_backfill_reports_a_refused_stripe_read_and_records_nothing(monkeypatch):
+        import stripe
+        db = _DB()
+        _seed(db)
+    
+        class _Payouts:
+            def list(self, params=None, options=None):
+                raise stripe.PermissionError("more_permissions_required")
+    
+        class _Client:
+            class v1:  # noqa: N801
+                payouts = _Payouts()
+    
+        monkeypatch.setattr("routes.admin_billing_actions.stripe_client", lambda api_key=None: _Client())
+        admin = _client(build_admin_router, BILLING_ADMIN, db)
+    
+        r = admin.post("/api/admin/billing/payouts/backfill", json={"account_id": ACCOUNT})
+    
+&gt;       assert r.status_code == 502 and "Payouts read" in r.json()["detail"]
+E       assert (503 == 502)
+E        +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code
+
+backend/tests/test_provider_payouts.py:257: AssertionError</failure></testcase><testcase classname="backend.tests.test_recovery_disposition" name="test_policy_requires_real_approved_mapping_and_test_id_cannot_activate_production" time="0.000" /><testcase classname="backend.tests.test_recovery_disposition" name="test_pending_apply_retains_private_recovery_and_policy_mismatch_withholds_keys" time="0.052" /><testcase classname="backend.tests.test_recovery_disposition" name="test_classification_respects_holds_ids_and_no_guessed_expiry" time="0.000" /><testcase classname="backend.tests.test_recovery_disposition" name="test_inventory_is_read_only_content_free_and_founder_only" time="0.038"><failure message="AssertionError: assert 503 == 200&#10; +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code&#10; +    where &lt;Response [503 Service Unavailable]&gt; = get('/api/admin/retention/recovery/inventory')&#10; +      where get = &lt;starlette.testclient.TestClient object at 0x109e46090&gt;.get">def test_inventory_is_read_only_content_free_and_founder_only():
+        c, db, _ = client()
+        opened = open_draft(c)
+        assert put(c, opened, encrypted(opened, {"form": {"notes": "SECRET_PRIVATE_CANARY"}})).status_code == 200
+        install_find(db)
+        before = deepcopy(db.private_input_recovery.rows)
+        report = asyncio.run(disposition.inventory(db))
+        assert report['deleted'] == 0 and report['deletion_available'] is False
+        assert 'key_b64' not in json.dumps(report) and 'SECRET_PRIVATE_CANARY' not in json.dumps(report)
+        assert before == db.private_input_recovery.rows
+        actor = {"id": "operator", "role": "admin", "barn_id": "barn", "_privileged_session": proven_verdict()}  # P01-D
+        app = FastAPI(); app.include_router(build_router(db=db, get_current_user=lambda: actor), prefix='/api')
+        api = TestClient(app)
+        for role in [None, 'platform_admin', 'support_admin', 'read_only_auditor']:
+            actor['platform_role'] = role
+            assert api.get('/api/admin/retention/recovery/inventory').status_code == 403
+            assert api.post('/api/admin/retention/recovery/rewrap', json={'apply': False}).status_code == 403
+        actor['platform_role'] = 'super_admin'
+&gt;       assert api.get('/api/admin/retention/recovery/inventory').status_code == 200
+E       AssertionError: assert 503 == 200
+E        +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code
+E        +    where &lt;Response [503 Service Unavailable]&gt; = get('/api/admin/retention/recovery/inventory')
+E        +      where get = &lt;starlette.testclient.TestClient object at 0x109e46090&gt;.get
+
+backend/tests/test_recovery_disposition.py:107: AssertionError</failure></testcase><testcase classname="backend.tests.test_recovery_disposition" name="test_rotation_preserves_exact_snapshot_key_and_concurrent_edits" time="0.019" /><testcase classname="backend.tests.test_recovery_disposition" name="test_rotation_missing_keys_and_legal_holds_leave_rows_untouched" time="0.018" /><testcase classname="backend.tests.test_recovery_disposition" name="test_inventory_pages_past_current_or_held_prefix_and_never_ignores_old_hold" time="0.027" /><testcase classname="backend.tests.test_store_subscriptions_admin" name="test_the_portal_roster_and_detail_name_the_source_and_leak_no_identifier" time="0.069"><failure message="AssertionError: {&quot;detail&quot;:{&quot;code&quot;:&quot;audit_unavailable&quot;,&quot;message&quot;:&quot;The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.&quot;,&quot;action&quot;:&quot;admin.read.access&quot;,&quot;action_id&quot;:null}}&#10;assert 503 == 200&#10; +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code">_quiet_audit = [{'action': 'admin.portal.read.subscriptions', 'metadata': {'count': 2, 'cursor': 0, 'filter_keys': [], 'limit': 25}, 'outcome': 'success', 'request': &lt;starlette.requests.Request object at 0x10b151a10&gt;, ...}]
+
+    def test_the_portal_roster_and_detail_name_the_source_and_leak_no_identifier(_quiet_audit):
+        db = _PortalDB()
+        store = {"_id": ObjectId(), **_store_row(), "updated_at": "2026-08-03T00:00:00+00:00"}
+        db.subscriptions.rows.append(store)
+        db.subscriptions.rows.append(_stripe_row())
+        db.barns.rows.append({"id": "acct-store", "name": "Store Barn"})
+        db.barns.rows.append({"id": "barn-1", "name": "Barn One"})
+        client = _portal_client({"id": "u", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
+    
+        r = client.get("/api/admin/portal/subscriptions")
+&gt;       assert r.status_code == 200, r.text
+E       AssertionError: {"detail":{"code":"audit_unavailable","message":"The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.","action":"admin.read.access","action_id":null}}
+E       assert 503 == 200
+E        +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code
+
+backend/tests/test_store_subscriptions_admin.py:98: AssertionError</failure></testcase><testcase classname="backend.tests.test_store_subscriptions_admin" name="test_the_dunning_view_and_health_counts_name_the_source" time="0.094"><failure message="AssertionError: {&quot;detail&quot;:{&quot;code&quot;:&quot;audit_unavailable&quot;,&quot;message&quot;:&quot;The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.&quot;,&quot;action&quot;:&quot;admin.read.access&quot;,&quot;action_id&quot;:null}}&#10;assert 503 == 200&#10; +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code">_quiet_audit = [{'action': 'admin.portal.read.dunning', 'metadata': {'count': 1, 'cursor': 0, 'filter_keys': ['dunning_stage'], 'limit': 25}, 'outcome': 'success', 'request': &lt;starlette.requests.Request object at 0x10b135490&gt;, ...}]
+
+    def test_the_dunning_view_and_health_counts_name_the_source(_quiet_audit):
+        db = _PortalDB()
+        db.subscriptions.rows.append(_stripe_row(status="past_due", dunning_stage="warning",
+                                                 dunning_last_transition_at="2026-08-01T00:00:00+00:00"))
+        db.subscriptions.rows.append({"_id": ObjectId(), **_store_row()})
+        db.subscriptions.rows.append({"_id": ObjectId(), **_store_row(account_id="acct-play", store="play",
+                                                                       billing_provider="google", purchase_platform="android")})
+        db.subscriptions.rows.append({"_id": ObjectId(), "id": "manual-1", "barn_id": "barn-m", "billing_provider": "manual",
+                                      "status": "active", "plan_tier_code": "free"})
+        db.barns.rows.append({"id": "barn-1", "name": "Barn One"})
+        db.billing_events = type(db.subscriptions)([])  # the health card counts webhook rows too
+        client = _portal_client({"id": "u", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
+    
+        dunning = client.get("/api/admin/portal/dunning")
+&gt;       assert dunning.status_code == 200, dunning.text
+E       AssertionError: {"detail":{"code":"audit_unavailable","message":"The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.","action":"admin.read.access","action_id":null}}
+E       assert 503 == 200
+E        +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code
+
+backend/tests/test_store_subscriptions_admin.py:136: AssertionError</failure></testcase><testcase classname="backend.tests.test_store_subscriptions_admin" name="test_refund_void_and_credit_refuse_a_store_bought_subscription" time="0.022" /><testcase classname="backend.tests.test_store_subscriptions_admin" name="test_the_legacy_billing_projection_names_the_source" time="0.000" /><testcase classname="backend.tests.test_store_subscriptions_admin" name="test_the_assist_facility_view_carries_the_subscription_source" time="0.001" /><testcase classname="backend.tests.test_store_subscriptions_admin" name="test_the_admin_pages_label_the_source_and_carry_the_store_note" time="0.003" /><testcase classname="backend.tests.test_store_subscriptions_lifecycle" name="test_the_dunning_engine_never_touches_a_store_subscription" time="0.001" /><testcase classname="backend.tests.test_store_subscriptions_lifecycle" name="test_the_tick_skips_store_rows_and_still_advances_stripe_rows" time="0.001" /><testcase classname="backend.tests.test_store_subscriptions_lifecycle" name="test_access_follows_the_stores_grace_period_through_the_webhook_states" time="0.000" /><testcase classname="backend.tests.test_store_subscriptions_lifecycle" name="test_the_admin_dunning_view_never_lists_a_store_row" time="0.055"><failure message="AssertionError: {&quot;detail&quot;:{&quot;code&quot;:&quot;audit_unavailable&quot;,&quot;message&quot;:&quot;The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.&quot;,&quot;action&quot;:&quot;admin.read.access&quot;,&quot;action_id&quot;:null}}&#10;assert 503 == 200&#10; +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code">def test_the_admin_dunning_view_never_lists_a_store_row():
+        db = _AdminDB()
+        db.subscriptions.rows.append(_admin_sub_row())
+        db.subscriptions.rows.append({"_id": "oid_store", **_store_row()})
+        db.barns.rows.append({"id": "barn-1", "name": "Barn One"})
+        db.barns.rows.append({"id": "barn-store-1", "name": "Store Barn"})
+        client = _admin_client({"id": "u", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
+        r = client.get("/api/admin/portal/dunning")
+&gt;       assert r.status_code == 200, r.text
+E       AssertionError: {"detail":{"code":"audit_unavailable","message":"The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.","action":"admin.read.access","action_id":null}}
+E       assert 503 == 200
+E        +  where 503 = &lt;Response [503 Service Unavailable]&gt;.status_code
+
+backend/tests/test_store_subscriptions_lifecycle.py:149: AssertionError</failure></testcase><testcase classname="backend.tests.test_store_subscriptions_lifecycle" name="test_the_export_carries_both_sources_redacted_and_deletion_marks_the_rows" time="0.001" /><testcase classname="backend.tests.test_store_subscriptions_lifecycle" name="test_deleting_an_account_without_store_history_needs_no_revenuecat_step" time="0.001" /><testcase classname="backend.tests.test_store_subscriptions_lifecycle" name="test_the_export_row_shape_is_closed" time="0.000" /><testcase classname="backend.tests.test_store_subscriptions_lifecycle" name="test_retention_keeps_both_sources_subscription_rows_outside_every_purge_list" time="0.002" /></testsuite></testsuites>

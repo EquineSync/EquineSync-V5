@@ -1,0 +1,31 @@
+{
+  "summary": {
+    "ok": true,
+    "starter_workspace": true,
+    "records_created": 0,
+    "audit_action_id": "bee9880c719b4400996d26a053cf51d7",
+    "audit_intent_recorded": true,
+    "audit_outcome": "success",
+    "audit_outcome_recorded": true
+  },
+  "retained_actions": [
+    "admin.seed"
+  ],
+  "audit_store_events": [
+    [
+      "insert",
+      "audit_log",
+      "admin.seed.intent"
+    ],
+    [
+      "delete_all",
+      "audit_log",
+      1
+    ],
+    [
+      "insert",
+      "audit_log",
+      "admin.seed"
+    ]
+  ]
+}
