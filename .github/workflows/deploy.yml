@@ -179,6 +179,11 @@ jobs:
             exit 1
           fi
 
+          if [ -z "${HEALTH_URL//[[:space:]]/}" ]; then
+            echo "PRODUCTION_HEALTH_URL variable is required." >&2
+            exit 1
+          fi
+
           # Recorded before the POST so the health gate below can insist on a
           # readiness response from a process that started after this deploy.
           echo "deploy_started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "${GITHUB_OUTPUT}"
@@ -230,7 +235,6 @@ jobs:
           exit 1
 
       - name: Verify production health
-        if: env.HEALTH_URL != ''
         shell: bash
         run: |
           set -euo pipefail
