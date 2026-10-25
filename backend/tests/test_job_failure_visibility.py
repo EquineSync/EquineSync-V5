@@ -1,6 +1,7 @@
 """FF-44-R006: a failed background-job iteration is visible by job name on
 /api/health/ready (count and time), without changing readiness status.
-Every loop failure handler in lifespan.py reports it. No MongoDB needed."""
+Every loop failure handler in lifespan.py reports it. The readiness case
+uses the session app (and its MongoDB); the rest are pure."""
 from __future__ import annotations
 
 import re
@@ -20,9 +21,18 @@ LIFESPAN = (BACKEND / "core" / "lifespan.py").read_text()
 
 @pytest.fixture(autouse=True)
 def _clean():
-    runtime_state.reset_for_tests()
-    yield
-    runtime_state.reset_for_tests()
+    """Isolate job failures; restore the session app's real readiness state."""
+    saved = dict(runtime_state._index_blocks)
+    saved_started = (runtime_state._started_at_iso, runtime_state._started_monotonic)
+    saved_jobs = {name: dict(row) for name, row in runtime_state._job_failures.items()}
+    runtime_state._job_failures.clear()
+    try:
+        yield
+    finally:
+        runtime_state._index_blocks.update(saved)
+        runtime_state._started_at_iso, runtime_state._started_monotonic = saved_started
+        runtime_state._job_failures.clear()
+        runtime_state._job_failures.update(saved_jobs)
 
 
 def test_a_failure_is_counted_and_timestamped_by_job_name():
@@ -55,4 +65,4 @@ def test_readiness_shows_job_failures_and_stays_200(client):
     response = client.get("/api/health/ready")
     body = response.json()
     assert body["job_failures"]["care_reminders"]["count"] >= 1
-    assert response.status_code == 200 or body.get("index_blocks_failed")
+    assert body["index_blocks_failed"] == [] and response.status_code == 200

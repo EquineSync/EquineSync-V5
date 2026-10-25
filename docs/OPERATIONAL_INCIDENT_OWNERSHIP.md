@@ -15,7 +15,7 @@ one place.
 | --- | --- | --- |
 | Incident commander and escalation point | Founder (Rian Ray) | Support runbook §1 and §3: the escalation point for every `urgent` ticket |
 | Backup commander | **Unassigned** | D-09: "no backup currently named" |
-| Domain owners for containment and recovery | Finance, Communications, Care, Provider, AI owners | Existing roles. No person is named here |
+| Domain owners for containment and recovery | **Unassigned** by role in the repository. The job's purpose names its domain (billing, messaging, care, provider, AI) | No owner roster exists. Support roles in the support runbook are `super_admin`, `platform_admin` and `support_admin` |
 | Customer communication | Founder, through `/support` replies and in-app notices | Support runbook §2 |
 
 Coverage is Monday to Sunday, 8:00 am to 7:00 pm Central. Urgent: first
@@ -26,9 +26,9 @@ response within 2 hours. Other: within 24 hours. This is not 24/7.
 | Signal | Where it becomes visible | Alert destination | Severity (support ladder) | Containment | Recovery reference |
 | --- | --- | --- | --- | --- | --- |
 | A startup index or integrity block fails | `/api/health/ready` returns 503 with `index_blocks_failed`; the deploy health gate fails | Deploy workflow failure (GitHub) | urgent if production | Do not promote; previous deploy keeps serving | `docs/DEPLOY_PIPELINE.md`, cutover plan §5 |
-| A background job iteration raises | `logger.exception` in the loop; `job_failures` on `/api/health/ready` (count and last time per job; readiness stays 200) | Sentry event when `SENTRY_DSN` is set (error logs are captured). Otherwise logs only | By effect: payment or outbound-message jobs urgent, others normal | That job's switch (for example `DISABLE_DUNNING_TICK=true`); changing a Render variable redeploys | The job's owning domain |
-| An unhandled request error | Sentry when `SENTRY_DSN` is set; Render logs | Sentry | By journey: safety, payment, privacy, access are urgent | Feature flag if one exists; otherwise roll back | `docs/RELEASE_COMPATIBILITY_CHECKLIST.md` |
-| A provider outage or rejection (Stripe, Resend, Twilio, FCM) | Domain receipts and logs (for example `provider_kyc_notification_log` states) | None automatic | urgent for payments; normal for notices | Effect switches; jobs off | Provider receipts; never resend blindly (`outcome_unknown`) |
+| A background job iteration raises | `logger.exception` in the loop; `job_failures` on `/api/health/ready` (count and last time per job; readiness stays 200) | Sentry event when `SENTRY_DSN` is set (error logs are captured). Otherwise logs only | By effect: payment, outbound-message or data-loss jobs `urgent`; a core workflow (tasks, invoices) `high`; others `medium` | That job's switch (for example `DISABLE_DUNNING_TICK=true`). It takes effect only after the service restarts: a Render variable save does not redeploy where auto-deploy is off (cutover plan; staging F-26-2), so trigger a deploy | The job's owning domain |
+| An unhandled request error | Sentry when `SENTRY_DSN` is set; Render logs | Sentry | By journey: safety, payment, privacy, access `urgent`; a core workflow `high` | Feature flag if one exists; otherwise roll back | `docs/RELEASE_COMPATIBILITY_CHECKLIST.md` |
+| A provider outage or rejection (Stripe, Resend, Twilio, FCM) | Domain receipts and logs (for example `provider_kyc_notification_log` states) | None automatic | Payments `urgent`; notices `medium` | Effect switches; jobs off | Provider receipts; never resend blindly |
 | A participant report | `/support` ticket | Support portal | Participant's choice, re-classified on triage | Per ticket | Support runbook §4 |
 
 ## Missing (not invented here)
@@ -40,6 +40,10 @@ response within 2 hours. Other: within 24 hours. This is not 24/7.
   requests wait for the next coverage day (D-09).
 - **Exercised runbook.** No incident drill is recorded. FF-44-R006's G8
   exercise is still to be run.
+
+`job_failures` counts are per running instance since its `started_at`; a
+restart clears them. The document-expiry and missed-care sweeps report under
+`task_materializer`, and the AI workflow cleanup consumer does not report.
 
 Logs and Sentry use redacted correlations. `core/monitoring.py` sets
 `send_default_pii=False` and filters events in `_before_send`.
