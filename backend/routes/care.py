@@ -533,7 +533,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if body.client_log_id:
             key = barn_filter(user, {"client_log_id": body.client_log_id})
             await db.medication_logs.update_one(key, {"$setOnInsert": doc}, upsert=True)
-            return clean(await db.medication_logs.find_one(key, {"_id": 0}))
+            row = clean(await db.medication_logs.find_one(key, {"_id": 0}))
+            if row.get("id") != doc["id"]:
+                # A concurrent request stored this key first; it answers only its author.
+                _fr.require_replay_author(row, "completed_by", user)
+            return row
         # No key: preserve the original shape — don't persist/return client_log_id: null.
         doc.pop("client_log_id", None)
         await db.medication_logs.insert_one(doc)

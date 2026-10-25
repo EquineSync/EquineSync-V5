@@ -70,3 +70,27 @@ def test_task_completion_replay_is_returned_only_to_its_author(client, world):
     assert bulk.status_code == 200 and bulk.json()["results"][0]["ok"] is False
     assert "client_write_id_in_use" in str(bulk.json()["results"][0]["error"])
     assert db.task_completions.count_documents({"client_completion_id": key}) == 1
+
+
+def test_a_second_reviewer_can_finish_a_community_help_approval_another_reviewer_started(monkeypatch):
+    """The approval key `community-help:{report_id}` is minted by the server
+    for a shared review, so any authorized reviewer may replay it. Here the
+    first reviewer's completion was written but the report update was lost;
+    a second reviewer finishes the approval instead of being refused."""
+    import test_community_help as chx
+
+    chx._capture_audit(monkeypatch)
+    db = chx._seeded_db()
+    chx._enable_facility(db)
+    chx._opt_in(db, chx.RIDER)
+    report = chx._report(db, chx.RIDER, "task-feed").json()["report"]
+    db.task_completions.rows.append({
+        "id": "comp-first-reviewer", "task_id": "task-feed", "tenant_id": "default", "barn_id": chx.BARN,
+        "client_completion_id": f"community-help:{report['id']}", "completed_by_user_id": "trainer-1",
+        "voided": False, "outcome": "done",
+    })
+    r = chx._client(chx.ADMIN, db).post(f"/api/community-help/reports/{report['id']}/approve")
+    assert r.status_code == 200, r.text
+    assert r.json()["report"]["status"] == "approved"
+    assert r.json()["report"]["completion_id"] == "comp-first-reviewer"
+    assert len(db.task_completions.rows) == 1

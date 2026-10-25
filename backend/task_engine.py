@@ -657,7 +657,8 @@ class TaskEngine:
 
     # -- completion ------------------------------------------------------
     async def complete_task(self, task_id: str, body: CompleteBody, user: dict,
-                            tenant_id: str = DEFAULT_TENANT_ID, *, turnout_review=None) -> dict:
+                            tenant_id: str = DEFAULT_TENANT_ID, *, turnout_review=None,
+                            server_minted_key: bool = False) -> dict:
         category_row = await self.db.tasks.find_one({"id": task_id, "tenant_id": tenant_id, "barn_id": resolve_barn_id(user)}, {"category": 1})
         if body.turnout_source_version is not None or (category_row or {}).get("category") in {"turnout_out", "turnout_in"}:
             from core.turnout_recording import record
@@ -676,8 +677,12 @@ class TaskEngine:
             {"_id": 0},
         )
         if existing:
-            from core.field_reliability import require_replay_author
-            require_replay_author(existing, "completed_by_user_id", user)
+            # A device's key answers only its author. A key the server mints
+            # for a shared review (community help) may be replayed by any
+            # reviewer the calling route already authorized.
+            if not server_minted_key:
+                from core.field_reliability import require_replay_author
+                require_replay_author(existing, "completed_by_user_id", user)
             return {"task": task, "completion": existing, "deduped": True}
 
         from core.recovery_attachments import validate_task_references
