@@ -48,11 +48,11 @@ def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
 def _instant(value: str) -> str:
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError as error:
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            raise ValueError("must include a time zone offset")
+        return parsed.astimezone(timezone.utc).isoformat()
+    except OverflowError as error:  # a date at the calendar's edge
         raise ValueError("must be a date and time") from error
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise ValueError("must include a time zone offset")
-    return parsed.astimezone(timezone.utc).isoformat()
 
 
 def _text(value: str, limit: int) -> str:
@@ -194,14 +194,22 @@ class HandoffIn(_Versioned):
     def _times(cls, value: Optional[str]) -> Optional[str]:
         return None if value is None else _instant(value)
 
+    @field_validator("channel", "evidence_ref", "acknowledgement_ref")
+    @classmethod
+    def _blank_is_missing(cls, value: Optional[str]) -> Optional[str]:
+        # Whitespace is not evidence.
+        return (value or "").strip() or None
+
     @model_validator(mode="after")
     def _evidence(self) -> "HandoffIn":
         if self.state in ("sent", "acknowledged") and not (self.sent_at and self.channel and self.evidence_ref):
             raise ValueError("a sent handoff records when, how and the send evidence")
         if self.state == "acknowledged" and not (self.acknowledged_at and self.acknowledgement_ref):
             raise ValueError("an acknowledged handoff records the authority's acknowledgement")
-        if self.state == "draft" and any((self.sent_at, self.acknowledged_at, self.acknowledgement_ref)):
+        if self.state == "draft" and any((self.sent_at, self.channel, self.evidence_ref)):
             raise ValueError("a draft has not been sent")
+        if self.state != "acknowledged" and (self.acknowledged_at or self.acknowledgement_ref):
+            raise ValueError("only an acknowledged handoff carries an acknowledgement")
         return self
 
 
@@ -304,19 +312,29 @@ def _stale():
                                "message": "This report changed. Reload it before saving."})
 
 
+def _already_done(report, user, body: _Versioned) -> Optional[Dict[str, Any]]:
+    """The replay of an operation this report already holds, checked before any
+    state rule: a retry of a saved restriction end or handoff is not a conflict."""
+    done = report.get("operations", {}).get(_entry_id(report["id"], user["id"], body.operation_id))
+    if done is None:
+        return None
+    if done != _fingerprint(body):
+        raise _reused()
+    return {"report": project(report), "replayed": True}
+
+
 async def append(db, *, user, report, section: str, entry: Dict[str, Any], body: _Versioned,
                  now: datetime, set_fields: Optional[Dict[str, Any]] = None):
     """Append one attributed entry under the report's version, at most once per operation."""
     entry_id = _entry_id(report["id"], user["id"], body.operation_id)
     fingerprint = _fingerprint(body)
-    done = report.get("operations", {}).get(entry_id)
-    if done is not None:
-        if done != fingerprint:
-            raise _reused()
-        return {"report": project(report), "replayed": True}
+    replay = _already_done(report, user, body)
+    if replay is not None:
+        return replay
     if report["version"] != body.expected_version:
         raise _stale()
-    if len(report.get(section) or []) >= MAX_ENTRIES:
+    counted = "handoff_history" if section == "handoff" else section
+    if len(report.get(counted) or []) >= MAX_ENTRIES:
         raise HTTPException(409, "This report has reached its entry limit")
     stamp = now.isoformat()
     row = {"id": entry_id, **entry, "recorded_by": _actor(user), "recorded_at": stamp}
@@ -341,6 +359,9 @@ async def append(db, *, user, report, section: str, entry: Dict[str, Any], body:
 
 async def add_observation(db, *, user, report, body: ObservationIn, now=None):
     now = now or datetime.now(timezone.utc)
+    replay = _already_done(report, user, body)
+    if replay is not None:
+        return replay
     _not_future(body.observed_at, now, "The observation time")
     return await append(db, user=user, report=report, section="observations", body=body, now=now,
                         entry={"observed_at": body.observed_at, "observation": body.observation})
@@ -348,6 +369,9 @@ async def add_observation(db, *, user, report, body: ObservationIn, now=None):
 
 async def add_instruction(db, *, user, report, body: InstructionIn, now=None):
     now = now or datetime.now(timezone.utc)
+    replay = _already_done(report, user, body)
+    if replay is not None:
+        return replay
     _not_future(body.issued_at, now, "The instruction time")
     unknown = set(body.horse_ids) - set(report["affected_horse_ids"])
     if unknown:
@@ -364,6 +388,9 @@ async def add_instruction(db, *, user, report, body: InstructionIn, now=None):
 
 async def plan_move(db, *, user, report, body: PlannedMoveIn, now=None):
     now = now or datetime.now(timezone.utc)
+    replay = _already_done(report, user, body)
+    if replay is not None:
+        return replay
     if body.horse_id not in report["affected_horse_ids"]:
         raise HTTPException(422, "A planned move is for a horse this report names")
     if body.instruction_id and not any(i["id"] == body.instruction_id for i in report["instructions"]):
@@ -374,7 +401,11 @@ async def plan_move(db, *, user, report, body: PlannedMoveIn, now=None):
 
 
 async def record_move(db, *, user, report, body: PerformedMoveIn, now=None):
+    """The person recording is the performer: record your own moves."""
     now = now or datetime.now(timezone.utc)
+    replay = _already_done(report, user, body)
+    if replay is not None:
+        return replay
     _not_future(body.performed_at, now, "The move time")
     if body.horse_id not in report["affected_horse_ids"]:
         raise HTTPException(422, "A recorded move is for a horse this report names")
@@ -392,6 +423,9 @@ _HANDOFF_ORDER = {"draft": 0, "sent": 1, "acknowledged": 2}
 
 async def set_handoff(db, *, user, report, body: HandoffIn, now=None):
     now = now or datetime.now(timezone.utc)
+    replay = _already_done(report, user, body)
+    if replay is not None:
+        return replay
     for value, label in ((body.sent_at, "The send time"), (body.acknowledged_at, "The acknowledgement time")):
         if value:
             _not_future(value, now, label)

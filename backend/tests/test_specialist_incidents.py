@@ -276,3 +276,73 @@ def test_access_and_validation(_require_mongo):
         assert await db.incidents.find_one({"id": "inc-1"}, {"_id": 0}) == {
             "id": "inc-1", "barn_id": BARN, "type": "illness", "status": "open"}
     _run(scenario)
+
+
+def test_retries_of_a_saved_restriction_end_or_handoff_replay(_require_mongo):
+    # A lost response must not turn the retry into a state conflict.
+    async def scenario(db, call):
+        report = await _create(call)
+        report = (await _post(call, LEAD, report, "instructions", operation_id="op-isolate", kind="restriction_start",
+                              text="Isolate", issued_by_name="Dr Vale", issued_by_role="Veterinarian",
+                              issued_at=_ago(20), horse_ids=["juniper"])).json()["report"]
+        end = dict(operation_id="op-end-1", kind="restriction_end", text="Release", issued_by_name="Dr Vale",
+                   issued_by_role="Veterinarian", issued_at=_ago(5), horse_ids=["juniper"])
+        first = await _post(call, LEAD, report, "instructions", **end)
+        assert first.status_code == 200
+        retry = await _post(call, LEAD, report, "instructions", **end)  # same version as first sent
+        assert retry.status_code == 200 and retry.json()["replayed"] is True
+        report = first.json()["report"]
+        sent = dict(operation_id="op-sent-1", authority_name="State vet", state="sent", channel="phone",
+                    sent_at=_ago(4), evidence_ref="call log")
+        report = (await _post(call, LEAD, report, "handoff", **sent)).json()["report"]
+        report = (await _post(call, LEAD, report, "handoff", operation_id="op-ack-1", authority_name="State vet",
+                              state="acknowledged", channel="phone", sent_at=_ago(4), evidence_ref="call log",
+                              acknowledged_at=_ago(1), acknowledgement_ref="case 9")).json()["report"]
+        late = await _post(call, LEAD, report, "handoff", **{**sent, "expected_version": 3})
+        assert late.status_code == 200 and late.json()["replayed"] is True
+        assert late.json()["report"]["handoff"]["state"] == "acknowledged"
+        changed = await _post(call, LEAD, report, "handoff", **{**sent, "evidence_ref": "other"})
+        assert changed.status_code == 409
+        assert changed.json()["detail"]["code"] == "specialist_incident_operation_reused"
+    _run(scenario)
+
+
+@pytest.mark.parametrize("handoff", [
+    {"state": "sent", "channel": "phone", "sent_at": None, "evidence_ref": "   "},
+    {"state": "sent", "channel": "  ", "evidence_ref": "call log"},
+    {"state": "sent", "channel": "phone", "evidence_ref": "call log", "acknowledgement_ref": "case 9"},
+    {"state": "acknowledged", "channel": "phone", "evidence_ref": "call log", "acknowledgement_ref": " "},
+    {"state": "draft", "channel": "phone"},
+])
+def test_handoff_evidence_must_be_real(_require_mongo, handoff):
+    async def scenario(db, call):
+        report = await _create(call)
+        body = {"operation_id": "op-handoff", "authority_name": "State vet", "sent_at": _ago(5),
+                "acknowledged_at": _ago(1), **handoff}
+        if body["state"] == "draft":
+            body.pop("sent_at"), body.pop("acknowledged_at")
+        if body["state"] == "sent" and "acknowledgement_ref" not in handoff:
+            body.pop("acknowledged_at")
+        r = await _post(call, LEAD, report, "handoff", **{k: v for k, v in body.items() if v is not None})
+        assert r.status_code == 422, r.text
+    _run(scenario)
+
+
+def test_reused_operation_and_cross_barn_and_provider_are_refused(_require_mongo):
+    async def scenario(db, call):
+        report = await _create(call)
+        reused = await call(JO, "POST", "/api/specialist-incidents", json={
+            "operation_id": "op-report-1", "incident_id": "inc-1", "kind": "fire", "observed_at": _ago(1),
+            "observation": "Different", "affected_locations": ["Hay store"]})
+        assert reused.status_code == 409
+        assert reused.json()["detail"]["code"] == "specialist_incident_operation_reused"
+        foreign = await _post(call, PAT, report, "observations", operation_id="op-foreign", observed_at=_ago(1),
+                              observation="x")
+        assert foreign.status_code == 404
+        provider = {"id": "farrier", "role": "service_provider", "barn_id": BARN}
+        assert (await call(provider, "GET", f"/api/specialist-incidents/{report['id']}")).status_code == 403
+        edge = await call(JO, "POST", "/api/specialist-incidents", json={
+            "operation_id": "op-edge-1", "incident_id": "inc-1", "kind": "fire",
+            "observed_at": "0001-01-01T00:00:00+05:00", "observation": "x", "affected_locations": ["Hay store"]})
+        assert edge.status_code == 422
+    _run(scenario)

@@ -36,7 +36,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             await audit.record(action=action, user=user, barn_id=row["barn_id"], request=request,
                                resource_type="specialist_incident_report", resource_id=row["id"],
                                metadata={"incident_id": row["incident_id"], "kind": row["kind"],
-                                         "version": row["version"]})
+                                         "version": row["version"]}, _db=db)
         return result
 
     @router.post("/specialist-incidents")
