@@ -129,6 +129,39 @@ def test_named_writer_collections_exist_in_source():
             assert re.search(pattern, source), f"{row.id} names {collection}, which no backend code uses"
 
 
+SWITCHED = {"record_preparation": ("CARE_PREPARATION_ENABLED", "routes.care_preparations"),
+            "staff_need_help": ("CARE_NEED_HELP_ENABLED", "routes.care_help"),
+            "specialist_incident_reports": ("CARE_SPECIALIST_INCIDENTS_ENABLED", "routes.specialist_incidents")}
+
+
+@pytest.mark.parametrize("row_id", sorted(SWITCHED))
+def test_a_switched_lane_names_exactly_its_routers_routes(row_id):
+    import importlib
+    flag, module = SWITCHED[row_id]
+    row = matrix.action(row_id)
+    router = importlib.import_module(module).build_router(db=None, get_current_user=lambda: None)
+    built = {(m, "/api" + r.path) for r in router.routes if isinstance(r, APIRoute) for m in r.methods - {"HEAD"}}
+    assert set(row.switched_routes) == built
+    # Off: held with its reason. On: current, and its routes are classified.
+    assert matrix.state(row, {}) == matrix.HELD
+    assert not set(row.switched_routes) & set(matrix.classified_routes({}))
+    on = {flag: "true"}
+    assert matrix.state(row, on) == matrix.CURRENT
+    assert set(row.switched_routes) <= set(matrix.classified_routes(on))
+    view = {r["id"]: r for r in matrix.operator_view(env=on)["actions"]}
+    assert view[row_id]["state"] == "current" and "reason" not in view[row_id]
+
+
+def test_named_switched_writers_exist_in_source():
+    import re
+    source = "".join(path.read_text() for path in BACKEND.rglob("*.py")
+                     if "tests" not in path.parts and "venv" not in str(path)
+                     and path.name != "care_capability_matrix.py")
+    for row in matrix.ACTIONS:
+        for collection in row.switched_writers:
+            assert re.search(r"db\.%s\b|[\"']%s[\"']" % (collection, collection), source), (row.id, collection)
+
+
 def test_every_classified_route_is_mounted(mounted):
     stale = sorted(set(matrix.classified_routes()) - set(mounted))
     assert not stale, f"Matrix names routes that are not mounted: {stale}"
@@ -148,6 +181,11 @@ def test_rows_are_complete_and_held_rows_have_no_routes():
             assert not row.routes and not row.writers
             assert row.reason and row.prerequisites
             assert all(p in matrix.PREREQUISITES for p in row.prerequisites)
+        if row.switch:
+            assert row.state == matrix.HELD and "environment_switch" in row.prerequisites
+            assert row.switched_routes and row.switched_authority and row.switched_writers
+        else:
+            assert not (row.switched_routes or row.switched_authority or row.switched_writers)
 
 
 @pytest.mark.parametrize("family", FAMILIES_UNDER_R011)
@@ -187,9 +225,9 @@ def test_operators_see_each_held_lane_with_its_reason(user):
     rows = {row["id"]: row for row in r.json()["actions"]}
     prep = rows["record_preparation"]
     assert prep["state"] == "held" and "never counts as feeding" in prep["reason"]
-    assert prep["prerequisites"] == [{"id": "preparation_contract",
-                                      "label": matrix.PREREQUISITES["preparation_contract"].label,
-                                      "owner": "Care"}]
+    assert prep["prerequisites"] == [{"id": "environment_switch",
+                                      "label": matrix.PREREQUISITES["environment_switch"].label,
+                                      "owner": "Release"}]
     # A current lane reports only that it is available; it carries no reason,
     # route or writer detail, and it never claims more than its route allows.
     assert rows["task_outcome"] == {"id": "task_outcome", "family": "FF-09",
