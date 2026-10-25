@@ -69,8 +69,9 @@ def test_readiness_shows_job_failures_and_stays_200(client):
 
 
 def test_readiness_job_names_are_the_registry_jobs_that_report_failures():
-    # core/background_jobs.py declares every loop; the AI workflow cleanup
-    # consumer reports its own failures inside its module, not here.
+    # core/background_jobs.py declares every loop. The AI workflow cleanup
+    # consumer catches its own failures in core/ai_workflow_cleanup.py
+    # (a warning log, the pass stays pending) and is not counted here.
     from core import background_jobs
     declared = {job.name for job in background_jobs.JOBS} - {"ai_workflow_cleanup"}
     assert set(runtime_state.JOB_NAMES) == declared
