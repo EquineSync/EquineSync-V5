@@ -320,8 +320,10 @@ def _receipt(proof, operation, access):
     return {key: copy.deepcopy(value) for key, value in values.items() if key in access.fields}
 
 
-async def _project_winner(view, adapter, reviewed, reader_id, now, *, fence=False, _guard=None):
+async def _project_winner(view, adapter, reviewed, reader_id, now, *, fence=False, _guard=None, _trace=None):
     op = reviewed.operation
+    if _trace is not None:
+        _trace_attempt(_trace, view, reviewed, _guard)
     access = await _read_access(view, adapter, reader_id, op.request_id, "receipt", now, RECEIPT_FIELDS)
     original = await _original_bindings(view, adapter, reviewed, now, _guard)
     row = await view.observe(approval.REQUESTS, op.request_id, (approval.PROOF, TERMINAL_PROOF, "status"))
@@ -355,25 +357,32 @@ async def _project_winner(view, adapter, reviewed, reader_id, now, *, fence=Fals
         await approval._fence(view, (*access.bindings, *original))
     if _guard is not None:
         _guard.require(view, reader_id)
-    return {"outcome": "committed" if matching else "conflict", "receipt": _receipt(proof, op, access)}
+    result = {"outcome": "committed" if matching else "conflict", "receipt": _receipt(proof, op, access)}
+    if _trace is not None:
+        _trace_winner(_trace, view, reviewed, _guard, row, proof, result)
+    return result
 
 
 class _ApprovalConsumer:
     """Couple A's private validation and business projection in its ReadView."""
-    def __init__(self, adapter, reviewed, guard=None):
-        self.adapter, self.reviewed, self.guard = adapter, reviewed, guard
+    def __init__(self, adapter, reviewed, guard=None, trace=None):
+        self.adapter, self.reviewed, self.guard, self.trace = adapter, reviewed, guard, trace
         self.contract_id = reviewed.contract_id
         self.receipt = None
 
     async def approval(self, view, intent, now):
         self.receipt = None
-        row = await view.observe(approval.REQUESTS, intent.request_id, (TERMINAL_PROOF,))
+        fields = (approval.PROOF, TERMINAL_PROOF, "status") if self.trace is not None else (TERMINAL_PROOF,)
+        row = await view.observe(approval.REQUESTS, intent.request_id, fields)
+        if self.trace is not None:
+            _trace_absence(self.trace, view, self.reviewed, self.guard, row)
         if TERMINAL_PROOF in row.values:
             raise approval.ContractError("A terminal decision already exists.")
         return await self.adapter.approval(view, intent, now)
 
     async def proof_access(self, view, reader_id, request_id, now):
-        result = await _project_winner(view, self.adapter, self.reviewed, reader_id, now, _guard=self.guard)
+        result = await _project_winner(view, self.adapter, self.reviewed, reader_id, now,
+                                       _guard=self.guard, _trace=self.trace)
         self.receipt = result
         access = await _read_access(view, self.adapter, reader_id, request_id, "receipt", now, RECEIPT_FIELDS)
         bindings = await _original_bindings(view, self.adapter, self.reviewed, now, self.guard)
@@ -384,7 +393,7 @@ class _ApprovalConsumer:
 
 
 async def publish_decision(db, *, adapter: DecisionAdapter, reviewed: ReviewedDecision, common_version, clock,
-                           _guard=None):
+                           _guard=None, _trace=None):
     """Unmounted publisher for the shared engine's one-shot execute callback.
 
     Receipt GET/replay/reconciliation never call this; they use independent
@@ -396,16 +405,22 @@ async def publish_decision(db, *, adapter: DecisionAdapter, reviewed: ReviewedDe
     if not isinstance(reviewed, ReviewedDecision) or adapter.contract_id != reviewed.contract_id:
         raise approval.ContractError("The original reviewed contract is required.")
     op = reviewed.operation
+    if _trace is not None:
+        _trace_require(_trace, reviewed)
+        if type(_guard) is not _DecisionEvaluationGuard or _guard.reviewed != reviewed:
+            raise approval.ContractError("A private trace requires the exact guarded publisher.")
     if json.loads(op.envelope_json)["base_version"] != reviewed_base_version(reviewed, common_version=common_version):
         raise approval.ContractError("The submitted review version is stale; preserve the original operation.")
     if op.action == "approve":
-        consumer = _ApprovalConsumer(adapter, reviewed, _guard)
+        consumer = _ApprovalConsumer(adapter, reviewed, _guard, _trace)
         result = await approval.publish_owner_approval(
             db, adapter=consumer,
             reviewed=approval.ReviewedApproval(op.approval_intent(), reviewed.contract_id,
                                                 reviewed.structured_basis_json), clock=clock, guard=_guard)
         if consumer.receipt is None or consumer.receipt["outcome"] != result["outcome"]:
             raise approval.OutcomeUnknown("The authorized business projection is unavailable.")
+        if _trace is not None:
+            _trace_acknowledge(_trace, reviewed, consumer.receipt, approval_result=result)
         return consumer.receipt
 
     async def publish(session):
@@ -414,9 +429,11 @@ async def publish_decision(db, *, adapter: DecisionAdapter, reviewed: ReviewedDe
         if approval.PROOF in row.values or TERMINAL_PROOF in row.values:
             if _guard is not None:
                 await _guard.before_proof_access(view, op.actor_id, op.request_id, now)
-            return await _project_winner(view, adapter, reviewed, op.actor_id, now, _guard=_guard)
+            return await _project_winner(view, adapter, reviewed, op.actor_id, now, _guard=_guard, _trace=_trace)
         if _guard is not None:
             await _guard.before_terminal(view, op, now)
+        if _trace is not None:
+            _trace_absence(_trace, view, reviewed, _guard, row)
         original = await _original_bindings(view, adapter, reviewed, now, _guard)
         authority = await adapter.terminal(view, op, now)
         _terminal_basis(view, op, authority, now)
@@ -448,14 +465,19 @@ async def publish_decision(db, *, adapter: DecisionAdapter, reviewed: ReviewedDe
                       "updated_at": checked_at.isoformat(), TERMINAL_PROOF: proof}}, session=session)
         if result.matched_count != 1 or result.modified_count != 1:
             raise approval.ContractError("Another terminal writer won.")
+        if _trace is not None:
+            _trace_terminal_write(_trace, final_view, reviewed, _guard, row, proof, result)
         projection_view, projected_at = approval.ReadView(db, session), approval._utc(clock())
         if _guard is not None:
             await _guard.before_proof_access(projection_view, op.actor_id, op.request_id, projected_at)
         return await _project_winner(projection_view, adapter, reviewed,
-                                     op.actor_id, projected_at, fence=True, _guard=_guard)
+                                     op.actor_id, projected_at, fence=True, _guard=_guard, _trace=_trace)
 
     try:
-        return await approval._transaction(db, publish)
+        result = await approval._transaction(db, publish)
+        if _trace is not None:
+            _trace_acknowledge(_trace, reviewed, result)
+        return result
     except Exception:
         raise approval.OutcomeUnknown("Publication is unconfirmed; retain the original operation.") from None
 
@@ -764,6 +786,7 @@ _ORIGINAL_READS = WeakKeyDictionary()
 
 
 def _original_read_attempt(view):
+    from bson.int64 import Int64
     _active_view(view)
     db, session = view._db, view._session
     client = getattr(db, "client", None)
@@ -772,9 +795,10 @@ def _original_read_attempt(view):
     native = getattr(session, "delegate", session)
     server = getattr(native, "_server_session", None)
     transaction_id = getattr(server, "transaction_id", None)
-    if server is None or type(transaction_id) is not int or transaction_id < 0:
+    number_type = type(transaction_id)
+    if server is None or (number_type is not int and number_type is not Int64) or transaction_id < 0:
         raise approval.ContractError("The original read's transaction attempt is unavailable.")
-    return _OriginalReadAttempt(view, db, client, session, native, server, transaction_id)
+    return _OriginalReadAttempt(view, db, client, session, native, server, int(transaction_id))
 
 
 def _require_original_attempt(view, attempt):
@@ -1281,7 +1305,7 @@ async def _original_bindings(view, adapter, reviewed, now, guard):
 
 
 async def publish_guarded_decision(db, *, adapter: GuardedDecisionAdapter, reviewed,
-                                   principal_context, common_version, clock):
+                                   principal_context, common_version, clock, _trace=None):
     """Strict new execute consumer after acknowledged original plan freeze.
 
     Trusted PrincipalContext and read-only policy are mandatory. No guard=None
@@ -1293,7 +1317,7 @@ async def publish_guarded_decision(db, *, adapter: GuardedDecisionAdapter, revie
             or principal_context.barn_id != reviewed.operation.original_barn_id):
         raise approval.ContractError("Mutation requires the original principal selection.")
     return await publish_decision(db, adapter=_GuardedPolicy(adapter, guard), reviewed=reviewed,
-        common_version=common_version, clock=clock, _guard=guard)
+        common_version=common_version, clock=clock, _guard=guard, _trace=_trace)
 
 
 async def read_guarded_decision(db, *, adapter: GuardedDecisionAdapter, reviewed,
@@ -1317,6 +1341,214 @@ def make_guarded_receipt_handler(*, adapter: GuardedDecisionAdapter, current_pri
         raise approval.ContractError("A trusted current-principal context resolver is required.")
     return make_receipt_handler(adapter=adapter, clock=clock,
                                 _current_principal_context=current_principal_context)
+
+
+class _DecisionInvocation:
+    """Private lifetime handle, NOT an attestation of arbitrary Python calls."""
+    __slots__ = ("__weakref__",)
+
+    def __new__(cls):
+        raise approval.ContractError("Only the controlled execute closure creates a trace.")
+
+    def __copy__(self):
+        raise approval.ContractError("Invocation handles cannot be copied.")
+
+    def __deepcopy__(self, memo):
+        raise approval.ContractError("Invocation handles cannot be copied.")
+
+    def __reduce_ex__(self, protocol):
+        raise approval.ContractError("Invocation handles cannot be serialized.")
+
+
+# Registry membership prevents detached/copied handles from becoming evidence.
+# Trusted in-process Python can introspect private objects: the accepted Care
+# call graph, NOT this registry or request.state, establishes the entry premise.
+_DECISION_INVOCATIONS = WeakKeyDictionary()
+
+
+def _private_execute_arguments(scope, user, context, base_version, request_id):
+    """Pure consistency check of retained callback arguments, not permission."""
+    from core import editor_commands as commands
+    if type(user) is not dict or type(user.get("id")) is not str:
+        raise approval.ContractError("The configured callback requires its authenticated caller ID.")
+    if type(context) is dict:
+        context_value = context
+    elif type(context) is commands.Context:
+        context_value = context.model_dump()
+    else:
+        raise approval.ContractError("The configured callback context is unavailable.")
+    if (user["id"] != scope["receipt_key"]["actor_id"] or scope["context"] != context_value
+            or scope["base_version"] != base_version or scope["receipt_key"]["request_id"] != request_id):
+        raise approval.ContractError("Caller or execute arguments differ from their original scope.")
+    return approval._json({"actor_id": user["id"], "context": context_value,
+                           "base_version": base_version, "request_id": request_id})
+
+
+def _trace_require(trace, reviewed=None):
+    from core import editor_commands as commands
+    record = _DECISION_INVOCATIONS.get(trace) if type(trace) is _DecisionInvocation else None
+    if record is None or record["phase"] not in {"open", "acknowledged"}:
+        raise approval.ContractError("This private invocation is unavailable or already consumed.")
+    if (reviewed is not None and reviewed != record["reviewed"]
+            or approval._json(commands.command_operation(record["request"])) != record["scope_json"]
+            or approval._json(decision_plan(record["reviewed"])) != record["plan_json"]
+            or _private_execute_arguments(json.loads(record["scope_json"]), *record["arguments"])
+                != record["arguments_json"]):
+        _DECISION_INVOCATIONS.pop(trace, None)
+        raise approval.ContractError("The private invocation's original scope or plan changed.")
+    return record
+
+
+def _trace_attempt(trace, view, reviewed, guard):
+    record = _trace_require(trace, reviewed)
+    if record["phase"] != "open" or type(guard) is not _DecisionEvaluationGuard or guard.reviewed != reviewed:
+        raise approval.ContractError("A trace observation requires its active guarded publication.")
+    guard.require(view, reviewed.operation.actor_id)
+    current = _original_read_attempt(view)
+    # Each view has its own guards. This tuple associates private bookkeeping
+    # only; it is never substituted for an A observation or a shared witness.
+    native = (current.database, current.client, current.session, current.native_session,
+              current.server_session, current.transaction_id)
+    prior = record["attempt"]
+    if prior is None or any(left is not right for left, right in zip(prior[:5], native[:5])) or prior[5] != native[5]:
+        record.update(attempt=native, absence_count=0, physical=None, written=None, winner=None)
+    return record
+
+
+def _same_physical(left, right):
+    return type(left) is type(right) and left == right
+
+
+def _trace_absence(trace, view, reviewed, guard, observation):
+    record = _trace_attempt(trace, view, reviewed, guard)
+    row = view.require_observed(observation)
+    if (observation.collection != approval.REQUESTS or observation.row_id != reviewed.operation.request_id
+            or not {approval.PROOF, TERMINAL_PROOF, "status"} <= set(observation.fields)
+            or row.get("status") != "pending" or approval.PROOF in row or TERMINAL_PROOF in row):
+        raise approval.ContractError("Fresh publication requires an observed pending request without either proof.")
+    if record["absence_count"] and not _same_physical(record["physical"], row["_id"]):
+        raise approval.ContractError("The publication's physical request changed.")
+    record["physical"] = copy.deepcopy(row["_id"])
+    record["absence_count"] += 1
+
+
+def _trace_terminal_write(trace, view, reviewed, guard, row, proof, result):
+    record = _trace_attempt(trace, view, reviewed, guard)
+    if (reviewed.operation.action not in {"decline", "cancel"} or result.acknowledged is not True
+            or result.matched_count != 1 or result.modified_count != 1 or record["absence_count"] != 1
+            or not _same_physical(record["physical"], row["_id"])):
+        raise approval.ContractError("The private terminal transition is not acknowledged in this attempt.")
+    record["written"] = approval._json(proof)
+
+
+def _trace_winner(trace, view, reviewed, guard, observation, proof, result):
+    record = _trace_attempt(trace, view, reviewed, guard)
+    row = view.require_observed(observation)
+    # A prior winner still gets a matching private projection but never the
+    # absent/new-write phases of this native attempt.
+    proof_json = approval._json(proof)
+    eligible = result["outcome"] == "committed" and _same_physical(record["physical"], row["_id"])
+    if reviewed.operation.action == "approve":
+        eligible = eligible and record["absence_count"] == 2
+    else:
+        eligible = (eligible and reviewed.operation.action == "decline"
+                    and record["absence_count"] == 1 and record["written"] == proof_json)
+    record["winner"] = {"proof_json": proof_json, "physical": copy.deepcopy(row["_id"]),
+                        "result_json": approval._json(result), "eligible": bool(eligible)}
+
+
+def _trace_acknowledge(trace, reviewed, result, *, approval_result=None):
+    record = _trace_require(trace, reviewed)
+    winner = record["winner"]
+    if (record["phase"] != "open" or winner is None or record["attempt"] is None
+            or winner["result_json"] != approval._json(result)):
+        raise approval.OutcomeUnknown("The final publication result has no matching private lineage.")
+    proof = json.loads(winner["proof_json"])
+    if reviewed.operation.action == "approve":
+        # A intentionally returns only this minimal internal projection. The
+        # full proof/physical key comes from the validated final private hook,
+        # joined here under A's pinned no-effects-after-projection sequence.
+        expected = {"outcome": result["outcome"], "proof": {"request_id": reviewed.operation.request_id}}
+        if approval_result != expected:
+            raise approval.OutcomeUnknown("The final A projection differs from its private winner.")
+    if proof["request_id"] != reviewed.operation.request_id:
+        raise approval.OutcomeUnknown("The final proof belongs to another domain request.")
+    # Never revalidate an ended view or infer commit from native state. This
+    # function is called only after the owning transaction await returned.
+    record.update(phase="acknowledged", attempt=None, physical=None, written=None,
+                  absence_count=0)
+
+
+def _consume_decision_invocation(trace, result):
+    """Internal one-use decision freshness only; never permission or a DTO.
+
+    The unregistered execute closure consumes/discards this value. There is no
+    notice continuation, exposed token, external callback or delivery claim.
+    """
+    record = _trace_require(trace)
+    if record["phase"] != "acknowledged" or record["winner"]["result_json"] != approval._json(result):
+        raise approval.ContractError("The acknowledged invocation result changed.")
+    fresh = record["winner"]["eligible"]
+    record["phase"] = "consumed"
+    record["winner"] = None
+    return fresh
+
+
+def make_private_decision_execute(*, db, adapter, prepare, clock):
+    """Build an UNREGISTERED Care execute callback with no notice effects.
+
+    `prepare(parsed, request, user, context, base_version, request_id)` is a
+    trusted server-only source resolver returning (ReviewedDecision,
+    PrincipalContext). It must preserve the submitted original source/plan and
+    authenticate the principal; it is not a client-deserialized allow value.
+    The accepted Care call graph supplies fresh callback entry. Request scope
+    checks below are consistency checks, NOT proof against arbitrary fabricated
+    direct invocations of this closure. No shared-owned attestation exists.
+    """
+    if not callable(prepare) or not callable(clock):
+        raise approval.ContractError("Configured server preparation and clock are required.")
+    active = {}
+
+    async def execute(parsed, request, user, context, base_version, request_id):
+        from core import editor_commands as commands
+        key, trace = id(request), None
+        if key in active:
+            raise approval.ContractError("This request already has an active private invocation.")
+        active[key] = request
+        try:
+            scope = commands.command_operation(request)
+            arguments = (user, context, base_version, request_id)
+            arguments_json = _private_execute_arguments(scope, *arguments)
+            scope_json = approval._json(scope)
+            prepared = await prepare(parsed, request, user, context, base_version, request_id)
+            if type(prepared) is not tuple or len(prepared) != 2 or type(prepared[0]) is not ReviewedDecision:
+                raise approval.ContractError("The configured source resolver did not return the exact decision pair.")
+            reviewed, principal_context = prepared
+            if (approval._json(commands.command_operation(request)) != scope_json
+                    or _private_execute_arguments(json.loads(scope_json), *arguments) != arguments_json
+                    or approval._json(shared_operation_scope(reviewed.operation)) != scope_json):
+                raise approval.ContractError("Prepared decision differs from the original callback.")
+            plan_json = approval._json(decision_plan(reviewed))
+            trace = object.__new__(_DecisionInvocation)
+            _DECISION_INVOCATIONS[trace] = dict(request=request, reviewed=reviewed, scope_json=scope_json,
+                plan_json=plan_json, arguments=arguments, arguments_json=arguments_json,
+                phase="open", attempt=None, absence_count=0, physical=None,
+                written=None, winner=None)
+            frozen = await freeze_command_decision_plan(db, request=request, reviewed=reviewed)
+            _trace_require(trace, reviewed)
+            if frozen != reviewed:
+                raise approval.ContractError("The frozen original decision changed.")
+            result = await publish_guarded_decision(db, adapter=adapter, reviewed=reviewed,
+                principal_context=principal_context, common_version=commands.version, clock=clock, _trace=trace)
+            _consume_decision_invocation(trace, result)
+            return result
+        finally:
+            if trace is not None:
+                _DECISION_INVOCATIONS.pop(trace, None)
+            if active.get(key) is request:
+                active.pop(key)
+
+    return execute
 
 
 def selected_ownership_candidates(operation, *, horses, owner_rows, identity_principals):
