@@ -541,7 +541,7 @@ def test_correcting_the_arrival_keeps_the_original_and_flags_recorded_reviews(mo
         assert view["arrival"]["local_date"] == "2026-10-19"
         # Changing day 1's recorded outcome is itself a correction, with a reason kept in history.
         changed = await as_user("groom").post(f"{url}/items/day_1", json={
-            "request_id": "day-00002", "rev": 1, "status": "skipped", "reason": "Was not reviewed after all"})
+            "request_id": "day-00002", "rev": day1["rev"], "status": "skipped", "reason": "Was not reviewed after all"})
         assert changed.status_code == 200 and "review_after_correction" not in _item(changed.json(), "day_1")["flags"]
         row = await db.horse_stays.find_one({"id": stay["id"]})
         history = next(i for i in row["items"] if i["key"] == "day_1")["history"]
@@ -559,4 +559,60 @@ def test_the_same_event_is_noticed_once(monkeypatch):
         row = await db.horse_stays.find_one({"id": stay["id"]})
         assert [n["event_key"] for n in row["notices"]].count("arrival") == 1
         assert await db.notifications.count_documents({"event_type": "horse_stay.arrival", "user_id": "olive"}) == 1
+    _run(check, monkeypatch)
+
+
+def test_notice_record_and_corrections_respect_what_each_role_may_see(monkeypatch):
+    async def check(as_user, db):
+        stay = (await _plan(as_user)).json()
+        url = f"/api/horse-stays/{stay['id']}"
+        await as_user("groom").post(f"{url}/departure", json={"request_id": "dep-000001", "actual_at": "2026-10-20T15:00:00Z"})
+        await as_user("mgr").post(f"{url}/obligations", json={
+            "request_id": "ob-000001", "kind": "notes", "description": "Bites when tacked; warn the receiver",
+            "responsible_role": "care_staff"})
+        owner = (await as_user("olive").get(url)).json()
+        assert not any("Bites" in n["title"] for n in owner["notices"])
+        assert any("Bites" in n["title"] for n in (await as_user("mgr").get(url)).json()["notices"])
+        assert (await db.notifications.count_documents({"user_id": "groom", "event_type": "horse_stay.obligation"})) == 1
+        assert all(n["outcome"] == "queued" for n in (await as_user("mgr").get(url)).json()["notices"]
+                   if n["event_key"] != "opened")
+        # Suspended accounts get nothing.
+        await db.users.update_one({"id": "groom"}, {"$set": {"account_status": "suspended"}})
+        await as_user("mgr").post(f"{url}/obligations", json={
+            "request_id": "ob-000002", "kind": "space", "description": "Mats out", "responsible_role": "care_staff"})
+        assert (await db.notifications.count_documents({"user_id": "groom", "event_type": "horse_stay.obligation"})) == 1
+        await as_user("mgr").post(f"{url}/corrections", json={
+            "request_id": "corr-0001", "version": (await as_user("mgr").get(url)).json()["version"],
+            "reason": "Left an hour later", "actual_at": "2026-10-20T16:00:00Z"})
+        trainer = (await as_user("tb").get(url)).json()
+        assert trainer["corrections"] and "reason" not in trainer["corrections"][0]
+        assert (await as_user("mgr").get(url)).json()["corrections"][0]["reason"] == "Left an hour later"
+    _run(check, monkeypatch)
+
+
+def test_correction_keeps_hand_moved_dates_and_a_flag_can_be_confirmed(monkeypatch):
+    async def check(as_user, db):
+        stay = await _open(as_user)
+        view = (await _arrive(as_user, stay, "2026-10-20T05:00:00Z")).json()  # local 19 Oct
+        url = f"/api/horse-stays/{stay['id']}"
+        moved = await as_user("groom").post(f"{url}/items/day_3", json={"request_id": "day-00001", "rev": 0, "suggested_date": "2026-10-25"})
+        done = await as_user("groom").post(f"{url}/items/day_1", json={"request_id": "day-00002", "rev": 0, "status": "done"})
+        version = done.json()["version"]
+        same = await as_user("mgr").post(f"{url}/corrections", json={
+            "request_id": "corr-0001", "version": version, "reason": "x", "actual_at": "2026-10-20T05:00:00+00:00"})
+        assert same.status_code == 422  # nothing actually changes
+        fixed = (await as_user("mgr").post(f"{url}/corrections", json={
+            "request_id": "corr-0002", "version": version, "reason": "Two days late", "actual_at": "2026-10-21T18:00:00Z"})).json()
+        day2, day3 = _item(fixed, "day_2"), _item(fixed, "day_3")
+        assert day2["suggested_date"] == "2026-10-22" and day2["rev"] == 1
+        assert day3["suggested_date"] == "2026-10-25" and "review_after_correction" in day3["flags"]
+        # A stale client's change made before the correction is refused.
+        assert (await as_user("groom").post(f"{url}/items/day_2", json={
+            "request_id": "day-00003", "rev": 0, "suggested_date": "2026-10-23"})).status_code == 409
+        day1 = _item(fixed, "day_1")
+        confirmed = await as_user("groom").post(f"{url}/items/day_1", json={"request_id": "day-00004", "rev": day1["rev"], "status": "done"})
+        assert confirmed.status_code == 200 and "review_after_correction" not in _item(confirmed.json(), "day_1")["flags"]
+        noted = await as_user("groom").post(f"{url}/items/day_3", json={"request_id": "day-00005", "rev": day3["rev"], "note": "Vet visit"})
+        assert "review_after_correction" in _item(noted.json(), "day_3")["flags"]  # a note is not a review
+        assert moved.status_code == 200 and view
     _run(check, monkeypatch)

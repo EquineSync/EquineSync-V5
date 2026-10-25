@@ -444,8 +444,12 @@ async def _view(db, user, stay_id: str) -> Dict[str, Any]:
     case, horse, roles = await load(db, user, stay_id)
     view = project(case, horse, roles, await local_today(db, case["barn_id"]))
     if roles & _OWNER_AND_MANAGEMENT:
-        view["notices"] = await notice_outcomes(db, case)
-    view["corrections"] = list((case.get(case["kind"]) or {}).get("corrections") or [])
+        view["notices"] = await notice_outcomes(db, case, roles)
+    corrections = list((case.get(case["kind"]) or {}).get("corrections") or [])
+    # Who corrected and why is for the people who hold the record; others see that it was corrected.
+    view["corrections"] = corrections if roles & _NOT_TRAINER else [
+        {"at": c["at"], "previous": {k: c["previous"].get(k) for k in ("actual_at", "local_date", "location")}}
+        for c in corrections]
     view["can_correct"] = MANAGEMENT in roles and bool(case.get(case["kind"])) and case["status"] != CANCELLED
     return view
 
@@ -544,14 +548,17 @@ async def update_item(db, user, stay_id: str, key: str, *, request_id: str, rev:
         changes["suggested_date"] = moved
     if note is not None and (note.strip()[:1000] or None) != item.get("note"):
         changes["note"] = note.strip()[:1000] or None
-    if not changes:
+    # A review flagged after a correction is confirmed by re-saving its status.
+    confirming = bool(item.get("review_after_correction")) and status == item["status"]
+    if not changes and not confirming:
         raise HTTPException(422, "Nothing to change.")
     now = _iso()
     previous = {k: item.get(k) for k in ("status", "reason", "note", "suggested_date", "updated_at", "updated_by_user_id")}
     if "status" in changes and item["status"] in SETTLED:
         previous["correction_reason"] = (reason or "").strip()[:500]
     update = {f"items.$.{k}": v for k, v in changes.items()}
-    update["items.$.review_after_correction"] = False
+    if "status" in changes or confirming:
+        update["items.$.review_after_correction"] = False
     update.update({"items.$.rev": item["rev"] + 1, "items.$.updated_at": now,
                    "items.$.updated_by_user_id": user.get("id")})
     # Ordered space steps also require their neighbours unchanged since read.
@@ -570,7 +577,7 @@ async def update_item(db, user, stay_id: str, key: str, *, request_id: str, rev:
     if changes.get("status") == "needs_info":
         await notify(db, case, horse, event_key=f"needs_info:{key}:{item['rev'] + 1}",
                      title=f"Information needed: {item['title']}", roles_wanted={item["responsible_role"], MANAGEMENT},
-                     actor=user)
+                     actor=user, visible_to=item["visible_to"])
     return await _view(db, user, stay_id)
 
 
@@ -839,7 +846,7 @@ async def add_obligation(db, user, stay_id: str, *, request_id: str, kind: str, 
         return await _refused(db, user, stay_id, request_id, "obligation:add", HTTPException(
             409, "This departure was cancelled or has too much open follow-up to add more."))
     await notify(db, case, horse, event_key=f"obligation:{ob['id']}", title=f"Follow-up assigned: {ob['description']}",
-                 roles_wanted={responsible_role}, actor=user)
+                 roles_wanted={responsible_role}, actor=user, visible_to=ob["visible_to"])
     return await _view(db, user, stay_id)
 
 
@@ -886,19 +893,29 @@ async def update_obligation(db, user, stay_id: str, obligation_id: str, *, reque
 
 # ---- notices and corrections (FF-12 R008) ---------------------------------------
 
+INACTIVE_ACCOUNTS = ("suspended", "closed", "deleted")
+
+
 async def _current_people(db, case: Dict[str, Any], horse: Dict[str, Any], roles_wanted: Set[str]) -> List[str]:
     """Everyone who holds one of these roles for this case now. A person with
     several roles is listed once; relationships are re-read, not remembered."""
-    ids = set(owner_ids(horse)) if OWNER in roles_wanted else set()
-    if roles_wanted & {MANAGEMENT, CARE_STAFF, TRAINER}:
-        rows = await db.users.find({"barn_id": case["barn_id"]}, {"_id": 0, "id": 1}).to_list(1000)
-        ids |= {r["id"] for r in rows if r.get("id")}
-    people = []
-    for uid in sorted(ids):
-        person = await db.users.find_one({"id": uid}, {"_id": 0, "password_hash": 0})
-        if person and roles_for(person, horse, case["barn_id"]) & roles_wanted:
-            people.append(uid)
-    return people
+    clauses: List[Dict[str, Any]] = []
+    if OWNER in roles_wanted and owner_ids(horse):
+        clauses.append({"id": {"$in": owner_ids(horse)}})
+    staff_roles = set()
+    if MANAGEMENT in roles_wanted:
+        staff_roles |= set(barn_scope.BARN_MANAGEMENT_ROLES)
+    if CARE_STAFF in roles_wanted:
+        staff_roles |= set(CARE_STAFF_ROLES)
+    if TRAINER in roles_wanted:
+        staff_roles.add("trainer")
+    if staff_roles:
+        clauses.append({"barn_id": case["barn_id"], "role": {"$in": sorted(staff_roles)}})
+    if not clauses:
+        return []
+    rows = await db.users.find({"$or": clauses, "account_status": {"$nin": list(INACTIVE_ACCOUNTS)}},
+                               {"_id": 0, "password_hash": 0}).to_list(None)
+    return sorted({p["id"] for p in rows if p.get("id") and roles_for(p, horse, case["barn_id"]) & roles_wanted})
 
 
 def owner_ids(horse: Dict[str, Any]) -> List[str]:
@@ -910,38 +927,59 @@ def owner_ids(horse: Dict[str, Any]) -> List[str]:
     return out
 
 
+def _notice_id(case_id: str, event_key: str, uid: str) -> str:
+    return "hstn_" + hashlib.sha256(f"{case_id}|{event_key}|{uid}".encode()).hexdigest()[:24]
+
+
 async def notify(db, case: Dict[str, Any], horse: Dict[str, Any], *, event_key: str, title: str,
-                 roles_wanted: Set[str], actor) -> None:
+                 roles_wanted: Set[str], actor, visible_to: Optional[Iterable[str]] = None) -> None:
     """One in-app notice per person, however many roles they hold, and the
-    same event never twice. A failure here is recorded, never raised: the
-    change it describes has already happened."""
+    same event never twice. The case records the notice as pending before
+    sending, so a crash leaves a visible pending notice, not a silent gap.
+    Nothing here can fail the change it describes: it has already happened.
+    ``visible_to`` limits who sees this notice's title in the case's record."""
+    now = _iso()
+    entry = {"event_key": event_key, "title": title[:200], "at": now, "outcome": "pending", "notice_ids": [],
+             "visible_to": sorted(visible_to or roles_wanted)}
+    try:
+        pushed = await db[COLLECTION].update_one({"id": case["id"], "notices.event_key": {"$ne": event_key}},
+                                                 {"$push": {"notices": {"$each": [entry], "$slice": -200}}})
+        if pushed.matched_count != 1:
+            return  # this event was already noticed
+    except Exception:  # noqa: BLE001 - the event stands
+        log.exception("recording notice %s for %s failed", event_key, case.get("id"))
+        return
     try:
         recipients = [uid for uid in await _current_people(db, case, horse, roles_wanted) if uid != actor.get("id")]
-        now = _iso()
-        for uid in recipients:
-            notice_id = "hstn_" + hashlib.sha256(f"{case['id']}|{event_key}|{uid}".encode()).hexdigest()[:24]
+        ids = [_notice_id(case["id"], event_key, uid) for uid in recipients]
+        await db[COLLECTION].update_one({"id": case["id"], "notices.event_key": event_key},
+                                        {"$set": {"notices.$.notice_ids": ids}})
+        for uid, notice_id in zip(recipients, ids):
             await db.notifications.update_one({"id": notice_id}, {"$setOnInsert": {
                 "id": notice_id, "user_id": uid, "event_id": case["id"], "event_type": f"horse_stay.{event_key.split(':')[0]}",
                 "category": "horse_stay", "title": title[:200],
                 "summary": f"{'Arrival' if case['kind'] == ARRIVAL else 'Departure'} checklist for {horse.get('name') or 'a horse'}",
-                "link": f"/horse-stays/{case['id']}", "link_label": "Open checklist", "subject_horse_ids": [case["horse_id"]],
-                "occurred_at": now, "read_at": None, "created_at": now}}, upsert=True)
+                "link": f"/horse-stays/{case['id']}", "link_label": "Open checklist",
+                "subject_horse_ids": [case["horse_id"]], "occurred_at": now, "read_at": None, "created_at": now}},
+                upsert=True)
         outcome = "queued" if recipients else "no_current_recipient"
-        entry = {"event_key": event_key, "title": title[:200], "at": now, "outcome": outcome,
-                 "notice_ids": ["hstn_" + hashlib.sha256(f"{case['id']}|{event_key}|{uid}".encode()).hexdigest()[:24]
-                                for uid in recipients]}
     except Exception:  # noqa: BLE001 - the event stands; the missing notice is shown
         log.exception("horse stay notice %s for %s failed", event_key, case.get("id"))
-        entry = {"event_key": event_key, "title": title[:200], "at": _iso(), "outcome": "failed", "notice_ids": []}
-    await db[COLLECTION].update_one({"id": case["id"], "notices.event_key": {"$ne": event_key}},
-                                    {"$push": {"notices": {"$each": [entry], "$slice": -200}}})
+        outcome = "failed"
+    try:
+        await db[COLLECTION].update_one({"id": case["id"], "notices.event_key": event_key},
+                                        {"$set": {"notices.$.outcome": outcome}})
+    except Exception:  # noqa: BLE001 - an entry left "pending" already says it is unconfirmed
+        log.exception("recording notice outcome %s for %s failed", event_key, case.get("id"))
 
 
-async def notice_outcomes(db, case: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """For management and owners: what was sent about this case and whether
-    it was read. A notice is in-app only; nothing here is an email or SMS."""
+async def notice_outcomes(db, case: Dict[str, Any], roles: Set[str]) -> List[Dict[str, Any]]:
+    """What was sent about this case and whether it was read, limited to the
+    notices this person may see. A notice is in-app only, never email or SMS."""
     out = []
     for entry in case.get("notices") or []:
+        if not roles & set(entry.get("visible_to") or ROLES):
+            continue
         read = await db.notifications.count_documents({"id": {"$in": entry["notice_ids"]}, "read_at": {"$ne": None}}) \
             if entry["notice_ids"] else 0
         out.append({"event_key": entry["event_key"], "title": entry["title"], "at": entry["at"],
@@ -976,22 +1014,26 @@ async def correct_event(db, user, stay_id: str, *, request_id: str, version: int
         if case["kind"] == ARRIVAL and not location.strip():
             raise HTTPException(422, "Say where the horse arrived.")
         fields["location"] = location.strip()[:200] or None
-    if not fields:
+    fields = {k: v for k, v in fields.items() if v != event.get(k)}
+    if not fields or set(fields) == {"local_date"}:
         raise HTTPException(422, "Nothing to correct.")
     original = {k: event.get(k) for k in ("actual_at", "local_date", "location")}
     correction = {"at": _iso(), "by_user_id": user.get("id"), "by_name": _name(user), "reason": reason.strip()[:500],
                   "previous": original}
     updated = {**event, **fields, "corrections": list(event.get("corrections") or []) + [correction]}
     items = case["items"]
-    if case["kind"] == ARRIVAL and fields.get("local_date") and fields["local_date"] != event.get("local_date"):
-        day0 = date.fromisoformat(fields["local_date"])
+    if case["kind"] == ARRIVAL and fields.get("local_date"):
+        old0, day0 = date.fromisoformat(event["local_date"]), date.fromisoformat(fields["local_date"])
         items = []
         for item in case["items"]:
             if item["key"] in DAY_KEYS:
-                if item["status"] == "open":
-                    item = {**item, "suggested_date": (day0 + timedelta(days=DAY_KEYS.index(item["key"]))).isoformat()}
+                offset = timedelta(days=DAY_KEYS.index(item["key"]))
+                if item["status"] == "open" and item.get("suggested_date") == (old0 + offset).isoformat():
+                    # Still on its suggested date: it follows the corrected arrival.
+                    item = {**item, "suggested_date": (day0 + offset).isoformat(), "rev": item["rev"] + 1}
                 else:
-                    item = {**item, "review_after_correction": True}
+                    # Recorded, or moved by hand: kept as it is, for someone to look at again.
+                    item = {**item, "review_after_correction": True, "rev": item["rev"] + 1}
             items.append(item)
     result = await db[COLLECTION].update_one(
         {"id": stay_id, "version": version, "request_log.request_id": {"$ne": request_id}},
