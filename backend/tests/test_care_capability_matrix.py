@@ -25,10 +25,37 @@ from routes.care_capabilities import build_router  # noqa: E402
 
 CARE_MODULES = {"routes.care", "routes.horse_ledger", "routes.horse_feed", "task_engine",
                 "routes.care_lifecycle", "routes.community_help", "routes.owner_updates",
-                "routes.provider_care_reminders"}
-CARE_OPERATION_PREFIXES = ("/api/incidents", "/api/safety-stops", "/api/lessons/{lesson_id}/safety-stop")
-# Editor adapters that share the care_editor_ prefix but belong to other groups.
-NON_CARE_ADAPTERS = ("care_editor_access_", "care_editor_barn_", "care_editor_horse_move", "care_editor_transfer")
+                "routes.provider_care_reminders", "routes.sync_conflicts", "routes.ai_care_checklists"}
+CARE_OPERATION_PREFIXES = ("/api/incidents", "/api/safety-stops", "/api/lessons/{lesson_id}/safety-stop",
+                           "/api/service-requests")
+# Every editor-command adapter is either Care (its routes are matrix rows) or
+# listed here with the group that owns it. A new adapter must pick a side.
+NON_CARE_ADAPTERS = {
+    "admin_facility_editor": "Admin portal", "admin_facility_status_editor": "Admin portal",
+    "admin_support_editor": "Admin portal", "admin_user_action_editor": "Admin portal",
+    "billing_revoke": "Finance", "finance_catalog": "Finance", "finance_recurring": "Finance",
+    "financial_disclosure": "Finance", "financial_reconciliation": "Finance",
+    "rider_financial_identity": "Finance", "trainer_financial_operations": "Finance",
+    "trainer_package": "Finance", "trainer_package_refund": "Finance", "trainer_legacy_binding": "Finance",
+    "care_editor_access_barn": "Identity", "care_editor_access_contact": "Identity",
+    "care_editor_access_delegation": "Identity", "care_editor_access_guardian": "Identity",
+    "care_editor_access_lease": "Identity", "care_editor_access_ledger": "Identity",
+    "care_editor_access_report": "Identity", "care_editor_access_report_close": "Identity",
+    "care_editor_access_sharing": "Identity", "care_editor_barn_create": "Identity",
+    "care_editor_barn_join": "Identity", "care_editor_barn_join_review": "Identity",
+    "workspace_invite": "Identity", "workspace_invite_action": "Identity", "workspace_module": "Identity",
+    "care_editor_horse_move": "Horse lifecycle", "care_editor_horse_move_action": "Horse lifecycle",
+    "care_editor_transfer": "Horse lifecycle", "care_editor_passport": "Horse lifecycle",
+    "care_editor_correction": "Horse lifecycle", "care_editor_reconcile": "Horse lifecycle",
+    "document_editor_reason": "Documents", "document_editor_request": "Documents",
+    "document_editor_scan": "Documents", "document_editor_upload": "Documents",
+    "lesson_action": "Training", "lesson_completion": "Training", "training_action": "Training",
+    "notification_barn_clock": "Communications", "notification_preferences": "Communications",
+    "notification_sms_proof": "Communications",
+    "provider_client_editor": "Provider", "provider_document_editor": "Provider",
+    "provider_finance": "Provider", "provider_message_editor": "Provider",
+    "service_decision_notice": "Provider", "service_decision_portal": "Provider",
+}
 # Writers inside Care modules that are not Care actions, with the reason.
 OUT_OF_SCOPE = {
     ("POST", "/api/owners"): "Person record for an owner (Identity/Experience), not a care action",
@@ -50,12 +77,16 @@ def _mounted():
     return out
 
 
+def _adapter(path):
+    return path.split("/editor-commands/", 1)[1].split("/", 1)[0] if "/editor-commands/" in path else None
+
+
 def _is_care_writer(method, path, module):
     if method == "GET":
         return False
-    if "/editor-commands/care_editor_" in path:
-        adapter = path.split("/editor-commands/", 1)[1]
-        return not adapter.startswith(NON_CARE_ADAPTERS)
+    adapter = _adapter(path)
+    if adapter is not None:
+        return adapter not in NON_CARE_ADAPTERS
     if module in CARE_MODULES:
         return True
     return path.startswith(CARE_OPERATION_PREFIXES)
@@ -76,6 +107,26 @@ def test_every_care_writer_is_classified_once(mounted):
         for route in row.routes:
             assert route not in seen, f"{route} is in both {seen[route]} and {row.id}"
             seen[route] = row.id
+
+
+def test_every_editor_adapter_is_assigned_to_care_or_another_group(mounted):
+    adapters = {_adapter(path) for (method, path) in mounted if method != "GET" and _adapter(path)}
+    care = {_adapter(path) for (_, path) in matrix.classified_routes() if _adapter(path)}
+    assert not care & set(NON_CARE_ADAPTERS)
+    assert adapters == care | set(NON_CARE_ADAPTERS), (
+        f"Unassigned editor adapters: {sorted(adapters - care - set(NON_CARE_ADAPTERS))}; "
+        f"stale: {sorted((care | set(NON_CARE_ADAPTERS)) - adapters)}")
+
+
+def test_named_writer_collections_exist_in_source():
+    import re
+    source = "".join(path.read_text() for path in BACKEND.rglob("*.py")
+                     if "tests" not in path.parts and "venv" not in str(path)
+                     and path.name != "care_capability_matrix.py")
+    for row in matrix.ACTIONS:
+        for collection in row.writers:
+            pattern = r"db\.%s\b|[\"']%s[\"']" % (collection, collection)
+            assert re.search(pattern, source), f"{row.id} names {collection}, which no backend code uses"
 
 
 def test_every_classified_route_is_mounted(mounted):
