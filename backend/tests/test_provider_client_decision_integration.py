@@ -1244,8 +1244,12 @@ class GuardedConsumerSpecifications(unittest.TestCase):
                     rows = [{k: v for k, v in row.items() if projection.get(k, 1)} for row in rows]
                 return Cursor(rows)
             async def find_one(inner, query, *, session):
-                inner.db.require_session(session)
-                return next((copy.deepcopy(row) for row in inner.db.rows.get(inner.name, []) if matches(row, query)), None)
+                if session is None and inner.name == commands.COLLECTION and getattr(inner.db, "allow_plan_preflight", False):
+                    rows = inner.db.data  # Only the opt-in frozen-plan preflight, never domain/read authority.
+                else:
+                    inner.db.require_session(session)
+                    rows = inner.db.rows
+                return next((copy.deepcopy(row) for row in rows.get(inner.name, []) if matches(row, query)), None)
             async def update_one(inner, query, update, *, session, upsert=False):
                 inner.db.require_session(session)
                 assert not upsert
@@ -1298,7 +1302,12 @@ class GuardedConsumerSpecifications(unittest.TestCase):
                     try:
                         result = await callback(inner)
                         db.attempt_documents.append(copy.deepcopy(db.working))
-                        if db.retry_callback and attempt == 0: continue
+                        if db.retry_callback and attempt == 0:
+                            if getattr(db, "other_winner_after_abort", False):
+                                # Synthetic concurrent winner between attempts; this is
+                                # not a claim that the aborted first attempt committed.
+                                db.data = copy.deepcopy(db.working)
+                            continue
                         db.data = db.working
                         if db.lose_commit_reply: raise RuntimeError("synthetic lost commit reply")
                         return result
@@ -1824,6 +1833,469 @@ class SourceReviewSpecifications(unittest.TestCase):
         self.assertNotIn(self.commands.COLLECTION, self.db.data)
         self.assertEqual("pending", self.db.data[self.a.REQUESTS][0]["status"])
         self.assert_clean_handles()
+
+
+class PrivateInvocationSpecifications(unittest.TestCase):
+    setUp = ProviderDecisionSpecifications.setUp
+    run_async = ProviderDecisionSpecifications.run_async
+    operation = ProviderDecisionSpecifications.operation
+    contracts = ActualConsumerContractSpecifications.contracts
+    real_review = ActualConsumerContractSpecifications.real_review
+    prepared = GuardedConsumerSpecifications.prepared
+    context = GuardedConsumerSpecifications.context
+    publish_guarded = GuardedConsumerSpecifications.publish_guarded
+    read_guarded = GuardedConsumerSpecifications.read_guarded
+
+    def setup_execute(self, action="approve"):
+        self.prepared(action)
+        self.db.allow_plan_preflight = True
+        self.request = SimpleNamespace(state=SimpleNamespace(**{
+            self.commands._DOMAIN_OPERATION_ATTRIBUTE: copy.deepcopy(self.scope_value)}))
+        self.consumptions, self.handles, self.full_proofs = [], [], []
+        original = self.b._consume_decision_invocation
+        def consume(trace, result):
+            self.handles.append(trace)
+            self.full_proofs.append(json.loads(self.b._DECISION_INVOCATIONS[trace]["winner"]["proof_json"]))
+            value = original(trace, result)
+            self.consumptions.append(value)
+            with self.assertRaises(self.a.ContractError): original(trace, result)
+            return value
+        self.b._consume_decision_invocation = consume
+        self.addCleanup(setattr, self.b, "_consume_decision_invocation", original)
+        async def prepare(*args):
+            return self.reviewed, self.context(self.reviewed.operation.actor_id)
+        self.prepare = prepare
+        self.execute = self.b.make_private_decision_execute(db=self.db, adapter=self.policy,
+                                                           prepare=prepare, clock=lambda: NOW)
+
+    def args(self):
+        return (SimpleNamespace(normalized_only=True), self.request,
+                {"id": self.reviewed.operation.actor_id}, copy.deepcopy(self.scope_value["context"]),
+                self.scope_value["base_version"], self.reviewed.operation.original_request_id)
+
+    def invoke(self):
+        return self.run_async(self.execute(*self.args()))
+
+    def clean(self):
+        self.assertEqual({}, dict(self.b._DECISION_INVOCATIONS))
+        for handle in self.handles:
+            with self.assertRaises(self.a.ContractError): self.b._trace_require(handle)
+        self.assertIsNone(self.db.active_session)
+        self.assertNotIn("notifications", self.db.data)
+        self.assertEqual(self.scope_value, self.commands.command_operation(self.request))
+
+    def test_private_new_approval_consumes_full_proof_once_and_preserves_public_receipt(self):
+        # Seed selected-horse reuse BEFORE the reviewed basis and frozen plan.
+        # The default fixture has only unrelated H0 and selects new H1/H2 grants.
+        existing = self.f.ApprovalSpecifications.reused(
+            SimpleNamespace(c=self.a, db=self.db, adapter=self.adapter))
+        original_grant = copy.deepcopy(existing)
+        original_count = len(self.db.data[self.a.GRANTS])
+        self.setup_execute()
+        result = self.invoke()
+        self.assertEqual("committed", result["outcome"])
+        self.assertEqual([True], self.consumptions)
+        self.assertEqual(self.reviewed.operation.key, self.full_proofs[0]["operation_id"])
+        self.assertEqual(self.reviewed.source_digest, self.full_proofs[0]["source_digest"])
+        self.assertTrue(any(not grant["created"] for grant in self.full_proofs[0]["grants"]))
+        grants = {grant["horse_id"]: grant for grant in self.full_proofs[0]["grants"]}
+        self.assertEqual({"H1", "H2"}, set(grants))
+        self.assertEqual({"horse_id": "H1", "grant_id": "existing", "created": False}, grants["H1"])
+        self.assertIs(True, grants["H2"]["created"])
+        retained = next(g for g in self.db.data[self.a.GRANTS] if g["id"] == "existing")
+        self.assertEqual(original_grant, {k: v for k, v in retained.items() if k != self.a.FENCE})
+        self.assertEqual(original_count + 1, len(self.db.data[self.a.GRANTS]))
+        self.assertLessEqual(set(result["receipt"]), self.b.RECEIPT_FIELDS)
+        self.assertEqual("held", result["receipt"]["notice_state"])
+        self.assertNotIn("proof", result); self.clean()
+
+    def test_private_old_winner_has_receipt_but_no_fresh_eligibility(self):
+        self.setup_execute()
+        self.publish_guarded()
+        result = self.invoke()
+        self.assertEqual("committed", result["outcome"])
+        self.assertEqual([False], self.consumptions); self.clean()
+
+    def test_private_decline_and_cancel_have_distinct_freshness(self):
+        for action, fresh in (("decline", True), ("cancel", False)):
+            self.setUp(); self.setup_execute(action)
+            result = self.invoke()
+            self.assertEqual("committed", result["outcome"])
+            self.assertEqual([fresh], self.consumptions, action)
+            self.assertEqual("not_requested" if action == "cancel" else "held", result["receipt"]["notice_state"])
+            self.clean()
+
+    def test_private_callback_retry_keeps_only_final_new_attempt(self):
+        self.setup_execute(); self.db.retry_callback = True
+        source_attempts = copy.deepcopy(self.db.attempt_documents)
+        self.assertEqual(1, len(source_attempts))
+        self.assertEqual("pending", source_attempts[0][self.a.REQUESTS][0]["status"])
+        self.assertNotIn(self.a.PROOF, source_attempts[0][self.a.REQUESTS][0])
+        self.invoke()
+        self.assertEqual(source_attempts, self.db.attempt_documents[:len(source_attempts)])
+        publication_attempts = self.db.attempt_documents[len(source_attempts):]
+        self.assertEqual(2, len(publication_attempts))
+        self.assertEqual(publication_attempts[0], publication_attempts[1])
+        self.assertEqual({1, 2}, {p._attempt.transaction_id for _, _, _, p in self.policy_events})
+        self.assertEqual([True], self.consumptions); self.clean()
+
+    def test_private_aborted_attempt_then_other_old_winner_does_not_leak(self):
+        self.setup_execute(); self.db.retry_callback = True; self.db.other_winner_after_abort = True
+        source_attempts = copy.deepcopy(self.db.attempt_documents)
+        self.assertEqual(1, len(source_attempts))
+        self.assertEqual("pending", source_attempts[0][self.a.REQUESTS][0]["status"])
+        self.assertNotIn(self.a.PROOF, source_attempts[0][self.a.REQUESTS][0])
+        self.invoke()
+        self.assertEqual(source_attempts, self.db.attempt_documents[:len(source_attempts)])
+        publication_attempts = self.db.attempt_documents[len(source_attempts):]
+        self.assertEqual(2, len(publication_attempts))
+        self.assertEqual({1, 2}, {p._attempt.transaction_id for _, _, _, p in self.policy_events})
+        final_methods = [method for method, _, _, p in self.policy_events if p._attempt.transaction_id == 2]
+        self.assertTrue(final_methods)
+        self.assertNotIn("approval", final_methods)
+        self.assertEqual(publication_attempts[0][self.a.REQUESTS][0][self.a.PROOF],
+                         publication_attempts[1][self.a.REQUESTS][0][self.a.PROOF])
+        self.assertEqual([False], self.consumptions); self.clean()
+
+    def test_private_lost_commit_reply_cannot_be_revived_by_receipt(self):
+        self.setup_execute("decline"); self.db.lose_commit_reply = True
+        with self.assertRaises(self.a.OutcomeUnknown): self.invoke()
+        self.assertEqual([], self.consumptions); self.clean()
+        self.db.lose_commit_reply = False
+        self.assertEqual("committed", self.read_guarded()["outcome"])
+        self.assertEqual([], self.consumptions); self.clean()
+
+    def test_private_late_projection_failure_clears_trace(self):
+        self.setup_execute()
+        original = self.b._trace_winner
+        def fail(*args):
+            original(*args)
+            raise self.a.ContractError("synthetic late projection failure")
+        self.b._trace_winner = fail
+        self.addCleanup(setattr, self.b, "_trace_winner", original)
+        with self.assertRaises(self.a.OutcomeUnknown): self.invoke()
+        self.assertEqual([], self.consumptions)
+        self.assertEqual("pending", self.db.data[self.a.REQUESTS][0]["status"]); self.clean()
+
+    def test_private_changed_native_attempt_at_final_hook_cannot_promote(self):
+        self.setup_execute()
+        original = self.b._trace_winner
+        def change(trace, view, *rest):
+            view._session._server_session.transaction_id += 1
+            return original(trace, view, *rest)
+        self.b._trace_winner = change
+        self.addCleanup(setattr, self.b, "_trace_winner", original)
+        with self.assertRaises(self.a.OutcomeUnknown): self.invoke()
+        self.assertEqual([], self.consumptions); self.clean()
+
+    def test_private_final_A_projection_mismatch_is_unknown(self):
+        self.setup_execute()
+        original = self.a.publish_owner_approval
+        async def changed(*args, **kwargs):
+            result = await original(*args, **kwargs)
+            return {**result, "proof": {"request_id": "different"}}
+        self.a.publish_owner_approval = changed
+        self.addCleanup(setattr, self.a, "publish_owner_approval", original)
+        with self.assertRaises(self.a.OutcomeUnknown): self.invoke()
+        self.assertEqual([], self.consumptions); self.clean()
+
+    def test_private_changed_original_scope_during_prepare_holds_before_publication(self):
+        self.setup_execute()
+        async def changed(*args):
+            getattr(self.request.state, self.commands._DOMAIN_OPERATION_ATTRIBUTE)["base_version"] = "changed"
+            return await self.prepare(*args)
+        self.execute = self.b.make_private_decision_execute(db=self.db, adapter=self.policy,
+            prepare=changed, clock=lambda: NOW)
+        before = copy.deepcopy(self.db.data)
+        with self.assertRaises(self.a.ContractError): self.invoke()
+        self.assertEqual(before, self.db.data)
+        self.assertEqual({}, dict(self.b._DECISION_INVOCATIONS))
+
+    def test_private_wrong_caller_is_rejected_before_preparation(self):
+        self.setup_execute("decline")
+        args = list(self.args()); args[2] = {"id": "another-user"}
+        before = copy.deepcopy(self.db.data)
+        with self.assertRaises(self.a.ContractError): self.run_async(self.execute(*args))
+        self.assertEqual(before, self.db.data); self.assertEqual([], self.consumptions); self.clean()
+
+    def test_private_mutated_context_during_prepare_is_rejected(self):
+        self.setup_execute("decline")
+        async def changed(parsed, request, user, context, base, original):
+            context["subject_id"] = "another-request"
+            return await self.prepare(parsed, request, user, context, base, original)
+        self.execute = self.b.make_private_decision_execute(db=self.db, adapter=self.policy,
+            prepare=changed, clock=lambda: NOW)
+        before = copy.deepcopy(self.db.data)
+        with self.assertRaises(self.a.ContractError): self.invoke()
+        self.assertEqual(before, self.db.data); self.assertEqual([], self.consumptions); self.clean()
+
+    def test_private_mutated_caller_after_freeze_is_rejected(self):
+        self.setup_execute("decline")
+        args = list(self.args()); original = self.b.freeze_command_decision_plan
+        async def changed(*values, **kwargs):
+            result = await original(*values, **kwargs)
+            args[2]["id"] = "another-user"
+            return result
+        self.b.freeze_command_decision_plan = changed
+        self.addCleanup(setattr, self.b, "freeze_command_decision_plan", original)
+        with self.assertRaises(self.a.ContractError): self.run_async(self.execute(*args))
+        self.assertEqual("pending", self.db.data[self.a.REQUESTS][0]["status"])
+        self.assertEqual([], self.consumptions); self.clean()
+
+    def test_private_mutated_context_after_commit_invalidates_trace_not_history(self):
+        self.setup_execute("decline")
+        args = list(self.args()); original = self.b.publish_guarded_decision
+        async def changed(*values, **kwargs):
+            result = await original(*values, **kwargs)
+            args[3]["subject_id"] = "another-request"
+            return result
+        self.b.publish_guarded_decision = changed
+        self.addCleanup(setattr, self.b, "publish_guarded_decision", original)
+        with self.assertRaises(self.a.ContractError): self.run_async(self.execute(*args))
+        self.assertEqual("declined", self.db.data[self.a.REQUESTS][0]["status"])
+        self.assertEqual([], self.consumptions); self.clean()
+
+    def test_private_argument_mismatch_and_recursive_entry_are_rejected(self):
+        self.setup_execute()
+        args = list(self.args()); args[-1] = "another-operation"
+        with self.assertRaises(self.a.ContractError): self.run_async(self.execute(*args))
+        async def recursive(*args):
+            await self.execute(*args)
+        self.execute = self.b.make_private_decision_execute(db=self.db, adapter=self.policy,
+            prepare=recursive, clock=lambda: NOW)
+        with self.assertRaises(self.a.ContractError): self.invoke()
+        self.assertEqual({}, dict(self.b._DECISION_INVOCATIONS))
+
+    def test_private_cancellation_during_publication_invalidates_lifetime(self):
+        self.setup_execute()
+        original = self.policy.approval
+        async def cancelled(*args, **kwargs):
+            await original(*args, **kwargs)
+            raise asyncio.CancelledError()
+        self.policy.approval = cancelled
+        with self.assertRaises(asyncio.CancelledError): self.invoke()
+        self.assertEqual([], self.consumptions)
+        self.assertEqual("pending", self.db.data[self.a.REQUESTS][0]["status"]); self.clean()
+
+    def test_private_missing_phase_or_tampered_final_lineage_never_seals(self):
+        self.setup_execute()
+        original = self.b._trace_winner
+        def changed(trace, *args):
+            original(trace, *args)
+            self.b._DECISION_INVOCATIONS[trace]["winner"]["result_json"] = '{}'
+        self.b._trace_winner = changed
+        self.addCleanup(setattr, self.b, "_trace_winner", original)
+        with self.assertRaises(self.a.OutcomeUnknown): self.invoke()
+        self.assertEqual([], self.consumptions); self.clean()
+
+    def test_private_detached_handle_and_direct_unguarded_trace_are_rejected(self):
+        self.setup_execute()
+        with self.assertRaises(self.a.ContractError): self.b._DecisionInvocation()
+        forged = object.__new__(self.b._DecisionInvocation)
+        for candidate in (forged, object(), {}, self.scope_value):
+            with self.assertRaises(self.a.ContractError): self.b._trace_require(candidate)
+        with self.assertRaises(self.a.ContractError): copy.copy(forged)
+        with self.assertRaises(self.a.ContractError): copy.deepcopy(forged)
+        with self.assertRaises(self.a.ContractError):
+            self.run_async(self.b.publish_decision(self.db, adapter=self.legacy_policy, reviewed=self.reviewed,
+                common_version=self.commands.version, clock=lambda: NOW, _trace=forged))
+        self.clean()
+
+    def test_private_callback_is_controlled_entry_not_shared_attestation(self):
+        # This directly invoked fixture deliberately assumes the configured
+        # server callback boundary. It DOES NOT authenticate fabricated Request
+        # objects or prove a real shared insert. Care's accepted source contract
+        # supplies that call-graph premise; no new attestation API is claimed.
+        self.setup_execute("decline")
+        result = self.invoke()
+        self.assertEqual({"outcome", "receipt"}, set(result))
+        self.assertNotIn("fresh", result); self.assertNotIn("eligibility", result)
+        self.assertEqual([True], self.consumptions); self.clean()
+
+    def test_private_Int64_attempt_acceptance_preserves_exact_view_identity(self):
+        from bson.int64 import Int64
+        self.setup_execute("decline")
+        async def inspect(session):
+            # Provider-only qualification: no Identity predicate is patched or
+            # called with this native number. Its repair belongs to its owner.
+            session._server_session.transaction_id = Int64(7)
+            view = self.a.ReadView(self.db, session)
+            attempt = self.b._original_read_attempt(view)
+            self.assertIs(type(attempt.transaction_id), int)
+            self.assertEqual(7, attempt.transaction_id)
+            self.b._require_original_attempt(view, attempt)
+            with self.assertRaises(self.a.ContractError):
+                self.b._require_original_attempt(self.a.ReadView(self.db, session), attempt)
+            session._server_session.transaction_id = Int64(8)
+            with self.assertRaises(self.a.ContractError): self.b._require_original_attempt(view, attempt)
+        self.run_async(self.a._transaction(self.db, inspect)); self.clean()
+
+    def test_private_native_number_rejects_spoofing_metaclass_without_callbacks(self):
+        self.setup_execute("decline")
+        calls = []
+        class SpoofingMeta(type):
+            def __eq__(cls, other): calls.append("type equality"); return True
+            __hash__ = type.__hash__
+        class SpoofingNumber(metaclass=SpoofingMeta):
+            def __lt__(self, other): calls.append("comparison"); raise AssertionError("comparison called")
+            def __int__(self): calls.append("coercion"); raise AssertionError("coercion called")
+            def __index__(self): calls.append("index"); raise AssertionError("index called")
+        async def inspect(session):
+            session._server_session.transaction_id = SpoofingNumber()
+            with self.assertRaises(self.a.ContractError):
+                self.b._original_read_attempt(self.a.ReadView(self.db, session))
+            self.assertEqual([], calls)
+        self.run_async(self.a._transaction(self.db, inspect)); self.clean()
+
+    def test_private_native_number_rejects_coercion_missing_and_replaced_identity(self):
+        from bson.int64 import Int64
+        self.setup_execute("decline")
+        class ForeignInt(int): pass
+        async def inspect(session):
+            view = self.a.ReadView(self.db, session)
+            for value in (True, -1, Int64(-1), "7", 7.0, ForeignInt(7), None):
+                session._server_session.transaction_id = value
+                with self.assertRaises(self.a.ContractError, msg=repr(value)): self.b._original_read_attempt(view)
+            session._server_session = SimpleNamespace()
+            with self.assertRaises(self.a.ContractError): self.b._original_read_attempt(view)
+            session._server_session = SimpleNamespace(transaction_id=7)
+            attempt = self.b._original_read_attempt(view)
+            session._server_session = SimpleNamespace(transaction_id=7)
+            with self.assertRaises(self.a.ContractError): self.b._require_original_attempt(view, attempt)
+        self.run_async(self.a._transaction(self.db, inspect)); self.clean()
+
+
+def native_transaction_source_contract():
+    """Extract pinned value/control-flow definitions, never a native client.
+
+    The finite run must pin these installed inputs. No module top level,
+    executor initialization, network operation or driver client is executed.
+    This is an explicitly synthetic transport beneath exact selected methods.
+    """
+    from importlib.metadata import distribution
+    import time
+    from bson.int64 import Int64
+    motor = Path(distribution("motor").locate_file("motor/core.py"))
+    session = Path(distribution("pymongo").locate_file("pymongo/client_session.py"))
+    expected = {motor: "0ab8cf0e0393e58d3405afc404ed05df836102cb0976223a3d94cb0c48c95644",
+                session: "be2894aad87570230d0aced33f7f14c7a47ba5133529b4dba5e08fd7bb5f8f39"}
+    for path, digest in expected.items():
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise AssertionError("Native transaction source changed; requalify before execution: " + str(path))
+    errors = {"Optional": Optional, "Iterable": Iterable, "Mapping": Mapping,
+              "Any": Any, "cast": cast}
+    extract_contract(Path(distribution("pymongo").locate_file("pymongo/errors.py")),
+        {"PyMongoError", "ConnectionFailure", "OperationFailure", "WriteConcernError", "WTimeoutError", "InvalidOperation"}, errors)
+    ns = {"pymongo": SimpleNamespace(errors=SimpleNamespace(**errors)), "time": time, "Int64": Int64,
+          "Optional": Optional, "Callable": Any, "Dict": dict, "Any": Any, "NoReturn": Any, **errors}
+    extract_contract(motor, {"_WITH_TRANSACTION_RETRY_TIME_LIMIT", "_within_time_limit",
+        "_max_time_expired_error", "_MotorTransactionContext"}, ns)
+    extract_contract(session, {"_TxnState", "_reraise_with_unknown_commit"}, ns)
+    # OperationFailure code classification is outside these controls; no such
+    # branch is simulated. RuntimeError exercises the exact finally path.
+    ns["_UNKNOWN_COMMIT_ERROR_CODES"] = frozenset()
+    def method(path, owner, name):
+        tree = ast.parse(path.read_text())
+        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == owner)
+        node = next(n for n in cls.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name)
+        # Preserve the exact body/decorators; postponed annotations avoid
+        # importing the native transport types used only for annotations.
+        future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
+        module = ast.fix_missing_locations(ast.Module(body=[future, node], type_ignores=[]))
+        exec(compile(module, str(path), "exec"), ns)
+        return ns[name]
+    return SimpleNamespace(with_transaction=method(motor, "AgnosticClientSession", "with_transaction"),
+        context=ns["_MotorTransactionContext"], error=errors["PyMongoError"],
+        commit=method(session, "ClientSession", "commit_transaction"),
+        finish=method(session, "ClientSession", "_finish_transaction_with_retry"),
+        transaction_number=method(session, "_ServerSession", "transaction_id"), states=ns["_TxnState"])
+
+
+class NativeTransactionControlSpecifications(unittest.TestCase):
+    def setUp(self):
+        self.native = native_transaction_source_contract()
+
+    def session(self, *, commit_error=None, lower_retry=False):
+        native = self.native
+        class Session:
+            in_transaction = False
+            starts = commits = aborts = lower_commands = 0
+            def start_transaction(inner, *args):
+                inner.starts += 1; inner.in_transaction = True
+                return native.context(inner)
+            async def commit_transaction(inner):
+                inner.commits += 1
+                inner.lower_commands += 2 if lower_retry else 1
+                inner.in_transaction = False
+                if commit_error is not None: raise commit_error
+            async def abort_transaction(inner):
+                inner.aborts += 1; inner.in_transaction = False
+        return Session()
+
+    def test_native_context_exit_commit_returns_exact_last_callback_result(self):
+        session = self.session(); returned = {"private": object()}
+        async def callback(s): self.assertIs(s, session); return returned
+        result = asyncio.run(self.native.with_transaction(session, callback))
+        self.assertIs(returned, result)
+        self.assertEqual((1, 1, 0), (session.starts, session.commits, session.aborts))
+
+    def test_native_callback_transient_retry_replaces_result_and_transaction(self):
+        session = self.session(); results = []
+        async def callback(s):
+            value = {"attempt": s.starts}; results.append(value)
+            if s.starts == 1: raise self.native.error("transient", error_labels={"TransientTransactionError"})
+            return value
+        result = asyncio.run(self.native.with_transaction(session, callback))
+        self.assertIs(results[1], result)
+        self.assertEqual((2, 1, 1), (session.starts, session.commits, session.aborts))
+
+    def test_native_context_commit_unknown_error_bypasses_later_commit_loop(self):
+        error = self.native.error("unknown", error_labels={"UnknownTransactionCommitResult"})
+        session = self.session(commit_error=error); calls = []
+        async def callback(s): calls.append(s.starts); return {"attempt": s.starts}
+        with self.assertRaises(self.native.error): asyncio.run(self.native.with_transaction(session, callback))
+        self.assertEqual([1], calls); self.assertEqual(1, session.commits)
+
+    def test_native_lower_commit_retry_does_not_reenter_callback(self):
+        session = self.session(lower_retry=True); calls = []
+        async def callback(s): calls.append(s.starts); return "same-callback"
+        self.assertEqual("same-callback", asyncio.run(self.native.with_transaction(session, callback)))
+        self.assertEqual([1], calls); self.assertEqual(2, session.lower_commands)
+        # Native lower commit delegation, with transport retry explicitly fake.
+        owner = SimpleNamespace()
+        commands = []
+        def finish(conn, name): commands.append(name); return {"ok": 1}
+        def retry(retryable, fn, passed, bulk):
+            self.assertTrue(retryable); self.assertIs(owner, passed)
+            fn(passed, object(), True)
+            return fn(passed, object(), True)
+        owner._finish_transaction = finish
+        owner._client = SimpleNamespace(_retry_internal=retry)
+        self.assertEqual({"ok": 1}, self.native.finish(owner, "commitTransaction"))
+        self.assertEqual(["commitTransaction", "commitTransaction"], commands)
+
+    def test_native_COMMITTED_state_is_set_even_when_commit_raises(self):
+        native = self.native
+        def failed(command): raise RuntimeError("synthetic lost commit reply")
+        owner = SimpleNamespace(_check_ended=lambda: None,
+            _transaction=SimpleNamespace(state=native.states.IN_PROGRESS), _finish_transaction_with_retry=failed)
+        with self.assertRaises(RuntimeError): native.commit(owner)
+        self.assertIs(native.states.COMMITTED, owner._transaction.state)
+
+    def test_native_callback_and_commit_cancellation_do_not_return_success(self):
+        session = self.session()
+        async def cancelled(s): raise asyncio.CancelledError()
+        with self.assertRaises(asyncio.CancelledError): asyncio.run(self.native.with_transaction(session, cancelled))
+        self.assertEqual((1, 0, 1), (session.starts, session.commits, session.aborts))
+        session = self.session(commit_error=asyncio.CancelledError())
+        async def callback(s): return "candidate"
+        with self.assertRaises(asyncio.CancelledError): asyncio.run(self.native.with_transaction(session, callback))
+        self.assertEqual(1, session.commits)
+
+    def test_native_server_transaction_property_is_exact_Int64(self):
+        from bson.int64 import Int64
+        value = self.native.transaction_number.fget(SimpleNamespace(_transaction_id=7))
+        self.assertIs(type(value), Int64); self.assertEqual(7, value)
 
 
 if __name__ == "__main__":
