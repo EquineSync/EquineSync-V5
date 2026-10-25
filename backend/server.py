@@ -20,6 +20,7 @@ from fastapi import FastAPI, APIRouter
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 import logging
+import os
 from pathlib import Path
 
 # Load .env BEFORE importing any submodule that reads env vars at import time
@@ -169,7 +170,13 @@ PRODUCT_FACILITY_DEPS_OPTIONAL_AUTH = [_Depends(require_active_facility_optional
 configure_logging()
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="EquineSync API")
+# FF-40-R005: the generated schema and docs describe the first-party app's
+# internal endpoints; they are not a published developer API. They stay on
+# by default (live tests read /openapi.json); API_SCHEMA_PUBLIC=false removes
+# /openapi.json, /docs and /redoc for an environment.
+_schema_public = os.environ.get("API_SCHEMA_PUBLIC", "true").strip().lower() not in ("0", "false", "no", "off")
+app = FastAPI(title="EquineSync API",
+              **({} if _schema_public else {"openapi_url": None, "docs_url": None, "redoc_url": None}))
 api_router = APIRouter(prefix="/api")
 
 # ---------------- Router assembly ----------------
