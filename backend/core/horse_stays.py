@@ -80,6 +80,8 @@ _REASONED = ("not_applicable", "skipped")
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9_-]{6,128}$")
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 REQUEST_LOG = 50
+ITEM_HISTORY = 50
+EARLIEST_ARRIVAL_DAYS = 366 * 5
 
 # What the adopted source does not specify, so nothing here pretends to (R011).
 UNAVAILABLE = (
@@ -236,8 +238,9 @@ def _arrival_view(arrival: Optional[Dict[str, Any]], roles: Set[str]) -> Optiona
     return public
 
 
-def _readiness(case: Dict[str, Any]) -> Dict[str, Any]:
-    items = [i for i in case["items"] if i["stage"] == "pre_arrival"]
+def _readiness(case: Dict[str, Any], roles: Set[str]) -> Dict[str, Any]:
+    """Counted over the items this person sees, so hidden items stay hidden."""
+    items = [i for i in case["items"] if i["stage"] == "pre_arrival" and roles & set(i["visible_to"])]
     settled = [i["key"] for i in items if i["status"] in ("done", "not_applicable")]
     return {"settled": len(settled), "total": len(items),
             "open": [i["key"] for i in items if i["status"] == "open"],
@@ -261,7 +264,7 @@ def project(case: Dict[str, Any], horse: Dict[str, Any], roles: Set[str], today:
         "role_views": {r: {s: [i["key"] for i in case["items"] if i["stage"] == s and r in i["visible_to"]]
                            for s in stages} for r in sorted(roles)},
         "arrival": _arrival_view(case.get("arrival"), roles) if case["kind"] == ARRIVAL else None,
-        "readiness": _readiness(case) if case["kind"] == ARRIVAL else None,
+        "readiness": _readiness(case, roles) if case["kind"] == ARRIVAL else None,
         "can_record_arrival": case["kind"] == ARRIVAL and case["status"] == OPEN and not case.get("arrival")
         and bool(roles & {MANAGEMENT, CARE_STAFF}),
         "can_close": case["status"] == OPEN and MANAGEMENT in roles and bool(case.get("arrival")),
@@ -297,8 +300,16 @@ async def list_for(db, user, *, kind: Optional[str], status: str, horse_id: Opti
 
 # ---- changing --------------------------------------------------------------
 
-def _logged(case: Dict[str, Any], request_id: str) -> bool:
-    return any(entry.get("request_id") == request_id for entry in case.get("request_log") or [])
+def _logged(case: Dict[str, Any], request_id: str, op: str, user) -> bool:
+    """Whether this exact request (same id, same action, same person) was
+    already applied. The same id used for anything else is refused."""
+    for entry in case.get("request_log") or []:
+        if entry.get("request_id") == request_id:
+            if entry.get("op") == op and entry.get("by_user_id") == user.get("id"):
+                return True
+            raise HTTPException(409, {"code": "request_id_reused",
+                                      "message": "That request id was already used for a different change."})
+    return False
 
 
 def _log(request_id: str, op: str, user) -> Dict[str, Any]:
@@ -319,8 +330,11 @@ async def create(db, user, *, horse_id: str, kind: str, request_id: str, expecte
     if kind != ARRIVAL:
         raise HTTPException(422, "Only arrivals can be opened here.")
     prior = await db[COLLECTION].find_one({"create_request_id": request_id, "created_by_user_id": user.get("id")},
-                                          {"_id": 0, "id": 1})
+                                          {"_id": 0, "id": 1, "horse_id": 1})
     if prior:
+        if prior["horse_id"] != horse_id:
+            raise HTTPException(409, {"code": "request_id_reused",
+                                      "message": "That request id was already used for a different horse."})
         return await _view(db, user, prior["id"])
     barn_id = user.get("barn_id")
     horse = await _horse(db, horse_id)
@@ -349,10 +363,10 @@ async def create(db, user, *, horse_id: str, kind: str, request_id: str, expecte
     return await _view(db, user, case["id"])
 
 
-async def _refused(db, user, stay_id: str, request_id: str, fallback: HTTPException) -> Dict[str, Any]:
+async def _refused(db, user, stay_id: str, request_id: str, op: str, fallback: HTTPException) -> Dict[str, Any]:
     """A write matched nothing: the same request already applied, or a conflict."""
     case, _, _ = await load(db, user, stay_id)
-    if _logged(case, request_id):
+    if _logged(case, request_id, op, user):
         return await _view(db, user, stay_id)
     raise fallback
 
@@ -361,11 +375,13 @@ async def update_item(db, user, stay_id: str, key: str, *, request_id: str, rev:
                       status: Optional[str] = None, reason: Optional[str] = None, note: Optional[str] = None,
                       suggested_date: Optional[str] = None) -> Dict[str, Any]:
     case, horse, roles = await load(db, user, stay_id)
-    if _logged(case, request_id):
+    if _logged(case, request_id, f"item:{key}", user):
         return await _view(db, user, stay_id)
     item = next((i for i in case["items"] if i["key"] == key), None)
     if not item or not roles & set(item["visible_to"]):
         raise HTTPException(404, "Checklist item not found")
+    if case["status"] != OPEN:
+        raise HTTPException(409, f"This arrival is {case['status']}.")
     today = await local_today(db, case["barn_id"])
     view = _item_view(item, case, roles, today)
     if not view["can_update"]:
@@ -383,6 +399,8 @@ async def update_item(db, user, stay_id: str, key: str, *, request_id: str, rev:
         if not view["can_move_date"]:
             raise HTTPException(422, "This item has no date to move.")
         moved = _date_of(suggested_date, "suggested_date")
+        if moved is None:
+            raise HTTPException(422, "Choose a date.")
         if moved < case["arrival"]["local_date"]:
             raise HTTPException(422, "A review cannot be before the arrival date.")
         changes["suggested_date"] = moved
@@ -399,9 +417,10 @@ async def update_item(db, user, stay_id: str, key: str, *, request_id: str, rev:
         {"id": stay_id, "status": OPEN, "items": {"$elemMatch": {"key": key, "rev": item["rev"]}},
          "request_log.request_id": {"$ne": request_id}},
         {"$set": update, "$inc": {"version": 1},
-         "$push": {"items.$.history": previous, "request_log": _log(request_id, f"item:{key}", user)}})
+         "$push": {"items.$.history": {"$each": [previous], "$slice": -ITEM_HISTORY},
+                   "request_log": _log(request_id, f"item:{key}", user)}})
     if result.matched_count != 1:
-        return await _refused(db, user, stay_id, request_id, _changed(
+        return await _refused(db, user, stay_id, request_id, f"item:{key}", _changed(
             "stay_item_changed", "Someone changed this item. Review its current state."))
     return await _view(db, user, stay_id)
 
@@ -415,6 +434,8 @@ def _parse_instant(value: Any) -> datetime:
         raise HTTPException(422, "actual_at must include a time zone.")
     if instant > _now() + timedelta(minutes=5):
         raise HTTPException(422, "An arrival cannot be recorded in the future.")
+    if instant < _now() - timedelta(days=EARLIEST_ARRIVAL_DAYS):
+        raise HTTPException(422, "That arrival time is too far in the past.")
     return instant.astimezone(timezone.utc)
 
 
@@ -423,14 +444,12 @@ async def record_arrival(db, user, stay_id: str, *, request_id: str, version: in
                          received_by_user_id: Optional[str] = None) -> Dict[str, Any]:
     """What actually happened when the horse arrived, whatever readiness says."""
     case, horse, roles = await load(db, user, stay_id)
-    if _logged(case, request_id):
+    if _logged(case, request_id, "arrival", user):
         return await _view(db, user, stay_id)
     today = await local_today(db, case["barn_id"])
     if not project(case, horse, roles, today)["can_record_arrival"]:
         raise HTTPException(403 if case["status"] == OPEN and not case.get("arrival") else 409,
                             "The arrival cannot be recorded here.")
-    if version != case["version"]:
-        raise _changed("stay_changed", "This arrival changed since you opened it. Review it again.")
     if not (location or "").strip():
         raise HTTPException(422, "Say where the horse arrived.")
     instant = _parse_instant(actual_at)
@@ -455,13 +474,23 @@ async def record_arrival(db, user, stay_id: str, *, request_id: str, version: in
                                       if i["stage"] == "pre_arrival" and i["status"] not in ("done", "not_applicable")],
         "recorded_by_user_id": user.get("id"), "recorded_at": _iso(),
     }
+    # Guarded on what the arrival changes (no arrival yet, and the day items
+    # exactly as read), not on the case version: an unrelated checklist edit
+    # must not stop the arrival being recorded.
+    days_before = [i for i in case["items"] if i["key"] in DAY_KEYS]
+    days_after = {i["key"]: i for i in items if i["key"] in DAY_KEYS}
+    day_guard = [{"items": {"$elemMatch": {"key": d["key"], "rev": d["rev"]}}} for d in days_before]
     result = await db[COLLECTION].update_one(
-        {"id": stay_id, "version": version, "arrival": None, "request_log.request_id": {"$ne": request_id}},
-        {"$set": {"arrival": arrival, "items": items, "version": version + 1},
-         "$push": {"request_log": _log(request_id, "arrival", user)}})
+        {"$and": [{"id": stay_id, "status": OPEN, "arrival": None, "request_log.request_id": {"$ne": request_id}},
+                  *day_guard]},
+        {"$set": {"arrival": arrival,
+                  **{f"items.$[d{k[-1]}].suggested_date": days_after[k]["suggested_date"] for k in DAY_KEYS}},
+         "$inc": {"version": 1},
+         "$push": {"request_log": _log(request_id, "arrival", user)}},
+        array_filters=[{f"d{k[-1]}.key": k} for k in DAY_KEYS])
     if result.matched_count != 1:
-        return await _refused(db, user, stay_id, request_id, _changed(
-            "stay_changed", "This arrival changed since you opened it. Review it again."))
+        return await _refused(db, user, stay_id, request_id, "arrival", _changed(
+            "stay_changed", "The arrival was recorded by someone else. Review it."))
     return await _view(db, user, stay_id)
 
 
@@ -470,10 +499,12 @@ async def finish(db, user, stay_id: str, *, request_id: str, version: int, outco
     """Management closes an arrival after the horse came, or cancels one that
     did not happen. Items still open stay open and are listed, not completed."""
     case, horse, roles = await load(db, user, stay_id)
-    if _logged(case, request_id):
+    if _logged(case, request_id, outcome, user):
         return await _view(db, user, stay_id)
-    if MANAGEMENT not in roles or case["status"] != OPEN:
-        raise HTTPException(403, "Only barn management can close an open arrival.")
+    if MANAGEMENT not in roles:
+        raise HTTPException(403, "Only barn management can close an arrival.")
+    if case["status"] != OPEN:
+        raise HTTPException(409, f"This arrival is already {case['status']}.")
     if outcome == "closed" and not case.get("arrival"):
         raise HTTPException(409, "Record the arrival before closing it, or cancel it.")
     if outcome == "cancelled":
@@ -493,6 +524,6 @@ async def finish(db, user, stay_id: str, *, request_id: str, version: int, outco
                   "left_open": [i["key"] for i in case["items"] if i["status"] in ("open", "needs_info")]},
          "$push": {"request_log": _log(request_id, outcome, user)}})
     if result.matched_count != 1:
-        return await _refused(db, user, stay_id, request_id, _changed(
+        return await _refused(db, user, stay_id, request_id, outcome, _changed(
             "stay_changed", "This arrival changed since you opened it. Review it again."))
     return await _view(db, user, stay_id)

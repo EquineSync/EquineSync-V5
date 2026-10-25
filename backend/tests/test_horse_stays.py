@@ -119,6 +119,9 @@ def test_four_roles_see_one_item_set_in_every_arrival_stage(monkeypatch):
         assert len(seen) == 12
         assert "agreement" in seen[("owner", "pre_arrival")] and "agreement" not in seen[("care_staff", "pre_arrival")]
         assert "contacts" not in seen[("trainer", "pre_arrival")]
+        # Readiness counts only what this person can see.
+        trainer = (await as_user("tb").get(f"/api/horse-stays/{stay['id']}")).json()["readiness"]
+        assert trainer["total"] == 3 and set(trainer["open"]) == {"identity", "care_instructions", "planned_space"}
         # A barn owner who also owns the horse holds two roles and sees each item once.
         both = (await as_user("bo").get(f"/api/horse-stays/{stay['id']}")).json()
         assert both["my_roles"] == ["management", "owner"]
@@ -191,10 +194,11 @@ def test_arrival_is_factual_and_days_count_from_the_barn_local_date(monkeypatch)
         assert (await _arrive(as_user, stay, (datetime.now(timezone.utc) + timedelta(days=1)).isoformat())
                 ).status_code == 422
         assert (await _arrive(as_user, stay, "2026-10-20T05:00:00")).status_code == 422
-        stale = await as_user("groom").post(f"/api/horse-stays/{stay['id']}/arrival", json={
-            "request_id": "arrive-0009", "version": stay["version"] - 1, "actual_at": "2026-10-20T05:00:00+00:00",
-            "location": "Barn B"})
-        assert stale.status_code == 409
+        assert (await _arrive(as_user, stay, "1900-01-01T00:00:00Z")).status_code == 422
+        # An unrelated checklist change does not stop the arrival being recorded.
+        ticked = await as_user("olive").post(f"/api/horse-stays/{stay['id']}/items/belongings", json={
+            "request_id": "item-0001", "rev": 0, "status": "done"})
+        assert ticked.status_code == 200 and ticked.json()["version"] > stay["version"]
         arrived = await _arrive(as_user, stay, "2026-10-20T05:00:00Z", observations="Quiet, slight swelling LF",
                                 belongings_received="Halter, two blankets")
         assert arrived.status_code == 200, arrived.text
@@ -222,6 +226,11 @@ def test_arrival_is_factual_and_days_count_from_the_barn_local_date(monkeypatch)
         assert skipped.status_code == 200
         assert (await as_user("groom").post(url + "day_1", json={
             "request_id": "day-00003", "rev": 0, "suggested_date": "2026-10-18"})).status_code == 422
+        assert (await as_user("groom").post(url + "day_1", json={
+            "request_id": "day-00005", "rev": 0, "suggested_date": ""})).status_code == 422
+        # The id of an earlier change cannot stand for a different one.
+        reused = await as_user("groom").post(url + "day_1", json={"request_id": "day-00002", "rev": 0, "status": "done"})
+        assert reused.status_code == 409 and reused.json()["detail"]["code"] == "request_id_reused"
         assert (await as_user("olive").post(url + "day_1", json={
             "request_id": "day-00004", "rev": 0, "status": "done"})).status_code == 403
     _run(check, monkeypatch)
@@ -263,4 +272,8 @@ def test_closing_keeps_open_items_open(monkeypatch):
         row = await db.horse_stays.find_one({"id": stay["id"]})
         assert "day_1" in row["left_open"] and all(i["status"] == "open" for i in row["items"])
         assert not any(i["can_update"] for i in _items(closed.json()))
+        assert (await as_user("groom").post(f"/api/horse-stays/{stay['id']}/items/day_1", json={
+            "request_id": "day-00001", "rev": 0, "status": "skipped", "reason": "x"})).status_code == 409
+        assert (await as_user("mgr").post(finish, json={"request_id": "fin-00005", "version": closed.json()["version"],
+                                                        "outcome": "closed"})).status_code == 409
     _run(check, monkeypatch)
