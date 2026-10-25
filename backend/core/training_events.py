@@ -69,7 +69,10 @@ COUNT_ONLY, NAMES_RELEASED = "count_only", "names_released"
 ROSTER_VISIBILITY = (COUNT_ONLY, NAMES_RELEASED)
 
 INTERESTED, ENTERED, WAITLISTED, WITHDRAWN = "interested", "entered", "waitlisted", "withdrawn"
-ACTIVE = (INTERESTED, ENTERED, WAITLISTED)
+# FF-17-R005: a participant's request waits for a guardian, then the trainer.
+REQUESTED, AWAITING_TRAINER = "requested", "awaiting_trainer"
+ACTIVE = (INTERESTED, ENTERED, WAITLISTED, REQUESTED, AWAITING_TRAINER)
+ADMITTABLE = (INTERESTED, WAITLISTED, AWAITING_TRAINER)
 NOT_RECORDED, CONFIRMED, DECLINED = "not_recorded", "confirmed", "declined"
 CONFIRMATIONS = (NOT_RECORDED, CONFIRMED, DECLINED)
 
@@ -134,6 +137,14 @@ def _version(body: Dict[str, Any]) -> int:
     if type(value) is not int:
         raise _bad("version must be the whole-number version you last read.")
     return value
+
+
+def _require_participant_read(user: Dict[str, Any]) -> None:
+    """training:read, or a rider's own login (role ``rider``, as issued to
+    students), which may read events and request entries for itself only."""
+    if (user or {}).get("role") == "rider":
+        return
+    require_permission(user, "training:read")
 
 
 def is_staff(user: Dict[str, Any]) -> bool:
@@ -541,15 +552,10 @@ def _entry_view(entry: Dict[str, Any], names: Dict[str, Dict[str, str]], *, full
 
 
 async def _adult_rider_ids(db, user, rider_ids: Set[str]) -> Set[str]:
-    from core.rider_access import rider_is_adult
-    if not rider_ids:
-        return set()
-    rows = await db.riders.find(barn_filter(user, {"id": {"$in": sorted(rider_ids)}}), {"_id": 0}).to_list(len(rider_ids))
-    return {r["id"] for r in rows if rider_is_adult(r)}
-
-
-async def _rider_is_adult(db, user, rider_id: str) -> bool:
-    return rider_id in await _adult_rider_ids(db, user, {rider_id})
+    # The guard's own age band: a rider who is a minor by profile, birthdate
+    # or age is never named on a released roster, whatever the rider row says.
+    from core import training_event_guardians as guardians
+    return await guardians.adult_rider_ids(db, user, rider_ids)
 
 
 async def _own_rider_ids(db, user) -> Set[str]:
@@ -572,8 +578,18 @@ async def event_view(db, user, event: Dict[str, Any]) -> Dict[str, Any]:
                          for d in event.get("divisions") or []]
     base["entered_total"] = sum(d["entered"] for d in base["divisions"])
     if staff:
+        from core import training_event_guardians as guardians
         names = await _subject_names(db, user, entries)
         base["entries"] = [_entry_view(e, names, full=True, staff=True) for e in entries]
+        holding = {e["rider_id"] for e in entries if e["state"] in (ENTERED, WAITLISTED)}
+        adults = await guardians.adult_rider_ids(db, user, holding)
+        minors = holding - adults
+        current = await guardians.admissible_rider_ids(db, user, event["id"], minors) if minors else set()
+        for view, entry in zip(base["entries"], entries):
+            # A minor holding a place whose guardian authority or consent has
+            # since been withdrawn is shown, not silently kept.
+            if entry["state"] in (ENTERED, WAITLISTED) and entry["rider_id"] in minors:
+                view["guardian_authority_current"] = entry["rider_id"] in current
         base["can_manage"] = True
         return base
     own = await _own_rider_ids(db, user)
@@ -593,7 +609,7 @@ async def event_view(db, user, event: Dict[str, Any]) -> Dict[str, Any]:
 
 
 async def list_events(db, user) -> List[Dict[str, Any]]:
-    require_permission(user, "training:read")
+    _require_participant_read(user)
     query = {"archived_at": None}
     if not is_staff(user):
         query["status"] = {"$in": [OPEN, CLOSED, CANCELLED]}
@@ -602,7 +618,7 @@ async def list_events(db, user) -> List[Dict[str, Any]]:
 
 
 async def get_event(db, user, event_id: str) -> Dict[str, Any]:
-    require_permission(user, "training:read")
+    _require_participant_read(user)
     event = await _event(db, user, event_id)
     if event["status"] == DRAFT and not is_staff(user):
         raise HTTPException(404, "Event not found")
@@ -678,7 +694,9 @@ async def _queue_ahead(db, event, division, entry_id, counts, session) -> bool:
     me = next((w for w in waiting if w["id"] == entry_id), None)
     # A waiter who cannot be admitted (not recorded as an adult, or whose
     # rider record is gone) must not hold everyone else back.
-    admissible = await _adult_rider_ids(db, {"barn_id": event["barn_id"]}, {w["rider_id"] for w in waiting if w.get("rider_id")})
+    from core import training_event_guardians as guardians
+    admissible = await guardians.admissible_rider_ids(db, {"barn_id": event["barn_id"]}, event["id"],
+                                                      {w["rider_id"] for w in waiting if w.get("rider_id")})
     divisions = {d["id"]: d for d in event.get("divisions") or []}
     cap_waiters = 0
     for other in waiting:
@@ -736,7 +754,6 @@ async def create_entry(db, user, event_id: str, body: Dict[str, Any]) -> Dict[st
             raise _changed("request_id_reused", "That request id was already used for a different entry.")
         return await event_view(db, user, await _event(db, user, prior["event_id"]))
     await _pair(db, user, rider_id, horse_id)
-    adult = await _rider_is_adult(db, user, rider_id)
     await ensure_indexes(db)
 
     async def apply(session):
@@ -744,11 +761,10 @@ async def create_entry(db, user, event_id: str, body: Dict[str, Any]) -> Dict[st
         if event["status"] != OPEN:
             raise _changed("event_not_open", "This event is not open for entries.")
         division = _division(event, division_id)
-        if intent == "enter" and not adult:
-            # FF-17-R005 (guardian-first entry routing) is not built yet. Until
-            # it is, a rider not recorded as an adult can be recorded as interest only.
-            raise _changed("guardian_routing_required", "This rider is not recorded as an adult. Record interest; "
-                                                        "entering a minor needs the guardian-first entry path, which is not available yet.")
+        if intent == "enter":
+            # A minor holds a place only with current guardian authority and consent.
+            from core import training_event_guardians as guardians
+            await guardians.require_entry_authority(db, user, event_id, await _rider(db, user, rider_id))
         if intent == "interest":
             placed = {"state": INTERESTED, "waitlist_position": None, "waitlist_seq": None}
         else:
@@ -794,6 +810,13 @@ async def season_interest(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
     return {"results": results}
 
 
+async def _rider(db, user, rider_id: str) -> Dict[str, Any]:
+    rider = await db.riders.find_one(barn_filter(user, {"id": rider_id}), {"_id": 0})
+    if not rider:
+        raise _bad("Choose a rider from this barn.")
+    return rider
+
+
 async def _entry(db, user, event_id: str, entry_id: str, session=None) -> Dict[str, Any]:
     entry = await db[ENTRIES].find_one(barn_filter(user, {"id": entry_id, "event_id": event_id}), {"_id": 0}, session=session)
     if not entry:
@@ -801,13 +824,21 @@ async def _entry(db, user, event_id: str, entry_id: str, session=None) -> Dict[s
     return entry
 
 
-async def _entry_step(db, user, event_id: str, entry_id: str, body: Dict[str, Any], op: str, decide) -> Dict[str, Any]:
-    """Shared versioned, idempotent entry change inside the event fence."""
-    require_permission(user, "training:write")
+async def _entry_step(db, user, event_id: str, entry_id: str, body: Dict[str, Any], op: str, decide,
+                      authorize=None) -> Dict[str, Any]:
+    """Shared versioned, idempotent entry change inside the event fence.
+
+    Staff steps need training:write; ``authorize(entry)`` replaces that check
+    for a participant step (the guardian review).
+    """
+    if authorize is None:
+        require_permission(user, "training:write")
     request_id = request_id_of(body.get("request_id"))
     version = _version(body)
     body_hash = _digest([op.split(":")[0], body])
     current = await _entry(db, user, _id(event_id, "event_id"), _id(entry_id, "entry_id"))
+    if authorize is not None:
+        await authorize(current)
     if _logged(current, request_id, body_hash):
         return await event_view(db, user, await _event(db, user, event_id))
     if version != current.get("version"):
@@ -834,11 +865,12 @@ async def admit_entry(db, user, event_id: str, entry_id: str, body: Dict[str, An
     async def decide(event, entry, session):
         if event["status"] != OPEN:
             raise _changed("event_not_open", "This event is not open for entries.")
-        if entry["state"] not in (INTERESTED, WAITLISTED):
-            raise _changed("entry_not_waiting", "Only an interested or waitlisted entry can be admitted.")
-        if not await _rider_is_adult(db, user, entry["rider_id"]):
-            raise _changed("guardian_routing_required", "This rider is not recorded as an adult. Entering a minor needs "
-                                                        "the guardian-first entry path, which is not available yet.")
+        if entry["state"] == REQUESTED:
+            raise _changed("guardian_review_required", "This request is waiting for the rider's guardian to review it.")
+        if entry["state"] not in ADMITTABLE:
+            raise _changed("entry_not_waiting", "Only an interested, waitlisted or guardian-approved entry can be admitted.")
+        from core import training_event_guardians as guardians
+        await guardians.require_entry_authority(db, user, event["id"], await _rider(db, user, entry["rider_id"]))
         division = _division(event, entry["division_id"])
         if entry["state"] == WAITLISTED:
             counts = await _active_counts(db, event["id"], session=session)
@@ -875,11 +907,109 @@ async def record_confirmation(db, user, event_id: str, entry_id: str, body: Dict
     return await _entry_step(db, user, event_id, entry_id, body, f"confirmation:{state}", decide)
 
 
+async def request_entry(db, user, event_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    """A participant asks for an entry for a rider they may act for (FF-17-R005).
+
+    A request holds no place. Where it starts is decided by the rider's age
+    band and how the person relates to the rider (core/training_event_guardians).
+    """
+    from core import training_event_guardians as guardians
+    _require_participant_read(user)
+    request_id = request_id_of(body.get("request_id"))
+    event_id = _id(event_id, "event_id")
+    rider_id, horse_id, division_id = body.get("rider_id"), body.get("horse_id"), body.get("division_id")
+    body_hash = _digest(["request", event_id, rider_id, horse_id, division_id])
+    prior = await db[ENTRIES].find_one(barn_filter(user, {"create_request_id": request_id, "created_by_user_id": user.get("id")}), {"_id": 0})
+    if prior:
+        if prior.get("create_body_hash") != body_hash:
+            raise _changed("request_id_reused", "That request id was already used for a different entry.")
+        return await event_view(db, user, await _event(db, user, prior["event_id"]))
+    _id(rider_id, "rider_id")
+    if rider_id not in await _own_rider_ids(db, user):
+        raise HTTPException(404, "Rider not found")
+    if horse_id is not None and not is_staff(user):
+        # A family names only a horse it owns; staff pair any other horse. One
+        # message for "no such horse" and "not yours", so ids cannot be probed.
+        from core.horse_scope import horse_read_filter
+        if not isinstance(horse_id, str) or not await db.horses.find_one(
+                horse_read_filter(user, {"id": horse_id, "owner_id": user.get("id")}), {"_id": 0, "id": 1}):
+            raise _bad("Choose one of your own horses, or leave the horse for the trainer to choose.")
+    await _pair(db, user, rider_id, horse_id)
+    rider = await _rider(db, user, rider_id)
+    student = await guardians.student_for_rider(db, user, rider)
+    how = await guardians.relation(db, user, rider, student, event_id)
+    if how is None:
+        raise HTTPException(404, "Rider not found")
+    state = guardians.request_state(guardians.band(student), how)
+    await ensure_indexes(db)
+
+    async def apply(session):
+        event = await _fence(db, user, event_id, session)
+        if event["status"] == DRAFT and not is_staff(user):
+            raise HTTPException(404, "Event not found")
+        if event["status"] != OPEN:
+            raise _changed("event_not_open", "This event is not open for entries.")
+        division = _division(event, division_id)
+        doc = await _new_entry_doc(user, event, division, rider_id, horse_id, request_id, body_hash, state, None, None)
+        doc["requested_by"] = {"user_id": user.get("id"), "as": how}
+        if how == guardians.GUARDIAN:
+            doc["guardian_review"] = {"decision": "approved", "by_user_id": user.get("id"), "at": _now(), "drafted": True}
+        await db[ENTRIES].insert_one(doc, session=session)
+
+    try:
+        await _transaction(db, apply)
+    except DuplicateKeyError:
+        again = await db[ENTRIES].find_one(barn_filter(user, {"create_request_id": request_id, "created_by_user_id": user.get("id")}), {"_id": 0})
+        if again and again.get("create_body_hash") == body_hash:
+            return await event_view(db, user, await _event(db, user, event_id))
+        if again:
+            raise _changed("request_id_reused", "That request id was already used for a different entry.") from None
+        raise _changed("pair_already_active", "This rider and horse already have an active entry in that division.") from None
+    return await event_view(db, user, await _event(db, user, event_id))
+
+
+async def guardian_review(db, user, event_id: str, entry_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    """The rider's guardian approves (optionally moving division) or declines a request."""
+    from core import training_event_guardians as guardians
+    _require_participant_read(user)
+    decision = _choice(body.get("decision"), "decision", ("approve", "decline"))
+
+    async def authorize(entry):
+        rider = await _rider(db, user, entry["rider_id"])
+        student = await guardians.student_for_rider(db, user, rider)
+        if await guardians.relation(db, user, rider, student, entry["event_id"]) != guardians.GUARDIAN:
+            raise HTTPException(404, "Entry not found")
+
+    async def decide(event, entry, session):
+        if entry["state"] != REQUESTED:
+            raise _changed("entry_not_requested", "Only a request waiting for a guardian can be reviewed.")
+        review = {"decision": "approved" if decision == "approve" else "declined", "by_user_id": user.get("id"), "at": _now()}
+        if decision == "decline":
+            return {"state": WITHDRAWN, "active": False, "withdrawn_reason": "Declined by the rider's guardian.",
+                    "withdrawn_from_state": REQUESTED, "guardian_review": review}
+        changes = {"state": AWAITING_TRAINER, "guardian_review": review}
+        if body.get("division_id") is not None and body.get("division_id") != entry["division_id"]:
+            target = _division(event, body.get("division_id"))["id"]
+            clash = await db[ENTRIES].find_one({"event_id": event["id"], "division_id": target, "rider_id": entry["rider_id"],
+                                                "horse_key": entry.get("horse_key", ""), "active": True}, {"_id": 0, "id": 1},
+                                               session=session)
+            if clash:
+                raise _changed("pair_already_active", "This rider and horse already have an active entry in that division.")
+            changes["division_id"] = target
+            review["division_from"] = entry["division_id"]
+        return changes
+
+    return await _entry_step(db, user, event_id, entry_id, body, f"guardian_review:{decision}", decide, authorize=authorize)
+
+
 def capabilities(on: bool) -> Dict[str, Any]:
     return {"available": on,
             "reason": None if on else "Training events are not switched on in this environment.",
             "creation_paths": {"blank": on, "template": on, "ai_guided": False},
             "unavailable": dict(UNAVAILABLE_PATHS),
             "kinds": list(KINDS), "roster_visibility": list(ROSTER_VISIBILITY),
-            "entry_states": [INTERESTED, ENTERED, WAITLISTED, WITHDRAWN], "confirmations": list(CONFIRMATIONS),
+            "entry_states": [INTERESTED, REQUESTED, AWAITING_TRAINER, ENTERED, WAITLISTED, WITHDRAWN],
+            "confirmations": list(CONFIRMATIONS),
+            "guardian_routing": {"policy_version": "event-signup-v1", "scope_reference_prefix": "training_event:",
+                                 "consent_recorded_by": "staff, on the rider's guardian page"},
             "statuses": list(EVENT_STATUSES)}
