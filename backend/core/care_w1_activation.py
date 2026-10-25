@@ -57,9 +57,11 @@ def _transaction_options():
 TRANSACTION_OPTIONS = _transaction_options()
 # What an active W1 still cannot do; shown with readiness and in the matrix.
 LIMITS = (
+    "Test horses only. No writer yet revises or retires an assignment, so its template stays active for good: "
+    "every move or ownership transfer of that horse away from that barn, and retiring that meal, is refused "
+    "until one exists.",
     "Each assignment plans at most 14 days (15 occurrences) and is not extended: after its horizon the "
-    "horse's hay tasks for that meal stop, and a second assignment for the same horse and meal is refused "
-    "until a revision writer exists. Use it for trials, not a barn's ongoing feeding.",
+    "horse's hay tasks for that meal stop, and a second assignment for the same horse and meal is refused.",
     "A request id that returns 409 is finished, whatever happened; send a new request id to try again.",
 )
 
@@ -415,11 +417,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/care/w1/readiness")
     async def readiness(response: Response, user=Depends(get_current_user)):
-        from core.permissions import has_platform_role
+        from core.permissions import require_platform_role
 
-        # Environment detail (replica set, driver, evidence): platform operators only.
-        if not has_platform_role(user, "super_admin", "platform_admin", "ops_admin"):
-            raise HTTPException(403, "Platform operators review W1 readiness")
+        # Environment detail (replica set, driver, evidence): platform operators
+        # on a privileged session only (role, MFA and session windows).
+        require_platform_role(user, "super_admin", "platform_admin")
         response.headers["Cache-Control"] = "no-store"
         report = await evaluate(db)
         return {**report, "active": active(db), "limits": list(LIMITS)}

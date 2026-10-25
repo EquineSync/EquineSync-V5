@@ -246,9 +246,16 @@ def test_held_until_every_contract_is_met(_require_mongo, monkeypatch):
         reason = await _activate(db)
         assert reason.startswith("legacy_participants: Legacy writers not yet participating: horse_move_release")
         assert (await call(LEAD, "GET", "/api/care/w1/readiness")).status_code == 403  # barn role is not enough
-        report = (await call({**LEAD, "platform_role": "super_admin"}, "GET", "/api/care/w1/readiness")).json()
+        operator = {**LEAD, "platform_role": "super_admin"}
+        # The role alone is not enough either: it needs an ok privileged session.
+        assert (await call(operator, "GET", "/api/care/w1/readiness")).status_code == 403
+        from core import privileged_session
+        monkeypatch.setattr(privileged_session, "enforce", lambda user: None)
+        monkeypatch.setattr(privileged_session, "touch_activity", lambda user: None)
+        report = (await call(operator, "GET", "/api/care/w1/readiness")).json()
         assert report["active"] is False and report["contracts"]["a1_r1"]["satisfied"] is True
-        assert report["limits"] == list(activation.LIMITS) and "14 days" in report["limits"][0]
+        assert report["limits"] == list(activation.LIMITS)
+        assert report["limits"][0].startswith("Test horses only") and "14 days" in report["limits"][1]
         assert report["contracts"]["legacy_participants"]["satisfied"] is False
         assert set(report["contracts"]) == w1.READINESS_CONTRACTS
         assert (await call(GROOM, "GET", "/api/care/w1/readiness")).status_code == 403

@@ -154,8 +154,9 @@ ACTIONS: Tuple[Action, ...] = (
            switched_writers=("registered_editor_command_receipts", "care_instruction_bindings",
                              "care_instruction_versions", "care_instruction_selections", "task_templates", "tasks",
                              "task_events", "care_assignment_proofs", "audit_log"),
-           on_note="Trials only: each assignment plans at most 14 days and is not extended, and revising "
-                   "or retiring one is not available yet."),
+           on_note="Test horses only: nothing revises or retires an assignment yet, so it holds moves, "
+                   "ownership transfers and meal retirement for that horse and barn, and it plans at most 14 "
+                   "days without extension."),
     Action("instruction_revision", "FF-08", ("FF-08-R003", "FF-08-R004"),
            "Revise, replace or retire a versioned instruction", HELD,
            reason="Not built yet. A new assignment is the only versioned change planned; revision and "
