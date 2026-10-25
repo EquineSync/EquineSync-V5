@@ -208,14 +208,47 @@ async def _add_to_horse(db, horse_id: str, user_id: str) -> None:
 async def _remove_from_horse(db, horse_id: str, user_id: Optional[str]) -> None:
     if not user_id:
         return
-    # Another active grant for the same user keeps the id in place.
+    # Another active LEASE for the same user keeps the id in place; a ledger
+    # viewing grant on the same horse is not a lease.
     other = await db[COLLECTION].find_one(
-        {"horse_id": horse_id, "grantee_user_id": user_id, "status": STATUS_ACTIVE}, {"_id": 0, "id": 1})
+        {"horse_id": horse_id, "grant_type": GRANT_TYPE, "grantee_user_id": user_id, "status": STATUS_ACTIVE},
+        {"_id": 0, "id": 1})
     if other:
         return
     horse = await db.horses.find_one({"id": horse_id}, {"_id": 0, HORSE_FIELD: 1})
     current = [u for u in ((horse or {}).get(HORSE_FIELD) or []) if u != user_id]
     await access_update(db, "horses", {"id": horse_id}, {"$set": {HORSE_FIELD: current}})
+
+
+async def stale_lessee_entries(db) -> List[Dict[str, Any]]:
+    """Horse lessee ids no active, unexpired LEASE supports. Before the
+    grant_type fix a revoked lessee who also held a ledger viewing grant on
+    the same horse kept the id; this finds those. Read-only."""
+    out: List[Dict[str, Any]] = []
+    async for horse in db.horses.find({HORSE_FIELD: {"$exists": True, "$ne": []}}, {"_id": 0, "id": 1, HORSE_FIELD: 1}):
+        leases = await db[COLLECTION].find(
+            {"horse_id": horse["id"], "grant_type": GRANT_TYPE, "status": STATUS_ACTIVE},
+            {"_id": 0, "grantee_user_id": 1, "status": 1, "ends_at": 1}).to_list(1000)
+        valid = {r.get("grantee_user_id") for r in leases if effective_status(r) == STATUS_ACTIVE}
+        extra = [u for u in (horse.get(HORSE_FIELD) or []) if u not in valid]
+        if extra:
+            out.append({"horse_id": horse["id"], "unsupported_lessee_user_ids": extra})
+    return out
+
+
+async def repair_lessee_entry(db, horse_id: str, user_id: str) -> bool:
+    """Remove one unsupported lessee id, rechecking support first."""
+    leases = await db[COLLECTION].find(
+        {"horse_id": horse_id, "grant_type": GRANT_TYPE, "grantee_user_id": user_id, "status": STATUS_ACTIVE},
+        {"_id": 0, "status": 1, "ends_at": 1}).to_list(50)
+    if any(effective_status(r) == STATUS_ACTIVE for r in leases):
+        return False
+    horse = await db.horses.find_one({"id": horse_id}, {"_id": 0, HORSE_FIELD: 1})
+    current = list((horse or {}).get(HORSE_FIELD) or [])
+    if user_id not in current:
+        return False
+    await access_update(db, "horses", {"id": horse_id}, {"$set": {HORSE_FIELD: [u for u in current if u != user_id]}})
+    return True
 
 
 async def grant(db, *, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_kind: str,

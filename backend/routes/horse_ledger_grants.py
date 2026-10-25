@@ -234,7 +234,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                      "or manager may revoke it.")
         if row.get("status") in (hlg.STATUS_REVOKED, hlg.STATUS_EXPIRED):
             uid=row.get("grantee_user_id")
-            other=await db[hlg.COLLECTION].find_one({"horse_id":horse_id,"grantee_user_id":uid,"status":hlg.STATUS_ACTIVE}) if uid else None
+            other=await db[hlg.COLLECTION].find_one({"horse_id":horse_id,"grant_type":hlg.GRANT_TYPE,"grantee_user_id":uid,"status":hlg.STATUS_ACTIVE}) if uid else None
             if uid and uid in (horse.get(hlg.HORSE_FIELD) or []) and not other:
                 raise HTTPException(409,"A previous revocation has an incomplete horse-access projection; keep the action held for review.")
             await acknowledge_noop(db, hlg.COLLECTION, row)
