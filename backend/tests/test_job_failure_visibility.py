@@ -66,3 +66,11 @@ def test_readiness_shows_job_failures_and_stays_200(client):
     body = response.json()
     assert body["job_failures"]["care_reminders"]["count"] >= 1
     assert body["index_blocks_failed"] == [] and response.status_code == 200
+
+
+def test_readiness_job_names_are_the_registry_jobs_that_report_failures():
+    # core/background_jobs.py declares every loop; the AI workflow cleanup
+    # consumer reports its own failures inside its module, not here.
+    from core import background_jobs
+    declared = {job.name for job in background_jobs.JOBS} - {"ai_workflow_cleanup"}
+    assert set(runtime_state.JOB_NAMES) == declared
