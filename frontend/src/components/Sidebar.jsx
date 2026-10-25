@@ -55,9 +55,9 @@ export function withArrivals(sections, available) {
 }
 
 // FF-17: training events, shown only where the server says they are switched on.
-const TRAINING_EVENT_ROLES = ["admin", "barn_manager", "trainer", "horse_owner", "parent"];
+const TRAINING_EVENT_ROLES = ["admin", "barn_manager", "trainer", "horse_owner", "parent", "rider"];
 export const TRAINING_EVENTS_ITEM = { to: "/training-events", label: "Training events", icon: "training" };
-const TRAINING_EVENT_SECTIONS = ["Trainer", "Program", "Operations", "My Horse", "Guardian"];
+const TRAINING_EVENT_SECTIONS = ["Trainer", "Program", "Operations", "My Horse", "Guardian", "Rider"];
 
 export function withTrainingEvents(sections, available) {
   if (!available || !sections.length) return sections;

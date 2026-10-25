@@ -189,9 +189,9 @@ OUTSIDE_P01E_ROUTERS = frozenset({
     ("POST", "/api/minor-contact-restrictions/{restriction_id}/withdraw"),
     # routes/provider_credentials.py (#546, FF-27-R002), behind PROVIDER_FEATURES=credentials.
     # The queue and item reads name providers; the decision changes a provider's
-    # verified standing and already calls enforce_step_up in its handler; its
-    # audit row is the plain fail-open audit.record after the write. Its
-    # STEP_UP_ACTIONS entry needs an APG-01 matrix row, a Founder decision.
+    # verified standing; it is on the D-03 step-up inventory (access_change,
+    # Founder decision 25 Oct 2026) and steps up in its handler too. Its audit
+    # row is the plain fail-open audit.record after the write.
     ("GET", "/api/admin/provider-credentials"),
     ("GET", "/api/admin/provider-credentials/{credential_id}"),
     ("POST", "/api/admin/provider-credentials/{credential_id}/decision"),
