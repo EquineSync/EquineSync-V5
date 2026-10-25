@@ -1,4 +1,4 @@
-"""Training events, templates and entries (FF-17-R001/R002). See core/training_events.py.
+"""Training events, templates and entries (FF-17-R001/R002/R005). See core/training_events.py.
 
 Every route except ``capabilities`` answers 404 unless ``TRAINING_FEATURES``
 names ``events``, so an environment without the switch shows nothing new.
@@ -98,6 +98,21 @@ def build_router(*, db, get_current_user) -> APIRouter:
         _on()
         event = await te.create_entry(db, user, event_id, body)
         await _audit("training_event.entry_created", user, request, event_id, {"intent": body.get("intent")})
+        return event
+
+    @router.post("/training-events/{event_id}/entry-requests")
+    async def request_entry(event_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        event = await te.request_entry(db, user, event_id, body)
+        await _audit("training_event.entry_requested", user, request, event_id, {"division_id": body.get("division_id")})
+        return event
+
+    @router.post("/training-events/{event_id}/entries/{entry_id}/guardian-review")
+    async def guardian_review(event_id: str, entry_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        event = await te.guardian_review(db, user, event_id, entry_id, body)
+        await _audit("training_event.entry_guardian_review", user, request, event_id,
+                     {"entry_id": entry_id, "decision": body.get("decision")})
         return event
 
     @router.post("/training-events/{event_id}/entries/{entry_id}/admit")
