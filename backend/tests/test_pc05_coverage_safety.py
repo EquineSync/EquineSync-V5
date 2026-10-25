@@ -656,3 +656,84 @@ def test_actual_training_delegation_current_positive_source_and_revocation(ctx,a
     assert result.status_code in {403,409},result.text
     assert not db.lessons.find_one({'id':lesson['id']}).get('completed')
     assert db.trainer_package_purchases.find_one({'id':c['purchase']})['lesson_credits_remaining']==4
+
+
+@pytest.mark.parametrize('change',[{'account_status':'suspended'},{'account_status':'disabled'},{'disabled':True},{'status':'deleted'}],
+                         ids=['suspended','disabled-status','disabled-flag','deleted'])
+@pytest.mark.parametrize('during',[False,True],ids=['before','during-held-read'])
+def test_training_delegation_from_a_delegator_who_is_no_longer_current_does_not_complete(ctx,api,monkeypatch,change,during):
+    """Identity (25 Oct): a delegation pauses while its delegator is suspended and
+    ends when the delegator is deleted or disabled. The delegator's row is fenced,
+    so a change committing during the completion transaction conflicts.
+
+    'before' is a regression guard (the route's current-user check already
+    refuses it); 'during-held-read' proves the fence in bind_authority."""
+    import asyncio
+    from threading import Event
+    from concurrent.futures import ThreadPoolExecutor
+    from core import billing_responsibility as br,lesson_coverage_safety as safety
+    c=ctx;client,db=api;lesson=c['lesson']();uid=c['trainer']+'-groom';password=secrets.token_urlsafe(24)
+    db.users.insert_one({'id':uid,'email':uid+'@example.invalid','full_name':'Synthetic delegate','role':'groom','barn_id':c['barn'],
+        'minor_status':'adult','email_verified':True,'account_status':'active','role_status':'active','status':'active',
+        'password_hash':bcrypt.hashpw(password.encode(),bcrypt.gensalt()).decode()})
+    grant=c['call']('POST','/delegations',{'to_user_id':uid,'capabilities':['training:write'],
+        'starts_at':(c['now']-timedelta(days=1)).isoformat(),'ends_at':(c['now']+timedelta(days=1)).isoformat(),'reason':'Synthetic scoped training cover'})
+    assert grant.status_code==201,grant.text
+    delegator=grant.json()['from_user_id']
+    login=client.post('/api/auth/login',json={'email':uid+'@example.invalid','password':password});assert login.status_code==200
+    headers={'Authorization':'Bearer '+login.json()['token'],'X-Active-Barn':c['barn']}
+    if not during:
+        db.users.update_one({'id':delegator},{'$set':change})
+        result=client.post(f"/api/lessons/{lesson['id']}/complete",headers=headers,json={})
+    else:
+        read=Event();release=Event();original=br.member_in_context
+        async def pause(store,user,target):
+            value=await original(store,user,target)
+            if isinstance(store,safety._SessionDB) and target==uid and not read.is_set():read.set();assert await asyncio.to_thread(release.wait,5)
+            return value
+        monkeypatch.setattr(br,'member_in_context',pause)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future=pool.submit(client.post,f"/api/lessons/{lesson['id']}/complete",headers=headers,json={})
+            assert read.wait(5)
+            db.users.update_one({'id':delegator},{'$set':change})
+            release.set();result=future.result(timeout=10)
+        assert read.is_set()
+    # The fenced attempt conflicts and its retry sees the paused delegation.
+    assert result.status_code==403,result.text
+    assert not db.lessons.find_one({'id':lesson['id']}).get('completed')
+    assert db.trainer_package_purchases.find_one({'id':c['purchase']})['lesson_credits_remaining']==4
+    assert db.lesson_training_events.count_documents({'record_id':lesson['id']})==0
+
+
+def test_undo_by_a_delegate_conflicts_when_the_delegator_is_suspended_mid_transaction(ctx,api,monkeypatch):
+    import asyncio
+    from threading import Event
+    from concurrent.futures import ThreadPoolExecutor
+    from core import billing_responsibility as br,lesson_coverage_safety as safety
+    c=ctx;client,db=api;lesson=c['lesson']();uid=c['trainer']+'-groom';password=secrets.token_urlsafe(24)
+    db.users.insert_one({'id':uid,'email':uid+'@example.invalid','full_name':'Synthetic delegate','role':'groom','barn_id':c['barn'],
+        'minor_status':'adult','email_verified':True,'account_status':'active','role_status':'active','status':'active',
+        'password_hash':bcrypt.hashpw(password.encode(),bcrypt.gensalt()).decode()})
+    grant=c['call']('POST','/delegations',{'to_user_id':uid,'capabilities':['training:write'],
+        'starts_at':(c['now']-timedelta(days=1)).isoformat(),'ends_at':(c['now']+timedelta(days=1)).isoformat(),'reason':'Synthetic scoped training cover'})
+    assert grant.status_code==201,grant.text
+    delegator=grant.json()['from_user_id']
+    login=client.post('/api/auth/login',json={'email':uid+'@example.invalid','password':password});assert login.status_code==200
+    headers={'Authorization':'Bearer '+login.json()['token'],'X-Active-Barn':c['barn']}
+    done=client.post(f"/api/lessons/{lesson['id']}/complete",headers=headers,json={})
+    assert done.status_code==200,done.text
+    assert db.trainer_package_purchases.find_one({'id':c['purchase']})['lesson_credits_remaining']==3
+    read=Event();release=Event();original=br.member_in_context
+    async def pause(store,user,target):
+        value=await original(store,user,target)
+        if isinstance(store,safety._SessionDB) and target==uid and not read.is_set():read.set();assert await asyncio.to_thread(release.wait,5)
+        return value
+    monkeypatch.setattr(br,'member_in_context',pause)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future=pool.submit(client.post,f"/api/lessons/{lesson['id']}/reopen",headers=headers,json={})
+        assert read.wait(5)
+        db.users.update_one({'id':delegator},{'$set':{'account_status':'suspended'}})
+        release.set();result=future.result(timeout=10)
+    assert result.status_code==403,result.text
+    assert db.lessons.find_one({'id':lesson['id']}).get('completed') is True
+    assert db.trainer_package_purchases.find_one({'id':c['purchase']})['lesson_credits_remaining']==3
