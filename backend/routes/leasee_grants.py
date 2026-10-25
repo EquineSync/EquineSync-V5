@@ -33,6 +33,8 @@ from pydantic import BaseModel, Field
 from core import leasee_grants as grants
 from core import provider_kyc as kyc
 from core.tenancy import barn_filter
+from core.account_memberships import (MEMBERSHIP_STATUS_ENDED, PRINCIPAL_STATUS_PROJECTION,
+                                      membership_status_for_user)
 
 
 def _now() -> datetime:
@@ -87,11 +89,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(422, "user_id or email is required")
         ends_at = _parse_ends_at(body.ends_at)
         query: Dict[str, Any] = {"id": body.user_id} if body.user_id else {"email": body.email.strip().lower()}
-        projection = {"_id": 0, "id": 1, "email": 1, "role": 1, "barn_id": 1, "full_name": 1}
+        projection = {**PRINCIPAL_STATUS_PROJECTION, "email": 1, "role": 1, "barn_id": 1, "full_name": 1}
         grantee = await db.users.find_one(query, projection)
         if body.user_id and not grantee:
             raise HTTPException(404, "No account matches that user id")
         if grantee:
+            # FF-04-R014: read at commit, so a stale editor cannot grant to an
+            # account that ended after it opened. Suspension does not stop
+            # owner horse grants (founder decision, 25 Oct 2026).
+            if membership_status_for_user(grantee) == MEMBERSHIP_STATUS_ENDED:
+                raise HTTPException(409, "That account is not active")
             if not grants.is_lessee_role(grantee):
                 raise HTTPException(409, "Leasee access is for owner, guardian, or rider accounts.")
             if grantee.get("barn_id") != horse.get("barn_id"):
