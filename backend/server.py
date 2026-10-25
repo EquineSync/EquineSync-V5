@@ -109,6 +109,7 @@ from routes.account_context import build_router as build_account_context_router
 from routes.student_guardians import build_router as build_student_guardians_router
 from routes.minor_contact_restrictions import build_router as build_minor_contact_restrictions_router
 from routes.document_signatures import build_router as build_document_signatures_router
+from routes.paperwork_review import build_router as build_paperwork_review_router
 from routes.rider_profile import build_router as build_rider_profile_router
 from routes.own_lessons import build_router as build_own_lessons_router
 from routes.guardian_intake import build_router as build_guardian_intake_router
@@ -816,6 +817,13 @@ api_router.include_router(build_report_exports_router(
 # storage, and no participation gates.
 api_router.include_router(
     build_document_signatures_router(get_current_user=get_current_user),
+    dependencies=PRODUCT_FACILITY_DEPS,
+)
+
+# FF-30-R012 — paperwork matches and gaps for one member: a read-only review
+# aid. It decides and writes nothing.
+api_router.include_router(
+    build_paperwork_review_router(db=db, get_current_user=get_current_user),
     dependencies=PRODUCT_FACILITY_DEPS,
 )
 

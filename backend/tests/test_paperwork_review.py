@@ -1,0 +1,268 @@
+"""FF-30-R012: paperwork matches and gaps are a cited, uncertain-aware review aid."""
+import asyncio
+from datetime import datetime, timezone
+import uuid
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from core import paperwork_review as pr
+from core.mongo import mongo_client_kwargs
+
+NOW = datetime(2026, 10, 25, 12, tzinfo=timezone.utc)
+
+
+def template(tid, document_type, version=1, status="active", barn_id="barn", **extra):
+    return {"id": tid, "barn_id": barn_id, "document_type": document_type, "display_name": document_type.title(),
+            "version": version, "status": status, "required_for_roles": ["rider", "horse_owner"],
+            "requires_guardian_signature": False, "expires_after_days": None, **extra}
+
+
+def request(rid, tid, document_type, status, subject="rider-1", barn_id="barn", **extra):
+    return {"id": rid, "barn_id": barn_id, "template_id": tid, "document_type": document_type,
+            "subject_user_id": subject, "status": status, "local_status": status,
+            "updated_at": "2026-10-01T00:00:00+00:00", **extra}
+
+
+@pytest.fixture
+def on_mongo(mongo_url, _require_mongo):
+    from motor.motor_asyncio import AsyncIOMotorClient
+
+    def run(scenario):
+        async def go():
+            client = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=5000, **mongo_client_kwargs(mongo_url))
+            db = client["es_paperwork_review_test_" + uuid.uuid4().hex]
+            try:
+                await db.users.insert_one({"id": "rider-1", "role": "rider", "barn_id": "barn", "minor_status": "adult"})
+                await db.account_memberships.insert_one({"user_id": "rider-1", "barn_id": "barn", "role": "rider",
+                                                         "membership_status": "active"})
+                await scenario(db)
+            finally:
+                await client.drop_database(db.name)
+                client.close()
+        asyncio.run(go())
+    return run
+
+
+async def run_review(db, subject="rider-1"):
+    before = {name: await db[name].count_documents({}) for name in await db.list_collection_names()}
+    result = await pr.review(db, barn_id="barn", subject_user_id=subject, now=NOW)
+    after = {name: await db[name].count_documents({}) for name in await db.list_collection_names()}
+    assert before == after, "a review aid must not write"
+    return result
+
+
+def by_type(result):
+    return {item["document_type"]: item for item in result["items"]}
+
+
+def test_each_requirement_is_matched_or_a_cited_gap(on_mongo):
+    async def scenario(db):
+        await db.document_templates.insert_many([
+            template("t-waiver-1", "general_liability_waiver", version=1),     # still active, as the API leaves it
+            template("t-waiver-2", "general_liability_waiver", version=2),
+            template("t-media", "media_photo_release"),
+            template("t-rules", "arena_facility_rules_acknowledgement"),
+            template("t-lesson", "lesson_program_agreement"),
+            template("t-vet", "emergency_vet_authorization"),
+            template("t-trainer", "trainer_service_provider_agreement", required_for_roles=["trainer"]),
+            template("t-draft", "boarding_facility_services_agreement", status="draft"),
+            template("t-other-barn", "community_program_acknowledgement", barn_id="other"),
+        ])
+        await db.document_requests.insert_many([
+            request("r-old", "t-waiver-1", "general_liability_waiver", "completed"),    # superseded
+            request("r-media", "t-media", "media_photo_release", "completed"),         # match
+            request("r-rules", "t-rules", "arena_facility_rules_acknowledgement", "viewed"),
+            request("r-lesson", "t-lesson", "lesson_program_agreement", "declined"),
+            request("r-not-mine", "t-vet", "emergency_vet_authorization", "completed", subject="someone-else"),
+        ])
+        result = await run_review(db)
+        items = by_type(result)
+        assert set(items) == {"general_liability_waiver", "media_photo_release", "arena_facility_rules_acknowledgement",
+                              "lesson_program_agreement", "emergency_vet_authorization"}
+        assert items["media_photo_release"]["finding"] == "match"
+        waiver = items["general_liability_waiver"]
+        assert (waiver["finding"], waiver["reason"]) == ("gap", "completed_only_on_superseded_version")
+        assert waiver["template"] == {"id": "t-waiver-2", "version": 2} and waiver["superseded_versions"] == [1]
+        assert [s["id"] for s in waiver["sources"] if s["kind"] == "document_template"] == ["t-waiver-2"]
+        assert items["arena_facility_rules_acknowledgement"]["reason"] == "request_awaiting_completion"
+        assert items["lesson_program_agreement"]["reason"] == "request_not_completed"
+        assert items["emergency_vet_authorization"]["reason"] == "no_request"
+        # Every finding cites its template version and the member's own requests only.
+        for item in result["items"]:
+            assert item["sources"][0] == {"kind": "document_template", **item["template"]}
+            assert all(s["id"] != "r-not-mine" for s in item["sources"])
+        assert [s["id"] for s in waiver["sources"] if s["kind"] == "document_request"] == ["r-old"]
+        assert result["summary"] == {"required": 5, "matched": 1, "gaps": 4, "unsettled": 0, "with_uncertainty": 0}
+        assert result["review_aid"] is True and result["binding"] is False and result["effects"] == []
+        assert set(result["not_decided"]) >= {"acceptance", "eligibility", "signature", "waiver"}
+    on_mongo(scenario)
+
+
+def test_expiry_by_template_term_is_a_gap_and_unclear_dates_are_uncertain(on_mongo):
+    async def scenario(db):
+        await db.document_templates.insert_many([
+            template("t-a", "general_liability_waiver"),
+            template("t-b", "media_photo_release", expires_after_days=365),
+            template("t-c", "emergency_vet_authorization", expires_after_days=365),
+            template("t-d", "lesson_program_agreement", expires_after_days=365),
+        ])
+        await db.document_requests.insert_many([
+            # A request's own expires_at has no stated meaning once completed.
+            request("r-a", "t-a", "general_liability_waiver", "completed", expires_at="2026-10-01T00:00:00+00:00"),
+            request("r-b", "t-b", "media_photo_release", "completed", provider_status_changed_at="2025-09-01T00:00:00Z"),
+            {**request("r-c", "t-c", "emergency_vet_authorization", "completed"), "updated_at": None},
+            request("r-d", "t-d", "lesson_program_agreement", "completed", provider_status_changed_at="2026-06-01T00:00:00Z"),
+        ])
+        items = by_type(await run_review(db))
+        assert items["general_liability_waiver"]["finding"] == "match"
+        assert items["general_liability_waiver"]["uncertain"] == ["request_expiry_date_passed_meaning_unsettled"]
+        assert items["media_photo_release"]["reason"] == "completed_request_older_than_template_term"
+        assert items["emergency_vet_authorization"]["finding"] == "match"
+        assert items["emergency_vet_authorization"]["uncertain"] == ["completion_time_unknown_expiry_unsettled"]
+        assert (items["lesson_program_agreement"]["finding"], items["lesson_program_agreement"]["uncertain"]) == ("match", [])
+    on_mongo(scenario)
+
+
+def test_unknown_age_and_provider_attention_are_uncertain_not_guessed(on_mongo):
+    async def scenario(db):
+        await db.users.update_one({"id": "rider-1"}, {"$unset": {"minor_status": ""}})
+        await db.document_templates.insert_many([
+            template("t-minor", "minor_participant_liability_waiver", requires_guardian_signature=True),
+            template("t-media", "media_photo_release"),
+        ])
+        await db.document_requests.insert_one(request("r-media", "t-media", "media_photo_release", "provider_attention"))
+        result = await run_review(db)
+        items = by_type(result)
+        assert result["subject_age_known"] is False and "age_unknown" in result["uncertain"]
+        assert items["minor_participant_liability_waiver"]["uncertain"] == ["age_unknown_guardian_requirement_unsettled"]
+        assert items["media_photo_release"]["uncertain"] == ["request_status_needs_attention"]
+        assert items["media_photo_release"]["finding"] == "gap"
+        assert result["summary"]["with_uncertainty"] == 2
+    on_mongo(scenario)
+
+
+def test_template_versions_decide_supersession_not_template_rows(on_mongo):
+    async def scenario(db):
+        await db.document_templates.insert_many([
+            # Two active rows at the same current version (nothing makes versions unique).
+            template("t-w-a", "general_liability_waiver", created_at="2026-09-01"),
+            template("t-w-b", "general_liability_waiver", created_at="2026-10-01"),
+            # A completion on a higher draft version cannot be called superseded.
+            template("t-m-1", "media_photo_release"),
+            template("t-m-2", "media_photo_release", version=2, status="draft"),
+            template("t-v", "emergency_vet_authorization"),
+        ])
+        await db.document_requests.insert_many([
+            request("r-w", "t-w-a", "general_liability_waiver", "completed"),
+            request("r-m", "t-m-2", "media_photo_release", "completed"),
+            request("r-v", "t-gone", "emergency_vet_authorization", "completed"),
+        ])
+        items = by_type(await run_review(db))
+        waiver = items["general_liability_waiver"]
+        assert waiver["finding"] == "match" and waiver["uncertain"] == ["several_active_templates_at_current_version"]
+        assert waiver["template"]["id"] == "t-w-b"
+        assert {s["id"] for s in waiver["sources"] if s["kind"] == "document_template"} == {"t-w-a", "t-w-b"}
+        assert (items["media_photo_release"]["finding"], items["media_photo_release"]["reason"]) == (
+            "unsettled", "completed_on_another_template_at_or_above_current_version")
+        assert (items["emergency_vet_authorization"]["finding"], items["emergency_vet_authorization"]["reason"]) == (
+            "unsettled", "completed_on_template_of_unknown_version")
+    on_mongo(scenario)
+
+
+def test_pending_request_past_its_expiry_date_is_a_gap(on_mongo):
+    async def scenario(db):
+        await db.document_templates.insert_many([template("t-a", "general_liability_waiver"),
+                                                 template("t-b", "media_photo_release")])
+        await db.document_requests.insert_many([
+            request("r-a", "t-a", "general_liability_waiver", "sent", expires_at="2026-10-01T00:00:00+00:00"),
+            request("r-b", "t-b", "media_photo_release", "sent", expires_at="2026-12-01T00:00:00+00:00"),
+        ])
+        items = by_type(await run_review(db))
+        assert items["general_liability_waiver"]["reason"] == "request_past_its_expiry_date"
+        assert items["media_photo_release"]["reason"] == "request_awaiting_completion"
+    on_mongo(scenario)
+
+
+def test_student_profile_requests_and_every_role_count(on_mongo):
+    async def scenario(db):
+        await db.users.update_one({"id": "rider-1"}, {"$set": {"student_profile_id": "sp-1", "minor_status": "minor_13_to_17"}})
+        await db.account_memberships.insert_one({"user_id": "rider-1", "barn_id": "barn", "role": "horse_owner_extra",
+                                                 "membership_status": "active"})
+        await db.document_templates.insert_many([
+            template("t-minor", "minor_participant_liability_waiver", requires_guardian_signature=True),
+            template("t-extra", "boarding_facility_services_agreement", required_for_roles=["horse_owner_extra"]),
+            template("t-other", "trainer_service_provider_agreement", required_for_roles=["trainer"]),
+        ])
+        await db.document_requests.insert_many([
+            {**request("r-minor", "t-minor", "minor_participant_liability_waiver", "completed", subject=None),
+             "subject_student_profile_id": "sp-1"},
+            {**request("r-other-student", "t-extra", "boarding_facility_services_agreement", "completed", subject=None),
+             "subject_student_profile_id": "sp-2"},
+        ])
+        result = await run_review(db)
+        items = by_type(result)
+        assert result["subject_roles"] == ["horse_owner_extra", "rider"]
+        assert set(items) == {"minor_participant_liability_waiver", "boarding_facility_services_agreement"}
+        assert items["minor_participant_liability_waiver"]["finding"] == "match"
+        assert items["boarding_facility_services_agreement"]["reason"] == "no_request"
+    on_mongo(scenario)
+
+
+def test_no_active_templates_is_reported_not_read_as_complete(on_mongo):
+    async def scenario(db):
+        await db.document_templates.insert_one(template("t-draft", "general_liability_waiver", status="draft"))
+        result = await run_review(db)
+        assert result["items"] == [] and "no_active_templates_in_barn" in result["uncertain"]
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("change", ["not_member", "membership_ended", "other_barn", "account_suspended"])
+def test_only_a_current_member_of_this_barn_can_be_reviewed(on_mongo, change):
+    async def scenario(db):
+        if change == "not_member":
+            await db.account_memberships.delete_many({})
+        elif change == "membership_ended":
+            await db.account_memberships.update_one({"user_id": "rider-1"}, {"$set": {"membership_status": "ended"}})
+        elif change == "other_barn":
+            await db.account_memberships.update_one({"user_id": "rider-1"}, {"$set": {"barn_id": "other"}})
+        else:
+            await db.users.update_one({"id": "rider-1"}, {"$set": {"account_status": "suspended"}})
+        assert await run_review(db) is None
+    on_mongo(scenario)
+
+
+def _api(user, result):
+    from routes.paperwork_review import build_router
+    calls = []
+
+    async def fake_review(db, **kwargs):
+        calls.append(kwargs)
+        return result
+
+    import routes.paperwork_review as module
+    app = FastAPI()
+    app.include_router(build_router(db=object(), get_current_user=lambda: user), prefix="/api")
+    return TestClient(app), calls, module, fake_review
+
+
+@pytest.mark.parametrize("role", ["groom", "rider", "horse_owner", "trainer", "barn_owner"])
+def test_only_document_managers_may_review(monkeypatch, role):
+    client, calls, module, fake = _api({"id": "u", "role": role, "barn_id": "barn"}, {"items": []})
+    monkeypatch.setattr(module, "review", fake)
+    assert client.get("/api/paperwork-review/rider-1").status_code == 403
+    assert calls == []
+
+
+def test_manager_review_is_scoped_to_their_barn_private_and_404s_for_non_members(monkeypatch):
+    client, calls, module, fake = _api({"id": "m", "role": "barn_manager", "barn_id": "barn"}, {"items": []})
+    monkeypatch.setattr(module, "review", fake)
+    response = client.get("/api/paperwork-review/rider-1")
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store, private"
+    assert calls == [{"barn_id": "barn", "subject_user_id": "rider-1"}]
+
+    async def none(db, **kwargs):
+        return None
+    monkeypatch.setattr(module, "review", none)
+    assert client.get("/api/paperwork-review/stranger").status_code == 404
