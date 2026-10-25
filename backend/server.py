@@ -104,6 +104,7 @@ from routes.owner import build_router as build_owner_router
 from routes.backlog import build_router as build_backlog_router
 from routes.horse_ledger import build_router as build_horse_ledger_router
 from routes.horse_transfers import build_router as build_horse_transfers_router
+from routes.horse_life_facts import build_router as build_horse_life_facts_router
 from routes.account_context import build_router as build_account_context_router
 from routes.student_guardians import build_router as build_student_guardians_router
 from routes.minor_contact_restrictions import build_router as build_minor_contact_restrictions_router
@@ -789,6 +790,13 @@ api_router.include_router(
         get_current_user=get_current_user,
         new_id=new_id,
     ),
+    dependencies=PRODUCT_FACILITY_DEPS,
+)
+
+# FF-06: horse life events (behind HLC_FEATURES=lifecycle_facts) and the
+# identity capability table.
+api_router.include_router(
+    build_horse_life_facts_router(db=db, get_current_user=get_current_user),
     dependencies=PRODUCT_FACILITY_DEPS,
 )
 

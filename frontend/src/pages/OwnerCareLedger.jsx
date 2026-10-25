@@ -29,6 +29,7 @@ import ProviderDocumentsList from "../components/ProviderDocumentsList";
 import OwnerCareDetails, { OwnerCareSection } from "../components/OwnerCareDetails";
 import CuratedTimeline from "../components/CuratedTimeline";
 import { ownerHorsePurpose } from "../lib/ownerHorsePurposes";
+import LifeEventsPanel from "../components/LifeEventsPanel";
 
 const CARE_STATUS_COPY = {
   all_clear:            { label: "Care overview", message: "Review current instructions and recorded care activity below." },
@@ -207,6 +208,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       </header>
 
       {!purpose && <>
+      <LifeEventsPanel horseId={horseId} />
       {/* care_status banner */}
       <section
         data-testid="owner-care-status"
