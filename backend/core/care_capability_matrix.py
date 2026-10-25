@@ -14,8 +14,9 @@ app, so a new Care writer cannot ship without being classified here.
 """
 from __future__ import annotations
 
+import importlib
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Mapping, Optional, Tuple
 
 CURRENT = "current"
 HELD = "held"
@@ -48,6 +49,15 @@ class Action:
     writers: Tuple[str, ...] = ()
     reason: str = ""
     prerequisites: Tuple[str, ...] = ()
+    # A built lane behind an environment switch: ``switch`` names the module
+    # whose ``enabled()`` decides it. Held while off; current while on, with
+    # these routes, authority and writers.
+    switch: str = ""
+    switched_routes: Tuple[Tuple[str, str], ...] = ()
+    switched_authority: str = ""
+    switched_writers: Tuple[str, ...] = ()
+    # Shown with a switched lane while it is on: what still limits it.
+    on_note: str = ""
 
 
 PREREQUISITES: Dict[str, Prerequisite] = {p.id: p for p in (
@@ -64,8 +74,8 @@ PREREQUISITES: Dict[str, Prerequisite] = {p.id: p for p in (
     Prerequisite("horse_move_participation",
                  "Horse moves release a versioned instruction through its participating writer, not directly",
                  "Horse lifecycle"),
-    Prerequisite("preparation_contract",
-                 "A preparation record kept separate from administration, with qualification scope", "Care"),
+    Prerequisite("environment_switch",
+                 "The lane is built and is turned on per environment by a deployment setting", "Release"),
     Prerequisite("help_escalation_configuration",
                  "Named trigger, recipient, channel and enabled state for reminders, help and escalation",
                  "Care with Communications"),
@@ -192,14 +202,27 @@ ACTIONS: Tuple[Action, ...] = (
            "sync_conflicts: admin or barn_manager",
            ("sync_conflicts", "horse_daily_check_logs", "medication_logs")),
     Action("record_preparation", "FF-09", ("FF-09-R002",), "Record a feed or supplement preparation", HELD,
-           reason="Not available yet. Preparation will be its own record and never counts as feeding or "
-                  "administration; task outcomes keep working.",
-           prerequisites=("preparation_contract",)),
+           reason="Off here. Preparation is its own record and never counts as feeding or administration; "
+                  "task outcomes keep working.",
+           prerequisites=("environment_switch",), switch="core.care_preparations",
+           switched_routes=_r("POST /api/care-preparations", "GET /api/horses/{horse_id}/care-preparations"),
+           switched_authority="barn_scope.require_barn_staff, providers refused; medication preparation held",
+           switched_writers=("care_preparations",),
+           on_note="Medication preparation stays held. A preparation never counts as feeding."),
     Action("staff_need_help", "FF-09", ("FF-09-R006",),
-           "Ask for help with a care task, or escalate a care exception", HELD,
-           reason="Not built. Staff Need help does not exist yet and stays off when it does. Record the "
-                  "exception on the task and contact your manager directly.",
-           prerequisites=("help_escalation_configuration", "communications_receipt_contract")),
+           "Ask for help with a care task, or record a direct contact", HELD,
+           reason="Off here. Record the exception on the task and contact your manager directly. Where it is "
+                  "on, each barn still keeps Need help off until a barn manager turns it on.",
+           prerequisites=("environment_switch",), switch="core.care_help",
+           switched_routes=_r("GET /api/care-help/settings", "PUT /api/care-help/settings",
+                              "POST /api/care-help/requests", "GET /api/care-help/requests",
+                              "POST /api/care-help/requests/{request_id}/acknowledge",
+                              "POST /api/care-help/contacts"),
+           switched_authority="settings: barn management saves, barn leads read; requests: barn staff create, "
+                              "barn leads list; contacts: barn staff; acknowledge: a named recipient only; "
+                              "providers refused",
+           switched_writers=("care_help_settings", "care_help_requests", "care_direct_contacts", "notifications"),
+           on_note="Each barn keeps Need help off until a barn manager turns it on and names its recipients."),
     Action("legacy_detailed_checklists", "FF-09", ("FF-09-R011",),
            "Use the legacy detailed barn checklists", HELD,
            reason="Held. These checklist details come from an older design that the adopted Care design does "
@@ -335,8 +358,21 @@ ACTIONS: Tuple[Action, ...] = (
     Action("specialist_incident_reports", "FF-41", ("FF-41-R005",),
            "Biosecurity, fire, weather and evacuation reports", HELD,
            reason="Deferred (G9). Record these as ordinary incidents; the specialist workflows and "
-                  "regulatory handoffs are not launched.",
-           prerequisites=("specialist_incident_stage", "qualified_incident_policy")),
+                  "regulatory handoffs are not launched here.",
+           prerequisites=("specialist_incident_stage", "qualified_incident_policy", "environment_switch"),
+           switch="core.specialist_incidents",
+           switched_routes=_r("POST /api/specialist-incidents", "GET /api/specialist-incidents/{report_id}",
+                              "GET /api/incidents/{incident_id}/specialist-reports",
+                              "POST /api/specialist-incidents/{report_id}/observations",
+                              "POST /api/specialist-incidents/{report_id}/performed-moves",
+                              "POST /api/specialist-incidents/{report_id}/instructions",
+                              "POST /api/specialist-incidents/{report_id}/planned-moves",
+                              "POST /api/specialist-incidents/{report_id}/handoff"),
+           switched_authority="require_capability('incident:evidence') to report, observe and record moves; "
+                              "'incident:resolve' for instructions, planned moves and handoffs; providers refused",
+           switched_writers=("specialist_incident_reports",),
+           on_note="Turned on here for testing. The G9 stage decision and a named qualified incident policy are "
+                   "still not recorded; nothing here is a clearance or a filing."),
 )
 
 _BY_ID = {a.id: a for a in ACTIONS}
@@ -346,24 +382,35 @@ def action(action_id: str) -> Action:
     return _BY_ID[action_id]
 
 
-def classified_routes() -> Dict[Tuple[str, str], str]:
-    """Every (method, path) a current row claims, mapped to its row id."""
+def state(row: Action, env: Optional[Mapping[str, str]] = None) -> str:
+    """The row's state in this environment: a switched lane is current while on."""
+    if row.switch and importlib.import_module(row.switch).enabled(env):
+        return CURRENT
+    return row.state
+
+
+def classified_routes(env: Optional[Mapping[str, str]] = None) -> Dict[Tuple[str, str], str]:
+    """Every (method, path) a current row claims here, mapped to its row id."""
     out: Dict[Tuple[str, str], str] = {}
     for row in ACTIONS:
-        for route in row.routes:
+        routes = row.switched_routes if row.switch and state(row, env) == CURRENT else row.routes
+        for route in routes:
             out[route] = row.id
     return out
 
 
-def operator_view(family: Optional[str] = None) -> Dict[str, object]:
+def operator_view(family: Optional[str] = None, env: Optional[Mapping[str, str]] = None) -> Dict[str, object]:
     """What an operator may see: each lane, whether it is available, and why not."""
     rows: List[Dict[str, object]] = []
     for row in ACTIONS:
         if family and row.family != family:
             continue
+        live = state(row, env)
         item: Dict[str, object] = {"id": row.id, "family": row.family, "requirements": list(row.requirements),
-                                   "label": row.label, "state": row.state}
-        if row.state == HELD:
+                                   "label": row.label, "state": live}
+        if live == CURRENT and row.on_note:
+            item["note"] = row.on_note
+        if live == HELD:
             item["reason"] = row.reason
             item["prerequisites"] = [{"id": p, "label": PREREQUISITES[p].label, "owner": PREREQUISITES[p].owner}
                                      for p in row.prerequisites]
