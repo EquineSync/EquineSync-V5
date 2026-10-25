@@ -27,8 +27,42 @@ async def claim(collection, row, *, user, kind, request_id=None):
 async def complete(collection, row, effect, values, *, provider_id=None):
     proof = {**effect, 'state': 'completed', 'completed_at': datetime.now(timezone.utc).isoformat()}
     if provider_id: proof['provider_id'] = provider_id
-    changed = await collection.update_one({'id': row['id'], 'financial_effect.id': effect['id']},
+    scope = {'id': row['id'], 'financial_effect.id': effect['id']}
+    if 'observations' in effect:
+        # Observed effects must archive exactly the phase facts last saved.
+        # Existing callers without observations retain their original contract.
+        scope['financial_effect'] = effect
+    changed = await collection.update_one(scope,
         {'$set': {**values, 'financial_effect': None}, '$push': {'financial_effects': proof}})
-    if changed.matched_count != 1:
+    if ('observations' in effect and getattr(changed, 'acknowledged', None) is False) or changed.matched_count != 1:
         raise HTTPException(409, 'The financial result is unresolved. Keep this action held for review.')
     return proof
+
+
+async def observe(collection, row, effect, *, phase, observation):
+    """Append an immutable phase fact to this exact held effect, never release it.
+
+    A lost acknowledgement is unresolved even if the write landed. Callers must
+    stop before another external effect; a missing read-back is not permission
+    to retry. This method neither retrieves provider evidence nor dispatches it.
+    """
+    from copy import deepcopy
+
+    if not effect.get('id') or effect.get('state') != 'pending':
+        raise HTTPException(409, 'The financial action is not held for observation.')
+    if phase not in {'intent', 'refund', 'reversal_intent', 'reversal'}:
+        raise ValueError('Unsupported financial observation phase')
+    observations = deepcopy(effect.get('observations') or {})
+    if phase in observations and observations[phase] != observation:
+        raise HTTPException(409, 'The saved financial observation conflicts. Keep this action held for review.')
+    observations[phase] = deepcopy(observation)
+    updated = {**effect, 'observations': observations}
+    changed = await collection.update_one(
+        {'id': row['id'], 'financial_effect': effect},
+        {'$set': {'financial_effect': updated}},
+    )
+    # PyMongo matched_count is readable only for acknowledged writes. Keep
+    # compatibility with small existing fakes exposing that same count alone.
+    if getattr(changed, 'acknowledged', None) is False or changed.matched_count != 1:
+        raise HTTPException(409, 'The financial observation is unresolved. Keep this action held for review.')
+    return updated

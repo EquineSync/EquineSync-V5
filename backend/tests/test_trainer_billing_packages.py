@@ -207,7 +207,8 @@ class _FakeStripeClient:
 
     def _refund_create(self, params, options=None):
         self.calls.append({"kind": "refund", "params": params})
-        return _FakeStripeObj({"id": "re_test_1", "status": "succeeded", "amount": params.get("amount")})
+        return _FakeStripeObj({"id": "re_test_1", "status": "succeeded", "amount": params.get("amount"),
+                               "currency": "usd", "payment_intent": params.get("payment_intent")})
 
     def _intent_retrieve(self, intent_id, params=None):
         self.calls.append({"kind": "payment_intent_retrieve", "id": intent_id, "params": params})
@@ -215,7 +216,8 @@ class _FakeStripeClient:
 
     def _reversal_create(self, transfer_id, params=None, options=None):
         self.calls.append({"kind": "transfer_reversal", "transfer": transfer_id, "params": params})
-        return _FakeStripeObj({"id": "trr_test_1", "amount": (params or {}).get("amount")})
+        return _FakeStripeObj({"id": "trr_test_1", "amount": (params or {}).get("amount"),
+                               "currency": "usd", "transfer": transfer_id})
 
 
 def _client(user: Dict[str, Any], db: _FakeDB | None = None):

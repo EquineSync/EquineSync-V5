@@ -199,6 +199,59 @@ def _safe_row(row: Dict[str, Any]) -> Dict[str, Any]:
     return {k: v for k, v in row.items() if k != "_id"}
 
 
+def _refund_response_dict(value: Any) -> dict:
+    """Normalize a receipt without persisting an arbitrary provider object."""
+    try:
+        result = value if isinstance(value, dict) else value.to_dict()
+    except Exception:
+        return {}
+    return result if isinstance(result, dict) else {}
+
+
+def _refund_reference(value: Any) -> Optional[str]:
+    # Stripe references are bounded ASCII identifiers, not user-entered text.
+    if (isinstance(value, str) and 0 < len(value) <= 255
+            and value.isascii() and all(c.isalnum() or c == '_' for c in value)):
+        return value
+    return None
+
+
+def _package_refund_receipt(value: Any, *, amount: int, target_field: str,
+                            target: str, customer_refund: bool) -> dict:
+    """Safe phase evidence; a saved reference alone never proves completion."""
+    obj = _refund_response_dict(value)
+    currency = obj.get('currency')
+    currency = currency if (isinstance(currency, str) and len(currency) == 3
+                            and currency.isascii() and currency.isalpha()) else None
+    receipt = {
+        'id': _refund_reference(obj.get('id')),
+        'amount': obj.get('amount') if type(obj.get('amount')) is int else None,
+        'currency': currency,
+        target_field: _refund_reference(obj.get(target_field)),
+    }
+    issues = []
+    prefix = 're_' if customer_refund else 'trr_'
+    if not receipt['id'] or not receipt['id'].startswith(prefix) or len(receipt['id']) == len(prefix):
+        issues.append('missing_or_invalid_id')
+    if receipt['amount'] != amount:
+        issues.append('amount_mismatch')
+    if currency != 'usd':
+        issues.append('currency_mismatch')
+    if receipt[target_field] != target:
+        issues.append('target_mismatch')
+    if customer_refund:
+        status = obj.get('status')
+        receipt['status'] = status if isinstance(status, str) and status in {
+            'succeeded', 'pending', 'requires_action', 'failed', 'canceled',
+        } else 'unknown'
+        if receipt['status'] != 'succeeded':
+            issues.append('refund_not_succeeded')
+    # Reversal receipts have no refund-style status/livemode requirement.
+    receipt['validation'] = 'confirmed' if not issues else 'unconfirmed'
+    receipt['issues'] = issues
+    return receipt
+
+
 def build_router(*, db, get_current_user) -> APIRouter:
     router = APIRouter(tags=["trainer-billing-packages"])
 
@@ -526,57 +579,85 @@ def build_router(*, db, get_current_user) -> APIRouter:
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
         from core import financial_effect_claims as effects
         effect = await effects.claim(db.trainer_package_purchases, purchase, user=user, kind="refund", request_id=getattr(request.state, "editor_request_id", None))
+        # Evidence-format version only: this is not a new cancellation policy.
+        intent = {
+            "format_version": "trainer-package-refund-receipt-v1",
+            "purchase_id": purchase_id,
+            "actor_id": effect["actor_id"],
+            "request_id": effect["request_id"],
+            "payment_intent": purchase["stripe_payment_intent_id"],
+            "currency": "usd",
+            "refund_cents": plan["refund_cents"],
+            "proceeds_refunded_cents": plan["proceeds_refunded_cents"],
+            "credits_to_refund": plan["credits_to_refund"],
+            "fee_refunded_cents": plan["fee_refunded_cents"],
+            "fee_retained_cents": plan["fee_retained_cents"],
+            "full_unused_package": plan["full_unused_package"],
+            "reverse_transfer": plan["full_unused_package"],
+            "refund_application_fee": plan["full_unused_package"],
+        }
+        effect = await effects.observe(db.trainer_package_purchases, purchase, effect,
+                                       phase="intent", observation=intent)
         metadata = {
             "trainer_package_purchase_id": purchase_id,
+            "equinesync_operation_id": effect["id"],
             "equinesync_reason": body.reason[:500],
             "equinesync_actor_user_id": str(user.get("id") or ""),
             "credits_refunded": str(plan["credits_to_refund"]),
             "fee_retained_cents": str(plan["fee_retained_cents"]),
         }
-        reversal_id = None
-        if plan["full_unused_package"]:
-            # Option C, first limb: everything back. Stripe reverses the whole
-            # transfer and returns the whole application fee in one call.
-            refund = client.v1.refunds.create(params={
-                "payment_intent": purchase["stripe_payment_intent_id"],
-                "amount": plan["refund_cents"],
-                "reverse_transfer": True,
-                "refund_application_fee": True,
-                "reason": "requested_by_customer",
-                "metadata": metadata,
-            }, options={"idempotency_key": "package-refund:" + effect["id"]})
-        else:
-            # Option C, second limb: the fee stays with the platform and the
-            # refund is the trainer's proceeds for the refunded credits. A
-            # proportional reverse_transfer would make the platform absorb
-            # part of it, so the refund is created without one and exactly
-            # that amount is reversed from the trainer's transfer.
-            refund = client.v1.refunds.create(params={
-                "payment_intent": purchase["stripe_payment_intent_id"],
-                "amount": plan["refund_cents"],
-                "reverse_transfer": False,
-                "refund_application_fee": False,
-                "reason": "requested_by_customer",
-                "metadata": metadata,
-            }, options={"idempotency_key": "package-refund:" + effect["id"]})
-            intent = client.v1.payment_intents.retrieve(
-                purchase["stripe_payment_intent_id"], params={"expand": ["latest_charge"]})
-            intent_obj = intent if isinstance(intent, dict) else intent.to_dict()
-            charge = intent_obj.get("latest_charge") or {}
-            transfer_id = charge.get("transfer") if isinstance(charge, dict) else None
-            if transfer_id:
-                reversal = client.v1.transfers.reversals.create(
-                    transfer_id, params={"amount": plan["proceeds_refunded_cents"], "metadata": metadata}, options={"idempotency_key": "package-refund-reversal:" + effect["id"]})
-                reversal_obj = reversal if isinstance(reversal, dict) else reversal.to_dict()
-                reversal_id = reversal_obj.get("id")
-            else:
-                logger.warning("trainer package refund %s: no transfer on the charge to reverse", purchase_id)
-        refund_obj = refund if isinstance(refund, dict) else refund.to_dict()
-
-        if not refund_obj.get("id") or refund_obj.get("status") != "succeeded":
+        # Preserve Option C's existing request: full unused combines the refund,
+        # transfer and fee requests; partial refunds retain the platform fee.
+        # These flags express intent, not independent fee-settlement receipts.
+        refund = client.v1.refunds.create(params={
+            "payment_intent": intent["payment_intent"],
+            "amount": plan["refund_cents"],
+            "reverse_transfer": plan["full_unused_package"],
+            "refund_application_fee": plan["full_unused_package"],
+            "reason": "requested_by_customer",
+            "metadata": metadata,
+        }, options={"idempotency_key": "package-refund:" + effect["id"]})
+        refund_obj = _package_refund_receipt(
+            refund, amount=plan["refund_cents"], target_field="payment_intent",
+            target=intent["payment_intent"], customer_refund=True,
+        )
+        effect = await effects.observe(db.trainer_package_purchases, purchase, effect,
+                                       phase="refund", observation=refund_obj)
+        if refund_obj["validation"] != "confirmed":
             raise HTTPException(409, "The processor refund is pending or unresolved. The package remains held for receipt review.")
-        if not plan["full_unused_package"] and not reversal_id:
-            raise HTTPException(409, "The refund transfer reversal is unresolved. The package remains held for review.")
+
+        reversal_id = None
+        if not plan["full_unused_package"]:
+            # Never perform a second phase until the exact customer refund has
+            # been confirmed and durably saved under the original held effect.
+            payment = client.v1.payment_intents.retrieve(
+                intent["payment_intent"], params={"expand": ["latest_charge"]})
+            payment_obj = _refund_response_dict(payment)
+            charge = _refund_response_dict(payment_obj.get("latest_charge"))
+            transfer_id = _refund_reference(charge.get("transfer"))
+            if (payment_obj.get("id") != intent["payment_intent"] or not transfer_id
+                    or not transfer_id.startswith("tr_") or len(transfer_id) <= 3):
+                raise HTTPException(409, "The refund transfer target is unresolved. The package remains held for review.")
+            reversal_intent = {
+                "payment_intent": intent["payment_intent"],
+                "transfer": transfer_id,
+                "amount": plan["proceeds_refunded_cents"],
+                "currency": "usd",
+            }
+            effect = await effects.observe(db.trainer_package_purchases, purchase, effect,
+                                           phase="reversal_intent", observation=reversal_intent)
+            reversal = client.v1.transfers.reversals.create(
+                transfer_id, params={"amount": plan["proceeds_refunded_cents"], "metadata": metadata},
+                options={"idempotency_key": "package-refund-reversal:" + effect["id"]})
+            reversal_obj = _package_refund_receipt(
+                reversal, amount=plan["proceeds_refunded_cents"], target_field="transfer",
+                target=transfer_id, customer_refund=False,
+            )
+            effect = await effects.observe(db.trainer_package_purchases, purchase, effect,
+                                           phase="reversal", observation=reversal_obj)
+            if reversal_obj["validation"] != "confirmed":
+                raise HTTPException(409, "The refund transfer reversal is unresolved. The package remains held for review.")
+            reversal_id = reversal_obj["id"]
         ts = _iso(_now())
         remaining_after = plan["credits_remaining_after"]
         entry = {
