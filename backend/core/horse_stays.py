@@ -1,0 +1,529 @@
+"""Arrival and departure of a horse at a barn (FF-12).
+
+A horse's arrival at a barn, and later its departure, are each one case: a
+checklist shared by four roles, the horse's owner, the barn's management, its
+care staff and the horse's trainer. Every checklist item exists once. Each
+role sees a projection of it (whether they see it and whether they can act on
+it), so a person who holds two roles sees one item, not two, and no care
+occurrence is ever copied (R001).
+
+An arrival case has three stages: pre_arrival, arrival and days_1_5. A
+departure case has three more: last_week, departure_day and after_departure.
+Four roles across six stages gives the twenty-four projections.
+
+* Pre-arrival (R002): each record the barn needs (identity, contacts, health
+  documents, care instructions, planned space, belongings, agreement, billing)
+  is an item with a responsible role and a status. Finishing them is readiness
+  only. It is not arrival, care acceptance, occupancy or payment.
+* Arrival (R003): the actual time, place, the person who received the horse,
+  what they observed and the belongings that came with it. It can be recorded
+  whatever readiness says, and it keeps the list of what was still open. It
+  certifies nothing about the horse's health.
+* Days 1 to 5 (R004): five daily reviews, with suggested dates counted from
+  the barn-local date of the actual arrival. Each date can be moved. Days pass
+  without completing anything: a review is done, or skipped with a reason.
+
+Only the adopted Barn lifecycle V3.1 intake and movement clauses are encoded
+(docs/HORSE_ARRIVAL_DEPARTURE.md). Older checklist detail with no adopted
+source is not, and ``capabilities`` names what is unavailable and why (R011).
+
+Every change names the version it was made against and a ``request_id``.
+Repeating a request returns the recorded result; a change made against an
+older version of the same item is refused with the item's current values,
+never written over them (R010).
+"""
+from __future__ import annotations
+
+import re
+import uuid
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Set
+
+from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError
+
+from core import barn_clock, barn_scope
+from core.leasee_grants import is_assigned_trainer, is_owner_of
+
+COLLECTION = "horse_stays"
+ARRIVAL, DEPARTURE = "arrival", "departure"
+OPEN, CLOSED, CANCELLED = "open", "closed", "cancelled"
+
+OWNER, MANAGEMENT, CARE_STAFF, TRAINER = "owner", "management", "care_staff", "trainer"
+ROLES = (OWNER, MANAGEMENT, CARE_STAFF, TRAINER)
+STAGES = {ARRIVAL: ("pre_arrival", "arrival", "days_1_5"),
+          DEPARTURE: ("last_week", "departure_day", "after_departure")}
+ALL_STAGES = STAGES[ARRIVAL] + STAGES[DEPARTURE]
+CARE_STAFF_ROLES = frozenset({"groom", "working_student"})
+
+_ALL = frozenset(ROLES)
+_NOT_TRAINER = frozenset({OWNER, MANAGEMENT, CARE_STAFF})
+_OWNER_AND_MANAGEMENT = frozenset({OWNER, MANAGEMENT})
+DAY_KEYS = tuple(f"day_{n}" for n in range(1, 6))
+
+# key, stage, title, responsible role, roles that see it. Sources: adopted
+# Barn lifecycle V3.1, "Horse Intake, Occupancy, and Movement" steps 1 to 5.
+ARRIVAL_ITEMS = (
+    ("identity", "pre_arrival", "Horse identity confirmed against the horse record", MANAGEMENT, _ALL),
+    ("contacts", "pre_arrival", "Owner and emergency contacts current", OWNER, _NOT_TRAINER),
+    ("health_documents", "pre_arrival", "Current health documents provided", OWNER, _NOT_TRAINER),
+    ("care_instructions", "pre_arrival", "Feeding, medication and restriction instructions provided", OWNER, _ALL),
+    ("planned_space", "pre_arrival", "Space planned for the horse", MANAGEMENT, _ALL),
+    ("belongings", "pre_arrival", "Belongings and equipment listed", OWNER, _NOT_TRAINER),
+    ("agreement", "pre_arrival", "Boarding or program agreement on file", MANAGEMENT, _OWNER_AND_MANAGEMENT),
+    ("billing", "pre_arrival", "Billing arrangement confirmed", MANAGEMENT, _OWNER_AND_MANAGEMENT),
+    ("isolation", "arrival", "Isolation or quarantine decision recorded", MANAGEMENT, _ALL),
+) + tuple((key, "days_1_5", f"Day {n} review", CARE_STAFF, _ALL) for n, key in enumerate(DAY_KEYS, 1))
+
+STATUSES = ("open", "done", "needs_info", "not_applicable", "skipped")
+_REASONED = ("not_applicable", "skipped")
+_REQUEST_ID = re.compile(r"^[A-Za-z0-9_-]{6,128}$")
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+REQUEST_LOG = 50
+ITEM_HISTORY = 50
+EARLIEST_ARRIVAL_DAYS = 366 * 5
+
+# What the adopted source does not specify, so nothing here pretends to (R011).
+UNAVAILABLE = (
+    {"action": "quarantine_period", "reason": "Isolation or quarantine is recorded as a decision. Periods, tests and "
+     "release rules have no adopted source, so none are set or tracked here."},
+    {"action": "named_documents", "reason": "Health documents are recorded as provided or not. A list of required "
+     "named documents (for example a particular test certificate) has no adopted source."},
+    {"action": "fitness_certification", "reason": "Recording an arrival never certifies a horse's health or fitness."},
+    {"action": "occupancy_and_billing", "reason": "Readiness and arrival do not start occupancy, care acceptance or "
+     "charges. Those stay with the barn's existing stall, care and billing records."},
+)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(value: Optional[datetime] = None) -> str:
+    return (value or _now()).isoformat()
+
+
+def _name(person: Optional[Dict[str, Any]]) -> Optional[str]:
+    return (person or {}).get("full_name") or (person or {}).get("email")
+
+
+def request_id_of(value: Any) -> str:
+    if not isinstance(value, str) or not _REQUEST_ID.fullmatch(value):
+        raise HTTPException(422, "A request_id of 6 to 128 letters, digits, '-' or '_' is required.")
+    return value
+
+
+def _date_of(value: Any, field: str) -> Optional[str]:
+    if value in (None, ""):
+        return None
+    if not isinstance(value, str) or not _DATE.fullmatch(value):
+        raise HTTPException(422, f"{field} must be a date (YYYY-MM-DD).")
+    try:
+        date.fromisoformat(value)
+    except ValueError as exc:
+        raise HTTPException(422, f"{field} must be a real date.") from exc
+    return value
+
+
+def roles_for(user: Dict[str, Any], horse: Dict[str, Any], barn_id: str) -> Set[str]:
+    """The roles this person holds for this horse at this barn, now."""
+    roles: Set[str] = set()
+    if is_owner_of(user, horse):
+        roles.add(OWNER)
+    if user.get("barn_id") == barn_id:
+        if barn_scope.is_barn_management(user):
+            roles.add(MANAGEMENT)
+        if barn_scope.role_of(user) in CARE_STAFF_ROLES:
+            roles.add(CARE_STAFF)
+        if is_assigned_trainer(user, horse):
+            roles.add(TRAINER)
+    return roles
+
+
+def _new_item(key, stage, title, responsible, visible) -> Dict[str, Any]:
+    return {"key": key, "stage": stage, "title": title, "responsible_role": responsible,
+            "visible_to": sorted(visible), "status": "open", "rev": 0, "reason": None, "note": None,
+            "link": None, "suggested_date": None, "updated_at": None, "updated_by_user_id": None,
+            "history": []}
+
+
+def _changed(code: str, message: str, current: Any = None) -> HTTPException:
+    detail: Dict[str, Any] = {"code": code, "message": message}
+    if current is not None:
+        detail["current"] = current
+    return HTTPException(409, detail)
+
+
+# ---- reading ---------------------------------------------------------------
+
+async def ensure_indexes(db) -> None:
+    await db[COLLECTION].create_index(
+        [("horse_id", 1), ("barn_id", 1), ("kind", 1)], unique=True,
+        partialFilterExpression={"status": OPEN}, name="uniq_open_horse_stay")
+    await db[COLLECTION].create_index([("barn_id", 1), ("kind", 1), ("status", 1)], name="horse_stays_by_barn")
+
+
+async def _horse(db, horse_id: str) -> Dict[str, Any]:
+    horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
+    if not horse:
+        raise HTTPException(404, "Horse not found")
+    return horse
+
+
+async def load(db, user, stay_id: str):
+    """The case, the horse and this person's roles; 404 to anyone without one."""
+    case = await db[COLLECTION].find_one({"id": stay_id}, {"_id": 0})
+    horse = await db.horses.find_one({"id": case["horse_id"]}, {"_id": 0}) if case else None
+    roles = roles_for(user, horse, case["barn_id"]) if horse else set()
+    if not roles:
+        raise HTTPException(404, "Arrival or departure not found")
+    return case, horse, roles
+
+
+async def local_today(db, barn_id: str) -> str:
+    return _now().astimezone(await barn_clock.barn_zone(db, barn_id)).date().isoformat()
+
+
+def _flags(item: Dict[str, Any], case: Dict[str, Any], today: str) -> List[str]:
+    flags: List[str] = []
+    suggested = item.get("suggested_date")
+    if item["stage"] == "days_1_5" and item["status"] == "open":
+        if not case.get("arrival"):
+            flags.append("waits_for_arrival")
+        elif suggested and suggested < today:
+            flags.append("date_passed_unrecorded")
+        planned = case.get("planned_departure_date")
+        if suggested and planned and suggested > planned:
+            flags.append("after_planned_departure")
+    return flags
+
+
+def _allowed_statuses(item: Dict[str, Any], case: Dict[str, Any], today: str) -> List[str]:
+    if item["stage"] == "days_1_5":
+        if not case.get("arrival"):
+            return []
+        # A review is done on or after its day; days passing never complete it.
+        allowed = ["skipped", "not_applicable"]
+        if item.get("suggested_date") and item["suggested_date"] <= today:
+            allowed.insert(0, "done")
+        return allowed + (["open"] if item["status"] != "open" else [])
+    allowed = ["done", "needs_info", "not_applicable"]
+    return allowed + (["open"] if item["status"] != "open" else [])
+
+
+def _may_update(item: Dict[str, Any], roles: Set[str]) -> bool:
+    return bool(roles & {item["responsible_role"], MANAGEMENT}) and bool(roles & set(item["visible_to"]))
+
+
+def _item_view(item: Dict[str, Any], case: Dict[str, Any], roles: Set[str], today: str) -> Dict[str, Any]:
+    may = case["status"] == OPEN and _may_update(item, roles)
+    return {
+        **{k: item.get(k) for k in ("key", "stage", "title", "responsible_role", "status", "rev", "reason",
+                                    "note", "link", "suggested_date", "updated_at", "updated_by_user_id")},
+        "flags": _flags(item, case, today),
+        "can_update": may,
+        "allowed_statuses": _allowed_statuses(item, case, today) if may else [],
+        "can_move_date": may and item["stage"] == "days_1_5" and bool(case.get("arrival")),
+        "corrections": len(item.get("history") or []),
+    }
+
+
+def _arrival_view(arrival: Optional[Dict[str, Any]], roles: Set[str]) -> Optional[Dict[str, Any]]:
+    if not arrival:
+        return None
+    public = {k: arrival.get(k) for k in ("actual_at", "local_date", "location", "received_by_name", "recorded_at")}
+    if roles & _NOT_TRAINER:
+        public.update({k: arrival.get(k) for k in ("received_by_user_id", "observations", "belongings_received",
+                                                   "readiness_open_at_arrival", "recorded_by_user_id")})
+    return public
+
+
+def _readiness(case: Dict[str, Any], roles: Set[str]) -> Dict[str, Any]:
+    """Counted over the items this person sees, so hidden items stay hidden."""
+    items = [i for i in case["items"] if i["stage"] == "pre_arrival" and roles & set(i["visible_to"])]
+    settled = [i["key"] for i in items if i["status"] in ("done", "not_applicable")]
+    return {"settled": len(settled), "total": len(items),
+            "open": [i["key"] for i in items if i["status"] == "open"],
+            "needs_info": [i["key"] for i in items if i["status"] == "needs_info"],
+            "meaning": "Readiness only. It is not arrival, care acceptance, occupancy or payment."}
+
+
+def project(case: Dict[str, Any], horse: Dict[str, Any], roles: Set[str], today: str) -> Dict[str, Any]:
+    """One view of the case for this person. Each item appears once, however
+    many roles the person holds; ``role_views`` says which items each of their
+    roles would see on its own."""
+    stages = STAGES[case["kind"]]
+    visible = [i for i in case["items"] if roles & set(i["visible_to"])]
+    return {
+        **{k: case.get(k) for k in ("id", "kind", "horse_id", "barn_id", "status", "version", "created_at",
+                                    "expected_date", "planned_departure_date", "closed_at")},
+        "horse_name": horse.get("name"),
+        "my_roles": sorted(roles),
+        "stages": [{"stage": s, "items": [_item_view(i, case, roles, today) for i in visible if i["stage"] == s]}
+                   for s in stages],
+        "role_views": {r: {s: [i["key"] for i in case["items"] if i["stage"] == s and r in i["visible_to"]]
+                           for s in stages} for r in sorted(roles)},
+        "arrival": _arrival_view(case.get("arrival"), roles) if case["kind"] == ARRIVAL else None,
+        "readiness": _readiness(case, roles) if case["kind"] == ARRIVAL else None,
+        "can_record_arrival": case["kind"] == ARRIVAL and case["status"] == OPEN and not case.get("arrival")
+        and bool(roles & {MANAGEMENT, CARE_STAFF}),
+        "can_close": case["status"] == OPEN and MANAGEMENT in roles and bool(case.get("arrival")),
+    }
+
+
+async def list_for(db, user, *, kind: Optional[str], status: str, horse_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Barn people see their barn's cases; an owner sees their own horses'."""
+    clauses: List[Dict[str, Any]] = []
+    if barn_scope.is_barn_staff(user) and user.get("barn_id"):
+        clauses.append({"barn_id": user["barn_id"]})
+    owned = await db.horses.find({"$or": [{f: user.get("id")} for f in (
+        "owner_id", "primary_owner_id", "owner_user_id", "secondary_owner_ids", "owner_user_ids")]},
+        {"_id": 0, "id": 1}).to_list(500)
+    if owned:
+        clauses.append({"horse_id": {"$in": [h["id"] for h in owned]}})
+    if not clauses:
+        return []
+    query: Dict[str, Any] = {"$or": clauses, "status": status}
+    if kind:
+        query["kind"] = kind
+    if horse_id:
+        query["horse_id"] = horse_id
+    rows = await db[COLLECTION].find(query, {"_id": 0}).sort("created_at", -1).to_list(200)
+    out = []
+    for case in rows:
+        horse = await db.horses.find_one({"id": case["horse_id"]}, {"_id": 0})
+        roles = roles_for(user, horse, case["barn_id"]) if horse else set()
+        if roles:
+            out.append(project(case, horse, roles, await local_today(db, case["barn_id"])))
+    return out
+
+
+# ---- changing --------------------------------------------------------------
+
+def _logged(case: Dict[str, Any], request_id: str, op: str, user) -> bool:
+    """Whether this exact request (same id, same action, same person) was
+    already applied. The same id used for anything else is refused."""
+    for entry in case.get("request_log") or []:
+        if entry.get("request_id") == request_id:
+            if entry.get("op") == op and entry.get("by_user_id") == user.get("id"):
+                return True
+            raise HTTPException(409, {"code": "request_id_reused",
+                                      "message": "That request id was already used for a different change."})
+    return False
+
+
+def _log(request_id: str, op: str, user) -> Dict[str, Any]:
+    return {"$each": [{"request_id": request_id, "op": op, "by_user_id": user.get("id"), "at": _iso()}],
+            "$slice": -REQUEST_LOG}
+
+
+async def _view(db, user, stay_id: str) -> Dict[str, Any]:
+    case, horse, roles = await load(db, user, stay_id)
+    return project(case, horse, roles, await local_today(db, case["barn_id"]))
+
+
+async def create(db, user, *, horse_id: str, kind: str, request_id: str, expected_date: Optional[str] = None,
+                 planned_departure_date: Optional[str] = None) -> Dict[str, Any]:
+    """Barn management opens an arrival for a horse that is at their barn or
+    has a facility move open to it."""
+    from core import horse_moves
+    if kind != ARRIVAL:
+        raise HTTPException(422, "Only arrivals can be opened here.")
+    prior = await db[COLLECTION].find_one({"create_request_id": request_id, "created_by_user_id": user.get("id")},
+                                          {"_id": 0, "id": 1, "horse_id": 1})
+    if prior:
+        if prior["horse_id"] != horse_id:
+            raise HTTPException(409, {"code": "request_id_reused",
+                                      "message": "That request id was already used for a different horse."})
+        return await _view(db, user, prior["id"])
+    barn_id = user.get("barn_id")
+    horse = await _horse(db, horse_id)
+    if not (barn_id and barn_scope.is_barn_management(user)):
+        raise HTTPException(403, "Only barn management can open an arrival.")
+    coming = await db[horse_moves.COLLECTION].find_one(
+        {"horse_id": horse_id, "kind": horse_moves.KIND_FACILITY, "destination_barn_id": barn_id,
+         "status": {"$in": list(horse_moves.OPEN_STATUSES)}}, {"_id": 0, "id": 1})
+    if horse.get("barn_id") != barn_id and not coming:
+        raise HTTPException(404, "Horse not found")
+    now = _iso()
+    case = {
+        "id": f"hst_{uuid.uuid4().hex[:24]}", "kind": kind, "horse_id": horse_id, "barn_id": barn_id,
+        "status": OPEN, "version": 1, "created_at": now, "created_by_user_id": user.get("id"),
+        "create_request_id": request_id, "move_id": (coming or {}).get("id"),
+        "expected_date": _date_of(expected_date, "expected_date"),
+        "planned_departure_date": _date_of(planned_departure_date, "planned_departure_date"),
+        "items": [_new_item(*spec) for spec in ARRIVAL_ITEMS], "arrival": None,
+        "request_log": [{"request_id": request_id, "op": "create", "by_user_id": user.get("id"), "at": now}],
+    }
+    await ensure_indexes(db)
+    try:
+        await db[COLLECTION].insert_one(dict(case))
+    except DuplicateKeyError:
+        raise HTTPException(409, "This horse already has an open arrival at this barn.") from None
+    return await _view(db, user, case["id"])
+
+
+async def _refused(db, user, stay_id: str, request_id: str, op: str, fallback: HTTPException) -> Dict[str, Any]:
+    """A write matched nothing: the same request already applied, or a conflict."""
+    case, _, _ = await load(db, user, stay_id)
+    if _logged(case, request_id, op, user):
+        return await _view(db, user, stay_id)
+    raise fallback
+
+
+async def update_item(db, user, stay_id: str, key: str, *, request_id: str, rev: int,
+                      status: Optional[str] = None, reason: Optional[str] = None, note: Optional[str] = None,
+                      suggested_date: Optional[str] = None) -> Dict[str, Any]:
+    case, horse, roles = await load(db, user, stay_id)
+    if _logged(case, request_id, f"item:{key}", user):
+        return await _view(db, user, stay_id)
+    item = next((i for i in case["items"] if i["key"] == key), None)
+    if not item or not roles & set(item["visible_to"]):
+        raise HTTPException(404, "Checklist item not found")
+    if case["status"] != OPEN:
+        raise HTTPException(409, f"This arrival is {case['status']}.")
+    today = await local_today(db, case["barn_id"])
+    view = _item_view(item, case, roles, today)
+    if not view["can_update"]:
+        raise HTTPException(403, "This item is not yours to update.")
+    if rev != item["rev"]:
+        raise _changed("stay_item_changed", "Someone changed this item. Review its current state.", view)
+    changes: Dict[str, Any] = {}
+    if status is not None and status != item["status"]:
+        if status not in view["allowed_statuses"]:
+            raise HTTPException(422, "That status is not available for this item now.")
+        if status in _REASONED and not (reason or "").strip():
+            raise HTTPException(422, "Give a reason.")
+        changes.update(status=status, reason=((reason or "").strip()[:500] or None) if status in _REASONED else None)
+    if suggested_date is not None and suggested_date != item.get("suggested_date"):
+        if not view["can_move_date"]:
+            raise HTTPException(422, "This item has no date to move.")
+        moved = _date_of(suggested_date, "suggested_date")
+        if moved is None:
+            raise HTTPException(422, "Choose a date.")
+        if moved < case["arrival"]["local_date"]:
+            raise HTTPException(422, "A review cannot be before the arrival date.")
+        changes["suggested_date"] = moved
+    if note is not None and (note.strip()[:1000] or None) != item.get("note"):
+        changes["note"] = note.strip()[:1000] or None
+    if not changes:
+        raise HTTPException(422, "Nothing to change.")
+    now = _iso()
+    previous = {k: item.get(k) for k in ("status", "reason", "note", "suggested_date", "updated_at", "updated_by_user_id")}
+    update = {f"items.$.{k}": v for k, v in changes.items()}
+    update.update({"items.$.rev": item["rev"] + 1, "items.$.updated_at": now,
+                   "items.$.updated_by_user_id": user.get("id")})
+    result = await db[COLLECTION].update_one(
+        {"id": stay_id, "status": OPEN, "items": {"$elemMatch": {"key": key, "rev": item["rev"]}},
+         "request_log.request_id": {"$ne": request_id}},
+        {"$set": update, "$inc": {"version": 1},
+         "$push": {"items.$.history": {"$each": [previous], "$slice": -ITEM_HISTORY},
+                   "request_log": _log(request_id, f"item:{key}", user)}})
+    if result.matched_count != 1:
+        return await _refused(db, user, stay_id, request_id, f"item:{key}", _changed(
+            "stay_item_changed", "Someone changed this item. Review its current state."))
+    return await _view(db, user, stay_id)
+
+
+def _parse_instant(value: Any) -> datetime:
+    try:
+        instant = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise HTTPException(422, "actual_at must be a date and time.") from exc
+    if instant.tzinfo is None:
+        raise HTTPException(422, "actual_at must include a time zone.")
+    if instant > _now() + timedelta(minutes=5):
+        raise HTTPException(422, "An arrival cannot be recorded in the future.")
+    if instant < _now() - timedelta(days=EARLIEST_ARRIVAL_DAYS):
+        raise HTTPException(422, "That arrival time is too far in the past.")
+    return instant.astimezone(timezone.utc)
+
+
+async def record_arrival(db, user, stay_id: str, *, request_id: str, version: int, actual_at: str,
+                         location: str, observations: Optional[str] = None, belongings_received: Optional[str] = None,
+                         received_by_user_id: Optional[str] = None) -> Dict[str, Any]:
+    """What actually happened when the horse arrived, whatever readiness says."""
+    case, horse, roles = await load(db, user, stay_id)
+    if _logged(case, request_id, "arrival", user):
+        return await _view(db, user, stay_id)
+    today = await local_today(db, case["barn_id"])
+    if not project(case, horse, roles, today)["can_record_arrival"]:
+        raise HTTPException(403 if case["status"] == OPEN and not case.get("arrival") else 409,
+                            "The arrival cannot be recorded here.")
+    if not (location or "").strip():
+        raise HTTPException(422, "Say where the horse arrived.")
+    instant = _parse_instant(actual_at)
+    receiver = user
+    if received_by_user_id and received_by_user_id != user.get("id"):
+        receiver = await db.users.find_one({"id": received_by_user_id, "barn_id": case["barn_id"]},
+                                           {"_id": 0, "id": 1, "role": 1, "full_name": 1, "email": 1})
+        if not receiver or not barn_scope.is_barn_staff(receiver):
+            raise HTTPException(422, "The receiver must be on this barn's staff.")
+    local_date = instant.astimezone(await barn_clock.barn_zone(db, case["barn_id"])).date()
+    items = []
+    for item in case["items"]:
+        if item["key"] in DAY_KEYS and item["status"] == "open" and not item.get("suggested_date"):
+            item = {**item, "suggested_date": (local_date + timedelta(days=DAY_KEYS.index(item["key"]))).isoformat()}
+        items.append(item)
+    arrival = {
+        "actual_at": instant.isoformat(), "local_date": local_date.isoformat(), "location": location.strip()[:200],
+        "received_by_user_id": receiver.get("id"), "received_by_name": _name(receiver),
+        "observations": (observations or "").strip()[:2000] or None,
+        "belongings_received": (belongings_received or "").strip()[:2000] or None,
+        "readiness_open_at_arrival": [i["key"] for i in case["items"]
+                                      if i["stage"] == "pre_arrival" and i["status"] not in ("done", "not_applicable")],
+        "recorded_by_user_id": user.get("id"), "recorded_at": _iso(),
+    }
+    # Guarded on what the arrival changes (no arrival yet, and the day items
+    # exactly as read), not on the case version: an unrelated checklist edit
+    # must not stop the arrival being recorded.
+    days_before = [i for i in case["items"] if i["key"] in DAY_KEYS]
+    days_after = {i["key"]: i for i in items if i["key"] in DAY_KEYS}
+    day_guard = [{"items": {"$elemMatch": {"key": d["key"], "rev": d["rev"]}}} for d in days_before]
+    result = await db[COLLECTION].update_one(
+        {"$and": [{"id": stay_id, "status": OPEN, "arrival": None, "request_log.request_id": {"$ne": request_id}},
+                  *day_guard]},
+        {"$set": {"arrival": arrival,
+                  **{f"items.$[d{k[-1]}].suggested_date": days_after[k]["suggested_date"] for k in DAY_KEYS}},
+         "$inc": {"version": 1},
+         "$push": {"request_log": _log(request_id, "arrival", user)}},
+        array_filters=[{f"d{k[-1]}.key": k} for k in DAY_KEYS])
+    if result.matched_count != 1:
+        return await _refused(db, user, stay_id, request_id, "arrival", _changed(
+            "stay_changed", "The arrival was recorded by someone else. Review it."))
+    return await _view(db, user, stay_id)
+
+
+async def finish(db, user, stay_id: str, *, request_id: str, version: int, outcome: str,
+                 reason: Optional[str] = None) -> Dict[str, Any]:
+    """Management closes an arrival after the horse came, or cancels one that
+    did not happen. Items still open stay open and are listed, not completed."""
+    case, horse, roles = await load(db, user, stay_id)
+    if _logged(case, request_id, outcome, user):
+        return await _view(db, user, stay_id)
+    if MANAGEMENT not in roles:
+        raise HTTPException(403, "Only barn management can close an arrival.")
+    if case["status"] != OPEN:
+        raise HTTPException(409, f"This arrival is already {case['status']}.")
+    if outcome == "closed" and not case.get("arrival"):
+        raise HTTPException(409, "Record the arrival before closing it, or cancel it.")
+    if outcome == "cancelled":
+        if case.get("arrival"):
+            raise HTTPException(409, "An arrival that happened is closed, not cancelled.")
+        if not (reason or "").strip():
+            raise HTTPException(422, "Give a reason.")
+    elif outcome != "closed":
+        raise HTTPException(422, "Choose closed or cancelled.")
+    if version != case["version"]:
+        raise _changed("stay_changed", "This arrival changed since you opened it. Review it again.")
+    status = CLOSED if outcome == "closed" else CANCELLED
+    result = await db[COLLECTION].update_one(
+        {"id": stay_id, "version": version, "status": OPEN, "request_log.request_id": {"$ne": request_id}},
+        {"$set": {"status": status, "closed_at": _iso(), "closed_by_user_id": user.get("id"),
+                  "close_reason": (reason or "").strip()[:500] or None, "version": version + 1,
+                  "left_open": [i["key"] for i in case["items"] if i["status"] in ("open", "needs_info")]},
+         "$push": {"request_log": _log(request_id, outcome, user)}})
+    if result.matched_count != 1:
+        return await _refused(db, user, stay_id, request_id, outcome, _changed(
+            "stay_changed", "This arrival changed since you opened it. Review it again."))
+    return await _view(db, user, stay_id)
