@@ -13,9 +13,13 @@ MATRIX = (ROOT / "docs" / "WEB_PWA_CAPABILITY_MATRIX.md").read_text()
 
 
 def test_no_service_worker_is_registered_while_the_matrix_says_none():
-    pattern = re.compile(r"serviceWorker\s*\.\s*register|workbox|registerSW|PushManager|SyncManager")
-    hits = [str(p.relative_to(ROOT)) for p in SRC.rglob("*.js*") if pattern.search(p.read_text(errors="replace"))]
-    assert hits == [], f"update docs/WEB_PWA_CAPABILITY_MATRIX.md for: {hits}"
+    pattern = re.compile(r"serviceWorker\s*(?:\?\.|\.)\s*register|[\"']serviceWorker[\"']\s*\]|workbox|registerSW|PushManager|SyncManager")
+    web = ROOT / "frontend" / "public"
+    sources = [p for base in (SRC, web) for p in base.rglob("*")
+               if p.suffix in {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".html"} and "node_modules" not in p.parts]
+    hits = [str(p.relative_to(ROOT)) for p in sources if pattern.search(p.read_text(errors="replace"))]
+    workers = [str(p.relative_to(ROOT)) for p in web.rglob("*.js") if re.search(r"(^|[-_.])(sw|service-?worker|worker)([-_.]|$)", p.stem)]
+    assert hits == [] and workers == [], f"update docs/WEB_PWA_CAPABILITY_MATRIX.md for: {hits + workers}"
     assert "| Service worker | None." in MATRIX
 
 
@@ -30,4 +34,4 @@ def test_manifest_facts_in_the_matrix_match_the_manifest():
 def test_the_signed_in_shell_shows_the_connection_state():
     shell = (SRC / "components" / "AppShell.jsx").read_text()
     assert "<ConnectionBanner />" in shell
-    assert "Reloading or opening another page needs a connection" in (SRC / "components" / "ConnectionBanner.jsx").read_text()
+    assert "reloading or opening another page needs a connection" in (SRC / "components" / "ConnectionBanner.jsx").read_text()
