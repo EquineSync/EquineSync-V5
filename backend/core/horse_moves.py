@@ -101,6 +101,20 @@ async def _owner_account(db, horse: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return None
 
 
+async def require_schedule_releasable(db, horse_id: str, barn_id: Optional[str]) -> None:
+    """Care W1: a meal template carrying a versioned care instruction is
+    changed only by Care's revision writer, never released by a move. Until
+    that writer exists, a move away from a barn holding one is refused
+    before anything is written."""
+    from core.care_instruction_versions import MARKER
+    if barn_id and await db.task_templates.find_one(
+            {"barn_id": barn_id, "active": True, "linked_horse_ids": horse_id, MARKER: {"$exists": True}},
+            {"_id": 0, "id": 1}):
+        raise HTTPException(409, {"code": "care_assignment_held",
+                                  "message": "A versioned care instruction still schedules this horse's meals at "
+                                             "this barn. It has to be changed before the horse can move."})
+
+
 async def _no_open_move(db, horse_id: str) -> None:
     if await db[COLLECTION].find_one({"horse_id": horse_id, "status": {"$in": list(OPEN_STATUSES)}}, {"_id": 0, "id": 1}):
         raise HTTPException(409, "This horse already has a move waiting for an answer")
@@ -131,6 +145,7 @@ async def start_facility_move(db, user, *, horse_id: str, destination_barn_id: s
     barn = await db.barns.find_one({"id": destination_barn_id}, {"_id": 0})
     if not barn_joining._is_real_barn(barn):
         raise HTTPException(404, "Barn not found")
+    await require_schedule_releasable(db, horse_id, horse.get("barn_id"))
     await _no_open_move(db, horse_id)
     owner_account = await _owner_account(db, horse)
     # The owner agrees to every move of their horse. One with no account yet
@@ -298,6 +313,9 @@ async def approve(db, user, move_id: str) -> Dict[str, Any]:
         raise HTTPException(403, "This move is not waiting on you")
     if row['status']=='awaiting_owner' and not is_owner_of(user, await _horse(db,row['horse_id'])):
         raise HTTPException(403, 'Only a current owner can approve this horse move.')
+    if row.get("kind") == KIND_FACILITY and row["status"] == "awaiting_destination":
+        # Before the editor claim, so a held move is not left awaiting a verified outcome.
+        await require_schedule_releasable(db, row["horse_id"], row.get("source_barn_id"))
     await te.claim_move(db, row)
     status = row["status"]
     if status == "awaiting_owner":
@@ -326,8 +344,12 @@ async def _release_schedule(db, horse_id: str, barn_id: str, now: str) -> Dict[s
     removed; a template shared with other horses drops this horse from its
     linked horses, as do its future tasks. Anything started or completed
     stays as the barn's record. The new barn puts the horse on its own meals."""
+    from core.care_instruction_versions import MARKER
+    # A template carrying a versioned care instruction is Care's to change,
+    # never released here (the move was held if one existed when checked).
     templates = await db.task_templates.find(
-        {"barn_id": barn_id, "active": True, "linked_horse_ids": horse_id}, {"_id": 0, "id": 1, "linked_horse_ids": 1},
+        {"barn_id": barn_id, "active": True, "linked_horse_ids": horse_id, MARKER: {"$exists": False}},
+        {"_id": 0, "id": 1, "linked_horse_ids": 1},
     ).to_list(500)
     retired = unlinked = removed = 0
     for tpl in templates:
@@ -353,6 +375,8 @@ async def _complete_facility(db, user, row: Dict[str, Any]) -> Dict[str, Any]:
     source, destination = row["source_barn_id"], row["destination_barn_id"]
     if horse.get("barn_id") != source:
         raise HTTPException(409, "The horse has left that barn; start again")
+    # Checked again at acceptance: an instruction may have been bound since the move started.
+    await require_schedule_releasable(db, horse["id"], source)
     now = _now()
 
     if te.CURRENT.get():await te.update_one(db, 'horses', {'id':horse['id']}, {'$set': {'move_in_progress_id':row['id']}})

@@ -317,3 +317,46 @@ def test_the_old_barns_task_engine_lets_the_horse_go_when_it_moves_f35_8():
     ids = {t["id"] for t in db.tasks.rows}
     assert "t-future" not in ids and {"t-done", "t-past", "t-shared"} <= ids  # record and already-due stay
     assert next(t for t in db.tasks.rows if t["id"] == "t-shared")["linked_horse_ids"] == ["h-9"]
+
+
+def test_a_versioned_care_instruction_holds_the_move_until_care_changes_it():
+    """Care W1: a meal template carrying a care instruction binding is never
+    released by a move. The move is refused before anything is written."""
+    marked = {"id": "tpl-w1", "barn_id": "barn-a", "active": True, "category": "feed", "linked_horse_ids": ["h-1"],
+              "care_instruction_binding_id": "cib-1"}
+    db = _db()
+    db.task_templates.rows.append(dict(marked))
+    refused = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY)
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "care_assignment_held"
+    assert not db.horse_move_requests.rows
+
+    # Bound after the move started: acceptance is refused and nothing moves or is copied.
+    db = _db()
+    mid = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
+    db.task_templates.rows.append(dict(marked))
+    held = _client(db, MGR_B).post(f"/api/horse-moves/{mid}/approve")
+    assert held.status_code == 409 and held.json()["detail"]["code"] == "care_assignment_held"
+    assert _horse(db)["barn_id"] == "barn-a"
+    assert all(r["barn_id"] == "barn-a" for r in db.medications.rows)
+    assert db.task_templates.rows[-1]["active"] is True
+    assert next(r for r in db.horse_move_requests.rows if r["id"] == mid)["status"] == "awaiting_destination"
+
+    # Unmarked meals, a retired instruction template, or another horse's do not hold the move.
+    db = _db()
+    db.task_templates.rows += [
+        {"id": "tpl-plain", "barn_id": "barn-a", "active": True, "category": "feed", "linked_horse_ids": ["h-1"]},
+        {**marked, "id": "tpl-old", "active": False},
+        {**marked, "id": "tpl-other", "linked_horse_ids": ["h-2"]},
+    ]
+    mid = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
+    assert _client(db, MGR_B).post(f"/api/horse-moves/{mid}/approve").json()["status"] == "completed"
+
+
+def test_the_release_never_touches_a_care_marked_template():
+    """Even if an instruction is bound after the last check, the release leaves it to Care."""
+    import asyncio
+    db = _db()
+    db.task_templates.rows.append({"id": "tpl-w1", "barn_id": "barn-a", "active": True, "linked_horse_ids": ["h-1"],
+                                   "care_instruction_binding_id": "cib-1"})
+    released = asyncio.run(hm._release_schedule(db, "h-1", "barn-a", "2026-10-25T00:00:00+00:00"))
+    assert released["templates_retired"] == 0 and db.task_templates.rows[-1]["active"] is True
