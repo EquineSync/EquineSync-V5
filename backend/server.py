@@ -541,6 +541,14 @@ api_router.include_router(build_community_help_router(
     analytics_track=_track,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-21-R007 one table for care reminders, help requests and escalations
+# (routes/care_notice_configuration.py): read-only, built from today's triggers.
+from routes.care_notice_configuration import build_router as build_care_notice_configuration_router  # noqa: E402
+api_router.include_router(build_care_notice_configuration_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
 # A horse on the barn's feed schedule (routes/horse_feed.py, F-35-6): the
 # wizard's meals become daily feed tasks for the horses switched onto them.
 api_router.include_router(build_horse_feed_router(
