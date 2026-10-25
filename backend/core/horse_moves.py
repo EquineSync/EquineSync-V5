@@ -234,7 +234,7 @@ async def _save(db, row: Dict[str, Any], user, action: str, fields: Dict[str, An
     await te.update_one(db, COLLECTION, {"id": row["id"]}, te.proven_update({"$set": {**fields, "updated_at": now, "history": history}, "$unset": {"editor_effect_request_id": ""}}, {"id":row["id"],"status":fields.get("status",row.get("status"))}))
     saved=await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
     await te.record_proof(db,user,{"id":row["id"],"status":saved["status"]})
-    if saved.get("transfer_id") and saved["status"] in ("completed", "declined", "cancelled"):
+    if saved.get("kind") == KIND_FACILITY and saved["status"] in ("completed", "declined", "cancelled"):
         from core import horse_transfer_continuity
         await horse_transfer_continuity.on_move_finished(db, saved)
     return saved

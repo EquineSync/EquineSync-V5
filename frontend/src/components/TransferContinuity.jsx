@@ -18,6 +18,7 @@ const STATE_COPY = {
   not_applicable: "Not needed: the horse stays at its barn",
   not_required: "Not needed: no critical care to hand over",
   pending: "Waiting to start",
+  starting: "Starting the move…",
   in_progress: "Waiting for the receiving barn",
   completed: "Done",
   open: "Waiting",

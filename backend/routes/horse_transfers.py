@@ -336,7 +336,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             {"$and": [{"$or": open_states}, {"$or": clauses}]},
             {"_id": 0},
         ).sort("created_at", -1).to_list(100)
-        return {"items": [_view(user, r) for r in rows]}
+        return {"items": [_view(user, await continuity.sync_physical(db, r)) for r in rows]}
 
     @router.get("/capabilities")
     async def transfer_capabilities(user=Depends(get_current_user)):
@@ -361,7 +361,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         transfer = await _load_transfer(transfer_id)
         if not _can_view_transfer(user, transfer):
             raise HTTPException(404, "Transfer request not found.")
-        return _view(user, transfer)
+        return _view(user, await continuity.sync_physical(db, transfer))
 
     @router.get("/{transfer_id}/continuity-preview")
     async def continuity_preview(transfer_id: str, user=Depends(get_current_user)):
@@ -637,11 +637,12 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         return _view(user, updated)
 
     async def _staged_transfer(transfer_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
+        # The switch governs new staged acceptances. A transfer already accepted
+        # in stages keeps its actions, so it can always be finished.
         transfer = await _load_transfer(transfer_id)
-        if not hlc_features.enabled(hlc_features.STAGED_TRANSFERS) or not transfer.get("continuity") \
-                or not _can_view_transfer(user, transfer):
+        if not transfer.get("continuity") or not _can_view_transfer(user, transfer):
             raise HTTPException(404, "Transfer request not found.")
-        return transfer
+        return await continuity.sync_physical(db, transfer)
 
     @router.post("/{transfer_id}/start-move")
     async def start_transfer_move(transfer_id: str, body: TransferMoveStart, user=Depends(get_current_user)):

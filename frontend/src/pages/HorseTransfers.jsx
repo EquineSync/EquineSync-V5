@@ -266,7 +266,7 @@ function AcceptReview({ review, onConfirm, onClose, working }) {
   );
 }
 
-function TransferCard({ transfer, onAccepted, canBarnApprove, staged }) {
+function TransferCard({ transfer, onAccepted, canBarnApprove, staged, isRecipient }) {
   const [preview, setPreview] = useState(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [working, setWorking] = useState(false);
@@ -304,7 +304,9 @@ function TransferCard({ transfer, onAccepted, canBarnApprove, staged }) {
     setWorking(true);
     setError(null);
     try {
-      if (staged) {
+      // Ask the server which acceptance runs here if the page has not heard yet.
+      const isStaged = staged ?? Boolean((await api.get("/horse-transfers/capabilities")).data?.staged_continuity?.available);
+      if (isStaged) {
         const response = await api.get(`/horse-transfers/${transfer.id}/continuity-preview`);
         setReview(response.data);
       } else {
@@ -372,7 +374,7 @@ function TransferCard({ transfer, onAccepted, canBarnApprove, staged }) {
               {working ? "Approving…" : "Barn Approve"}
             </button>
           ) : null}
-          {transfer.status !== "accepted" ? (
+          {transfer.status !== "accepted" && isRecipient ? (
             <button
               type="button"
               onClick={accept}
@@ -420,7 +422,7 @@ export default function HorseTransfers() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const canBarnApprove = ["admin", "barn_manager"].includes((user?.role || "").toLowerCase());
-  const [staged, setStaged] = useState(false);
+  const [staged, setStaged] = useState(null);
 
   const refetch = () => {
     setLoading(true);
@@ -440,7 +442,7 @@ export default function HorseTransfers() {
     refetch();
     api.get("/horse-transfers/capabilities")
       .then((response) => setStaged(Boolean(response.data?.staged_continuity?.available)))
-      .catch(() => setStaged(false));
+      .catch(() => setStaged(null));
   }, []);
 
   if (loading) {
@@ -465,6 +467,7 @@ export default function HorseTransfers() {
               onAccepted={refetch}
               canBarnApprove={canBarnApprove}
               staged={staged}
+              isRecipient={transfer.to_owner_user_id === user?.id}
             />
           ))}
         </div>

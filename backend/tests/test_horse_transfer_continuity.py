@@ -266,3 +266,87 @@ def test_ownership_changed_after_proposal_is_refused(monkeypatch):
             "request_id": "accept-0001", "review_version": preview["review_version"]})
         assert refused.status_code == 409 and "ownership changed" in refused.text
     _run(check, monkeypatch)
+
+
+def test_an_ordinary_move_also_completes_the_physical_stage(monkeypatch):
+    async def check(as_user, db):
+        tid = await _proposed(as_user)
+        assert (await _accept(as_user, tid)).status_code == 200
+        # Moved through the ordinary facility-move screen, not from the transfer.
+        started = await as_user("nina").post("/api/horse-moves/facility", json={
+            "horse_id": "h-1", "destination_barn_id": "barn-b"})
+        assert started.status_code == 201, started.text
+        view = (await as_user("nina").get(f"/api/horse-transfers/{tid}")).json()["continuity"]
+        assert view["stages"]["physical_movement"]["state"] == "in_progress"
+        assert not view["can_start_move"]
+        assert (await as_user("mgr-b").post(f"/api/horse-moves/{started.json()['id']}/approve")).status_code == 200
+        view = (await as_user("mgr-b").get(f"/api/horse-transfers/{tid}")).json()["continuity"]
+        assert view["stages"]["physical_movement"]["state"] == "completed" and view["can_reconcile"]
+    _run(check, monkeypatch)
+
+
+def test_two_starts_at_once_make_one_move(monkeypatch):
+    async def check(as_user, db):
+        tid = await _proposed(as_user)
+        assert (await _accept(as_user, tid)).status_code == 200
+        transfer = await continuity.load(db, tid)
+        owner = {**USERS["nina"]}
+        manager = {**USERS["mgr-a"]}
+        results = await asyncio.gather(continuity.start_move(db, owner, transfer, note=None),
+                                       continuity.start_move(db, manager, transfer, note=None),
+                                       return_exceptions=True)
+        assert not [r for r in results if isinstance(r, BaseException)], results
+        assert await db.horse_move_requests.count_documents({"horse_id": "h-1"}) == 1
+        view = (await as_user("nina").get(f"/api/horse-transfers/{tid}")).json()["continuity"]
+        assert view["stages"]["physical_movement"]["state"] == "in_progress"
+    _run(check, monkeypatch)
+
+
+def test_access_left_pending_by_a_crash_can_be_retried(monkeypatch):
+    async def check(as_user, db):
+        tid = await _proposed(as_user)
+        async def lost(db, transfer):  # the process stopped after the commit
+            return "pending"
+        monkeypatch.setattr(continuity, "grant_successor_access", lost)
+        assert (await _accept(as_user, tid)).status_code == 200
+        monkeypatch.undo()
+        monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.STAGED_TRANSFERS)
+        view = (await as_user("nina").get(f"/api/horse-transfers/{tid}")).json()["continuity"]
+        assert view["stages"]["responsibility_access"]["successor_access"] == "pending"
+        assert view["can_retry_successor_access"]
+        retried = await as_user("nina").post(f"/api/horse-transfers/{tid}/successor-access")
+        assert retried.status_code == 200, retried.text
+        stage = retried.json()["continuity"]["stages"]["responsibility_access"]
+        assert stage["successor_access"] == "membership_granted"
+    _run(check, monkeypatch)
+
+
+def test_switching_off_does_not_strand_a_held_transfer(monkeypatch):
+    async def check(as_user, db):
+        tid = await _proposed(as_user)
+        assert (await _accept(as_user, tid)).status_code == 200
+        monkeypatch.setenv(hlc_features.ENV_VAR, "")
+        started = await as_user("nina").post(f"/api/horse-transfers/{tid}/start-move", json={})
+        assert started.status_code == 200, started.text
+    _run(check, monkeypatch)
+
+
+def test_care_added_during_acceptance_is_not_left_out(monkeypatch):
+    async def check(as_user, db):
+        tid = await _proposed(as_user)
+        original = continuity.critical_items
+
+        reads = []
+
+        async def raced(db_, horse, session=None):
+            found = await original(db_, horse, session)
+            reads.append(session)
+            if len(reads) == 2:  # the preview, then acceptance's own check; a medication lands after it
+                await db.medications.insert_one({"id": "med-new", "horse_id": "h-1", "barn_id": "barn-a",
+                                                 "name": "Omeprazole", "end_date": FUTURE})
+            return found
+        monkeypatch.setattr(continuity, "critical_items", raced)
+        refused = await _accept(as_user, tid)
+        assert refused.status_code == 409 and "care changed" in refused.text
+        assert (await db.horses.find_one({"id": "h-1"}))["owner_id"] == "olive"
+    _run(check, monkeypatch)

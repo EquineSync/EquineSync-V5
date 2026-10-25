@@ -32,7 +32,7 @@ import hashlib
 import json
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional
 
 from fastapi import HTTPException
@@ -87,24 +87,25 @@ def _today() -> str:
     return datetime.now(timezone.utc).date().isoformat()
 
 
-async def critical_items(db, horse: Dict[str, Any]) -> List[Dict[str, Any]]:
+async def critical_items(db, horse: Dict[str, Any], session=None) -> List[Dict[str, Any]]:
     """Care that must not be dropped when the horse changes hands."""
     hid, barn = horse["id"], horse.get("barn_id")
     today = _today()
     items: List[Dict[str, Any]] = []
     meds = await db.medications.find({"horse_id": hid, "barn_id": barn},
-                                     {"_id": 0, "id": 1, "name": 1, "dosage": 1, "end_date": 1}).to_list(200)
+                                     {"_id": 0, "id": 1, "name": 1, "dosage": 1, "end_date": 1},
+                                     session=session).to_list(200)
     for med in meds:
         end = str(med.get("end_date") or "")[:10]
         if med.get("id") and not (end and end < today):
             label = " ".join(str(v) for v in (med.get("name"), med.get("dosage")) if v) or "Medication"
             items.append({"id": f"medication:{med['id']}", "kind": "medication", "label": label})
     injuries = await db.injuries.find({"horse_id": hid, "barn_id": barn, "status": {"$ne": "resolved"}},
-                                      {"_id": 0, "id": 1, "title": 1}).to_list(100)
+                                      {"_id": 0, "id": 1, "title": 1}, session=session).to_list(100)
     items += [{"id": f"injury:{row['id']}", "kind": "injury", "label": row.get("title") or "Open injury"}
               for row in injuries if row.get("id")]
     rests = await db.stall_rest_orders.find({"horse_id": hid, "ended_at": None},
-                                            {"_id": 0, "id": 1, "reason": 1}).to_list(20)
+                                            {"_id": 0, "id": 1, "reason": 1}, session=session).to_list(20)
     items += [{"id": f"stall_rest:{row['id']}", "kind": "stall_rest",
                "label": "Stall rest" + (f": {row['reason']}" if row.get("reason") else "")}
               for row in rests if row.get("id")]
@@ -218,6 +219,9 @@ async def accept(db, user, transfer: Dict[str, Any], horse: Dict[str, Any], *, r
         moved = await db.horses.update_one(_horse_guard(horse), {"$set": ownership}, session=session)
         if moved.matched_count != 1:
             raise _changed("The horse's record changed while you were accepting. Review it again.")
+        # The care captured for handover is the care in this snapshot.
+        if [i["id"] for i in await critical_items(db, horse, session)] != [i["id"] for i in items]:
+            raise _changed("The horse's care changed while you were accepting. Review it again.")
 
     await _in_transaction(db, apply)
     if cross:
@@ -307,8 +311,8 @@ def project(user, transfer: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     stages = continuity["stages"]
     physical, reconciliation = stages["physical_movement"], stages["reconciliation"]
     hold: List[str] = []
-    if physical["state"] in ("pending", "in_progress"):
-        hold.append("physical_movement_" + physical["state"])
+    if physical["state"] in ("pending", "starting", "in_progress"):
+        hold.append("physical_movement_" + ("pending" if physical["state"] == "pending" else "in_progress"))
     if reconciliation["state"] == "open":
         hold.append("reconciliation_pending")
     held = continuity["state"] == HELD
@@ -321,50 +325,96 @@ def project(user, transfer: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             _is_new_owner(user, transfer) or _is_management_at(user, transfer.get("source_barn_id"))),
         "can_reconcile": held and physical["state"] in ("completed", "not_applicable")
         and reconciliation["state"] == "open" and (_is_new_owner(user, transfer) or managing_here),
-        "can_retry_successor_access": held and stages["responsibility_access"].get("successor_access") == "failed"
-        and _is_new_owner(user, transfer),
+        "can_retry_successor_access": held and _is_new_owner(user, transfer)
+        and stages["responsibility_access"].get("successor_access") in ("pending", "failed"),
     }
+
+
+async def sync_physical(db, transfer: Dict[str, Any]) -> Dict[str, Any]:
+    """Derive the physical stage from where the horse is and the moves open
+    for it. A move made outside the transfer, a lost stage update or a crash
+    between steps therefore cannot leave the stage wrong for long: the next
+    read corrects it. Returns the current transfer."""
+    from core import horse_moves
+    continuity = transfer.get("continuity")
+    if not continuity or continuity["state"] != HELD:
+        return transfer
+    physical = continuity["stages"]["physical_movement"]
+    if physical["state"] in ("not_applicable", "completed"):
+        return transfer
+    if physical["state"] == "starting" and physical.get("starting_at", "") > _ago(STARTING_GRACE_SECONDS):
+        return transfer  # a start is being made now
+    to = physical["to_barn_id"]
+    horse = await db.horses.find_one({"id": transfer["horse_id"]}, {"_id": 0, "barn_id": 1, "move_id": 1, "moved_at": 1})
+    update = {k: v for k, v in physical.items() if k not in ("starting_at", "starting_by_user_id")}
+    if horse and horse.get("barn_id") == to:
+        update.update(state="completed", move_id=horse.get("move_id") or physical.get("move_id"),
+                      completed_at=horse.get("moved_at") or _now())
+    else:
+        open_move = await db[horse_moves.COLLECTION].find_one(
+            {"horse_id": transfer["horse_id"], "kind": horse_moves.KIND_FACILITY, "destination_barn_id": to,
+             "status": {"$in": list(horse_moves.OPEN_STATUSES)}}, {"_id": 0, "id": 1})
+        if open_move:
+            update.update(state="in_progress", move_id=open_move["id"])
+        else:
+            update.update(state="pending", move_id=None)
+            if physical.get("move_id"):
+                last = await db[horse_moves.COLLECTION].find_one({"id": physical["move_id"]}, {"_id": 0, "status": 1})
+                if last and last.get("status") in ("declined", "cancelled"):
+                    update.update(last_move_id=physical["move_id"], last_move_outcome=last["status"])
+    if update == physical:
+        return transfer
+    await _bump(db, transfer, {"continuity.stages.physical_movement": update})  # if lost, the next read derives it again
+    return await load(db, transfer["id"])
+
+
+STARTING_GRACE_SECONDS = 60
+
+
+def _ago(seconds: int) -> str:
+    return (datetime.now(timezone.utc) - timedelta(seconds=seconds)).isoformat()
 
 
 async def start_move(db, user, transfer: Dict[str, Any], *, note: Optional[str]) -> Dict[str, Any]:
     """Begin the physical move, as an ordinary facility move linked to this
     transfer. The receiving barn still accepts the horse itself."""
     from core import horse_moves
-    view = project(user, transfer)
+    transfer = await sync_physical(db, transfer)
     physical = transfer["continuity"]["stages"]["physical_movement"]
-    if physical["state"] == "in_progress" and physical.get("move_id"):
+    if physical["state"] in ("in_progress", "starting"):
         return transfer
+    view = project(user, transfer)
     if not view or not view["can_start_move"]:
         raise HTTPException(403, "Only the new owner or the barn the horse is at can start its move.")
-    move = await horse_moves.start_facility_move(
-        db, user, horse_id=transfer["horse_id"], destination_barn_id=physical["to_barn_id"],
-        note=note, transfer_id=transfer["id"])
-    await _bump(db, transfer, {"continuity.stages.physical_movement": {
+    # Claim the start first, so two people pressing it at once make one move.
+    claimed = {**physical, "state": "starting", "starting_at": _now(), "starting_by_user_id": user.get("id")}
+    if not await _bump(db, transfer, {"continuity.stages.physical_movement": claimed}):
+        return await sync_physical(db, await load(db, transfer["id"]))
+    try:
+        move = await horse_moves.start_facility_move(
+            db, user, horse_id=transfer["horse_id"], destination_barn_id=physical["to_barn_id"],
+            note=note, transfer_id=transfer["id"])
+    except BaseException:
+        current = await load(db, transfer["id"])
+        await _bump(db, current, {"continuity.stages.physical_movement": physical})
+        raise
+    current = await load(db, transfer["id"])
+    await _bump(db, current, {"continuity.stages.physical_movement": {
         **physical, "state": "in_progress", "move_id": move["id"], "started_at": _now(),
         "started_by_user_id": user.get("id")}})
-    return await load(db, transfer["id"])
+    return await sync_physical(db, await load(db, transfer["id"]))
 
 
 async def on_move_finished(db, move: Dict[str, Any]) -> None:
-    """Called by horse_moves when a move linked to a transfer ends."""
-    tid = move.get("transfer_id")
-    if not tid:
-        return
-    transfer = await db[REQUESTS].find_one({"id": tid}, {"_id": 0})
-    if not transfer or not transfer.get("continuity"):
-        return
-    physical = transfer["continuity"]["stages"]["physical_movement"]
-    if physical.get("move_id") not in (None, move["id"]) or physical["state"] == "completed":
-        return
-    if move.get("status") == "completed":
-        update = {**physical, "state": "completed", "move_id": move["id"], "completed_at": move.get("completed_at") or _now()}
-    else:
-        update = {**physical, "state": "pending", "move_id": None, "last_move_id": move["id"],
-                  "last_move_outcome": move.get("status")}
-    for _ in range(3):
-        if await _bump(db, transfer, {"continuity.stages.physical_movement": update}):
-            return
-        transfer = await load(db, tid)
+    """Called by horse_moves when a facility move ends. The move's own outcome
+    is already saved: nothing here may fail it."""
+    try:
+        rows = await db[REQUESTS].find({"horse_id": move.get("horse_id"), "status": "accepted",
+                                        "continuity.state": HELD}, {"_id": 0}).to_list(20)
+        for transfer in rows:
+            await sync_physical(db, transfer)
+    except Exception:  # noqa: BLE001 - every read derives the stage again
+        log.exception("transfer stage sync after move %s failed", move.get("id"))
 
 
 async def reconcile(db, user, transfer: Dict[str, Any], *, request_id: str, continuity_version: Optional[int],

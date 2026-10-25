@@ -64,7 +64,7 @@ test("a pending move is started from the transfer and the case says why it is op
 });
 
 test("staged acceptance reviews first and retries with the same attempt id", async () => {
-  const pending = { id: "htr_2", horse_id: "h-2", status: "pending_acceptance" };
+  const pending = { id: "htr_2", horse_id: "h-2", status: "pending_acceptance", to_owner_user_id: "nina" };
   api.get.mockImplementation((url) => {
     if (url === "/horse-transfers/pending") return Promise.resolve({ data: { items: [pending] } });
     if (url === "/horse-transfers/capabilities") return Promise.resolve({ data: { staged_continuity: { available: true } } });
