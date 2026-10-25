@@ -33,6 +33,10 @@ def test_inventory_names_the_stores_and_never_a_value():
     env_names = inv["stores"]["environment"]
     assert {"STRIPE_API_KEY", "MONGO_URL", "JWT_SECRET", "RESEND_API_KEY", "STORAGE_SECRET_ACCESS_KEY"} <= set(env_names["secret_references"])
     assert "DB_NAME" in env_names["configuration"] and "DISABLE_DUNNING_TICK" in env_names["configuration"]
+    # read through helpers or constants, and the recovery keyring itself
+    assert {"DOCUSIGN_PRIVATE_KEY", "DOCUSIGN_WEBHOOK_SECRET", "INPUT_RECOVERY_KEYRING_JSON"} <= set(env_names["secret_references"])
+    assert not {"items", "clear", "keys"} & set(collections)
+    assert isinstance(inv["working_tree_clean"], bool)
     assert not set(env_names["secret_references"]) & set(env_names["configuration"])
     assert "STORAGE_BUCKET" in inv["stores"]["object_storage"]["storage"]
     assert "AI_STORAGE_BUCKET" in inv["stores"]["object_storage"]["ai_storage"]

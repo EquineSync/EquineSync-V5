@@ -8,8 +8,10 @@ document does not repeat them.
 ## 1. Inventory, read from the code
 
 `python backend/scripts/backup_inventory.py` prints the inventory as JSON.
-It cites the source commit and a SHA256 of its own content, so a backup or
-restore record can name exactly what it was compared against. It never reads
+It reads the tracked files at HEAD and cites the source commit, whether the
+working tree had uncommitted Python changes, and a SHA256 of its own content.
+A backup or restore record can therefore name exactly what it was compared
+against. It never reads
 an environment value, a database or an object.
 
 | Store | What the inventory lists | In a `mongodump` of the app database? |
@@ -17,7 +19,7 @@ an environment value, a database or an object.
 | MongoDB `DB_NAME` on `MONGO_URL` | Collections the code names: `db.<name>`, `db["<name>"]`, `*_COLLECTION` constants, constants used as `db[NAME]` | Yes, every collection that exists |
 | File object store | `STORAGE_*` configuration names | No |
 | AI source object store | `AI_STORAGE_*` configuration names | No |
-| Environment and vault | Every `os.environ`/`os.getenv` name, split into secret references and plain configuration by name | No |
+| Environment and vault | Names read through `os.environ`, `os.getenv`, environment-mapping helpers and same-named constants, split into secret references and plain configuration by name. A name read another way can be missed | No |
 | Provider-held records | Stripe, Resend, Twilio, Firebase | No |
 | Database users and roles | (Atlas project) | No |
 | Private-recovery keyrings | R39 custody | No |
@@ -41,8 +43,8 @@ blank. It is not filled with an assumed default.
 | Capture consistency boundary | A live `mongodump` start/end window is not an atomic point (runbook §2) | Not bound | Custodian with implementation lead |
 | Frequency | No schedule. Captures were taken by hand on 18 Sep and 19 Oct | Missing | FF-44-P01 accountable lead |
 | Retention | None adopted | Missing | FF-44-P01 accountable lead |
-| Encryption | October receipts: encrypted archive with independently custodied key. September gzip dump: not encrypted | Per capture, not policy | Custodian; R39 for key custody |
-| Access | Production read user is temporary and deleted after each dump (`rehearsal_restore.sh backup`) | Practice, not policy | Custodian |
+| Encryption | October 19 receipts record a ciphertext hash. Independent key custody is recorded only for the Item2 private-recovery row. September gzip dump: not encrypted | Per capture, not policy | Custodian; R39 for key custody |
+| Access | Production keeps no standing read user. The custodian creates a temporary one for each dump and deletes it by hand afterwards; `rehearsal_restore.sh backup` reminds, it does not delete | Practice, not policy | Custodian |
 | Isolation | Restore targets the Financial Assurance cluster or a local process, never `ESProduction` (script guards) | Bound in tooling | Custodian |
 | RPO / RTO | None adopted. Elapsed tool time is not an objective (runbook §2) | Missing | FF-44-P01 accountable lead |
 | Atlas snapshots | `ESProduction` is M0: no Cloud Backup snapshots | Not available on this tier | Founder (tier decision) |
