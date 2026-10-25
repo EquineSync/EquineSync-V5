@@ -54,14 +54,15 @@ from fastapi import HTTPException
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
-from core.account_memberships import principal_is_current
+from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES, can, require_permission
 from core.tenancy import barn_filter, resolve_barn_id
 
-ISSUES = "facility_maintenance_issues"
-TEAMS = "facility_maintenance_teams"
-RESPONSIBILITIES = "facility_maintenance_responsibilities"
-VISITS = "facility_maintenance_visits"
+# Distinct from the dormant core/facility_report_sources.py collections.
+ISSUES = "maintenance_issues"
+TEAMS = "maintenance_teams"
+RESPONSIBILITIES = "maintenance_routes"
+VISITS = "maintenance_visits"
 
 REPORT_CAP = "operations:read"     # who may report a problem and follow their own reports
 WORK_CAP = "operations:write"      # who works the list
@@ -87,6 +88,7 @@ DEFAULT_TARGET = "*"
 NOTICE_KINDS = ("information_requested", "resolved", "closed")
 VISIT_PLANNED, VISIT_DONE, VISIT_CANCELLED = "planned", "done", "cancelled"
 
+MEMBERSHIPS = "account_memberships"
 REQUEST_LOG = 50
 MAX_HISTORY = 500
 MAX_NOTES = 200
@@ -242,13 +244,46 @@ def capabilities(enabled: bool, user) -> Dict[str, Any]:
     }
 
 
+# ---------------------------------------------------------------- people
+
+async def barn_principal(db, barn_id: str, user_id: Any) -> Optional[Dict[str, Any]]:
+    """This person as a current member of this barn, with the role they hold
+    here: their home barn's role, or an active second-barn membership's
+    (core/active_barn.py). None for a pending, suspended or ended account, or
+    someone who is not a member of the barn."""
+    if not isinstance(user_id, str) or not user_id or len(user_id) > 100:
+        return None
+    row = await db.users.find_one({"id": user_id}, {**PRINCIPAL_STATUS_PROJECTION, "full_name": 1, "role": 1,
+                                                  "barn_id": 1, "delegated_capabilities": 1})
+    if not row or not principal_is_current(row):
+        return None
+    name = row.get("full_name") or "Member"
+    if resolve_barn_id(row) == barn_id:
+        return {"id": row["id"], "name": name, "role": row.get("role"),
+                "delegated_capabilities": row.get("delegated_capabilities") or ()}
+    membership = await db[MEMBERSHIPS].find_one(
+        {"user_id": user_id, "membership_status": "active", "account_type": "facility",
+         "source": {"$ne": "users_mirror"}, "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]},
+        {"_id": 0, "role": 1})
+    if not membership:
+        return None
+    return {"id": row["id"], "name": name, "role": membership.get("role") or row.get("role")}
+
+
+async def _staff_member(db, barn_id: str, user_id: Any, field: str) -> Dict[str, Any]:
+    person = await barn_principal(db, barn_id, _id(user_id, field))
+    if not person or person["role"] not in STAFF_ASSIGNMENT_TARGET_ROLES:
+        raise _bad("Choose a current staff member of this barn.")
+    return {"user_id": person["id"], "name": person["name"]}
+
+
 # ---------------------------------------------------------------- targets
 
 async def _target(db, user, raw: Any) -> Dict[str, Any]:
     if not isinstance(raw, dict):
         raise _bad("target must name what the problem is with.")
     kind = raw.get("kind")
-    if kind not in TARGET_KINDS:
+    if not isinstance(kind, str) or kind not in TARGET_KINDS:
         raise _bad("target.kind must be one of: " + ", ".join(TARGET_KINDS) + ".")
     if kind == "place":
         label = _text(raw.get("label"), "target.label", 120, required=True)
@@ -282,11 +317,16 @@ async def targets(db, user) -> Dict[str, Any]:
 async def people(db, user) -> Dict[str, Any]:
     """Current staff of this barn who can be assigned work or join a team."""
     require_permission(user, WORK_CAP)
-    rows = await db.users.find(barn_filter(user, {"role": {"$in": sorted(STAFF_ASSIGNMENT_TARGET_ROLES)}}),
-                               {"_id": 0, "id": 1, "full_name": 1, "role": 1, "status": 1, "account_status": 1,
-                                "membership_status": 1, "disabled": 1, "approval_status": 1}).to_list(500)
-    items = [{"id": r["id"], "name": r.get("full_name") or "Staff member", "role": r.get("role")}
-             for r in rows if principal_is_current(r)]
+    barn_id = resolve_barn_id(user)
+    home = await db.users.find(barn_filter(user), {"_id": 0, "id": 1}).to_list(1000)
+    guests = await db[MEMBERSHIPS].find(
+        {"membership_status": "active", "account_type": "facility", "source": {"$ne": "users_mirror"},
+         "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]}, {"_id": 0, "user_id": 1}).to_list(1000)
+    items = []
+    for user_id in dict.fromkeys([r.get("id") for r in home] + [g.get("user_id") for g in guests]):
+        person = await barn_principal(db, barn_id, user_id)
+        if person and person["role"] in STAFF_ASSIGNMENT_TARGET_ROLES:
+            items.append({"id": person["id"], "name": person["name"], "role": person["role"]})
     return {"items": sorted(items, key=lambda p: p["name"])}
 
 
@@ -326,7 +366,23 @@ def issue_view(issue: Dict[str, Any], user) -> Dict[str, Any]:
         base.update({key: deepcopy(issue.get(key)) for key in ("assignee", "notes", "history", "incident_id",
                                                               "visit_ids", "notices")})
         return base
-    base["notes"] = _public_notes(issue)
+    # Who on the staff did what stays with the staff.
+    base["notes"] = [{k: n.get(k) for k in ("id", "text", "at")} for n in _public_notes(issue)]
+    base["information_requests"] = [{k: r.get(k) for k in ("id", "question", "asked_at", "answer", "answered_at")}
+                                    for r in issue.get("information_requests") or []]
+    resolution = issue.get("resolution")
+    if resolution:
+        performer = resolution.get("performer") or {}
+        base["resolution"] = {"work_performed": resolution.get("work_performed"), "resolution": resolution.get("resolution"),
+                              "performed_at": resolution.get("performed_at"),
+                              "performer": {"name": performer.get("name") if not performer.get("user_id") else "Barn staff"}}
+    base["resolution_amendments"] = []
+    disposition = issue.get("disposition")
+    if disposition:
+        base["disposition"] = {k: disposition.get(k) for k in ("kind", "reason", "at")}
+    service = issue.get("service") or {}
+    base["service"] = {"restricted": bool(service.get("restricted")),
+                       "returned_to_service_at": (service.get("verification") or {}).get("at")}
     base["awaiting_your_answer"] = any(not r.get("answer") for r in issue.get("information_requests") or [])
     return base
 
@@ -430,13 +486,7 @@ def _receipt(doc: Dict[str, Any]) -> Dict[str, Any]:
 async def _assignee(db, user, raw: Any) -> Optional[Dict[str, Any]]:
     if raw is None:
         return None
-    assignee_id = _id(raw, "assignee_id")
-    row = await db.users.find_one(barn_filter(user, {"id": assignee_id}),
-                                  {"_id": 0, "id": 1, "full_name": 1, "role": 1, "status": 1, "account_status": 1,
-                                   "membership_status": 1, "disabled": 1, "approval_status": 1})
-    if not row or not principal_is_current(row) or row.get("role") not in STAFF_ASSIGNMENT_TARGET_ROLES:
-        raise _bad("Assign the issue to a current staff member of this barn.")
-    return {"user_id": row["id"], "name": row.get("full_name") or "Staff member"}
+    return await _staff_member(db, resolve_barn_id(user), raw, "assignee_id")
 
 
 async def _team(db, user, raw: Any) -> Optional[Dict[str, Any]]:
@@ -458,7 +508,7 @@ async def act(db, user, issue_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
     current = await _issue(db, user, issue_id)
     body_hash = _digest(["act", body])
     if _logged(current, request_id, body_hash):
-        return {"issue": issue_view(current, user), "replayed": True}
+        return {"issue": issue_view(await _flush_notices(db, current), user), "replayed": True}
     if version != current["version"]:
         raise _changed("issue_changed", "This issue changed. Review its current version.", issue_view(current, user))
     status = current["status"]
@@ -580,6 +630,8 @@ async def act(db, user, issue_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
                                    previous_disposition=deepcopy(current.get("disposition")))
     elif action == "restrict":
         manager()
+        if status == CLOSED:
+            raise _changed("issue_closed", "A rejected or duplicate issue cannot restrict its target. Reopen it first.")
         if (current.get("service") or {}).get("restricted"):
             raise _changed("already_restricted", "This target is already marked out of service on this issue.")
         reason = _text(body.get("reason"), "reason", 1000, required=True)
@@ -611,6 +663,11 @@ async def act(db, user, issue_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
 
     if len(current.get("history") or []) >= MAX_HISTORY:
         raise _bad("This issue's history is full. Open a new issue for further work.")
+    if notice:
+        # Recorded with the change itself, so a crash before delivery leaves
+        # a pending notice that the next replay or retry delivers.
+        pushes["notices"] = {"id": notice_id(issue_id, pushes["history"]["id"]), "kind": notice,
+                             "event_id": pushes["history"]["id"], "channel": "in_app", "state": "pending", "attempts": 0}
     push_ops = {key: value for key, value in pushes.items()}
     push_ops["request_log"] = _log_push(request_id, action, user, body_hash)
     updated = await db[ISSUES].find_one_and_update(
@@ -619,11 +676,10 @@ async def act(db, user, issue_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
         projection={"_id": 0}, return_document=ReturnDocument.AFTER)
     if updated is None:
         latest = await _issue(db, user, issue_id)
+        if _logged(latest, request_id, body_hash):  # the same request won the race
+            return {"issue": issue_view(await _flush_notices(db, latest), user), "replayed": True}
         raise _changed("issue_changed", "This issue changed. Review its current version.", issue_view(latest, user))
-    if notice:
-        event_id = pushes["history"]["id"]
-        updated = await _notify_reporter(db, updated, notice, event_id) or updated
-    return {"issue": issue_view(updated, user), "replayed": False}
+    return {"issue": issue_view(await _flush_notices(db, updated), user), "replayed": False}
 
 
 async def _resolution(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -634,11 +690,10 @@ async def _resolution(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
         raise _bad("performed_at cannot be in the future.")
     performer: Dict[str, Any]
     if body.get("performer_id"):
-        row = await db.users.find_one(barn_filter(user, {"id": _id(body["performer_id"], "performer_id")}),
-                                      {"_id": 0, "id": 1, "full_name": 1})
-        if not row:
-            raise _bad("The person who did the work must be in this barn, or give their name.")
-        performer = {"user_id": row["id"], "name": row.get("full_name") or "Staff member"}
+        person = await barn_principal(db, resolve_barn_id(user), _id(body["performer_id"], "performer_id"))
+        if not person:
+            raise _bad("The person who did the work must be a current member of this barn, or give their name.")
+        performer = {"user_id": person["id"], "name": person["name"]}
     else:
         name = _text(body.get("performer_name"), "performer_name", 120, required=True)
         performer = {"user_id": None, "name": name}
@@ -661,13 +716,8 @@ _NOTICE_TITLES = {
 
 
 async def _reporter_can_receive(db, issue: Dict[str, Any]) -> bool:
-    reporter_id = (issue.get("reporter") or {}).get("user_id")
-    if not reporter_id:
-        return False
-    row = await db.users.find_one({"id": reporter_id}, {"_id": 0, "id": 1, "role": 1, "barn_id": 1, "status": 1,
-                                                      "account_status": 1, "membership_status": 1, "disabled": 1,
-                                                      "approval_status": 1, "delegated_capabilities": 1})
-    return bool(row) and principal_is_current(row) and resolve_barn_id(row) == issue["barn_id"] and can(row, REPORT_CAP)
+    person = await barn_principal(db, issue["barn_id"], (issue.get("reporter") or {}).get("user_id"))
+    return bool(person) and can(person, REPORT_CAP)
 
 
 async def _deliver(db, issue: Dict[str, Any], notice: Dict[str, Any]) -> Dict[str, Any]:
@@ -697,13 +747,20 @@ async def _deliver(db, issue: Dict[str, Any], notice: Dict[str, Any]) -> Dict[st
     return out
 
 
-async def _notify_reporter(db, issue: Dict[str, Any], kind: str, event_id: str) -> Optional[Dict[str, Any]]:
-    notice = {"id": notice_id(issue["id"], event_id), "kind": kind, "event_id": event_id, "channel": "in_app",
-              "state": "pending", "attempts": 0}
-    delivered = await _deliver(db, issue, notice)
+async def _set_notice(db, issue: Dict[str, Any], notice: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return await db[ISSUES].find_one_and_update(
-        {"id": issue["id"], "barn_id": issue["barn_id"]},
-        {"$push": {"notices": delivered}}, projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+        {"id": issue["id"], "barn_id": issue["barn_id"], "notices.id": notice["id"]},
+        {"$set": {"notices.$": notice}}, projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+
+
+async def _flush_notices(db, issue: Dict[str, Any]) -> Dict[str, Any]:
+    """Deliver every notice still pending. Delivery never touches the work."""
+    for notice in [n for n in issue.get("notices") or [] if n.get("state") == "pending"]:
+        try:
+            issue = await _set_notice(db, issue, await _deliver(db, issue, notice)) or issue
+        except Exception:  # left pending: the next replay or retry delivers it
+            continue
+    return issue
 
 
 async def retry_notice(db, user, issue_id: str, notice: str) -> Dict[str, Any]:
@@ -714,10 +771,7 @@ async def retry_notice(db, user, issue_id: str, notice: str) -> Dict[str, Any]:
         raise _unavailable()
     if existing.get("state") == "delivered":
         return {"issue": issue_view(current, user), "replayed": True}
-    delivered = await _deliver(db, current, existing)
-    updated = await db[ISSUES].find_one_and_update(
-        {"id": issue_id, "barn_id": current["barn_id"], "notices.id": notice},
-        {"$set": {"notices.$": delivered}}, projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+    updated = await _set_notice(db, current, await _deliver(db, current, existing))
     return {"issue": issue_view(updated or current, user), "replayed": False}
 
 
@@ -739,9 +793,16 @@ async def list_teams(db, user) -> Dict[str, Any]:
 async def _members(db, user, raw: Any) -> List[Dict[str, Any]]:
     if raw is None:
         return []
-    if not isinstance(raw, list) or len(raw) > MAX_TEAM_MEMBERS:
+    if (not isinstance(raw, list) or len(raw) > MAX_TEAM_MEMBERS
+            or any(not isinstance(member, str) for member in raw)):
         raise _bad(f"member_ids must be a list of at most {MAX_TEAM_MEMBERS} people.")
-    return [await _assignee(db, user, member) for member in dict.fromkeys(raw)]
+    barn_id = resolve_barn_id(user)
+    return [await _staff_member(db, barn_id, member, "member_ids") for member in dict.fromkeys(raw)]
+
+
+def _replay(existing: Dict[str, Any], body_hash: str, what: str) -> None:
+    if existing.get("create_body_hash") != body_hash:
+        raise _changed("request_id_reused", f"That request id was already used for a different {what}.")
 
 
 async def create_team(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -749,18 +810,20 @@ async def create_team(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
     await ensure_indexes(db)
     request_id = request_id_of(body.get("request_id"))
     barn_id = resolve_barn_id(user)
+    body_hash = _digest(["team", {k: body.get(k) for k in ("name", "member_ids")}])
     existing = await db[TEAMS].find_one({"barn_id": barn_id, "create_request_id": request_id}, {"_id": 0})
     if existing:
-        return _team_view(existing)
+        _replay(existing, body_hash, "team")
+        return {**_team_view(existing), "replayed": True}
     name = _text(body.get("name"), "name", 80, required=True)
     doc = {"id": _new("fmt"), "barn_id": barn_id, "name": name, "members": await _members(db, user, body.get("member_ids")),
-           "archived": False, "version": 1, "create_request_id": request_id, "created_at": _now(),
-           "created_by": _actor(user)}
+           "archived": False, "version": 1, "create_request_id": request_id, "create_body_hash": body_hash,
+           "created_at": _now(), "created_by": _actor(user)}
     try:
         await db[TEAMS].insert_one(dict(doc))
     except DuplicateKeyError:
         return await create_team(db, user, body)
-    return _team_view(doc)
+    return {**_team_view(doc), "replayed": False}
 
 
 async def update_team(db, user, team_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -801,13 +864,31 @@ async def set_responsibility(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
     else:
         raise _bad("target_kind must be equipment_item, stall or * for the barn default.")
     key = {"barn_id": barn_id, "target_kind": target["kind"], "target_id": target["id"]}
+    # Fenced on the team the person saw, so two managers cannot silently
+    # overwrite each other's routing.
+    if "expected_team_id" not in body:
+        raise _bad("expected_team_id must name the team you saw (null for none).")
+    expected = body["expected_team_id"]
+    if expected is not None:
+        expected = _id(expected, "expected_team_id")
+    current = await db[RESPONSIBILITIES].find_one(key, {"_id": 0, "team_id": 1})
+    if (current or {}).get("team_id") != expected:
+        raise _changed("routing_changed", "Someone changed this routing. Review the current team.",
+                       {"team_id": (current or {}).get("team_id")})
     if body.get("team_id") is None:
-        await db[RESPONSIBILITIES].delete_one(key)
+        await db[RESPONSIBILITIES].delete_one({**key, "team_id": expected})
         return {**{k: key[k] for k in ("target_kind", "target_id")}, "team_id": None}
     team = await _team(db, user, body.get("team_id"))
-    await db[RESPONSIBILITIES].update_one(
-        key, {"$set": {"team_id": team["id"], "target_label": target["label"], "updated_at": _now(),
-                       "updated_by": _actor(user)}}, upsert=True)
+    fields = {"team_id": team["id"], "target_label": target["label"], "updated_at": _now(), "updated_by": _actor(user)}
+    try:
+        if expected is None:
+            await db[RESPONSIBILITIES].insert_one({**key, **fields})
+        else:
+            result = await db[RESPONSIBILITIES].update_one({**key, "team_id": expected}, {"$set": fields})
+            if result.modified_count != 1:
+                raise DuplicateKeyError("routing changed")
+    except DuplicateKeyError:
+        raise _changed("routing_changed", "Someone changed this routing. Review the current team.")
     return {"target_kind": target["kind"], "target_id": target["id"], "target_label": target["label"],
             "team_id": team["id"]}
 
@@ -841,23 +922,26 @@ async def create_visit(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
     await ensure_indexes(db)
     request_id = request_id_of(body.get("request_id"))
     barn_id = resolve_barn_id(user)
+    body_hash = _digest(["visit", {k: body.get(k) for k in ("title", "scheduled_for", "issue_ids", "materials", "access_plan")}])
     existing = await db[VISITS].find_one({"barn_id": barn_id, "create_request_id": request_id}, {"_id": 0})
     if existing:
-        return _visit_view(existing)
+        _replay(existing, body_hash, "visit")
+        return {**_visit_view(existing), "replayed": True}
     doc = {"id": _new("fmv"), "barn_id": barn_id, "version": 1, "status": VISIT_PLANNED,
            "title": _text(body.get("title"), "title", 120, required=True),
            "scheduled_for": _instant(body.get("scheduled_for"), "scheduled_for", required=True),
            "issue_ids": await _open_issue_ids(db, user, body.get("issue_ids")),
            "materials": _text(body.get("materials"), "materials", 2000),
            "access_plan": _text(body.get("access_plan"), "access_plan", 2000),
-           "completion": None, "create_request_id": request_id, "created_at": _now(), "created_by": _actor(user)}
+           "completion": None, "create_request_id": request_id, "create_body_hash": body_hash,
+           "created_at": _now(), "created_by": _actor(user)}
     try:
         await db[VISITS].insert_one(dict(doc))
     except DuplicateKeyError:
         return await create_visit(db, user, body)
     await db[ISSUES].update_many({"barn_id": barn_id, "id": {"$in": doc["issue_ids"]}},
                                  {"$addToSet": {"visit_ids": doc["id"]}})
-    return _visit_view(doc)
+    return {**_visit_view(doc), "replayed": False}
 
 
 async def complete_visit(db, user, visit_id: str, body: Dict[str, Any]) -> Dict[str, Any]:

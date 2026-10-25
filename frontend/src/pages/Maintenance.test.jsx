@@ -172,3 +172,46 @@ test("the maintenance title returns to the maintenance home", () => {
   expect(featureHomeForPath("/maintenance")).toBe("/maintenance");
   expect(featureHomeForPath("/maintenance/issues/fmi_1")).toBe("/maintenance");
 });
+
+test("arriving from an item's link keeps an unsent report until the person discards it", async () => {
+  serve();
+  window.sessionStorage.setItem("fm-draft:owner-1", JSON.stringify({ kind: "place", target_id: "", label: "Gate",
+    description: "Latch broken", observed_at: "", observed_unknown: true, potential_hazard: false }));
+  renderAt("/maintenance?kind=equipment_item&target=eq7&label=Mower");
+  expect(await screen.findByLabelText("What did you see")).toHaveValue("Latch broken");
+  fireEvent.click(screen.getByText("Discard it and report Mower"));
+  expect(screen.getByLabelText("What did you see")).toHaveValue("");
+  expect(screen.getByLabelText("Equipment item")).toHaveValue("eq7");
+});
+
+test("amending a resolution sends the changed fields with the reason", async () => {
+  mockUser = { id: "trainer-1", role: "trainer", barn_id: "barn-b" };
+  const resolved = issue({ status: "resolved", open: false, history: [], notices: [],
+    resolution: { work_performed: "Replaced bulb", resolution: "Works", performed_at: "t", performer: { name: "Pat" } } });
+  serve({ caps: { ...CAPS, can_work: true }, detail: resolved });
+  api.post.mockResolvedValue({ data: { issue: resolved } });
+  renderAt("/maintenance/issues/fmi_1");
+  const form = await screen.findByRole("form", { name: "Amend resolution" });
+  const save = screen.getByText("Save amendment");
+  expect(save).toBeDisabled();
+  fireEvent.change(form.querySelector("textarea"), { target: { value: "Replaced socket" } });
+  fireEvent.change(screen.getByLabelText("Why it is being amended"), { target: { value: "Wrong part" } });
+  fireEvent.click(save);
+  await waitFor(() => expect(api.post).toHaveBeenCalled());
+  const body = api.post.mock.calls[0][1];
+  expect(body).toMatchObject({ action: "amend_resolution", reason: "Wrong part", work_performed: "Replaced socket" });
+  expect(body).not.toHaveProperty("resolution");
+});
+
+test("capabilities are asked again for a different person", async () => {
+  mockUser = { id: "manager-1", role: "barn_manager", barn_id: "barn-b" };
+  serve({ caps: { ...CAPS, can_work: true, can_manage: true } });
+  const first = renderAt("/maintenance");
+  await screen.findByRole("heading", { name: "Teams" });
+  first.unmount();
+  mockUser = { id: "owner-1", role: "horse_owner", barn_id: "barn-b" };
+  serve();
+  renderAt("/maintenance");
+  await screen.findByRole("heading", { name: "My reports" });
+  expect(screen.queryByRole("heading", { name: "Teams" })).not.toBeInTheDocument();
+});

@@ -90,7 +90,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def create_team(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         _require_on()
         team = await fm.create_team(db, user, body)
-        await _audit("facility_maintenance.team_created", user, request, "facility_maintenance_team", team["id"], {})
+        if not team["replayed"]:
+            await _audit("facility_maintenance.team_created", user, request, "facility_maintenance_team", team["id"], {})
         return team
 
     @router.patch(f"{root}/teams/{{team_id}}")
@@ -119,8 +120,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def create_visit(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         _require_on()
         visit = await fm.create_visit(db, user, body)
-        await _audit("facility_maintenance.visit_created", user, request, "facility_maintenance_visit", visit["id"],
-                     {"issue_count": len(visit["issue_ids"])})
+        if not visit["replayed"]:
+            await _audit("facility_maintenance.visit_created", user, request, "facility_maintenance_visit", visit["id"],
+                         {"issue_count": len(visit["issue_ids"])})
         return visit
 
     @router.post(f"{root}/visits/{{visit_id}}/complete")

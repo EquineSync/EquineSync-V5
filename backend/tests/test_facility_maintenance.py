@@ -80,7 +80,7 @@ def test_switch_off_hides_every_route_but_capabilities(client, db):
     assert client.get(f"{ROOT}/teams", headers=h("manager_fm")).status_code == 404
     caps = ok(client.get(f"{ROOT}/capabilities", headers=h()))
     assert caps["enabled"] is False and caps["can_report"] is False
-    assert db.facility_maintenance_issues.count_documents({}) == 0
+    assert db.maintenance_issues.count_documents({}) == 0
 
 
 def test_capabilities_name_what_is_not_built(client, db, on):
@@ -102,7 +102,7 @@ def test_report_commits_one_issue_and_its_receipt_replays(client, db, on):
     assert issue["entered_at"] and issue["reporter"]["user_id"] == "owner_fm"
     again = ok(report(client))
     assert again["replayed"] is True and again["receipt"] == receipt
-    assert db.facility_maintenance_issues.count_documents({}) == 1
+    assert db.maintenance_issues.count_documents({}) == 1
     reused = report(client, description="Something else entirely")
     assert reused.status_code == 409 and reused.json()["detail"]["code"] == "request_id_reused"
 
@@ -125,7 +125,7 @@ def test_targets_are_checked_in_the_barn(client, db, on):
 def test_photos_are_refused_rather_than_dropped(client, db, on):
     r = report(client, rid="rep-photo", photo_refs=[{"id": "m1", "source_version": "v1"}])
     assert r.status_code == 422 and "Photo" in r.text
-    assert db.facility_maintenance_issues.count_documents({}) == 0
+    assert db.maintenance_issues.count_documents({}) == 0
 
 
 def test_suspended_reporter_cannot_report(client, db, on):
@@ -149,9 +149,9 @@ def test_no_team_stays_visibly_unassigned(client, db, on):
 
 def test_routing_prefers_the_target_rule_then_the_default(client, db, on):
     grounds, vehicles = _team(client, "Grounds"), _team(client, "Vehicles", members=("trainer_fm",))
-    ok(client.put(f"{ROOT}/responsibilities", headers=h("manager_fm"), json={"target_kind": "*", "team_id": grounds["id"]}))
+    ok(client.put(f"{ROOT}/responsibilities", headers=h("manager_fm"), json={"target_kind": "*", "team_id": grounds["id"], "expected_team_id": None}))
     ok(client.put(f"{ROOT}/responsibilities", headers=h("manager_fm"),
-                  json={"target_kind": "equipment_item", "target_id": "eq_trailer", "team_id": vehicles["id"]}))
+                  json={"target_kind": "equipment_item", "target_id": "eq_trailer", "team_id": vehicles["id"], "expected_team_id": None}))
     trailer = ok(report(client))["issue"]
     roof = ok(report(client, rid="rep-roof", target={"kind": "place", "label": "Roof"}))["issue"]
     assert trailer["team"]["id"] == vehicles["id"] and roof["team"]["id"] == grounds["id"]
@@ -166,7 +166,7 @@ def test_routing_prefers_the_target_rule_then_the_default(client, db, on):
 def test_only_management_configures_routing(client, db, on):
     r = client.post(f"{ROOT}/teams", headers=h("trainer_fm"), json={"request_id": "team-x1", "name": "X"})
     assert r.status_code == 403
-    assert client.put(f"{ROOT}/responsibilities", headers=h("trainer_fm"), json={"target_kind": "*", "team_id": None}).status_code == 403
+    assert client.put(f"{ROOT}/responsibilities", headers=h("trainer_fm"), json={"target_kind": "*", "team_id": None, "expected_team_id": None}).status_code == 403
 
 
 def test_team_members_must_be_current_staff(client, db, on):
@@ -398,3 +398,94 @@ def test_pickers_are_for_workers_and_skip_archived_and_non_current(client, db, o
     people = {p["id"] for p in ok(client.get(f"{ROOT}/people", headers=h()))["items"]}
     assert people == {"manager_fm", "trainer_fm"}
     assert report(client, rid="rep-old", target={"kind": "equipment_item", "id": "eq_old"}).status_code == 404
+
+
+# ------------------------------------------------------------ review fixes
+
+def test_pending_accounts_are_not_current_staff(client, db, on):
+    db.users.update_one({"id": "groom_fm"}, {"$set": {"role_status": "pending_review"}})
+    issue = ok(report(client))["issue"]
+    assert act(client, issue, "assign", "as-pending", assignee_id="groom_fm").status_code == 422
+    assert "groom_fm" not in {p["id"] for p in ok(client.get(f"{ROOT}/people", headers=h()))["items"]}
+
+
+def _second_barn_member(db, uid, role):
+    db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid.title(), "role": "horse_owner",
+                         "barn_id": "barn_other", "email_verified": True, "account_status": "active", "role_status": "active"})
+    db.account_memberships.insert_one({"id": f"m_{uid}", "user_id": uid, "barn_id": BARN, "account_id": BARN,
+                                       "account_type": "facility", "membership_status": "active", "role": role,
+                                       "source": "invite"})
+
+
+def test_second_barn_members_count_here_with_the_role_they_hold_here(client, db, on):
+    _second_barn_member(db, "guest_groom", "groom")
+    _second_barn_member(db, "guest_owner", "horse_owner")
+    issue = ok(report(client))["issue"]
+    assert "guest_groom" in {p["id"] for p in ok(client.get(f"{ROOT}/people", headers=h()))["items"]}
+    assert act(client, issue, "assign", "as-guest-own", assignee_id="guest_owner").status_code == 422
+    assert ok(act(client, issue, "assign", "as-guest", assignee_id="guest_groom"))["issue"]["assignee"]["user_id"] == "guest_groom"
+    # A reporter working here through a second membership still gets notices.
+    mine = ok(client.post(f"{ROOT}/issues", headers={**h("guest_owner", "barn_other"), "X-Active-Barn": BARN},
+                          json={"request_id": "rep-guest1", "target": {"kind": "place", "label": "Gate"},
+                                "description": "Gate sags", "observed_at": None}))["issue"]
+    resolved = ok(act(client, mine, "resolve", "resolve-guest", **resolve_body()))["issue"]
+    assert resolved["notices"][0]["state"] == "delivered"
+    assert db.notifications.count_documents({"user_id": "guest_owner"}) == 1
+
+
+def test_a_notice_left_pending_by_a_failure_is_delivered_on_replay(client, db, on, monkeypatch):
+    from core import facility_maintenance as fm
+    issue = ok(report(client))["issue"]
+    real = fm._deliver
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("process died here")
+    monkeypatch.setattr(fm, "_deliver", broken)
+    body = resolve_body()
+    resolved = ok(act(client, issue, "resolve", "resolve-crash", **body))["issue"]
+    assert resolved["status"] == "resolved" and resolved["notices"][0]["state"] == "pending"
+    assert db.notifications.count_documents({}) == 0
+    monkeypatch.setattr(fm, "_deliver", real)
+    again = ok(act(client, issue, "resolve", "resolve-crash", **body))
+    assert again["replayed"] is True and again["issue"]["notices"][0]["state"] == "delivered"
+    assert db.notifications.count_documents({}) == 1
+
+
+def test_team_and_visit_ids_are_not_reused_for_a_different_body(client, db, on):
+    first = _team(client, "Grounds", rid="team-same")
+    again = ok(client.post(f"{ROOT}/teams", headers=h("manager_fm"), json={"request_id": "team-same", "name": "Grounds", "member_ids": ["groom_fm"]}))
+    assert again["id"] == first["id"] and again["replayed"] is True
+    other = client.post(f"{ROOT}/teams", headers=h("manager_fm"), json={"request_id": "team-same", "name": "Barn"})
+    assert other.status_code == 409
+    assert db.audit_log.count_documents({"action": "facility_maintenance.team_created"}) == 1
+
+
+def test_routing_is_fenced_on_the_team_the_manager_saw(client, db, on):
+    a, b = _team(client, "Grounds"), _team(client, "Vehicles", members=("trainer_fm",))
+    ok(client.put(f"{ROOT}/responsibilities", headers=h("manager_fm"), json={"target_kind": "*", "team_id": a["id"], "expected_team_id": None}))
+    stale = client.put(f"{ROOT}/responsibilities", headers=h("manager_fm"), json={"target_kind": "*", "team_id": b["id"], "expected_team_id": None})
+    assert stale.status_code == 409 and stale.json()["detail"]["current"]["team_id"] == a["id"]
+    ok(client.put(f"{ROOT}/responsibilities", headers=h("manager_fm"), json={"target_kind": "*", "team_id": b["id"], "expected_team_id": a["id"]}))
+    assert client.put(f"{ROOT}/responsibilities", headers=h("manager_fm"), json={"target_kind": "*", "team_id": None}).status_code == 422
+
+
+def test_reporter_view_names_no_staff(client, db, on):
+    issue = ok(report(client))["issue"]
+    issue = ok(act(client, issue, "request_information", "ask-staff", question="Which side?"))["issue"]
+    issue = ok(act(client, issue, "resolve", "resolve-staff", **resolve_body(performer_id="groom_fm", performer_name=None)))["issue"]
+    mine = ok(client.get(f"{ROOT}/issues/{issue['id']}", headers=h("owner_fm")))
+    text = str(mine)
+    assert "Groom_Fm" not in text and "groom_fm" not in text and "Trainer_Fm" not in text and "trainer_fm" not in text
+    assert mine["resolution"]["performer"] == {"name": "Barn staff"} and mine["resolution"]["work_performed"]
+
+
+def test_a_closed_issue_cannot_restrict_its_target(client, db, on):
+    issue = ok(report(client))["issue"]
+    issue = ok(act(client, issue, "close", "close-rx", disposition="rejected", reason="Not ours"))["issue"]
+    assert act(client, issue, "restrict", "restrict-cl", user="manager_fm", reason="x").status_code == 409
+
+
+def test_malformed_bodies_are_422_not_500(client, db, on):
+    assert report(client, rid="rep-kind", target={"kind": {"a": 1}}).status_code == 422
+    r = client.post(f"{ROOT}/teams", headers=h("manager_fm"), json={"request_id": "team-bad", "name": "T", "member_ids": [{"a": 1}]})
+    assert r.status_code == 422

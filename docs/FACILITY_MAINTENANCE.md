@@ -10,14 +10,15 @@ With the switch off, every route except `GET /api/facility-maintenance/capabilit
 
 | Collection | Holds |
 |---|---|
-| `facility_maintenance_issues` | One reported problem: the report (never edited), routing, assignee, state, questions, notes, resolution and its amendments, disposition, out-of-service restriction and its verification, incident link, notices, history. |
-| `facility_maintenance_teams` | Named maintenance teams and their current staff members. |
-| `facility_maintenance_responsibilities` | Which team answers for an equipment item, a stall, or everything else (`*`). |
-| `facility_maintenance_visits` | A planned work visit grouping open issues, with time, materials and access plan. |
+| `maintenance_issues` | One reported problem: the report (never edited), routing, assignee, state, questions, notes, resolution and its amendments, disposition, out-of-service restriction and its verification, incident link, notices, history. |
+| `maintenance_teams` | Named maintenance teams and their current staff members. |
+| `maintenance_routes` | Which team answers for an equipment item, a stall, or everything else (`*`). |
+| `maintenance_visits` | A planned work visit grouping open issues, with time, materials and access plan. |
 
 The dormant FAC-I1/B1/S1/B2 modules from #496 and #502 (`core/facility_issues.py`, `facility_issue_store.py`,
 `recovery_facility_issues.py`, `facility_report_sources.py`, `facility_issue_bindings.py`) are not registered
-and are not the canonical owner. Nothing imports them.
+and are not the canonical owner. Nothing imports them. Their `facility_maintenance_*` collection
+names are deliberately not reused.
 
 ## Who does what
 
@@ -27,7 +28,8 @@ and are not the canonical owner. Nothing imports them.
 | `operations:write` | management, trainers, grooms | Work the list: assign, start, awaiting parts, resume, ask, note, resolve, amend, reject or mark duplicate, reopen, link an incident, plan and finish visits, retry notices. |
 | `barn:manage` | admin, barn owner, barn manager | Teams and routing; mark a target out of service; verify it is safe to use again. |
 
-A reporter never sees internal notes, the assignee, the incident link, history or anyone else's reports.
+A reporter never sees internal notes, the assignee or any staff member's name, the incident link, history or anyone
+else's reports.
 A missing record and a record the reader may not see get the same 404.
 
 ## Rules the code keeps
@@ -45,8 +47,14 @@ A missing record and a record the reader may not see get the same 404.
   reporter is a current member of the barn with access. A notice that is not sent or fails says so and can be retried;
   retrying never repeats the work.
 - Finishing a visit resolves none of its issues and grants nobody access; the answer lists what is still open.
-- Every change names the version it read and a request id. A stale version gets 409 with the current record; the same
-  request id with the same body returns the recorded result.
+- Every issue change names the version it read and a request id. A stale version gets 409 with the current record; the
+  same request id with the same body returns the recorded result, and with a different body is refused. Team and visit
+  creation replay the same way; team edits and visit completion are fenced on their version; a routing change names
+  the team it replaces.
+- "Current member of the barn" means an active account (not pending, suspended or ended) whose home barn is this barn
+  or who holds an active membership here, with the role held here (`core/active_barn.py`).
+- A notice is recorded as pending in the same write as the change it reports, then delivered, so a failure between
+  the two leaves a pending notice that the next replay or retry delivers.
 
 ## Not built
 

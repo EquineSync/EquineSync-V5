@@ -185,7 +185,12 @@ const emptyReport = (preset) => ({ kind: preset?.kind || "place", target_id: pre
 export function ReportForm({ caps, preset, onReported }) {
   const { user } = useAuth();
   const draftKey = DRAFT_PREFIX + (user?.id || "anon");
-  const [form, setForm] = useState(() => (preset ? emptyReport(preset) : store.get(draftKey) || emptyReport(null)));
+  // An unsent report is never overwritten by arriving from an item's link:
+  // the person chooses whether to set it aside.
+  const saved = store.get(draftKey);
+  const unsent = Boolean(saved && (saved.description || "").trim());
+  const [form, setForm] = useState(() => (unsent || !preset ? saved || emptyReport(null) : emptyReport(preset)));
+  const [offerPreset, setOfferPreset] = useState(Boolean(preset && unsent));
   const [targets, setTargets] = useState(null);
   const [outcome, setOutcome] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -221,6 +226,12 @@ export function ReportForm({ caps, preset, onReported }) {
   return (
     <form onSubmit={submit} aria-label="Report a problem" className="space-y-2 border rounded p-4">
       <h2 className="font-display text-2xl text-equine-ivory">Report a problem</h2>
+      {offerPreset && (
+        <p role="status" data-testid="draft-kept">
+          Your unsent report is still here.
+          <button type="button" onClick={() => { setForm(emptyReport(preset)); setOfferPreset(false); }}>Discard it and report {preset.label || "this item"}</button>
+        </p>
+      )}
       <label className="block">What is the problem with
         <select value={form.kind} onChange={set("kind")}>{kinds.map((k) => <option key={k} value={k}>{TARGET_KIND_LABEL[k]}</option>)}</select>
       </label>
@@ -271,7 +282,7 @@ function Teams() {
   };
   const setDefault = async (teamId) => {
     setError("");
-    try { await api.put(`${API}/responsibilities`, { target_kind: "*", team_id: teamId || null }); load(); }
+    try { await api.put(`${API}/responsibilities`, { target_kind: "*", team_id: teamId || null, expected_team_id: fallback || null }); load(); }
     catch (err) { setError(errorText(err, "The default team was not saved.")); }
   };
   return (
@@ -410,8 +421,8 @@ export function MaintenanceIssueDetail() {
         <span>Seen {issue.observed_at ? fmtDate(issue.observed_at) : "at an unknown time"}</span>
         <span>Entered {fmtDate(issue.entered_at)} by {issue.reporter?.name}</span>
         {issue.potential_hazard && <span>Reported as a possible hazard</span>}
-        {issue.service?.restricted && <span data-testid="out-of-service">Out of service: {issue.service.restriction?.reason}</span>}
-        {issue.service?.verification && <span>Returned to service by {issue.service.verification.by?.name}</span>}
+        {issue.service?.restricted && <span data-testid="out-of-service">Out of service{issue.service.restriction?.reason ? `: ${issue.service.restriction.reason}` : ""}</span>}
+        {(issue.service?.verification || issue.service?.returned_to_service_at) && <span>Verified safe to use again</span>}
       </div>
       {conflict && <p role="alert" data-testid="issue-conflict">{conflict.message} Changed: {conflict.fields.join(", ") || "details"}. Your typed text is kept; review and send again.</p>}
       {message && <p role="alert">{message}</p>}
@@ -424,7 +435,7 @@ export function MaintenanceIssueDetail() {
       {issue.disposition && <p>Closed as {issue.disposition.kind}: {issue.disposition.reason}</p>}
       <InformationRequests issue={issue} act={act} />
       <section aria-label="Notes"><h2 className="font-semibold">Notes</h2>
-        <ul>{(issue.notes || []).map((n) => <li key={n.id}>{n.text} ({n.by?.name}{caps.can_work ? `, ${n.visibility === "reporter" ? "shared with reporter" : "internal"}` : ""})</li>)}</ul>
+        <ul>{(issue.notes || []).map((n) => <li key={n.id}>{n.text}{caps.can_work ? ` (${n.by?.name}, ${n.visibility === "reporter" ? "shared with reporter" : "internal"})` : ""}</li>)}</ul>
       </section>
       {caps.can_work && <WorkActions issue={issue} caps={caps} act={act} />}
       {caps.can_work && <Notices issue={issue} onChange={setIssue} />}
@@ -463,6 +474,28 @@ function TextAction({ label, field = "reason", onSend, required = true }) {
     <form onSubmit={async (e) => { e.preventDefault(); if (await onSend({ [field]: value })) setValue(""); }} className="inline-flex gap-1 items-end">
       <label>{label}<input value={value} onChange={(e) => setValue(e.target.value)} maxLength={2000} required={required} /></label>
       <button type="submit">{label}</button>
+    </form>
+  );
+}
+
+function AmendResolution({ resolution, act }) {
+  const [form, setForm] = useState({ work_performed: resolution.work_performed || "", resolution: resolution.resolution || "", reason: "" });
+  const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
+  const changed = form.work_performed !== resolution.work_performed || form.resolution !== resolution.resolution;
+  return (
+    <form aria-label="Amend resolution" className="space-y-1" onSubmit={async (e) => {
+      e.preventDefault();
+      const fields = { reason: form.reason };
+      if (form.work_performed !== resolution.work_performed) fields.work_performed = form.work_performed;
+      if (form.resolution !== resolution.resolution) fields.resolution = form.resolution;
+      if (await act("amend_resolution", fields)) setForm((f) => ({ ...f, reason: "" }));
+    }}>
+      <h3 className="font-semibold">Amend the resolution</h3>
+      <label className="block">Work performed<textarea value={form.work_performed} onChange={set("work_performed")} required maxLength={2000} /></label>
+      <label className="block">Resolution<textarea value={form.resolution} onChange={set("resolution")} required maxLength={2000} /></label>
+      <label className="block">Why it is being amended<input value={form.reason} onChange={set("reason")} required maxLength={1000} /></label>
+      <button type="submit" disabled={!changed}>Save amendment</button>
+      <p className="text-[12px]">The original resolution is kept in the record.</p>
     </form>
   );
 }
@@ -516,7 +549,7 @@ function WorkActions({ issue, caps, act }) {
       )}
       {open && <TextAction label="Reject" onSend={(f) => act("close", { ...f, disposition: "rejected" })} />}
       {!open && <TextAction label="Reopen" onSend={(f) => act("reopen", f)} />}
-      {issue.status === "resolved" && <TextAction label="Amend resolution" onSend={(f) => act("amend_resolution", f)} />}
+      {issue.status === "resolved" && issue.resolution && <AmendResolution resolution={issue.resolution} act={act} />}
       {caps.can_manage && !issue.service?.restricted && <TextAction label="Mark out of service" onSend={(f) => act("restrict", f)} />}
       {caps.can_manage && issue.service?.restricted && issue.status === "resolved" && (
         <TextAction label="Verify safe to use" field="evidence" onSend={(f) => act("verify_return_to_service", f)} />
