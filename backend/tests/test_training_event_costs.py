@@ -1,0 +1,206 @@
+"""FF-17-R006: separate cost estimates with their method; private adult budgets.
+
+Real app and MongoDB.
+"""
+from __future__ import annotations
+
+import pytest
+
+from core import training_events as te
+from core import training_event_costs as tc
+from core.auth import create_token
+
+BARN = "barn_tc"
+ROOT = "/api/training-events"
+ROLES = {"trainer_tc": "trainer", "adult_tc": "horse_owner", "guardian_tc": "parent", "teen_tc": "rider", "other_tc": "horse_owner"}
+
+
+def h(user="trainer_tc"):
+    return {"Authorization": f"Bearer {create_token(user, ROLES[user], BARN)}", "Content-Type": "application/json"}
+
+
+def ok(response, status=200):
+    assert response.status_code == status, response.text
+    return response.json()
+
+
+def code(response):
+    return response.json()["detail"]["code"]
+
+
+@pytest.fixture
+def on(monkeypatch):
+    monkeypatch.setenv("TRAINING_FEATURES", "events")
+
+
+@pytest.fixture
+def db(isolated_app_database):
+    d = isolated_app_database
+    d.barns.insert_one({"id": BARN, "name": "TC Barn", "status": "active"})
+    for uid, role in ROLES.items():
+        d.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": role, "barn_id": BARN,
+                            "email_verified": True, "account_status": "active", "role_status": "active"})
+    d.student_profiles.insert_one({"id": "sp_teen_tc", "barn_id": BARN, "minor_status": "minor_13_to_17", "linked_user_id": "teen_tc"})
+    d.guardian_links.insert_one({"id": "gl_tc", "barn_id": BARN, "student_profile_id": "sp_teen_tc", "guardian_user_id": "guardian_tc",
+                                 "status": "active", "authority_scopes": ["EVENT_SIGNUP"]})
+    d.riders.insert_many([
+        {"id": "r_adult", "barn_id": BARN, "full_name": "Ada", "minor_status": "adult", "account_user_id": "adult_tc"},
+        {"id": "r_teen", "barn_id": BARN, "full_name": "Tia", "student_profile_id": "sp_teen_tc"},
+        {"id": "r_other", "barn_id": BARN, "full_name": "Oz", "minor_status": "adult", "account_user_id": "other_tc"},
+        {"id": "r_curious", "barn_id": BARN, "full_name": "Cu", "minor_status": "adult"},
+    ])
+    d.horses.insert_many([{"id": f"h{n}", "barn_id": BARN, "name": f"Horse {n}"} for n in (1, 2, 3, 4)])
+    return d
+
+
+@pytest.fixture
+def event(client, db, on):
+    made = ok(client.post(ROOT, headers=h(), json={"request_id": "tc-event", "title": "Show", "divisions": [{"name": "A"}, {"name": "B"}]}))
+    opened = ok(client.post(f"{ROOT}/{made['id']}/status", headers=h(), json={"request_id": "tc-open", "version": made["version"], "status": "open"}))
+    db.guardian_workflow_consents.insert_one({"id": "gc_tc", "barn_id": BARN, "student_profile_id": "sp_teen_tc", "guardian_user_id": "guardian_tc",
+                                              "workflow": "event_signup", "scope_reference": f"training_event:{opened['id']}",
+                                              "policy_version": "event-signup-v1", "status": "granted",
+                                              "effective_at": "2026-01-01T00:00:00+00:00", "expires_at": None, "revoked_at": None})
+    for rid, rider, horse, div, intent in (("tc-e1", "r_adult", "h1", 0, "enter"), ("tc-e2", "r_adult", "h2", 1, "enter"),
+                                           ("tc-e3", "r_teen", "h3", 0, "enter"), ("tc-e4", "r_other", None, 0, "enter"),
+                                           ("tc-e5", "r_curious", "h4", 0, "interest")):
+        ok(client.post(f"{ROOT}/{opened['id']}/entries", headers=h(), json={
+            "request_id": f"{rid}-req", "intent": intent, "rider_id": rider, "horse_id": horse, "division_id": opened["divisions"][div]["id"]}))
+    return opened
+
+
+ITEMS = [{"kind": "coaching", "amount_cents": 15000, "basis": "per_rider"},
+         {"kind": "stalls", "label": "Stall per night", "amount_cents": 4500, "basis": "per_horse"},
+         {"kind": "hauling", "amount_cents": 30001, "basis": "shared"}]
+
+
+def estimate(client, event, user="trainer_tc"):
+    return ok(client.get(f"{ROOT}/{event['id']}/estimate", headers=h(user)))
+
+
+def set_items(client, event, rid="tc-items", items=ITEMS, version=None):
+    version = estimate(client, event)["version"] if version is None else version
+    return client.put(f"{ROOT}/{event['id']}/estimate", headers=h(), json={"request_id": rid, "version": version, "items": items})
+
+
+def budget(client, event, user, rid, **body):
+    version = estimate(client, event, user)["version"]
+    return client.put(f"{ROOT}/{event['id']}/budget", headers=h(user), json={"request_id": rid, "version": version, **body})
+
+
+def test_each_party_gets_separate_lines_with_the_method_shown(client, event):
+    view = ok(set_items(client, event))
+    assert view["label"].startswith("Estimate only") and view["version"] == 1
+    parties = view["parties"]
+    assert sorted(parties) == ["r_adult", "r_other", "r_teen"]  # interest holds no place and is not estimated
+    adult = {line["kind"]: line for line in parties["r_adult"]["lines"]}
+    assert adult["coaching"]["cents"] == 15000 and adult["coaching"]["method"] == "150.00 per rider"
+    stalls = [line for line in parties["r_adult"]["lines"] if line["kind"] == "stalls"]
+    assert [line["cents"] for line in stalls] == [4500, 4500] and stalls[0]["inputs"]["riders_sharing"] == 1
+    assert "stalls" not in {line["kind"] for line in parties["r_other"]["lines"]}  # no horse, no stall
+    shares = sorted(p_["cents"] for party in parties.values() for p_ in party["lines"] if p_["kind"] == "hauling")
+    assert shares == [10000, 10000, 10001] and sum(shares) == 30001
+    assert "remaining cent" in adult["hauling"]["method"] and adult["hauling"]["inputs"] == {"amount_cents": 30001, "parties": 3}
+    assert parties["r_adult"]["total_cents"] == 15000 + 9000 + adult["hauling"]["cents"]
+
+
+def test_adults_see_their_own_estimate_and_a_minors_own_login_sees_no_money(client, event):
+    ok(set_items(client, event))
+    adult = estimate(client, event, "adult_tc")
+    assert list(adult["parties"]) == ["r_adult"] and "items" not in adult and "shared_budgets" not in adult
+    guardian = estimate(client, event, "guardian_tc")
+    assert list(guardian["parties"]) == ["r_teen"]
+    teen = estimate(client, event, "teen_tc")
+    assert teen["parties"] == {} and teen["my_budgets"] == {} and "cents" not in str(teen)
+    other = estimate(client, event, "other_tc")
+    assert list(other["parties"]) == ["r_other"] and "r_adult" not in str(other)
+
+
+def test_a_budget_is_private_unless_the_adult_shares_it(client, db, event):
+    ok(budget(client, event, "adult_tc", "tc-b-1", rider_id="r_adult", max_cents=80000))
+    assert estimate(client, event)["shared_budgets"] == {}
+    assert estimate(client, event, "adult_tc")["my_budgets"]["r_adult"]["max_cents"] == 80000
+    assert "80000" not in str(estimate(client, event, "other_tc"))
+    ok(budget(client, event, "adult_tc", "tc-b-2", rider_id="r_adult", max_cents=80000, share_with_trainer=True))
+    assert estimate(client, event)["shared_budgets"] == {"r_adult": 80000}
+    ok(budget(client, event, "adult_tc", "tc-b-3", rider_id="r_adult", max_cents=None))
+    assert estimate(client, event)["shared_budgets"] == {} and estimate(client, event, "adult_tc")["my_budgets"] == {}
+
+
+@pytest.mark.parametrize("user,rider", [("teen_tc", "r_teen"), ("other_tc", "r_adult"), ("adult_tc", "r_teen"), ("trainer_tc", "r_adult")])
+def test_only_the_riders_adult_sets_their_budget(client, event, user, rider):
+    response = budget(client, event, user, f"tc-nb-{user}", rider_id=rider, max_cents=1000)
+    assert response.status_code == 404
+
+
+def test_the_guardian_sets_a_minors_budget(client, event):
+    ok(budget(client, event, "guardian_tc", "tc-gb-1", rider_id="r_teen", max_cents=50000, share_with_trainer=True))
+    assert estimate(client, event)["shared_budgets"] == {"r_teen": 50000}
+    assert estimate(client, event, "teen_tc")["my_budgets"] == {}
+
+
+@pytest.mark.parametrize("items", [[{"kind": "fuel", "amount_cents": 1, "basis": "shared"}], [{"kind": "coaching", "amount_cents": 1.5, "basis": "per_rider"}],
+                                   [{"kind": "coaching", "amount_cents": -1, "basis": "per_rider"}], [{"kind": "coaching", "amount_cents": 1, "basis": "per_trip"}],
+                                   [{"kind": "coaching", "amount_cents": True, "basis": "per_rider"}], "not a list"])
+def test_estimate_lines_are_validated(client, event, items):
+    assert set_items(client, event, rid="tc-bad", items=items).status_code == 422
+
+
+def test_estimates_are_versioned_and_idempotent(client, event):
+    first = ok(set_items(client, event, rid="tc-idem", version=0))
+    again = ok(set_items(client, event, rid="tc-idem", version=0))
+    assert first["version"] == again["version"] == 1
+    reused = set_items(client, event, rid="tc-idem", items=[], version=0)
+    assert reused.status_code == 409 and code(reused) == "request_id_reused"
+    stale = set_items(client, event, rid="tc-stale", items=[], version=0)
+    assert stale.status_code == 409 and code(stale) == "estimate_changed"
+
+
+def test_participants_cannot_set_lines_and_drafts_are_hidden(client, db, event):
+    response = client.put(f"{ROOT}/{event['id']}/estimate", headers=h("adult_tc"), json={"request_id": "tc-p", "version": 0, "items": []})
+    assert response.status_code == 403
+    db[te.EVENTS].update_one({"id": event["id"]}, {"$set": {"status": "draft"}})
+    assert client.get(f"{ROOT}/{event['id']}/estimate", headers=h("adult_tc")).status_code == 404
+
+
+def test_a_cancelled_event_takes_no_new_estimate(client, db, event):
+    db[te.EVENTS].update_one({"id": event["id"]}, {"$set": {"status": "cancelled"}})
+    refused = set_items(client, event)
+    assert refused.status_code == 409 and code(refused) == "event_cancelled"
+    assert db[tc.COSTS].count_documents({}) == 0
+
+
+
+def test_a_horse_ridden_by_two_riders_is_split_not_double_counted(client, db, event):
+    ok(client.post(f"{ROOT}/{event['id']}/entries", headers=h(), json={
+        "request_id": "tc-share-horse", "intent": "enter", "rider_id": "r_other", "horse_id": "h1", "division_id": event["divisions"][1]["id"]}))
+    view = ok(set_items(client, event, rid="tc-share-items", items=[{"kind": "stalls", "amount_cents": 4501, "basis": "per_horse"}]))
+    h1_lines = [line for party in view["parties"].values() for line in party["lines"] if line["inputs"].get("horse_id") == "h1"]
+    assert sorted(line["cents"] for line in h1_lines) == [2250, 2251] and sum(line["cents"] for line in h1_lines) == 4501
+    assert all("shared equally by 2 riders" in line["method"] for line in h1_lines)
+
+
+def test_the_estimate_version_moves_when_entries_change_the_figures(client, event):
+    ok(set_items(client, event))
+    before = estimate(client, event)
+    leaving = next(e for e in ok(client.get(f"{ROOT}/{event['id']}", headers=h()))["entries"] if e["rider_id"] == "r_other")
+    ok(client.post(f"{ROOT}/{event['id']}/entries/{leaving['id']}/withdraw", headers=h(),
+                   json={"request_id": "tc-leave", "version": leaving["version"], "reason": "Out"}))
+    after = estimate(client, event)
+    assert after["version"] == before["version"] and after["estimate_version"] != before["estimate_version"]
+    assert after["parties"]["r_adult"]["total_cents"] != before["parties"]["r_adult"]["total_cents"]
+
+
+def test_a_budget_update_must_say_the_amount(client, event):
+    ok(budget(client, event, "adult_tc", "tc-amt-1", rider_id="r_adult", max_cents=70000, share_with_trainer=True))
+    refused = budget(client, event, "adult_tc", "tc-amt-2", rider_id="r_adult", share_with_trainer=False)
+    assert refused.status_code == 422
+    assert estimate(client, event)["shared_budgets"] == {"r_adult": 70000}
+    ok(budget(client, event, "adult_tc", "tc-amt-3", rider_id="r_adult", max_cents=70000, share_with_trainer=False))
+    assert estimate(client, event)["shared_budgets"] == {} and estimate(client, event, "adult_tc")["my_budgets"]["r_adult"]["max_cents"] == 70000
+    assert "set_by_user_id" not in str(estimate(client, event, "adult_tc"))
+
+
+def test_no_parties_means_no_estimate_lines(client, db, event):
+    db[te.ENTRIES].update_many({"event_id": event["id"]}, {"$set": {"state": "interested"}})
+    assert ok(set_items(client, event, rid="tc-none"))["parties"] == {}
