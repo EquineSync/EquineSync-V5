@@ -28,10 +28,10 @@ beforeEach(() => {
 });
 
 test("a preflight refusal for a newer version keeps the input and applies nothing", async () => {
-  api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "editor_command_rejected", message: "Review the current requirements before trying again." } } } });
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "editor_command_rejected", message: "The source changed. Keep your private input and review the current record before submitting." } } } });
   render(<Harness />);
   fireEvent.click(screen.getByText("Submit"));
-  await waitFor(() => expect(screen.getByTestId("error")).toHaveTextContent(/Review the current requirements/));
+  await waitFor(() => expect(screen.getByTestId("error")).toHaveTextContent(/The source changed/));
   expect(screen.getByText("clear")).toBeInTheDocument();
   expect(screen.getByTestId("raw")).toHaveTextContent("my unfinished edit");
   expect(api.post.mock.calls[0][1]).toMatchObject({ base_version: "v1" });
@@ -43,10 +43,11 @@ test("a preflight refusal for a newer version keeps the input and applies nothin
 
 test("a conflict caught during execution is read back by its receipt and never re-posted", async () => {
   api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "care_source_conflict", message: "The record changed before this action could be applied. Check its saved action." } } } });
-  api.get.mockResolvedValue({ data: { state: "pending" } });
+  api.get.mockImplementation(async () => ({ data: { state: "pending", request_id: api.post.mock.calls[0][1].request_id, adapter: "care_editor_profile", action: "save" } }));
   render(<Harness />);
   fireEvent.click(screen.getByText("Submit"));
-  await screen.findByText("pending");
+  await waitFor(() => expect(screen.getByTestId("error")).toHaveTextContent(/record changed before this action/));
+  expect(screen.getByText("pending")).toBeInTheDocument();
   const id = api.post.mock.calls[0][1].request_id;
   fireEvent.click(screen.getByText("Submit"));
   await waitFor(() => expect(api.get).toHaveBeenCalledWith(`/editor-commands/care_editor_profile/save/${id}`, expect.anything()));

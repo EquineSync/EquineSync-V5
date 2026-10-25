@@ -19,6 +19,11 @@ from test_turnout_truth import fixture, run
 pytestmark = pytest.mark.requires_mongo
 
 
+async def _feed_task_doc(task_id):
+    return {"id": task_id, "tenant_id": "default", "barn_id": "barn", "title": task_id, "category": "feeding",
+            "status": "scheduled", "linked_horse_ids": ["horse"], "scheduled_at": "2026-10-25T07:00:00+00:00"}
+
+
 async def _feed_task(db):
     task = {"id": "feed", "tenant_id": "default", "barn_id": "barn", "title": "Morning feed", "category": "feeding",
             "status": "scheduled", "linked_horse_ids": ["horse"], "scheduled_at": "2026-10-25T07:00:00+00:00"}
@@ -26,7 +31,7 @@ async def _feed_task(db):
     return task
 
 
-@pytest.mark.parametrize("tamper", ["sha256", "document_url", "draft"])
+@pytest.mark.parametrize("tamper", ["sha256", "document_url", "draft", "other_task"])
 def test_a_changed_evidence_reference_is_refused_before_any_completion(_require_mongo, tamper):
     async def check(db):
         user, _, app = await fixture(db)
@@ -36,14 +41,17 @@ def test_a_changed_evidence_reference_is_refused_before_any_completion(_require_
             refs[0]["metadata"]["sha256"] = "0" * 64
         elif tamper == "document_url":
             refs[0]["document_url"] = refs[0]["document_url"].replace("/feed", "/other")
-        else:
+        elif tamper == "draft":
             refs[0]["private_draft_id"] = uuid4().hex
+        else:  # a real reference prepared for another task by the same person
+            await db.tasks.insert_one(await _feed_task_doc("water"))
+            refs, _ = await private_evidence(db, user, "water")
         body = {"client_completion_id": f"evidence-{tamper}", "evidence_attachments": refs}
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             result = await client.post("/api/tasks/feed/complete", json=body)
-        assert result.status_code in (403, 404, 409), result.text
-        if tamper != "draft":
-            assert result.json()["detail"]["code"] == "attachment_reference_changed"
+        expected = {"draft": (404, "recovery_not_found"), "other_task": (403, "attachment_target_denied")}.get(
+            tamper, (409, "attachment_reference_changed"))
+        assert (result.status_code, result.json()["detail"]["code"]) == expected, result.text
         assert await db.task_completions.count_documents({}) == 0
         assert await db.task_evidence.count_documents({}) == 0
         assert (await db.tasks.find_one({"id": "feed"}))["status"] == "scheduled"
@@ -69,4 +77,16 @@ def test_unfinished_file_bytes_cannot_be_attached(_require_mongo):
             await files.prepare_reference(db, user, opened["draft_id"], identity, "task_evidence", "feed")
         assert getattr(refused.value, "status_code", None) == 409
         assert refused.value.detail["code"] == "attachment_incomplete"
+    run(check)
+
+
+def test_untampered_evidence_completes_the_plain_task(_require_mongo):
+    async def check(db):
+        user, _, app = await fixture(db)
+        await _feed_task(db)
+        refs, _ = await private_evidence(db, user, "feed")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            result = await client.post("/api/tasks/feed/complete", json={"client_completion_id": "evidence-ok", "evidence_attachments": refs})
+        assert result.status_code == 200, result.text
+        assert await db.task_completions.count_documents({}) == 1
     run(check)

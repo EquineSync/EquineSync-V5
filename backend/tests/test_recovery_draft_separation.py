@@ -1,7 +1,8 @@
 """FF-39-R013: drafts are separate by author, barn, subject and record.
 
-The same author editing two horses, or two records of one horse, gets two
-drafts; saving one never fills the other; reopening returns the same draft.
+The same author editing two horses gets two drafts; saving one never fills
+the other; reopening returns the same draft. (Separate check types of one
+horse are covered by test_input_recovery's daily-check test.)
 Another author in the same barn, or the same author in another barn, sees
 none of them. In-process with the recovery router's fake store.
 """
@@ -30,7 +31,7 @@ def test_same_author_gets_one_draft_per_subject_and_saving_one_never_fills_anoth
     again_a = open_draft(c, "care_daily_check", subject_id="horse-a", source_version="check_type:feed")
     assert again_a["draft_id"] == a["draft_id"] and again_a["snapshot"] is not None
     # A ciphertext made for one subject's binding cannot be written to another.
-    assert put(c, b, encrypted(b, {"check_type": "feed"}, binding=a["binding"])).status_code in (409, 422)
+    assert put(c, b, encrypted(b, {"check_type": "feed"}, binding=a["binding"])).status_code == 422
 
 
 def test_another_author_or_barn_never_opens_or_reads_the_first_authors_draft():
@@ -40,6 +41,7 @@ def test_another_author_or_barn_never_opens_or_reads_the_first_authors_draft():
     other, _, _ = client(db=db, user={**GROOM, "id": "groom-2"})
     theirs = open_draft(other, "care_daily_check", subject_id="horse-a", source_version="check_type:feed")
     assert theirs["draft_id"] != mine["draft_id"] and theirs.get("snapshot") is None
-    assert other.get(f'/api/recovery-drafts/{mine["draft_id"]}').status_code in (403, 404)
-    elsewhere, _, _ = client(db=db, user={**GROOM, "barn_id": "barn-2"})
-    assert elsewhere.get(f'/api/recovery-drafts/{mine["draft_id"]}').status_code in (403, 404)
+    assert c.get(f'/api/recovery-drafts/{mine["draft_id"]}').status_code == 200      # the owner still reads it
+    for outsider in (other, client(db=db, user={**GROOM, "barn_id": "barn-2"})[0]):
+        refused = outsider.get(f'/api/recovery-drafts/{mine["draft_id"]}')
+        assert refused.status_code == 404 and refused.json()["detail"]["code"] == "recovery_not_found", refused.text

@@ -14,6 +14,8 @@ import TaskCard from "./TaskCard";
 
 const task = { id: "groom-task", category: "grooming", title: "Groom", status: "due", scheduled_at: "2026-10-25T12:00:00Z", linked_horse_ids: [] };
 
+beforeEach(() => { jest.clearAllMocks(); mockFiles.preserve.mockReset(); mockFiles.reference.mockReset(); });
+
 test("an evidence file that cannot be referenced blocks submission and keeps the evidence", async () => {
   mockFiles.preserve.mockResolvedValue({ attachment_id: "file-1", name: "hoof.jpg" });
   mockFiles.reference.mockRejectedValue(new Error("Preserve all private file bytes before attaching them."));
