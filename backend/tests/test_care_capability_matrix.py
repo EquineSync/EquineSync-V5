@@ -25,7 +25,9 @@ from routes.care_capabilities import build_router  # noqa: E402
 
 CARE_MODULES = {"routes.care", "routes.horse_ledger", "routes.horse_feed", "task_engine",
                 "routes.care_lifecycle", "routes.community_help", "routes.owner_updates",
-                "routes.provider_care_reminders", "routes.sync_conflicts", "routes.ai_care_checklists"}
+                "routes.provider_care_reminders", "routes.sync_conflicts", "routes.ai_care_checklists",
+                # Switched lanes: their writers count whenever they are mounted.
+                "routes.care_preparations", "routes.care_help", "routes.specialist_incidents"}
 CARE_OPERATION_PREFIXES = ("/api/incidents", "/api/safety-stops", "/api/lessons/{lesson_id}/safety-stop",
                            "/api/service-requests")
 # Every editor-command adapter is either Care (its routes are matrix rows) or
@@ -104,7 +106,7 @@ def test_every_care_writer_is_classified_once(mounted):
     assert not unclassified, f"New Care writer(s) must be added to care_capability_matrix: {unclassified}"
     seen = {}
     for row in matrix.ACTIONS:
-        for route in row.routes:
+        for route in row.routes + row.switched_routes:
             assert route not in seen, f"{route} is in both {seen[route]} and {row.id}"
             seen[route] = row.id
 
@@ -150,6 +152,15 @@ def test_a_switched_lane_names_exactly_its_routers_routes(row_id):
     assert set(row.switched_routes) <= set(matrix.classified_routes(on))
     view = {r["id"]: r for r in matrix.operator_view(env=on)["actions"]}
     assert view[row_id]["state"] == "current" and "reason" not in view[row_id]
+    assert view[row_id]["note"] == row.on_note and row.on_note  # what still limits it
+
+
+def test_the_operator_view_reads_the_live_environment(monkeypatch):
+    monkeypatch.setenv("CARE_NEED_HELP_ENABLED", "true")
+    rows = {row["id"]: row for row in _client(MANAGER).get("/api/care/capability-matrix").json()["actions"]}
+    assert rows["staff_need_help"]["state"] == "current"
+    assert "barn manager turns it on" in rows["staff_need_help"]["note"]
+    assert rows["record_preparation"]["state"] == "held"
 
 
 def test_named_switched_writers_exist_in_source():

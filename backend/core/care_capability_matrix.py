@@ -56,6 +56,8 @@ class Action:
     switched_routes: Tuple[Tuple[str, str], ...] = ()
     switched_authority: str = ""
     switched_writers: Tuple[str, ...] = ()
+    # Shown with a switched lane while it is on: what still limits it.
+    on_note: str = ""
 
 
 PREREQUISITES: Dict[str, Prerequisite] = {p.id: p for p in (
@@ -204,8 +206,9 @@ ACTIONS: Tuple[Action, ...] = (
                   "task outcomes keep working.",
            prerequisites=("environment_switch",), switch="core.care_preparations",
            switched_routes=_r("POST /api/care-preparations", "GET /api/horses/{horse_id}/care-preparations"),
-           switched_authority="barn_scope.require_barn_staff, no provider writes; medication preparation held",
-           switched_writers=("care_preparations",)),
+           switched_authority="barn_scope.require_barn_staff, providers refused; medication preparation held",
+           switched_writers=("care_preparations",),
+           on_note="Medication preparation stays held. A preparation never counts as feeding."),
     Action("staff_need_help", "FF-09", ("FF-09-R006",),
            "Ask for help with a care task, or record a direct contact", HELD,
            reason="Off here. Record the exception on the task and contact your manager directly. Where it is "
@@ -215,9 +218,11 @@ ACTIONS: Tuple[Action, ...] = (
                               "POST /api/care-help/requests", "GET /api/care-help/requests",
                               "POST /api/care-help/requests/{request_id}/acknowledge",
                               "POST /api/care-help/contacts"),
-           switched_authority="settings: require_barn_management (read: barn lead); requests and contacts: "
-                              "barn staff; acknowledge: a named recipient only",
-           switched_writers=("care_help_settings", "care_help_requests", "care_direct_contacts", "notifications")),
+           switched_authority="settings: barn management saves, barn leads read; requests: barn staff create, "
+                              "barn leads list; contacts: barn staff; acknowledge: a named recipient only; "
+                              "providers refused",
+           switched_writers=("care_help_settings", "care_help_requests", "care_direct_contacts", "notifications"),
+           on_note="Each barn keeps Need help off until a barn manager turns it on and names its recipients."),
     Action("legacy_detailed_checklists", "FF-09", ("FF-09-R011",),
            "Use the legacy detailed barn checklists", HELD,
            reason="Held. These checklist details come from an older design that the adopted Care design does "
@@ -364,8 +369,10 @@ ACTIONS: Tuple[Action, ...] = (
                               "POST /api/specialist-incidents/{report_id}/planned-moves",
                               "POST /api/specialist-incidents/{report_id}/handoff"),
            switched_authority="require_capability('incident:evidence') to report, observe and record moves; "
-                              "'incident:resolve' for instructions, planned moves and handoffs",
-           switched_writers=("specialist_incident_reports",)),
+                              "'incident:resolve' for instructions, planned moves and handoffs; providers refused",
+           switched_writers=("specialist_incident_reports",),
+           on_note="Turned on here for testing. The G9 stage decision and a named qualified incident policy are "
+                   "still not recorded; nothing here is a clearance or a filing."),
 )
 
 _BY_ID = {a.id: a for a in ACTIONS}
@@ -401,6 +408,8 @@ def operator_view(family: Optional[str] = None, env: Optional[Mapping[str, str]]
         live = state(row, env)
         item: Dict[str, object] = {"id": row.id, "family": row.family, "requirements": list(row.requirements),
                                    "label": row.label, "state": live}
+        if live == CURRENT and row.on_note:
+            item["note"] = row.on_note
         if live == HELD:
             item["reason"] = row.reason
             item["prerequisites"] = [{"id": p, "label": PREREQUISITES[p].label, "owner": PREREQUISITES[p].owner}
