@@ -1,6 +1,7 @@
 import AiExtractionFailure, { extractionFailureMessage } from "../components/AiExtractionFailure";
 import InventorySourceObservation from "../components/InventorySourceObservation";
-import { hasCurrentQuantity, inventoryReviewFields, isObservedInventorySource } from "../lib/aiInventoryReview";
+import { hasCurrentQuantity, inventoryReviewFields, isObservedInventorySource, inventoryReviewEntries,
+  savedInventoryRow, partName, MERGED_PREFIX, SPLIT_PREFIX } from "../lib/aiInventoryReview";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, ClipboardCheck, Edit3, FileSearch, FileUp, PackageCheck, RefreshCw, ShieldCheck, Sparkles, XCircle } from "lucide-react";
 import { toast } from "sonner";
@@ -406,7 +407,6 @@ const candidateFieldValue = (candidate, field, fallback = "Needs review") => {
 // Notes and recovery controls belong to the exact suggestions being reviewed.
 // A new output version must not inherit the previous version's private input.
 const reviewKeyFor = (job) => `${job.id}:${job.output_version}`;
-const candidateKeyFor = (job, index) => `${job.id}:${job.output_version}:${index}`;
 
 const saveCandidateKeyFor = (job, lane, index) => `${job.id}:${job.output_version}:${lane}:${index}`;
 
@@ -764,11 +764,11 @@ function AiWorkspace({ recoveryUser }) {
 
   const buildOfficialSaveItems = (job, lane) => {
     if (lane === "inventory_supply") {
-      return inventoryCandidatesFor(job).map((candidate, index) => {
-        const disposition = candidateDisposition[candidateKeyFor(job, index)];
-        const edits = candidateEdits[candidateKeyFor(job, index)] || {};
-        const display = inventoryReviewFields(job.source_type, candidate, edits, retainedProposalOnly(job));
-        if (disposition === "rejected" || disposition === "duplicate") return null;
+      return inventoryRowsFor(job).map((row) => {
+        const disposition = candidateDisposition[row.key];
+        const edits = candidateEdits[row.key] || {};
+        const display = inventoryReviewFields(job.source_type, row.candidate, edits, retainedProposalOnly(job));
+        if (!savedInventoryRow(row, disposition)) return null;
         return {
           name: candidateFieldValue(display, "item_name", ""),
           category: candidateFieldValue(display, "category", "uncategorized"),
@@ -807,14 +807,30 @@ function AiWorkspace({ recoveryUser }) {
       return;
     }
     if (!pendingSaves.current[job.id] && lane === "inventory_supply" && isObservedInventorySource(job.source_type)
-      && inventoryCandidatesFor(job).some((candidate, index) => {
-        const key = candidateKeyFor(job, index);
-        if (["rejected", "duplicate"].includes(candidateDisposition[key])) return false;
-        const fields = inventoryReviewFields(job.source_type, candidate, candidateEdits[key]);
+      && inventoryRowsFor(job).some((row) => {
+        const key = row.key;
+        if (!savedInventoryRow(row, candidateDisposition[key])) return false;
+        const fields = inventoryReviewFields(job.source_type, row.candidate, candidateEdits[key]);
         return hasCurrentQuantity(fields.quantity) && !quantityAcknowledged[key];
       })) {
       toast.error("Verify each entered current quantity before confirming. Leave unknown stock blank.");
       return;
+    }
+    if (!pendingSaves.current[job.id] && lane === "inventory_supply") {
+      // Split parts saved under one name would be skipped as duplicates of each other.
+      const seen = new Set();
+      const clash = inventoryRowsFor(job).filter((row) => row.splitPart && savedInventoryRow(row, candidateDisposition[row.key]))
+        .some((row) => {
+          const fields = inventoryReviewFields(job.source_type, row.candidate, candidateEdits[row.key]);
+          const name = `${row.sourceIndex}|${String(fields.item_name || "").trim().toLowerCase()}|${fields.category || ""}|${fields.storage_location || ""}`;
+          if (seen.has(name)) return true;
+          seen.add(name);
+          return false;
+        });
+      if (clash) {
+        toast.error("Give each split part its own name before saving, or they will be saved as one item.");
+        return;
+      }
     }
     const payload = pendingSaves.current[job.id] || {
       lane,
@@ -895,10 +911,14 @@ function AiWorkspace({ recoveryUser }) {
     }
   };
 
-  const updateCandidateEdit = (job, index, field, value) => {
+  // Review rows: one per candidate, or per part of a split one (FF-05-R006).
+  const inventoryRowsFor = (job) => inventoryReviewEntries(inventoryCandidatesFor(job),
+    (suffix) => candidateDisposition[`${job.id}:${job.output_version}:${suffix}`])
+    .map((row) => ({ ...row, key: `${job.id}:${job.output_version}:${row.suffix}` }));
+
+  const updateCandidateEdit = (job, key, field, value) => {
     if (pendingSaves.current[job.id]) return;
     if (officialSaveConfirm?.jobId === job.id) cancelOfficialSaveConfirm();
-    const key = candidateKeyFor(job, index);
     setCandidateDisposition((current) => {
       if (current[key] !== "locally_reviewed") return current;
       const next = { ...current };
@@ -914,14 +934,58 @@ function AiWorkspace({ recoveryUser }) {
     }));
   };
 
-  const markCandidateDisposition = (job, index, disposition) => {
+  const markCandidateDisposition = (job, key, disposition) => {
     if (pendingSaves.current[job.id]) return;
     if (officialSaveConfirm?.jobId === job.id) cancelOfficialSaveConfirm();
-    const key = candidateKeyFor(job, index);
     setCandidateDisposition((current) => ({
       ...current,
       [key]: disposition,
     }));
+  };
+
+  // Split a candidate into two parts that start from what was already edited
+  // on it, each with its own name and an unknown count. A candidate that
+  // others were merged into must have those merges undone first.
+  const splitCandidate = (job, row) => {
+    if (pendingSaves.current[job.id]) return;
+    if (officialSaveConfirm?.jobId === job.id) cancelOfficialSaveConfirm();
+    const parent = candidateEdits[row.key] || {};
+    const name = parent.item_name || row.candidate.item_name || row.candidate.name;
+    setCandidateEdits((current) => ({
+      ...current,
+      [`${row.key}.1`]: { ...parent, item_name: partName(name, 1), quantity: "" },
+      [`${row.key}.2`]: { ...parent, item_name: partName(name, 2), quantity: "" },
+    }));
+    setCandidateDisposition((current) => ({ ...current, [row.key]: `${SPLIT_PREFIX}2` }));
+  };
+
+  // Undo a split: the parts' own edits and decisions go with them.
+  const undoSplit = (job, row) => {
+    if (pendingSaves.current[job.id]) return;
+    if (officialSaveConfirm?.jobId === job.id) cancelOfficialSaveConfirm();
+    const prefix = `${job.id}:${job.output_version}:`;
+    const parentKey = `${prefix}${row.sourceIndex}`;
+    const partPrefix = `${parentKey}.`;
+    const keep = (entries) => Object.fromEntries(Object.entries(entries).filter(([key]) => !key.startsWith(partPrefix)));
+    setCandidateEdits((current) => keep(current));
+    setQuantityAcknowledged((current) => keep(current));
+    setCandidateDisposition((current) => {
+      const next = keep(current);
+      delete next[parentKey];
+      // Anything merged into a part that no longer exists is unmerged.
+      return Object.fromEntries(Object.entries(next).filter(([, value]) =>
+        !(typeof value === "string" && value.startsWith(`${MERGED_PREFIX}${row.sourceIndex}.`))));
+    });
+  };
+
+  const clearDisposition = (job, key) => {
+    if (pendingSaves.current[job.id]) return;
+    if (officialSaveConfirm?.jobId === job.id) cancelOfficialSaveConfirm();
+    setCandidateDisposition((current) => {
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
   };
 
   const retainedProposalOnly = (job) => job.review_status !== "pending_review" || Boolean(job.save_reconciliation);
@@ -1499,11 +1563,26 @@ function AiWorkspace({ recoveryUser }) {
                     </StatusPill>
                   </div>
                   <div className="space-y-3">
-                    {inventoryCandidatesFor(job).map((candidate, index) => {
-                      const editKey = candidateKeyFor(job, index);
+                    {inventoryRowsFor(job).map((row, index, rows) => {
+                      const { candidate } = row;
+                      const editKey = row.key;
                       const edits = candidateEdits[editKey] || {};
                       const disposition = candidateDisposition[editKey] || "needs_review";
                       const display = inventoryReviewFields(job.source_type, candidate, edits, retainedProposalOnly(job));
+                      if (row.mergedInto) {
+                        const target = rows.find((other) => other.suffix === row.mergedInto);
+                        return (
+                          <div key={editKey} className="rounded-lg border border-equine-cloud bg-white/60 p-3 text-[12.5px] text-equine-inkMuted"
+                            data-testid={`ai-draft-inventory-candidate-${job.id}-${index}`}>
+                            <span data-testid={`ai-draft-inventory-merged-${job.id}-${index}`}>
+                              {candidateFieldValue(display, "item_name", "Unnamed candidate")} is merged into {candidateFieldValue(target?.candidate || {}, "item_name", "another candidate")} as the same item.
+                            </span>{" "}
+                            <button type="button" className="underline" disabled={reviewLocked(job)}
+                              data-testid={`ai-draft-inventory-unmerge-${job.id}-${index}`}
+                              onClick={() => clearDisposition(job, editKey)}>Undo merge</button>
+                          </div>
+                        );
+                      }
                       return (
                         <div
                           key={editKey}
@@ -1548,7 +1627,7 @@ function AiWorkspace({ recoveryUser }) {
                                   disabled={reviewLocked(job)}
                                   onChange={(event) => {
                                     if (field === "quantity") setQuantityAcknowledged((old) => ({ ...old, [editKey]: false }));
-                                    updateCandidateEdit(job, index, field, event.target.value);
+                                    updateCandidateEdit(job, editKey, field, event.target.value);
                                   }}
                                   value={candidateFieldValue(display, field, "")}
                                 />
@@ -1575,7 +1654,7 @@ function AiWorkspace({ recoveryUser }) {
                               className="btn-secondary inline-flex items-center gap-1.5 !py-1.5 !px-3 text-[12.5px]"
                               data-testid={`ai-draft-inventory-mark-reviewed-${job.id}-${index}`}
                               disabled={reviewLocked(job)}
-                              onClick={() => markCandidateDisposition(job, index, "locally_reviewed")}
+                              onClick={() => markCandidateDisposition(job, editKey, "locally_reviewed")}
                               type="button"
                             >
                               <CheckCircle2 className="w-3.5 h-3.5" /> Mark reviewed
@@ -1584,7 +1663,7 @@ function AiWorkspace({ recoveryUser }) {
                               className="btn-secondary inline-flex items-center gap-1.5 !py-1.5 !px-3 text-[12.5px]"
                               data-testid={`ai-draft-inventory-mark-duplicate-${job.id}-${index}`}
                               disabled={reviewLocked(job)}
-                              onClick={() => markCandidateDisposition(job, index, "duplicate")}
+                              onClick={() => markCandidateDisposition(job, editKey, "duplicate")}
                               type="button"
                             >
                               <Edit3 className="w-3.5 h-3.5" /> Mark duplicate
@@ -1593,11 +1672,53 @@ function AiWorkspace({ recoveryUser }) {
                               className="btn-secondary inline-flex items-center gap-1.5 !py-1.5 !px-3 text-[12.5px]"
                               data-testid={`ai-draft-inventory-mark-rejected-${job.id}-${index}`}
                               disabled={reviewLocked(job)}
-                              onClick={() => markCandidateDisposition(job, index, "rejected")}
+                              onClick={() => markCandidateDisposition(job, editKey, "rejected")}
                               type="button"
                             >
                               <XCircle className="w-3.5 h-3.5" /> Reject candidate
                             </button>
+                            {job.source_type === "photo_inventory" && !row.splitPart && !row.mergedFrom.length && (
+                              <button
+                                className="btn-secondary inline-flex items-center gap-1.5 !py-1.5 !px-3 text-[12.5px]"
+                                data-testid={`ai-draft-inventory-split-${job.id}-${index}`}
+                                disabled={reviewLocked(job)}
+                                onClick={() => splitCandidate(job, row)}
+                                type="button"
+                              >
+                                Split into two items
+                              </button>
+                            )}
+                            {row.splitPart && row.splitPart.part === 1 && (
+                              <button
+                                className="btn-secondary inline-flex items-center gap-1.5 !py-1.5 !px-3 text-[12.5px]"
+                                data-testid={`ai-draft-inventory-unsplit-${job.id}-${index}`}
+                                disabled={reviewLocked(job)}
+                                onClick={() => undoSplit(job, row)}
+                                type="button"
+                              >
+                                Undo split
+                              </button>
+                            )}
+                            {job.source_type === "photo_inventory" && !row.mergedFrom.length
+                              && rows.some((other) => other.suffix !== row.suffix && !other.mergedInto
+                                && !["rejected", "duplicate"].includes(candidateDisposition[other.key])) && (
+                              <select
+                                className="rounded-lg border border-equine-cloud bg-white px-2 py-1.5 text-[12.5px] text-equine-ink"
+                                aria-label={`Merge ${candidateFieldValue(display, "item_name", "this candidate")} into another candidate`}
+                                data-testid={`ai-draft-inventory-merge-${job.id}-${index}`}
+                                disabled={reviewLocked(job)}
+                                value=""
+                                onChange={(event) => event.target.value && markCandidateDisposition(job, editKey, `${MERGED_PREFIX}${event.target.value}`)}
+                              >
+                                <option value="">Same item as…</option>
+                                {rows.map((other, position) => ({ other, position })).filter(({ other }) => other.suffix !== row.suffix
+                                  && !other.mergedInto && !["rejected", "duplicate"].includes(candidateDisposition[other.key])).map(({ other, position }) => (
+                                  <option key={other.suffix} value={other.suffix}>
+                                    {`${position + 1}. ${candidateFieldValue(inventoryReviewFields(job.source_type, other.candidate, candidateEdits[other.key] || {}, retainedProposalOnly(job)), "item_name", "Unnamed candidate")}`}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
                           </div>
                         </div>
                       );
