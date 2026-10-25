@@ -24,9 +24,9 @@ from routes.care_notice_configuration import build_router  # noqa: E402
 from tests.test_community_help import BARN, GROOM, MANAGER, OWNER, TRAINER, _DB  # noqa: E402
 
 
-def _db(*, managers=True, facility_on=False, trainer_on=False, quiet=False):
+def _db(*, managers=1, facility_on=False, trainer_on=False, quiet=False, open_alerts=0):
     db = _DB()
-    users = [dict(GROOM), dict(TRAINER)] + ([dict(MANAGER)] if managers else [])
+    users = [dict(GROOM), dict(TRAINER)] + [dict(MANAGER, id=f"manager-{i}") for i in range(int(managers))]
     db.seed("users", users)
     settings = []
     if facility_on:
@@ -35,6 +35,7 @@ def _db(*, managers=True, facility_on=False, trainer_on=False, quiet=False):
         settings.append({"id": "s2", "barn_id": BARN, "scope": "trainer", "trainer_user_id": TRAINER["id"],
                          "enabled": True})
     db.seed("community_help_settings", settings)
+    db.seed("community_help_alerts", [{"id": f"a{i}", "barn_id": BARN, "status": "open"} for i in range(open_alerts)])
     barn = {"id": BARN, "timezone": "America/Chicago"}
     if quiet:
         barn.update({"quiet_hours_enabled": True, "quiet_hours_start": "21:00", "quiet_hours_end": "06:30"})
@@ -61,7 +62,7 @@ def test_every_row_names_trigger_recipient_channel_enabled_and_kind():
             assert isinstance(row[field], str) and row[field]
         assert isinstance(row["enabled"], bool) and "sms" not in row["channels"]
     kinds = {row["kind"] for row in result["triggers"]}
-    assert kinds == {"due_reminder", "help_request", "required_escalation"}
+    assert kinds == {"due_reminder", "help_request", "required_escalation", "status_notice"}
 
 
 def test_need_help_is_off_and_no_due_reminder_is_invented():
@@ -78,23 +79,45 @@ def test_community_help_rows_follow_the_barn_and_trainer_switches():
     rows = _rows(_config(_db(trainer_on=True)))
     assert rows["community_help_alert"]["enabled"] is True and rows["community_help_escalation"]["enabled"] is True
     off = _rows(_config(_db(facility_on=True), {"DISABLE_COMMUNITY_HELP_ESCALATION": "1"}))
-    assert off["community_help_escalation"]["controlled_by"].endswith("Automatic escalation is off here")
+    assert off["community_help_escalation"]["automatic"] is False
+    assert off["community_help_escalation"]["missing_configuration"] == [
+        "Automatic run is off here; only a manual run notifies"]
+
+
+def test_open_alerts_still_escalate_after_the_program_is_switched_off():
+    rows = _rows(_config(_db(open_alerts=2)))
+    assert rows["community_help_alert"]["enabled"] is False
+    assert rows["community_help_escalation"]["enabled"] is True
+    assert _rows(_config(_db()))["community_help_escalation"]["enabled"] is False
 
 
 def test_environment_switches_are_reported_truthfully():
     rows = _rows(_config(_db(), {"DISABLE_CARE_REMINDERS": "true", "DISABLE_TASK_MATERIALIZER": "yes"}))
     assert rows["provider_care_reminder"]["enabled"] is False
-    assert "only the manual sweep runs" in rows["missed_care"]["controlled_by"]
-    assert _rows(_config(_db()))["provider_care_reminder"]["enabled"] is True
+    assert rows["missed_care"]["enabled"] is True and rows["missed_care"]["automatic"] is False
+    assert rows["missed_care"]["missing_configuration"] == ["Automatic run is off here; only a manual run notifies"]
+    live = _rows(_config(_db()))
+    assert live["provider_care_reminder"]["enabled"] is True and live["missed_care"]["automatic"] is True
+    assert _rows(_config(_db(), {"DISABLE_NOTIFICATIONS": "true"}))["task_status_notices"]["enabled"] is False
+    # Read exactly as core/lifespan.py reads it: a padded value is not "true".
+    assert _rows(_config(_db(), {"DISABLE_TASK_MATERIALIZER": " true"}))["missed_care"]["automatic"] is True
 
 
 def test_missing_manager_is_shown_not_assumed_delivered():
-    rows = _rows(_config(_db(managers=False, facility_on=True)))
-    for trigger in ("missed_care", "incident_escalation", "community_help_alert", "community_help_escalation"):
+    rows = _rows(_config(_db(managers=0, facility_on=True)))
+    for trigger in ("missed_care", "incident_escalation", "community_help_escalation"):
         assert rows[trigger]["missing_configuration"] == ["No barn admin or manager exists to receive it"]
-    assert _rows(_config(_db()))["missed_care"]["missing_configuration"] == []
+    assert rows["community_help_alert"]["missing_configuration"] == [
+        "No barn admin or manager: alerts for a horse without an assigned trainer reach nobody"]
+    assert _rows(_config(_db(managers=2)))["missed_care"]["missing_configuration"] == []
     # An alert lane that is off is not reported as missing a recipient.
-    assert _rows(_config(_db(managers=False)))["community_help_alert"]["missing_configuration"] == []
+    assert _rows(_config(_db(managers=0)))["community_help_alert"]["missing_configuration"] == []
+
+
+def test_a_sole_manager_who_escalates_tells_nobody_and_the_row_says_so():
+    assert _rows(_config(_db(managers=1)))["incident_escalation"]["missing_configuration"] == [
+        "Only one barn admin or manager: if they escalate, nobody else is told"]
+    assert _rows(_config(_db(managers=2)))["incident_escalation"]["missing_configuration"] == []
 
 
 def test_quiet_hours_are_stated_as_they_apply():
@@ -102,6 +125,15 @@ def test_quiet_hours_are_stated_as_they_apply():
     assert result["quiet_hours"]["enabled"] is True and result["quiet_hours"]["start"] == "21:00"
     assert "inbox is never held" in result["quiet_hours"]["applies_to"]
     assert _config(_db())["quiet_hours"]["enabled"] is False
+    # Switched on with an empty window, nothing is held, so it is not reported as on.
+    db = _db()
+    db.barns.rows[0].update({"quiet_hours_enabled": True, "quiet_hours_start": "21:00", "quiet_hours_end": "21:00"})
+    assert _config(db)["quiet_hours"]["enabled"] is False
+
+
+def test_staff_need_help_claims_no_switch():
+    row = _rows(_config(_db()))["staff_need_help"]
+    assert row["controlled_by"].startswith("Not built. No switch exists yet")
 
 
 def _client(user, db):
