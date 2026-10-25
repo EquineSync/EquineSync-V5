@@ -9,6 +9,7 @@ import asyncio
 import builtins
 import copy
 from contextlib import asynccontextmanager, contextmanager
+from contextvars import Context, ContextVar
 import importlib.util
 import os
 from pathlib import Path
@@ -102,13 +103,82 @@ DIRECT_IMPORTS = {
     "recovery_facility_issues": {("json", (), 0), ("re", (), 0),
                                  ("fastapi", ("HTTPException",), 0)},
 }
+FORBIDDEN_IMPORTS = ("server", "core.auth", "core.database", "motor", "core.task_engine")
+_IMPORT_OBSERVER = ContextVar("fac_i1_import_observer", default=None)
+
+
+class ImportBoundary:
+    """Observe attempted imports, including cache hits, only in this loader.
+
+    The short synchronous scopes surround source execution or a private
+    module's import statement. Other contexts use the exact previous importer.
+    No forbidden name is imported to probe the boundary, and no process module
+    cache entries are added, removed or replaced by this observer.
+    """
+    def __init__(self):
+        self.attempts = []
+
+    def record(self, owner, mechanism, name, fromlist=(), level=0, package=None):
+        absolute = importlib.util.resolve_name("." * level + name, package) if level else name
+        targets = (absolute, *(absolute + "." + part for part in (fromlist or ()) if part != "*"))
+        blocked = any(target == denied or target.startswith(denied + ".")
+                      for target in targets for denied in FORBIDDEN_IMPORTS)
+        self.attempts.append({"owner": owner, "mechanism": mechanism,
+                              "targets": targets, "blocked": blocked})
+        if blocked:
+            raise ImportError("Forbidden Facilities import attempt: " + repr(targets))
+
+    @contextmanager
+    def observe(self, owner, *, import_delegate=None, module_delegate=None):
+        previous_import = builtins.__import__
+        previous_module = importlib.import_module
+        token = _IMPORT_OBSERVER.set((self, owner))
+
+        def observed_import(name, globals=None, locals=None, fromlist=(), level=0):
+            active = _IMPORT_OBSERVER.get()
+            if active is not None and active[0] is self:
+                self.record(active[1], "builtin", name, fromlist, level,
+                            (globals or {}).get("__package__"))
+                delegate = previous_import if import_delegate is None else import_delegate
+                return delegate(name, globals, locals, fromlist, level)
+            return previous_import(name, globals, locals, fromlist, level)
+
+        def observed_module(name, package=None):
+            active = _IMPORT_OBSERVER.get()
+            if active is not None and active[0] is self:
+                absolute = importlib.util.resolve_name(name, package) if name.startswith(".") else name
+                self.record(active[1], "importlib", absolute)
+                delegate = previous_module if module_delegate is None else module_delegate
+                return delegate(name, package)
+            return previous_module(name, package)
+
+        builtins.__import__ = observed_import
+        importlib.import_module = observed_module
+        try:
+            yield
+        finally:
+            # Do not clobber another context's replacement. A displaced wrapper
+            # is inert once its context token is reset, even if retained in a
+            # replacement's delegate chain. Restore each still-owned slot.
+            conflicts = []
+            if builtins.__import__ is observed_import:
+                builtins.__import__ = previous_import
+            else:
+                conflicts.append("builtins.__import__")
+            if importlib.import_module is observed_module:
+                importlib.import_module = previous_module
+            else:
+                conflicts.append("importlib.import_module")
+            _IMPORT_OBSERVER.reset(token)
+            if conflicts:
+                raise RuntimeError("Facilities import observer displaced: " + ", ".join(conflicts))
 
 
 @contextmanager
 def private_sources():
     """No global core packages replaced; direct import growth fails closed."""
     loaded, names = {}, []
-    real_import = builtins.__import__
+    boundary = ImportBoundary()
     tenancy = types.SimpleNamespace(resolve_barn_id=lambda user: user.get("barn_id"))
     try:
         for stem in ("editor_commands", "facility_issues", "recovery_facility_issues"):
@@ -118,26 +188,31 @@ def private_sources():
 
             def local_import(name, globals=None, locals=None, fromlist=(), level=0, owner=stem):
                 key = (name, tuple(fromlist or ()), level)
-                if owner == "editor_commands" and key == ("core.tenancy", ("resolve_barn_id",), 0):
-                    return tenancy
-                if owner == "facility_issues" and key == ("core", ("editor_commands",), 0):
-                    return types.SimpleNamespace(editor_commands=loaded["editor_commands"])
-                if owner == "recovery_facility_issues" and key == ("core", ("facility_issues",), 0):
-                    return types.SimpleNamespace(facility_issues=loaded["facility_issues"])
-                if key not in DIRECT_IMPORTS[owner]:
-                    raise ImportError("Unadmitted direct Facilities test import: " + repr(key))
-                return real_import(name, globals, locals, fromlist, level)
+                with boundary.observe(owner):
+                    boundary.record(owner, "private", name, fromlist, level,
+                                    (globals or {}).get("__package__"))
+                    if owner == "editor_commands" and key == ("core.tenancy", ("resolve_barn_id",), 0):
+                        return tenancy
+                    if owner == "facility_issues" and key == ("core", ("editor_commands",), 0):
+                        return types.SimpleNamespace(editor_commands=loaded["editor_commands"])
+                    if owner == "recovery_facility_issues" and key == ("core", ("facility_issues",), 0):
+                        return types.SimpleNamespace(facility_issues=loaded["facility_issues"])
+                    if key not in DIRECT_IMPORTS[owner]:
+                        raise ImportError("Unadmitted direct Facilities test import: " + repr(key))
+                    return builtins.__import__(name, globals, locals, fromlist, level)
 
             mod.__builtins__ = dict(vars(builtins), __import__=local_import)
             if name in sys.modules:
                 raise RuntimeError("Private test module collision")
             sys.modules[name] = mod
             names.append(name)
-            spec.loader.exec_module(mod)
+            with boundary.observe(stem):
+                spec.loader.exec_module(mod)
             loaded[stem] = mod
         yield types.SimpleNamespace(shared=loaded["editor_commands"],
                                     domain=loaded["facility_issues"],
-                                    recovery=loaded["recovery_facility_issues"])
+                                    recovery=loaded["recovery_facility_issues"],
+                                    import_attempts=boundary.attempts)
     finally:
         for name in names:
             sys.modules.pop(name, None)
@@ -538,14 +613,102 @@ def test_optional_photo_requires_exact_private_source_observation(modules):
         modules.domain.build_report_plan(data, scope, **obs, entered_at=NOW)
 
 
+def _assert_import_boundary_controls():
+    """Real import statements, private cache models; never app/module imports.
+
+    The delegates represent an empty or already populated import cache without
+    mutating sys.modules. Every forbidden attempt must fail before its delegate,
+    including attempts inside an otherwise admitted dependency.
+    """
+    previous_import, previous_module = builtins.__import__, importlib.import_module
+    previous_context = _IMPORT_OBSERVER.get()
+    safe = types.SimpleNamespace(probe=True)
+    for preexisting in (False, True):
+        cache = {"fac_i1_probe_safe": safe}
+        if preexisting:
+            cache.update({name: types.SimpleNamespace(preexisting=True) for name in (
+                "server", "core.auth", "core.database", "motor.motor_asyncio", "core.task_engine")})
+        before = dict(cache)
+        delegated = []
+        boundary = ImportBoundary()
+
+        def cached_import(name, globals=None, locals=None, fromlist=(), level=0):
+            delegated.append(name)
+            if name == "fac_i1_probe_dependency":
+                exec("from core import auth", {"__builtins__": vars(builtins)})
+            if name not in cache:
+                raise AssertionError("Unobserved import reached clean probe cache: " + name)
+            return cache[name]
+
+        def cached_module(name, package=None):
+            delegated.append(name)
+            if name not in cache:
+                raise AssertionError("Unobserved dynamic import reached clean probe cache: " + name)
+            return cache[name]
+
+        with boundary.observe("control", import_delegate=cached_import, module_delegate=cached_module):
+            assert builtins.__import__("fac_i1_probe_safe") is safe
+            assert importlib.import_module("fac_i1_probe_safe") is safe
+            # Other execution contexts pass through the exact previous importer
+            # and are neither recorded nor sent to the private cache model.
+            observed = len(boundary.attempts)
+            assert Context().run(builtins.__import__, "json") is sys.modules["json"]
+            assert Context().run(importlib.import_module, "json") is sys.modules["json"]
+            assert len(boundary.attempts) == observed
+            for source in ("import server", "from core import auth", "from . import database",
+                           "import motor.motor_asyncio", "from core import task_engine",
+                           "import fac_i1_probe_dependency"):
+                with pytest.raises(ImportError, match="Forbidden Facilities import attempt"):
+                    exec(source, {"__builtins__": vars(builtins), "__package__": "core"})
+            for name, package in (("core.database", None), (".auth", "core")):
+                with pytest.raises(ImportError, match="Forbidden Facilities import attempt"):
+                    importlib.import_module(name, package)
+            with pytest.raises(ValueError, match="nested observer control"):
+                with boundary.observe("nested"):
+                    assert builtins.__import__("fac_i1_probe_safe") is safe
+                    raise ValueError("nested observer control")
+            assert _IMPORT_OBSERVER.get() == (boundary, "control")
+        assert builtins.__import__ is previous_import and importlib.import_module is previous_module
+        assert _IMPORT_OBSERVER.get() is previous_context
+        assert set(delegated) == {"fac_i1_probe_safe", "fac_i1_probe_dependency"}
+        assert cache.keys() == before.keys() and all(cache[key] is value for key, value in before.items())
+        assert sum(event["blocked"] for event in boundary.attempts) == 8
+        assert {event["mechanism"] for event in boundary.attempts if event["blocked"]} == {"builtin", "importlib"}
+
+    # Simulate another owner's hook replacement. The observer must report the
+    # conflict without overwriting either slot; cleanup touches only our probes.
+    def replacement_import(*args, **kwargs):
+        return previous_import(*args, **kwargs)
+
+    def replacement_module(*args, **kwargs):
+        return previous_module(*args, **kwargs)
+
+    try:
+        with pytest.raises(RuntimeError, match="Facilities import observer displaced"):
+            with ImportBoundary().observe("replacement-control"):
+                builtins.__import__ = replacement_import
+                importlib.import_module = replacement_module
+        assert builtins.__import__ is replacement_import
+        assert importlib.import_module is replacement_module
+        assert _IMPORT_OBSERVER.get() is previous_context
+    finally:
+        if builtins.__import__ is replacement_import:
+            builtins.__import__ = previous_import
+        if importlib.import_module is replacement_module:
+            importlib.import_module = previous_module
+
+
 def test_imports_register_nothing_and_no_cross_domain_engine(modules):
     assert APIRouter().routes == []
     assert modules.shared._DOMAIN_GUARD_BINDINGS == ()
-    assert not any(name in sys.modules for name in ("server", "core.auth", "core.database", "motor.motor_asyncio"))
+    assert {event["owner"] for event in modules.import_attempts} == set(DIRECT_IMPORTS)
+    assert all(not event["blocked"] for event in modules.import_attempts)
+    _assert_import_boundary_controls()
     h = Harness(modules)
     held(h.submit)
     assert {name for name in h.db.__dict__} == {"receipts"}
     assert h.proof is None
+    assert all(not event["blocked"] for event in modules.import_attempts)
 
 
 def test_cancellation_preserves_original_claim_without_reexecution(modules):
