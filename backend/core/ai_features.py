@@ -1,0 +1,25 @@
+"""Per-environment switches for AI group features.
+
+Staging runs with ``APP_ENV=production`` (docs/PILOT_SUPPORT_RUNBOOK.md), so
+the environment name cannot tell staging from production. Each AI feature is
+instead named in ``AI_FEATURES``, a comma-separated list set per Render
+service. Unset means every AI feature is off, which is the production default.
+
+Lane activation switches that predate this list (``AI_BILLING_DRAFTS_ENABLED``)
+keep their meaning: they turn generation on or off. A feature named here never
+turns generation on.
+"""
+from __future__ import annotations
+
+import os
+from typing import Mapping, Optional
+
+ENV_VAR = "AI_FEATURES"
+# FF-38-R004: read and reconcile existing AI invoice preparations while
+# generation is off. Leaving it unset is the full suspension: no lane reads.
+BILLING_RECOVERY = "billing_recovery"
+
+
+def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = (env if env is not None else os.environ).get(ENV_VAR) or ""
+    return feature in {part.strip().lower() for part in raw.split(",") if part.strip()}

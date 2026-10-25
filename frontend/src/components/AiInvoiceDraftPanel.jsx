@@ -71,7 +71,8 @@ function Availability({ onCreated, onOpenDraft, facilityLabel }) {
       if (current) setCapability(response?.data?.available === true && response.data.issuer_kind === "facility" &&
         response.data.effect === "unsent_invoice_drafts_only" ? response.data : { available: false,
           reason: typeof response?.data?.reason === "string" ? response.data.reason : null,
-          label: response?.data?.label, manual_path: response?.data?.manual_path });
+          label: response?.data?.label, manual_path: response?.data?.manual_path,
+          recovery_available: response?.data?.recovery_available === true });
     }).catch(() => { if (current) setCapability({ available: false }); });
     return () => { current = false; };
   }, []);
@@ -84,7 +85,56 @@ function Availability({ onCreated, onOpenDraft, facilityLabel }) {
       <button type="button" className="btn-secondary mt-3" onClick={() => setOpen(true)}>Open AI draft preparation</button>) :
       <p className="text-sm mt-2">{capability ? capability.reason || "This optional facility billing lane is unavailable. Manual Billing remains available; trainer program and delegated draft workspaces are separate." : "Checking availability…"}
         {capability?.manual_path === "/billing" && <> <Link to="/billing">Use manual Billing</Link></>}</p>}
+    {capability && !capability.available && capability.recovery_available && <RecoveryView onOpenDraft={onOpenDraft} />}
   </section>;
+}
+
+const UNIT_STATE = { completed: "Draft saved", pending: "Outcome being checked", outcome_unknown: "Outcome not confirmed",
+  failed: "Not saved", reviewed: "Reviewed, not saved", unreviewed: "Not reviewed", rejected: "Rejected", deferred: "Deferred", unresolved: "Unresolved" };
+
+// FF-38-R004: generation is off, but existing preparations stay readable.
+// Read-only: no review or confirm here; a held outcome is only ever checked.
+function RecoveryView({ onOpenDraft }) {
+  const [rows, setRows] = useState(null);
+  const [details, setDetails] = useState({});
+  const [status, setStatus] = useState("");
+  useEffect(() => {
+    let current = true;
+    Promise.resolve(api.get(ROOT)).then((response) => {
+      if (current) setRows(Array.isArray(response?.data?.preparations) ? response.data.preparations : []);
+    }).catch((error) => { if (current) { setRows([]); setStatus(message(error, "Existing preparations could not be loaded.")); } });
+    return () => { current = false; };
+  }, []);
+  const check = async (id) => {
+    setStatus("");
+    try {
+      const response = await api.get(`${ROOT}/${encodeURIComponent(id)}/receipt-check`);
+      setDetails((old) => ({ ...old, [id]: response?.data?.preparation || null }));
+    } catch (error) {
+      setDetails((old) => ({ ...old, [id]: null }));
+      setStatus(message(error, "This preparation could not be checked. Its held outcomes are unchanged."));
+    }
+  };
+  if (rows === null) return <p className="text-sm mt-2">Checking existing preparations…</p>;
+  return <div className="mt-3 text-sm" aria-label="Existing AI invoice preparations">
+    <h3 className="font-semibold">Existing preparations</h3>
+    <p>New preparation is off. You can still check what earlier preparations saved. Nothing here creates, sends or changes an invoice.</p>
+    {status && <p role="status">{status}</p>}
+    {!rows.length ? <p>No existing preparations.</p> : <ul className="space-y-2 mt-2">{rows.map((row) => {
+      const detail = details[row.id];
+      return <li key={row.id} className="rounded border border-equine-hairline p-2">
+        <p>{row.service_from} through {row.service_through} · {row.completed_count} of {row.unit_count} saved as drafts</p>
+        <button type="button" className="btn-secondary mt-1" onClick={() => check(row.id)}>Check saved drafts</button>
+        {detail && <ul className="mt-1">{(detail.units || []).map((unit) => <li key={unit.id}>
+          {unit.evidence?.label || "Service"} · {UNIT_STATE[unit.state] || unit.state}
+          {unit.state === "completed" && unit.outcome?.invoice_id && <> · {onOpenDraft ?
+            <button type="button" className="underline" onClick={() => Promise.resolve(onOpenDraft(unit.outcome.invoice_id)).catch((error) => setStatus(error?.message || "This saved draft could not be opened."))}>{unit.outcome.invoice_number || "Open draft"}</button> :
+            unit.outcome.invoice_number}</>}
+          {unit.state === "outcome_unknown" && <> · Use manual Billing to look for this draft before creating another.</>}
+        </li>)}</ul>}
+      </li>;
+    })}</ul>}
+  </div>;
 }
 
 function Workspace({ onCreated, onOpenDraft, facilityLabel, recordId, onSwitch }) {
