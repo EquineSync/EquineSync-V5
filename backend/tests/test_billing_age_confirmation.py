@@ -190,7 +190,8 @@ def test_context_actor_revocation_and_disabled_accounts(client, isolated_app_dat
     db.account_memberships.update_one({'id': 'second-membership'}, {'$set': {'membership_status': 'revoked'}})
     assert client.get('/api/billing/age-confirmation/receipts/' + other_body['request_id'], headers=other_h).status_code == 403
     db.users.update_one({'id': owner['id']}, {'$set': {'account_status': 'disabled'}})
-    assert client.post('/api/billing/age-confirmation', headers=h, json=body).status_code == 403
+    # FF-04-R009: a disabled account's token ends at the session, like a suspended one.
+    assert client.post('/api/billing/age-confirmation', headers=h, json=body).status_code == 401
 
 
 @pytest.mark.parametrize('age', [float('nan'), float('inf'), float('-inf'), -1, 'bad-age', 121, 17])
@@ -250,7 +251,8 @@ def test_revocation_after_recorded_confirmation_is_unknown_not_no_write(client, 
     monkeypatch.setattr(billing_age, 'receipt', original)
     # Revoked access remains denied. Only restored authority can read the
     # original completed receipt, without another confirmation submission.
-    assert client.get('/api/billing/age-confirmation/receipts/' + body['request_id'], headers=h).status_code == 403
+    # FF-04-R009: the disabled account is refused at the session (401).
+    assert client.get('/api/billing/age-confirmation/receipts/' + body['request_id'], headers=h).status_code == 401
     db.users.update_one({'id': owner['id']}, {'$set': {'account_status': 'active'}})
     recovered = client.get('/api/billing/age-confirmation/receipts/' + body['request_id'], headers=h)
     assert recovered.status_code == 200 and recovered.json()['state'] == 'completed'

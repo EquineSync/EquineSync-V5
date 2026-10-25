@@ -122,7 +122,7 @@ export default function Settings() {
       <Card className="mt-6">
         <div className="flex items-start justify-between gap-4 flex-wrap">
           <div className="flex-1 min-w-[260px]">
-            <div className="label-eyebrow">Setup Concierge</div>
+            <div className="label-eyebrow">Guided setup</div>
             <h3 className="font-display text-2xl text-equine-ivory mt-1">Re-open barn setup wizard</h3>
             <p className="text-equine-silver/70 text-[13.5px] mt-2 max-w-xl">
               Restart the 10-step guided onboarding to add another barn, refresh templates, or correct configuration. Existing data (horses, owners, etc.) is preserved.

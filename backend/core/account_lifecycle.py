@@ -30,6 +30,7 @@ invented fresh:
 """
 from __future__ import annotations
 
+import logging
 import secrets
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -41,8 +42,11 @@ from core.minor_safety import (
     normalize_minor_status,
     requires_guardian,
 )
+from core.account_memberships import MEMBERSHIP_COLLECTION, MEMBERSHIP_STATUS_ENDED
 from core.tenancy import resolve_barn_id
 from core.store_subscriptions import manage_through_for, subscription_provider
+
+logger = logging.getLogger(__name__)
 
 BARN_ADMIN_ROLES = {"admin", "barn_owner"}
 
@@ -418,6 +422,19 @@ async def anonymize_and_deactivate_user(
         sub for sub in await db.subscriptions.find({"owner_user_id": uid}, {"_id": 0}).to_list(2000)
         if subscription_provider(sub) in ("apple", "google")
     ]
+
+    # FF-04-R009: every membership row (mirror and invite) ends now, not at
+    # the next startup backfill, so no membership reader treats this account
+    # as a current member. The rows stay for attribution. This runs after
+    # the revocations above so a failure here cannot leave them undone; the
+    # tombstoned user row already reads as ended to every status check.
+    try:
+        await db[MEMBERSHIP_COLLECTION].update_many(
+            {"user_id": uid, "membership_status": {"$ne": MEMBERSHIP_STATUS_ENDED}},
+            {"$set": {"membership_status": MEMBERSHIP_STATUS_ENDED, "updated_at": now}},
+        )
+    except Exception:
+        logger.exception("account deletion: membership rows for %s not ended", uid)
 
     return {
         "deleted_at": now,

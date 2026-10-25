@@ -30,6 +30,8 @@ so nothing that reads it breaks.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 import uuid
@@ -358,11 +360,39 @@ async def notify_inbox(db, user_id: str, *, event_type: str, title: str, summary
     })
 
 
-async def _email(db, user_row: Dict[str, Any], *, event_type: str, subject: str, body: str, now: datetime) -> str:
+# FF-40-R007: what the email adapter answered, never more. "sent" means the
+# provider accepted the send (its message id is kept); delivery to the inbox
+# is not tracked here. Nothing else is recorded as sent: a dev-mode log line,
+# a sandbox-refused recipient, a refusal and an unknown outcome each keep
+# their own state, so an inbox row or a log entry is never read as delivery.
+_MAILER_STATES = {
+    "sent": "sent",
+    "dev_logged": "not_dispatched_no_provider",
+    "sandbox": "rejected_sandbox_recipient",
+    "error": "rejected_by_provider",
+    "unknown": "outcome_unknown",
+}
+
+
+def _requirement_cycle(elig: Dict[str, Any]) -> str:
+    """A short stable id for one requirement cycle: what Stripe asks for and by
+    when. A cleared-then-new cycle gets a different id, so one cycle's notice
+    is never taken for another's."""
+    due = sorted(set(elig.get("past_due") or []) | set(elig.get("currently_due") or []))
+    material = json.dumps({"due": due, "deadline": elig.get("current_deadline")}, sort_keys=True)
+    return hashlib.sha256(material.encode()).hexdigest()[:16]
+
+
+async def _email(db, user_row: Dict[str, Any], *, event_type: str, subject: str, body: str, now: datetime,
+                 action_id: Optional[str] = None) -> str:
     """Send through mailer.send when the staged-automation flag allows;
-    otherwise record that it was withheld. Returns the delivery state."""
+    otherwise record that it was withheld. Returns the adapter's state.
+
+    ``action_id`` names the original action (the Stripe account and event
+    this notice is about) so a withheld or unknown notice can be matched to
+    it later without guessing."""
     log = {"id": str(uuid.uuid4()), "user_id": user_row.get("id"), "event_type": event_type,
-           "created_at": iso(now)}
+           "action_id": action_id, "created_at": iso(now)}
     if not external_notifications_enabled():
         log["status"] = "withheld_staged_automation"
         await db.provider_kyc_notification_log.insert_one(log)
@@ -374,9 +404,13 @@ async def _email(db, user_row: Dict[str, Any], *, event_type: str, subject: str,
         return log["status"]
     try:
         from mailer import send as send_email
+        # preserve_ambiguity: a timeout after the provider may have accepted
+        # is reported as unknown, not as a refusal that invites a resend.
         result = await send_email(to=to, subject=subject, text=body,
-                                  html=f"<p>{body}</p><p>— EquineSync</p>")
-        log["status"] = "sent" if (result or {}).get("status") in ("sent", "dev_logged", "sandbox") else "failed"
+                                  html=f"<p>{body}</p><p>— EquineSync</p>", preserve_ambiguity=True)
+        log["status"] = _MAILER_STATES.get((result or {}).get("status"), "outcome_unknown")
+        if log["status"] == "sent" and (result or {}).get("id"):
+            log["provider_message_id"] = result["id"]
     except Exception:
         logger.exception("provider kyc email failed for user=%s", user_row.get("id"))
         log["status"] = "failed"
@@ -552,7 +586,7 @@ async def apply_account_update(db, account_obj: Dict[str, Any], *, now: Optional
                 subject="EquineSync — payment verification needed",
                 body=(f"{prefix}Stripe needs {outstanding} to keep EquineSync payouts active. "
                       f"Sign in and open {target['where']} to complete verification."),
-                now=current,
+                now=current, action_id=f"{account_id}:step_up:{_requirement_cycle(elig)}",
             ))
         await audit.record(
             action="provider.kyc.step_up_required", actor_role="system", barn_id=_audit_barn_id(target, row),
@@ -656,7 +690,8 @@ async def run_provider_kyc_reminder_tick(db, *, now: Optional[datetime] = None,
                         db, recipient, event_type="provider.kyc.deadline_reminder",
                         subject=f"EquineSync — payment verification due in {days} day{plural}",
                         body=f"{prefix}Stripe still needs {outstanding}. Sign in and open {target['where']} to finish.",
-                        now=current,
+                        now=current, action_id=(f"{row.get('stripe_connect_account_id') or row['id']}"
+                                                f":deadline:{key}:{_requirement_cycle(elig)}"),
                     ))
                 already.add(key)
                 await db[target["collection"]].update_one(

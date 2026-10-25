@@ -96,7 +96,7 @@ const StaffStep = ({ onAnyChange }) => {
     <div data-testid="step-staff">
       <p className="text-equine-silver/70 text-[14px] mb-5">
         Invite barn managers, trainers, grooms, vets, parents and owners. Each invitee receives a private accept link to set their password — no separate signup required.
-        Roles with setup permissions (Owner / Barn Manager) will be guided through this concierge automatically on first login.
+        Roles with setup permissions (Owner / Barn Manager) will be guided through this setup automatically on first login.
       </p>
 
       {/* Phase 15.F — soft-warn staff-seats meter. Hidden for unlimited
