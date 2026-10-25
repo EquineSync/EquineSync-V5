@@ -5,7 +5,7 @@ names ``events``, so an environment without the switch shows nothing new.
 """
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
@@ -113,6 +113,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
         event = await te.guardian_review(db, user, event_id, entry_id, body)
         await _audit("training_event.entry_guardian_review", user, request, event_id,
                      {"entry_id": entry_id, "decision": body.get("decision")})
+        return event
+
+    @router.get("/training-events/{event_id}/withdrawal-preview")
+    async def withdrawal_preview(event_id: str, entry_id: Optional[str] = None, user=Depends(get_current_user)):
+        _on()
+        return await te.withdrawal_preview(db, user, event_id, entry_id)
+
+    @router.post("/training-events/{event_id}/cancel")
+    async def cancel_with_withdrawals(event_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        event = await te.cancel_with_withdrawals(db, user, event_id, body)
+        await _audit("training_event.cancelled_with_withdrawals", user, request, event_id,
+                     {"version": event["version"], "withdrawn_count": len(event["withdrawn"]),
+                      "withdrawn_entry_ids": [row["entry_id"] for row in event["withdrawn"]]})
         return event
 
     @router.get("/training-events/{event_id}/documents")
