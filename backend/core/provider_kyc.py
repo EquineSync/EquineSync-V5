@@ -449,11 +449,13 @@ _BARN_RECIPIENT_ROLES = ("admin", "barn_owner", "barn_manager")
 async def practice_recipients(db, practice: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Who is told about a practice account's step-up or deadline: the
     Authorized Representative on file (§3.4); if none, every active member
-    who may manage the account (owner / authorized_representative)."""
+    who may manage the account (owner / authorized_representative). Only
+    people whose own account is current are told (FF-26-R007)."""
+    from core.account_memberships import principal_is_current
     rep = practice.get("authorized_representative") or {}
     if rep.get("user_id"):
         user = await db.users.find_one({"id": rep["user_id"]}, {"_id": 0})
-        if user:
+        if principal_is_current(user):
             return [user]
     memberships = await db.provider_practice_memberships.find(
         {"practice_id": practice.get("id"), "status": "active",
@@ -462,7 +464,7 @@ async def practice_recipients(db, practice: Dict[str, Any]) -> List[Dict[str, An
     out: List[Dict[str, Any]] = []
     for m in memberships:
         user = await db.users.find_one({"id": m.get("user_id")}, {"_id": 0})
-        if user and user.get("id") not in {u.get("id") for u in out}:
+        if principal_is_current(user) and user.get("id") not in {u.get("id") for u in out}:
             out.append(user)
     return out
 

@@ -196,6 +196,47 @@ def choose_representative(memberships: Iterable[Dict[str, Any]],
     return sorted(attested, key=lambda m: (m.get("attestation") or {}).get("attested_at") or "")[-1]
 
 
+# --- current representative (FF-26-R007) ---------------------------------------------
+#
+# The practice row's ``authorized_representative`` pointer is re-pointed on
+# every membership change, but an account-level change (suspension, deletion,
+# effective termination) never touches the membership. These read-time
+# overlays apply the one current-principal rule
+# (``account_memberships.principal_is_current``) to the attesting person's own
+# account, so an attestation by someone who can no longer act does not keep a
+# practice payable. They never write.
+
+_PRINCIPAL_PROJECTION = {"_id": 0, "id": 1, "account_status": 1, "status": 1, "role_status": 1, "disabled": 1}
+
+
+async def current_attested(db, memberships: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Active attested memberships whose user account is current now."""
+    from core.account_memberships import principal_is_current
+    attested = active_attested(memberships)
+    ids = sorted({m.get("user_id") for m in attested if m.get("user_id")})
+    if not ids:
+        return []
+    rows = await db.users.find({"id": {"$in": ids}}, _PRINCIPAL_PROJECTION).to_list(len(ids))
+    current = {row["id"] for row in rows if principal_is_current(row)}
+    return [m for m in attested if m.get("user_id") in current]
+
+
+async def with_current_representative(db, practice: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The practice as the eligibility rules should see it now: its pointer
+    kept while that person is current, otherwise re-picked among current
+    attested members, otherwise none (``restricted``,
+    ``no_authorized_representative``). The stored row is unchanged."""
+    if not practice or not has_representative(practice):
+        return practice
+    memberships = await db.provider_practice_memberships.find(
+        {"practice_id": practice.get("id")}, {"_id": 0}).to_list(500)
+    pointer = practice.get("authorized_representative")
+    chosen = choose_representative(await current_attested(db, memberships), pointer)
+    if chosen and chosen.get("user_id") == pointer.get("user_id"):
+        return practice
+    return {**practice, "authorized_representative": representative_record(chosen) if chosen else None}
+
+
 # --- eligibility overlay (§3.2 last-representative rule, §3.3) ---------------------------
 
 def has_representative(practice: Dict[str, Any]) -> bool:

@@ -170,7 +170,8 @@ async def practice_choices(db, user: Dict[str, Any], *, now: Optional[datetime] 
         return []
     out = []
     for m in await _invoicing_memberships(db, user):
-        practice = await db.provider_practices.find_one({"id": m.get("practice_id")}, {"_id": 0})
+        practice = await practices.with_current_representative(
+            db, await db.provider_practices.find_one({"id": m.get("practice_id")}, {"_id": 0}))
         if not practice:
             continue
         out.append((practice, m, practices.practice_status(practice, now) == kyc.ELIGIBLE))
@@ -235,7 +236,8 @@ async def resolve_payee(db, user: Dict[str, Any], requested: Optional[Dict[str, 
             if practice.get("id") == pid:
                 return practice_payee(practice, membership, CHOICE_REQUESTED)
         # Say why, in the order a provider can act on it.
-        practice = await db.provider_practices.find_one({"id": pid}, {"_id": 0})
+        practice = await practices.with_current_representative(
+            db, await db.provider_practices.find_one({"id": pid}, {"_id": 0}))
         if not practice:
             raise PayeeError(404, "Practice not found")
         membership = await db.provider_practice_memberships.find_one(
@@ -270,7 +272,8 @@ async def load_payee_row(db, invoice: Dict[str, Any]) -> Tuple[Optional[Dict[str
     individual."""
     kind = invoice.get("payee_kind") or PAYEE_INDIVIDUAL
     if kind == PAYEE_PRACTICE:
-        row = await db.provider_practices.find_one({"id": invoice.get("payee_id")}, {"_id": 0})
+        row = await practices.with_current_representative(
+            db, await db.provider_practices.find_one({"id": invoice.get("payee_id")}, {"_id": 0}))
         return row, PAYEE_PRACTICE
     row = await db.users.find_one({"id": invoice.get("provider_user_id")}, _INDIVIDUAL_PROJECTION)
     return row, PAYEE_INDIVIDUAL
