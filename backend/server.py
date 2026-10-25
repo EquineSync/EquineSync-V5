@@ -549,6 +549,17 @@ api_router.include_router(build_horse_feed_router(
     analytics_track=_track,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-09-R002 care preparation records (routes/care_preparations.py): a
+# preparation is its own record and never counts as feeding. Off unless
+# CARE_PREPARATION_ENABLED is true for this environment.
+from core import care_preparations as _care_preparations  # noqa: E402
+if _care_preparations.enabled():
+    from routes.care_preparations import build_router as build_care_preparations_router  # noqa: E402
+    api_router.include_router(build_care_preparations_router(
+        db=db,
+        get_current_user=get_current_user,
+    ), dependencies=PRODUCT_FACILITY_DEPS)
+
 # Phase 15.A — facility-level Stripe Subscriptions (routes/subscriptions.py)
 # Mixed-auth router (anonymous `/webhook/stripe-subscriptions` + public
 # `/billing/plans-public` + authenticated tenant routes). Optional-auth
