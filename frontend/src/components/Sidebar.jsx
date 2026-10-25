@@ -13,6 +13,7 @@ import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
 import { getRoleNavigation } from "../lib/roleNavigation";
 import { useArrivalsAvailable } from "../lib/arrivalsCapability";
+import { useTrainingEventsAvailable } from "../lib/trainingEventsCapability";
 import ProfileMenu from "./ProfileMenu";
 
 const ICONS = {
@@ -53,13 +54,26 @@ export function withArrivals(sections, available) {
   return sections.map((section, i) => (i === at ? { ...section, items: [...section.items, ARRIVALS_ITEM] } : section));
 }
 
+// FF-17: training events, shown only where the server says they are switched on.
+const TRAINING_EVENT_ROLES = ["admin", "barn_manager", "trainer", "horse_owner", "parent"];
+export const TRAINING_EVENTS_ITEM = { to: "/training-events", label: "Training events", icon: "training" };
+const TRAINING_EVENT_SECTIONS = ["Trainer", "Program", "Operations", "My Horse", "Guardian"];
+
+export function withTrainingEvents(sections, available) {
+  if (!available || !sections.length) return sections;
+  const found = TRAINING_EVENT_SECTIONS.map((label) => sections.findIndex((section) => section.label === label)).find((i) => i >= 0);
+  const at = found === undefined ? 0 : found;
+  return sections.map((section, i) => (i === at ? { ...section, items: [...section.items, TRAINING_EVENTS_ITEM] } : section));
+}
+
 export default function Sidebar({ onNavigate }) {
   const { user } = useAuth();
   const canReview = REVIEW_ROLES.includes(user?.role);
   const [pendingCount, setPendingCount] = useState(0);
   const arrivals = useArrivalsAvailable(ARRIVAL_ROLES.includes(user?.role));
   const navSections = getRoleNavigation(user);
-  const shownSections = withArrivals(navSections, arrivals);
+  const trainingEvents = useTrainingEventsAvailable(TRAINING_EVENT_ROLES.includes(user?.role));
+  const shownSections = withTrainingEvents(withArrivals(navSections, arrivals), trainingEvents);
   const { pathname } = useLocation();
   // Prefer the most specific destination; aliases of one destination share
   // its first canonical entry rather than claiming several current pages.
