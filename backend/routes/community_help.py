@@ -533,7 +533,8 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             notes=completion_notes[:2000],
         )
         review = {"source": care_editor_commands.guarded_source(ch.REPORTS_COLLECTION, report), "note": note, "request": request} if is_turnout else None
-        result = await engine.complete_task(report["task_id"], comp, user, **({"turnout_review": review} if is_turnout else {}))
+        result = await engine.complete_task(report["task_id"], comp, user, server_minted_key=True,
+                                            **({"turnout_review": review} if is_turnout else {}))
         if result.get("turnout_report"):
             return {"report": _safe_report(result["turnout_report"]), "task": result.get("task")}
         completion = result.get("completion") or {}
