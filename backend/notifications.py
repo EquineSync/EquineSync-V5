@@ -30,6 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from core import audit
 from core import fcm_push
+from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 
 logger = logging.getLogger(__name__)
 
@@ -467,6 +468,9 @@ async def _candidate_recipients(db, event: dict) -> list[str]:
     - The actor (if present) gets no self-notification.
     - Same-barn non-actor admins/barn_managers receive inbox events by default.
     - Horse owners receive curated events only (filtered by category match).
+    - FF-04-R009: only current principals. Recipients are resolved again
+      when a held email is released, so an account ended or suspended during
+      the hold gets no pending send.
     """
     actor = event.get("actor_user_id")
     barn_id = event.get("barn_id") or event.get("tenant_id")
@@ -476,10 +480,11 @@ async def _candidate_recipients(db, event: dict) -> list[str]:
     if barn_id:
         staff_q["barn_id"] = barn_id
     staff = await db.users.find(
-        staff_q, {"_id": 0, "id": 1},
+        staff_q, PRINCIPAL_STATUS_PROJECTION,
     ).to_list(100)
     for u in staff:
-        recipients.add(u["id"])
+        if principal_is_current(u):
+            recipients.add(u["id"])
     # Horse owners whose horses are subjects of this event — curated categories only
     subjects = event.get("subject_horse_ids") or []
     if subjects and event.get("category") in {"medication", "farrier", "vet", "rehab", "feed"}:
@@ -502,10 +507,11 @@ async def _candidate_recipients(db, event: dict) -> list[str]:
                 owner_q["barn_id"] = barn_id
             owner_users = await db.users.find(
                 owner_q,
-                {"_id": 0, "id": 1},
+                PRINCIPAL_STATUS_PROJECTION,
             ).to_list(200)
             for u in owner_users:
-                recipients.add(u["id"])
+                if principal_is_current(u):
+                    recipients.add(u["id"])
     recipients.discard(actor)
     return list(recipients)
 
