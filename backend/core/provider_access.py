@@ -101,11 +101,16 @@ async def provider_grants(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
             {"id": {"$in": barn_ids}},
             {"_id": 0, "id": 1, "status": 1},
         ).to_list(1000)
+    except Exception:
+        raise HTTPException(503, "Provider access is temporarily unavailable") from None
+    try:
         disabled = {
             row["id"] for row in barns
             if (row.get("status") or "").strip().lower() == "disabled"
         }
     except Exception:
+        # Preserve legacy incomplete/malformed-row handling. A failed lookup
+        # above is different: it cannot establish the target barn's status.
         disabled = set()
     return [row for row in filtered if row.get("barn_id") not in disabled]
 

@@ -819,6 +819,13 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             if source.get("status") == "uploaded" and (not body.sha256 or source.get("sha256") == body.sha256.lower()) and (not body.byte_size or source.get("confirmed_byte_size") == body.byte_size):
                 return {"source": _source_projection(source)}
             raise HTTPException(409, "Confirmed or inline source metadata cannot be replaced")
+        try:
+            validate_ai_source(
+                source_type=source["source_type"], mime_type=source["mime_type"],
+                byte_size=body.byte_size or source.get("confirmed_byte_size") or source.get("byte_size") or 0,
+            )
+        except ValueError:
+            raise HTTPException(400, "AI source size or type is invalid") from None
         now = _now_iso()
         update = {
             "status": "uploaded",
@@ -1032,18 +1039,27 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             if previous is None:
                 raise HTTPException(503, "Extraction receipt is unavailable. Keep this request for reconciliation.")
             return _create_replay(previous, fingerprint)
-        workflow_result_publication_started = False
+        result_publication_started = False
         try:
             if inline_source_doc is not None:
                 await db[AI_SOURCE_COLLECTION].insert_one(inline_source_doc)
             if body.source_id:
                 if file_bytes is None:
+                    declared_size = int(source_doc.get("confirmed_byte_size") or source_doc.get("byte_size") or 0)
+                    validate_ai_source(
+                        source_type=body.source_type, mime_type=mime_type, byte_size=declared_size,
+                    )
                     stored = storage_client.read_bytes(
                         key=source_doc["storage_key"],
-                        mime_type=source_doc["mime_type"],
+                        mime_type=mime_type,
+                        max_bytes=declared_size,
                     )
                     file_bytes = stored.bytes_value
-                    mime_type = stored.mime_type
+                    if len(file_bytes) != declared_size or stored.mime_type != mime_type:
+                        raise ValueError("Uploaded source does not match its confirmed size or type")
+                    validate_ai_source(
+                        source_type=body.source_type, mime_type=mime_type, byte_size=len(file_bytes),
+                    )
                 # Pin the bytes actually sent to the extractor, independently of
                 # the caller-supplied upload checksum.
                 job["source_sha256"] = hashlib.sha256(file_bytes).hexdigest()
@@ -1085,8 +1101,8 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 "updated_at": completed,
                 "completed_at": completed,
             }
+            result_publication_started = True
             if workflow_context:
-                workflow_result_publication_started = True
                 update = await workflow_context["coordinator"].finish_job(workflow_context, job, update, user)
             else:
                 await db[AI_JOB_COLLECTION].update_one({"id": job_id}, {"$set": update})
@@ -1147,11 +1163,15 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 "message": "The provider outcome is unknown. Keep the original request and check its receipt; do not create another extraction.",
             }) from exc
         except Exception as exc:  # noqa: BLE001 - error is converted to job state
-            if workflow_context and workflow_result_publication_started:
+            if result_publication_started:
                 # A successful provider result may have committed while its
                 # acknowledgment was lost. Preserve the original claim; do not
                 # relabel it failed or authorize another generation.
-                raise HTTPException(503, "Workflow result needs receipt reconciliation") from exc
+                message = (
+                    "Workflow result needs receipt reconciliation" if workflow_context
+                    else "Extraction result needs receipt reconciliation"
+                )
+                raise HTTPException(503, message) from exc
             failed = _now_iso()
             failure_category = (
                 exc.failure_category if isinstance(exc, AIProviderResultNotReady) else None
