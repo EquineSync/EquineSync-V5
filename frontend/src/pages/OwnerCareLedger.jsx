@@ -20,6 +20,7 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
 import LeaseeGrantsPanel from "../components/LeaseeGrantsPanel";
 import HorseLedgerAccessPanel from "../components/HorseLedgerAccessPanel";
+import { ArrivalEntryLink } from "./HorseStays";
 import HorseDocumentsSection from "../components/HorseDocumentsSection";
 import EmergencyVetAuthorizationCard from "../components/EmergencyVetAuthorizationCard";
 import StallRestPanel from "../components/StallRestPanel";
@@ -202,6 +203,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
         <div className="label-eyebrow">{purpose ? "Your horse" : "Care ledger"}</div>
         <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver"><Link to={backTo} title="Open this feature's home" data-testid="feature-home-title" className="rounded-sm hover:underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4">{purpose?.title || "Your horse's care"}</Link></h1>
       {purpose && <p className="text-lg" data-testid="owner-purpose-horse">{data.visible_sections?.identity?.name || "Selected horse"}</p>}
+      <ArrivalEntryLink horseId={horseId} />
       </header>
 
       {!purpose && <>

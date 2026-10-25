@@ -1,5 +1,6 @@
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
+import { ArrivalEntryLink } from "./HorseStays";
 import React, { useEffect, useState } from "react";
 import { useParams, useSearchParams, Link } from "react-router-dom";
 import { api, fmtDate, money, activeBarn } from "../lib/api";
@@ -79,6 +80,7 @@ function HorseProfileBody({id,user}) {
               <StatusPill tone="neutral">{horse.stall}</StatusPill>
               {horse.behavior_flags?.map((f) => <StatusPill key={f} tone="warning">{f}</StatusPill>)}
             </div>
+            <div className="mt-3"><ArrivalEntryLink horseId={horse.id || id} /></div>
           </div>
         </Card>
 
