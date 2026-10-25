@@ -14,5 +14,6 @@ test("a photo candidate shows where it was seen in the photo", () => {
 test("a missing or malformed reference says so instead of guessing", () => {
   expect(photoReference({})).toBe("Where in the photo: not given.");
   expect(photoReference({ source_reference: { region_xywh: [1, 2], description: " " } })).toBe("Where in the photo: not given.");
+  expect(photoReference({ source_reference: { region_xywh: ["a", 0, 1, 1], description: "rack" } })).toBe("Where in the photo: rack.");
   expect(inventoryObservation("invoice", { quantity: 3 }).reference).toBeNull();
 });

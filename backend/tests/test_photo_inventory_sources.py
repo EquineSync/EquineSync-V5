@@ -16,6 +16,7 @@ def _normalized(candidates):
 def test_photo_prompt_asks_for_one_candidate_per_object_with_a_reference():
     text = x.image_request_text("photo_inventory", "Count visible inventory.")
     assert "each distinct visible object" in text and "quantity to null" in text
+    assert "up to 12 candidates" in text  # keeps a cluttered room inside the output budget
     assert "closed or opaque containers" in text and "never says an item is safe" in text
     schema = json.loads(x.output_schema_hint("photo_inventory"))
     assert schema["draft_inventory_candidates"][0]["source_reference"] == {"region_xywh": None, "description": None}

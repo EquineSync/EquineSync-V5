@@ -17,7 +17,8 @@ const percent = (value) => `${Math.round(value * 100)}%`;
 export const photoReference = (candidate = {}) => {
   const reference = candidate.source_reference;
   if (!reference || typeof reference !== "object") return "Where in the photo: not given.";
-  const region = Array.isArray(reference.region_xywh) && reference.region_xywh.length === 4 ? reference.region_xywh : null;
+  const region = Array.isArray(reference.region_xywh) && reference.region_xywh.length === 4
+    && reference.region_xywh.every(Number.isFinite) ? reference.region_xywh : null;
   const area = region ? `about ${percent(region[0])} to ${percent(region[0] + region[2])} across and ${percent(region[1])} to ${percent(region[1] + region[3])} down` : null;
   const parts = [reference.description, area].filter((part) => typeof part === "string" && part.trim());
   return parts.length ? `Where in the photo: ${parts.join(", ")}.` : "Where in the photo: not given.";

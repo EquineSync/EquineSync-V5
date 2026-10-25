@@ -134,7 +134,8 @@ PHOTO_INVENTORY_CANDIDATE_TEMPLATE = {
 }
 PHOTO_INVENTORY_RULES = (
     "Photo rules: list each distinct visible object, or each group of identical objects, as its own "
-    "candidate with its own source_reference. Set quantity to null unless the count is clearly visible. "
+    "candidate with its own source_reference, up to 12 candidates; describe anything beyond that as one "
+    "candidate named \"other visible items\". Set quantity to null unless the count is clearly visible. "
     "Never guess what is inside closed or opaque containers; describe them as containers. "
     "Category describes what is visible; it never says an item is safe or fit to use."
 )
