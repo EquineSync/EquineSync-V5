@@ -1,11 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import Sidebar from "./Sidebar";
 import ProfileMenu from "./ProfileMenu";
 import { AlertTriangle, Loader2, Menu, Search, X } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import NotificationsBell from "./NotificationsBell";
-import { api } from "../lib/api";
+import { activeBarn, api, sessionIdentity, subscribeAuthorityChanges, tokens } from "../lib/api";
 import { getRoleNavigation } from "../lib/roleNavigation";
 import { isNativeShell } from "../lib/nativeShell";
 import { attachEdgeSwipe } from "../lib/edgeSwipe";
@@ -17,6 +18,21 @@ const MAX_ENTITY_RESULTS = 6;
 const DESKTOP_NAVIGATION_QUERY = "(min-width: 1024px)";
 
 const normalize = (value) => String(value || "").toLowerCase();
+
+// Observation carries no permission or credential values. Re-read the public
+// authority contract; token presence matters even when clear leaves its version unchanged.
+const searchAuthoritySnapshot = () => {
+  try {
+    const identity = sessionIdentity.get();
+    return JSON.stringify([
+      identity?.userId || null, identity?.barnId || null,
+      activeBarn.get() || identity?.barnId || null,
+      sessionIdentity.version(), sessionIdentity.credentialsCurrent(), Boolean(tokens.getAccess()),
+    ]);
+  } catch {
+    return null;
+  }
+};
 
 const recordMatches = (record, fields, query) =>
   fields.some((field) => normalize(record[field]).includes(query));
@@ -81,10 +97,41 @@ export default function AppShell() {
   }, [desktop]);
   const [searchValue, setSearchValue] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
-  const [searchState, setSearchState] = useState({ loading: false, error: false, records: [] });
-  const { user } = useAuth();
+  const [searchState, setSearchState] = useState({ query: "", generation: 0, loading: false, error: false, records: [] });
+  const searchGeneration = useRef(0);
+  const { user, loading } = useAuth();
   const navigate = useNavigate();
   const searchBoxRef = useRef(null);
+  const [authorityRevision, setAuthorityRevision] = useState(0);
+  const authority = searchAuthoritySnapshot();
+  const observedAuthority = useRef(authority);
+  const observeAuthority = useRef(() => {});
+  const homeBarn = user?.barn_id || user?.primary_barn_id || null;
+  const authorizationKey = JSON.stringify([user?.id, homeBarn, user?.role, user?.platform_role, user?.role_status, loading]);
+  const contextKey = JSON.stringify([authorizationKey, authority]);
+  const currentContext = useRef(contextKey);
+  currentContext.current = contextKey;
+  const confirmed = authority ? JSON.parse(authority) : [];
+  const canSearchEntities = Boolean(user?.id) && loading === false
+    && confirmed[0] === user.id && confirmed[1] === homeBarn
+    && Number.isInteger(confirmed[3]) && confirmed[4] === true && confirmed[5] === true;
+
+  useLayoutEffect(() => {
+    const observe = (next = searchAuthoritySnapshot(), synchronous = true) => {
+      if (next === observedAuthority.current) return;
+      observedAuthority.current = next;
+      // Fence even A -> B -> A inside one event, before React schedules a render.
+      searchGeneration.current += 1;
+      const update = () => setAuthorityRevision(value => value + 1);
+      if (synchronous && searchBoxRef.current?.querySelector("#global-search-results")) flushSync(update);
+      else update();
+    };
+    observeAuthority.current = observe;
+    const unsubscribe = subscribeAuthorityChanges(() => observe());
+    // Registration does not deliver a snapshot; close the render/subscription race.
+    observe(undefined, false);
+    return () => { observeAuthority.current = () => {}; unsubscribe(); };
+  }, []);
 
   const navResults = useMemo(() => {
     const query = normalize(searchValue.trim());
@@ -100,23 +147,35 @@ export default function AppShell() {
         subtitle: "Open workspace page",
         to: item.to,
       }));
-  }, [searchValue, user]);
+  }, [searchValue, user, contextKey]);
 
   useEffect(() => {
     const query = normalize(searchValue.trim());
-    if (query.length < MIN_SEARCH_LENGTH) {
-      setSearchState({ loading: false, error: false, records: [] });
+    const generation = ++searchGeneration.current;
+    if (query.length < MIN_SEARCH_LENGTH || !canSearchEntities) {
+      setSearchState({ query, generation, contextKey, loading: false, error: query.length >= MIN_SEARCH_LENGTH, records: [] });
       return undefined;
     }
 
     let alive = true;
-    setSearchState((current) => ({ ...current, loading: true, error: false }));
+    const current = () => {
+      if (!alive || generation !== searchGeneration.current || contextKey !== currentContext.current) return false;
+      const next = searchAuthoritySnapshot();
+      if (authority === next) return true;
+      // A storage/read failure may be discovered without an observer signal.
+      observeAuthority.current(next);
+      return false;
+    };
+    setSearchState({ query, generation, contextKey, loading: true, error: false, records: [] });
 
     const timer = window.setTimeout(async () => {
+      if (!current()) return;
       const settled = await Promise.allSettled(
         searchSources.map(async (source) => {
           const response = await api.get(source.endpoint);
-          return (Array.isArray(response.data) ? response.data : [])
+          // A malformed collection cannot establish that there are no matches.
+          if (!Array.isArray(response.data)) throw new Error("Search collection unavailable");
+          return response.data
             .filter((record) => recordMatches(record, source.fields, query))
             .slice(0, MAX_ENTITY_RESULTS)
             .map((record) => ({
@@ -125,17 +184,23 @@ export default function AppShell() {
               title: source.title(record),
               subtitle: source.subtitle(record),
               to: source.to(record),
+              generation,
+              contextKey,
+              authority,
             }));
         }),
       );
 
-      if (!alive) return;
+      if (!current()) return;
 
       const availableRecords = settled
         .filter((result) => result.status === "fulfilled")
         .flatMap((result) => result.value);
       const hasFailure = settled.some((result) => result.status === "rejected");
       setSearchState({
+        query,
+        generation,
+        contextKey,
         loading: false,
         error: hasFailure,
         records: availableRecords.slice(0, MAX_ENTITY_RESULTS),
@@ -146,19 +211,36 @@ export default function AppShell() {
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [searchValue]);
+  }, [searchValue, contextKey, authority, authorityRevision, canSearchEntities]);
 
   const searchQuery = searchValue.trim();
   const showSearchPanel = searchOpen && searchQuery.length >= MIN_SEARCH_LENGTH;
-  const combinedResults = [...navResults, ...searchState.records];
+  const currentSearchState = searchState.query === normalize(searchQuery)
+    && searchState.generation === searchGeneration.current && searchState.contextKey === contextKey
+    ? searchState : { loading: canSearchEntities, error: !canSearchEntities, records: [] };
+  const combinedResults = [...navResults, ...currentSearchState.records];
+
+  const changeSearch = (value) => {
+    // Invalidate before effects run, including A -> B -> A and same-query reopen.
+    const generation = ++searchGeneration.current;
+    const query = normalize(value.trim());
+    setSearchState({ query, generation, contextKey, loading: query.length >= MIN_SEARCH_LENGTH && canSearchEntities,
+      error: query.length >= MIN_SEARCH_LENGTH && !canSearchEntities, records: [] });
+    setSearchValue(value);
+  };
 
   const closeSearch = () => {
     setSearchOpen(false);
-    setSearchValue("");
+    changeSearch("");
   };
 
-  const goTo = (path) => {
-    navigate(path);
+  const goTo = (result) => {
+    if (result.generation !== undefined) {
+      if (result.generation !== searchGeneration.current || result.contextKey !== currentContext.current) return;
+      const next = searchAuthoritySnapshot();
+      if (result.authority !== next) { observeAuthority.current(next); return; }
+    }
+    navigate(result.to);
     closeSearch();
   };
 
@@ -169,7 +251,7 @@ export default function AppShell() {
     }
     if (event.key === "Enter" && combinedResults[0]?.to) {
       event.preventDefault();
-      goTo(combinedResults[0].to);
+      goTo(combinedResults[0]);
     }
   };
 
@@ -209,7 +291,7 @@ export default function AppShell() {
             <input
               value={searchValue}
               onChange={(event) => {
-                setSearchValue(event.target.value);
+                changeSearch(event.target.value);
                 setSearchOpen(true);
               }}
               onFocus={() => setSearchOpen(true)}
@@ -227,18 +309,18 @@ export default function AppShell() {
                 data-testid="global-search-results"
                 className="absolute left-0 right-0 top-full mt-3 rounded-lg border border-equine-graphite/70 bg-equine-black/95 shadow-2xl overflow-hidden z-50"
               >
-                {searchState.error && (
+                {currentSearchState.error && (
                   <div data-testid="global-search-unavailable" role="status" className="flex items-start gap-2 px-4 py-3 text-[13px] text-equine-clay">
                     <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
                     <span>Some records could not be searched. Try again for missing records.</span>
                   </div>
                 )}
-                {searchState.loading && combinedResults.length === 0 ? (
+                {currentSearchState.loading && combinedResults.length === 0 ? (
                   <div data-testid="global-search-loading" className="flex items-center gap-2 px-4 py-3 text-[13px] text-equine-platinum/70">
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     Searching…
                   </div>
-                ) : combinedResults.length === 0 ? (!searchState.error && (
+                ) : combinedResults.length === 0 ? (!currentSearchState.error && (
                   <div data-testid="global-search-empty" className="px-4 py-3 text-[13px] text-equine-platinum/65">
                     No matches for “{searchQuery}”.
                   </div>
@@ -249,7 +331,7 @@ export default function AppShell() {
                         key={result.key}
                         type="button"
                         onMouseDown={(event) => event.preventDefault()}
-                        onClick={() => goTo(result.to)}
+                        onClick={() => goTo(result)}
                         data-testid={`global-search-result-${result.label.toLowerCase()}`}
                         className="w-full text-left px-4 py-3 hover:bg-equine-soft/70 focus:bg-equine-soft/70 focus:outline-none"
                       >

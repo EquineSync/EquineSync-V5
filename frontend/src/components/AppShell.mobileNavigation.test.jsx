@@ -6,7 +6,16 @@ import AppShell from "./AppShell";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
 jest.mock("../context/AuthContext", () => ({ useAuth: jest.fn() }));
-jest.mock("../lib/api", () => ({ api: { get: jest.fn() }, activeBarn: { get: () => "barn-a", set: jest.fn() } }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn() }, activeBarn: { get: () => "barn-a", set: jest.fn() },
+  // Explicit confirmed synthetic authority for this existing role/navigation fixture.
+  sessionIdentity: {
+    get: () => { const user = require("../context/AuthContext").useAuth().user; return user?.id ? { userId: user.id, barnId: user.barn_id || user.primary_barn_id || null } : null; },
+    version: () => 1,
+    credentialsCurrent: () => true,
+  },
+  tokens: { getAccess: () => "synthetic-access" },
+  subscribeAuthorityChanges: () => () => {},
+}));
 jest.mock("./NotificationsBell", () => () => <button>Notifications</button>);
 jest.mock("../lib/nativeShell", () => ({ isNativeShell: () => false }));
 jest.mock("sonner", () => ({ toast: { error: jest.fn() } }));
@@ -20,7 +29,7 @@ beforeAll(() => { window.PointerEvent = MouseEvent; HTMLElement.prototype.hasPoi
 beforeEach(() => {
   jest.clearAllMocks(); width = 390; media = [];
   window.matchMedia = jest.fn((query) => { const entry = { media: query, matches: query.startsWith("(min-width") ? width >= 1024 : width <= 1023, listeners: new Set() }; entry.addEventListener = (_, fn) => entry.listeners.add(fn); entry.removeEventListener = (_, fn) => entry.listeners.delete(fn); media.push(entry); return entry; });
-  auth = { user: { id: "owner", full_name: "Synthetic Owner", role: "horse_owner", barn_id: "barn-a", barn_name: "Synthetic barn", onboarding_completed: true }, logout: jest.fn(), refreshMe: jest.fn() };
+  auth = { loading: false, user: { id: "owner", full_name: "Synthetic Owner", role: "horse_owner", barn_id: "barn-a", barn_name: "Synthetic barn", onboarding_completed: true }, logout: jest.fn(), refreshMe: jest.fn() };
   useAuth.mockImplementation(() => auth); api.get.mockResolvedValue({ data: [] });
 });
 test("closed mobile navigation is inaccessible and its 44 px trigger reports controlled state", () => {
