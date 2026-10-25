@@ -32,8 +32,10 @@ Status: BUILT 23 Oct 2026 on claude/admin-portal-p01e2 from main e19b538
   integration dispositions"). Codex reviewed eb46a4a on 24 Oct: REWORK
   (R-487-D07-01 direct/alias collision, R-487-D07-02 association schema before
   "no seal", R-487-D07-03 null proof container), repaired on the same branch
-  (see "D07 integration rework dispositions"); awaiting Codex review of the
-  repaired head; auto-merge off. Not Founder acceptance, not ADM-005 completion, not APG-01
+  (see "D07 integration rework dispositions") as 72eefdb. Codex reviewed the
+  merged head c6a81cd on 24 Oct: REWORK (R-487-D07-04 direct-first receipt-key
+  collision), repaired on 72eefdb and rebuilt on current main (see "D07-04
+  dispositions"); awaiting Codex review of the rebuilt head; auto-merge off. Not Founder acceptance, not ADM-005 completion, not APG-01
   closure. Packet row: APG-00_FIXTURES.md §3 (P01-E2, medium / high).
 
 Problem: P01-E (merged d77dac9, accepted D-22) left 77 privileged routes named
@@ -157,7 +159,16 @@ Design:
       fresh alias claim records the closed sixteen-field association (the
       receipt's editor half, frozen from the stored row, and the claim's
       canonical half) once, at creation; a later attempt with a different
-      association is held (409 admin_action_unresolved). Protocol fence
+      association is held (409 admin_action_unresolved). Key ownership
+      (R-487-D07-04): every action key is owned per actor by one protocol,
+      decided by a unique insert in admin_action_keys; the alias reserves its
+      receipt id at admission (before any further awaited work) and again in
+      the runner; a direct request is held (409 admin_action_unresolved) before
+      any claim, audit row or effect when the key is owned by an alias or names
+      a stored editor receipt; alias claims live in their own claim-id
+      namespace, so neither protocol can create, take or complete the other's
+      claim, and an alias always proceeds under its own association. Protocol
+      fence
       (R-487-D07-01): an existing claim carrying any association (malformed or
       null included) belongs to the alias protocol; a request without an
       admitted alias binding is held (409 admin_action_unresolved) before any
@@ -423,6 +434,23 @@ D07 integration rework dispositions (Codex review of eb46a4a, 24 Oct 2026):
   Boundary kept: sibling settlement (D05) still settles a landed alias claim
     found on the record before a new action; it never seals.
 
+D07-04 dispositions (Codex review of c6a81cd, 24 Oct 2026):
+  Pack: reviews/codex_pr487_d07_rework_review_c6a81cd_2026-10-24/ (6 files,
+    5 / 5 checksums), byte-for-byte with this substantive records touch.
+  R-487-D07-04 repaired: key ownership by unique reservation
+    (admin_action_keys, one document per actor and key) plus an alias claim-id
+    namespace. Order by order: alias admitted first, then a direct request
+    under the receipt id: held before any claim (the reservation, and the
+    stored receipt); a direct request after the receipt is stored but before
+    admission: held (the stored receipt); a direct request before any receipt
+    exists: it is its own direct action, and the later alias completes its own
+    action under its association in its own namespace, the direct claim never
+    taken, released, settled or sealed, the receipt never stranded; a direct
+    audit refusal first: its claim stays open and untouched, and the alias
+    retry completes. Keys unrelated to an editor receipt keep their behaviour.
+  Rebuilt: the repair is committed on 72eefdb and current main is merged
+    afresh; the earlier merge c6a81cd is not extended.
+
 Delta-3 dispositions (Codex review of 37788f2, 24 Oct 2026):
   Packs: reviews/codex_pr487_delta2_rework_e56053a_2026-10-24/ (50 / 50) and
     reviews/codex_pr487_delta3_rework_37788f2_2026-10-24/ (43 / 43), both
@@ -505,6 +533,8 @@ Rework dispositions (Codex review of 9589afb, 23 Oct 2026):
 Data change: none (new rows `admin.read.access`, `<action>.intent`, and on a
   settled uncertainty `<action>` with phase resolution; new action names
   admin.billing.resync, admin.retention.recovery.rewrap, admin.seed;
+  a new admin_action_keys collection (one key-ownership document per actor
+  and key);
   alias claims carry an association and may be sealed_no_effect with reason
   and sealed_at; an editor receipt may be rejected with command_not_applied
   and its no_effect_proof (Care's contract);

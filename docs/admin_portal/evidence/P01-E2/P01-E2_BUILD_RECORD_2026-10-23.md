@@ -1,6 +1,6 @@
 # P01-E2 build record: the 77 Founder-approved audit classes (ADM-005 part 2, D-08a)
 
-Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptance. Built 23 Oct 2026 on branch `claude/admin-portal-p01e2` from `main` `e19b538` (the #483 merge: the permission-matrix records step, P01-E2's entry requirement) under `PACKET_P01-E2_ADM-005.md`, D-08 and its addendum D-08a (18 Oct 2026), third in the Founder's accepted order after P01-D. Reworked the same day after Codex's review of `9589afb` (REWORK: R-487-01, R-487-02, N-487-01, N-487-02); see "Rework" below. Reworked again after Codex's delta review of `945a5ca` (REWORK: R-487-D01 … D07, N-487-D01 / D02); see "Delta rework" below. Reworked a third time after Codex's delta-2 review of `e56053a` (24 Oct: R-487-D08 new, R-487-D02 and D06 narrowed, R-487-D07 open pending a shared editor contract); see "Delta-2 rework" below. Reworked a fourth time after Codex's delta-3 review of `37788f2` (24 Oct: D08 resolved; D02 and D06 repaired; D07 proposal amended); see "Delta-3 rework" below. Integrated D07 after Codex's delta-4 review of `10216db` (24 Oct: only R-487-D07 open) and the approved D07 contract, on `main` `098fe33` (Care's shared change, #492); see "D07 integration" below. Reworked after Codex's review of `eb46a4a` (24 Oct: R-487-D07-01 … 03); see "D07 integration rework" below.
+Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptance. Built 23 Oct 2026 on branch `claude/admin-portal-p01e2` from `main` `e19b538` (the #483 merge: the permission-matrix records step, P01-E2's entry requirement) under `PACKET_P01-E2_ADM-005.md`, D-08 and its addendum D-08a (18 Oct 2026), third in the Founder's accepted order after P01-D. Reworked the same day after Codex's review of `9589afb` (REWORK: R-487-01, R-487-02, N-487-01, N-487-02); see "Rework" below. Reworked again after Codex's delta review of `945a5ca` (REWORK: R-487-D01 … D07, N-487-D01 / D02); see "Delta rework" below. Reworked a third time after Codex's delta-2 review of `e56053a` (24 Oct: R-487-D08 new, R-487-D02 and D06 narrowed, R-487-D07 open pending a shared editor contract); see "Delta-2 rework" below. Reworked a fourth time after Codex's delta-3 review of `37788f2` (24 Oct: D08 resolved; D02 and D06 repaired; D07 proposal amended); see "Delta-3 rework" below. Integrated D07 after Codex's delta-4 review of `10216db` (24 Oct: only R-487-D07 open) and the approved D07 contract, on `main` `098fe33` (Care's shared change, #492); see "D07 integration" below. Reworked after Codex's review of `eb46a4a` (24 Oct: R-487-D07-01 … 03); see "D07 integration rework" below. Reworked after Codex's review of the merged head `c6a81cd` (24 Oct: R-487-D07-04) and rebuilt on current `main`; see "D07-04" below.
 
 ## The gap (ADM-005 part 2)
 
@@ -167,6 +167,22 @@ Sibling settlement (D05) is unchanged: a landed alias claim found on the record 
 | Mutation checks: fence removed; null container read as absent; canonical schema skipped; canonical and association schema both skipped | 6, 1, 3 and 15 failures |
 | 75 related files | 1,393 passed, 31 skipped; 8 failed, the same 8 that fail on clean `main` `098fe330` |
 | Guards | whitespace clean; no new pyflakes warning |
+
+## D07-04 (Codex review of `c6a81cd`, 24 Oct 2026)
+
+Pack stored byte-for-byte: `reviews/codex_pr487_d07_rework_review_c6a81cd_2026-10-24/` (6 files, 5 / 5 checksums).
+
+| Finding | Change |
+|---|---|
+| R-487-D07-04 a direct request under an editor receipt id, after admission and before the alias's runner, could create an unassociated claim, apply the action and strand the receipt | `admin_action_keys`: one ownership document per (actor, key), decided by a unique insert (`reserve_key`); the alias reserves its receipt id in `admit`, before any further awaited work, and again in `claims.run`; a direct request is held (409 `admin_action_unresolved`) before any claim, audit row or effect when the key is alias-owned or names a stored editor receipt; alias claims live in their own claim-id namespace (`claim_identity`), so neither protocol can create, take or complete the other's claim, and the alias always proceeds under its own association; unrelated keys unchanged |
+| Rebuild | committed on `72eefdb`; current `main` merged afresh instead of extending the earlier merge `c6a81cd` |
+
+| Evidence (local, 24 Oct 2026, standalone Mongo, real application) | Result |
+|---|---|
+| The two D07 suites (161 collected) | 161 passed |
+| The new ordering regressions on `c6a81cd`'s code | 10 failed |
+| Mutations: direct ignores the alias owner; no stored-receipt check; alias shares the direct namespace; no admission reservation; no stored-receipt check and no admission reservation | 7, 2, 4, 0 and 3 failures (the admission reservation and the stored-receipt check each cover the admission window; removing both fails it) |
+| 75 related files on the rebased commit | 1,407 passed, 31 skipped; 8 failed, the same 8 that fail on clean `main` |
 
 ## What this is not
 

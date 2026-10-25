@@ -90,6 +90,12 @@ logger = logging.getLogger(__name__)
 
 HEADER = "Idempotency-Key"
 COLLECTION = "admin_action_claims"
+# R-487-D07-04: who owns an action key, per actor: the editor-alias protocol or
+# the direct protocol. One document per (actor, key), inserted under a unique
+# _id, so ownership is decided by the server, never by a read-then-write.
+KEYS_COLLECTION = "admin_action_keys"
+ALIAS_PROTOCOL, DIRECT_PROTOCOL = "editor_alias", "direct"
+EDITOR_RECEIPTS = "registered_editor_command_receipts"  # core.editor_commands.COLLECTION
 PROOF_FIELD = "_editor_command_proofs"
 LEASE_SECONDS = 120
 _KEY = re.compile(r"^[A-Za-z0-9_-]{6,128}$")
@@ -170,6 +176,18 @@ def _iso(value: datetime) -> str:
 
 def _digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
+
+
+def claim_identity(actor_id: Any, action: str, resource_type: str, resource_id: Any, key: str, *,
+                   alias: bool) -> str:
+    """The claim id. An editor alias's claims live in their own namespace
+    (R-487-D07-04), so a direct request under the same key value can never
+    create, take or complete the alias's claim, and the alias never meets a
+    direct claim under its receipt id."""
+    value = {"actor": actor_id, "action": action, "type": resource_type, "id": resource_id, "key": key}
+    if alias:
+        value["protocol"] = ALIAS_PROTOCOL
+    return _digest(value)
 
 
 def _storable(value: Any) -> Any:
@@ -262,6 +280,7 @@ class _MemoryClaims:
 
 
 _MEMORY: Dict[int, Tuple[Any, _MemoryClaims]] = {}
+_MEMORY_KEYS: Dict[int, Tuple[Any, _MemoryClaims]] = {}
 
 
 def _unwrap(db: Any) -> Any:
@@ -284,6 +303,73 @@ def _store(db: Any):
             held = _MEMORY[id(raw)] = (raw, _MemoryClaims())
         return held[1]
     return raw[COLLECTION]
+
+
+def _key_store(db: Any):
+    """The key-ownership collection, beside the claims (same selection rules)."""
+    raw = _unwrap(db)
+    try:
+        from motor.motor_asyncio import AsyncIOMotorDatabase
+        is_motor = isinstance(raw, AsyncIOMotorDatabase)
+    except ImportError:  # pragma: no cover
+        is_motor = False
+    if not is_motor and (os.environ.get("APP_ENV") or "").strip().lower() == "test":
+        held = _MEMORY_KEYS.get(id(raw))
+        if held is None or held[0] is not raw:
+            held = _MEMORY_KEYS[id(raw)] = (raw, _MemoryClaims())
+        return held[1]
+    return raw[KEYS_COLLECTION]
+
+
+async def reserve_key(db: Any, actor_id: Any, key: str, protocol: str) -> str:
+    """R-487-D07-04: claim ownership of ``key`` for ``actor_id`` under
+    ``protocol`` by a unique insert, or read the owner that won. Returns the
+    owning protocol; an unreadable or malformed owner raises (held, 503)."""
+    store = _key_store(db)
+    rid = "key_" + _digest({"actor": actor_id, "key": key})
+    try:
+        await store.insert_one({"_id": rid, "protocol": protocol, "created_at": _iso(_now())})
+        return protocol
+    except DuplicateKeyError:
+        pass
+    except Exception as exc:
+        logger.exception("admin action key reservation failed")
+        raise _store_unavailable(key) from exc
+    try:
+        row = await store.find_one({"_id": rid})
+    except Exception as exc:
+        logger.exception("admin action key reservation read failed")
+        raise _store_unavailable(key) from exc
+    owner = (row or {}).get("protocol")
+    if owner not in (ALIAS_PROTOCOL, DIRECT_PROTOCOL):
+        raise _store_unavailable(key)
+    return owner
+
+
+async def _names_editor_receipt(db: Any, key: str) -> bool:
+    """Whether ``key`` is the id of a stored editor receipt (64-hex ids only).
+    Unreadable: raises (held). A test double without the collection: False."""
+    if not (len(key) == 64 and set(key) <= set("0123456789abcdef")):
+        return False
+    raw = _unwrap(db)
+    try:
+        receipts = raw[EDITOR_RECEIPTS]
+    except Exception:
+        if (os.environ.get("APP_ENV") or "").strip().lower() == "test":
+            return False
+        raise
+    try:
+        return bool(await receipts.find_one({"_id": key}, {"_id": 1}))
+    except Exception as exc:
+        logger.exception("admin action editor-receipt read failed")
+        raise _store_unavailable(key) from exc
+
+
+def _key_reserved(key):
+    return HTTPException(409, _detail(
+        "admin_action_unresolved",
+        "This key names an editor action. Confirm it through its editor receipt; nothing was applied "
+        "by this request. Use a new key for a direct action.", None, key))
 
 
 # ---------------------------------------------------------------------------
@@ -533,7 +619,15 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
     if authorize is not None:
         await authorize()
     actor = {"id": (user or {}).get("id"), "platform_role": (user or {}).get("platform_role")}
-    claim_id = _digest({"actor": actor["id"], "action": action, "type": resource_type, "id": resource_id, "key": key})
+    alias = alias_key.get() is not None
+    # R-487-D07-04: key ownership is decided before any claim, audit row or effect.
+    # An alias owns its receipt id (reserved at admission and again here); a direct
+    # request is refused when the key is owned by an alias or names a stored editor
+    # receipt. The alias proceeds in its own claim namespace whoever owns the key.
+    owner = await reserve_key(db, actor["id"], key, ALIAS_PROTOCOL if alias else DIRECT_PROTOCOL)
+    if not alias and (owner != DIRECT_PROTOCOL or await _names_editor_receipt(db, key)):
+        raise _key_reserved(key)
+    claim_id = claim_identity(actor["id"], action, resource_type, resource_id, key, alias=alias)
     fingerprint = _digest(payload)
     store = _store(db)
     target = f"{action}|{resource_type}|{resource_id}"

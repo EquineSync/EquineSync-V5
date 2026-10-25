@@ -59,6 +59,10 @@ async def admit(db,user,adapter,action,context,base,request_id):
         editor=_not_applied_editor_binding(stored)
         if any(stored.get(k)!=key[k] for k in ('actor_id','barn_id','adapter','action','request_id')):raise CommandEvidenceUnavailable('identity')
         if stored.get('context')!=context or stored.get('base_version')!=base:raise CommandEvidenceUnavailable('input')
+        # R-487-D07-04: the admitted receipt owns its id as an action key before any
+        # further awaited alias work (a unique insert; a direct owner does not block the
+        # alias, whose claims live in their own namespace).
+        await claims.reserve_key(db,user['id'],key['_id'],claims.ALIAS_PROTOCOL)
     except Exception as error:
         raise HTTPException(409,{'code':'editor_receipt_pending','reason':'receipt_binding_unconfirmed',
             'message':'This action could not be matched to its saved request. Nothing was changed; check the record before trying again.'}) from error
@@ -105,7 +109,7 @@ async def confirmed_not_applied(db_,user,receipt_row):
     try:
         actor=c.get('actor') or {}
         ok=(c.get('state') in claims.STATES and type(c.get('_id')) is str and len(c['_id'])==64
-            and c['_id']==claims._digest({'actor':actor.get('id'),'action':c.get('action'),'type':c.get('resource_type'),'id':c.get('resource_id'),'key':c.get('proof_key')})
+            and c['_id']==claims.claim_identity(actor.get('id'),c.get('action'),c.get('resource_type'),c.get('resource_id'),c.get('proof_key'),alias=True)
             and c.get('proof_key')==receipt_row['_id'] and type(c.get('action_id')) is str and 0<len(c['action_id'].strip())<=256
             and (c.get('action'),c.get('resource_type'))==mapped and actor.get('id')==receipt_row['actor_id']
             and _canonical_ok(c,mapped))

@@ -22,6 +22,7 @@ Through the real admin portal router on the local Mongo database:
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import functools
 import sys
 from contextvars import ContextVar
@@ -564,6 +565,133 @@ def test_a_present_null_proof_container_is_held_before_anything_canonical(_requi
             absent = await c.get(f"{path}/d07-null-01")
             assert absent.status_code == 200 and absent.json()["state"] == "pending", absent.text
             assert calls["handler"] == 0 and calls["run"] == 0
+    run_db(check)
+
+
+# ---------------------------------------------------------------------------
+# R-487-D07-04: direct requests under an editor receipt id, in every order
+
+STATUS = "/editor-commands/admin_support_editor/status"
+
+
+def _direct(subject):
+    return f"/admin/portal/support/{subject}/status"
+
+
+async def _claims(db):
+    rows = await db[claims.COLLECTION].find({}).to_list(10)
+    return {("direct" if r["proof_key"].startswith("admin_action:") else "alias"): r for r in rows}
+
+
+def test_a_direct_request_after_admission_is_held_and_the_alias_completes(_require_mongo, sink, calls):
+    async def check(db):
+        subject, record, data, collection, query = await seed(db, "admin_support_editor", "status")
+        rid = receipt_id("admin_support_editor", "status", "d07-race-01")
+        seen = {}
+        async with await client_for(db, user()) as c:
+            async def direct_in_window():  # runs after admission, before the alias's runner
+                calls["hook"] = None
+                # a separate request is a separate task with its own context (nested
+                # in this task it would inherit the alias's context variables)
+                seen["direct"] = await asyncio.create_task(
+                    c.post(_direct(subject), json={"status": "resolved"}, headers={claims.HEADER: rid}),
+                    context=contextvars.Context())
+            calls["hook"] = direct_in_window
+            r = await c.post(STATUS, json=envelope(subject, record, data, await source(c, "admin_support_editor",
+                                                                                     subject), "d07-race-01"))
+            assert r.status_code == 200 and r.json()["state"] == "completed", r.text
+            held = seen["direct"]
+            assert held.status_code == 409 and held.json()["detail"]["code"] == "admin_action_unresolved", held.text
+            assert (await db.support_tickets.find_one(query))["status"] == "in_progress"  # the alias's value only
+            mine = await _claims(db)
+            assert set(mine) == {"alias"} and mine["alias"]["association"]["proof_key"] == rid
+            assert len(sink.intents("admin.portal.support.status_change")) == 1
+    run_db(check)
+
+
+def test_direct_success_before_any_receipt_then_the_alias_completes_separately(_require_mongo, sink, calls):
+    async def check(db):
+        subject, record, data, collection, query = await seed(db, "admin_support_editor", "status")
+        rid = receipt_id("admin_support_editor", "status", "d07-first-01")
+        async with await client_for(db, user()) as c:
+            direct = await c.post(_direct(subject), json={"status": "in_progress"}, headers={claims.HEADER: rid})
+            assert direct.status_code == 200, direct.text
+            before = await _claims(db)
+            assert set(before) == {"direct"} and "association" not in before["direct"]
+            r = await c.post(STATUS, json=envelope(subject, record, {"status": "waiting"},
+                                                   await source(c, "admin_support_editor", subject), "d07-first-01"))
+            assert r.status_code == 200 and r.json()["state"] == "completed", r.text
+            after = await _claims(db)
+            assert after["direct"] == before["direct"]  # not taken, released, settled or sealed
+            assert after["alias"]["_id"] != before["direct"]["_id"] and after["alias"]["state"] == claims.COMPLETED
+            assert (await db[RECEIPTS].find_one({"_id": rid}))["state"] == "completed"  # not stranded
+            assert (await db.support_tickets.find_one(query))["status"] == "waiting"
+            assert len(sink.intents("admin.portal.support.status_change")) == 2  # one per request
+    run_db(check)
+
+
+def test_direct_audit_refusal_first_then_the_alias_retry_completes(_require_mongo, sink, calls):
+    async def check(db):
+        subject, record, data, collection, query = await seed(db, "admin_support_editor", "status")
+        rid = receipt_id("admin_support_editor", "status", "d07-first-02")
+        async with await client_for(db, user()) as c:
+            base = await source(c, "admin_support_editor", subject)
+            sink.refuse = True
+            refused = await c.post(_direct(subject), json={"status": "resolved"}, headers={claims.HEADER: rid})
+            sink.refuse = False
+            assert refused.status_code == 503, refused.text
+            before = await _claims(db)
+            assert before["direct"]["state"] == claims.OPEN
+            r = await c.post(STATUS, json=envelope(subject, record, data, base, "d07-first-02"))
+            assert r.status_code == 200 and r.json()["state"] == "completed", r.text
+            after = await _claims(db)
+            assert after["direct"] == before["direct"] and after["alias"]["state"] == claims.COMPLETED
+            assert (await db[RECEIPTS].find_one({"_id": rid}))["state"] == "completed"
+            assert (await db.support_tickets.find_one(query))["status"] == "in_progress"
+            assert len(sink.intents("admin.portal.support.status_change")) == 1  # the alias's only
+    run_db(check)
+
+
+class DirectBeforeAdmission:
+    """The receipts collection: the alias's admission read first lets a direct
+    request run (the receipt is already stored, admission not yet reserved)."""
+
+    def __init__(self, real, rid, act):
+        self.real, self.rid, self.act, self.fired = real, rid, act, False
+
+    def __getattr__(self, name):
+        return getattr(self.real, name)
+
+    async def find_one(self, query, *a, **k):
+        if not self.fired and query == {"_id": self.rid} and not a and not k:
+            self.fired = True
+            await self.act()
+        return await self.real.find_one(query, *a, **k)
+
+
+def test_a_direct_request_after_the_receipt_is_stored_is_held(_require_mongo, sink, calls, monkeypatch):
+    async def check(db):
+        real_claims(monkeypatch, db)
+        subject, record, data, collection, query = await seed(db, "admin_support_editor", "status")
+        rid = receipt_id("admin_support_editor", "status", "d07-race-02")
+        seen = {}
+        holder = {}
+
+        async def direct():
+            seen["direct"] = await asyncio.create_task(
+                holder["c"].post(_direct(subject), json={"status": "resolved"}, headers={claims.HEADER: rid}),
+                context=contextvars.Context())
+        wrapped = Wrapped(db, DirectBeforeAdmission(db[RECEIPTS], rid, direct))
+        async with await client_for(wrapped, user()) as c:
+            holder["c"] = c
+            r = await c.post(STATUS, json=envelope(subject, record, data, await source(c, "admin_support_editor",
+                                                                                     subject), "d07-race-02"))
+            assert r.status_code == 200 and r.json()["state"] == "completed", r.text
+            held = seen["direct"]
+            assert held.status_code == 409 and held.json()["detail"]["code"] == "admin_action_unresolved", held.text
+            assert (await db.support_tickets.find_one(query))["status"] == "in_progress"
+            mine = await _claims(db)
+            assert set(mine) == {"alias"} and len(sink.intents("admin.portal.support.status_change")) == 1
     run_db(check)
 
 

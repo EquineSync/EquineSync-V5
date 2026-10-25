@@ -498,6 +498,89 @@ def test_a_direct_refusal_on_its_own_claim_never_seals(env):
     assert claim["state"] == claims.OPEN and "sealed_at" not in claim
 
 
+# R-487-D07-04: key ownership is decided by a unique reservation before any claim
+
+def _claims_by_proof(env):
+    return {("alias" if not c["proof_key"].startswith("admin_action:") else "direct"): c
+            for c in env.store.rows.values()}
+
+
+def test_a_direct_request_after_the_alias_reserved_its_key_is_held_before_any_claim(env):
+    row = receipt_row()
+    assert go(claims.reserve_key(env.db, USER["id"], row["_id"], claims.ALIAS_PROTOCOL)) == claims.ALIAS_PROTOCOL
+    env.audit.refuse = False
+    with pytest.raises(HTTPException) as held:
+        go(direct_run(env, row["_id"]))
+    assert held.value.status_code == 409 and held.value.detail["code"] == "admin_action_unresolved"
+    assert env.store.rows == {} and env.store.writes == [] and env.audit.rows == [] and not env.effects
+    assert go(alias_run(env, row))["ok"] is True and len(env.effects) == 1
+
+
+def test_direct_success_first_then_the_alias_completes_in_its_own_namespace(env):
+    row = receipt_row()
+    assert go(direct_run(env, row["_id"]))["ok"] is True
+    direct = json.loads(json.dumps(_claims_by_proof(env)["direct"]))
+    assert direct["state"] == claims.COMPLETED and "association" not in direct
+    out = go(alias_run(env, row))
+    assert out["ok"] is True and len(env.effects) == 2
+    both = _claims_by_proof(env)
+    assert both["direct"] == direct  # never taken, released, settled or sealed by the alias
+    assert both["alias"]["_id"] != direct["_id"] and both["alias"]["state"] == claims.COMPLETED
+    assert both["alias"]["association"]["proof_key"] == row["_id"]
+
+
+def test_direct_audit_refusal_first_then_the_alias_retry_completes_without_touching_it(env):
+    row = receipt_row()
+    env.audit.refuse = True
+    with pytest.raises(audit.AuditUnavailable):
+        go(direct_run(env, row["_id"]))
+    direct = json.loads(json.dumps(_claims_by_proof(env)["direct"]))
+    assert direct["state"] == claims.OPEN and not env.effects
+    env.audit.refuse = False
+    assert go(alias_run(env, row))["ok"] is True and len(env.effects) == 1
+    both = _claims_by_proof(env)
+    assert both["direct"] == direct and both["alias"]["state"] == claims.COMPLETED
+    assert [r["action"] for r in env.audit.rows if r["action"].endswith(".intent")] == [ACTION + ".intent"]
+
+
+def test_a_direct_key_that_names_a_stored_editor_receipt_is_held(env):
+    row = receipt_row()
+
+    class Receipts:
+        async def find_one(self, query, projection=None):
+            return {"_id": row["_id"]} if query == {"_id": row["_id"]} else None
+
+    class DB:
+        def __getitem__(self, name):
+            assert name == claims.EDITOR_RECEIPTS
+            return Receipts()
+
+    env.db = DB()
+    with pytest.raises(HTTPException) as held:
+        go(direct_run(env, row["_id"]))
+    assert held.value.status_code == 409 and env.store.rows == {} and env.audit.rows == []
+
+
+@pytest.mark.parametrize("fail", ["insert", "read"])
+def test_an_unconfirmed_key_reservation_holds_both_protocols_before_any_claim(env, monkeypatch, fail):
+    class Broken(claims._MemoryClaims):
+        async def insert_one(self, doc):
+            if fail == "insert":
+                raise RuntimeError("synthetic: reservation write failed")
+            raise claims.DuplicateKeyError("owned")
+
+        async def find_one(self, query, projection=None):
+            raise RuntimeError("synthetic: reservation read failed")
+
+    monkeypatch.setattr(claims, "_key_store", lambda db: Broken())
+    row = receipt_row()
+    for run in (lambda: direct_run(env, "direct-key-0009"), lambda: alias_run(env, row)):
+        with pytest.raises(HTTPException) as held:
+            go(run())
+        assert held.value.status_code == 503 and held.value.detail["code"] == "admin_action_store_unavailable"
+    assert env.store.rows == {} and env.audit.rows == [] and not env.effects
+
+
 # ---------------------------------------------------------------------------
 # confirmed_not_applied (D07-ACK-01): validate the single candidate
 # ---------------------------------------------------------------------------
@@ -506,8 +589,7 @@ def stored_claim(row, *, state=claims.RUNNING, associated=True, actor_id=None, a
     action_name, resource_type = aec.ALIAS_MAP[(row["adapter"], row["action"])]
     action_name, resource_type = action or action_name, rtype or resource_type
     actor = {"id": actor_id or row["actor_id"], "platform_role": "super_admin"}
-    cid = claims._digest({"actor": actor["id"], "action": action_name, "type": resource_type, "id": RID,
-                          "key": row["_id"]})
+    cid = claims.claim_identity(actor["id"], action_name, resource_type, RID, row["_id"], alias=True)
     claim = {"_id": cid, "action": action_name, "resource_type": resource_type, "resource_id": RID, "actor": actor,
              "fingerprint": version({"canonical": row["request_id"]}), "key_supplied": True, "proof_key": row["_id"],
              "action_id": "a" * 32, "state": state, "lease": "lease-1",
@@ -565,8 +647,8 @@ def test_a_legacy_unbound_candidate_with_malformed_canonical_fields_holds(monkey
     claim = stored_claim(row, associated=False)
     claim[field] = value
     if field == "resource_id":
-        claim["_id"] = claims._digest({"actor": claim["actor"]["id"], "action": claim["action"],
-                                       "type": claim["resource_type"], "id": value, "key": claim["proof_key"]})
+        claim["_id"] = claims.claim_identity(claim["actor"]["id"], claim["action"], claim["resource_type"], value,
+                                             claim["proof_key"], alias=True)
     with pytest.raises(CommandEvidenceUnavailable):
         observe(monkeypatch, row, [claim])
 
@@ -593,8 +675,8 @@ def _mutations():
         c["association"] = dict(reversed(list(c["association"].items())))
 
     def recompute(c):
-        c["_id"] = claims._digest({"actor": c["actor"]["id"], "action": c["action"], "type": c["resource_type"],
-                                   "id": c["resource_id"], "key": c["proof_key"]})
+        c["_id"] = claims.claim_identity(c["actor"]["id"], c["action"], c["resource_type"], c["resource_id"],
+                                         c["proof_key"], alias=True)
         if "association" in c:
             c["association"]["claim_id"] = c["_id"]
             c["association"]["canonical_action"] = c["action"]
