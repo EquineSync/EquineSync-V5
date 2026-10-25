@@ -850,6 +850,12 @@ def register_lifecycle(app, *, send_nudges):
             # A7: and for the push switch (FCM project id + service account present).
             fcm_push.fcm_configured(),
         )
+        # FF-44-R002: the line above predates several loops. This one is read
+        # from core/background_jobs.py, which a source test keeps in step with
+        # every create_task here, so no job is missing from the witness.
+        from core.background_jobs import effective_states
+        logger.info("background jobs: %s", " ".join(
+            f"{name}={'on' if on else 'off'}" for name, on in effective_states(os.environ).items()))
 
     @app.on_event("shutdown")
     async def shutdown_db_client():
