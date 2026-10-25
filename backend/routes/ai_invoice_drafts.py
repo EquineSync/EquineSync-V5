@@ -68,7 +68,9 @@ def build_router(*, db, get_current_user, create_job, create_invoice, provider_c
 
     @router.get('/{proposal_id}/receipt-check')
     async def receipt_check(proposal_id: str, user=Depends(get_current_user)):
-        # Reconciles held confirm receipts from the server's own records.
+        # Reconciles held confirm receipts from the server's own records. Not a
+        # pure read: it publishes owner-confirmed outcomes (idempotent repair),
+        # so it must never be cached.
         return await bridge.reconcile(user, proposal_id)
 
     return router

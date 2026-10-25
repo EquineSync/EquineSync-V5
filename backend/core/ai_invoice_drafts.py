@@ -583,7 +583,15 @@ class Bridge:
         checked = []
         for receipt in commands:
             if any(o.get('state') in {'pending', 'outcome_unknown'} for o in (receipt.get('outcomes') or {}).values()):
-                result = await self.command(actor, proposal_id, receipt['request_id'], recovery=True)
+                try:
+                    result = await self.command(actor, proposal_id, receipt['request_id'], recovery=True)
+                except HTTPException as exc:
+                    # Authority loss still stops the whole check. A storage or
+                    # owner-lookup failure leaves this receipt held and unchecked.
+                    if exc.status_code < 500:
+                        raise
+                    checked.append({'request_id': receipt['request_id'], 'action': 'confirm', 'state': 'check_failed'})
+                    continue
                 checked.append(result['command'])
         public = await self.read(actor, proposal_id, recovery=True)
         return {**public, 'checked_commands': checked}

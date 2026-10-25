@@ -96,39 +96,52 @@ const UNIT_STATE = { completed: "Draft saved", pending: "Outcome being checked",
 // Read-only: no review or confirm here; a held outcome is only ever checked.
 function RecoveryView({ onOpenDraft }) {
   const [rows, setRows] = useState(null);
+  const [loadFailed, setLoadFailed] = useState("");
   const [details, setDetails] = useState({});
-  const [status, setStatus] = useState("");
+  const [rowStatus, setRowStatus] = useState({});
   useEffect(() => {
     let current = true;
     Promise.resolve(api.get(ROOT)).then((response) => {
       if (current) setRows(Array.isArray(response?.data?.preparations) ? response.data.preparations : []);
-    }).catch((error) => { if (current) { setRows([]); setStatus(message(error, "Existing preparations could not be loaded.")); } });
+    }).catch((error) => { if (current) { setRows([]); setLoadFailed(message(error, "Existing preparations could not be loaded.")); } });
     return () => { current = false; };
   }, []);
+  const say = (id, text) => setRowStatus((old) => ({ ...old, [id]: text }));
   const check = async (id) => {
-    setStatus("");
+    say(id, "");
     try {
       const response = await api.get(`${ROOT}/${encodeURIComponent(id)}/receipt-check`);
       setDetails((old) => ({ ...old, [id]: response?.data?.preparation || null }));
+      if ((response?.data?.checked_commands || []).some((command) => command.state === "check_failed")) {
+        say(id, "Some outcomes could not be checked right now and are still held.");
+      }
     } catch (error) {
       setDetails((old) => ({ ...old, [id]: null }));
-      setStatus(message(error, "This preparation could not be checked. Its held outcomes are unchanged."));
+      say(id, message(error, "This preparation could not be fully checked. Outcomes that were not confirmed are still held."));
     }
+  };
+  const open = async (id, invoiceId) => {
+    try {
+      if (await onOpenDraft(invoiceId) === false) say(id, "This saved draft could not be opened.");
+    } catch (error) { say(id, error?.message || "This saved draft could not be opened."); }
   };
   if (rows === null) return <p className="text-sm mt-2">Checking existing preparations…</p>;
   return <div className="mt-3 text-sm" aria-label="Existing AI invoice preparations">
     <h3 className="font-semibold">Existing preparations</h3>
     <p>New preparation is off. You can still check what earlier preparations saved. Nothing here creates, sends or changes an invoice.</p>
-    {status && <p role="status">{status}</p>}
-    {!rows.length ? <p>No existing preparations.</p> : <ul className="space-y-2 mt-2">{rows.map((row) => {
+    {loadFailed ? <p role="status">{loadFailed}</p> : !rows.length ? <p>No existing preparations.</p> : <ul className="space-y-2 mt-2">{rows.map((row) => {
       const detail = details[row.id];
+      const units = detail?.units;
+      const saved = units ? units.filter((unit) => unit.state === "completed").length : row.completed_count;
+      const total = units ? units.length : row.unit_count;
       return <li key={row.id} className="rounded border border-equine-hairline p-2">
-        <p>{row.service_from} through {row.service_through} · {row.completed_count} of {row.unit_count} saved as drafts</p>
+        <p>{row.service_from} through {row.service_through} · {saved} of {total} saved as drafts</p>
         <button type="button" className="btn-secondary mt-1" onClick={() => check(row.id)}>Check saved drafts</button>
-        {detail && <ul className="mt-1">{(detail.units || []).map((unit) => <li key={unit.id}>
+        {rowStatus[row.id] && <p role="status">{rowStatus[row.id]}</p>}
+        {units && <ul className="mt-1">{units.map((unit) => <li key={unit.id}>
           {unit.evidence?.label || "Service"} · {UNIT_STATE[unit.state] || unit.state}
           {unit.state === "completed" && unit.outcome?.invoice_id && <> · {onOpenDraft ?
-            <button type="button" className="underline" onClick={() => Promise.resolve(onOpenDraft(unit.outcome.invoice_id)).catch((error) => setStatus(error?.message || "This saved draft could not be opened."))}>{unit.outcome.invoice_number || "Open draft"}</button> :
+            <button type="button" className="underline" onClick={() => open(row.id, unit.outcome.invoice_id)}>{unit.outcome.invoice_number || "Open draft"}</button> :
             unit.outcome.invoice_number}</>}
           {unit.state === "outcome_unknown" && <> · Use manual Billing to look for this draft before creating another.</>}
         </li>)}</ul>}

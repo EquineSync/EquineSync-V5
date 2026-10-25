@@ -63,3 +63,31 @@ test("a failed check keeps held outcomes and says so", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Check saved drafts" }));
   expect(await screen.findByRole("status")).toHaveTextContent("Current adult billing eligibility is required.");
 });
+
+test("a list load failure does not claim there are no preparations", async () => {
+  api.get.mockImplementation(async (path) => {
+    if (path === `${ROOT}/capabilities`) return { data: capability };
+    throw new Error("network");
+  });
+  render(<AiInvoiceDraftPanel />);
+  expect(await screen.findByRole("status")).toHaveTextContent("Existing preparations could not be loaded.");
+  expect(screen.queryByText("No existing preparations.")).not.toBeInTheDocument();
+});
+
+test("checked counts replace the stale summary; unchecked and pending outcomes are labelled", async () => {
+  api.get.mockImplementation(async (path) => {
+    if (path === `${ROOT}/capabilities`) return { data: capability };
+    if (path === ROOT) return { data: { preparations: [{ id: "p", state: "partial", service_from: "2026-10-01", service_through: "2026-10-31", unit_count: 2, completed_count: 0 }] } };
+    return { data: { checked_commands: [{ request_id: "r", state: "check_failed" }], preparation: { id: "p", units: [
+      unit("one", "completed", { invoice_id: "inv_1", invoice_number: "INV-0001" }), unit("two", "pending", null)] } } };
+  });
+  const onOpenDraft = jest.fn().mockRejectedValue(new Error("This saved draft is not available in the current invoice list."));
+  render(<AiInvoiceDraftPanel onOpenDraft={onOpenDraft} />);
+  expect(await screen.findByText(/0 of 2 saved as drafts/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Check saved drafts" }));
+  expect(await screen.findByText(/1 of 2 saved as drafts/)).toBeInTheDocument();
+  expect(screen.getByText(/Outcome being checked/)).toBeInTheDocument();
+  expect(screen.getByRole("status")).toHaveTextContent("Some outcomes could not be checked right now and are still held.");
+  fireEvent.click(screen.getByRole("button", { name: "INV-0001" }));
+  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("not available in the current invoice list"));
+});
