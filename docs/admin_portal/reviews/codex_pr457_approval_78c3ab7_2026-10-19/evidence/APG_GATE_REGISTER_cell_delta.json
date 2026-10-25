@@ -1,0 +1,22 @@
+{
+  "APG-03": {
+    "task_ids": {
+      "before": "ADM-016;ADM-014;ADM-015;ADM-017;ADM-020;ADM-021;ADM-022",
+      "after": "ADM-016;ADM-014;ADM-015;ADM-017;ADM-020;ADM-021;ADM-022;ADM-053"
+    },
+    "required_deliverables": {
+      "before": "Build the common action contract before case-state/recovery mutations; finish support reply/notes, bounded account recovery, overview and runbooks.",
+      "after": "Build the common action contract before case-state/recovery mutations; finish support reply/notes, bounded account recovery, overview and runbooks. Restore a revoked horse-ledger grant only under current-owner consent (ADM-053 / P03-GRANT, D-14)."
+    }
+  },
+  "APG-06": {
+    "task_ids": {
+      "before": "ADM-034;ADM-035;ADM-036;ADM-037;ADM-038",
+      "after": "ADM-034;ADM-035;ADM-036;ADM-037;ADM-038;ADM-054"
+    },
+    "required_deliverables": {
+      "before": "Complete versioned rollups, activation/retention/adoption, the MRR bridge, support clocks, cost coverage and metric-quality behavior.",
+      "after": "Complete versioned rollups, activation/retention/adoption, the MRR bridge, support clocks, cost coverage and metric-quality behavior. The explicit population classification field, its change history and the reviewed backfill plan (ADM-054, D-01c; production apply separately authorised)."
+    }
+  }
+}

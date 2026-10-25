@@ -51,6 +51,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from core import audit
 from core.billing_access import require_not_minor
+from core import privileged_session
 from core.permissions import has_platform_role
 from core import connect_webhook_ledger as ledger
 from core import platform_service_fee as psf
@@ -732,6 +733,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         require_not_minor(user)
         if not has_platform_role(user, "super_admin", "platform_admin", "billing_admin", "ops_admin"):
             raise HTTPException(403, "Platform authority required.")
+        privileged_session.enforce(user)  # P01-D (D-03)
+        privileged_session.touch_activity(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): messaging / materialisation, step-up
         result = await run_invoice_automation()
         await audit.record(action="admin.provider_invoices.automation_run", user=user, request=request,
                            resource_type="provider_invoice", resource_id="pass", metadata=result)

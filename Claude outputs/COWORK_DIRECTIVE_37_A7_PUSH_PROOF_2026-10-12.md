@@ -151,3 +151,16 @@ web card sign in as `rian@`.
 488320470089) exists under the founder's Workspace sign-in with no apps;
 `equinesync-pilot` (sender 264520935306) is under the personal sign-in and
 is the only project the apps and the API use.
+
+## Record, 13 October: closed
+
+Part 0b installed 12 Oct 21:17Z; promotion 71 (`a9b9cf2`, 05:15Z)
+`push_send=True`. Part A: iOS and Android rows for `rian@` (iPhone
+`79bd0f8e037e`; Fold `d9b4d01af7bf`, then `463d54534327` after a fresh
+token). Part B: eight sends on promotion 72, all `provider_ok` with a
+Firebase message id, each token hash matching a device row, no token or body;
+the founder received the notification on both phones. Part C: every push
+route 200 in the window. A7 closed. F-37-1 for the session: the Android
+sign-out at 09:08:02Z disabled all three device rows (the disable route acts
+on every enabled token of the account); and the proof route writes no audit
+row. Hand-back `evidence/directive37/d37_push_proof.md`.

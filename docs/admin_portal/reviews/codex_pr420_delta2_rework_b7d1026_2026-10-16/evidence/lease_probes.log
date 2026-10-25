@@ -1,0 +1,10 @@
+STALE_CLAIM_RACE=[{"caller": "a", "claimed": true, "owner_time": "2026-10-16T17:34:36.556341+00:00"}, {"caller": "b", "claimed": true, "owner_time": "2026-10-16T17:34:36.557341+00:00"}]
+.EXPIRED_OWNER_CLOBBER={"state": "not_effected", "receipt": {"ok": true, "owner": "b"}, "new_owner_time": "2026-10-16T17:49:37.695671+00:00"}
+.
+=============================== warnings summary ===============================
+../../../../Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12: PendingDeprecationWarning: Please use `import python_multipart` instead.
+    import multipart
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+2 passed, 1 warning in 0.88s

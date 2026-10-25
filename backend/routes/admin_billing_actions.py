@@ -66,12 +66,16 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
 import logging
 
 import stripe
 from pydantic import BaseModel, Field
+from pymongo.errors import DuplicateKeyError
 
 from core import audit
+from core import operations as ops
+from core.audit_route import AuditedRoute, remember_user
 from core import barn_platform_fee as barn_fee
 from core import provider_kyc as kyc
 from core import provider_payouts as payouts
@@ -84,6 +88,7 @@ from core import provider_payee as payee_rules
 from core import provider_practices as practices
 from core.dunning import run_dunning_tick
 from core.store_subscriptions import is_store_subscription, manage_through_for
+from core import privileged_session
 from core.permissions import has_platform_role
 from core.provider_access import PROVIDER_ROLES
 from core.provider_payments import (
@@ -95,7 +100,6 @@ from core.provider_payments import (
     total_cents,
 )
 from core.stripe_client import stripe_client, stripe_key_mode, stripe_live_session_enabled
-from routes.service_provider_payments import log_provider_billing_action
 
 _LIVE_KEY_MODES = {"restricted_live", "secret_live"}
 
@@ -121,6 +125,9 @@ def _require_platform_billing_authority(user: Dict[str, Any]) -> None:
             "Platform billing authority required "
             f"({', '.join(_BILLING_PLATFORM_ROLES)}).",
         )
+    # P01-D (D-03): the role alone is not a privileged session.
+    privileged_session.enforce(user)
+    privileged_session.touch_activity(user)
 
 
 def _require_live_billing_action_guard(action_kind: str) -> bool:
@@ -174,19 +181,29 @@ class WebhookEventNoteBody(BaseModel):
     note: str
 
 
+_OPERATION_ID_FIELD = Field(
+    ..., min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$",
+    description="P01-E (D-08, R-420-01): the caller's identity for this logical operation, chosen once per "
+                "intended effect and reused unchanged on any retry. The same id with the same intent is the same "
+                "operation: a succeeded one replays its receipt, an uncertain one is refused until reconciled.")
+
+
 class RefundBody(BaseModel):
     amount_cents: Optional[int] = Field(
         None, gt=0, description="Partial refund amount; omit for a full refund of the latest payment.")
     reason: str = Field(..., min_length=1, max_length=500)
+    operation_id: str = _OPERATION_ID_FIELD
 
 
 class CreditBody(BaseModel):
     amount_cents: int = Field(..., gt=0)
     reason: str = Field(..., min_length=1, max_length=500)
+    operation_id: str = _OPERATION_ID_FIELD
 
 
 class VoidBody(BaseModel):
     reason: str = Field(..., min_length=1, max_length=500)
+    operation_id: str = _OPERATION_ID_FIELD
 
 
 class FeeTierBody(BaseModel):
@@ -240,9 +257,17 @@ _FEE_TIER_ELIGIBLE_ROLES = frozenset(PROVIDER_ROLES) | {"trainer"}
 
 
 async def _log_action(db, *, action: str, user: Dict[str, Any], request: Request,
-                       subscription_id: str, metadata: Dict[str, Any]) -> Dict[str, Any]:
+                       subscription_id: str, metadata: Dict[str, Any],
+                       audit_handle: Optional[audit.ActionHandle] = None) -> Dict[str, Any]:
+    """Ledger row plus audit row. With ``audit_handle`` (P01-E, D-08) the
+    ledger row carries the action's stable ``audit_action_id`` and the audit
+    row is the handle's linked outcome instead of a separate fail-open write."""
+    operation_id = audit_handle.operation_id if audit_handle is not None else None
     entry = {
-        "id": f"billing_action_{uuid.uuid4().hex[:12]}",
+        # R-420-D04/D07: one ledger row per operation, by key — a second insert for the
+        # same operation is a duplicate-key error, not a second row — and the stored
+        # copy keeps its BSON id to itself.
+        "id": f"billing_action_op_{operation_id}" if operation_id else f"billing_action_{uuid.uuid4().hex[:12]}",
         "action": action,
         "tier": "platform",
         "subscription_id": subscription_id,
@@ -251,7 +276,23 @@ async def _log_action(db, *, action: str, user: Dict[str, Any], request: Request
         "created_at": _now_iso(),
         **metadata,
     }
-    await db.billing_actions.insert_one(entry)
+    if audit_handle is not None:
+        entry["audit_action_id"] = audit_handle.action_id
+        if operation_id:
+            entry["operation_id"] = operation_id
+    stored = dict(entry)
+    if operation_id:
+        stored["_id"] = f"billing_action_op_{operation_id}"
+    try:
+        await db.billing_actions.insert_one(stored)
+    except DuplicateKeyError:
+        existing = await db.billing_actions.find_one({"operation_id": operation_id}, {"_id": 0})
+        if existing:
+            entry = existing
+    if audit_handle is not None:
+        audit_handle.note(billing_action_id=entry["id"], **{k: v for k, v in metadata.items()
+                          if k in ("amount_cents", "reason", "stripe_refund_id", "is_live")})
+        return entry
     await audit.record(
         action=f"admin.billing.{action}",
         user=user,
@@ -267,7 +308,9 @@ async def _log_action(db, *, action: str, user: Dict[str, Any], request: Request
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
-    router = APIRouter(tags=["admin-billing-actions"])
+    # P01-E (D-08, F-06-4): 403s leave an awaited permission.denied row.
+    get_current_user = remember_user(get_current_user)
+    router = APIRouter(tags=["admin-billing-actions"], route_class=AuditedRoute)
 
     async def _load_subscription(subscription_id: str) -> Dict[str, Any]:
         sub = await db.subscriptions.find_one(
@@ -301,6 +344,446 @@ def build_router(*, db, get_current_user) -> APIRouter:
         ).sort([("processed_at", -1)]).to_list(length=1)
         return rows[0] if rows else None
 
+    # ------------------------------------------------------------------
+    # P01-E (D-08, R-420-01): the local side of each money effect, written
+    # once here and reused by reconciliation so a lost reply or a failed
+    # ledger write can be completed without a second provider call.
+    # ------------------------------------------------------------------
+    def _reconcile_path(operation_id: str) -> str:
+        return f"/api/admin/billing/operations/{operation_id}/reconcile"
+
+    # Each local financial effect is bound to the operation by a marker written
+    # in the same update as the change (R-420-D04): applied at most once, and a
+    # later reconciliation can neither replay it nor rewind a later refund.
+    async def _derive_status(collection, key: Dict[str, Any], paid_of, statuses, attempts: int = 5) -> Optional[str]:
+        """R-420-D04: the status follows the row's *current* total. The write is
+        conditioned on the total it was derived from, so a stale derivation
+        matches nothing and is retried against the fresh total; it can never
+        downgrade a status another refund already earned."""
+        for _ in range(attempts):
+            row = await collection.find_one(key, {"_id": 0, "amount_cents": 1, "total": 1, "refunded_amount_cents": 1})
+            if row is None:
+                return None
+            refunded = int(row.get("refunded_amount_cents") or 0)
+            status = statuses[0] if refunded >= paid_of(row) else statuses[1]
+            result = await collection.update_one({**key, "refunded_amount_cents": refunded}, {"$set": {"status": status}})
+            if getattr(result, "matched_count", 1):
+                return status
+        logger.error("status derivation for %s did not settle in %d attempts", key, attempts)
+        return None
+
+    async def _apply_refund_locally(operation_id: str, pi_id: str, amount_cents: int) -> bool:
+        now = _now_iso()
+        result = await db.payments.update_one(
+            {"stripe_payment_intent_id": pi_id, f"refund_operations.{operation_id}": {"$exists": False}},
+            {"$inc": {"refunded_amount_cents": amount_cents},
+             "$set": {f"refund_operations.{operation_id}": {"amount_cents": amount_cents, "at": now},
+                      "last_refunded_at": now}},
+        )
+        applied = bool(getattr(result, "matched_count", 1))
+        await _derive_status(db.payments, {"stripe_payment_intent_id": pi_id},
+                             lambda r: int(r.get("amount_cents") or 0), ("refunded", "succeeded"))
+        return applied
+
+    async def _apply_void_locally(operation_id: str, subscription_id: str, status: str, user: Dict[str, Any],
+                                  reason: str) -> bool:
+        result = await db.subscriptions.update_one(
+            {"stripe_subscription_id": subscription_id, f"void_operations.{operation_id}": {"$exists": False}},
+            {"$set": {"status": status, "voided_at": _now_iso(), "voided_by": user.get("id"), "void_reason": reason,
+                      f"void_operations.{operation_id}": {"at": _now_iso()}}},
+        )
+        return bool(getattr(result, "matched_count", 1))
+
+    async def _apply_provider_void_locally(operation_id: str, invoice_id: str, user: Dict[str, Any], reason: str) -> bool:
+        result = await db.provider_invoices.update_one(
+            {"id": invoice_id, f"void_operations.{operation_id}": {"$exists": False}},
+            {"$set": {"status": "void", "voided_at": _now_iso(), "voided_by": user.get("id"), "void_reason": reason,
+                      f"void_operations.{operation_id}": {"at": _now_iso()}}},
+        )
+        return bool(getattr(result, "matched_count", 1))
+
+    async def _apply_provider_refund_locally(operation_id: str, invoice_id: str, amount_cents: int) -> str:
+        now = _now_iso()
+        await db.provider_invoices.update_one(
+            {"id": invoice_id, f"refund_operations.{operation_id}": {"$exists": False}},
+            {"$inc": {"refunded_amount_cents": amount_cents},
+             "$set": {f"refund_operations.{operation_id}": {"amount_cents": amount_cents, "at": now},
+                      "last_refunded_at": now}},
+        )
+        return await _derive_status(db.provider_invoices, {"id": invoice_id},
+                                    lambda r: total_cents(r.get("total") or 0), ("refunded", "paid")) or "paid"
+
+    # The ledger row of an operation is looked up by its operation_id before it is
+    # written, so an insert that landed but lost its acknowledgement is found,
+    # not duplicated (R-420-D04).
+    async def _ensure_subscription_ledger(operation_id: str, *, action: str, user: Dict[str, Any], request: Request,
+                                          subscription_id: str, metadata: Dict[str, Any],
+                                          audit_handle: Optional[audit.ActionHandle]) -> Dict[str, Any]:
+        existing = await db.billing_actions.find_one({"operation_id": operation_id}, {"_id": 0})
+        if existing:
+            if audit_handle is not None:
+                audit_handle.note(billing_action_id=existing.get("id"), ledger_already_recorded=True)
+            return existing
+        return await _log_action(db, action=action, user=user, request=request, subscription_id=subscription_id,
+                                 metadata=metadata, audit_handle=audit_handle)
+
+    async def _ensure_provider_ledger(operation_id: str, *, action: str, user: Dict[str, Any], request: Request,
+                                      invoice_id: str, metadata: Dict[str, Any]) -> Dict[str, Any]:
+        """One provider-ledger row per operation, by key (R-420-D04): the row has the
+        same shape as log_provider_billing_action's, with a deterministic _id so a
+        concurrent completer gets a duplicate-key error, not a second row. The
+        audit row that helper would also write is this action's outcome row."""
+        existing = await db.provider_billing_actions.find_one({"operation_id": operation_id}, {"_id": 0})
+        if existing:
+            return existing
+        entry = {
+            "id": f"provider_billing_action_op_{operation_id}", "action": action, "tier": "platform",
+            "invoice_id": invoice_id, "performed_by": user.get("id"), "created_at": _now_iso(),
+            **metadata, "operation_id": operation_id,
+        }
+        try:
+            await db.provider_billing_actions.insert_one({**entry, "_id": f"provider_billing_action_op_{operation_id}"})
+        except DuplicateKeyError:
+            existing = await db.provider_billing_actions.find_one({"operation_id": operation_id}, {"_id": 0})
+            return existing or entry
+        return entry
+
+    def _obj(value: Any) -> Dict[str, Any]:
+        return value if isinstance(value, dict) else value.to_dict()
+
+    def _page(value: Any):
+        if isinstance(value, dict):
+            return list(value.get("data") or []), bool(value.get("has_more"))
+        return list(getattr(value, "data", None) or []), bool(getattr(value, "has_more", False))
+
+    _MAX_PAGES = 50
+    _REFUND_SETTLED = ("succeeded",)
+    _REFUND_IN_FLIGHT = ("pending", "requires_action")
+    _REFUND_FAILED = ("failed", "canceled")
+
+    def _credit_verdict(o: Dict[str, Any], expected_amount: Optional[int], expected_customer: Optional[str],
+                        expected_currency: Optional[str] = None) -> Dict[str, Any]:
+        """What a matching balance transaction proves: the right customer, amount and
+        currency (R-420-D02, D03): the currency is part of the monetary result."""
+        ref = {"kind": "customer_balance_transaction", "id": o.get("id"), "amount": o.get("amount"),
+               "currency": o.get("currency"), "customer": o.get("customer"), "attributed_by": "metadata"}
+        if o.get("customer") is None or o.get("amount") is None or o.get("currency") is None:
+            return {"kind": "insufficient", "reason": "missing_fields", "provider_ref": ref}
+        if o.get("customer") != expected_customer:
+            return {"kind": "insufficient", "reason": "target_mismatch", "provider_ref": ref}
+        if o.get("amount") != -abs(int(expected_amount)):
+            return {"kind": "insufficient", "reason": "amount_mismatch", "provider_ref": ref}
+        if expected_currency and str(o.get("currency")).lower() != str(expected_currency).lower():
+            return {"kind": "insufficient", "reason": "currency_mismatch", "provider_ref": ref}
+        return {"kind": "effected", "provider_ref": ref}
+
+    def _defer_for_verdict(op: ops.Operation, act: audit.ActionHandle, verdict: Dict[str, Any]) -> None:
+        """A direct provider result that is not a success ends the attempt in the matching
+        state, with the matching audit outcome, instead of a recorded success (R-420-D02)."""
+        kind = verdict["kind"]
+        act.status_override = 202 if kind == "in_flight" else 409 if kind == "provider_failed" else 502
+        if kind == "in_flight":
+            act.outcome_override = "pending"
+            op.defer(ops.STATE_UNCERTAIN, cause="provider_pending", evidence={"kind": kind})
+        elif kind == "provider_failed":
+            act.outcome_override = "failed"
+            op.defer(ops.STATE_PROVIDER_FAILED, cause="provider_failed", evidence={"kind": kind})
+        else:
+            act.outcome_override = "uncertain"
+            op.defer(ops.STATE_UNCERTAIN, cause=f"direct_{kind}", evidence={"kind": kind, "verdict_reason": verdict.get("reason")})
+        act.note(verdict=kind, reason=verdict.get("reason"), provider_ref=verdict.get("provider_ref"))
+
+    def _replay(op: ops.Operation) -> Dict[str, Any]:
+        """The stored receipt plus the audit identities the row holds (R-420-D08):
+        a reconciled operation's receipt was written by the reconciler, so its
+        audit summary lives beside it, not inside it."""
+        extra = {k: op.row.get(k) for k in ("audit", "reconcile_audit") if op.row.get(k) is not None}
+        return {**op.receipt, **extra, "replayed": True}
+
+    async def _not_effected_response(op: ops.Operation, act: audit.ActionHandle, verdict: Dict[str, Any]) -> JSONResponse:
+        kind = verdict["kind"]
+        await op.set_audit_summary(act.summary())
+        # not a stored receipt: JSON-safe only (the verdict "reason" is a code, not free text)
+        body = ops.json_safe({
+            "ok": False, "state": "in_flight" if kind == "in_flight" else op.deferred_state, "verdict": kind,
+            "reason": verdict.get("reason"), "provider_ref": verdict.get("provider_ref"),
+            "message": ("The provider is still processing this refund; nothing is applied locally yet. Reconcile "
+                        "later with the same operation_id; do not repeat it." if kind == "in_flight" else
+                        "The provider recorded a failed effect; nothing was applied locally. A new operation_id is "
+                        "required for a new attempt." if kind == "provider_failed" else
+                        "The provider's reply did not match this operation's binding; nothing was applied locally. "
+                        "Reconcile before any retry."),
+            "reconcile": op.reconcile_path, **act.summary(), **op.summary(),
+        })
+        return JSONResponse(status_code=202 if kind == "in_flight" else 409 if kind == "provider_failed" else 502, content=body)
+
+    def _refund_verdict(o: Dict[str, Any], expected_amount: Optional[int], expected_pi: Optional[str]) -> Dict[str, Any]:
+        """What a matching refund object proves. Existence is not success (R-420-D02)."""
+        ref = {"kind": "refund", "id": o.get("id"), "status": o.get("status"), "amount": o.get("amount"),
+               "attributed_by": "metadata"}
+        # a field the provider always returns but this object lacks is not evidence of anything
+        if o.get("payment_intent") is None or o.get("amount") is None or o.get("status") is None:
+            return {"kind": "insufficient", "reason": "missing_fields", "provider_ref": ref}
+        if o.get("payment_intent") != expected_pi:
+            return {"kind": "insufficient", "reason": "target_mismatch", "provider_ref": ref}
+        if o.get("amount") != expected_amount:
+            return {"kind": "insufficient", "reason": "amount_mismatch", "provider_ref": ref}
+        status = o.get("status")
+        if status in _REFUND_SETTLED:
+            return {"kind": "effected", "provider_ref": ref}
+        if status in _REFUND_IN_FLIGHT:
+            return {"kind": "in_flight", "provider_ref": ref}
+        if status in _REFUND_FAILED:
+            return {"kind": "provider_failed", "provider_ref": ref}
+        return {"kind": "insufficient", "reason": f"unknown_status:{status}", "provider_ref": ref}
+
+    async def _evidence(row: Dict[str, Any]) -> Dict[str, Any]:
+        """What the provider (or, for a local-only void, the local record) shows for
+        this operation. Returns a verdict: effected | in_flight | provider_failed |
+        not_effected | insufficient (with a reason). Reads only; never an effect.
+        Missing context, a lookup failure, a page cap or an unmatched page with
+        more pages are *insufficient*, never not_effected (R-420-D02)."""
+        action, ctx, marker = row["action"], row.get("context") or {}, row["_id"]
+        ref = row.get("provider_ref") or {}
+        try:
+            if action == "admin.billing.provider_invoice.void":
+                inv = await db.provider_invoices.find_one({"id": ctx.get("invoice_id")}, {"_id": 0, "status": 1, "void_operations": 1})
+                if inv is None:
+                    return {"kind": "insufficient", "reason": "missing_context" if not ctx.get("invoice_id") else "invoice_not_found"}
+                if (inv.get("void_operations") or {}).get(marker) or inv.get("status") == "void":
+                    return {"kind": "effected", "provider_ref": {"kind": "provider_invoice", "id": ctx.get("invoice_id"), "attributed_by": "local_state"}}
+                return {"kind": "not_effected"}
+            client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+            if action in ("admin.billing.refund", "admin.billing.provider_invoice.refund"):
+                expected_amount = ctx.get("amount_cents")
+                pi = ctx.get("stripe_payment_intent_id")
+                if not pi or expected_amount is None:
+                    return {"kind": "insufficient", "reason": "missing_context"}
+                if ref.get("id"):
+                    o = _obj(client.v1.refunds.retrieve(ref["id"]))
+                    return _refund_verdict(o, expected_amount, pi)
+                params: Dict[str, Any] = {"payment_intent": pi, "limit": 100}
+                for _ in range(_MAX_PAGES):
+                    items, has_more = _page(client.v1.refunds.list(params=params))
+                    for item in items:
+                        o = _obj(item)
+                        if (o.get("metadata") or {}).get("equinesync_operation_id") == marker:
+                            return _refund_verdict(o, expected_amount, pi)
+                    if not has_more or not items:
+                        return {"kind": "not_effected"}
+                    params = {**params, "starting_after": _obj(items[-1]).get("id")}
+                return {"kind": "insufficient", "reason": "page_cap"}
+            if action == "admin.billing.credit":
+                customer = ctx.get("stripe_customer_id")
+                expected_amount = ctx.get("amount_cents")
+                if not customer or expected_amount is None:
+                    return {"kind": "insufficient", "reason": "missing_context"}
+                if ref.get("id"):
+                    # a stored reference is re-read and validated, never trusted as success (R-420-D02)
+                    o = _obj(client.v1.customers.balance_transactions.retrieve(customer, ref["id"]))
+                    return _credit_verdict(o, int(expected_amount), customer, ctx.get("currency"))
+                params = {"limit": 100}
+                for _ in range(_MAX_PAGES):
+                    items, has_more = _page(client.v1.customers.balance_transactions.list(customer, params=params))
+                    for item in items:
+                        o = _obj(item)
+                        if (o.get("metadata") or {}).get("equinesync_operation_id") == marker:
+                            return _credit_verdict(o, int(expected_amount), customer, ctx.get("currency"))
+                    if not has_more or not items:
+                        return {"kind": "not_effected"}
+                    params = {**params, "starting_after": _obj(items[-1]).get("id")}
+                return {"kind": "insufficient", "reason": "page_cap"}
+            if action == "admin.billing.void":
+                sub_id = ctx.get("stripe_subscription_id")
+                if not sub_id:
+                    return {"kind": "insufficient", "reason": "missing_context"}
+                o = _obj(client.v1.subscriptions.retrieve(sub_id))
+                if o.get("status") in _VOIDED_STATUSES:
+                    # a cancellation carries no marker: attributed by state, and said so
+                    return {"kind": "effected", "provider_ref": {"kind": "subscription", "id": sub_id,
+                                                                   "status": o.get("status"), "attributed_by": "status"}}
+                return {"kind": "not_effected"}
+        except Exception as exc:
+            logger.exception("operation %s: provider lookup failed", marker)
+            return {"kind": "insufficient", "reason": f"lookup_failed:{type(exc).__name__}"}
+        return {"kind": "insufficient", "reason": "unsupported_action"}
+
+    async def _complete_locally(row: Dict[str, Any], user: Dict[str, Any]) -> None:
+        """Idempotent by the per-operation markers: nothing here can apply twice."""
+        action, ctx, marker = row["action"], row.get("context") or {}, row["_id"]
+        if action == "admin.billing.refund":
+            await _apply_refund_locally(marker, ctx["stripe_payment_intent_id"], int(ctx["amount_cents"]))
+        elif action == "admin.billing.void":
+            await _apply_void_locally(marker, ctx["stripe_subscription_id"], "canceled", user, ctx.get("reason") or "")
+        elif action == "admin.billing.provider_invoice.void":
+            await _apply_provider_void_locally(marker, ctx["invoice_id"], user, ctx.get("reason") or "")
+        elif action == "admin.billing.provider_invoice.refund":
+            await _apply_provider_refund_locally(marker, ctx["invoice_id"], int(ctx["amount_cents"]))
+
+    async def _ensure_ledger(row: Dict[str, Any], provider_ref: Dict[str, Any], user: Dict[str, Any],
+                             request: Request, act: audit.ActionHandle) -> Any:
+        action, ctx = row["action"], row.get("context") or {}
+        short = action.rsplit(".", 1)[-1]
+        base = {"amount_cents": ctx.get("amount_cents"), "reason": ctx.get("reason"), "reconciled": True}
+        if action in ("admin.billing.refund", "admin.billing.void", "admin.billing.credit"):
+            return await _ensure_subscription_ledger(
+                row["_id"], action=short, user=user, request=request, subscription_id=ctx.get("subscription_id") or "",
+                metadata={**base, "stripe_refund_id": provider_ref.get("id") if short == "refund" else None,
+                          "stripe_customer_balance_transaction_id": provider_ref.get("id") if short == "credit" else None},
+                audit_handle=act)
+        return await _ensure_provider_ledger(
+            row["_id"], action=short, user=user, request=request, invoice_id=ctx.get("invoice_id") or "",
+            metadata={**base, "stripe_refund_id": provider_ref.get("id") if short == "refund" else None,
+                      "performed_by_platform_role": user.get("platform_role"), "audit_action_id": act.action_id})
+
+    @router.post("/admin/billing/operations/{operation_id}/reconcile")
+    async def reconcile_operation(operation_id: str, request: Request, user=Depends(get_current_user)):
+        """Resolve an unresolved money operation without a new provider effect.
+
+        Ownership is taken by an acknowledged compare-and-set on the lease version
+        (an active attempt or another reconciler is refused, a stale one is taken
+        over and thereby fenced). The provider is read, never written; the verdict
+        is one of: ``succeeded`` (effect proven: a matching object whose target,
+        amount and status are right; the local side and ledger completed,
+        idempotently), ``in_flight`` (the provider is still processing; stays
+        uncertain), ``provider_failed`` (a failed effect under this key; a new
+        operation id is needed), ``not_effected`` (a complete negative inventory;
+        a retry with the same id is allowed), ``insufficient_evidence`` (missing
+        context, a lookup failure, a page cap, a mismatch; stays uncertain, no
+        retry). Every write of the result carries the owner token: an expired
+        owner's result is dropped (409 ``operation_ownership_lost``).
+        """
+        _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
+        row = await ops.load(db, operation_id)
+        if not row:
+            raise HTTPException(404, {"code": "operation_unknown", "operation_id": operation_id})
+        state = row.get("state")
+        if state == ops.STATE_SUCCEEDED:
+            return {**ops.receipt_view(row, replayed=True), "reconciled": "already_succeeded"}
+        if state in ops.RETRYABLE_STATES:
+            return {**ops.receipt_view(row, replayed=False), "reconciled": "no_effect",
+                    "retry": "allowed with the same operation_id"}
+        if state in ops.TERMINAL_NO_RETRY:
+            return {**ops.receipt_view(row, replayed=False), "reconciled": "provider_failed",
+                    "retry": "a new operation_id is required"}
+        owned = await ops.claim_reconcile(db, operation_id)
+        if owned is None:
+            fresh = await ops.load(db, operation_id) or row
+            raise HTTPException(409, ops.json_safe({"code": "operation_in_progress", "operation_id": operation_id,
+                                                    "state": fresh.get("state"), "started_at": fresh.get("started_at"),
+                                                    "reconcile_started_at": fresh.get("reconcile_started_at"),
+                                                    "message": "An attempt or another reconciliation owns this operation; "
+                                                               "try again after it finishes or goes stale."}))
+        row = owned
+        token = row["owner_token"]
+        outcome: Dict[str, Any] = {}
+        async with audit.required_action(
+            action=f"{row['action']}.reconcile", user=user, request=request,
+            resource_type=row.get("resource_type"), resource_id=row.get("resource_id"),
+            metadata={"operation_id": operation_id, "prior_state": row.get("reconciled_from_state")},
+            operation_id=operation_id,
+        ) as act:
+            # R-420-D08 (second round): this reconciliation's exact audit identity is on
+            # the row before any evidence is read; if it cannot be, nothing is read,
+            # ownership is released and the caller retries.
+            if not await ops.declare_reconcile_audit(db, operation_id, token, act.action_id):
+                await ops.finish_reconcile(db, operation_id, token, ops.STATE_UNCERTAIN,
+                                           evidence={"kind": "not_started", "verdict_reason": "audit_identity_not_durable"})
+                raise ops.OperationNotDurable(operation_id, "reconciliation audit identity")
+            verdict = await _evidence(row)
+            kind = verdict["kind"]
+            if kind == "effected":
+                ref = verdict["provider_ref"]
+                act.effect_started()  # the local completion below is a committing write
+                await _complete_locally(row, user)
+                entry = await _ensure_ledger(row, ref, user, request, act)
+                ledger_id = entry.get("id") if isinstance(entry, dict) else None
+                receipt = ops.scrub_receipt({"ok": True, "reconciled": True, "provider_ref": ref, "action": entry,
+                                             "operation_id": operation_id})
+                applied = await ops.finish_reconcile(db, operation_id, token, ops.STATE_SUCCEEDED, provider_ref=ref,
+                                                     receipt=receipt, ledger_entry_id=ledger_id, completed_at=_now_iso(),
+                                                     evidence={"kind": kind})
+                act.note(result="succeeded", provider_ref=ref, applied=applied)
+                outcome = {"reconciled": "succeeded", "applied": applied, "receipt": receipt}
+            elif kind == "not_effected":
+                applied = await ops.finish_reconcile(db, operation_id, token, ops.STATE_NOT_EFFECTED, evidence={"kind": kind})
+                act.note(result="not_effected", applied=applied)
+                outcome = {"reconciled": "not_effected", "applied": applied, "retry": "allowed with the same operation_id"}
+            elif kind == "provider_failed":
+                ref = verdict.get("provider_ref")
+                applied = await ops.finish_reconcile(db, operation_id, token, ops.STATE_PROVIDER_FAILED, provider_ref=ref,
+                                                     evidence={"kind": kind})
+                act.note(result="provider_failed", provider_ref=ref, applied=applied)
+                outcome = {"reconciled": "provider_failed", "applied": applied, "retry": "a new operation_id is required"}
+            else:
+                # in_flight or insufficient: ownership released, uncertainty kept, no retry
+                ref = verdict.get("provider_ref")
+                applied = await ops.finish_reconcile(db, operation_id, token, ops.STATE_UNCERTAIN,
+                                                     **({"provider_ref": ref} if ref else {}),
+                                                     evidence={"kind": kind, "verdict_reason": verdict.get("reason")})
+                act.note(result=kind, reason=verdict.get("reason"), provider_ref=ref, applied=applied)
+                outcome = {"reconciled": "in_flight" if kind == "in_flight" else "insufficient_evidence",
+                           "applied": applied, "reason": verdict.get("reason"), "retry": "not allowed until reconciled"}
+        # R-420-D08: the audit identity and verification status are known only now
+        summary = act.summary()
+        await ops.set_reconcile_audit(db, operation_id, token, summary)
+        if not outcome.get("applied"):
+            raise HTTPException(409, ops.json_safe({"code": "operation_ownership_lost", "operation_id": operation_id,
+                                                    "verdict": outcome.get("reconciled"),
+                                                    "message": "This reconciliation's result was not applied: another "
+                                                               "owner took the operation over. Read the receipt.",
+                                                    **summary}))
+        fresh = await ops.load(db, operation_id)
+        receipt = outcome.pop("receipt", {})
+        return {**receipt, **ops.receipt_view(fresh, replayed=False), **outcome, **summary}
+
+    @router.get("/admin/billing/operations/{operation_id}")
+    async def get_operation(operation_id: str, user=Depends(get_current_user)):
+        """The receipt of a money operation: its state, attempts, provider reference,
+        audit identity and verification status (re-read when it was unknown), and the
+        stored response; identifiers, amounts and states, no free text, no BSON."""
+        _require_platform_billing_authority(user)
+        row = await ops.load(db, operation_id)
+        if not row:
+            raise HTTPException(404, {"code": "operation_unknown", "operation_id": operation_id})
+        # R-420-D08 (second round): a summary whose verification is unknown is re-read
+        # by the exact audit action id the attempt or reconciliation declared, never
+        # by a broader match; the repair is written only over the identity and lease
+        # version this read observed, so a newer summary is never overwritten. When
+        # the comparison fails the current row is shown instead, unrepaired.
+        for field in ("audit", "reconcile_audit"):
+            saved = row.get(field)
+            if not (isinstance(saved, dict) and saved.get("audit_action_id") and "audit_outcome_recorded" in saved
+                    and saved.get("audit_outcome_recorded") is None):
+                continue
+            fresh = await audit.outcome_status(saved["audit_action_id"])
+            # R-420-D08 (fourth round): only a *found* outcome row settles the question.
+            # An unreadable store (None) or a row that is absent right now (False) leaves
+            # the verification unknown and re-readable: the declared identity is written
+            # before the action or reconciliation finishes, so the row may still arrive.
+            # A confirmed loss is asserted only by the action's own handle, which knows
+            # its write failed, and reaches the row through its summary save.
+            if fresh.get("audit_outcome_recorded") is not True:
+                continue
+            merged = ops.json_safe({**saved, **fresh})
+            try:
+                result = await db[ops.COLLECTION].update_one(
+                    {"_id": operation_id, "lease_version": row.get("lease_version"),
+                     f"{field}.audit_action_id": saved["audit_action_id"], f"{field}.audit_outcome_recorded": None},
+                    {"$set": {field: merged}})
+            except Exception:
+                # the repair could not be written: what the audit store just confirmed is
+                # still what this read shows; the next read repairs again
+                logger.exception("operation %s: %s repair not persisted", operation_id, field)
+                row[field] = merged
+                continue
+            if ops._acknowledged(result):
+                row[field] = merged
+            else:
+                row = await ops.load(db, operation_id) or row
+        return ops.receipt_view(row, replayed=False)
+
     @router.post("/admin/billing/payouts/backfill")
     async def backfill_payouts(body: PayoutBackfillBody, request: Request, user=Depends(get_current_user)):
         """Operator backfill (FD-2026-10-02-41, F-25-10): payouts that happened
@@ -309,6 +792,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         records each through the webhook's own recorder. Reads Stripe, never
         writes to it; no money moves. Needs Payouts read on the platform key."""
         _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         resolved = await kyc.resolve_account_target(db, {"id": body.account_id})
         if not resolved:
             raise HTTPException(404, "No provider, trainer, practice or barn carries that Connected Account")
@@ -335,6 +819,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         webhook handler, bypassing the event dedupe. Reads Stripe, never
         writes to it; no money moves; no flag."""
         _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         from routes.subscriptions_webhook_handlers import RESYNC_KINDS, resync_from_stripe
         kind = (body.kind or "").strip().lower()
         if kind not in RESYNC_KINDS:
@@ -386,6 +871,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         handled, so a row a past handler mapped wrongly never heals on its
         own). Reads Stripe, never writes to it; no money moves; no flag."""
         _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         _refuse_store_managed(await _load_subscription(subscription_id), "resync")
         from routes.subscriptions_webhook_handlers import resync_subscription_from_stripe
         result = await resync_subscription_from_stripe(db, subscription_id)
@@ -399,120 +885,237 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def refund_subscription(subscription_id: str, body: RefundBody,
                                   request: Request, user=Depends(get_current_user)):
         _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         _refuse_store_managed(await _load_subscription(subscription_id), "refund")
 
-        payment = await _latest_succeeded_payment(subscription_id)
-        if not payment or not payment.get("stripe_payment_intent_id"):
-            raise HTTPException(409, "No successful payment found to refund for this subscription.")
-        paid_cents = int(payment.get("amount_cents") or 0)
-        already_refunded = int(payment.get("refunded_amount_cents") or 0)
-        remaining = paid_cents - already_refunded
-        amount_cents = body.amount_cents if body.amount_cents is not None else remaining
-        if amount_cents <= 0 or amount_cents > remaining:
-            raise HTTPException(
-                422, f"Refund amount must be between 1 and the remaining refundable balance ({remaining} cents).")
-
-        is_live = _require_live_billing_action_guard("refund")
-        pi_id = payment["stripe_payment_intent_id"]
-        stripe_refund_id = None
-        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
-        refund_params: Dict[str, Any] = {
-            "payment_intent": pi_id,
-            "amount": amount_cents,
-            "reason": "requested_by_customer",
-            "metadata": {
-                "equinesync_reason": body.reason[:500],
-                "equinesync_actor_user_id": str(user.get("id") or ""),
-            },
-        }
-        refund = client.v1.refunds.create(params=refund_params)
-        refund_obj = refund if isinstance(refund, dict) else refund.to_dict()
-        stripe_refund_id = refund_obj.get("id")
-
-        new_refunded = already_refunded + amount_cents
-        await db.payments.update_one(
-            {"stripe_payment_intent_id": pi_id},
-            {"$set": {
-                "refunded_amount_cents": new_refunded,
-                "status": "refunded" if new_refunded >= paid_cents else "succeeded",
-                "last_refunded_at": _now_iso(),
-            }},
-        )
-        entry = await _log_action(
-            db, action="refund", user=user, request=request, subscription_id=subscription_id,
-            metadata={
-                "amount_cents": amount_cents,
-                "reason": body.reason,
-                "stripe_refund_id": stripe_refund_id,
-                "stripe_payment_intent_id": pi_id,
-                "is_live": is_live,
-            },
-        )
-        return {"ok": True, "stripe_refund_id": stripe_refund_id, "amount_cents": amount_cents, "action": entry}
+        # P01-E (D-08, R-420-01): the logical operation is claimed first, so a
+        # retry of a succeeded refund replays its receipt instead of being
+        # refused by the "remaining balance" check below, and a retry of an
+        # uncertain one is refused until reconciled.
+        async with ops.operation(
+            db, operation_id=body.operation_id, action="admin.billing.refund", user=user,
+            resource_type="subscription", resource_id=subscription_id,
+            params={"amount_cents": body.amount_cents, "reason": body.reason},
+            reconcile_path=_reconcile_path(body.operation_id),
+        ) as op:
+            if op.replay:
+                return _replay(op)
+            # R-420-D03: the binding (which payment, how much) is pinned by the first
+            # attempt; a retry refunds that payment for that amount or is refused.
+            if op.pinned:
+                ctx = op.context
+                pi_id, amount_cents = ctx["stripe_payment_intent_id"], int(ctx["amount_cents"])
+                payment = await db.payments.find_one({"stripe_payment_intent_id": pi_id}, {"_id": 0})
+                if not payment:
+                    raise HTTPException(409, {"code": "operation_binding_changed", "operation_id": op.id,
+                                              "message": "The payment this operation was bound to no longer exists."})
+                remaining = int(payment.get("amount_cents") or 0) - int(payment.get("refunded_amount_cents") or 0)
+                if amount_cents > remaining:
+                    raise HTTPException(409, {"code": "operation_binding_changed", "operation_id": op.id,
+                                              "message": f"The pinned amount ({amount_cents} cents) exceeds the payment's "
+                                                         f"remaining refundable balance ({remaining} cents). Use a new "
+                                                         "operation_id for a different refund."})
+            else:
+                payment = await _latest_succeeded_payment(subscription_id)
+                if not payment or not payment.get("stripe_payment_intent_id"):
+                    raise HTTPException(409, "No successful payment found to refund for this subscription.")
+                paid_cents = int(payment.get("amount_cents") or 0)
+                already_refunded = int(payment.get("refunded_amount_cents") or 0)
+                remaining = paid_cents - already_refunded
+                amount_cents = body.amount_cents if body.amount_cents is not None else remaining
+                if amount_cents <= 0 or amount_cents > remaining:
+                    raise HTTPException(
+                        422, f"Refund amount must be between 1 and the remaining refundable balance ({remaining} cents).")
+                pi_id = payment["stripe_payment_intent_id"]
+                await op.pin_context(subscription_id=subscription_id, stripe_payment_intent_id=pi_id,
+                                     amount_cents=amount_cents, reason=body.reason)
+            stripe_refund_id = None
+            verdict: Dict[str, Any] = {}
+            # Intent acknowledged before Stripe is called; the outcome row is linked
+            # by action_id; an uncertain outcome is recorded as such.
+            async with audit.required_action(
+                action="admin.billing.refund", user=user, request=request, resource_type="subscription",
+                resource_id=subscription_id, metadata={"amount_cents": amount_cents, "stripe_payment_intent_id": pi_id},
+                operation_id=op.id,
+            ) as act:
+                await op.bind_audit(act.action_id)
+                is_live = _require_live_billing_action_guard("refund")
+                client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+                # The provider request is pinned on the first attempt and replayed
+                # unchanged under the same key (R-420-D03): the correlation id in
+                # its metadata is the first attempt's, by design.
+                refund_params = await op.pin_provider_request({
+                    "payment_intent": pi_id,
+                    "amount": amount_cents,
+                    "reason": "requested_by_customer",
+                    "metadata": {
+                        "equinesync_reason": body.reason[:500],
+                        "equinesync_actor_user_id": str(user.get("id") or ""),
+                        "equinesync_audit_action_id": act.action_id,
+                        "equinesync_operation_id": op.id,
+                    },
+                })
+                act.effect_started()
+                op.effect_started()
+                refund = client.v1.refunds.create(params=refund_params, options={"idempotency_key": op.idempotency_key})
+                refund_obj = _obj(refund)
+                stripe_refund_id = refund_obj.get("id")
+                await op.provider_effect("refund", stripe_refund_id, status=refund_obj.get("status"),
+                                         amount=refund_obj.get("amount"), payment_intent=refund_obj.get("payment_intent"))
+                # R-420-D02: the direct result is judged like any other evidence
+                verdict = _refund_verdict(refund_obj, amount_cents, pi_id)
+                if verdict["kind"] == "effected":
+                    await _apply_refund_locally(op.id, pi_id, amount_cents)
+                    entry = await _ensure_subscription_ledger(
+                        op.id, action="refund", user=user, request=request, subscription_id=subscription_id,
+                        metadata={
+                            "amount_cents": amount_cents,
+                            "reason": body.reason,
+                            "stripe_refund_id": stripe_refund_id,
+                            "stripe_payment_intent_id": pi_id,
+                            "is_live": is_live,
+                        },
+                        audit_handle=act,
+                    )
+                    await op.set_ledger_entry(entry["id"])
+                else:
+                    entry = None
+                    _defer_for_verdict(op, act, verdict)
+            if verdict["kind"] != "effected":
+                return await _not_effected_response(op, act, verdict)
+            resp = ops.scrub_receipt({"ok": True, "stripe_refund_id": stripe_refund_id, "amount_cents": amount_cents,
+                                      "action": entry, **act.summary(), **op.summary()})
+            await op.set_audit_summary(act.summary())
+            op.set_receipt(resp)
+        return resp
 
     @router.post("/admin/billing/subscriptions/{subscription_id}/void")
     async def void_subscription(subscription_id: str, body: VoidBody,
                                 request: Request, user=Depends(get_current_user)):
         _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         sub = await _load_subscription(subscription_id)
         _refuse_store_managed(sub, "void")
 
-        if sub.get("status") in _VOIDED_STATUSES:
-            return {"ok": True, "noop": True, "status": sub.get("status")}
+        async with ops.operation(
+            db, operation_id=body.operation_id, action="admin.billing.void", user=user,
+            resource_type="subscription", resource_id=subscription_id, params={"reason": body.reason},
+            reconcile_path=_reconcile_path(body.operation_id),
+        ) as op:
+            if op.replay:
+                return _replay(op)
+            if sub.get("status") in _VOIDED_STATUSES:
+                # no effect, but the operation keeps its identity and its receipt (R-420-D05)
+                resp = {"ok": True, "noop": True, "status": sub.get("status"), **op.summary()}
+                op.set_receipt(resp)
+                return resp
+            await op.pin_context(subscription_id=subscription_id, stripe_subscription_id=subscription_id,
+                                 reason=body.reason)
+            async with audit.required_action(
+                action="admin.billing.void", user=user, request=request, resource_type="subscription",
+                resource_id=subscription_id, metadata={}, operation_id=op.id,
+            ) as act:
+                await op.bind_audit(act.action_id)
+                is_live = _require_live_billing_action_guard("void")
+                client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+                cancel_params = await op.pin_provider_request({})
+                act.effect_started()
+                op.effect_started()
+                canceled = client.v1.subscriptions.cancel(
+                    subscription_id, params=cancel_params, options={"idempotency_key": op.idempotency_key})
+                canceled_obj = canceled if isinstance(canceled, dict) else canceled.to_dict()
+                await op.provider_effect("subscription", subscription_id, status=canceled_obj.get("status"))
 
-        is_live = _require_live_billing_action_guard("void")
-        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
-        canceled = client.v1.subscriptions.cancel(subscription_id, params={})
-        canceled_obj = canceled if isinstance(canceled, dict) else canceled.to_dict()
-
-        await db.subscriptions.update_one(
-            {"stripe_subscription_id": subscription_id},
-            {"$set": {
-                "status": canceled_obj.get("status") or "canceled",
-                "voided_at": _now_iso(),
-                "voided_by": user.get("id"),
-                "void_reason": body.reason,
-            }},
-        )
-        entry = await _log_action(
-            db, action="void", user=user, request=request, subscription_id=subscription_id,
-            metadata={"reason": body.reason, "is_live": is_live},
-        )
-        return {"ok": True, "status": canceled_obj.get("status") or "canceled", "action": entry}
+                await _apply_void_locally(op.id, subscription_id, canceled_obj.get("status") or "canceled", user, body.reason)
+                entry = await _ensure_subscription_ledger(
+                    op.id, action="void", user=user, request=request, subscription_id=subscription_id,
+                    metadata={"reason": body.reason, "is_live": is_live}, audit_handle=act,
+                )
+                await op.set_ledger_entry(entry["id"])
+            resp = ops.scrub_receipt({"ok": True, "status": canceled_obj.get("status") or "canceled", "action": entry,
+                                      **act.summary(), **op.summary()})
+            await op.set_audit_summary(act.summary())
+            op.set_receipt(resp)
+        return resp
 
     @router.post("/admin/billing/subscriptions/{subscription_id}/credit")
     async def credit_subscription(subscription_id: str, body: CreditBody,
                                   request: Request, user=Depends(get_current_user)):
         _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         sub = await _load_subscription(subscription_id)
         _refuse_store_managed(sub, "credit")
         customer_id = sub.get("stripe_customer_id")
         if not customer_id:
             raise HTTPException(409, "Subscription has no Stripe customer to credit.")
 
-        is_live = _require_live_billing_action_guard("credit")
-        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
-        # A negative balance transaction amount is a credit — it reduces what
-        # the customer owes on their next invoice (Stripe's own semantics).
-        credit_params: Dict[str, Any] = {
-            "amount": -abs(body.amount_cents),
-            "currency": (sub.get("currency") or "usd"),
-            "description": body.reason[:500],
-        }
-        txn = client.v1.customers.create_balance_transaction(customer_id, params=credit_params)
-        txn_obj = txn if isinstance(txn, dict) else txn.to_dict()
-
-        entry = await _log_action(
-            db, action="credit", user=user, request=request, subscription_id=subscription_id,
-            metadata={
-                "amount_cents": body.amount_cents,
-                "reason": body.reason,
-                "stripe_customer_balance_transaction_id": txn_obj.get("id"),
-                "is_live": is_live,
-            },
-        )
-        return {"ok": True, "stripe_customer_balance_transaction_id": txn_obj.get("id"),
-                "amount_cents": body.amount_cents, "action": entry}
+        async with ops.operation(
+            db, operation_id=body.operation_id, action="admin.billing.credit", user=user,
+            resource_type="subscription", resource_id=subscription_id,
+            params={"amount_cents": body.amount_cents, "reason": body.reason},
+            reconcile_path=_reconcile_path(body.operation_id),
+        ) as op:
+            if op.replay:
+                return _replay(op)
+            ctx = await op.pin_context(subscription_id=subscription_id, stripe_customer_id=customer_id,
+                                       amount_cents=body.amount_cents, currency=(sub.get("currency") or "usd"),
+                                       reason=body.reason)
+            customer_id = ctx["stripe_customer_id"]
+            verdict = {}
+            async with audit.required_action(
+                action="admin.billing.credit", user=user, request=request, resource_type="subscription",
+                resource_id=subscription_id, metadata={"amount_cents": body.amount_cents}, operation_id=op.id,
+            ) as act:
+                await op.bind_audit(act.action_id)
+                is_live = _require_live_billing_action_guard("credit")
+                client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+                # A negative balance transaction amount is a credit — it reduces what
+                # the customer owes on their next invoice (Stripe's own semantics).
+                # R-420-D03 (second round): the request is built from the pinned binding,
+                # never from the subscription's current values
+                credit_params = await op.pin_provider_request({
+                    "amount": -abs(int(ctx["amount_cents"])),
+                    "currency": ctx["currency"],
+                    "description": body.reason[:500],
+                    "metadata": {
+                        "equinesync_actor_user_id": str(user.get("id") or ""),
+                        "equinesync_audit_action_id": act.action_id,
+                        "equinesync_operation_id": op.id,
+                    },
+                })
+                act.effect_started()
+                op.effect_started()
+                # F-P01E-1: the client exposes customer balance transactions as a
+                # sub-service (``customers.balance_transactions.create``); the former
+                # ``customers.create_balance_transaction`` does not exist on stripe-python 15.
+                txn = client.v1.customers.balance_transactions.create(
+                    customer_id, params=credit_params, options={"idempotency_key": op.idempotency_key})
+                txn_obj = _obj(txn)
+                await op.provider_effect("customer_balance_transaction", txn_obj.get("id"), amount=txn_obj.get("amount"),
+                                         customer=txn_obj.get("customer"))
+                verdict = _credit_verdict(txn_obj, int(ctx["amount_cents"]), customer_id, ctx.get("currency"))
+                if verdict["kind"] == "effected":
+                    entry = await _ensure_subscription_ledger(
+                        op.id, action="credit", user=user, request=request, subscription_id=subscription_id,
+                        metadata={
+                            "amount_cents": body.amount_cents,
+                            "reason": body.reason,
+                            "stripe_customer_balance_transaction_id": txn_obj.get("id"),
+                            "is_live": is_live,
+                        },
+                        audit_handle=act,
+                    )
+                    await op.set_ledger_entry(entry["id"])
+                else:
+                    entry = None
+                    _defer_for_verdict(op, act, verdict)
+            if verdict["kind"] != "effected":
+                return await _not_effected_response(op, act, verdict)
+            resp = ops.scrub_receipt({"ok": True, "stripe_customer_balance_transaction_id": txn_obj.get("id"),
+                                      "amount_cents": body.amount_cents, "action": entry, **act.summary(), **op.summary()})
+            await op.set_audit_summary(act.summary())
+            op.set_receipt(resp)
+        return resp
 
     # =========================================================================
     # Provider-invoice refund/void — platform-tier override (FD-OPS-024's
@@ -532,90 +1135,141 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def admin_void_provider_invoice(invoice_id: str, body: VoidBody,
                                           request: Request, user=Depends(get_current_user)):
         _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         invoice = await _load_provider_invoice(invoice_id)
-        if invoice.get("status") == "void":
-            return {"ok": True, "noop": True, "status": "void"}
-        if invoice.get("status") in ("paid", "refunded"):
-            raise HTTPException(409, "A paid invoice cannot be voided; issue a refund instead.")
-
-        await db.provider_invoices.update_one(
-            {"id": invoice_id},
-            {"$set": {
-                "status": "void",
-                "voided_at": _now_iso(),
-                "voided_by": user.get("id"),
-                "void_reason": body.reason,
-            }},
-        )
-        entry = await log_provider_billing_action(
-            db, tier="platform", action="void", user=user, request=request,
-            invoice_id=invoice_id,
-            metadata={"reason": body.reason, "performed_by_platform_role": user.get("platform_role")},
-        )
-        return {"ok": True, "status": "void", "action": entry}
+        async with ops.operation(
+            db, operation_id=body.operation_id, action="admin.billing.provider_invoice.void", user=user,
+            resource_type="provider_invoice", resource_id=invoice_id, params={"reason": body.reason},
+            reconcile_path=_reconcile_path(body.operation_id),
+        ) as op:
+            if op.replay:
+                return _replay(op)
+            if invoice.get("status") == "void":
+                resp = {"ok": True, "noop": True, "status": "void", **op.summary()}
+                op.set_receipt(resp)
+                return resp
+            if invoice.get("status") in ("paid", "refunded"):
+                raise HTTPException(409, "A paid invoice cannot be voided; issue a refund instead.")
+            await op.pin_context(invoice_id=invoice_id, reason=body.reason)
+            async with audit.required_action(
+                action="admin.billing.provider_invoice.void", user=user, request=request,
+                resource_type="provider_invoice", resource_id=invoice_id, metadata={}, operation_id=op.id,
+            ) as act:
+                await op.bind_audit(act.action_id)
+                # R-420-02: the local write can commit even when its acknowledgement is lost
+                act.effect_started()
+                op.effect_started()
+                await _apply_provider_void_locally(op.id, invoice_id, user, body.reason)
+                entry = await _ensure_provider_ledger(
+                    op.id, action="void", user=user, request=request, invoice_id=invoice_id,
+                    metadata={"reason": body.reason, "performed_by_platform_role": user.get("platform_role"),
+                              "audit_action_id": act.action_id},
+                )
+                ledger_id = entry.get("id") if isinstance(entry, dict) else None
+                act.note(ledger_entry_id=ledger_id)
+                await op.set_ledger_entry(ledger_id)
+            resp = ops.scrub_receipt({"ok": True, "status": "void", "action": entry, **act.summary(), **op.summary()})
+            await op.set_audit_summary(act.summary())
+            op.set_receipt(resp)
+        return resp
 
     @router.post("/admin/billing/provider-invoices/{invoice_id}/refund")
     async def admin_refund_provider_invoice(invoice_id: str, body: RefundBody,
                                             request: Request, user=Depends(get_current_user)):
         _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         invoice = await _load_provider_invoice(invoice_id)
-        if invoice.get("status") not in ("paid", "refunded"):
-            raise HTTPException(409, "Only a paid invoice can be refunded")
-        if not invoice.get("stripe_payment_intent_id"):
-            raise HTTPException(409, "This invoice has no recorded payment to refund.")
-
-        paid_cents = total_cents(invoice.get("total") or 0)
-        already_refunded = int(invoice.get("refunded_amount_cents") or 0)
-        remaining = refundable_cents(paid_cents, already_refunded)
-        amount_cents = body.amount_cents if body.amount_cents is not None else remaining
-        if amount_cents <= 0 or amount_cents > remaining:
-            raise HTTPException(
-                422, f"Refund amount must be between 1 and the remaining refundable balance ({remaining} cents).")
-
-        is_live = _require_live_provider_payments_guard()
-        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
-        refund = client.v1.refunds.create(params={
-            "payment_intent": invoice["stripe_payment_intent_id"],
-            "amount": amount_cents,
-            "reverse_transfer": True,
-            "refund_application_fee": True,
-            "reason": "requested_by_customer",
-            "metadata": {
-                "equinesync_reason": body.reason[:500],
-                "equinesync_actor_user_id": str(user.get("id") or ""),
-                "provider_invoice_id": invoice_id,
-                # KYC-3: the transfer is reversed from the stored payee.
-                **payee_rules.refund_payee_metadata(invoice),
-            },
-        })
-        refund_obj = refund if isinstance(refund, dict) else refund.to_dict()
-        stripe_refund_id = refund_obj.get("id")
-
-        new_refunded = already_refunded + amount_cents
-        new_status = "refunded" if new_refunded >= paid_cents else "paid"
-        await db.provider_invoices.update_one(
-            {"id": invoice_id},
-            {"$set": {
-                "status": new_status,
-                "refunded_amount_cents": new_refunded,
-                "last_refunded_at": _now_iso(),
-                "last_refund_reason": body.reason,
-            }},
-        )
-        entry = await log_provider_billing_action(
-            db, tier="platform", action="refund", user=user, request=request,
-            invoice_id=invoice_id,
-            metadata={
-                "amount_cents": amount_cents,
-                "reason": body.reason,
-                "stripe_refund_id": stripe_refund_id,
-                "is_live": is_live,
-                "performed_by_platform_role": user.get("platform_role"),
-                **payee_rules.refund_payee_metadata(invoice),
-            },
-        )
-        return {"ok": True, "stripe_refund_id": stripe_refund_id, "amount_cents": amount_cents,
-                "status": new_status, "action": entry}
+        # R-420-D05: the operation is resolved before the mutable balance checks,
+        # so a retry of a completed full refund returns its receipt instead of 422.
+        async with ops.operation(
+            db, operation_id=body.operation_id, action="admin.billing.provider_invoice.refund", user=user,
+            resource_type="provider_invoice", resource_id=invoice_id,
+            params={"amount_cents": body.amount_cents, "reason": body.reason},
+            reconcile_path=_reconcile_path(body.operation_id),
+        ) as op:
+            if op.replay:
+                return _replay(op)
+            if invoice.get("status") not in ("paid", "refunded"):
+                raise HTTPException(409, "Only a paid invoice can be refunded")
+            if not invoice.get("stripe_payment_intent_id"):
+                raise HTTPException(409, "This invoice has no recorded payment to refund.")
+            paid_cents = total_cents(invoice.get("total") or 0)
+            already_refunded = int(invoice.get("refunded_amount_cents") or 0)
+            remaining = refundable_cents(paid_cents, already_refunded)
+            if op.pinned:
+                # R-420-D03: the pinned amount, or a refusal; never a re-resolved "full" amount
+                ctx = op.context
+                amount_cents = int(ctx["amount_cents"])
+                if ctx.get("stripe_payment_intent_id") != invoice["stripe_payment_intent_id"] or amount_cents > remaining:
+                    raise HTTPException(409, {"code": "operation_binding_changed", "operation_id": op.id,
+                                              "message": "The invoice's payment or remaining balance no longer matches "
+                                                         "this operation's pinned binding. Use a new operation_id."})
+            else:
+                amount_cents = body.amount_cents if body.amount_cents is not None else remaining
+                if amount_cents <= 0 or amount_cents > remaining:
+                    raise HTTPException(
+                        422, f"Refund amount must be between 1 and the remaining refundable balance ({remaining} cents).")
+                await op.pin_context(invoice_id=invoice_id, stripe_payment_intent_id=invoice["stripe_payment_intent_id"],
+                                     amount_cents=amount_cents, reason=body.reason)
+            verdict = {}
+            async with audit.required_action(
+                action="admin.billing.provider_invoice.refund", user=user, request=request,
+                resource_type="provider_invoice", resource_id=invoice_id, metadata={"amount_cents": amount_cents},
+                operation_id=op.id,
+            ) as act:
+                await op.bind_audit(act.action_id)
+                is_live = _require_live_provider_payments_guard()
+                client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+                refund_params = await op.pin_provider_request({
+                    "payment_intent": invoice["stripe_payment_intent_id"],
+                    "amount": amount_cents,
+                    "reverse_transfer": True,
+                    "refund_application_fee": True,
+                    "reason": "requested_by_customer",
+                    "metadata": {
+                        "equinesync_reason": body.reason[:500],
+                        "equinesync_actor_user_id": str(user.get("id") or ""),
+                        "provider_invoice_id": invoice_id,
+                        "equinesync_audit_action_id": act.action_id,
+                        "equinesync_operation_id": op.id,
+                        # KYC-3: the transfer is reversed from the stored payee.
+                        **payee_rules.refund_payee_metadata(invoice),
+                    },
+                })
+                act.effect_started()
+                op.effect_started()
+                refund = client.v1.refunds.create(params=refund_params, options={"idempotency_key": op.idempotency_key})
+                refund_obj = _obj(refund)
+                stripe_refund_id = refund_obj.get("id")
+                await op.provider_effect("refund", stripe_refund_id, status=refund_obj.get("status"),
+                                         amount=refund_obj.get("amount"), payment_intent=refund_obj.get("payment_intent"))
+                verdict = _refund_verdict(refund_obj, amount_cents, invoice["stripe_payment_intent_id"])
+                if verdict["kind"] == "effected":
+                    new_status = await _apply_provider_refund_locally(op.id, invoice_id, amount_cents)
+                    entry = await _ensure_provider_ledger(
+                        op.id, action="refund", user=user, request=request, invoice_id=invoice_id,
+                        metadata={
+                            "amount_cents": amount_cents,
+                            "reason": body.reason,
+                            "stripe_refund_id": stripe_refund_id,
+                            "is_live": is_live,
+                            "performed_by_platform_role": user.get("platform_role"),
+                            "audit_action_id": act.action_id,
+                            **payee_rules.refund_payee_metadata(invoice),
+                        },
+                    )
+                    act.note(stripe_refund_id=stripe_refund_id, amount_cents=amount_cents, is_live=is_live)
+                    await op.set_ledger_entry(entry.get("id") if isinstance(entry, dict) else None)
+                else:
+                    entry, new_status = None, invoice.get("status")
+                    _defer_for_verdict(op, act, verdict)
+            if verdict["kind"] != "effected":
+                return await _not_effected_response(op, act, verdict)
+            resp = ops.scrub_receipt({"ok": True, "stripe_refund_id": stripe_refund_id, "amount_cents": amount_cents,
+                                      "status": new_status, "action": entry, **act.summary(), **op.summary()})
+            await op.set_audit_summary(act.summary())
+            op.set_receipt(resp)
+        return resp
 
     # KYC-3 (FD-2026-09-09-10): the per-invoice payee choice is visible to
     # admins. Platform billing authority; filter by payee kind, practice,
@@ -659,10 +1313,19 @@ def build_router(*, db, get_current_user) -> APIRouter:
     # reason POST /admin/subscriptions/email-pass stays next to its own
     # automatic loop.
     @router.post("/admin/billing/dunning/tick")
-    async def dunning_tick(user=Depends(get_current_user)):
+    async def dunning_tick(request: Request, user=Depends(get_current_user)):
         _require_platform_billing_authority(user)
-        result = await run_dunning_tick(db)
-        return {"ok": True, **result}
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
+        # P01-E (D-08, F-06-1): the tick can charge a reinstatement fee and stage
+        # customer mail. Intent before the pass; the outcome carries its stats.
+        async with audit.required_action(
+            action="admin.billing.dunning.tick", user=user, request=request,
+            resource_type="subscription", resource_id="dunning_tick", metadata={"trigger": "operator"},
+        ) as act:
+            act.external_started()
+            result = await run_dunning_tick(db)
+            act.note(stats=result.get("stats") if isinstance(result, dict) else None)
+        return {"ok": True, **result, **act.summary()}
 
     # =========================================================================
     # Fee-tier assignment (G1) -- which commission rate a provider or trainer
@@ -790,6 +1453,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def assign_provider_fee_tier(user_id: str, body: FeeTierBody,
                                        request: Request, user=Depends(get_current_user)):
         _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         target = await _load_fee_tier_target(user_id)
         return await _assign_fee_tier(
             target, body, collection="users", target_id=user_id,
@@ -828,6 +1492,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def assign_practice_fee_tier(practice_id: str, body: FeeTierBody,
                                        request: Request, user=Depends(get_current_user)):
         _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         target = await _load_practice_fee_tier_target(practice_id)
         result = await _assign_fee_tier(
             target, body, collection="provider_practices", target_id=practice_id,
@@ -1012,6 +1677,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def override_kyc_account(kind: str, account_id: str, body: KycOverrideBody, request: Request,
                                    user=Depends(get_current_user)):
         _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         target = await _load_kyc_target(kind, account_id)
         row = target["row"]
         if not row.get("stripe_connect_account_id"):
@@ -1066,12 +1732,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
         """Manual deadline-reminder pass (architecture §3.4). In-app always;
         email only under PROVIDER_KYC_EXTERNAL_NOTIFICATIONS_ENABLED."""
         _require_platform_billing_authority(user)
-        result = await kyc.run_provider_kyc_reminder_tick(db)
-        await audit.record(
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
+        # P01-E (D-08): messaging. Intent before the pass; outcome carries the stats.
+        async with audit.required_action(
             action="admin.billing.kyc.reminders.manual_run", user=user, request=request,
-            resource_type="stripe_connect_account", resource_id="reminder_tick", metadata=result["stats"],
-        )
-        return result
+            resource_type="stripe_connect_account", resource_id="reminder_tick", metadata={},
+        ) as act:
+            act.external_started()
+            result = await kyc.run_provider_kyc_reminder_tick(db)
+            act.note(**(result.get("stats") or {}))
+        return {**result, **act.summary()}
 
     # ---------------- Barn-collected invoice platform fee (8 Sep 2026 policy) ----------------
     # Platform billing authority only: the fee is what EquineSync earns on
@@ -1157,6 +1827,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def assign_barn_platform_fee(barn_id: str, body: BarnPlatformFeeBody,
                                        request: Request, user=Depends(get_current_user)):
         _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         barn = await _load_barn_for_fee(barn_id)
         assignment = barn_fee.normalize_barn_fee_policy_assignment(
             body.mode, body.bps, body.cap_cents, body.effective_from)

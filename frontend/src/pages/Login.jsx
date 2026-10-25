@@ -24,16 +24,22 @@ export default function Login() {
   const [forgotEmail, setForgotEmail] = useState("");
   const [forgotSent, setForgotSent] = useState(false);
   const [forgotLoading, setForgotLoading] = useState(false);
+  const [forgotError, setForgotError] = useState("");
+  const sendingForgot = useRef(false);
 
   const sendForgot = async (e) => {
     e.preventDefault();
+    if (sendingForgot.current) return;
+    sendingForgot.current = true;
+    setForgotError("");
     setForgotLoading(true);
     try {
       await api.post("/auth/forgot-password", { email: forgotEmail || email });
-    } catch {
-      // Uniform response — never reveal whether the account exists.
-    } finally {
       setForgotSent(true);
+    } catch {
+      setForgotError("We couldn't confirm your reset request. Please try again.");
+    } finally {
+      sendingForgot.current = false;
       setForgotLoading(false);
     }
   };
@@ -75,9 +81,9 @@ export default function Login() {
   };
 
   return (
-    <div className="min-h-screen w-full grid lg:grid-cols-2 bg-equine-black">
+    <div className="min-h-screen w-full min-w-0 grid grid-cols-1 lg:grid-cols-2 bg-equine-black">
       {/* Left visual */}
-      <div className="relative hidden lg:block bg-equine-navy">
+      <div className="relative hidden min-w-0 lg:block bg-equine-navy">
         <img
           src={brandHorse}
           alt=""
@@ -85,51 +91,52 @@ export default function Login() {
           className="absolute inset-0 m-auto w-2/3 max-w-md object-contain opacity-20"
         />
         <div className="absolute inset-0 bg-gradient-to-br from-equine-navy via-equine-navy/85 to-equine-navyDeep" />
-        <div className="relative z-10 h-full flex flex-col justify-between p-12 text-white">
-          <Logo onNavy />
-          <div className="max-w-md">
-            <div className="text-[10.5px] tracking-[0.28em] uppercase text-equine-icyLight font-semibold mb-5">An operating system for the modern barn</div>
-            <h2 className="font-display text-5xl xl:text-6xl leading-[1.05] text-white">
+        <div className="relative z-10 h-full min-w-0 flex flex-col justify-between gap-8 p-8 xl:p-12 text-white [overflow-wrap:anywhere]">
+          <div className="es-logo-frame"><Logo onNavy /></div>
+          <div className="min-w-0 max-w-md">
+            <div className="es-label text-equine-icyLight mb-5">An operating system for the modern barn</div>
+            <h2 className="es-display text-white">
               Quiet precision.<br/>Operational mastery.
             </h2>
-            <p className="mt-6 text-equine-silver/85 text-[15px] leading-relaxed">
+            <p className="es-body mt-6 text-white/85 leading-relaxed">
               EquineSync unites horse care, training, billing, and owner communication in one polished operating layer built for elite show barns, rehab facilities, and private equestrian operations.
             </p>
           </div>
-          <div className="text-[11px] tracking-[0.22em] uppercase text-equine-icyLight/55">© <span className="normal-case">EquineSync</span> · Crafted for elite equestrian operations</div>
+          <div className="es-label text-equine-icyLight">© <span className="normal-case">EquineSync</span> · Crafted for elite equestrian operations</div>
         </div>
       </div>
 
       {/* Right form */}
-      <div className="flex items-center justify-center px-6 py-12">
-        <div className="w-full max-w-md">
-          <div className="lg:hidden mb-10"><Logo /></div>
+      <div className="min-w-0 flex items-center justify-center px-4 py-12 sm:px-6 lg:px-8">
+        <div className="w-full min-w-0 max-w-md [overflow-wrap:anywhere]">
+          <div className="es-logo-frame lg:hidden mb-10"><Logo /></div>
           <div className="label-eyebrow mb-4">Sign in</div>
-          <h1 className="font-display text-4xl text-equine-ivory leading-none">Welcome back</h1>
-          <p className="mt-3 text-equine-silver">Access your stable operations dashboard.</p>
+          <h1 className="es-page-title text-equine-ivory">Welcome back</h1>
+          <p className="es-body mt-3 text-equine-silver">Access your stable operations dashboard.</p>
 
           <form onSubmit={submit} className="mt-8 space-y-5" data-testid="login-form">
             <div>
-              <label className="label-eyebrow block mb-2">Email</label>
+              <label htmlFor="login-email" className="label-eyebrow block mb-2">Email</label>
               <input
                 type="email" value={email} onChange={(e) => setEmail(e.target.value)} required
-                data-testid="login-email"
-                className="input-field"
+                id="login-email" data-testid="login-email"
+                className="input-field min-w-0"
               />
             </div>
             <div>
-              <label className="label-eyebrow block mb-2">Password</label>
+              <label htmlFor="login-password" className="label-eyebrow block mb-2">Password</label>
               <input
                 type="password" value={password} onChange={(e) => setPassword(e.target.value)} required
-                data-testid="login-password"
-                className="input-field"
+                id="login-password" data-testid="login-password"
+                className="input-field min-w-0"
               />
               <div className="flex justify-end mt-2">
                 <button
                   type="button"
-                  onClick={() => { setForgotEmail(email); setShowForgot((v) => !v); setForgotSent(false); }}
+                  onClick={() => { setForgotEmail(email); setShowForgot((v) => !v); setForgotSent(false); setForgotError(""); }}
+                  disabled={forgotLoading}
                   data-testid="forgot-password-link"
-                  className="text-[12px] text-equine-silver hover:text-equine-ivory transition-colors"
+                  className="es-label text-equine-silver hover:text-equine-ivory transition-colors"
                 >
                   Forgot your password?
                 </button>
@@ -137,19 +144,20 @@ export default function Login() {
             </div>
             {mfa && (
               <div data-testid="login-mfa">
-                <label className="label-eyebrow block mb-2">Code from your authenticator app</label>
-                <input type="text" inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} autoFocus
-                  placeholder="6 digits, or a recovery code" data-testid="login-mfa-code" className="input-field" />
-                <label className="flex items-center gap-2 mt-3 text-[13px] text-equine-ivory">
-                  <input type="checkbox" checked={rememberDevice} onChange={(e) => setRememberDevice(e.target.checked)} data-testid="login-mfa-remember" className="h-4 w-4" />
+                <label htmlFor="login-mfa-code" className="label-eyebrow block mb-2">Code from your authenticator app</label>
+                <p id="login-mfa-hint" className="es-label text-equine-silver mb-2">6 digits, or a recovery code</p>
+                <input id="login-mfa-code" type="text" inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} autoFocus
+                  aria-describedby="login-mfa-hint" data-testid="login-mfa-code" className="input-field min-w-0" />
+                <label className="es-label flex items-start gap-2 mt-3 text-equine-ivory">
+                  <input type="checkbox" checked={rememberDevice} onChange={(e) => setRememberDevice(e.target.checked)} data-testid="login-mfa-remember" className="h-4 w-4 shrink-0 mt-0.5" />
                   Remember this device for 30 days
                 </label>
-                <div className="text-[12px] text-equine-silver/70 mt-2">Lost the app? A recovery code works once. <button type="button" onClick={() => { setMfa(null); setCode(""); }} className="underline" data-testid="login-mfa-back">Start over</button></div>
+                <div className="es-label text-equine-silver mt-2">Lost the app? A recovery code works once. <button type="button" onClick={() => { setMfa(null); setCode(""); }} className="underline" data-testid="login-mfa-back">Start over</button></div>
               </div>
             )}
-            {err && <div className="text-equine-clay text-sm" data-testid="login-error">{err}</div>}
+            {err && <div className="es-label text-equine-clay" data-testid="login-error">{err}</div>}
             <button type="submit" onClick={submit} disabled={loading || (mfa && !code.trim())} data-testid="login-submit"
-              className="btn-primary w-full disabled:opacity-60">
+              className="btn-primary es-label w-full disabled:opacity-60">
               {loading ? "Signing in…" : mfa ? "Verify code" : "Enter the barn"}
             </button>
           </form>
@@ -157,20 +165,22 @@ export default function Login() {
           {showForgot && (
             <div className="mt-5 p-4 rounded-xl border border-equine-graphite/40 bg-equine-soft/40" data-testid="forgot-panel">
               {forgotSent ? (
-                <p className="text-[13px] text-equine-silver" data-testid="forgot-sent">
-                  If an account exists for that email, a password reset link is on its way. Please check your inbox.
+                <p className="es-body text-equine-silver" data-testid="forgot-sent">
+                  Request accepted. If an account exists for that email, check your inbox for password reset instructions.
                 </p>
               ) : (
                 <form onSubmit={sendForgot} className="space-y-3">
-                  <div className="label-eyebrow">Reset your password</div>
+                  <label htmlFor="forgot-email" className="label-eyebrow block">Reset your password</label>
                   <input
                     type="email" value={forgotEmail} onChange={(e) => setForgotEmail(e.target.value)}
-                    required placeholder="you@your-domain.com" data-testid="forgot-email"
-                    className="input-field"
+                    disabled={forgotLoading}
+                    required placeholder="you@your-domain.com" id="forgot-email" data-testid="forgot-email"
+                    className="input-field min-w-0 placeholder:text-equine-silver"
                   />
+                  {forgotError && <p role="alert" className="es-label text-equine-clay">{forgotError}</p>}
                   <button
                     type="submit" disabled={forgotLoading} data-testid="forgot-submit"
-                    className="btn-primary w-full disabled:opacity-60"
+                    className="btn-primary es-label w-full disabled:opacity-60"
                   >
                     {forgotLoading ? "Sending…" : "Send reset link"}
                   </button>
@@ -181,12 +191,12 @@ export default function Login() {
 
           <div className="mt-10 pt-6 border-t border-equine-hairline">
             <div className="label-eyebrow mb-3">New to <span className="normal-case">EquineSync</span>?</div>
-            <p className="text-[13px] text-equine-silver leading-relaxed">
+            <p className="es-body text-equine-silver leading-relaxed">
               Choose the path that fits you, then create your username and password with the critical setup details for your account.
             </p>
             <Link
               to="/enroll"
-              className="mt-4 inline-flex items-center justify-center w-full bg-equine-lavenderSoft text-equine-navyDeep hover:bg-white transition-colors px-5 py-3 text-[13px] tracking-wide font-medium rounded-full"
+              className="es-label mt-4 inline-flex items-center justify-center w-full bg-equine-lavenderSoft text-equine-navyDeep hover:bg-white transition-colors px-5 py-3 rounded-full"
               data-testid="login-join-link"
             >
               Join EquineSync

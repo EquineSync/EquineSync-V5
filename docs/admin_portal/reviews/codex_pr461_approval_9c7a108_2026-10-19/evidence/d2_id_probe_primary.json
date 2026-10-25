@@ -1,0 +1,301 @@
+{
+  "head": "9c7a108ccfdf061668b7fa902d51ffb5c876c36c",
+  "disposition": "R-461-D01 resolved",
+  "stripe_version": "15.1.0",
+  "api_version": "2026-04-22.dahlia",
+  "persist_sites": 6,
+  "cases_passed": 12,
+  "cases": [
+    {
+      "path": "updated_existing",
+      "input": "string",
+      "persisted_type": "str",
+      "persisted_id": "cus_synthetic_review",
+      "sentinel_absent": true,
+      "sdk_requests": [
+        {
+          "method": "get",
+          "url": "https://api.stripe.com/v1/subscriptions/sub_synthetic_review?expand[0]=discounts.source.coupon&expand[1]=items.data.discounts&expand[2]=customer.discount.source.coupon",
+          "stripe_version": "2026-04-22.dahlia",
+          "post_data": null
+        }
+      ],
+      "account_sync": "real",
+      "account_customer_id": "cus_synthetic_review",
+      "string_lookup_found": true,
+      "billing_detail": {
+        "completed": true,
+        "keys": [
+          "billing_events",
+          "email_log",
+          "invoices",
+          "subscription"
+        ],
+        "sentinel_absent": true
+      }
+    },
+    {
+      "path": "updated_existing",
+      "input": "expanded",
+      "persisted_type": "str",
+      "persisted_id": "cus_synthetic_review",
+      "sentinel_absent": true,
+      "sdk_requests": [
+        {
+          "method": "get",
+          "url": "https://api.stripe.com/v1/subscriptions/sub_synthetic_review?expand[0]=discounts.source.coupon&expand[1]=items.data.discounts&expand[2]=customer.discount.source.coupon",
+          "stripe_version": "2026-04-22.dahlia",
+          "post_data": null
+        }
+      ],
+      "account_sync": "real",
+      "account_customer_id": "cus_synthetic_review",
+      "string_lookup_found": true,
+      "billing_detail": {
+        "completed": true,
+        "keys": [
+          "billing_events",
+          "email_log",
+          "invoices",
+          "subscription"
+        ],
+        "sentinel_absent": true
+      }
+    },
+    {
+      "path": "updated_bootstrap",
+      "input": "string",
+      "persisted_type": "str",
+      "persisted_id": "cus_synthetic_review",
+      "sentinel_absent": true,
+      "sdk_requests": [
+        {
+          "method": "get",
+          "url": "https://api.stripe.com/v1/subscriptions/sub_synthetic_review?expand[0]=discounts.source.coupon&expand[1]=items.data.discounts&expand[2]=customer.discount.source.coupon",
+          "stripe_version": "2026-04-22.dahlia",
+          "post_data": null
+        }
+      ],
+      "account_sync": "real",
+      "account_customer_id": "cus_synthetic_review",
+      "string_lookup_found": true,
+      "billing_detail": {
+        "completed": true,
+        "keys": [
+          "billing_events",
+          "email_log",
+          "invoices",
+          "subscription"
+        ],
+        "sentinel_absent": true
+      }
+    },
+    {
+      "path": "updated_bootstrap",
+      "input": "expanded",
+      "persisted_type": "str",
+      "persisted_id": "cus_synthetic_review",
+      "sentinel_absent": true,
+      "sdk_requests": [
+        {
+          "method": "get",
+          "url": "https://api.stripe.com/v1/subscriptions/sub_synthetic_review?expand[0]=discounts.source.coupon&expand[1]=items.data.discounts&expand[2]=customer.discount.source.coupon",
+          "stripe_version": "2026-04-22.dahlia",
+          "post_data": null
+        }
+      ],
+      "account_sync": "real",
+      "account_customer_id": "cus_synthetic_review",
+      "string_lookup_found": true,
+      "billing_detail": {
+        "completed": true,
+        "keys": [
+          "billing_events",
+          "email_log",
+          "invoices",
+          "subscription"
+        ],
+        "sentinel_absent": true
+      }
+    },
+    {
+      "path": "created",
+      "input": "string",
+      "persisted_type": "str",
+      "persisted_id": "cus_synthetic_review",
+      "sentinel_absent": true,
+      "sdk_requests": [],
+      "account_sync": "real",
+      "account_customer_id": "cus_synthetic_review",
+      "string_lookup_found": true,
+      "billing_detail": {
+        "completed": true,
+        "keys": [
+          "billing_events",
+          "email_log",
+          "invoices",
+          "subscription"
+        ],
+        "sentinel_absent": true
+      }
+    },
+    {
+      "path": "created",
+      "input": "expanded",
+      "persisted_type": "str",
+      "persisted_id": "cus_synthetic_review",
+      "sentinel_absent": true,
+      "sdk_requests": [],
+      "account_sync": "real",
+      "account_customer_id": "cus_synthetic_review",
+      "string_lookup_found": true,
+      "billing_detail": {
+        "completed": true,
+        "keys": [
+          "billing_events",
+          "email_log",
+          "invoices",
+          "subscription"
+        ],
+        "sentinel_absent": true
+      }
+    },
+    {
+      "path": "checkout",
+      "input": "string",
+      "persisted_type": "str",
+      "persisted_id": "cus_synthetic_review",
+      "sentinel_absent": true,
+      "sdk_requests": [
+        {
+          "method": "get",
+          "url": "https://api.stripe.com/v1/subscriptions/sub_synthetic_review?expand[0]=discounts.source.coupon&expand[1]=items.data.discounts&expand[2]=customer.discount.source.coupon",
+          "stripe_version": "2026-04-22.dahlia",
+          "post_data": null
+        }
+      ],
+      "account_sync": "real",
+      "account_customer_id": "cus_synthetic_review",
+      "string_lookup_found": true,
+      "billing_detail": {
+        "completed": true,
+        "keys": [
+          "billing_events",
+          "email_log",
+          "invoices",
+          "subscription"
+        ],
+        "sentinel_absent": true
+      }
+    },
+    {
+      "path": "checkout",
+      "input": "expanded",
+      "persisted_type": "str",
+      "persisted_id": "cus_synthetic_review",
+      "sentinel_absent": true,
+      "sdk_requests": [
+        {
+          "method": "get",
+          "url": "https://api.stripe.com/v1/subscriptions/sub_synthetic_review?expand[0]=discounts.source.coupon&expand[1]=items.data.discounts&expand[2]=customer.discount.source.coupon",
+          "stripe_version": "2026-04-22.dahlia",
+          "post_data": null
+        }
+      ],
+      "account_sync": "real",
+      "account_customer_id": "cus_synthetic_review",
+      "string_lookup_found": true,
+      "billing_detail": {
+        "completed": true,
+        "keys": [
+          "billing_events",
+          "email_log",
+          "invoices",
+          "subscription"
+        ],
+        "sentinel_absent": true
+      }
+    },
+    {
+      "path": "invoice_upsert",
+      "input": "string",
+      "persisted_type": "str",
+      "persisted_id": "cus_synthetic_review",
+      "sentinel_absent": true,
+      "sdk_requests": []
+    },
+    {
+      "path": "invoice_upsert",
+      "input": "expanded",
+      "persisted_type": "str",
+      "persisted_id": "cus_synthetic_review",
+      "sentinel_absent": true,
+      "sdk_requests": []
+    },
+    {
+      "path": "invoice_failed",
+      "input": "string",
+      "persisted_type": "str",
+      "persisted_id": "cus_synthetic_review",
+      "sentinel_absent": true,
+      "sdk_requests": []
+    },
+    {
+      "path": "invoice_failed",
+      "input": "expanded",
+      "persisted_type": "str",
+      "persisted_id": "cus_synthetic_review",
+      "sentinel_absent": true,
+      "sdk_requests": []
+    }
+  ],
+  "helper_cases": [
+    {
+      "input": "cus_synthetic_review",
+      "result": "cus_synthetic_review"
+    },
+    {
+      "input": {
+        "id": "cus_synthetic_review",
+        "email": "synthetic@example.invalid"
+      },
+      "result": "cus_synthetic_review"
+    },
+    {
+      "input": {
+        "id": ""
+      },
+      "result": null
+    },
+    {
+      "input": {
+        "id": 1
+      },
+      "result": null
+    },
+    {
+      "input": {
+        "object": "customer"
+      },
+      "result": null
+    },
+    {
+      "input": null,
+      "result": null
+    },
+    {
+      "input": "",
+      "result": null
+    },
+    {
+      "input": [],
+      "result": null
+    },
+    {
+      "input": 2,
+      "result": null
+    }
+  ],
+  "network_calls": 0,
+  "limits": "In-memory database fake; pinned Stripe SDK local HTTP transport; endpoint body, not live HTTP."
+}

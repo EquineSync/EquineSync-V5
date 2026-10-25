@@ -1,0 +1,742 @@
+diff --git a/backend/core/recurring_revenue.py b/backend/core/recurring_revenue.py
+index e26f92b..88e9f56 100644
+--- a/backend/core/recurring_revenue.py
++++ b/backend/core/recurring_revenue.py
+@@ -51,6 +51,8 @@ from core.billing_provisioning import CATALOG_CURRENCY, CYCLE_MONTHS, CYCLE_PRIC
+ CONTRACT_VERSION = ("D-06 (accepted with amendments 15 Oct 2026); population per D-01c (18 Oct 2026); "
+                     "R-461 corrections 19 Oct 2026")
+ PROVISIONAL_LABEL = "Provisional — derived exclusions; classification incomplete"
++COUNT_GRAIN = ("subscription rows; population classified through each row's billing workspace; "
++               "zero and unknown counts span all currencies and rows without a currency")
+ CONDITIONAL_LABEL = ("value of rows whose population or live mode is unknown, by currency, bucket and basis; "
+                      "never summed into a subtotal")
+ 
+@@ -360,6 +362,11 @@ def summarise(rows: Iterable[Mapping[str, Any]]) -> Dict[str, Any]:
+     return {
+         "contract": CONTRACT_VERSION,
+         "label": PROVISIONAL_LABEL,
++        # R-461-D03: every count in this summary is a count of subscription
++        # rows (population is resolved through each row's billing workspace;
++        # one workspace with two subscriptions counts twice), and `zero` /
++        # `unknown` span every currency and rows without one.
++        "count_grain": COUNT_GRAIN,
+         "subscriptions_total": total,
+         "currencies": currencies,
+         "zero": zero,
+diff --git a/backend/routes/admin_billing.py b/backend/routes/admin_billing.py
+index 399c8c6..bbef702 100644
+--- a/backend/routes/admin_billing.py
++++ b/backend/routes/admin_billing.py
+@@ -212,9 +212,9 @@ def build_router(*, db, get_current_user):
+         # in addition to amount_cents because MRR falls back to the plan
+         # catalog when amount_cents is absent (which is the production
+         # default — 15.B handlers don't write amount_cents).
+-        # P01-F (D-06): one projection (the contract's) and one calculation
+-        # shared with the portal KPI. Population is derived per row from the
+-        # owner and workspace (D-01c near-term rule).
++        # P01-F (D-06): one calculation shared with the portal KPI. Population
++        # is resolved per row from its billing workspace (D-01c near-term rule,
++        # R-461-02); the purchaser is not read.
+         # R-461-07: the inventory is exhausted, never a capped first page.
+         subs = await load_subscriptions(db)
+         recurring, _rows = await compute_recurring_revenue(db, subs=subs, plans_by_tier=plans_by_tier)
+diff --git a/backend/routes/subscriptions_webhook_handlers.py b/backend/routes/subscriptions_webhook_handlers.py
+index 94b3d74..e73d428 100644
+--- a/backend/routes/subscriptions_webhook_handlers.py
++++ b/backend/routes/subscriptions_webhook_handlers.py
+@@ -155,6 +155,19 @@ def _ts_to_iso(ts: Optional[int]) -> Optional[str]:
+     return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+ 
+ 
++def _ref_id(value: Any) -> Optional[str]:
++    """An expandable Stripe reference as its id string (R-461-D01): a str is
++    the id; an expanded object yields its ``id``; anything else is None. The
++    expanded object stays transient (discount evidence); it is never
++    persisted as an id."""
++    if isinstance(value, str):
++        return value or None
++    if isinstance(value, dict):
++        ident = value.get("id")
++        return ident if isinstance(ident, str) and ident else None
++    return None
++
++
+ def _coupon_of(ref: Any) -> Any:
+     """The coupon a Discount reference resolves to: the pinned API's
+     ``source.coupon`` (2026-04-22.dahlia) or the older flat ``coupon``; a str
+@@ -194,19 +207,24 @@ def _recurring_money_fields(obj: dict, *, now_ts: Optional[float] = None) -> dic
+ 
+       currency                  items[0].price.currency (lower-cased)
+       provider_livemode         obj.livemode when it is a boolean
+-      recurring_discount_cents  established only when every discount scope was
+-                                observed on the object (subscription-level
+-                                ``discounts`` / legacy ``discount``; the single
+-                                item's ``discounts``; the expanded customer's
+-                                ``discount``), every reference is expanded to a
+-                                coupon whose applicability to this price can be
+-                                decided (``applies_to.products``), the
+-                                subscription has one item at quantity 1, and at
++      recurring_discount_cents  established only when the effective discount
++                                scopes were observed on the object: the
++                                subscription-level ``discounts`` (or legacy
++                                ``discount``) and the single item's ``discounts``
++                                always; the expanded customer's ``discount`` only
++                                when the subscription carries no discount of its
++                                own (provider precedence: a customer discount is
++                                inherited, not a fallback); every effective
++                                reference is expanded to a coupon whose
++                                applicability to this price can be decided
++                                (``applies_to.products``), the subscription has
++                                one item at quantity 1, subscription-level and
++                                item-level discounts do not both exist, and at
+                                 most one recurring coupon applies. 0 when no
+-                                recurring coupon applies; **None** (unknown)
+-                                otherwise, with the reason in the basis. Omitted
+-                                entirely only when the object carries no discount
+-                                keys at any scope (a minimal synthetic object).
++                                effective recurring coupon applies; **None**
++                                (unknown) otherwise, with the reason in the
++                                basis. Omitted entirely only when the object
++                                carries no discount keys at any scope.
+       recurring_discount_basis  how the number was established.
+       recurring_discount_end    ISO end of a repeating coupon that was applied
+                                 (the contract re-evaluates expiry at read time,
+@@ -254,38 +272,50 @@ def _recurring_money_fields(obj: dict, *, now_ts: Optional[float] = None) -> dic
+         return unknown("quantity_unsupported")
+     if item_state == "unobserved":
+         return unknown("item_discounts_unobserved")
+-    if cust_state == "unobserved":
+-        return unknown("customer_discounts_unobserved")
++
++    # Provider precedence (R-461-D02): a customer-level discount is inherited
++    # only by a subscription that carries no discount of its own, at the
++    # subscription or item level. A subscription that carries one (whether or
++    # not it applies to this price) does not fall back to the customer's.
++    # Subscription-level and item-level discounts on the same (single) item
++    # stack; that combination is not valued here.
++    if sub_refs or item_refs:
++        if sub_refs and item_refs:
++            return unknown("stacked_scopes")
++        effective = [("subscription", r) for r in sub_refs] + [("item", r) for r in item_refs]
++    else:
++        if cust_state == "unobserved":
++            return unknown("customer_discounts_unobserved")
++        effective = [("customer", r) for r in cust_refs]
+ 
+     product = price.get("product")
+     product_id = product.get("id") if isinstance(product, dict) else (product if isinstance(product, str) else None)
+     now = _time.time() if now_ts is None else now_ts
+     applicable = []
+-    for scope, refs in (("subscription", sub_refs), ("item", item_refs), ("customer", cust_refs)):
+-        for ref in refs or []:
+-            if not isinstance(ref, dict):
+-                return unknown(f"{scope}_discount_unexpanded")
+-            coupon = _coupon_of(ref)
+-            if coupon is None or isinstance(coupon, str):
+-                return unknown(f"{scope}_coupon_unexpanded")
+-            if not isinstance(coupon, dict):
+-                return unknown(f"{scope}_coupon_shape")
+-            applies_to = coupon.get("applies_to")
+-            if isinstance(applies_to, dict) and isinstance(applies_to.get("products"), list):
+-                if product_id is None:
+-                    return unknown(f"{scope}_product_unknown")
+-                if product_id not in applies_to["products"]:
+-                    continue  # restricted to other products: not applicable here
+-            duration = coupon.get("duration")
+-            end = ref.get("end")
+-            if duration == "once":
++    for scope, ref in effective:
++        if not isinstance(ref, dict):
++            return unknown(f"{scope}_discount_unexpanded")
++        coupon = _coupon_of(ref)
++        if coupon is None or isinstance(coupon, str):
++            return unknown(f"{scope}_coupon_unexpanded")
++        if not isinstance(coupon, dict):
++            return unknown(f"{scope}_coupon_shape")
++        applies_to = coupon.get("applies_to")
++        if isinstance(applies_to, dict) and isinstance(applies_to.get("products"), list):
++            if product_id is None:
++                return unknown(f"{scope}_product_unknown")
++            if product_id not in applies_to["products"]:
++                continue  # restricted to other products: not applicable here
++        duration = coupon.get("duration")
++        end = ref.get("end")
++        if duration == "once":
++            continue
++        if duration == "repeating":
++            if isinstance(end, (int, float)) and not isinstance(end, bool) and end <= now:
+                 continue
+-            if duration == "repeating":
+-                if isinstance(end, (int, float)) and not isinstance(end, bool) and end <= now:
+-                    continue
+-            elif duration != "forever":
+-                return unknown(f"{scope}_duration_{duration}")
+-            applicable.append((scope, coupon, end))
++        elif duration != "forever":
++            return unknown(f"{scope}_duration_{duration}")
++        applicable.append((scope, coupon, end))
+ 
+     if not applicable:
+         out["recurring_discount_cents"] = 0
+@@ -633,8 +663,10 @@ def _safe_stripe_retrieve(retriever_fn):
+ # 2026-04-22.dahlia: a Discount carries its coupon under ``source.coupon``).
+ # A webhook payload expands nothing, so a resync through this retrieve is the
+ # path that resolves discount evidence at every scope the producer reads:
+-# subscription-level discounts, item-level discounts and the customer's
+-# discount (each to its coupon, so product restrictions can be checked).
++# subscription-level discounts and the customer's discount (each to its coupon,
++# so product restrictions can be checked) and item-level discounts to the
++# Discount object only (its coupon stays an id: one level short of the
++# expansion depth, so an item-level discount remains unknown; F-P01F-2).
+ SUBSCRIPTION_RETRIEVE_EXPAND = (
+     "discounts.source.coupon",
+     "items.data.discounts",
+@@ -706,7 +738,7 @@ async def _h_checkout_session_completed(db, event):
+         "owner_user_id": metadata.get("owner_user_id"),
+         "plan_id": (plan or {}).get("id") or plan_tier_code,
+         "plan_tier_code": plan_tier_code,
+-        "stripe_customer_id": session.get("customer"),
++        "stripe_customer_id": _ref_id(session.get("customer")),
+         "stripe_subscription_id": stripe_subscription_id,
+         "stripe_price_id": price_id,
+         "status": stripe_sub.get("status"),
+@@ -770,7 +802,7 @@ async def _h_subscription_created(db, event):
+     set_doc = {
+         "barn_id": barn_id,
+         "stripe_subscription_id": stripe_subscription_id,
+-        "stripe_customer_id": obj.get("customer"),
++        "stripe_customer_id": _ref_id(obj.get("customer")),
+         "stripe_price_id": price_id,
+         "plan_tier_code": plan_tier_code,
+         "status": obj.get("status"),
+@@ -859,7 +891,7 @@ async def _h_subscription_updated(db, event):
+         set_doc = {
+             "barn_id": barn_id,
+             "stripe_subscription_id": stripe_subscription_id,
+-            "stripe_customer_id": obj.get("customer"),
++            "stripe_customer_id": _ref_id(obj.get("customer")),
+             "stripe_price_id": new_price_id,
+             "plan_id": (plan or {}).get("id") or plan_tier_code,
+             "plan_tier_code": plan_tier_code,
+@@ -910,7 +942,7 @@ async def _h_subscription_updated(db, event):
+     set_doc = {
+         "barn_id": barn_id,
+         "stripe_subscription_id": stripe_subscription_id,
+-        "stripe_customer_id": obj.get("customer"),
++        "stripe_customer_id": _ref_id(obj.get("customer")),
+         "status": obj.get("status"),
+         "current_period_start": _period_bounds(obj)[0],
+         "current_period_end": _period_bounds(obj)[1],
+@@ -1028,7 +1060,7 @@ async def _upsert_subscription_invoice(db, invoice_obj: dict, barn_id: str, *, e
+         "barn_id": barn_id,
+         "subscription_id": sub_id,
+         "stripe_invoice_id": stripe_invoice_id,
+-        "stripe_customer_id": invoice_obj.get("customer"),
++        "stripe_customer_id": _ref_id(invoice_obj.get("customer")),
+         "amount_cents": invoice_obj.get("amount_due") or invoice_obj.get("amount_paid") or 0,
+         "currency": invoice_obj.get("currency"),
+         "status": invoice_obj.get("status"),
+@@ -1129,7 +1161,7 @@ async def _h_invoice_payment_failed(db, event):
+         "barn_id": barn_id,
+         "subscription_id": _invoice_subscription_id(obj),
+         "stripe_invoice_id": iid,
+-        "stripe_customer_id": obj.get("customer"),
++        "stripe_customer_id": _ref_id(obj.get("customer")),
+         "amount_cents": obj.get("amount_due") or 0,
+         "currency": obj.get("currency"),
+         "status": obj.get("status"),  # whatever Stripe says (often "open").
+diff --git a/backend/tests/test_recurring_revenue_p01f.py b/backend/tests/test_recurring_revenue_p01f.py
+index cc7384a..aedc6ea 100644
+--- a/backend/tests/test_recurring_revenue_p01f.py
++++ b/backend/tests/test_recurring_revenue_p01f.py
+@@ -154,6 +154,7 @@ def _block(a=0, ac=0, e=0, ec=0):
+ EXPECTED_SUMMARY = {
+     "contract": rr.CONTRACT_VERSION,
+     "label": LABEL,
++    "count_grain": rr.COUNT_GRAIN,
+     "subscriptions_total": 27,
+     "currencies": {
+         "usd": {"active": _block(65482, 6, 9166, 2), "past_due": _block(9999, 1, 4166, 1)},
+@@ -361,6 +362,20 @@ def test_rr_g_three_directions_through_the_loader():
+ # RR-X: independent uncertainties (R-461-05)
+ # ---------------------------------------------------------------------------
+ 
++def test_rr_c_counts_are_per_subscription_row_and_span_all_currencies():
++    """R-461-D03: one workspace with two subscriptions counts twice in population
++    coverage; zero and unknown counts include non-USD and currency-less rows."""
++    db = _db_with(subs=[_row("A"), _row("B", amount_cents=0, currency="eur", recurring_discount_cents=_ABSENT),
++                        _row("C", currency="eur", recurring_discount_cents=_ABSENT), _row("D", currency=_ABSENT)],
++                  barns=[{"id": "FX-B-1", "population": "customer"}])
++    summary, rows = asyncio.run(rr.compute_recurring_revenue(db, now=NOW))
++    assert summary["count_grain"] == rr.COUNT_GRAIN
++    assert summary["population"]["included"] == 4, "subscription rows, not workspaces (one workspace here)"
++    assert summary["zero"] == {"active": 1, "past_due": 0}, "the EUR zero counts although no USD row is zero"
++    assert summary["unknown"] == {"active": 2, "past_due": 0, "reasons": {"discount_unknown": 1, "currency_missing": 1}}
++    assert summary["currencies"]["usd"]["active"]["actual_count"] == 1 and "eur" not in summary["currencies"]
++
++
+ def test_rr_x_unknown_population_does_not_hide_other_unknowns_or_merge_buckets():
+     unknown_ws = {"id": "u", "population": "unknown"}
+     db = _db_with(
+@@ -634,9 +649,37 @@ def test_pr_7_unexpanded_references_are_unknown():
+ def test_pr_8_stacked_applicable_coupons_are_unknown():
+     out = _fields(_obj(discounts=[_disc(_coupon(percent_off=10)), _disc(_coupon(percent_off=10), id="di_2")]))
+     assert out["recurring_discount_cents"] is None and out["recurring_discount_basis"] == "unknown:stacked"
+-    customer = {"id": "cus_1", "discount": _disc(_coupon(percent_off=5))}
+-    out = _fields(_obj(discounts=[_disc(_coupon(percent_off=10))], customer=customer))
+-    assert out["recurring_discount_basis"] == "unknown:stacked"
++    # Subscription-level and item-level discounts on the one item stack: not valued here.
++    out = _fields(_obj(discounts=[_disc(_coupon(percent_off=10))],
++                       item_discounts=[_disc(_coupon(percent_off=10), id="di_item")]))
++    assert out["recurring_discount_basis"] == "unknown:stacked_scopes"
++
++
++def test_pr_17_customer_discount_is_inherited_only_without_a_subscription_discount():
++    """R-461-D02: provider precedence before applicability."""
++    customer20 = {"id": "cus_1", "object": "customer", "discount": _disc(_coupon(percent_off=20), id="di_cust")}
++    # Control: no subscription or item discount → the customer's applies.
++    out = _fields(_obj(customer=customer20, unit_amount=10000))
++    assert out["recurring_discount_cents"] == 2000 and out["recurring_discount_basis"] == "coupon:forever:customer"
++    # A subscription discount overrides the customer's (10 %, not 20 % and not 30 %).
++    out = _fields(_obj(discounts=[_disc(_coupon(percent_off=10))], customer=customer20, unit_amount=10000))
++    assert out["recurring_discount_cents"] == 1000 and out["recurring_discount_basis"] == "coupon:forever:subscription"
++    # Codex's case: a subscription coupon restricted to another product still overrides; net is the full 10,000.
++    other = _coupon(applies_to={"products": ["prod_other"]})
++    out = _fields(_obj(discounts=[_disc(other)], customer=customer20, unit_amount=10000))
++    assert out["recurring_discount_cents"] == 0 and out["recurring_discount_basis"] == "none"
++    row = {"status": "active", "billing_cycle": "monthly", "amount_cents": 10000, "provider_livemode": True, **out}
++    pop = {"state": "included", "basis": "classified", "kind": "customer"}
++    assert rr.classify_subscription(row, population=pop, now=NOW)["monthly_equivalent_cents"] == 10000
++    # An item-level discount likewise overrides the customer's.
++    out = _fields(_obj(item_discounts=[_disc(_coupon(percent_off=10), id="di_item")], customer=customer20,
++                       unit_amount=10000))
++    assert out["recurring_discount_cents"] == 1000 and out["recurring_discount_basis"] == "coupon:forever:item"
++    # With a subscription discount present the customer scope need not be observed.
++    out = _fields(_obj(discounts=[_disc(_coupon(percent_off=10))], customer="cus_1", unit_amount=10000))
++    assert out["recurring_discount_cents"] == 1000
++    # Without one, an unobserved customer scope is still unknown.
++    assert _fields(_obj(customer="cus_1"))["recurring_discount_basis"] == "unknown:customer_discounts_unobserved"
+ 
+ 
+ def test_pr_9_amount_off_in_another_currency_is_unknown():
+@@ -755,6 +798,53 @@ def test_pr_h_subscription_updated_writes_the_fields_on_the_row(monkeypatch):
+     assert rr.classify_subscription(row, population=pop, now=NOW)["unknown_reasons"] == ["discount_unknown"]
+ 
+ 
++def test_pr_d01_expanded_customer_is_persisted_as_its_id_on_every_path(monkeypatch):
++    """R-461-D01: string and expanded Customer inputs, existing-row and bootstrap
++    paths, real account synchronisation, string-id lookup and billing detail
++    after a resync."""
++    from core import subscription_records
++    db = _RichDB()
++    db.barns.rows.append({"id": "b1", "name": "Barn", "population": "customer"})
++    db.plans.rows.append({"id": "starter_barn", "tier_code": "starter_barn", "monthly_price_cents": 6999,
++                          "feature_limits": {"horses": 25}})
++    monkeypatch.setattr(producer, "sync_dunning_state", _quiet_async({}))
++    # Existing row, expanded customer through the real resync and real account sync.
++    _local_row(db, amount=6999)
++    fake = _FakeStripe(_obj(id="sub_test_h", customer=dict(EXPANDED_CUSTOMER), unit_amount=6999))
++    monkeypatch.setattr(producer, "stripe_client", lambda *a, **k: fake)
++    asyncio.run(producer.resync_subscription_from_stripe(db, "sub_test_h"))
++    row = db.subscriptions.rows[0]
++    assert row["stripe_customer_id"] == "cus_expanded" and row["recurring_discount_cents"] == 0
++    assert asyncio.run(db.subscriptions.find_one({"stripe_customer_id": "cus_expanded"}))["id"] == "sub_test_h"
++    for acct in db.account_subscriptions.rows:
++        assert acct.get("stripe_customer_id") in (None, "cus_expanded"), acct
++    assert "SENTINEL" not in repr(db.account_subscriptions.rows) + repr(db.subscriptions.rows)
++    # Bootstrap (no local row) with an expanded customer; and a string customer on the existing path.
++    boot = _obj(id="sub_test_boot", customer=dict(EXPANDED_CUSTOMER), unit_amount=6999,
++                metadata={"barn_id": "b1", "plan_tier_code": "starter_barn", "billing_cycle": "monthly"})
++    asyncio.run(producer._h_subscription_updated(db, {"type": "customer.subscription.updated", "data": {"object": boot}}))
++    boot_row = next(r for r in db.subscriptions.rows if r["stripe_subscription_id"] == "sub_test_boot")
++    assert boot_row["stripe_customer_id"] == "cus_expanded"
++    plain = _obj(id="sub_test_h", customer="cus_plain", unit_amount=6999)
++    asyncio.run(producer._h_subscription_updated(db, {"type": "customer.subscription.updated", "data": {"object": plain}}))
++    assert db.subscriptions.rows[0]["stripe_customer_id"] == "cus_plain"
++    created = _obj(id="sub_test_created", customer=dict(EXPANDED_CUSTOMER), unit_amount=6999,
++                   metadata={"barn_id": "b1", "plan_tier_code": "starter_barn", "billing_cycle": "monthly"})
++    asyncio.run(producer._h_subscription_created(db, {"type": "customer.subscription.created", "data": {"object": created}}))
++    assert next(r for r in db.subscriptions.rows if r["stripe_subscription_id"] == "sub_test_created")["stripe_customer_id"] == "cus_expanded"
++    # Billing detail after the resync renders (the customer id joins the event-id set as a string).
++    db.subscriptions.rows[0]["stripe_customer_id"] = "cus_expanded"
++    r = _billing_client(db).get("/api/admin/billing/subscriptions/sub_test_h")
++    assert r.status_code == 200, r.text
++    assert "SENTINEL" not in r.text
++
++
++def _quiet_async(result):
++    async def _noop(*a, **k):
++        return result
++    return _noop
++
++
+ class _FakeStripe:
+     """The pinned client's shape: ``client.v1.subscriptions.retrieve(id, params=...)``."""
+ 
+@@ -773,16 +863,23 @@ class _FakeStripe:
+         self.v1 = _V1()
+ 
+ 
++EXPANDED_CUSTOMER = {"id": "cus_expanded", "object": "customer", "email": "owner@fixtures.equinesync.invalid",
++                     "metadata": {"note": "SENTINEL-customer-metadata-DO-NOT-PERSIST"}, "discount": None}
++
++
+ def test_pr_rs_resync_resolves_the_pinned_shape_with_the_declared_expansions(monkeypatch):
+     _quiet_sync(monkeypatch)
+     db = _RichDB()
+     _local_row(db, amount=10000)
+     disc = _disc(_coupon(duration="repeating", duration_in_months=6, percent_off=None, amount_off=2000, currency="usd"),
+                  end=int(NOW_TS) + 86400)
+-    obj = _obj(id="sub_test_h", discounts=[disc], unit_amount=10000)
++    obj = _obj(id="sub_test_h", discounts=[disc], customer=dict(EXPANDED_CUSTOMER), unit_amount=10000)
+     fake = _FakeStripe(obj)
+     monkeypatch.setattr(producer, "stripe_client", lambda *a, **k: fake)
+     out = asyncio.run(producer.resync_subscription_from_stripe(db, "sub_test_h"))
++    # R-461-D01: the expanded customer is persisted as its id, never as the object.
++    assert db.subscriptions.rows[0]["stripe_customer_id"] == "cus_expanded"
++    assert "SENTINEL" not in repr(db.subscriptions.rows[0])
+     assert fake.calls == [("sub_test_h", {"expand": list(producer.SUBSCRIPTION_RETRIEVE_EXPAND)})]
+     assert producer.SUBSCRIPTION_RETRIEVE_EXPAND == (
+         "discounts.source.coupon", "items.data.discounts", "customer.discount.source.coupon")
+diff --git a/docs/admin_portal/APG-00_FIXTURES.md b/docs/admin_portal/APG-00_FIXTURES.md
+index dba542d..bc31344 100644
+--- a/docs/admin_portal/APG-00_FIXTURES.md
++++ b/docs/admin_portal/APG-00_FIXTURES.md
+@@ -127,11 +127,11 @@ Three facts are independent per row and each is reported: **population** (includ
+ | Population coverage (all 27 rows, at the workspace grain) | included (classified customer) **23**, excluded **2**, unknown **2** (`classified_unknown` 1, `no_evidence` 1) | labelled "Provisional — derived exclusions; classification incomplete" |
+ | Live-mode coverage (all 27 rows) | live 25, excluded 1 (STORE-SANDBOX), unknown 1 (LIVEMODE-UNKNOWN) | |
+ 
+-Both surfaces return these numbers from the same contract: the KPI `mrr_cents` is the USD active actual subtotal (65,482) with the full summary beside it; the billing overview returns the same summary. A surface reporting 75,481 (an unclassified business counted as a customer), 74,648 (actual + estimate), 65,480 (half-to-even on HALF), 75,481 (trialing included) or 95,479 (conditional rows counted) is applying a superseded rule; each fixture isolates one such rule, and the harness asserts the per-row verdict as well as the totals so that two wrong rules cannot cancel out.
++Both surfaces return these numbers from the same contract: the KPI `mrr_cents` is the USD active actual subtotal (65,482) with the full summary beside it; the billing overview returns the same summary. A surface reporting 75,481 (an unclassified business counted as a customer), 74,648 (actual + estimate), 65,481 (half-to-even on HALF), 75,481 (trialing included) or 95,479 (conditional rows counted) is applying a superseded rule; each fixture isolates one such rule, and the harness asserts the per-row verdict as well as the totals so that two wrong rules cannot cancel out.
+ 
+ **Exclusion tests (operational rule unchanged; real-database harness):** EX-1, the same 27 rows and their workspaces written with `fixture_provenance` and `population: "synthetic"` contribute **0** to every subtotal and to the conditional value, and appear as `excluded.population.synthetic` (23, after the 3 status and 1 sandbox exclusions). EX-2, a workspace classified `customer` that carries `fixture_provenance` makes its subscription **unknown** (`population_conflict`), never included; its money stays visible as conditional value: no override makes a synthetic record eligible (D-01c). EX-3, if the harness is started with a `DB_NAME` that is not a test database, it refuses before writing. EX-4 (in-process), the purchaser's markers and platform role do not decide the business: a UAT-seeded or staff purchaser of a customer workspace is counted; a workspace with a `uat_seed` marker is excluded.
+ 
+-**Producer note (P01-F, R-461-03/04, N-461-01).** The Stripe projection (`_recurring_money_fields`) writes `currency`, `provider_livemode`, `recurring_discount_cents` (+ `recurring_discount_basis`, `recurring_discount_end`) on every row it creates or updates. The discount is **established** (0, or one applicable recurring coupon's per-period amount) only when every discount scope was observed on the object — subscription-level `discounts` (or legacy `discount`), the single item's `discounts`, and the expanded customer's `discount` — every reference is expanded to a coupon (the pinned client's API, 2026-04-22.dahlia, carries it under `source.coupon`; the legacy flat `coupon` is also read), the coupon's `applies_to.products` restriction (if any) names this price's product, the subscription has one item at quantity 1, and at most one recurring coupon applies; otherwise `recurring_discount_cents` is **null** (unknown) with the reason in the basis (an unobserved scope, an unexpanded reference, a product restriction that cannot be checked, stacked coupons, another currency, quantity or multiple items). A `once` coupon, an ended `repeating` coupon and a coupon restricted to other products do not reduce the price. **A webhook payload expands nothing and carries the customer as an id, so every row written from a webhook is unknown (`customer_discounts_unobserved`) until an operator resync re-projects it**: the resync retrieve expands `discounts.source.coupon`, `items.data.discounts` and `customer.discount.source.coupon`. Rows written before P01-F lack these fields and are likewise unknown until re-projected; P01-F performs no backfill (a production write under SR-04 / SR-05 is separately authorised). Store rows carry `currency` and `store_environment` from their writer and no discount information, so a store subscription is unknown (`discount_unknown`) until its writer records an offer state; that is disclosed, not assumed away.
++**Producer note (P01-F, R-461-03/04, R-461-D01/D02, N-461-01).** The Stripe projection (`_recurring_money_fields`) writes `currency`, `provider_livemode`, `recurring_discount_cents` (+ `recurring_discount_basis`, `recurring_discount_end`) on every row it creates or updates. The discount is **established** (0, or one applicable recurring coupon's per-period amount) only when the effective discount scopes were observed on the object — subscription-level `discounts` (or legacy `discount`) and the single item's `discounts` always; the expanded customer's `discount` only when the subscription carries no discount of its own, since a customer-level discount is inherited by a subscription without discounts and is never a fallback for a subscription coupon that happens not to apply to this price (R-461-D02); subscription-level and item-level discounts on the one item stack and are not valued — every effective reference is expanded to a coupon (the pinned client's API, 2026-04-22.dahlia, carries it under `source.coupon`; the legacy flat `coupon` is also read), the coupon's `applies_to.products` restriction (if any) names this price's product, the subscription has one item at quantity 1, and at most one recurring coupon applies; otherwise `recurring_discount_cents` is **null** (unknown) with the reason in the basis (an unobserved scope, an unexpanded reference, a product restriction that cannot be checked, stacked coupons, another currency, quantity or multiple items). A `once` coupon, an ended `repeating` coupon and a coupon restricted to other products do not reduce the price. **A webhook payload expands nothing and carries the customer as an id, so every row written from a webhook is unknown (`customer_discounts_unobserved`) until an operator resync re-projects it**: the resync retrieve expands `discounts.source.coupon`, `items.data.discounts` and `customer.discount.source.coupon`, and the expanded customer is persisted only as its id (`stripe_customer_id` stays a string; R-461-D01). Rows written before P01-F lack these fields and are likewise unknown until re-projected; P01-F performs no backfill (a production write under SR-04 / SR-05 is separately authorised). Store rows carry `currency` and `store_environment` from their writer and no discount information, so a store subscription is unknown (`discount_unknown`) until its writer records an offer state; that is disclosed, not assumed away.
+ 
+ ### Tickets
+ 
+diff --git a/docs/admin_portal/APG_BACKLOG.csv b/docs/admin_portal/APG_BACKLOG.csv
+index 180a68d..57ccdd5 100644
+--- a/docs/admin_portal/APG_BACKLOG.csv
++++ b/docs/admin_portal/APG_BACKLOG.csv
+@@ -6,7 +6,7 @@ ADM-004,0,P0,Support,Repair account-to-ticket linkage and canonical identity,Fou
+ ADM-005,0,P0,Audit,Define and implement durable audit for privileged operations,Founder,ADM-001;ADM-002,core/audit.py:148-173,Sensitive read/action has durable audit or transactional outbox evidence; injected audit-store failure follows documented policy and becomes visible; record contains no secrets.,"Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)","Verify stated behavior, evidence and limits; accept or return for rework",Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,"In progress: P01-E built 15 Oct 2026 under D-08 (accepted with amendments 15 Oct; row in records PR #419): core/audit.py gains a fail-closed tier (record_required; required_action with an intent row before the action and a linked outcome row sharing one action_id, external_started marking the side-effect moment so a later exception is 'uncertain'; a lost outcome row is reported on the response as audit_outcome_recorded false, never read as 'nothing happened'); process-local audit health on /admin/portal/health and an audit-degraded banner with the failure count in the admin shell; core/audit_route.py records every per-surface 403 as an awaited permission.denied row (F-06-4); core/audit_policy.py names every route on the admin-portal router (the 26 #406 editor adapters included) and every /api/admin route on the five other wired routers as fail-closed read (4 Assist reads), fail-closed action (18: money, messaging, critical incl. the F-06-1 dunning tick and email pass, the two editor aliases of suspend / disable, and operation reconcile), routine read (13, each checked against its payload; alerts moved out because it names customers) or unresolved (77 at build time, behaviour unchanged, each then awaiting a Founder classification [historical: classes approved 18 Oct 2026 under D-08a; the runtime UNRESOLVED set stays unchanged until P01-E2 implements them]), plus 5 routes on routers P01-E does not wire; a test refuses any unclassified privileged route. Codex REWORK R-420-01..05 + N-420-01 applied 16 Oct: the five money actions carry a caller-chosen operation_id (core/operations.py: one row per operation, Stripe idempotency key and marker, a lost reply is a 502 uncertain receipt, a retry is refused until reconciled, reconcile finds the effect by marker or completes from the stored reference, a succeeded operation replays its receipt). Codex delta REWORK R-420-D01..D06 applied 16 Oct: the claim is an acknowledged compare-and-set with an attempt history and durable context / pinned provider request before any effect; reconciliation yields succeeded / in_flight / provider_failed / not_effected / insufficient_evidence from paged, status-aware provider evidence and never treats absence of evidence as absence of effect; local completion is idempotent by per-operation markers with $inc and the ledger is found by operation id; the operation is resolved before mutable balance checks and no-ops keep their identity; an unknown audit verification is shown as unknown; a local write is inside the effect boundary (suspend, disable, provider void, legal holds); the editor adapters carry audit_action_id / audit_outcome / audit_outcome_recorded through the acknowledgement, receipt and proof readback and the hook shows the gap; the banner describes a process-local observation with unknown and stale states. F-P01E-1: the credit route called a Stripe method that does not exist on stripe-python 15; fixed. Codex delta-2 REWORK R-420-D01..D04 (narrowed), D07..D09 applied 16 Oct: every claim is a compare-and-set on a lease version minting an owner token and every later ownership-sensitive write is fenced by it; a stored or direct provider result is judged by target, amount and status (pending → uncertain 202, failed → provider_failed 409, mismatch or missing field → uncertain 502, nothing applied); the binding is pinned once and a retry that no longer fits it is refused; the derived status is written by a checked retry against the total it was derived from; receipts are JSON-safe with deterministic ledger ids; the reconciliation's audit identity is taken after its audit context and persisted. Codex delta-3 REWORK R-420-D03/D08/D10 applied 16 Oct: the credit request is built from the pinned binding including currency and evidence is checked for it; each attempt and each reconciliation declares its exact audit action id on the operation row before any effect or evidence read, claims move the previous summary to history, saves and GET repairs are fenced on that identity and the lease version, no recovery by a broader match; the branding exception is anchored to a whole machine key. Codex delta-4 REWORK R-420-D08 (narrowed) applied 17 Oct: a GET never persists an absent outcome row as a confirmed loss; only a found row settles the verification, only the action's own handle asserts a loss. Codex delta-5 REWORK R-420-D11 applied 17 Oct: the editor receipt path follows the same rule (proof read-back and refresh settle only on a found row; a command carries its verified status onto a receipt a concurrent read completed). The automatic dunning tick and email pass leave job rows. Codex technically APPROVED 3b2ff03 on 17 Oct; rebased onto main after #419 (squashed; HANDOFF and this row reconciled) and returned for final-head review (PACKET_P01-E_ADM-005.md). Not an outbox; the passes have no operation identity; health is per process; the unresolved list and F-06-5 reads stay as named P01-E merged to main 19 Oct 2026 as d77dac9 (Codex APPROVED 8cb55cd, 18 Oct; tree identical). D-08a (18 Oct 2026): the 77 unresolved routes have Founder-approved audit classes (3 routine reads, 45 fail-closed reads, 29 fail-closed actions; decisions/founder_decisions_2026-10-18/); implementation and failure-path evidence = packet P01-E2 (ADM-005 part 2), not started, positioned after P01-D; the five outside-router routes are tracked here with ownership roles identified (18 Oct) and, since 19 Oct 2026 (D-08b), scoped packets assigned: P01-E3 provider-invoices run, P01-E4 Pulse visibility policy, P01-E5 trainer-package resync, P01-E6 guardian restriction create + withdraw under D-08b (PACKET_P01-E3..E6_ADM-005-outside.md; gate APG-01; prerequisites per packet; none started); the 77 routes' permission notes are reconciled into the D-02 / D-05 matrix as a reviewed records step that is P01-E2's entry requirement (before P01-E2 starts), while runtime enforcement of the matrix is P01-H's. Classification acceptance does not complete ADM-005.","Local: test_admin_audit_durability_p01e.py AD-1..AD-43 (47 collected cases; AD-26, AD-28, AD-28b, AD-31b, AD-33, AD-34, AD-37b, AD-38 and AD-43 on real local Mongo; the b7d1026 records' AD-33 claim was false and is corrected) through the real routers with a fake audit store that can fail on the n-th write and a fake provider that can commit then lose its reply; the suites around the wrapped routes, audit service, admin portal, console, guards and role isolation PASS after nine suites gained a companion fixture beside their own (no assertion changed); full non-live backend suite 2543 passed; frontend Jest AdminLayout.auditDegraded.test.jsx (3); whole frontend suite 77/301 and CI-mode build. Mutation: Assist back to fail-open, intent failure swallowed, portal router without the denial route class each caught. No staging run",Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-01,Secure and truthful foundations,APG-00,RV-02;RV-B;RV-D;RV-H;RV-I;RV-04;RV-05;RV-07;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,"P01-E: REWORK R-420-01..05 at cfe76c4, delta REWORK R-420-D01..D06 at 1a48bc3 delta-2 REWORK R-420-D01..D04/D07..D09 at b7d1026 delta-3 REWORK R-420-D03/D08/D10 at 8e12688 delta-4 REWORK R-420-D08 at e0fa08c and delta-5 REWORK R-420-D11 at f906789 (Codex), corrections applied 16-17 Oct; APPROVED at 3b2ff03 (Codex, 17 Oct), re-reviewed at each rebased head and APPROVED at 8cb55cd (Codex final-head, 18 Oct); merged d77dac9, tree identical. P01-E2: NOT_REVIEWED","P01-E: NOT_RECORDED (merge is not acceptance). D-08a audit classes approved 18 Oct 2026 as implementation policy, not packet acceptance",reviews/codex_pr420_approval_8cb55cd_2026-10-18/; decisions/founder_decisions_2026-10-18/,8cb55cd (P01-E; merged as d77dac9),,NOT_RECORDED
+ ADM-006,0,P0,Authorization,"Establish role, scope and action matrix",Founder,ADM-001,core/permissions.py; platform-role isolation tests; App.js:307,Matrix covers direct API/record/export access and distinguishes customer roles; Founder-only initial provisioning recorded; allow and deny acceptance fixtures defined.,"Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)","Verify stated behavior, evidence and limits; accept or return for rework",Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,"Complete: APG-00 PASSED 2026-10-13 D-02 accepted with limits 18 Oct 2026: server-side enforcement of the capability map on every privileged endpoint, removal of the barn-role double gate, financial roles limited to super-admin and billing-admin (billing-admin at zero under D-04), critical actions super-admin-only under D-05, no ops_admin — to be implemented as packet P01-H (runtime enforcement), positioned after P01-D and P01-E2 in the build order; the matrix design / reconciliation of the 77 routes' permission notes is a reviewed records step before P01-E2; recording the decision is not enforcement.","Design deliverable; source inspection; 14 mixed local checks in 2 modules (7 source/document, 4 unit/script, 3 in-process API on fake DB with mocked audit capture); builder and Codex runs PASS; not end-to-end/staging/production/MFA/durable-audit proof; application suites not run (not affected)",Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-00,"Baseline, scope and decisions",,RV-01;RV-02;RV-04;RV-05;RV-07;RV-10;RV-11;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,"READY_FOR_FOUNDER_ACCEPTANCE (Codex re-review 2026-10-13 of efe7ab1, set bfb2d49d); rev 3 = N-01/N-02 wording only. Historical: Codex review 1 REWORK (2f5efc6); Claude self-reviews","ACCEPTED: Founder, 2026-10-13, 'Once changes above made - founder approved' (D-11, D-13) on documents at 98d27c3 (set 2d43687c); not merge/release/deployment authority",docs/admin_portal/APG-00_ROLES_SCOPES_ACTIONS.md; docs/admin_portal/APG-00_ROUTE_ROLE_ACTION_MATRIX.csv,98d27c3 (docs; application baseline b4ee8ef212037ed97bfa741d1f0578bac00e7444),source inspection at baseline (findings verified at fcf03c3; cited files unchanged at b4ee8ef); No deployed runtime environment exercised; local test environments and runs recorded in APG-00_REVIEW.md.,NOT_RECORDED (design gate; none requested)
+ ADM-007,0,P0,Metrics,Create canonical customer and billing entity map,Founder,ADM-001,subscription_records.py; billing_provisioning.py; account_memberships,User/account/facility/practice/horse/subscription distinct; multi-facility and standalone customers map without duplicate account counts; test/synthetic/internal flags defined.,"Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)","Verify stated behavior, evidence and limits; accept or return for rework",Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,Complete: APG-00 PASSED 2026-10-13,"Design deliverable; source inspection; 14 mixed local checks in 2 modules (7 source/document, 4 unit/script, 3 in-process API on fake DB with mocked audit capture); builder and Codex runs PASS; not end-to-end/staging/production/MFA/durable-audit proof; application suites not run (not affected)",Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-00,"Baseline, scope and decisions",,RV-01;RV-02;RV-04;RV-05;RV-07;RV-10;RV-11;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,"READY_FOR_FOUNDER_ACCEPTANCE (Codex re-review 2026-10-13 of efe7ab1, set bfb2d49d); rev 3 = N-01/N-02 wording only. Historical: Codex review 1 REWORK (2f5efc6); Claude self-reviews","ACCEPTED: Founder, 2026-10-13, 'Once changes above made - founder approved' (D-11, D-13) on documents at 98d27c3 (set 2d43687c); not merge/release/deployment authority",docs/admin_portal/APG-00_ENTITY_MAP.md,98d27c3 (docs; application baseline b4ee8ef212037ed97bfa741d1f0578bac00e7444),source inspection at baseline (findings verified at fcf03c3; cited files unchanged at b4ee8ef); No deployed runtime environment exercised; local test environments and runs recorded in APG-00_REVIEW.md.,NOT_RECORDED (design gate; none requested)
+-ADM-008,0,P0,Revenue,Unify recurring revenue and plan-tier definitions,Founder,ADM-007,admin_portal/dashboard.py:124-150; admin_billing.py:87-124; reports.py:157-172,"Fixture totals reconcile monthly/six-month/annual, discounts, trials, past-due, currencies and missing amounts; plan_tier_code mapping explicit; two existing surfaces agree.","Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)",Confirm business policy and verify fixture/provider reconciliation,Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,"In progress: P01-F BUILT 19 Oct 2026 on claude/admin-portal-p01f from main 1639dfb (PACKET_P01-F_ADM-008.md): one contract in core/recurring_revenue.py used by the portal KPI and the billing overview; §2 fixtures and the entity map revised first; the Stripe projection writes currency, live mode and recurring discount; Codex REWORK R-461-01..07 (19 Oct, at d403303) applied the same day: population at the billing-workspace grain with absence of evidence unknown, independent uncertainty facts, every discount scope established, every currency and bucket rendered, exhaustive reads; Codex delta review pending; Founder acceptance NOT_RECORDED. History: Decision recorded: D-06 accepted with amendments 15 Oct 2026 (net recurring value after recurring discounts; trials and cancelled excluded; past-due separate; per-cycle normalisation, half-up per subscription, summed; currencies separate; explicit zero never falls back; catalog fallback by plan and cycle as a separate estimate; missing amount/cycle/currency/discount disclosed as unknown; both surfaces share one contract; D-01c still required before publication). P01-F is second in the accepted build order after P01-E; the §2 fixtures are revised first; not started D-01 accepted with amendments and D-01c accepted (amended; field and backfill planning only) 18 Oct 2026: P01-F also updates the entity map and the independent fixtures before any customer-labelled total, reports workspace and income-recipient counts separately until the income-to-workspace mapping exists, and carries the near-term derived / coverage population work with the ""Provisional — derived exclusions; classification incomplete"" label; the field, history and migration work is ADM-054 (APG-06).","Local only, 19 Oct 2026 (after R-461 corrections): backend/tests/test_recurring_revenue_p01f.py 64 passed (EX-1/EX-2 on local Mongo); P01-F + P01-G + six-month + store source model + Directive 23 132 passed in one run; admin frontend suites 103 passed; live-API suites (admin7a, 15b, directive23, admin2) and the two rewritten 15e cases against a local uvicorn; guards clean. Not CI-verified, not staging",Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-01,Secure and truthful foundations,APG-00,RV-02;RV-B;RV-D;RV-H;RV-I;RV-04;RV-05;RV-07;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,NOT_REVIEWED,NOT_RECORDED,PACKET_P01-F_ADM-008.md; evidence/P01-F/P01-F_BUILD_RECORD_2026-10-19.md (SHA256SUMS.txt),,,NOT_RECORDED
++ADM-008,0,P0,Revenue,Unify recurring revenue and plan-tier definitions,Founder,ADM-007,admin_portal/dashboard.py:124-150; admin_billing.py:87-124; reports.py:157-172,"Fixture totals reconcile monthly/six-month/annual, discounts, trials, past-due, currencies and missing amounts; plan_tier_code mapping explicit; two existing surfaces agree.","Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)",Confirm business policy and verify fixture/provider reconciliation,Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,"In progress: P01-F BUILT 19 Oct 2026 on claude/admin-portal-p01f from main 1639dfb (PACKET_P01-F_ADM-008.md): one contract in core/recurring_revenue.py used by the portal KPI and the billing overview; §2 fixtures and the entity map revised first; the Stripe projection writes currency, live mode and recurring discount; Codex REWORK R-461-01..07 (19 Oct, at d403303) applied the same day: population at the billing-workspace grain with absence of evidence unknown, independent uncertainty facts, every discount scope established, every currency and bucket rendered, exhaustive reads; Codex delta REWORK R-461-D01..D03 (at 77e2f1f) applied the same day: expanded customer persisted as its id, provider precedence for customer discounts, count labels at their grain; Codex delta review pending; Founder acceptance NOT_RECORDED. History: Decision recorded: D-06 accepted with amendments 15 Oct 2026 (net recurring value after recurring discounts; trials and cancelled excluded; past-due separate; per-cycle normalisation, half-up per subscription, summed; currencies separate; explicit zero never falls back; catalog fallback by plan and cycle as a separate estimate; missing amount/cycle/currency/discount disclosed as unknown; both surfaces share one contract; D-01c still required before publication). P01-F is second in the accepted build order after P01-E; the §2 fixtures are revised first; not started D-01 accepted with amendments and D-01c accepted (amended; field and backfill planning only) 18 Oct 2026: P01-F also updates the entity map and the independent fixtures before any customer-labelled total, reports workspace and income-recipient counts separately until the income-to-workspace mapping exists, and carries the near-term derived / coverage population work with the ""Provisional — derived exclusions; classification incomplete"" label; the field, history and migration work is ADM-054 (APG-06).","Local only, 19 Oct 2026 (after R-461 and R-461-D corrections): backend/tests/test_recurring_revenue_p01f.py 67 passed (EX-1/EX-2 on local Mongo); P01-F + P01-G + six-month + store source model + Directive 23 135 passed in one run; the two P01-F frontend suites 12 passed; live-API suites (admin7a, 15b, directive23, admin2) and the two rewritten 15e cases against a local uvicorn; guards clean. Not CI-verified, not staging",Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-01,Secure and truthful foundations,APG-00,RV-02;RV-B;RV-D;RV-H;RV-I;RV-04;RV-05;RV-07;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,NOT_REVIEWED,NOT_RECORDED,PACKET_P01-F_ADM-008.md; evidence/P01-F/P01-F_BUILD_RECORD_2026-10-19.md (SHA256SUMS.txt),,,NOT_RECORDED
+ ADM-009,0,P0,Data truth,Replace false zeros and configuration-derived health,Founder,ADM-001,admin_portal/dashboard.py; reports.py; integrations.py:95-169,"Query failure yields unavailable/partial rather than zero or healthy; configured differs from observed success; cards show coverage, data-through and last valid observation.","Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)","Verify stated behavior, evidence and limits; accept or return for rework",Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,"Complete within the reviewed scope (D-20 original packet, D-21 follow-up): P01-G built 15 Oct 2026; Codex REWORK R-417-01..04 and N-417-01 at 6af0294 applied: a failed KPI, report or subscription-health read is null and named in _unavailable with _coverage, _generated_at and a _data_through that is null when no read succeeded (never the attempt time); partial KPI results not cached; integrations separate configured from observed using the webhook handler's STATUS_OK / REPLAY_STATUSES contract and report its processed_at; webhooks configured from the signing secret; a failed slug listed as unavailable; null counters read unavailable on both surfaces; every KPI and report card states coverage and data-through from its own response; subscription-health shows a null count as unavailable and its coverage in the partial notice only, with no data-through (N-417-D01, recorded limit). Codex approved 55df7aa and the rebased final head 6b6a0fc; merged as bb832a3 (tree identical); Founder accepted 15 Oct 2026 (D-20) within the reviewed scope and documented limitations. Follow-up directed with D-20 and built the same day: the subscription-health card states its own coverage and data-through for complete and partial results, unknown when no read succeeded (PACKET_P01-G_ADM-009.md, Follow-up); Codex approved 13c874c (#418), merged fe19253 (tree identical), Founder accepted 15 Oct 2026 (D-21). Deferred separately and preserved, not closed by D-21: a Jobs heartbeat and delivery evidence (SCHEDULER_ENABLED is a stated intent, loops consult DISABLE_* flags; Resend and Jobs stay configured_unobserved until a delivery record / heartbeat exists), population exclusion (D-01c), MRR normalisation (ADM-008 / D-06), the CSV export, the pulse route","Local: test_admin_portal_observed_vs_zero_p01g.py OZ-1..OZ-20 (29) through the real admin-portal router with failing fake reads, incl. a row finalized by the producer's own _finalize PASS; admin-portal, console and guard suites PASS; frontend Jest 5 files / 11 cases PASS; follow-up: AdminSubscriptionHealth.unavailable.test.jsx 5 cases PASS, whole frontend suite and CI-mode build; whole frontend suite and CI-mode build; browser preview with stubbed responses. Mutation: zero fallback, configured-means-healthy, partial caching, {} fallback, producer status and invented data-through each caught. No staging run",Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-01,Secure and truthful foundations,APG-00,RV-02;RV-B;RV-D;RV-H;RV-I;RV-04;RV-05;RV-07;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,"P01-G: APPROVED at 6b6a0fc (Codex final-head, 15 Oct; merged bb832a3, tree identical) after REWORK at 6af0294 and delta approval at 55df7aa; follow-up (subscription-health freshness) APPROVED at 13c874c (Codex, 15 Oct; merged fe19253, tree identical)","ACCEPTED: original P01-G scope accepted by the Founder 15 Oct 2026 at 6b6a0fc, merged bb832a3, 'within the reviewed scope and documented limitations' (D-20); the subscription-health follow-up accepted 15 Oct 2026 at 13c874c, merged fe19253, 'within the reviewed scope and documented local-test limitations', ADM-009 complete within that scope (D-21). Jobs heartbeat, delivery evidence, population exclusion (D-01c), MRR normalisation (D-06), pulse and CSV deferred separately. Not APG-01 closure, staging verification, resolution of outstanding policy decisions or production authorization",docs/admin_portal/evidence/P01-G/ (build record); PACKET_P01-G_ADM-009.md,,local test environments (in-process routers over fakes; local Jest; local CI-mode build),NOT_RECORDED
+ ADM-010,0,P1,Acceptance,Agree Founder workflows and first-release test fixtures,Founder,ADM-001;ADM-006,Build plan sections 6 and 9; current support runbook,Founder accepts scenario scope and named outcomes; critical-action policy decisions tracked; no test fixture contains real private customer data; split tasks into reviewable AI packets with explicit Founder acceptance.,"Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)","Verify stated behavior, evidence and limits; accept or return for rework",Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,Complete: APG-00 PASSED 2026-10-13,"Design deliverable; source inspection; 14 mixed local checks in 2 modules (7 source/document, 4 unit/script, 3 in-process API on fake DB with mocked audit capture); builder and Codex runs PASS; not end-to-end/staging/production/MFA/durable-audit proof; application suites not run (not affected)",Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-00,"Baseline, scope and decisions",,RV-01;RV-02;RV-04;RV-05;RV-07;RV-10;RV-11;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,"READY_FOR_FOUNDER_ACCEPTANCE (Codex re-review 2026-10-13 of efe7ab1, set bfb2d49d); rev 3 = N-01/N-02 wording only. Historical: Codex review 1 REWORK (2f5efc6); Claude self-reviews","ACCEPTED: Founder, 2026-10-13, 'Once changes above made - founder approved' (D-11, D-13) on documents at 98d27c3 (set 2d43687c); not merge/release/deployment authority",docs/admin_portal/APG-00_FIXTURES.md; docs/admin_portal/PACKET_P01-A_ADM-002.md; docs/admin_portal/APG_DECISION_LOG.md,98d27c3 (docs; application baseline b4ee8ef212037ed97bfa741d1f0578bac00e7444),source inspection at baseline (findings verified at fcf03c3; cited files unchanged at b4ee8ef); No deployed runtime environment exercised; local test environments and runs recorded in APG-00_REVIEW.md.,NOT_RECORDED (design gate; none requested)
+ ADM-011,1,P1,Customer workspace,Build unified customer search and overview,Founder,ADM-002;ADM-004;ADM-005;ADM-006;ADM-007,AdminAssist; AdminUsers; AdminFacilities; AdminHorses,"Search opens correct entity; overview combines memberships, horses, plans, tickets and last evidence; displays pagination/truncation; sensitive reveal records case and purpose.","Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)","Verify stated behavior, evidence and limits; accept or return for rework",Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,Planned,Not run,Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-02,Read-only customer investigation,APG-01,RV-B;RV-D;RV-H;RV-04;RV-07;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,NOT_REVIEWED,NOT_RECORDED,,,,NOT_RECORDED
+diff --git a/docs/admin_portal/HANDOFF.md b/docs/admin_portal/HANDOFF.md
+index 93f6b1d..55fc42e 100644
+--- a/docs/admin_portal/HANDOFF.md
++++ b/docs/admin_portal/HANDOFF.md
+@@ -2,7 +2,7 @@
+ 
+ **Roles:** builder **Claude Code**; reviewer **Codex** (the Founder's assignment, 13 Oct 2026; Codex cites it as plan Revision 3.1, whose text is not in this repository). One active writer.
+ **Active writer:** Claude Code. Records merge to `main` through squash auto-merge pinned to the reviewed head (Founder instruction, 13 Oct). For evidence and records PRs, auto-merge is armed only after Codex's review of that head.
+-**Current gate / task / packet:** APG-00 **PASSED** 13 Oct 2026. APG-01 open. ADM-002 / P01-A: code merged (`b7d39b1`, #400); staging tooling approved and merged (#401 → `3ae9b7f`); **staging capture complete** (13 Oct 18:23Z on `3ae9b7f`, Render `dep-db770arl550s73avtaa0`; evidence #402 → `6a5c336`). **Codex reviewed the core specimen evidence: it passes within stated limits.** The sender evidence is bounded: zero matching fixture-domain and sender log lines in the queried service and window, a seven-request positive control, and zero fixture notifications; not proof that no mail was attempted (receipt `evidence/P01-A/P01-A_STAGING_LOG_RECEIPT_2026-10-13.md`). Codex approved the evidence records at `de7124c`; #403 squash-merged as `2614072` (tree identical to the final head `d9ee66e`). **Founder accepted P01-A on 14 Oct 2026** within the reviewed scope and documented evidence limitations (D-15): **ADM-002 is complete for its original Assist secret-exposure fix**, and its follow-up P01-I / F-P01A-1 is **complete** (below), so nothing on ADM-002 is outstanding. The dedicated staging operator `UAT_PLATFORM_LOGIN_GATE_D` was **demoted** on the Gate D database on the Founder's decision (D-16, 13 Oct): role removed through the audited bootstrap, sessions ended; account and vault item kept. **Verified 14 Oct 13:59Z** with the Codex-approved verifier (#408 → `a0abf68`): no platform role before or after, `/api/admin/portal/me` and Assist search both 403, the run's own session signed out and confirmed revoked, exit 0 (`evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md`). Cowork's Directive 38B log read (received 14 Oct) agrees: the server logged exactly those two 403s, one login 200 and one logout 200 for the run; Cowork reported no matching `/api/admin/portal/...` 200 lines in a user-ID full-text search on the service from 13 Oct 18:23:38Z through 14 Oct 20:54Z, a bounded search result (interpretation note in `evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md`, Part B). Records merged: #409 → `907e9af` (tree identical to `f6bffef`); #410 → `f226afe` (tree identical to `a3a5777`; Codex approval pack stored). **P01-I complete**: Codex approved `97e7f54` (#411), merged as `4b5af4c` (tree identical), Founder accepted 14 Oct (D-17); the ADM-002 follow-up F-P01A-1 is closed. MFA policy D-03 was **accepted with amendments on 15 Oct 2026** (implementation authority only; row below): P01-D (ADM-003 part 2) is pending implementation and acceptance, not blocked on a decision; no staging-role restoration is authorized (D-16). **P01-B (ADM-004) complete**: `submitter_user_id` is the canonical ticket requester, the three legacy names are read-only aliases, the canonical field wins, and the 200-ticket limit counts eligible tickets only; a person's tickets appear once on their Assist account view (`PACKET_P01-B_ADM-004.md`, `evidence/P01-B/`). Codex approved `9837076` (#413), merged as `aa74b00` (tree identical), Founder accepted 15 Oct (D-18). The legacy-requester roster follow-up stays under ADM-014. Records merged: #414 → `ba6fc64` (tree identical to `bb4ec31`; Codex approval pack stored). **P01-C (ADM-003 part 1) built** 15 Oct: `AdminLogin` completes the MFA challenge through the existing `verifyMfa`, honours a safe internal `?redirect=`, keeps the forbidden rule for non-platform accounts, offers no remember-device control and passes `remember_device=false` when challenged (the shared `AuthContext.login` still forwards a device token saved by the customer sign-in, which the server may accept; policy for platform roles is P01-D / D-03), and holds "Start over" while a verification is in flight (`PACKET_P01-C_ADM-003.md`, `evidence/P01-C/`). Codex approved `8c3d40d` (#415), merged as `353c200` (tree identical), Founder accepted part 1 on 15 Oct (D-19); ADM-003 stays in progress: mandatory enrolment, step-up and remembered-device policy are decided (D-03, amended) and await implementation and acceptance in P01-D; D-02 (permission policy) is a separate decision. Records merged: #416 → `3d7b235` (tree identical to `6c65ce6`; Codex approval pack stored). **P01-G (ADM-009) built** 15 Oct: a failed KPI or report read is null and named (`_unavailable`, `_coverage`, `_data_through`), never 0 or {}; a partial KPI result is not cached; integrations keep `configured` apart from `observed`, with "healthy" only when configured, observed, something observed and nothing needing attention (`unavailable` and `configured_unobserved` otherwise), webhooks' `configured` from the signing secret, and a failed slug listed as unavailable rather than dropped; the KPI and report cards show unavailable values with coverage and data-through, the integration cards the last valid observation, and subscription-health unavailable counts with coverage in its partial notice (`PACKET_P01-G_ADM-009.md`, `evidence/P01-G/`). Codex approved `6b6a0fc` (#417, after REWORK at `6af0294` and delta approval at `55df7aa`), merged as `bb832a3` (tree identical), **Founder accepted 15 Oct (D-20)** within the reviewed scope and documented limitations; the follow-up the Founder directed with D-20 (the subscription-health card states its own coverage and data-through, "unknown" when no read succeeded) was approved by Codex at `13c874c` (#418), merged as `fe19253` (tree identical) and **accepted 15 Oct (D-21): ADM-009 is complete within the reviewed scope**; a Jobs heartbeat and delivery evidence (Resend and Jobs stay `configured_unobserved`; `SCHEDULER_ENABLED` is stated intent), population exclusion from counts (D-01c), MRR normalisation (ADM-008 / D-06), the pulse route and the CSV export are deferred separately. APG-01 stays open on ADM-003 (part 2), ADM-005 and ADM-008. **P01-E (ADM-005) built** 15 Oct under D-08 (accepted with amendments 15 Oct; recorded in #419, merged as `5dbc35d`): a fail-closed audit tier (`record_required`; `required_action` with an intent row before the action and a linked outcome row sharing one `action_id`); the four Assist customer-data reads and eighteen named money, messaging and critical actions refuse with 503 `audit_unavailable` when the store does not acknowledge; the five money actions carry a caller-chosen `operation_id` claimed by an acknowledged compare-and-set, with a pinned provider request under a Stripe idempotency key, uncertain receipts, marker-guarded local effects and an evidence-aware reconcile route, so a lost reply cannot become a second effect and absence of evidence is never read as absence of effect (Codex R-420-01, R-420-D01..D05); a local write is inside the effect boundary (R-420-02); the #406 editor adapters carry the outcome-audit status and the hook shows a lost one (R-420-03); thirteen named routine reads fail open behind a banner that describes the process-local failure history with unknown and stale states (N-420-01); seventy-seven privileged routes are named unresolved with unchanged behaviour (the 24 remaining editor routes and `alerts` among them, R-420-04/05); every per-surface 403 leaves an awaited `permission.denied` row; the automatic dunning tick and email pass leave job rows (`PACKET_P01-E_ADM-005.md`, `evidence/P01-E/`); Codex REWORK R-420-01..05 and delta REWORK rounds R-420-D01..D11 applied 16–17 Oct; Codex technically approved `3b2ff03` on 17 Oct; the branch was rebased onto `main` after #419 (one squashed commit, the two shared records reconciled) and after #437 and #443–#449, each head re-reviewed [historical]; **Codex approved `8cb55cd` on 18 Oct and it was squash-merged 19 Oct 03:25:57Z as `d77dac9` (tree identical)**; Founder acceptance of P01-E is not recorded. **P01-F (ADM-008) built** 19 Oct on `claude/admin-portal-p01f` from `main` `1639dfb` under D-06 (amended) and D-01 / D-01c: the `APG-00_FIXTURES.md` §2 fixtures and expected totals and the entity map §3 / §4 revised first; one contract (`core/recurring_revenue.py`) read by the portal KPI and the billing overview (net of recurring discounts, trials and cancelled excluded, past-due separate, half-up per subscription then sum, per currency, explicit zero never a fallback, catalog estimate by plan and cycle as a separate contribution, every missing input disclosed as unknown, derived population exclusions labelled "Provisional — derived exclusions; classification incomplete" with coverage); the Stripe projection writes `currency`, `provider_livemode` and `recurring_discount_cents`; the subscriptions report groups by `plan_tier_code`; the superseded trial-inclusive "committed MRR" removed; both admin pages show the headline with its disclosures (`PACKET_P01-F_ADM-008.md`, `evidence/P01-F/`). Rows written before P01-F are reported unknown until re-projected; no backfill. Codex returned REWORK R-461-01..07 at `d403303` (#461; an unclassified business had been counted as a customer; purchaser and workspace classifications conflated; the pinned client's `source.coupon` shape unread; a discount asserted from one scope; population uncertainty hiding other unknowns; non-USD past-due unrendered; capped reads) and advisory N-461-01; all applied 19 Oct (population at the billing-workspace grain, absence of evidence unknown, independent uncertainty facts with a conditional value, every discount scope established, every currency and bucket rendered, exhaustive reads, expiry re-evaluated). Awaiting Codex delta review; auto-merge off; Founder acceptance not recorded. Note (15 Oct): `main` also carries the Codex everyday-workflow branches #404 → #405 → #406 (merged 17:02Z by merge commit, outside this build's sequence; no `docs/admin_portal` changes); this records branch and P01-E were rebased onto that `main`.
++**Current gate / task / packet:** APG-00 **PASSED** 13 Oct 2026. APG-01 open. ADM-002 / P01-A: code merged (`b7d39b1`, #400); staging tooling approved and merged (#401 → `3ae9b7f`); **staging capture complete** (13 Oct 18:23Z on `3ae9b7f`, Render `dep-db770arl550s73avtaa0`; evidence #402 → `6a5c336`). **Codex reviewed the core specimen evidence: it passes within stated limits.** The sender evidence is bounded: zero matching fixture-domain and sender log lines in the queried service and window, a seven-request positive control, and zero fixture notifications; not proof that no mail was attempted (receipt `evidence/P01-A/P01-A_STAGING_LOG_RECEIPT_2026-10-13.md`). Codex approved the evidence records at `de7124c`; #403 squash-merged as `2614072` (tree identical to the final head `d9ee66e`). **Founder accepted P01-A on 14 Oct 2026** within the reviewed scope and documented evidence limitations (D-15): **ADM-002 is complete for its original Assist secret-exposure fix**, and its follow-up P01-I / F-P01A-1 is **complete** (below), so nothing on ADM-002 is outstanding. The dedicated staging operator `UAT_PLATFORM_LOGIN_GATE_D` was **demoted** on the Gate D database on the Founder's decision (D-16, 13 Oct): role removed through the audited bootstrap, sessions ended; account and vault item kept. **Verified 14 Oct 13:59Z** with the Codex-approved verifier (#408 → `a0abf68`): no platform role before or after, `/api/admin/portal/me` and Assist search both 403, the run's own session signed out and confirmed revoked, exit 0 (`evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md`). Cowork's Directive 38B log read (received 14 Oct) agrees: the server logged exactly those two 403s, one login 200 and one logout 200 for the run; Cowork reported no matching `/api/admin/portal/...` 200 lines in a user-ID full-text search on the service from 13 Oct 18:23:38Z through 14 Oct 20:54Z, a bounded search result (interpretation note in `evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md`, Part B). Records merged: #409 → `907e9af` (tree identical to `f6bffef`); #410 → `f226afe` (tree identical to `a3a5777`; Codex approval pack stored). **P01-I complete**: Codex approved `97e7f54` (#411), merged as `4b5af4c` (tree identical), Founder accepted 14 Oct (D-17); the ADM-002 follow-up F-P01A-1 is closed. MFA policy D-03 was **accepted with amendments on 15 Oct 2026** (implementation authority only; row below): P01-D (ADM-003 part 2) is pending implementation and acceptance, not blocked on a decision; no staging-role restoration is authorized (D-16). **P01-B (ADM-004) complete**: `submitter_user_id` is the canonical ticket requester, the three legacy names are read-only aliases, the canonical field wins, and the 200-ticket limit counts eligible tickets only; a person's tickets appear once on their Assist account view (`PACKET_P01-B_ADM-004.md`, `evidence/P01-B/`). Codex approved `9837076` (#413), merged as `aa74b00` (tree identical), Founder accepted 15 Oct (D-18). The legacy-requester roster follow-up stays under ADM-014. Records merged: #414 → `ba6fc64` (tree identical to `bb4ec31`; Codex approval pack stored). **P01-C (ADM-003 part 1) built** 15 Oct: `AdminLogin` completes the MFA challenge through the existing `verifyMfa`, honours a safe internal `?redirect=`, keeps the forbidden rule for non-platform accounts, offers no remember-device control and passes `remember_device=false` when challenged (the shared `AuthContext.login` still forwards a device token saved by the customer sign-in, which the server may accept; policy for platform roles is P01-D / D-03), and holds "Start over" while a verification is in flight (`PACKET_P01-C_ADM-003.md`, `evidence/P01-C/`). Codex approved `8c3d40d` (#415), merged as `353c200` (tree identical), Founder accepted part 1 on 15 Oct (D-19); ADM-003 stays in progress: mandatory enrolment, step-up and remembered-device policy are decided (D-03, amended) and await implementation and acceptance in P01-D; D-02 (permission policy) is a separate decision. Records merged: #416 → `3d7b235` (tree identical to `6c65ce6`; Codex approval pack stored). **P01-G (ADM-009) built** 15 Oct: a failed KPI or report read is null and named (`_unavailable`, `_coverage`, `_data_through`), never 0 or {}; a partial KPI result is not cached; integrations keep `configured` apart from `observed`, with "healthy" only when configured, observed, something observed and nothing needing attention (`unavailable` and `configured_unobserved` otherwise), webhooks' `configured` from the signing secret, and a failed slug listed as unavailable rather than dropped; the KPI and report cards show unavailable values with coverage and data-through, the integration cards the last valid observation, and subscription-health unavailable counts with coverage in its partial notice (`PACKET_P01-G_ADM-009.md`, `evidence/P01-G/`). Codex approved `6b6a0fc` (#417, after REWORK at `6af0294` and delta approval at `55df7aa`), merged as `bb832a3` (tree identical), **Founder accepted 15 Oct (D-20)** within the reviewed scope and documented limitations; the follow-up the Founder directed with D-20 (the subscription-health card states its own coverage and data-through, "unknown" when no read succeeded) was approved by Codex at `13c874c` (#418), merged as `fe19253` (tree identical) and **accepted 15 Oct (D-21): ADM-009 is complete within the reviewed scope**; a Jobs heartbeat and delivery evidence (Resend and Jobs stay `configured_unobserved`; `SCHEDULER_ENABLED` is stated intent), population exclusion from counts (D-01c), MRR normalisation (ADM-008 / D-06), the pulse route and the CSV export are deferred separately. APG-01 stays open on ADM-003 (part 2), ADM-005 and ADM-008. **P01-E (ADM-005) built** 15 Oct under D-08 (accepted with amendments 15 Oct; recorded in #419, merged as `5dbc35d`): a fail-closed audit tier (`record_required`; `required_action` with an intent row before the action and a linked outcome row sharing one `action_id`); the four Assist customer-data reads and eighteen named money, messaging and critical actions refuse with 503 `audit_unavailable` when the store does not acknowledge; the five money actions carry a caller-chosen `operation_id` claimed by an acknowledged compare-and-set, with a pinned provider request under a Stripe idempotency key, uncertain receipts, marker-guarded local effects and an evidence-aware reconcile route, so a lost reply cannot become a second effect and absence of evidence is never read as absence of effect (Codex R-420-01, R-420-D01..D05); a local write is inside the effect boundary (R-420-02); the #406 editor adapters carry the outcome-audit status and the hook shows a lost one (R-420-03); thirteen named routine reads fail open behind a banner that describes the process-local failure history with unknown and stale states (N-420-01); seventy-seven privileged routes are named unresolved with unchanged behaviour (the 24 remaining editor routes and `alerts` among them, R-420-04/05); every per-surface 403 leaves an awaited `permission.denied` row; the automatic dunning tick and email pass leave job rows (`PACKET_P01-E_ADM-005.md`, `evidence/P01-E/`); Codex REWORK R-420-01..05 and delta REWORK rounds R-420-D01..D11 applied 16–17 Oct; Codex technically approved `3b2ff03` on 17 Oct; the branch was rebased onto `main` after #419 (one squashed commit, the two shared records reconciled) and after #437 and #443–#449, each head re-reviewed [historical]; **Codex approved `8cb55cd` on 18 Oct and it was squash-merged 19 Oct 03:25:57Z as `d77dac9` (tree identical)**; Founder acceptance of P01-E is not recorded. **P01-F (ADM-008) built** 19 Oct on `claude/admin-portal-p01f` from `main` `1639dfb` under D-06 (amended) and D-01 / D-01c: the `APG-00_FIXTURES.md` §2 fixtures and expected totals and the entity map §3 / §4 revised first; one contract (`core/recurring_revenue.py`) read by the portal KPI and the billing overview (net of recurring discounts, trials and cancelled excluded, past-due separate, half-up per subscription then sum, per currency, explicit zero never a fallback, catalog estimate by plan and cycle as a separate contribution, every missing input disclosed as unknown, derived population exclusions labelled "Provisional — derived exclusions; classification incomplete" with coverage); the Stripe projection writes `currency`, `provider_livemode` and `recurring_discount_cents`; the subscriptions report groups by `plan_tier_code`; the superseded trial-inclusive "committed MRR" removed; both admin pages show the headline with its disclosures (`PACKET_P01-F_ADM-008.md`, `evidence/P01-F/`). Rows written before P01-F are reported unknown until re-projected; no backfill. Codex returned REWORK R-461-01..07 at `d403303` (#461; an unclassified business had been counted as a customer; purchaser and workspace classifications conflated; the pinned client's `source.coupon` shape unread; a discount asserted from one scope; population uncertainty hiding other unknowns; non-USD past-due unrendered; capped reads) and advisory N-461-01; all applied 19 Oct (population at the billing-workspace grain, absence of evidence unknown, independent uncertainty facts with a conditional value, every discount scope established, every currency and bucket rendered, exhaustive reads, expiry re-evaluated); Codex's delta REWORK R-461-D01..D03 at `77e2f1f` (the resync had persisted the expanded customer object as the customer id; a customer discount was applied despite a subscription discount; count labels at the wrong grain) applied the same day. Awaiting Codex delta review; auto-merge off; Founder acceptance not recorded. Note (15 Oct): `main` also carries the Codex everyday-workflow branches #404 → #405 → #406 (merged 17:02Z by merge commit, outside this build's sequence; no `docs/admin_portal` changes); this records branch and P01-E were rebased onto that `main`.
+ **APG-00 source baseline (historical snapshot, 13 Oct 2026):** `b4ee8ef`; production then `45e02ee` (code = `2f86de3`), staging then `b4ee8ef`.
+ **Latest observed deployment (13 Oct 2026):** staging (Gate D app-development, `srv-dac5ttp5efls73flnsgg`) on `main`. The capture ran on `3ae9b7f` (deploy run `38442330911`, Render `dep-db770arl550s73avtaa0`; Codex independently confirmed the workflow job). Later docs-only merges (`6a5c336`, #402) redeploy staging with no code change. Production unchanged at `45e02ee`; no promotion authorized. (Historical: the 15:14Z observation recorded earlier is superseded.)
+ **Document identity:** reviewed set `a5fca9ad…` = `2f5efc6`; corrected set `bfb2d49d…` = `efe7ab1` (Codex re-reviewed: READY_FOR_FOUNDER_ACCEPTANCE); rev 3 (N-01/N-02 wording plus review record) = the next commit, whose hash is in its commit message.
+@@ -89,7 +89,7 @@ Present (13): Dashboard, Users, Platform Roles, Facilities, Horses, Subscription
+ 
+ ## Next actions
+ 
+-1. **Codex:** delta review of the **P01-F** build PR #461 after REWORK R-461-01..07 (`PACKET_P01-F_ADM-008.md` section "Codex R-461 corrections"; the records revisions; the contract, the producer, both surfaces, the tests; the #458 approval pack stored under `reviews/codex_pr458_approval_ff06aa1_2026-10-19/` and the #461 rework pack under `reviews/codex_pr461_rework_d403303_2026-10-19/`); auto-merge is armed only after that review and GitHub approval. Merged before it: #457 → `f2e898f` (tree identical to `78c3ab7`); #458 → `1639dfb` (tree identical to the approved `ff06aa1`; D-09 resolved, D-08b and P01-E3 … E6 recorded); P01-E #420 → `d77dac9` (tree identical to `8cb55cd`).
++1. **Codex:** delta review of the **P01-F** build PR #461 after REWORK R-461-01..07 (`PACKET_P01-F_ADM-008.md` section "Codex R-461 corrections"; the records revisions; the contract, the producer, both surfaces, the tests; the #458 approval pack stored under `reviews/codex_pr458_approval_ff06aa1_2026-10-19/` and the #461 rework packs under `reviews/codex_pr461_rework_d403303_2026-10-19/` and `reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/`); auto-merge is armed only after that review and GitHub approval. Merged before it: #457 → `f2e898f` (tree identical to `78c3ab7`); #458 → `1639dfb` (tree identical to the approved `ff06aa1`; D-09 resolved, D-08b and P01-E3 … E6 recorded); P01-E #420 → `d77dac9` (tree identical to `8cb55cd`).
+ 2. **Founder:** D-09 is resolved (Monday to Sunday 8 am–7 pm Central; urgent within 2 hours, non-urgent within 24 hours; Founder-only, no backup named). The out-of-hours clocking was supplied later on 19 Oct (urgent: within 2 hours of 8 am; non-urgent: during the following business day), so D-09 has no outstanding input. D-08b (19 Oct) decided the guardian protective-create / withdrawal policy and assigned the five outside-router routes to packets P01-E3 … P01-E6. P01-E's packet acceptance is not recorded. Any future test needing the operator's role is a separate decision per D-16.
+ 3. **Claude Code:** D-08, D-06 and D-03 were accepted with amendments on 15 Oct and D-01 / D-01b / D-01c / D-02 / D-04 / D-05 / D-14 and the D-08a addendum on 18 Oct (rows above; implementation authority only). Build in the Founder's accepted order, now extended with the two packets those decisions position: **P01-F** (ADM-008, D-06 + D-01 / D-01c; **built 19 Oct, under Codex review**) → **P01-D** (ADM-003 part 2, D-03) → **P01-E2** (ADM-005 part 2: the 77 approved audit classes implemented in `core/audit_policy.py` with the required evidence; **entry requirement: the 77 routes' permission notes reconciled into the D-02 / D-05 permission matrix as a records step, reviewed by Codex before P01-E2 starts**) → **P01-H** (runtime enforcement of that matrix: D-02 / D-04 / D-05); each on a fresh branch from `main`, auto-merge off until Codex reviews the resulting head. P03-GRANT (ADM-053) and the population field packet (ADM-054) are planned under their gates. The five outside-router routes are assigned (D-08b, 19 Oct): **P01-E3** provider-invoices run, **P01-E4** Pulse visibility policy, **P01-E5** trainer-package resync, **P01-E6** guardian restriction create + withdraw — packet files `PACKET_P01-E3…E6_ADM-005-outside.md`, scheduled through their stated prerequisites (E3 and E5 after P01-D and P01-H; E4 needs the merged P01-E core; E6 needs that plus a demonstrated durable atomic commit on the supported Mongo topology) and never ahead of the accepted order; packet ids identify scope, not order.
+ 4. **Decisions still open:** later delegations under D-04 (none recorded). D-09 is fully resolved. Every other proposed decision, including the guardian policy (D-08b) and the outside-router packet mapping, is recorded in `APG_DECISION_LOG.md` section A2.
+diff --git a/docs/admin_portal/PACKET_P01-F_ADM-008.md b/docs/admin_portal/PACKET_P01-F_ADM-008.md
+index a055374..b972022 100644
+--- a/docs/admin_portal/PACKET_P01-F_ADM-008.md
++++ b/docs/admin_portal/PACKET_P01-F_ADM-008.md
+@@ -9,7 +9,9 @@ Status: BUILT 19 Oct 2026 on a branch from main 1639dfb, second in the Founder's
+   (accepted with amendments 15 Oct 2026) and D-01 / D-01b / D-01c (accepted
+   18 Oct 2026); implementation authority only. Codex REWORK R-461-01..07 and
+   advisory N-461-01 (19 Oct, at d403303) applied the same day (section "Codex
+-  R-461 corrections" below); awaiting Codex delta review; auto-merge off. Not
++  R-461 corrections" below); Codex delta REWORK R-461-D01..D03 and notes
++  N-461-D01 (at 77e2f1f) applied the same day (section "Codex R-461-D
++  corrections" below); awaiting Codex delta review; auto-merge off. Not
+   Founder acceptance, not ADM-008 completion, not APG-01 closure, not a
+   staging or production action, not a backfill.
+   Packet row: APG-00_FIXTURES.md §3 (P01-F, medium / money).
+@@ -179,8 +181,44 @@ Codex R-461 corrections (REWORK at d403303, 19 Oct 2026; applied the same day):
+     its end no longer applies, without a new projection). Regressions: RR-N,
+     PR-5, PR-RS.
+ 
++Codex R-461-D corrections (delta REWORK at 77e2f1f, 19 Oct 2026; applied the same day):
++  R-461-D01 The resync's expanded customer object was written into
++    stripe_customer_id (and propagated to account_subscriptions), breaking the
++    string-id lookup and the billing detail route. _ref_id normalises every
++    expandable reference to its id string at the persistence sites (checkout,
++    created, updated in both branches, the invoice and payment-intent
++    mirrors); the expanded object stays transient as discount evidence.
++    Regressions: PR-RS (the id persisted, no customer field leaks), PR-D01
++    (string and expanded inputs; existing-row, bootstrap and created paths;
++    real account synchronisation; string-id lookup; billing detail 200 after
++    the resync).
++  R-461-D02 A customer-level discount is inherited only by a subscription
++    that carries no discount of its own (subscription-level or item-level);
++    precedence is decided before applicability, so a subscription coupon
++    restricted to another product yields net = full price, not the customer's
++    coupon. Subscription-level and item-level discounts on the one item stack
++    and stay unknown (stacked_scopes). Regressions: PR-17 (inheritance
++    control; subscription overrides customer; the inapplicable-coupon case
++    nets 10,000; item overrides customer; customer scope not needed when a
++    subscription discount exists), PR-8 corrected (subscription + customer is
++    precedence, not stacking).
++  R-461-D03 Count labels state their grain: population coverage counts
++    subscription rows classified through each row's billing workspace (not
++    workspaces or customers); zero and unknown counts are shown under an
++    "all currencies and rows without a currency" disclosure, not under the
++    USD lines; the summary carries count_grain. Regressions: RR-C (two
++    subscriptions on one workspace count twice; an EUR zero and an EUR
++    unknown discount and a currency-less row are counted), both surfaces'
++    grain-label cases (one workspace with several subscriptions, EUR-only
++    zero, EUR-only unknown discount, missing currency).
++  N-461-D01 The half-even counterexample corrected to 65,481; the build
++    record's d403303 sections marked historical; the stale owner-and-
++    workspace comment and the "each to its coupon" comment corrected;
++    F-P01F-4 distinguishes removing an applied discount from deleting the
++    coupon definition.
++
+ Acceptance cases → tests:
+-  backend/tests/test_recurring_revenue_p01f.py (64 collected, 64 passed
++  backend/tests/test_recurring_revenue_p01f.py (67 collected, 67 passed
+     locally; EX-1 / EX-2 on local Mongo, skipped where Mongo is unreachable
+     and failing in CI by conftest's rule): RR-1..RR-27 per-fixture verdict
+     (disposition, basis, value, currency, reasons; population for the
+@@ -198,10 +236,13 @@ Acceptance cases → tests:
+     scope empty / unobserved scopes / both API shapes / repeating with end /
+     once / unexpanded / stacked / other currency / legacy id / live mode and
+     currency / item scope / product restriction / quantity and items /
+-    customer scope / the contract's reading); PR-H subscription.updated
+-    (webhook shape → unknown; observed → established; later unexpanded →
+-    null); PR-RS the resync path with the declared expansions; EX-1 / EX-2
+-    real-database exclusion; EX-3 refusal; EX-4 purchaser independence.
++    customer scope / the contract's reading / provider precedence PR-17);
++    PR-H subscription.updated (webhook shape → unknown; observed →
++    established; later unexpanded → null); PR-RS the resync path with the
++    declared expansions and the customer persisted as its id; PR-D01 the
++    expanded customer on every write path, account synchronisation, lookup
++    and billing detail; RR-C count grain; EX-1 / EX-2 real-database
++    exclusion; EX-3 refusal; EX-4 purchaser independence.
+   backend/tests/test_admin_portal_observed_vs_zero_p01g.py: OZ-1's fixture
+     row carries the contract's evidence and bills a classified workspace;
+     OZ-3 fails the contract's find (not an aggregation) and still gets null,
+@@ -217,10 +258,9 @@ Acceptance cases → tests:
+     (19 Oct, before and after the R-461 corrections). The rest of that file
+     fails locally on the same gate for its barn-role user, as before this
+     packet.
+-  Frontend (Jest, CI command): AdminKpiCards.recurring.test.jsx 6 passed;
++  Frontend (Jest, CI command): AdminKpiCards.recurring.test.jsx 7 passed;
+     AdminKpiCards.unavailable.test.jsx 4 passed (unchanged);
+-    AdminBillingDashboard.recurring.test.jsx 4 passed; the admin page suites
+-    103 passed in one run.
++    AdminBillingDashboard.recurring.test.jsx 5 passed.
+   Live-API suites run locally against uvicorn on local Mongo (19 Oct):
+     test_admin_portal_admin7a (shapes), test_subscriptions_15b (webhook
+     handlers incl. the producer change), test_directive23_webhook_resolution,
+@@ -245,9 +285,12 @@ Limitations recorded:
+   F-P01F-3 Every subscription written before this packet lacks currency,
+     discount and live-mode evidence and is therefore reported unknown in
+     production until re-projected. No backfill is performed here.
+-  F-P01F-4 Discount validity is re-evaluated from the recorded end only; a
+-    coupon deleted or detached at Stripe without a subscription event is not
+-    seen until the next projection (N-461-01 freshness boundary).
++  F-P01F-4 Discount validity is re-evaluated from the recorded end only. An
++    applied discount that is removed or changed at Stripe without a
++    subscription event (the subscription object changes, but no event
++    reached the handler) is not seen until the next projection; deleting the
++    coupon definition does not remove an already-applied discount and needs
++    no re-projection (N-461-01 freshness boundary).
+   The real-database harness cannot simulate an eligible customer (D-01c
+     forbids the override); eligibility arithmetic is proven in-process.
+   No staging capture in this packet: the surfaces' behaviour on real rows
+diff --git a/docs/admin_portal/evidence/P01-F/P01-F_BUILD_RECORD_2026-10-19.md b/docs/admin_portal/evidence/P01-F/P01-F_BUILD_RECORD_2026-10-19.md
+index e851572..32c4b4a 100644
+--- a/docs/admin_portal/evidence/P01-F/P01-F_BUILD_RECORD_2026-10-19.md
++++ b/docs/admin_portal/evidence/P01-F/P01-F_BUILD_RECORD_2026-10-19.md
+@@ -11,7 +11,7 @@ Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptanc
+ | `routes/admin_portal/reports.py` `_by_tier` | grouped by `$tier`, a field no subscription writer sets (every writer uses `plan_tier_code`) |
+ | the Stripe projection (`routes/subscriptions_webhook_handlers.py`) | wrote no `currency`, no discount information and no live-mode evidence on a subscription row, so the policy's "missing is unknown" rules had nothing to read |
+ 
+-## Change set
++## Change set (historical: as built at `d403303`; superseded where the "Codex R-461 corrections" and "Codex R-461-D corrections" sections below say so, in particular the 75,481 / 7 totals, the 53-case count, the `derive_population` owner read and the single `discounts` expansion)
+ 
+ | File | Change |
+ |---|---|
+@@ -32,7 +32,7 @@ Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptanc
+ | `frontend/src/pages/admin/AdminKpiCards.recurring.test.jsx`, `frontend/src/pages/AdminBillingDashboard.recurring.test.jsx` (new) | 4 + 3 cases |
+ | `docs/admin_portal/reviews/codex_pr458_approval_ff06aa1_2026-10-19/` | the #458 approval pack stored byte-for-byte from the reviewer's resident copy (13 / 13 checksums; `REVIEW.md` identical to the delivered markdown) |
+ 
+-## Acceptance → tests (local, 19 Oct 2026)
++## Acceptance → tests (historical: local runs at `d403303`; current counts are in the correction sections below)
+ 
+ | Run | Command | Result |
+ |---|---|---|
+@@ -60,6 +60,17 @@ Not run here: the whole backend non-live set under the known-failure gate (CI),
+ 
+ Local results after the corrections (19 Oct): `test_recurring_revenue_p01f.py` **64 passed**; P01-F + P01-G + six-month + store source model + Directive 23 in one run **132 passed**; admin frontend suites **103 passed** (new cases 6 + 4); guards and the live-API suites re-run as listed below.
+ 
++## Codex R-461-D corrections (delta REWORK at `77e2f1f`, 19 Oct 2026)
++
++| Finding | Correction | Regression |
++|---|---|---|
++| R-461-D01 expanded customer persisted as the customer id | `_ref_id` normalises every expandable reference to its id string at all seven `stripe_customer_id` writes; the expanded object stays transient | PR-RS (id persisted, no field leak), PR-D01 (string and expanded inputs on the existing-row, bootstrap and created paths; real account synchronisation; string-id lookup; billing detail renders after the resync) |
++| R-461-D02 customer discount applied despite a subscription discount | provider precedence before applicability: the customer scope is effective only when the subscription carries no discount of its own; subscription + item on the one item is `stacked_scopes` (unknown) | PR-17, PR-8 corrected |
++| R-461-D03 count labels at the wrong grain | population coverage labelled as subscription rows classified through the billing workspace; zero / unknown moved to an all-currencies disclosure; `count_grain` on the summary | RR-C; KPI and billing grain-label cases |
++| N-461-D01 | fixtures half-even counterexample 65,481; the d403303 sections above marked historical; stale comments corrected; F-P01F-4 reworded | — |
++
++Local results after the D corrections (19 Oct): `test_recurring_revenue_p01f.py` **67 passed**; P01-F + P01-G + six-month + store source model + Directive 23 in one run **135 passed**; the two P01-F frontend suites **12 passed** (7 + 5); guards and the live-API suites re-run as recorded in the handoff.
++
+ ## What the numbers mean
+ 
+ The contract's headline is the subtotal supported by actual amounts in one currency and one bucket. On production rows written before this packet it will read **0 with every row counted as unknown** (`livemode_unknown`, `currency_missing`, `discount_unknown`) until an operator resync re-projects each row (a webhook event establishes currency and live mode but not the customer discount scope, so the row stays unknown on discount); that is the Founder's policy applied (D-06 (5), D-01c "missing live-mode evidence is unknown, not live") and it is disclosed on both surfaces, not worked around. No backfill is performed (SR-04 / SR-05).
+diff --git a/docs/admin_portal/evidence/P01-F/SHA256SUMS.txt b/docs/admin_portal/evidence/P01-F/SHA256SUMS.txt
+index 8083c9b..c17e620 100644
+--- a/docs/admin_portal/evidence/P01-F/SHA256SUMS.txt
++++ b/docs/admin_portal/evidence/P01-F/SHA256SUMS.txt
+@@ -1 +1 @@
+-5a9b78e7ec26e785d0445b7dfa1c71376b82726c76245e393cb667274d01d753  P01-F_BUILD_RECORD_2026-10-19.md
++7744bf64881c794877ea61ff25274e3c7e9590fea1d880d02d36a26479407cf9  P01-F_BUILD_RECORD_2026-10-19.md
+diff --git a/frontend/src/pages/AdminBillingDashboard.jsx b/frontend/src/pages/AdminBillingDashboard.jsx
+index f9e385f..dac0ad6 100644
+--- a/frontend/src/pages/AdminBillingDashboard.jsx
++++ b/frontend/src/pages/AdminBillingDashboard.jsx
+@@ -325,7 +325,7 @@ function recurringSubtext(summary, bucket) {
+   const usd = summary.currencies?.usd?.[bucket] || {};
+   const unknown = summary.unknown?.[bucket] ?? 0;
+   const zero = summary.zero?.[bucket] ?? 0;
+-  return `${usd.actual_count ?? 0} actual · est. ${formatCents(usd.estimated_cents ?? 0)} (${usd.estimated_count ?? 0}, separate) · ${zero} zero · ${unknown} unknown`;
++  return `USD: ${usd.actual_count ?? 0} actual · est. ${formatCents(usd.estimated_cents ?? 0)} (${usd.estimated_count ?? 0}, separate). All currencies (subscription rows): ${zero} zero · ${unknown} unknown`;
+ }
+ 
+ const sumValues = (obj) => Object.values(obj || {}).reduce((a, b) => a + b, 0);
+@@ -355,7 +355,7 @@ function recurringCoverage(summary) {
+   const condText = cond.length
+     ? ` Not counted (population or live mode unknown), ${summary.conditional_label}: ${cond.map((c) => currencyBlocks(c, summary.conditional_value[c])).join(". ")}.`
+     : "";
+-  return `Excluded: trialing ${ex.trialing ?? 0}, cancelled ${ex.cancelled ?? 0}, other status ${sumValues(ex.other_status)}, sandbox ${ex.sandbox ?? 0}, test mode ${ex.test_mode ?? 0}, population ${sumValues(ex.population)}${reasonList(ex.population) ? ` (${reasonList(ex.population)})` : ""}. Unknown facts: ${reasonList(unknown.reasons) || "none"}. Live mode: ${live.live ?? 0} live, ${live.excluded ?? 0} excluded, ${live.unknown ?? 0} unknown. Population coverage (billing workspaces): ${pop.included ?? 0} classified customer, ${pop.excluded ?? 0} excluded, ${pop.unknown ?? 0} unknown${reasonList(pop.unknown_reasons) ? ` (${reasonList(pop.unknown_reasons)})` : ""}.${otherText}${condText}`;
++  return `Excluded: trialing ${ex.trialing ?? 0}, cancelled ${ex.cancelled ?? 0}, other status ${sumValues(ex.other_status)}, sandbox ${ex.sandbox ?? 0}, test mode ${ex.test_mode ?? 0}, population ${sumValues(ex.population)}${reasonList(ex.population) ? ` (${reasonList(ex.population)})` : ""}. Unknown facts: ${reasonList(unknown.reasons) || "none"}. Live mode: ${live.live ?? 0} live, ${live.excluded ?? 0} excluded, ${live.unknown ?? 0} unknown. Population coverage (subscription rows, classified through each row's billing workspace; not a count of workspaces or customers): ${pop.included ?? 0} billed to a classified customer, ${pop.excluded ?? 0} excluded, ${pop.unknown ?? 0} unknown${reasonList(pop.unknown_reasons) ? ` (${reasonList(pop.unknown_reasons)})` : ""}.${otherText}${condText}`;
+ }
+ 
+ function MetricCard({ label, value, subtext, testid }) {
+diff --git a/frontend/src/pages/AdminBillingDashboard.recurring.test.jsx b/frontend/src/pages/AdminBillingDashboard.recurring.test.jsx
+index 2fa8f17..4653abf 100644
+--- a/frontend/src/pages/AdminBillingDashboard.recurring.test.jsx
++++ b/frontend/src/pages/AdminBillingDashboard.recurring.test.jsx
+@@ -70,7 +70,7 @@ test("the headline tiles are the actual USD subtotals with their disclosures and
+   renderPage();
+   expect(await screen.findByTestId("metric-active-mrr-value")).toHaveTextContent("$175.65");
+   expect(screen.getByTestId("metric-active-mrr")).toHaveTextContent("Active recurring (USD, actual)");
+-  expect(screen.getByTestId("metric-active-mrr")).toHaveTextContent("2 actual · est. $49 (1, separate) · 1 zero · 2 unknown");
++  expect(screen.getByTestId("metric-active-mrr")).toHaveTextContent("USD: 2 actual · est. $49 (1, separate). All currencies (subscription rows): 1 zero · 2 unknown");
+   expect(screen.getByTestId("metric-past-due-mrr-value")).toHaveTextContent("$20");
+   expect(screen.getByTestId("metric-past-due-mrr")).toHaveTextContent("Past-due recurring (USD, actual)");
+   expect(screen.queryByTestId("metric-committed-mrr")).toBeNull();
+@@ -78,7 +78,7 @@ test("the headline tiles are the actual USD subtotals with their disclosures and
+   expect(screen.getByTestId("admin-billing-recurring-label")).toHaveTextContent("Provisional — derived exclusions; classification incomplete");
+   expect(detail).toHaveTextContent("Excluded: trialing 1, cancelled 1, other status 0, sandbox 0, test mode 0, population 1 (uat 1).");
+   expect(detail).toHaveTextContent("Unknown facts: discount_unknown 1, livemode_unknown 1, population_no_evidence 1. Live mode: 4 live, 0 excluded, 1 unknown.");
+-  expect(detail).toHaveTextContent("Population coverage (billing workspaces): 3 classified customer, 1 excluded, 1 unknown (no_evidence 1).");
++  expect(detail).toHaveTextContent("Population coverage (subscription rows, classified through each row's billing workspace; not a count of workspaces or customers): 3 billed to a classified customer, 1 excluded, 1 unknown (no_evidence 1).");
+   expect(detail).toHaveTextContent("Other currencies, counted separately and never added to USD: EUR: active 89.99 EUR actual (1), est. 0.00 EUR (0); past-due 0.00 EUR actual (0), est. 0.00 EUR (0).");
+   expect(detail).toHaveTextContent("Not counted (population or live mode unknown), value of rows whose population or live mode is unknown, by currency, bucket and basis; never summed into a subtotal: USD: active 49.00 USD actual (1), est. 0.00 USD (0); past-due 0.00 USD actual (0), est. 0.00 USD (0).");
+ });
+@@ -115,3 +115,19 @@ test("a missing summary leaves the tiles without a disclosure line rather than i
+   expect(await screen.findByTestId("metric-active-mrr-value")).toHaveTextContent("—");
+   expect(screen.queryByTestId("admin-billing-recurring-detail")).toBeNull();
+ });
++
++test("count labels carry their grain on the billing tiles and detail line (R-461-D03)", async () => {
++  const grain = { ...SUMMARY, currencies: { usd: { active: block(9999, 1), past_due: block() } }, zero: { active: 1, past_due: 0 },
++    unknown: { active: 2, past_due: 0, reasons: { discount_unknown: 1, currency_missing: 1 } }, conditional_value: {},
++    population: { included: 4, excluded: 0, unknown: 0, not_evaluated: 0, unknown_reasons: {} } };
++  api.get.mockImplementation(async (url) => {
++    if (url.startsWith("/admin/billing/overview")) return { data: { ...OVERVIEW, mrr: { ...OVERVIEW.mrr, active_monthly_cents: 9999, past_due_monthly_cents: 0 }, recurring_revenue: grain } };
++    if (url.startsWith("/admin/billing/subscriptions")) return { data: SUBS };
++    throw new Error(`unexpected ${url}`);
++  });
++  renderPage();
++  expect(await screen.findByTestId("metric-active-mrr")).toHaveTextContent("USD: 1 actual · est. $0 (0, separate). All currencies (subscription rows): 1 zero · 2 unknown");
++  const detail = screen.getByTestId("admin-billing-recurring-detail");
++  expect(detail).toHaveTextContent("Population coverage (subscription rows, classified through each row's billing workspace; not a count of workspaces or customers): 4 billed to a classified customer, 0 excluded, 0 unknown.");
++  expect(detail).toHaveTextContent("Unknown facts: discount_unknown 1, currency_missing 1.");
++});
+diff --git a/frontend/src/pages/admin/AdminKpiCards.jsx b/frontend/src/pages/admin/AdminKpiCards.jsx
+index fb453ee..57a9cb2 100644
+--- a/frontend/src/pages/admin/AdminKpiCards.jsx
++++ b/frontend/src/pages/admin/AdminKpiCards.jsx
+@@ -73,10 +73,13 @@ const RecurringDetail = ({ summary }) => {
+     <div data-testid="admin-kpi-mrr-detail" className="mt-3 text-[11px] text-equinesync-graphite/60 space-y-0.5">
+       <div data-testid="admin-kpi-mrr-label" className="font-medium text-equinesync-graphite/70">{summary.label}</div>
+       <div>
+-        USD active (counted): {usd.active?.actual_count ?? 0} actual; estimated {formatCurrencyCents(usd.active?.estimated_cents ?? 0, "usd")} ({usd.active?.estimated_count ?? 0}, catalog list price, not in the headline); {summary.zero?.active ?? 0} at zero; <span data-testid="admin-kpi-mrr-unknown">{unknown.active ?? 0} unknown</span>.
++        USD active (counted): {usd.active?.actual_count ?? 0} actual; estimated {formatCurrencyCents(usd.active?.estimated_cents ?? 0, "usd")} ({usd.active?.estimated_count ?? 0}, catalog list price, not in the headline).
+       </div>
+       <div>
+-        USD past-due (separate): {formatCurrencyCents(usd.past_due?.actual_cents ?? 0, "usd")} actual ({usd.past_due?.actual_count ?? 0}); estimated {formatCurrencyCents(usd.past_due?.estimated_cents ?? 0, "usd")} ({usd.past_due?.estimated_count ?? 0}); {summary.zero?.past_due ?? 0} at zero; {unknown.past_due ?? 0} unknown.
++        USD past-due (separate): {formatCurrencyCents(usd.past_due?.actual_cents ?? 0, "usd")} actual ({usd.past_due?.actual_count ?? 0}); estimated {formatCurrencyCents(usd.past_due?.estimated_cents ?? 0, "usd")} ({usd.past_due?.estimated_count ?? 0}).
++      </div>
++      <div data-testid="admin-kpi-mrr-all-currencies">
++        All currencies and rows without a currency (subscription rows): active {summary.zero?.active ?? 0} at zero, <span data-testid="admin-kpi-mrr-unknown">{unknown.active ?? 0} unknown</span>; past-due {summary.zero?.past_due ?? 0} at zero, {unknown.past_due ?? 0} unknown.
+       </div>
+       {others.length > 0 && (
+         <div data-testid="admin-kpi-mrr-currencies">
+@@ -95,7 +98,7 @@ const RecurringDetail = ({ summary }) => {
+         Excluded: trialing {excluded.trialing ?? 0}, cancelled {excluded.cancelled ?? 0}, other status {sumValues(excluded.other_status)}, sandbox {excluded.sandbox ?? 0}, test mode {excluded.test_mode ?? 0}, population {sumValues(excluded.population)}{reasonList(excluded.population) ? ` (${reasonList(excluded.population)})` : ""}.
+       </div>
+       <div data-testid="admin-kpi-mrr-population">
+-        Population coverage (billing workspaces): {population.included ?? 0} classified customer, {population.excluded ?? 0} excluded, {population.unknown ?? 0} unknown{reasonList(population.unknown_reasons) ? ` (${reasonList(population.unknown_reasons)})` : ""}.
++        Population coverage (subscription rows, classified through each row's billing workspace; not a count of workspaces or customers): {population.included ?? 0} billed to a classified customer, {population.excluded ?? 0} excluded, {population.unknown ?? 0} unknown{reasonList(population.unknown_reasons) ? ` (${reasonList(population.unknown_reasons)})` : ""}.
+       </div>
+     </div>
+   );
+diff --git a/frontend/src/pages/admin/AdminKpiCards.recurring.test.jsx b/frontend/src/pages/admin/AdminKpiCards.recurring.test.jsx
+index 5225ab0..1f06164 100644
+--- a/frontend/src/pages/admin/AdminKpiCards.recurring.test.jsx
++++ b/frontend/src/pages/admin/AdminKpiCards.recurring.test.jsx
+@@ -40,14 +40,15 @@ test("the headline is the USD actual subtotal and the card states the label", ()
+ test("estimates, unknown facts, other currencies (both buckets), conditional value and population are disclosed", () => {
+   render(<AdminKpiCards kpis={FULL} loading={false} error={null} />);
+   const detail = screen.getByTestId("admin-kpi-mrr-detail");
+-  expect(detail).toHaveTextContent("USD active (counted): 6 actual; estimated $91.66 (2, catalog list price, not in the headline); 2 at zero;");
++  expect(detail).toHaveTextContent("USD active (counted): 6 actual; estimated $91.66 (2, catalog list price, not in the headline).");
++  expect(screen.getByTestId("admin-kpi-mrr-all-currencies")).toHaveTextContent("All currencies and rows without a currency (subscription rows): active 2 at zero, 8 unknown; past-due 0 at zero, 0 unknown.");
+   expect(screen.getByTestId("admin-kpi-mrr-unknown")).toHaveTextContent("8 unknown");
+-  expect(detail).toHaveTextContent("USD past-due (separate): $99.99 actual (1); estimated $41.66 (1); 0 at zero; 0 unknown.");
++  expect(detail).toHaveTextContent("USD past-due (separate): $99.99 actual (1); estimated $41.66 (1).");
+   expect(screen.getByTestId("admin-kpi-mrr-currencies")).toHaveTextContent("EUR: active €89.99 actual (1), est. €0.00 (0); past-due €0.00 actual (0), est. €0.00 (0)");
+   expect(screen.getByTestId("admin-kpi-mrr-unknown-reasons")).toHaveTextContent("Unknown facts (8 across 8 subscriptions): discount_unknown 1, currency_missing 1, cycle_missing 1, cycle_unrecognised 1, plan_unknown 1, livemode_unknown 1, population_classified_unknown 1, population_no_evidence 1. Live mode: 25 live, 1 excluded, 1 unknown.");
+   expect(screen.getByTestId("admin-kpi-mrr-conditional")).toHaveTextContent("Not counted (population or live mode unknown), value of rows whose population or live mode is unknown, by currency, bucket and basis; never summed into a subtotal: USD: active $299.97 actual (3), est. $0.00 (0); past-due $0.00 actual (0), est. $0.00 (0).");
+   expect(detail).toHaveTextContent("Excluded: trialing 1, cancelled 1, other status 1, sandbox 1, test mode 0, population 2 (uat 1, synthetic 1).");
+-  expect(screen.getByTestId("admin-kpi-mrr-population")).toHaveTextContent("Population coverage (billing workspaces): 23 classified customer, 2 excluded, 2 unknown (classified_unknown 1, no_evidence 1).");
++  expect(screen.getByTestId("admin-kpi-mrr-population")).toHaveTextContent("Population coverage (subscription rows, classified through each row's billing workspace; not a count of workspaces or customers): 23 billed to a classified customer, 2 excluded, 2 unknown (classified_unknown 1, no_evidence 1).");
+ });
+ 
+ test("an EUR-only past-due subscription is shown even when every USD figure is zero (R-461-06)", () => {
+@@ -83,3 +84,17 @@ test("a genuine zero headline still shows its unknown count", () => {
+   expect(screen.getByTestId("admin-kpi-mrr-unknown")).toHaveTextContent("3 unknown");
+   expect(screen.queryByTestId("admin-kpi-mrr-currencies")).toBeNull();
+ });
++
++test("count labels carry their grain: rows per workspace, zero and unknown across all currencies (R-461-D03)", () => {
++  // One workspace with two subscriptions; an EUR-only explicit zero; an EUR-only unknown discount; a row without a currency.
++  const grain = { ...SUMMARY, count_grain: "subscription rows", currencies: { usd: { active: block(9999, 1), past_due: block() } },
++    zero: { active: 1, past_due: 0 }, unknown: { active: 2, past_due: 0, reasons: { discount_unknown: 1, currency_missing: 1 } },
++    conditional_value: {}, population: { included: 4, excluded: 0, unknown: 0, not_evaluated: 0, unknown_reasons: {} } };
++  render(<AdminKpiCards kpis={{ ...FULL, mrr_cents: 9999, recurring_revenue: grain }} loading={false} error={null} />);
++  expect(screen.getByTestId("admin-kpi-mrr-population")).toHaveTextContent("Population coverage (subscription rows, classified through each row's billing workspace; not a count of workspaces or customers): 4 billed to a classified customer");
++  expect(screen.getByTestId("admin-kpi-mrr-population")).not.toHaveTextContent("(billing workspaces)");
++  expect(screen.getByTestId("admin-kpi-mrr-all-currencies")).toHaveTextContent("All currencies and rows without a currency (subscription rows): active 1 at zero, 2 unknown");
++  expect(screen.getByTestId("admin-kpi-mrr-detail")).toHaveTextContent("USD active (counted): 1 actual; estimated $0.00 (0, catalog list price, not in the headline).");
++  expect(screen.getByTestId("admin-kpi-mrr-detail")).not.toHaveTextContent("not in the headline); 1 at zero");
++  expect(screen.getByTestId("admin-kpi-mrr-unknown-reasons")).toHaveTextContent("discount_unknown 1, currency_missing 1");
++});

@@ -1,0 +1,305 @@
+{
+  "head": "5d7958ac10b9c09dbd5982395c4084d53a60d35a",
+  "source_path": "/Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/backend/scripts/apg_p01a_staging_specimens.py",
+  "source_sha256": "1d40f8d222d2a728b1d4bfd73ff91dc6259164f5c15f7cb3f68f8f13dc8a9dd1",
+  "created_at": "2026-10-13T16:35:37.096130+00:00",
+  "scope": "offline fake-only probes; no external network or real database",
+  "collision_resolved": {
+    "outcome": "refused_collision",
+    "mutation_calls": [],
+    "preexisting_preserved": true
+  },
+  "independent_cleanup_resolved": {
+    "manifest": {
+      "run": "offline01",
+      "started_at": "2026-10-13T00:00:00+00:00",
+      "outcome": "failed",
+      "owned": {
+        "users": [
+          "apg-p01a-offline01-u-secret",
+          "apg-p01a-offline01-u-owner",
+          "apg-p01a-offline01-u-cust",
+          "apg-p01a-offline01-u-badmin"
+        ],
+        "barns": [
+          "apg-p01a-offline01-b-1"
+        ],
+        "horses": [
+          "apg-p01a-offline01-h-1"
+        ],
+        "support_tickets": [
+          "apg-p01a-offline01-t-1"
+        ]
+      },
+      "errors": {
+        "primary": {
+          "type": "RuntimeError",
+          "message": "sign-in failed (status 401)"
+        },
+        "cleanup": [
+          {
+            "collection": "users",
+            "type": "RuntimeError",
+            "message": "offline: cleanup delete failed on users"
+          }
+        ],
+        "session_revocation": []
+      },
+      "sessions_revoked_attempted": 0,
+      "sender_check": {
+        "notifications_for_fixture_users": 0,
+        "runtime_log_grep": "pending (operator)"
+      },
+      "cleanup": {
+        "removed": {
+          "users": "unknown",
+          "barns": 1,
+          "horses": 1,
+          "support_tickets": 1,
+          "refresh_tokens(fixture users)": 0
+        },
+        "residual": {
+          "users": 4,
+          "barns": 0,
+          "horses": 0,
+          "support_tickets": 0
+        }
+      },
+      "ended_at": "2026-10-13T00:00:00+00:00"
+    },
+    "database_row_counts": {
+      "users": 4,
+      "barns": 0,
+      "horses": 0,
+      "support_tickets": 0,
+      "refresh_tokens": 0,
+      "notifications": 0
+    },
+    "mutation_calls": [
+      [
+        "users",
+        "insert"
+      ],
+      [
+        "users",
+        "insert"
+      ],
+      [
+        "users",
+        "insert"
+      ],
+      [
+        "users",
+        "insert"
+      ],
+      [
+        "barns",
+        "insert"
+      ],
+      [
+        "horses",
+        "insert"
+      ],
+      [
+        "support_tickets",
+        "insert"
+      ],
+      [
+        "users",
+        "delete",
+        {
+          "apg_run_id": "offline01",
+          "fixture_provenance": "apg_synthetic",
+          "id": {
+            "$in": [
+              "apg-p01a-offline01-u-secret",
+              "apg-p01a-offline01-u-owner",
+              "apg-p01a-offline01-u-cust",
+              "apg-p01a-offline01-u-badmin"
+            ]
+          }
+        }
+      ],
+      [
+        "barns",
+        "delete",
+        {
+          "apg_run_id": "offline01",
+          "fixture_provenance": "apg_synthetic",
+          "id": {
+            "$in": [
+              "apg-p01a-offline01-b-1"
+            ]
+          }
+        }
+      ],
+      [
+        "horses",
+        "delete",
+        {
+          "apg_run_id": "offline01",
+          "fixture_provenance": "apg_synthetic",
+          "id": {
+            "$in": [
+              "apg-p01a-offline01-h-1"
+            ]
+          }
+        }
+      ],
+      [
+        "support_tickets",
+        "delete",
+        {
+          "apg_run_id": "offline01",
+          "fixture_provenance": "apg_synthetic",
+          "id": {
+            "$in": [
+              "apg-p01a-offline01-t-1"
+            ]
+          }
+        }
+      ],
+      [
+        "refresh_tokens",
+        "delete",
+        {
+          "user_id": {
+            "$in": [
+              "apg-p01a-offline01-u-secret",
+              "apg-p01a-offline01-u-owner",
+              "apg-p01a-offline01-u-cust",
+              "apg-p01a-offline01-u-badmin"
+            ]
+          }
+        }
+      ]
+    ]
+  },
+  "binding_mismatch_resolved": [
+    {
+      "case": "mismatch",
+      "refused": "local MONGO_URL does not address the staging service's database hosts"
+    },
+    {
+      "case": "missing",
+      "refused": "the staging service does not expose MONGO_URL and DB_NAME (identity missing)"
+    }
+  ],
+  "accepted_insert_then_acknowledgement_failure": {
+    "return_code": 1,
+    "escaped_exception": null,
+    "make_db": 1,
+    "db_client_closed": true,
+    "evidence_written": true,
+    "manifest": {
+      "api_origin": "https://equinesync-api-app-development.onrender.com",
+      "binding": {
+        "db_name": "staging_db",
+        "local_uri_supplied": false,
+        "mongo_host_fingerprint": "24a099f56167",
+        "service_id": "srv-offline",
+        "service_name": "offline",
+        "service_url": "https://equinesync-api-app-development.onrender.com"
+      },
+      "cleanup": {
+        "removed": {
+          "barns": 0,
+          "horses": 0,
+          "support_tickets": 0,
+          "users": 0
+        },
+        "residual": {
+          "barns": 0,
+          "horses": 0,
+          "support_tickets": 0,
+          "users": 0
+        }
+      },
+      "created_at": "2026-10-13T16:35:37+00:00",
+      "db_name": "staging_db",
+      "ended_at": "2026-10-13T16:35:37+00:00",
+      "errors": {
+        "cleanup": [],
+        "primary": {
+          "message": "offline: server accepted insert; acknowledgement failed",
+          "type": "WriteConcernError"
+        },
+        "session_revocation": []
+      },
+      "mode": "apply",
+      "outcome": "failed",
+      "owned": {
+        "barns": [],
+        "horses": [],
+        "support_tickets": [],
+        "users": []
+      },
+      "run": "9eac953a",
+      "sessions_revoked_attempted": 0,
+      "started_at": "2026-10-13T16:35:37+00:00"
+    },
+    "database_row_counts": {
+      "users": 1,
+      "barns": 0,
+      "horses": 0,
+      "support_tickets": 0
+    },
+    "mutation_calls": [
+      [
+        "users",
+        "insert"
+      ]
+    ]
+  },
+  "render_transport_failure": {
+    "return_code": null,
+    "escaped_exception": {
+      "type": "TimeoutError",
+      "message": "offline Render transport timeout"
+    },
+    "make_db": 0,
+    "db_client_closed": false,
+    "evidence_written": false,
+    "manifest": null,
+    "database_row_counts": {},
+    "mutation_calls": []
+  },
+  "http_constructor_failure": {
+    "return_code": 1,
+    "escaped_exception": null,
+    "make_db": 1,
+    "db_client_closed": false,
+    "evidence_written": true,
+    "manifest": {
+      "api_origin": "https://equinesync-api-app-development.onrender.com",
+      "binding": {
+        "db_name": "staging_db",
+        "local_uri_supplied": false,
+        "mongo_host_fingerprint": "24a099f56167",
+        "service_id": "srv-offline",
+        "service_name": "offline",
+        "service_url": "https://equinesync-api-app-development.onrender.com"
+      },
+      "created_at": "2026-10-13T16:35:37+00:00",
+      "db_name": "staging_db",
+      "errors": {
+        "cleanup": [],
+        "primary": {
+          "message": "offline HTTP client construction failure",
+          "type": "RuntimeError"
+        },
+        "session_revocation": []
+      },
+      "mode": "apply",
+      "outcome": "failed",
+      "run": "89d69e4e",
+      "trace_tail": [
+        "  File \"/Users/rianray/Documents/Codex/2026-10-13/hel/work/pr401_rereview_5d7958a/security_probes.py\", line 135, in make_http",
+        "    raise RuntimeError('offline HTTP client construction failure')",
+        "RuntimeError: offline HTTP client construction failure"
+      ]
+    },
+    "database_row_counts": {},
+    "mutation_calls": []
+  }
+}

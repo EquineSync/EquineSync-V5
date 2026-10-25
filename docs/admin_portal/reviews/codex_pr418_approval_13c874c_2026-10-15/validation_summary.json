@@ -1,0 +1,25 @@
+{
+  "verdict": "APPROVED",
+  "head": "13c874cf48bf56b7e862f8297ae96041e4f20c62",
+  "blocking_findings": [],
+  "nonblocking_notes": [
+    "N-418-01 scoped acceptance field",
+    "N-418-02 distinguish original acceptance from follow-up"
+  ],
+  "frontend_suites_passed": 76,
+  "frontend_tests_passed": 298,
+  "backend_checks_passed": 43,
+  "production_build": "PASS",
+  "browser_viewports": 2,
+  "states_per_viewport": 3,
+  "browser_page_errors": 0,
+  "browser_console_errors": 0,
+  "stored_pack_checksum_passes": 18,
+  "stored_pack_member_comparison": "All 19 members byte-identical to resident original delivery pack",
+  "runtime_changed_files": [
+    "frontend/src/pages/admin/AdminSubscriptionHealth.jsx"
+  ],
+  "checkout_clean": true,
+  "repository_or_github_mutations": false,
+  "staging_or_provider_calls": false
+}

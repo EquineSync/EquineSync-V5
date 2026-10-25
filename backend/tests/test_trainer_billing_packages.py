@@ -22,6 +22,7 @@ from typing import Any, Dict, List
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
 os.environ.setdefault("DB_NAME", "equinesync_test")
@@ -1477,7 +1478,7 @@ def test_refund_refusals():
 # ---------------------------------------------------------------------------
 
 def _admin(**over):
-    row = {"id": "admin-1", "role": "admin", "platform_role": "billing_admin", "email": "billing@example.com"}
+    row = {"id": "admin-1", "role": "admin", "platform_role": "billing_admin", "_privileged_session": proven_verdict(), "email": "billing@example.com"}
     row.update(over)
     return row
 

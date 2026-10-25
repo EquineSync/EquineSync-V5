@@ -1,0 +1,14 @@
+PASS integration_preview/frontend/src/components/AppShell.setupEntry.test.jsx
+PASS integration_preview/frontend/src/pages/admin/AdminLayout.privilegedSession.test.jsx
+PASS integration_preview/frontend/src/pages/admin/AdminLogin.test.jsx
+PASS integration_preview/frontend/src/components/AppShell.aiEntry.test.jsx
+PASS integration_preview/frontend/src/components/MfaCard.test.jsx
+PASS integration_preview/frontend/src/pages/admin/AdminReauth.integration.test.jsx
+PASS integration_preview/frontend/src/pages/Dashboard.careReadState.test.jsx
+
+Test Suites: 7 passed, 7 total
+Tests:       144 passed, 144 total
+Snapshots:   0 total
+Time:        5.792 s
+Ran all test suites within paths "/private/tmp/equinesync-pr465-c81f918/integration_preview/frontend/src/components/AppShell.aiEntry.test.jsx", "/private/tmp/equinesync-pr465-c81f918/integration_preview/frontend/src/components/AppShell.setupEntry.test.jsx", "/private/tmp/equinesync-pr465-c81f918/integration_preview/frontend/src/pages/Dashboard.careReadState.test.jsx", "/private/tmp/equinesync-pr465-c81f918/integration_preview/frontend/src/components/MfaCard.test.jsx", "/private/tmp/equinesync-pr465-c81f918/integration_preview/frontend/src/pages/admin/AdminLogin.test.jsx", "/private/tmp/equinesync-pr465-c81f918/integration_preview/frontend/src/pages/admin/AdminLayout.privilegedSession.test.jsx", "/private/tmp/equinesync-pr465-c81f918/integration_preview/frontend/src/pages/admin/AdminReauth.integration.test.jsx".
+Test results written to: evidence/integration/jest_results.json

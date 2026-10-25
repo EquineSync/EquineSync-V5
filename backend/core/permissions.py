@@ -129,6 +129,11 @@ def is_platform_admin(user: Dict[str, Any]) -> bool:
     return platform_role(user) in PLATFORM_ROLES
 
 
+# P01-E: the exact denial messages this gate builds, so core/audit_route.py can
+# skip the denial it has already scheduled rather than guessing by text.
+PLATFORM_DENIAL_MESSAGE_PREFIXES = ("Platform admin access required", "Platform role required: ")
+
+
 def require_platform_role(user: Dict[str, Any], *allowed: str) -> None:
     """Gate. 403 + audit denial when the caller lacks the platform role.
 
@@ -137,11 +142,19 @@ def require_platform_role(user: Dict[str, Any], *allowed: str) -> None:
     "billing_admin").
     """
     if has_platform_role(user, *allowed):
+        # P01-D (D-03): the role is necessary, not sufficient. The request must
+        # be on an ok privileged session (enrolled, MFA proven on this session,
+        # within the idle and absolute windows, not revoked); refused otherwise
+        # with the X-Privileged-Session code. Imported here: privileged_session
+        # depends on this module for the role table.
+        from core import privileged_session
+        privileged_session.enforce(user)
+        privileged_session.touch_activity(user)
         return
     message = (
-        "Platform admin access required"
+        PLATFORM_DENIAL_MESSAGE_PREFIXES[0]
         if not allowed
-        else f"Platform role required: {', '.join(sorted(set(allowed)))}"
+        else f"{PLATFORM_DENIAL_MESSAGE_PREFIXES[1]}{', '.join(sorted(set(allowed)))}"
     )
     try:
         from core.audit import record_denial as _rd

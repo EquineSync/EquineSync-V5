@@ -148,19 +148,22 @@ function SubscriptionBillingWorkspace() {
     }
     setBusyAction(`store:${tier}`);
     try {
-      const { outcome } = await presentStorePaywall(tier);
+      const result = await presentStorePaywall(tier);
       if (!current()) return;
+      const outcome = result?.outcome;
       if (outcome === "purchased" || outcome === "restored") {
-        toast.success(outcome === "purchased" ? "Thank you. Activating your plan…" : "Purchases restored. Activating your plan…");
+        toast.message(outcome === "purchased" ? "The store reported a purchase. Waiting for subscription confirmation…" : "The store reported a restore. Waiting for subscription confirmation…");
         const confirmed = await waitForStoreSubscription({ planCode: tier, isCurrent: current, requestConfig });
         if (!current()) return;
-        if (!confirmed) toast.message("Your purchase is confirmed. It can take a moment to show here; refresh in a minute.");
+        if (!confirmed) toast.message("Subscription confirmation is still pending. Check your store account before trying another purchase.");
         await load();
       } else if (outcome === "unavailable") {
         toast.error("This plan is not available in the app yet.");
-      } else if (outcome === "error") {
-        toast.error("The store could not complete the purchase. Nothing was charged.");
+      } else if (outcome !== "cancelled" && outcome !== "not_presented") {
+        toast.error("We couldn't confirm the purchase outcome. Check your store account before trying again.");
       }
+    } catch {
+      if (current()) toast.error("We couldn't confirm the purchase outcome. Check your store account before trying again.");
     } finally {
       if (current()) setBusyAction("");
     }
@@ -171,16 +174,19 @@ function SubscriptionBillingWorkspace() {
     if (!current()) return;
     setBusyAction("restore");
     try {
-      const { restored } = await restoreStorePurchases();
+      const result = await restoreStorePurchases();
       if (!current()) return;
-      if (restored) {
-        toast.success("Purchases restored. Activating your plan…");
-        await waitForStoreSubscription({ isCurrent: current, requestConfig });
+      if (result?.restored === true) {
+        toast.message("Restore requested. Waiting for subscription confirmation…");
+        const confirmed = await waitForStoreSubscription({ isCurrent: current, requestConfig });
         if (!current()) return;
+        if (!confirmed) toast.message("Subscription confirmation is still pending. Check your store account before trying another purchase.");
       } else {
-        toast.message("No purchases to restore for this store account.");
+        toast.message("We couldn't confirm a restored subscription. Check your store account and refresh to check again.");
       }
       await load();
+    } catch {
+      if (current()) toast.message("We couldn't confirm a restored subscription. Check your store account and refresh to check again.");
     } finally {
       if (current()) setBusyAction("");
     }

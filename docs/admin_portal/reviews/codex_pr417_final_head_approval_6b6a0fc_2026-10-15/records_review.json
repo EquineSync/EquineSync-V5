@@ -1,0 +1,45 @@
+{
+  "review": "PR417 final head records review",
+  "head": "6b6a0fc216bead9639acc8b66bade2fba58c80df",
+  "base": "3d7b235c0ea528a1e3cf48910320d21b735f27ca",
+  "verdict": "APPROVED",
+  "blocking_findings": [],
+  "checks": {
+    "head_expected": true,
+    "adm003_row_exactly_base": true,
+    "d19_record_files_exactly_base": true,
+    "adm009_not_complete": true,
+    "adm009_founder_acceptance_not_recorded": true,
+    "adm009_release_not_recorded": true,
+    "adm009_pending_final_head_review": true,
+    "adm009_bounded_metadata": true,
+    "packet_count29": true,
+    "packet_complete_subhealth_coverage_missing_recorded": true,
+    "buildrecord_complete_subhealth_metadata_missing_recorded": true,
+    "handoff_d19_preserved": true,
+    "handoff_gate_open": true,
+    "handoff_next_action_final_review": true,
+    "handoff_p01h_retained": true,
+    "no_conflict_markers": true
+  },
+  "preserved_base_documents": [
+    "docs/admin_portal/APG_DECISION_LOG.md",
+    "docs/admin_portal/APG_GATE_REGISTER.csv",
+    "docs/admin_portal/PACKET_P01-C_ADM-003.md",
+    "docs/admin_portal/evidence/P01-C/P01-C_BUILD_RECORD_2026-10-15.md"
+  ],
+  "backlog_changes_vs_base": {
+    "ADM-009": [
+      "status",
+      "verification_status",
+      "technical_review_status",
+      "evidence_reference",
+      "verified_environment"
+    ]
+  },
+  "limitations": [
+    "Technical records review only; no live or provider verification.",
+    "Subscription-health freshness and complete-result coverage remain explicitly recorded presentation limits under ADM-009.",
+    "Parent agent independently verifies runtime identity, pack integrity and tests."
+  ]
+}

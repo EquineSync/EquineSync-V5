@@ -31,6 +31,7 @@ from typing import Any, Dict, List, Optional
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
 os.environ.setdefault("DB_NAME", "equinesync_test")
@@ -40,6 +41,7 @@ BACKEND = ROOT / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
+from core import audit as audit_mod  # noqa: E402
 from core import provider_kyc as kyc  # noqa: E402
 from core import provider_payments as pp  # noqa: E402
 from routes.admin_billing_actions import build_router as build_admin_router  # noqa: E402
@@ -213,8 +215,8 @@ class _FakeStripe:
 VET = {"id": "vet-1", "role": "veterinarian", "barn_id": "barn-1", "email": "vet@example.test", "full_name": "Dr. Vet"}
 TRAINER = {"id": "trainer-1", "role": "trainer", "barn_id": "barn-1", "email": "t@example.test", "full_name": "Tess"}
 OWNER = {"id": "owner-1", "role": "horse_owner", "barn_id": "barn-1"}
-BILLING_ADMIN = {"id": "billing-admin-1", "platform_role": "billing_admin", "role": "admin", "barn_id": "primary"}
-SUPPORT_ADMIN = {"id": "support-1", "platform_role": "support_admin", "role": "admin", "barn_id": "primary"}
+BILLING_ADMIN = {"id": "billing-admin-1", "platform_role": "billing_admin", "_privileged_session": proven_verdict(), "role": "admin", "barn_id": "primary"}
+SUPPORT_ADMIN = {"id": "support-1", "platform_role": "support_admin", "_privileged_session": proven_verdict(), "role": "admin", "barn_id": "primary"}
 
 
 def _account(**over) -> Dict[str, Any]:
@@ -252,7 +254,17 @@ def _capture_audit(monkeypatch) -> List[Dict[str, Any]]:
     async def record(**kwargs):
         captured.append(kwargs)
 
+    # P01-E (D-08): the KYC reminders run is a fail-closed messaging action;
+    # capture its tier in the same shape and give its outcome row a store.
+    async def record_required(**kwargs):
+        captured.append(kwargs)
+        kwargs.pop("_db", None)
+        return audit_mod.build_entry(**kwargs)
+
+    from audit_test_support import fake_audit_store
+    fake_audit_store(monkeypatch)
     monkeypatch.setattr("core.audit.record", record)
+    monkeypatch.setattr("core.audit.record_required", record_required)
     return captured
 
 

@@ -1,0 +1,22 @@
+const fs = require('fs');
+const vm = require('vm');
+const base = '/tmp/equinesync-pr461-d403303/source/frontend/src/pages/';
+const deps = '/Users/rianray/EquineSync-V5/frontend/node_modules/';
+const babel = require(deps + '@babel/core');
+const React = require(deps + 'react');
+const ReactDOMServer = require(deps + 'react-dom/server');
+const summary = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const kpi = fs.readFileSync(base + 'admin/AdminKpiCards.jsx', 'utf8');
+const fragment = kpi.slice(kpi.indexOf('const formatCurrencyCents'), kpi.indexOf('const Card ='));
+const code = babel.transformSync(fragment + '\nmodule.exports = RecurringDetail;', {babelrc:false, configFile:false, plugins:[[require(deps+'@babel/plugin-transform-react-jsx'), {runtime:'classic'}]]}).code;
+const sandbox = {React, module:{exports:{}}, UNAVAILABLE:'unavailable'};
+vm.runInNewContext(code, sandbox);
+const html = ReactDOMServer.renderToStaticMarkup(React.createElement(sandbox.module.exports, {summary}));
+const text = html.replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim();
+const billing = fs.readFileSync(base + 'AdminBillingDashboard.jsx','utf8');
+const billingFragment = billing.slice(billing.indexOf('function recurringSubtext'), billing.indexOf('function MetricCard'));
+const billingSandbox = {formatCents:(v)=>'$'+(v/100).toFixed(2), summary};
+vm.runInNewContext(billingFragment + '\nresult = {active:recurringSubtext(summary,"active"),past_due:recurringSubtext(summary,"past_due"),coverage:recurringCoverage(summary)};', billingSandbox);
+const result = {fixture:summary, kpi_text:text, billing:billingSandbox.result,
+  expected_eur_past_due:'123.45', kpi_displays_eur_past_due:text.includes('123.45'), billing_displays_eur_past_due:JSON.stringify(billingSandbox.result).includes('123.45')};
+process.stdout.write(JSON.stringify(result,null,2)+'\n');

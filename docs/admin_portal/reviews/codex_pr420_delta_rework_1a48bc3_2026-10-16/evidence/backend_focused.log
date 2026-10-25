@@ -1,0 +1,97 @@
+........................F............................................... [ 21%]
+........................................................................ [ 42%]
+........................................................................ [ 64%]
+........................................................................ [ 85%]
+...............................................                          [100%]
+=================================== FAILURES ===================================
+______ test_ad25_provider_void_and_legal_hold_landed_writes_are_uncertain ______
+
+store = <tests.test_admin_audit_durability_p01e._AuditColl object at 0x10c9637d0>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10ce7d290>
+
+    def test_ad25_provider_void_and_legal_hold_landed_writes_are_uncertain(store, monkeypatch):
+        db = _db()
+        db.provider_invoices.rows.append({"id": "pinv1", "status": "draft"})
+        original = db.provider_invoices.update_one
+    
+        async def landed(*a, **k):
+            await original(*a, **k)
+            raise TimeoutError("synthetic acknowledgement lost after the write committed")
+    
+        monkeypatch.setattr(db.provider_invoices, "update_one", landed)
+        r = _app(db, PA).post("/api/admin/billing/provider-invoices/pinv1/void",
+                              json={"reason": "duplicate", "operation_id": "op-pvoid-00001"})
+        assert r.status_code == 502 and r.json()["detail"]["code"] == "operation_uncertain"
+        assert db.provider_invoices.rows[0]["status"] == "void"
+        out = store.by_action("admin.billing.provider_invoice.void")[0]
+        assert out["outcome"] == "uncertain" and out["metadata"]["external_started_at"]
+        assert db.admin_operations.rows[0]["state"] == ops.STATE_UNCERTAIN
+        # reconciliation attributes the local-only effect by state and completes the ledger
+        monkeypatch.setattr(db.provider_invoices, "update_one", original)  # the store is healthy again
+        rec = _app(db, PA).post("/api/admin/billing/operations/op-pvoid-00001/reconcile")
+>       assert rec.status_code == 200 and rec.json()["provider_ref"]["attributed_by"] == "local_state"
+E       assert (500 == 200)
+E        +  where 500 = <Response [500 Internal Server Error]>.status_code
+
+backend/tests/test_admin_audit_durability_p01e.py:768: AssertionError
+----------------------------- Captured stderr call -----------------------------
+2026-10-16 02:55:37,378 ERROR core.operations operation op-pvoid-00001 uncertain after effect started
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr420-1a48bc3/source/backend/core/operations.py", line 233, in operation
+    yield op
+  File "/private/tmp/equinesync-pr420-1a48bc3/source/backend/routes/admin_billing_actions.py", line 843, in admin_void_provider_invoice
+    await _apply_provider_void_locally(invoice_id, user, body.reason)
+  File "/private/tmp/equinesync-pr420-1a48bc3/source/backend/routes/admin_billing_actions.py", line 356, in _apply_provider_void_locally
+    await db.provider_invoices.update_one(
+  File "/private/tmp/equinesync-pr420-1a48bc3/source/backend/tests/test_admin_audit_durability_p01e.py", line 755, in landed
+    raise TimeoutError("synthetic acknowledgement lost after the write committed")
+TimeoutError: synthetic acknowledgement lost after the write committed
+2026-10-16 02:55:37,379 INFO httpx HTTP Request: POST http://testserver/api/admin/billing/provider-invoices/pinv1/void "HTTP/1.1 502 Bad Gateway"
+2026-10-16 02:55:37,460 INFO httpx HTTP Request: POST http://testserver/api/admin/billing/operations/op-pvoid-00001/reconcile "HTTP/1.1 500 Internal Server Error"
+------------------------------ Captured log call -------------------------------
+ERROR    core.operations:operations.py:249 operation op-pvoid-00001 uncertain after effect started
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr420-1a48bc3/source/backend/core/operations.py", line 233, in operation
+    yield op
+  File "/private/tmp/equinesync-pr420-1a48bc3/source/backend/routes/admin_billing_actions.py", line 843, in admin_void_provider_invoice
+    await _apply_provider_void_locally(invoice_id, user, body.reason)
+  File "/private/tmp/equinesync-pr420-1a48bc3/source/backend/routes/admin_billing_actions.py", line 356, in _apply_provider_void_locally
+    await db.provider_invoices.update_one(
+  File "/private/tmp/equinesync-pr420-1a48bc3/source/backend/tests/test_admin_audit_durability_p01e.py", line 755, in landed
+    raise TimeoutError("synthetic acknowledgement lost after the write committed")
+TimeoutError: synthetic acknowledgement lost after the write committed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/admin/billing/provider-invoices/pinv1/void "HTTP/1.1 502 Bad Gateway"
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/admin/billing/operations/op-pvoid-00001/reconcile "HTTP/1.1 500 Internal Server Error"
+=============================== warnings summary ===============================
+backend/tests/test_admin_audit_durability_p01e.py::test_ad1_assist_account_read_is_refused_when_the_row_is_not_acknowledged
+  /private/tmp/equinesync-pr420-1a48bc3/source/backend/core/lifespan.py:162: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+backend/tests/test_admin_audit_durability_p01e.py::test_ad1_assist_account_read_is_refused_when_the_row_is_not_acknowledged
+backend/tests/test_admin_audit_durability_p01e.py::test_ad1_assist_account_read_is_refused_when_the_row_is_not_acknowledged
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/applications.py:4495: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    return self.router.on_event(event_type)
+
+backend/tests/test_admin_audit_durability_p01e.py::test_ad1_assist_account_read_is_refused_when_the_row_is_not_acknowledged
+  /private/tmp/equinesync-pr420-1a48bc3/source/backend/core/lifespan.py:832: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("shutdown")
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED backend/tests/test_admin_audit_durability_p01e.py::test_ad25_provider_void_and_legal_hold_landed_writes_are_uncertain
+1 failed, 334 passed, 4 warnings in 36.34s

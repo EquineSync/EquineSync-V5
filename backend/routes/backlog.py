@@ -22,6 +22,7 @@ from core import minor_communication as minor_comms
 from core.permissions import ADMIN_ROLES, STAFF_ROLES, STAFF_ASSIGNMENT_TARGET_ROLES, can, require_capability, require_permission
 from core import launch_migrations
 from core import barn_scope, billing_access, invoice_aging
+from core.training_projection import owner_training_summary
 from storage import build_key, get_provider, validate_upload
 
 
@@ -1131,11 +1132,16 @@ def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any
 
 
 def _arena_schedule_payload(*, share: Dict[str, Any], records: List[Dict[str, Any]], owner_view: bool = False) -> Dict[str, Any]:
+    owner_titles = {
+        "open": "Open",
+        "requested": "Requested",
+        "reserved": "Reserved",
+        "lesson": "Lesson",
+        "maintenance": "Maintenance",
+    }
     blocks = []
     for record in records:
         data = record.get("data") or {}
-        if owner_view and data.get("visibility", "shared_with_owners") != "shared_with_owners":
-            continue
         row = {
             "id": record.get("id"),
             "arena_name": data.get("arena_name") or "",
@@ -1149,7 +1155,16 @@ def _arena_schedule_payload(*, share: Dict[str, Any], records: List[Dict[str, An
             "horse_name": data.get("horse_name") or "",
             "source_request_id": data.get("source_request_id") or "",
         }
-        if not owner_view:
+        if owner_view:
+            # Keep occupancy without disclosing private titles or associations.
+            # The route still owns current barn/share authorization.
+            status = data.get("status")
+            if (data.get("visibility", "shared_with_owners") != "shared_with_owners"
+                    or type(status) is not str or status not in owner_titles):
+                status = "unavailable"
+            row = {key: row[key] for key in ("id", "arena_name", "date", "start_time", "end_time")}
+            row.update(title=owner_titles.get(status, "Unavailable"), status=status)
+        else:
             row["owner_name"] = data.get("owner_name") or ""
             row["notes"] = data.get("notes") or ""
         blocks.append(row)
@@ -2636,6 +2651,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             legacy_training_q = {
                 "barn_id": barn_id,
                 "$or": [{"horse_id": horse_filter}, {"data.horse_id": horse_filter}],
+                "owner_visible": True,
             }
         elif role not in ("admin", "barn_manager", "trainer"):
             raise HTTPException(403, "Permission denied")
@@ -2644,6 +2660,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         shows = await db.show_entries.find(show_q, {"_id": 0}).sort("data.start_date", 1).to_list(100)
         rides = await db.ride_gps_tracks.find(ride_q, {"_id": 0}).sort("data.started_at", -1).to_list(100)
         ride_logs = await db.training.find(legacy_training_q, {"_id": 0}).sort("date", -1).to_list(100)
+        if role in ("horse_owner", "parent"):
+            # Scalar query equality also matches arrays containing True; only
+            # an explicit Boolean publication may cross the response boundary.
+            ride_logs = [owner_training_summary(row) for row in ride_logs if row.get("owner_visible") is True]
         return {"plans": plans, "shows": shows, "rides": rides, "ride_logs": ride_logs}
 
     @router.get("/owner-portal/billing")

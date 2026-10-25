@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 from bson import ObjectId
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
 os.environ.setdefault("DB_NAME", "equinesync_test")
@@ -34,7 +35,7 @@ from test_equinesync_admin_console import PLATFORM, _RichDB  # noqa: E402
 from test_refund_void_credit_authority import _admin_actions_client, _payment_row, _sub_row  # noqa: E402
 
 RAW_ORIGINAL = "2000000123456789"
-BILLING_ADMIN = {"id": "u-billing", "role": "admin", "platform_role": "billing_admin", "email": "b@x.test"}
+BILLING_ADMIN = {"id": "u-billing", "role": "admin", "platform_role": "billing_admin", "_privileged_session": proven_verdict(), "email": "b@x.test"}
 
 
 @pytest.fixture
@@ -81,7 +82,7 @@ def test_the_portal_roster_and_detail_name_the_source_and_leak_no_identifier(_qu
     db.subscriptions.rows.append(_stripe_row())
     db.barns.rows.append({"id": "acct-store", "name": "Store Barn"})
     db.barns.rows.append({"id": "barn-1", "name": "Barn One"})
-    client = _portal_client({"id": "u", "platform_role": "billing_admin"}, db)
+    client = _portal_client({"id": "u", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
 
     r = client.get("/api/admin/portal/subscriptions")
     assert r.status_code == 200, r.text
@@ -119,7 +120,7 @@ def test_the_dunning_view_and_health_counts_name_the_source(_quiet_audit):
                                   "status": "active", "plan_tier_code": "free"})
     db.barns.rows.append({"id": "barn-1", "name": "Barn One"})
     db.billing_events = type(db.subscriptions)([])  # the health card counts webhook rows too
-    client = _portal_client({"id": "u", "platform_role": "billing_admin"}, db)
+    client = _portal_client({"id": "u", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
 
     dunning = client.get("/api/admin/portal/dunning")
     assert dunning.status_code == 200, dunning.text
@@ -146,7 +147,8 @@ def test_refund_void_and_credit_refuse_a_store_bought_subscription(monkeypatch):
 
     for action, body in (("refund", {"reason": "duplicate charge"}), ("void", {"reason": "closing"}),
                          ("credit", {"amount_cents": 500, "reason": "goodwill"})):
-        r = client.post(f"/api/admin/billing/subscriptions/store_acct-store/{action}", json=body)
+        # P01-E (R-420-01): the money actions name their logical operation; the store refusal is unchanged
+        r = client.post(f"/api/admin/billing/subscriptions/store_acct-store/{action}", json={**body, "operation_id": f"op-store-{action}-0001"})
         assert r.status_code == 409, (action, r.text)
         detail = r.json()["detail"]
         assert detail["code"] == "store_managed" and detail["action"] == action
@@ -156,7 +158,7 @@ def test_refund_void_and_credit_refuse_a_store_bought_subscription(monkeypatch):
     assert not db.billing_actions.rows
 
     # An unknown id is still not found, and a Stripe row still refunds.
-    assert client.post("/api/admin/billing/subscriptions/nope/void", json={"reason": "x"}).status_code == 404
+    assert client.post("/api/admin/billing/subscriptions/nope/void", json={"reason": "x", "operation_id": "op-test-00001"}).status_code == 404
 
 
 def test_the_legacy_billing_projection_names_the_source():

@@ -1,0 +1,42 @@
+{
+  "summary": "EquineSync V5 FastAPI authentication issues JWT access tokens and stored refresh proofs, with Mongo-backed privileged sessions for platform roles; React admin pages handle server refusals and step-up. A separately authorized direct-database CLI resets MFA. This fresh source-backed per-scan model covers PR465 MFA/session/auth-reset integration, not unrelated repository subsystems. Both JWT dependencies evaluate current access epoch and privilege state (backend/core/auth.py:125-182; backend/routes/auth.py:166-205,846-855).",
+  "assets": [
+    "Platform authority separate from barn-role authority (backend/core/permissions.py:97-109).",
+    "users password/MFA/reset/epoch state; refresh hashes and provenance (backend/core/session_epochs.py:8-47; backend/auth_security.py:36-58).",
+    "privileged_sessions sid/user/factor generation, issuance epoch, activity/step-up clocks and revocation (backend/core/privileged_session.py:239-272).",
+    "platform_mfa_resets operation history and audit_log attribution (backend/scripts/reset_platform_mfa.py:73-77,184-195,274-296)."
+  ],
+  "trustBoundaries": [
+    "Browser -> session issuer: enrolled login yields epoch-bearing challenge; remembered devices ignored for platform roles; verification checks purpose/status/enrolment/epoch (backend/routes/auth.py:794-809,876-913).",
+    "Bearer -> current authority: both JWT dependencies load current user and reject epoch mismatch or non-access purpose before privileged-session evaluation (backend/core/auth.py:146-148,178-182; backend/routes/auth.py:184-205; backend/core/session_epochs.py:50-60).",
+    "Platform role -> privileged capability: sid/user binding, factor proof/generation, epoch/barrier,12h absolute/30min idle; sensitive inventory adds10min stepup (backend/core/privileged_session.py:284-331,387-425; backend/core/permissions.py:137-153).",
+    "Refresh proof -> successor: hashed proof stored in configured [DB_NAME].refresh_tokens; original sid/amr/auth_time and authenticated epoch retained, TTL defaults30days (backend/auth_security.py:18-19,36-95; backend/routes/auth.py:1066-1106).",
+    "Recovery input -> one-use proof: acknowledged conditional removal bound to factor generation and, at sign-in, epoch; restoration is a distinct downstream failure operation (backend/core/mfa.py:88-149; backend/routes/auth.py:901-930,970-982).",
+    "Password-reset proof -> atomic credential transition in configured auth_tokens/users/refresh_tokens: snapshot+majority transaction,10s max commit; unsupported/ambiguous outcome fails unconfirmed (backend/core/password_reset_sessions.py:35-94; backend/routes/auth.py:1196-1209).",
+    "Operator -> database: backend/.env/environment MONGO_URL+DB_NAME select direct client, --operator/--ticket are attribution/resume rather than authentication. Intent precedes factor-clear+epoch increment; old-row cleanup and readback precede DONE (backend/scripts/reset_platform_mfa.py:106-114,173-195,213-328,347-359).",
+    "Server -> UI: exposed refusal header parsed into enrolment/session/stepup views; AdminLayout does not replay failed action; MfaCard owns its own automatic continuation (frontend/src/lib/privilegedSession.js:5-29; frontend/src/pages/admin/AdminLayout.jsx:45-64; frontend/src/pages/admin/StepUpDialog.jsx:17-55; frontend/src/components/MfaCard.jsx:94-109).",
+    "API startup loads backend/.env then config; core.db reads configured Mongo URL/database; no asserted production credential/topology values (backend/server.py:25-35; backend/core/db.py:17-19)."
+  ],
+  "attackerCapabilities": [
+    "Unauthenticated client submits credentials/challenges/refresh/reset proofs without signing key or database authority.",
+    "Stolen valid bearer or authenticated platform session with stale stepup can call routes directly; browser controls cannot enforce backend policy.",
+    "Concurrent/delayed requests and lost storage acknowledgements are plausible. Spent recovery material must not regain authority.",
+    "A database operator already has direct data authority; CLI is not modeled as a new remote escalation. First enrolment by password holder of a never-enrolled platform account is a documented role-assignment residual risk (runbook52-54; auth.py992-1004)."
+  ],
+  "securityObjectives": [
+    "Current platform role plus current MFA-proven session; critical actions need recent same-session factor.",
+    "Refresh does not restart any privileged clock, count as activity or adopt a later epoch.",
+    "Password reset remains one atomic epoch transition with no sequential fallback; marker survives subsequent session-version increments.",
+    "Recovery code grants proof at most once; unknown write outcome is not proof of non-grant.",
+    "Factor replacement revokes old-factor sessions; operator reset fences old credentials before cleanup.",
+    "UI cancellation cannot silently dispatch a not-yet-sent factor replacement.",
+    "Technical review/tests are distinct from Founder acceptance and production authorization."
+  ],
+  "assumptions": [
+    "Independent architecture review performed with fresh context; root verified material source anchors. No tracked SECURITY.md or AGENTS.md.",
+    "No actual MONGO_URL/DB_NAME/secret values, production permissions/topology or provider delivery inspected. Only configured references described.",
+    "Runbook line23 promises unknown consumption leaves a code usable, but core/mfa.py100-119 guarantees refusal only; code may be consumed.",
+    "CLI helper lines129-146 incorrectly describes database barrier clock as same clock as application-issued sessions. Epoch is independent fence; supplemental barrier remains cross-clock (privileged_session.py206-207,246-264;auth_security.py26-27,50-51).",
+    "Source/controlled local evidence is not full-app real-Mongo execution, deployed browser evidence or Founder acceptance."
+  ]
+}

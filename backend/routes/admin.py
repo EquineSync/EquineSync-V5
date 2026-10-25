@@ -21,6 +21,8 @@ from core.config import is_production, allow_seed_route, evaluate_seed_access
 from core.permissions import require, require_capability, require_platform_role
 from core.tenancy import resolve_barn_id
 from core import audit
+from core import privileged_session
+from core.audit_route import AuditedRoute, remember_user
 
 _security = HTTPBearer(auto_error=False)
 
@@ -44,7 +46,13 @@ def build_router(*, db, get_current_user, track, run_seed) -> APIRouter:
       The launch-safe seeder clears workspace records and creates only a blank
       starter barn shell; it does not create users, horses, invoices, or care data.
     """
-    router = APIRouter(tags=["admin"])
+    # P01-E (D-08, F-06-4): 403s leave an awaited permission.denied row.
+    # The seed route resolves its optional credentials by hand (a missing or
+    # bad token must not 401 there), so it keeps the bare dependency; the
+    # remembering wrapper below takes a Request first and is for Depends().
+    _resolve_user = get_current_user
+    get_current_user = remember_user(get_current_user)
+    router = APIRouter(tags=["admin"], route_class=AuditedRoute)
 
     @router.post("/seed")
     async def seed_route(
@@ -57,7 +65,7 @@ def build_router(*, db, get_current_user, track, run_seed) -> APIRouter:
         user = None
         if creds is not None:
             try:
-                user = await get_current_user(creds)
+                user = await _resolve_user(creds, request)
                 role = user.get("role")
             except HTTPException:
                 role = None  # invalid/expired token → treat as non-admin
@@ -69,6 +77,14 @@ def build_router(*, db, get_current_user, track, run_seed) -> APIRouter:
             role=role,
             confirm_ok=confirm_ok,
         )
+        headers = None
+        if allowed and user is not None and privileged_session.holds_platform_role(user):
+            # P01-D (D-03 (4)): destructive maintenance needs the privileged
+            # session and a fresh step-up; the refusal is audited as denied below.
+            try:
+                privileged_session.enforce_step_up(user)
+            except HTTPException as exc:
+                allowed, code, detail, headers = False, exc.status_code, exc.detail, exc.headers
         await audit.record(
             action="admin.seed.attempt", request=request, user=user, actor_role=role,
             resource_type="system", resource_id="seed",
@@ -78,7 +94,7 @@ def build_router(*, db, get_current_user, track, run_seed) -> APIRouter:
                       "confirm_ok": confirm_ok, "code": code},
         )
         if not allowed:
-            raise HTTPException(status_code=code, detail=detail)
+            raise HTTPException(status_code=code, detail=detail, headers=headers)
         return await run_seed(db)
 
     @router.post("/admin/tenant-reset")
@@ -89,27 +105,31 @@ def build_router(*, db, get_current_user, track, run_seed) -> APIRouter:
         # single-tenant development tool: platform super_admin only, and never
         # in production.
         require_platform_role(user, "super_admin")
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         if is_production():
             raise HTTPException(403, "Tenant reset is disabled in production")
         if body.confirm != "RESET":
             raise HTTPException(400, "Confirmation token required (send confirm=\"RESET\")")
-        cleared: Dict[str, int] = {}
-        if body.scope == "onboarding":
-            r = await db.onboarding_progress.delete_many({})
-            cleared["onboarding_progress"] = r.deleted_count
-        elif body.scope == "all_setup_data":
-            for c in ["onboarding_progress", "barn", "locations", "feed_templates",
-                      "inventory", "recurring_schedules", "staff_invites", "invites"]:
-                r = await db[c].delete_many({})
-                cleared[c] = r.deleted_count
-        else:
+        if body.scope not in ("onboarding", "all_setup_data"):
             raise HTTPException(400, "Unknown scope")
-        await track("tenant.reset", {"scope": body.scope, "cleared": cleared}, user["id"])
-        await audit.record(
+        cleared: Dict[str, int] = {}
+        # P01-E (D-08): critical. The intent row must be acknowledged before any
+        # delete; the admin.tenant_reset row is the linked outcome.
+        async with audit.required_action(
             action="admin.tenant_reset", request=request, user=user,
-            resource_type="barn", resource_id=resolve_barn_id(user),
-            metadata={"scope": body.scope, "cleared": cleared},
-        )
-        return {"ok": True, "cleared": cleared}
+            resource_type="barn", resource_id=resolve_barn_id(user), metadata={"scope": body.scope},
+        ) as act:
+            act.external_started()
+            if body.scope == "onboarding":
+                r = await db.onboarding_progress.delete_many({})
+                cleared["onboarding_progress"] = r.deleted_count
+            else:
+                for c in ["onboarding_progress", "barn", "locations", "feed_templates",
+                          "inventory", "recurring_schedules", "staff_invites", "invites"]:
+                    r = await db[c].delete_many({})
+                    cleared[c] = r.deleted_count
+            await track("tenant.reset", {"scope": body.scope, "cleared": cleared}, user["id"])
+            act.note(scope=body.scope, cleared=cleared)
+        return {"ok": True, "cleared": cleared, **act.summary()}
 
     return router

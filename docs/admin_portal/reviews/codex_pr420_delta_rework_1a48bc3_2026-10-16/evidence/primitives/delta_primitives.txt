@@ -1,0 +1,16 @@
+context_ids_unique=true; nested_restore=true; cancellation_outcome=uncertain
+.outcome_readback={"absent": {"audit_action_id": "not-a-stored-action", "audit_outcome_recorded": false}, "extra_writes": 0, "present": {"audit_action_id": "20e8462a29c04095b0208e688c3feb2d", "audit_outcome": "success", "audit_outcome_recorded": true}, "unreadable": {"audit_action_id": "20e8462a29c04095b0208e688c3feb2d", "audit_outcome_recorded": null}}
+.alert_customer={"alert_ref": "av_3c85af41e989abc694c476f1", "count": 1, "drill_in": {"admin_ref": "cust_pending_123", "kind": "user"}, "facility_id": "b1", "facility_name": "Barn One", "key": "pending_user_approval_stale", "newest_at": "2020-01-01T00:00:00+00:00", "oldest_at": "2020-01-01T00:00:00+00:00", "severity": "warning"}; classification=unresolved; lost_audit_count=1
+.editor_routes=26; fail_closed_aliases=2; unresolved_editor=24; counts=[4, 18, 13, 77, 5]
+.
+=============================== warnings summary ===============================
+../../../../../Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12: PendingDeprecationWarning: Please use `import python_multipart` instead.
+    import multipart
+
+../../../../../tmp/equinesync-pr420-1a48bc3/source/backend/tests/test_admin_audit_durability_p01e.py:787
+  /tmp/equinesync-pr420-1a48bc3/source/backend/tests/test_admin_audit_durability_p01e.py:787: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+4 passed, 2 warnings in 0.64s

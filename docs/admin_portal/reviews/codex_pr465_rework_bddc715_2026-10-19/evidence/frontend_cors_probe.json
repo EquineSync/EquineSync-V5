@@ -1,0 +1,34 @@
+{
+  "head": "bddc7152bed8bed366f8c913bcb69f187ee8b1b2",
+  "server_cors_line": 786,
+  "settings": {
+    "allow_credentials": true,
+    "allow_origins": [
+      "https://portal.example.invalid"
+    ],
+    "allow_methods": [
+      "*"
+    ],
+    "allow_headers": [
+      "*"
+    ]
+  },
+  "actual": {
+    "status": 403,
+    "raw_header": "step_up_required",
+    "allow_origin": "https://portal.example.invalid",
+    "expose_headers": null,
+    "body": {
+      "detail": "Step-up verification required: confirm your authenticator code"
+    }
+  },
+  "positive_control": {
+    "status": 403,
+    "raw_header": "step_up_required",
+    "allow_origin": "https://portal.example.invalid",
+    "expose_headers": "X-Privileged-Session",
+    "body": {
+      "detail": "Step-up verification required: confirm your authenticator code"
+    }
+  }
+}

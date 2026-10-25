@@ -10,6 +10,7 @@ from typing import Any, Dict
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb" + "://127.0.0.1:27017/?serverSelectionTimeoutMS=3000")
 os.environ.setdefault("DB_NAME", "test_database")
@@ -199,7 +200,7 @@ def _shared_db() -> _RichDB:
     db = _RichDB()
     db.users.rows += [
         {"id": "u-owner", "role": "horse_owner", "barn_id": "primary", "email": "o@x.test"},
-        {"id": "u-super", "role": "horse_owner", "barn_id": "primary", "platform_role": "super_admin", "email": "s@x.test"},
+        {"id": "u-super", "role": "horse_owner", "barn_id": "primary", "platform_role": "super_admin", "_privileged_session": proven_verdict(), "email": "s@x.test"},
         {"id": "u-nobarn", "role": "service_provider", "barn_id": None, "email": "n@x.test"},
         {"id": "u-suspended", "role": "horse_owner", "barn_id": "primary", "account_status": "suspended"},
         {"id": "u-staff", "role": "groom", "barn_id": "primary"},

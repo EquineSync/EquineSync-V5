@@ -14,16 +14,20 @@ test_barn_invoice_payments.py so the two files describe the same surface.
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import sys
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, List
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
 os.environ.setdefault("DB_NAME", "equinesync_test")
@@ -35,8 +39,10 @@ if str(BACKEND) not in sys.path:
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from core import audit  # noqa: E402
 from core import barn_platform_fee as bf  # noqa: E402
 from core import provider_payments as pp  # noqa: E402
+from routes import admin_billing_actions  # noqa: E402
 from routes.admin_billing_actions import build_router as build_admin_router  # noqa: E402
 from test_barn_invoice_payments import (  # noqa: E402
     _Collection,
@@ -63,7 +69,7 @@ class _DB(_FakeDB):
 
 def _platform_admin(**overrides):
     row = {"id": "pa-1", "role": "admin", "barn_id": "barn-1", "email": "billing@equinesync.test",
-           "platform_role": "billing_admin"}
+           "platform_role": "billing_admin", "_privileged_session": proven_verdict()}
     row.update(overrides)
     return row
 
@@ -77,14 +83,124 @@ def _admin_client(user: Dict[str, Any], db: _DB):
     return TestClient(app)
 
 
+def _memory_audit_store(monkeypatch):
+    """Keep non-router audit writes real, but confined to this test's memory."""
+    store = SimpleNamespace(audit_log=_Collection([]))
+    monkeypatch.setattr(audit, "db", store)
+    monkeypatch.setattr(audit, "_state", deepcopy(audit._state))
+    return store
+
+
+@pytest.fixture(autouse=True)
+def _audit_store(monkeypatch):
+    return _memory_audit_store(monkeypatch)
+
+
 def _capture_audit(monkeypatch) -> List[Dict[str, Any]]:
     captured: List[Dict[str, Any]] = []
 
-    async def record(**kwargs):
-        captured.append(kwargs)
+    class RouterAudit:
+        async def record(self, **kwargs):
+            captured.append(kwargs)
 
-    monkeypatch.setattr("core.audit.record", record)
+        def __getattr__(self, name):
+            return getattr(audit, name)
+
+    monkeypatch.setattr(admin_billing_actions, "audit", RouterAudit())
     return captured
+
+
+def test_router_audit_capture_keeps_job_writes_separate(monkeypatch, _audit_store):
+    real_record = audit.record
+    captured = _capture_audit(monkeypatch)
+    db = _DB()
+    db.barns.rows.append(_onboarded_barn())
+    client = _admin_client(_platform_admin(), db)
+
+    async def completed_job():
+        return {"stats": {"synthetic": 1}}
+
+    for body, count in [
+        ({"mode": "override", "bps": 50, "cap_cents": 1000, "reason": "test"}, 1),
+        ({"mode": "override", "bps": 50, "cap_cents": 1000, "reason": "retry"}, 1),
+        ({"mode": "waived", "reason": "test"}, 2),
+        ({"mode": "default", "reason": "test"}, 3),
+    ]:
+        response = client.put("/api/admin/billing/barns/barn-1/platform-fee", json=body)
+        assert response.status_code == 200, response.text
+        assert len(captured) == count
+        assert asyncio.run(audit.job_pass("synthetic_isolation", completed_job())) == {"stats": {"synthetic": 1}}
+        assert len(captured) == count
+
+    assert [row["action"] for row in captured] == ["admin.billing.barn_platform_fee.assign"] * 3
+    assert [row["metadata"]["new_mode"] for row in captured] == ["override", "waived", "default"]
+    assert [row["action"] for row in _audit_store.audit_log.rows] == ["job.synthetic_isolation"] * 4
+    assert audit.record is real_record
+    for name in ("job_pass", "health", "record_required", "required_action", "outcome_status", "ActionHandle"):
+        assert getattr(admin_billing_actions.audit, name) is getattr(audit, name)
+    # Unexpected router actions must remain visible; no action-prefix filter.
+    asyncio.run(admin_billing_actions.audit.record(action="unexpected.router.action"))
+    assert captured[-1] == {"action": "unexpected.router.action"}
+
+
+def test_router_capture_and_memory_store_restore_on_error(monkeypatch):
+    previous_proxy, previous_db, previous_state = admin_billing_actions.audit, audit.db, audit._state
+    real_record = audit.record
+    with pytest.raises(RuntimeError, match="synthetic teardown"):
+        with monkeypatch.context() as scoped:
+            store = _memory_audit_store(scoped)
+            captured = _capture_audit(scoped)
+            asyncio.run(audit.record(action="synthetic.global"))
+            asyncio.run(admin_billing_actions.audit.record(action="synthetic.router"))
+            assert [row["action"] for row in store.audit_log.rows] == ["synthetic.global"]
+            assert captured == [{"action": "synthetic.router"}]
+            raise RuntimeError("synthetic teardown")
+    assert admin_billing_actions.audit is previous_proxy
+    assert audit.db is previous_db
+    assert audit._state is previous_state
+    assert audit.record is real_record
+
+
+@pytest.mark.parametrize("fault", ["missing", "duplicate", "unexpected"])
+def test_original_router_assertions_reject_audit_faults(monkeypatch, fault):
+    real_capture = _capture_audit
+
+    def faulty_capture(patch):
+        captured = real_capture(patch)
+        real_record = admin_billing_actions.audit.record
+
+        async def faulty_record(**kwargs):
+            if fault == "missing":
+                return
+            await real_record(**kwargs)
+            if fault == "duplicate":
+                await real_record(**kwargs)
+            else:
+                await real_record(action="unexpected.router.action")
+
+        patch.setattr(admin_billing_actions.audit, "record", faulty_record)
+        return captured
+
+    monkeypatch.setattr(sys.modules[__name__], "_capture_audit", faulty_capture)
+    with pytest.raises(AssertionError):
+        test_admin_fee_changes_are_audited(monkeypatch)
+
+
+def test_refund_audit_uses_memory_without_entering_router_capture(monkeypatch, _audit_store):
+    real_record = audit.record
+    real_capture = _capture_audit
+    captures = []
+
+    def capture(patch):
+        rows = real_capture(patch)
+        captures.append(rows)
+        return rows
+
+    monkeypatch.setattr(sys.modules[__name__], "_capture_audit", capture)
+    test_test_mode_collection_and_refund_land_in_the_test_bucket_end_to_end(monkeypatch)
+    assert [row["action"] for row in _audit_store.audit_log.rows] == ["invoice.checkout_created", "invoice.refunded"]
+    assert captures == [[]]
+    assert audit.record is real_record
 
 
 def _iso(dt: datetime) -> str:

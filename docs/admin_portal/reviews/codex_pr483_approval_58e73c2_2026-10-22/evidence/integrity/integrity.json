@@ -1,0 +1,162 @@
+{
+  "head": "58e73c2f447bdbd9ed3e58269ffcec0c2d74b72e",
+  "parent": "20694cc666d688a18b74f831e23b05bcd94884c3",
+  "tree": "07f29e215e6e0fe765d81be5ec375f57b4b02489",
+  "tracked_source_clean": true,
+  "changed_files": 23,
+  "authored_files": [
+    "backend/tests/test_permission_matrix_records.py",
+    "docs/admin_portal/APG-00_FIXTURES.md",
+    "docs/admin_portal/APG-01_PERMISSION_MATRIX_D02_D05.csv",
+    "docs/admin_portal/APG-01_PERMISSION_MATRIX_D02_D05.md",
+    "docs/admin_portal/APG_BACKLOG.csv",
+    "docs/admin_portal/HANDOFF.md"
+  ],
+  "runtime_changes": [],
+  "test_addition": [
+    "backend/tests/test_permission_matrix_records.py"
+  ],
+  "accepted_decisions_and_D08a_table_unchanged": true,
+  "unchanged_scope": [
+    "docs/admin_portal/APG_DECISION_LOG.md",
+    "docs/admin_portal/APG_GATE_REGISTER.csv",
+    "docs/admin_portal/APG-00_ROUTE_ROLE_ACTION_MATRIX.csv",
+    "docs/admin_portal/decisions"
+  ],
+  "all_prior_review_archives_unchanged": true,
+  "authored_whitespace_exit": 0,
+  "stored_pack": {
+    "members": 17,
+    "checksums_verified": 16,
+    "manifest": [
+      {
+        "file": "CLAUDE_FOLLOWUP.md",
+        "sha256": "d83c12196de6f09373eba1217043aad0acf88923d3a010c6027814245c8e6790"
+      },
+      {
+        "file": "README.md",
+        "sha256": "129829a71cfffe2816244667ae19bfb9114ba6468581239da4370a9578fc9709"
+      },
+      {
+        "file": "REVIEW.md",
+        "sha256": "a653ce7e1bd8b9ab0e95a3fd9dbf718fbc231839e279e4a720feeee86f522cb3"
+      },
+      {
+        "file": "evidence/identity/final_identity_ci.json",
+        "sha256": "ff6ba6aa7f17863388add7d13c56c1058fae2d0a86f70298eb2a799dd9be7e9f"
+      },
+      {
+        "file": "evidence/integrity/INTEGRITY_REVIEW.md",
+        "sha256": "b3382e39e4634defdf84622e0858d174aaf0199b67a27d8f7bc67e4eb3bcac39"
+      },
+      {
+        "file": "evidence/integrity/authored.diff",
+        "sha256": "dcc030e132ffa85cb7058415ccab1feeb56d753de8d85a69921123a21c59adad"
+      },
+      {
+        "file": "evidence/integrity/guards.txt",
+        "sha256": "22abd82a3f05c9a0efa98a488284ad69b57522badfe1650694be2190f5a6cc17"
+      },
+      {
+        "file": "evidence/integrity/integrity.json",
+        "sha256": "3cb5e9d1a1199125e49a328f0d941e0ba13fa549485add337b6f98cf369f05bd"
+      },
+      {
+        "file": "evidence/integrity/run_isolated_pytest.py",
+        "sha256": "3d73677851f159ef342135618236aca0b73e847430f4721a6705eaf4d579e7dd"
+      },
+      {
+        "file": "evidence/integrity/verify_integrity.py",
+        "sha256": "cf52b71d0080b15df4a73454cc9aa2fe6c4718d90337fab680f0eb57d651f430"
+      },
+      {
+        "file": "evidence/inventory/REVIEW.md",
+        "sha256": "0063ef5f82350696e89856fd76a68efd3c2f0cc88e36bc680e0a97d4225a0a95"
+      },
+      {
+        "file": "evidence/inventory/check_inventory.py",
+        "sha256": "9fae88453527e7df44bcd4d113518450e48abfc4dd55a4e0631db1b816391289"
+      },
+      {
+        "file": "evidence/inventory/inventory_results.json",
+        "sha256": "1d1f52ef17f8d8e4086a8c9b0f2973999dd1b91b0683d23d31b2247a770c9a2c"
+      },
+      {
+        "file": "evidence/policy/REVIEW_POLICY.md",
+        "sha256": "f04bed7e51437f21d41b7853beff9a6af2009296e782241bd9cc764173931f4c"
+      },
+      {
+        "file": "evidence/policy/policy_source_excerpts.json",
+        "sha256": "d658ab426a4f93f0deff592aaeb1a4b767508023c2ed83a807b8e94c73be82ef"
+      },
+      {
+        "file": "evidence/policy/selected_matrix_rows.json",
+        "sha256": "23a08b8bcdc4129c35f41ed3cfcccf90ad5ce24aa4f7e8f3eb113d541588411d"
+      }
+    ],
+    "resident_file_bytes_match": {
+      "CLAUDE_FOLLOWUP.md": true,
+      "README.md": true,
+      "REVIEW.md": true,
+      "SHA256SUMS": true,
+      "evidence/identity/final_identity_ci.json": true,
+      "evidence/integrity/INTEGRITY_REVIEW.md": true,
+      "evidence/integrity/authored.diff": true,
+      "evidence/integrity/guards.txt": true,
+      "evidence/integrity/integrity.json": true,
+      "evidence/integrity/run_isolated_pytest.py": true,
+      "evidence/integrity/verify_integrity.py": true,
+      "evidence/inventory/REVIEW.md": true,
+      "evidence/inventory/check_inventory.py": true,
+      "evidence/inventory/inventory_results.json": true,
+      "evidence/policy/REVIEW_POLICY.md": true,
+      "evidence/policy/policy_source_excerpts.json": true,
+      "evidence/policy/selected_matrix_rows.json": true
+    }
+  },
+  "matrix": {
+    "rows": 136,
+    "columns": 16,
+    "unique_method_path": 136,
+    "format": {
+      "utf8_bom": false,
+      "crlf_count": 0,
+      "lf_count": 137
+    }
+  },
+  "backlog": {
+    "rows": 54,
+    "columns": 27,
+    "unique_ids": 54,
+    "delta": {
+      "ADM-005": {
+        "status": {
+          "old": "In progress; P01-E (part 1) accepted 19 Oct 2026 (D-22). In progress: P01-E built 15 Oct 2026 under D-08 (accepted with amendments 15 Oct; row in records PR #419): core/audit.py gains a fail-closed tier (record_required; required_action with an intent row before the action and a linked outcome row sharing one action_id, external_started marking the side-effect moment so a later exception is 'uncertain'; a lost outcome row is reported on the response as audit_outcome_recorded false, never read as 'nothing happened'); process-local audit health on /admin/portal/health and an audit-degraded banner with the failure count in the admin shell; core/audit_route.py records every per-surface 403 as an awaited permission.denied row (F-06-4); core/audit_policy.py names every route on the admin-portal router (the 26 #406 editor adapters included) and every /api/admin route on the five other wired routers as fail-closed read (4 Assist reads), fail-closed action (18: money, messaging, critical incl. the F-06-1 dunning tick and email pass, the two editor aliases of suspend / disable, and operation reconcile), routine read (13, each checked against its payload; alerts moved out because it names customers) or unresolved (77 at build time, behaviour unchanged, each then awaiting a Founder classification [historical: classes approved 18 Oct 2026 under D-08a; the runtime UNRESOLVED set stays unchanged until P01-E2 implements them]), plus 5 routes on routers P01-E does not wire; a test refuses any unclassified privileged route. Codex REWORK R-420-01..05 + N-420-01 applied 16 Oct: the five money actions carry a caller-chosen operation_id (core/operations.py: one row per operation, Stripe idempotency key and marker, a lost reply is a 502 uncertain receipt, a retry is refused until reconciled, reconcile finds the effect by marker or completes from the stored reference, a succeeded operation replays its receipt). Codex delta REWORK R-420-D01..D06 applied 16 Oct: the claim is an acknowledged compare-and-set with an attempt history and durable context / pinned provider request before any effect; reconciliation yields succeeded / in_flight / provider_failed / not_effected / insufficient_evidence from paged, status-aware provider evidence and never treats absence of evidence as absence of effect; local completion is idempotent by per-operation markers with $inc and the ledger is found by operation id; the operation is resolved before mutable balance checks and no-ops keep their identity; an unknown audit verification is shown as unknown; a local write is inside the effect boundary (suspend, disable, provider void, legal holds); the editor adapters carry audit_action_id / audit_outcome / audit_outcome_recorded through the acknowledgement, receipt and proof readback and the hook shows the gap; the banner describes a process-local observation with unknown and stale states. F-P01E-1: the credit route called a Stripe method that does not exist on stripe-python 15; fixed. Codex delta-2 REWORK R-420-D01..D04 (narrowed), D07..D09 applied 16 Oct: every claim is a compare-and-set on a lease version minting an owner token and every later ownership-sensitive write is fenced by it; a stored or direct provider result is judged by target, amount and status (pending \u2192 uncertain 202, failed \u2192 provider_failed 409, mismatch or missing field \u2192 uncertain 502, nothing applied); the binding is pinned once and a retry that no longer fits it is refused; the derived status is written by a checked retry against the total it was derived from; receipts are JSON-safe with deterministic ledger ids; the reconciliation's audit identity is taken after its audit context and persisted. Codex delta-3 REWORK R-420-D03/D08/D10 applied 16 Oct: the credit request is built from the pinned binding including currency and evidence is checked for it; each attempt and each reconciliation declares its exact audit action id on the operation row before any effect or evidence read, claims move the previous summary to history, saves and GET repairs are fenced on that identity and the lease version, no recovery by a broader match; the branding exception is anchored to a whole machine key. Codex delta-4 REWORK R-420-D08 (narrowed) applied 17 Oct: a GET never persists an absent outcome row as a confirmed loss; only a found row settles the verification, only the action's own handle asserts a loss. Codex delta-5 REWORK R-420-D11 applied 17 Oct: the editor receipt path follows the same rule (proof read-back and refresh settle only on a found row; a command carries its verified status onto a receipt a concurrent read completed). The automatic dunning tick and email pass leave job rows. Codex technically APPROVED 3b2ff03 on 17 Oct; rebased onto main after #419 (squashed; HANDOFF and this row reconciled) and returned for final-head review (PACKET_P01-E_ADM-005.md). Not an outbox; the passes have no operation identity; health is per process; the unresolved list and F-06-5 reads stay as named P01-E merged to main 19 Oct 2026 as d77dac9 (Codex APPROVED 8cb55cd, 18 Oct; tree identical). D-08a (18 Oct 2026): the 77 unresolved routes have Founder-approved audit classes (3 routine reads, 45 fail-closed reads, 29 fail-closed actions; decisions/founder_decisions_2026-10-18/); implementation and failure-path evidence = packet P01-E2 (ADM-005 part 2), not started, positioned after P01-D; the five outside-router routes are tracked here with ownership roles identified (18 Oct) and, since 19 Oct 2026 (D-08b), scoped packets assigned: P01-E3 provider-invoices run, P01-E4 Pulse visibility policy, P01-E5 trainer-package resync, P01-E6 guardian restriction create + withdraw under D-08b (PACKET_P01-E3..E6_ADM-005-outside.md; gate APG-01; prerequisites per packet; none started); the 77 routes' permission notes are reconciled into the D-02 / D-05 matrix as a reviewed records step that is P01-E2's entry requirement (before P01-E2 starts), while runtime enforcement of the matrix is P01-H's; that records step was produced 22 Oct 2026 (APG-01_PERMISSION_MATRIX_D02_D05.csv, 136 rows, with its .md; F-PM-1 asks P01-E2 to classify the three notification entry points R-465-M01 put on the step-up inventory) and awaits Codex review. Classification acceptance does not complete ADM-005.",
+          "new": "In progress; P01-E (part 1) accepted 19 Oct 2026 (D-22). In progress: P01-E built 15 Oct 2026 under D-08 (accepted with amendments 15 Oct; row in records PR #419): core/audit.py gains a fail-closed tier (record_required; required_action with an intent row before the action and a linked outcome row sharing one action_id, external_started marking the side-effect moment so a later exception is 'uncertain'; a lost outcome row is reported on the response as audit_outcome_recorded false, never read as 'nothing happened'); process-local audit health on /admin/portal/health and an audit-degraded banner with the failure count in the admin shell; core/audit_route.py records every per-surface 403 as an awaited permission.denied row (F-06-4); core/audit_policy.py names every route on the admin-portal router (the 26 #406 editor adapters included) and every /api/admin route on the five other wired routers as fail-closed read (4 Assist reads), fail-closed action (18: money, messaging, critical incl. the F-06-1 dunning tick and email pass, the two editor aliases of suspend / disable, and operation reconcile), routine read (13, each checked against its payload; alerts moved out because it names customers) or unresolved (77 at build time, behaviour unchanged, each then awaiting a Founder classification [historical: classes approved 18 Oct 2026 under D-08a; the runtime UNRESOLVED set stays unchanged until P01-E2 implements them]), plus 5 routes on routers P01-E does not wire; a test refuses any unclassified privileged route. Codex REWORK R-420-01..05 + N-420-01 applied 16 Oct: the five money actions carry a caller-chosen operation_id (core/operations.py: one row per operation, Stripe idempotency key and marker, a lost reply is a 502 uncertain receipt, a retry is refused until reconciled, reconcile finds the effect by marker or completes from the stored reference, a succeeded operation replays its receipt). Codex delta REWORK R-420-D01..D06 applied 16 Oct: the claim is an acknowledged compare-and-set with an attempt history and durable context / pinned provider request before any effect; reconciliation yields succeeded / in_flight / provider_failed / not_effected / insufficient_evidence from paged, status-aware provider evidence and never treats absence of evidence as absence of effect; local completion is idempotent by per-operation markers with $inc and the ledger is found by operation id; the operation is resolved before mutable balance checks and no-ops keep their identity; an unknown audit verification is shown as unknown; a local write is inside the effect boundary (suspend, disable, provider void, legal holds); the editor adapters carry audit_action_id / audit_outcome / audit_outcome_recorded through the acknowledgement, receipt and proof readback and the hook shows the gap; the banner describes a process-local observation with unknown and stale states. F-P01E-1: the credit route called a Stripe method that does not exist on stripe-python 15; fixed. Codex delta-2 REWORK R-420-D01..D04 (narrowed), D07..D09 applied 16 Oct: every claim is a compare-and-set on a lease version minting an owner token and every later ownership-sensitive write is fenced by it; a stored or direct provider result is judged by target, amount and status (pending \u2192 uncertain 202, failed \u2192 provider_failed 409, mismatch or missing field \u2192 uncertain 502, nothing applied); the binding is pinned once and a retry that no longer fits it is refused; the derived status is written by a checked retry against the total it was derived from; receipts are JSON-safe with deterministic ledger ids; the reconciliation's audit identity is taken after its audit context and persisted. Codex delta-3 REWORK R-420-D03/D08/D10 applied 16 Oct: the credit request is built from the pinned binding including currency and evidence is checked for it; each attempt and each reconciliation declares its exact audit action id on the operation row before any effect or evidence read, claims move the previous summary to history, saves and GET repairs are fenced on that identity and the lease version, no recovery by a broader match; the branding exception is anchored to a whole machine key. Codex delta-4 REWORK R-420-D08 (narrowed) applied 17 Oct: a GET never persists an absent outcome row as a confirmed loss; only a found row settles the verification, only the action's own handle asserts a loss. Codex delta-5 REWORK R-420-D11 applied 17 Oct: the editor receipt path follows the same rule (proof read-back and refresh settle only on a found row; a command carries its verified status onto a receipt a concurrent read completed). The automatic dunning tick and email pass leave job rows. Codex technically APPROVED 3b2ff03 on 17 Oct; rebased onto main after #419 (squashed; HANDOFF and this row reconciled) and returned for final-head review (PACKET_P01-E_ADM-005.md). Not an outbox; the passes have no operation identity; health is per process; the unresolved list and F-06-5 reads stay as named P01-E merged to main 19 Oct 2026 as d77dac9 (Codex APPROVED 8cb55cd, 18 Oct; tree identical). D-08a (18 Oct 2026): the 77 unresolved routes have Founder-approved audit classes (3 routine reads, 45 fail-closed reads, 29 fail-closed actions; decisions/founder_decisions_2026-10-18/); implementation and failure-path evidence = packet P01-E2 (ADM-005 part 2), not started, positioned after P01-D; the five outside-router routes are tracked here with ownership roles identified (18 Oct) and, since 19 Oct 2026 (D-08b), scoped packets assigned: P01-E3 provider-invoices run, P01-E4 Pulse visibility policy, P01-E5 trainer-package resync, P01-E6 guardian restriction create + withdraw under D-08b (PACKET_P01-E3..E6_ADM-005-outside.md; gate APG-01; prerequisites per packet; none started); the 77 routes' permission notes are reconciled into the D-02 / D-05 matrix as a reviewed records step that is P01-E2's entry requirement (before P01-E2 starts), while runtime enforcement of the matrix is P01-H's; that records step was produced 22 Oct 2026 (APG-01_PERMISSION_MATRIX_D02_D05.csv, 136 rows, with its .md; F-PM-1 asks P01-E2 to classify the three notification entry points R-465-M01 put on the step-up inventory; F-PM-4 lists sixteen platform-gated routes outside the P01-E audit wiring as an unresolved record; Codex R-483-01..04 applied 22 Oct) and awaits Codex delta review. Classification acceptance does not complete ADM-005."
+        }
+      },
+      "ADM-006": {
+        "status": {
+          "old": "Complete: APG-00 PASSED 2026-10-13 D-02 accepted with limits 18 Oct 2026: server-side enforcement of the capability map on every privileged endpoint, removal of the barn-role double gate, financial roles limited to super-admin and billing-admin (billing-admin at zero under D-04), critical actions super-admin-only under D-05, no ops_admin \u2014 to be implemented as packet P01-H (runtime enforcement), positioned after P01-D and P01-E2 in the build order; the matrix design / reconciliation of the 77 routes' permission notes is a reviewed records step before P01-E2, produced 22 Oct 2026 as APG-01_PERMISSION_MATRIX_D02_D05.csv / .md (the P01-H change list: 56 rows change their gate; F-PM-2 alias / adapter agreement; F-PM-3 BA zero-limit placement), awaiting Codex review; recording the decision is not enforcement.",
+          "new": "Complete: APG-00 PASSED 2026-10-13 D-02 accepted with limits 18 Oct 2026: server-side enforcement of the capability map on every privileged endpoint, removal of the barn-role double gate, financial roles limited to super-admin and billing-admin (billing-admin at zero under D-04), critical actions super-admin-only under D-05, no ops_admin \u2014 to be implemented as packet P01-H (runtime enforcement), positioned after P01-D and P01-E2 in the build order; the matrix design / reconciliation of the 77 routes' permission notes is a reviewed records step before P01-E2, produced 22 Oct 2026 as APG-01_PERMISSION_MATRIX_D02_D05.csv / .md (the P01-H change list: 61 rows change their gate after Codex R-483-01..04: financial repair Founder-only under D-04, legal-hold placement SA-only under D-05, the outside-router rows per D-08b, inventory gaps labelled F-PM-4; F-PM-2 alias / adapter agreement; F-PM-3 no execution window for non-Founder roles), awaiting Codex delta review; recording the decision is not enforcement."
+        }
+      }
+    },
+    "format": {
+      "utf8_bom": true,
+      "crlf_count": 55,
+      "lf_count": 55
+    }
+  },
+  "gate_register": {
+    "rows": 10,
+    "columns": 26,
+    "unique_ids": 10,
+    "membership_valid": true,
+    "format": {
+      "utf8_bom": true,
+      "crlf_count": 11,
+      "lf_count": 11
+    }
+  }
+}

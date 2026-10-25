@@ -15,6 +15,8 @@ mirroring the pattern established by test_stripe_test_mode_activation_proof.py.
 """
 from __future__ import annotations
 
+import pytest
+
 import os
 import sys
 from pathlib import Path
@@ -22,6 +24,7 @@ from typing import Any, Dict, List
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
 os.environ.setdefault("DB_NAME", "equinesync_test")
@@ -135,6 +138,7 @@ class _FakeDB:
         self.subscriptions = _Collection([])
         self.payments = _Collection([])
         self.billing_actions = _Collection([])
+        self.admin_operations = _Collection([])   # P01-E (R-420-01): the money operations' identity rows
         self.invoices = _Collection([])
         self.invoice_financial_commands = _Collection([])
         self.barn_privilege_grants = _Collection([])
@@ -156,21 +160,25 @@ class _FakeStripeClient:
         self.v1 = self
         self.refunds = type("Refunds", (), {"create": self._refund_create})()
         self.subscriptions = type("Subs", (), {"cancel": self._sub_cancel})()
+        # stripe-python 15 exposes balance transactions as a sub-service (F-P01E-1)
         self.customers = type("Customers", (), {
-            "create_balance_transaction": self._balance_txn,
+            "balance_transactions": type("BalanceTransactions", (), {"create": self._balance_txn})(),
         })()
 
-    def _refund_create(self, params):
-        self.calls.append({"kind": "refund", "params": params})
-        return _FakeStripeObj({"id": "re_test_1", "amount": params.get("amount")})
+    def _refund_create(self, params, options=None):
+        self.calls.append({"kind": "refund", "params": params, "options": options})
+        # a Stripe refund object always carries a status; the route judges it (R-420-D02)
+        return _FakeStripeObj({"id": "re_test_1", "amount": params.get("amount"), "status": "succeeded",
+                               "payment_intent": params.get("payment_intent")})
 
-    def _sub_cancel(self, subscription_id, params=None):
-        self.calls.append({"kind": "cancel", "id": subscription_id, "params": params})
+    def _sub_cancel(self, subscription_id, params=None, options=None):
+        self.calls.append({"kind": "cancel", "id": subscription_id, "params": params, "options": options})
         return _FakeStripeObj({"id": subscription_id, "status": "canceled"})
 
-    def _balance_txn(self, customer_id, params=None):
-        self.calls.append({"kind": "balance_txn", "customer_id": customer_id, "params": params})
-        return _FakeStripeObj({"id": "cbtxn_test_1", "amount": params.get("amount")})
+    def _balance_txn(self, customer_id, params=None, options=None):
+        self.calls.append({"kind": "balance_txn", "customer_id": customer_id, "params": params, "options": options})
+        return _FakeStripeObj({"id": "cbtxn_test_1", "amount": params.get("amount"), "customer": customer_id,
+                               "currency": params.get("currency")})
 
 
 def _admin_actions_client(user: Dict[str, Any], db: _FakeDB | None = None):
@@ -218,15 +226,15 @@ def test_refund_requires_platform_billing_authority(monkeypatch):
     db.payments.rows.append(_payment_row())
     client, _ = _admin_actions_client({"id": "u1", "role": "admin"}, db)
 
-    r = client.post("/api/admin/billing/subscriptions/sub_proof_1/refund", json={"reason": "duplicate charge"})
+    r = client.post("/api/admin/billing/subscriptions/sub_proof_1/refund", json={"reason": "duplicate charge", "operation_id": "op-test-00001"})
     assert r.status_code == 403, r.text
     assert "Platform billing authority required" in r.json()["detail"]
 
 
 def test_refund_404_for_unknown_subscription(monkeypatch):
     monkeypatch.delenv("STRIPE_API_KEY", raising=False)
-    client, _ = _admin_actions_client({"id": "u1", "platform_role": "billing_admin"})
-    r = client.post("/api/admin/billing/subscriptions/sub_missing/refund", json={"reason": "n/a"})
+    client, _ = _admin_actions_client({"id": "u1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()})
+    r = client.post("/api/admin/billing/subscriptions/sub_missing/refund", json={"reason": "n/a", "operation_id": "op-test-00002"})
     assert r.status_code == 404
 
 
@@ -234,8 +242,8 @@ def test_refund_409_without_a_successful_payment(monkeypatch):
     monkeypatch.delenv("STRIPE_API_KEY", raising=False)
     db = _FakeDB()
     db.subscriptions.rows.append(_sub_row())
-    client, _ = _admin_actions_client({"id": "u1", "platform_role": "billing_admin"}, db)
-    r = client.post("/api/admin/billing/subscriptions/sub_proof_1/refund", json={"reason": "n/a"})
+    client, _ = _admin_actions_client({"id": "u1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
+    r = client.post("/api/admin/billing/subscriptions/sub_proof_1/refund", json={"reason": "n/a", "operation_id": "op-test-00003"})
     assert r.status_code == 409
     assert "No successful payment" in r.json()["detail"]
 
@@ -250,9 +258,9 @@ def test_full_refund_test_key_succeeds_and_updates_ledger(monkeypatch):
     db = _FakeDB()
     db.subscriptions.rows.append(_sub_row())
     db.payments.rows.append(_payment_row())
-    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin"}, db)
+    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
 
-    r = client.post("/api/admin/billing/subscriptions/sub_proof_1/refund", json={"reason": "goodwill refund"})
+    r = client.post("/api/admin/billing/subscriptions/sub_proof_1/refund", json={"reason": "goodwill refund", "operation_id": "op-test-00004"})
 
     assert r.status_code == 200, r.text
     body = r.json()
@@ -278,16 +286,16 @@ def test_partial_refund_then_overrefund_is_rejected(monkeypatch):
     db = _FakeDB()
     db.subscriptions.rows.append(_sub_row())
     db.payments.rows.append(_payment_row(amount_cents=10000))
-    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin"}, db)
+    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
 
     first = client.post("/api/admin/billing/subscriptions/sub_proof_1/refund",
-                        json={"amount_cents": 4000, "reason": "partial"})
+                        json={"amount_cents": 4000, "reason": "partial", "operation_id": "op-test-00005"})
     assert first.status_code == 200, first.text
     assert db.payments.rows[0]["refunded_amount_cents"] == 4000
     assert db.payments.rows[0]["status"] == "succeeded"  # not fully refunded yet
 
     over = client.post("/api/admin/billing/subscriptions/sub_proof_1/refund",
-                       json={"amount_cents": 7000, "reason": "too much"})
+                       json={"amount_cents": 7000, "reason": "too much", "operation_id": "op-test-00006"})
     assert over.status_code == 422
     assert "remaining refundable balance" in over.json()["detail"]
 
@@ -303,9 +311,9 @@ def test_live_refund_is_blocked_by_default(monkeypatch):
     db = _FakeDB()
     db.subscriptions.rows.append(_sub_row())
     db.payments.rows.append(_payment_row())
-    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin"}, db)
+    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
 
-    r = client.post("/api/admin/billing/subscriptions/sub_proof_1/refund", json={"reason": "n/a"})
+    r = client.post("/api/admin/billing/subscriptions/sub_proof_1/refund", json={"reason": "n/a", "operation_id": "op-test-00007"})
     assert r.status_code == 503, r.text
     assert "founder readiness approval" in r.json()["detail"]
     assert calls == []
@@ -315,11 +323,13 @@ def test_void_is_idempotent_when_already_canceled(monkeypatch):
     monkeypatch.delenv("STRIPE_API_KEY", raising=False)
     db = _FakeDB()
     db.subscriptions.rows.append(_sub_row(status="canceled"))
-    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin"}, db)
+    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
 
-    r = client.post("/api/admin/billing/subscriptions/sub_proof_1/void", json={"reason": "test"})
+    r = client.post("/api/admin/billing/subscriptions/sub_proof_1/void", json={"reason": "test", "operation_id": "op-test-00008"})
     assert r.status_code == 200, r.text
-    assert r.json() == {"ok": True, "noop": True, "status": "canceled"}
+    body = r.json()
+    assert {k: body[k] for k in ("ok", "noop", "status")} == {"ok": True, "noop": True, "status": "canceled"}
+    assert body["operation_id"]  # P01-E (R-420-D05): a no-op keeps its operation identity and replays
 
 
 def test_void_test_key_cancels_and_logs(monkeypatch):
@@ -331,9 +341,9 @@ def test_void_test_key_cancels_and_logs(monkeypatch):
     )
     db = _FakeDB()
     db.subscriptions.rows.append(_sub_row())
-    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "super_admin"}, db)
+    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "super_admin", "_privileged_session": proven_verdict()}, db)
 
-    r = client.post("/api/admin/billing/subscriptions/sub_proof_1/void", json={"reason": "TOS violation"})
+    r = client.post("/api/admin/billing/subscriptions/sub_proof_1/void", json={"reason": "TOS violation", "operation_id": "op-test-00009"})
     assert r.status_code == 200, r.text
     assert [c["kind"] for c in calls] == ["cancel"]
     assert db.subscriptions.rows[0]["status"] == "canceled"
@@ -351,9 +361,9 @@ def test_live_void_requires_founder_readiness(monkeypatch):
     )
     db = _FakeDB()
     db.subscriptions.rows.append(_sub_row())
-    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "platform_admin"}, db)
+    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "platform_admin", "_privileged_session": proven_verdict()}, db)
 
-    r = client.post("/api/admin/billing/subscriptions/sub_proof_1/void", json={"reason": "n/a"})
+    r = client.post("/api/admin/billing/subscriptions/sub_proof_1/void", json={"reason": "n/a", "operation_id": "op-test-00010"})
     assert r.status_code == 503, r.text
     assert calls == []
 
@@ -362,10 +372,10 @@ def test_credit_requires_stripe_customer(monkeypatch):
     monkeypatch.delenv("STRIPE_API_KEY", raising=False)
     db = _FakeDB()
     db.subscriptions.rows.append(_sub_row(stripe_customer_id=None))
-    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin"}, db)
+    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
 
     r = client.post("/api/admin/billing/subscriptions/sub_proof_1/credit",
-                    json={"amount_cents": 500, "reason": "service outage"})
+                    json={"amount_cents": 500, "reason": "service outage", "operation_id": "op-test-00011"})
     assert r.status_code == 409
 
 
@@ -378,10 +388,10 @@ def test_credit_test_key_sends_negative_balance_amount(monkeypatch):
     )
     db = _FakeDB()
     db.subscriptions.rows.append(_sub_row())
-    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin"}, db)
+    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
 
     r = client.post("/api/admin/billing/subscriptions/sub_proof_1/credit",
-                    json={"amount_cents": 1500, "reason": "service outage credit"})
+                    json={"amount_cents": 1500, "reason": "service outage credit", "operation_id": "op-test-00012"})
     assert r.status_code == 200, r.text
     assert calls[0]["kind"] == "balance_txn"
     assert calls[0]["customer_id"] == "cus_proof_1"
@@ -395,7 +405,7 @@ def test_support_admin_and_read_only_auditor_cannot_move_money(monkeypatch):
     db.subscriptions.rows.append(_sub_row())
     for platform_role in ("support_admin", "read_only_auditor"):
         client, _ = _admin_actions_client({"id": "u", "platform_role": platform_role}, db)
-        r = client.post("/api/admin/billing/subscriptions/sub_proof_1/void", json={"reason": "n/a"})
+        r = client.post("/api/admin/billing/subscriptions/sub_proof_1/void", json={"reason": "n/a", "operation_id": "op-test-00013"})
         assert r.status_code == 403, (platform_role, r.text)
 
 
@@ -442,7 +452,7 @@ def test_barn_tier_void_requires_financial_role():
     db = _FakeDB()
     db.invoices.rows.append(_invoice_row(status="open"))
     client, _ = _billing_client({"id": "u", "role": "horse_owner", "barn_id": "barn-1"}, db)
-    r = client.post("/api/invoices/inv-1/void", json={"reason": "test"})
+    r = client.post("/api/invoices/inv-1/void", json={"reason": "test", "operation_id": "op-test-00014"})
     assert r.status_code == 403
 
 
@@ -459,15 +469,15 @@ def test_a_trainer_without_the_facilitys_grant_cannot_void_refund_or_credit():
     db.invoices.rows.append(_invoice_row(status="open"))
     trainer = _owner(role="trainer")
     client, _ = _billing_client(trainer, db)
-    assert client.post("/api/invoices/inv-1/void", json={"reason": "x"}).status_code == 403
-    assert client.post("/api/invoices/inv-1/refund", json={"amount": 1, "reason": "x"}).status_code == 403
-    assert client.post("/api/invoices/inv-1/credit", json={"amount": 1, "reason": "x"}).status_code == 403
+    assert client.post("/api/invoices/inv-1/void", json={"reason": "x", "operation_id": "op-test-00015"}).status_code == 403
+    assert client.post("/api/invoices/inv-1/refund", json={"amount": 1, "reason": "x", "operation_id": "op-test-00016"}).status_code == 403
+    assert client.post("/api/invoices/inv-1/credit", json={"amount": 1, "reason": "x", "operation_id": "op-test-00017"}).status_code == 403
     assert db.invoices.rows[0]["status"] == "open"
     _grant_invoice_authority(db, trainer)
     db.barn_privilege_grants.rows[0]["status"] = "revoked"
-    assert client.post("/api/invoices/inv-1/void", json={"reason": "x"}).status_code == 403
+    assert client.post("/api/invoices/inv-1/void", json={"reason": "x", "operation_id": "op-test-00018"}).status_code == 403
     db.invoices.rows[0]["created_by_user_id"] = trainer["id"]  # the trainer's own program
-    assert client.post("/api/invoices/inv-1/void", json={"reason": "my own invoice"}).status_code == 200
+    assert client.post("/api/invoices/inv-1/void", json={"reason": "my own invoice", "operation_id": "op-test-00019"}).status_code == 200
 
 
 def test_barn_tier_trainer_and_barn_owner_can_void_open_invoice():
@@ -477,7 +487,7 @@ def test_barn_tier_trainer_and_barn_owner_can_void_open_invoice():
         if role == "trainer":
             _grant_invoice_authority(db, _owner(role=role))
         client, _ = _billing_client(_owner(role=role), db)
-        r = client.post("/api/invoices/inv-1/void", json={"reason": "cancelled service"})
+        r = client.post("/api/invoices/inv-1/void", json={"reason": "cancelled service", "operation_id": "op-test-00020"})
         assert r.status_code == 200, (role, r.text)
         assert r.json()["status"] == "void"
         assert r.json()["void_reason"] == "cancelled service"
@@ -487,7 +497,7 @@ def test_barn_tier_cannot_void_a_paid_invoice():
     db = _FakeDB()
     db.invoices.rows.append(_invoice_row(status="paid"))
     client, _ = _billing_client(_owner(), db)
-    r = client.post("/api/invoices/inv-1/void", json={"reason": "test"})
+    r = client.post("/api/invoices/inv-1/void", json={"reason": "test", "operation_id": "op-test-00021"})
     assert r.status_code == 409
 
 
@@ -495,7 +505,7 @@ def test_barn_tier_void_is_idempotent():
     db = _FakeDB()
     db.invoices.rows.append(_invoice_row(status="void"))
     client, _ = _billing_client(_owner(), db)
-    r = client.post("/api/invoices/inv-1/void", json={"reason": "again"})
+    r = client.post("/api/invoices/inv-1/void", json={"reason": "again", "operation_id": "op-test-00022"})
     assert r.status_code == 200
     assert r.json()["status"] == "void"
 
@@ -506,17 +516,17 @@ def test_barn_tier_refund_full_then_overrefund_rejected():
     _grant_invoice_authority(db, _owner(role="trainer"))
     client, _ = _billing_client(_owner(role="trainer"), db)
 
-    partial = client.post("/api/invoices/inv-1/refund", json={"amount": 40, "reason": "partial refund"})
+    partial = client.post("/api/invoices/inv-1/refund", json={"amount": 40, "reason": "partial refund", "operation_id": "op-test-00023"})
     assert partial.status_code == 200, partial.text
     assert partial.json()["status"] == "paid"
     assert partial.json()["refunded_amount"] == 40
 
-    full = client.post("/api/invoices/inv-1/refund", json={"reason": "remainder"})
+    full = client.post("/api/invoices/inv-1/refund", json={"reason": "remainder", "operation_id": "op-test-00024"})
     assert full.status_code == 200, full.text
     assert full.json()["status"] == "refunded"
     assert full.json()["refunded_amount"] == 100
 
-    over = client.post("/api/invoices/inv-1/refund", json={"amount": 1, "reason": "too much"})
+    over = client.post("/api/invoices/inv-1/refund", json={"amount": 1, "reason": "too much", "operation_id": "op-test-00025"})
     assert over.status_code == 422
 
 
@@ -524,7 +534,7 @@ def test_barn_tier_cannot_refund_an_open_invoice():
     db = _FakeDB()
     db.invoices.rows.append(_invoice_row(status="open"))
     client, _ = _billing_client(_owner(), db)
-    r = client.post("/api/invoices/inv-1/refund", json={"reason": "n/a"})
+    r = client.post("/api/invoices/inv-1/refund", json={"reason": "n/a", "operation_id": "op-test-00026"})
     assert r.status_code == 409
 
 
@@ -533,7 +543,7 @@ def test_barn_tier_credit_creates_linked_negative_invoice():
     db.invoices.rows.append(_invoice_row(status="paid", total=250.0, owner_id="owner-9"))
     client, _ = _billing_client(_owner(role="barn_manager"), db)
 
-    r = client.post("/api/invoices/inv-1/credit", json={"amount": 50, "reason": "loyalty credit"})
+    r = client.post("/api/invoices/inv-1/credit", json={"amount": 50, "reason": "loyalty credit", "operation_id": "op-test-00027"})
     assert r.status_code == 200, r.text
     credit = r.json()
     assert credit["total"] == -50
@@ -574,13 +584,13 @@ def test_bookkeeping_refund_lost_race_is_revalidated_not_overwritten():
     db = _race_db()
     client, _ = _billing_client(_owner(role="barn_manager"), db)
     before = dict(db.invoices.rows[0])
-    assert client.post("/api/invoices/inv-1/refund", json={"amount": 60, "reason": "first"}).status_code == 200
+    assert client.post("/api/invoices/inv-1/refund", json={"amount": 60, "reason": "first", "operation_id": "op-test-00028"}).status_code == 200
     # A second actor read the invoice before the first refund landed.
     db.invoices.stale_reads = [before]
-    stale = client.post("/api/invoices/inv-1/refund", json={"amount": 60, "reason": "second, stale"})
+    stale = client.post("/api/invoices/inv-1/refund", json={"amount": 60, "reason": "second, stale", "operation_id": "op-test-00029"})
     assert stale.status_code == 409, stale.text  # stale command cannot claim or replay
     assert db.invoices.rows[0]["refunded_amount"] == 60  # first refund not overwritten
-    over = client.post("/api/invoices/inv-1/refund", json={"amount": 60, "reason": "second, refreshed"})
+    over = client.post("/api/invoices/inv-1/refund", json={"amount": 60, "reason": "second, refreshed", "operation_id": "op-test-00030"})
     assert over.status_code == 422, over.text  # new request sees only 40 remaining
     claims = [c["query"] for c in db.invoices.update_calls if "$inc" in c["update"]]
     assert len(claims) == 2
@@ -594,13 +604,13 @@ def test_bookkeeping_refund_lost_race_requires_refresh_before_applying_within_ba
     db = _race_db()
     client, _ = _billing_client(_owner(role="barn_manager"), db)
     before = dict(db.invoices.rows[0])
-    assert client.post("/api/invoices/inv-1/refund", json={"amount": 60, "reason": "first"}).status_code == 200
+    assert client.post("/api/invoices/inv-1/refund", json={"amount": 60, "reason": "first", "operation_id": "op-test-00031"}).status_code == 200
     db.invoices.stale_reads = [before]
-    stale = client.post("/api/invoices/inv-1/refund", json={"amount": 30, "reason": "second, stale"})
+    stale = client.post("/api/invoices/inv-1/refund", json={"amount": 30, "reason": "second, stale", "operation_id": "op-test-00032"})
     assert stale.status_code == 409, stale.text
     assert db.invoices.rows[0]["refunded_amount"] == 60
     assert len(db.invoice_financial_commands.rows) == 1
-    ok = client.post("/api/invoices/inv-1/refund", json={"amount": 30, "reason": "second, refreshed"})
+    ok = client.post("/api/invoices/inv-1/refund", json={"amount": 30, "reason": "second, refreshed", "operation_id": "op-test-00033"})
     assert ok.status_code == 200, ok.text
     assert ok.json()["refunded_amount"] == 90 and ok.json()["status"] == "paid"
     claims = [c["query"] for c in db.invoices.update_calls if "$inc" in c["update"]]
@@ -608,3 +618,12 @@ def test_bookkeeping_refund_lost_race_requires_refresh_before_applying_within_ba
     assert db.invoices.rows[0]["financial_revision"] == 2
     assert len(db.invoice_financial_commands.rows) == 2
     assert all(command["state"] == "complete" for command in db.invoice_financial_commands.rows)
+
+
+# P01-E (ADM-005, D-08): the fail-closed audit tier (Assist reads; money,
+# messaging and critical actions) refuses unless the store acknowledges the
+# row. Give it an in-memory acknowledging store; nothing here asserts on it.
+@pytest.fixture(autouse=True)
+def _p01e_audit_store(monkeypatch):
+    from audit_test_support import fake_audit_store
+    fake_audit_store(monkeypatch)

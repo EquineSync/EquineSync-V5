@@ -17,6 +17,7 @@ from core.account_context import (
     is_individual_owner_context,
     resolve_active_context,
 )
+from core import privileged_session
 from core.permissions import PLATFORM_ROLES
 
 
@@ -343,7 +344,9 @@ async def build_today_pulse(
         "requested_context_found": context.get("requested_context_found"),
     }
 
-    if platform_role in PLATFORM_ROLES:
+    if platform_role in PLATFORM_ROLES and privileged_session.ok(user):
+        # P01-D (D-03): the platform branch needs a privileged session; otherwise
+        # the person is served as the ordinary member they also are.
         scope.update({"kind": "platform"})
         cards = await _build_platform_cards(db)
     elif is_facility_context(active):

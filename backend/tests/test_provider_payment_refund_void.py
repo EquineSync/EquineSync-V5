@@ -21,6 +21,8 @@ client, mirroring test_provider_payments.py's pattern.
 """
 from __future__ import annotations
 
+import pytest
+
 import os
 import sys
 from pathlib import Path
@@ -28,6 +30,7 @@ from typing import Any, Dict, List
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
 os.environ.setdefault("DB_NAME", "equinesync_test")
@@ -118,6 +121,8 @@ class _Collection:
             if _matches(row, query or {}):
                 for key, value in (update or {}).get("$set", {}).items():
                     row[key] = value
+                for key, value in (update or {}).get("$inc", {}).items():  # P01-E (R-420-D04): the refund total is $inc'd
+                    row[key] = (row.get(key) or 0) + value
                 for key, value in (update or {}).get("$push", {}).items():
                     row.setdefault(key, []).append(value)
                 return type("UpdateResult", (), {"matched_count": 1})()
@@ -138,6 +143,7 @@ class _FakeDB:
         self.provider_invoices = _Collection([])
         self.provider_billing_events = _Collection([])
         self.provider_billing_actions = _Collection([])
+        self.admin_operations = _Collection([])   # P01-E (R-420-01): the money operations' identity rows
 
     def __getitem__(self, name):
         return getattr(self, name)
@@ -158,7 +164,8 @@ class _FakeStripeClient:
 
     def _refund_create(self, params, options=None):
         self.calls.append({"kind": "refund", "params": params, "options": options})
-        return _FakeStripeObj({"id": "re_test_provider_1", "amount": params.get("amount"), "status": "succeeded"})
+        return _FakeStripeObj({"id": "re_test_provider_1", "amount": params.get("amount"), "status": "succeeded",
+                               "payment_intent": params.get("payment_intent")})
 
 
 def _provider_client(user: Dict[str, Any], db: _FakeDB):
@@ -192,7 +199,7 @@ def _other_provider(**overrides):
 
 
 def _billing_admin(**overrides):
-    row = {"id": "billing-admin-1", "platform_role": "billing_admin"}
+    row = {"id": "billing-admin-1", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}
     row.update(overrides)
     return row
 
@@ -237,7 +244,7 @@ def test_provider_void_happy_path():
     db.provider_invoices.rows.append(_open_invoice())
     client = _provider_client(_provider(), db)
 
-    r = client.post("/api/service-provider/invoices/pinv-1/void", json={"reason": "Client cancelled"})
+    r = client.post("/api/service-provider/invoices/pinv-1/void", json={"reason": "Client cancelled", "operation_id": "op-test-00001"})
 
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "void"
@@ -251,7 +258,7 @@ def test_provider_void_is_idempotent_on_already_void():
     db.provider_invoices.rows.append(_open_invoice(status="void"))
     client = _provider_client(_provider(), db)
 
-    r = client.post("/api/service-provider/invoices/pinv-1/void", json={"reason": "again"})
+    r = client.post("/api/service-provider/invoices/pinv-1/void", json={"reason": "again", "operation_id": "op-test-00002"})
     assert r.status_code == 200
     assert r.json()["status"] == "void"
     assert db.provider_billing_actions.rows == []  # no-op logged nothing new
@@ -262,7 +269,7 @@ def test_provider_void_rejects_paid_invoice():
     db.provider_invoices.rows.append(_paid_invoice())
     client = _provider_client(_provider(), db)
 
-    r = client.post("/api/service-provider/invoices/pinv-1/void", json={"reason": "oops"})
+    r = client.post("/api/service-provider/invoices/pinv-1/void", json={"reason": "oops", "operation_id": "op-test-00003"})
     assert r.status_code == 409
 
 
@@ -271,7 +278,7 @@ def test_provider_void_requires_own_invoice():
     db.provider_invoices.rows.append(_open_invoice(provider_user_id="vet-1"))
     client = _provider_client(_other_provider(), db)  # vet-2, not the issuer
 
-    r = client.post("/api/service-provider/invoices/pinv-1/void", json={"reason": "not mine"})
+    r = client.post("/api/service-provider/invoices/pinv-1/void", json={"reason": "not mine", "operation_id": "op-test-00004"})
     assert r.status_code == 404
 
 
@@ -284,7 +291,7 @@ def test_provider_refund_rejects_unpaid_invoice():
     db.provider_invoices.rows.append(_open_invoice())
     client = _provider_client(_provider(), db)
 
-    r = client.post("/api/service-provider/invoices/pinv-1/refund", json={"reason": "not paid yet"})
+    r = client.post("/api/service-provider/invoices/pinv-1/refund", json={"reason": "not paid yet", "operation_id": "op-test-00005"})
     assert r.status_code == 409
 
 
@@ -293,7 +300,7 @@ def test_provider_refund_requires_payment_intent_on_record():
     db.provider_invoices.rows.append(_paid_invoice(stripe_payment_intent_id=None))
     client = _provider_client(_provider(), db)
 
-    r = client.post("/api/service-provider/invoices/pinv-1/refund", json={"reason": "missing pi"})
+    r = client.post("/api/service-provider/invoices/pinv-1/refund", json={"reason": "missing pi", "operation_id": "op-test-00006"})
     assert r.status_code == 409
 
 
@@ -305,7 +312,7 @@ def test_provider_refund_full_amount(monkeypatch):
     db.provider_invoices.rows.append(_paid_invoice())
     client = _provider_client(_provider(), db)
 
-    r = client.post("/api/service-provider/invoices/pinv-1/refund", json={"reason": "Owner requested"})
+    r = client.post("/api/service-provider/invoices/pinv-1/refund", json={"reason": "Owner requested", "operation_id": "op-test-00007"})
 
     assert r.status_code == 200, r.text
     body = r.json()
@@ -335,7 +342,7 @@ def test_provider_refund_partial_amount_keeps_invoice_paid(monkeypatch):
     client = _provider_client(_provider(), db)
 
     r = client.post("/api/service-provider/invoices/pinv-1/refund",
-                    json={"amount_cents": 2500, "reason": "partial goodwill refund"})
+                    json={"amount_cents": 2500, "reason": "partial goodwill refund", "operation_id": "op-test-00008"})
 
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "paid"  # not fully refunded
@@ -352,7 +359,7 @@ def test_provider_refund_rejects_amount_over_remaining_balance(monkeypatch):
     client = _provider_client(_provider(), db)
 
     r = client.post("/api/service-provider/invoices/pinv-1/refund",
-                    json={"amount_cents": 5000, "reason": "too much"})
+                    json={"amount_cents": 5000, "reason": "too much", "operation_id": "op-test-00009"})
     assert r.status_code == 422
     assert calls == []
 
@@ -365,7 +372,7 @@ def test_provider_refund_requires_own_invoice(monkeypatch):
     db.provider_invoices.rows.append(_paid_invoice(provider_user_id="vet-1"))
     client = _provider_client(_other_provider(), db)  # vet-2, not the issuer
 
-    r = client.post("/api/service-provider/invoices/pinv-1/refund", json={"reason": "not mine"})
+    r = client.post("/api/service-provider/invoices/pinv-1/refund", json={"reason": "not mine", "operation_id": "op-test-00010"})
     assert r.status_code == 404
     assert calls == []
 
@@ -379,7 +386,7 @@ def test_provider_refund_live_key_requires_founder_readiness(monkeypatch):
     db.provider_invoices.rows.append(_paid_invoice())
     client = _provider_client(_provider(), db)
 
-    r = client.post("/api/service-provider/invoices/pinv-1/refund", json={"reason": "live gate"})
+    r = client.post("/api/service-provider/invoices/pinv-1/refund", json={"reason": "live gate", "operation_id": "op-test-00011"})
     assert r.status_code == 503
     assert calls == []
 
@@ -391,9 +398,9 @@ def test_provider_refund_live_key_requires_founder_readiness(monkeypatch):
 def test_admin_void_requires_platform_billing_authority():
     db = _FakeDB()
     db.provider_invoices.rows.append(_open_invoice())
-    client = _admin_client({"id": "u", "platform_role": "support_admin"}, db)  # excluded from money movement
+    client = _admin_client({"id": "u", "platform_role": "support_admin", "_privileged_session": proven_verdict()}, db)  # excluded from money movement
 
-    r = client.post("/api/admin/billing/provider-invoices/pinv-1/void", json={"reason": "support poking"})
+    r = client.post("/api/admin/billing/provider-invoices/pinv-1/void", json={"reason": "support poking", "operation_id": "op-test-00012"})
     assert r.status_code == 403
 
 
@@ -402,7 +409,7 @@ def test_admin_void_overrides_any_provider_invoice():
     db.provider_invoices.rows.append(_open_invoice(provider_user_id="vet-2"))  # not the admin's own
     client = _admin_client(_billing_admin(), db)
 
-    r = client.post("/api/admin/billing/provider-invoices/pinv-1/void", json={"reason": "dispute resolution"})
+    r = client.post("/api/admin/billing/provider-invoices/pinv-1/void", json={"reason": "dispute resolution", "operation_id": "op-test-00013"})
 
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "void"
@@ -416,18 +423,20 @@ def test_admin_void_noop_when_already_void():
     db.provider_invoices.rows.append(_open_invoice(status="void"))
     client = _admin_client(_billing_admin(), db)
 
-    r = client.post("/api/admin/billing/provider-invoices/pinv-1/void", json={"reason": "again"})
+    r = client.post("/api/admin/billing/provider-invoices/pinv-1/void", json={"reason": "again", "operation_id": "op-test-00014"})
     assert r.status_code == 200
-    assert r.json() == {"ok": True, "noop": True, "status": "void"}
+    body = r.json()
+    assert {k: body[k] for k in ("ok", "noop", "status")} == {"ok": True, "noop": True, "status": "void"}
+    assert body["operation_id"]  # P01-E (R-420-D05): a no-op keeps its operation identity and replays
 
 
 def test_admin_refund_requires_platform_billing_authority(monkeypatch):
     monkeypatch.setenv("STRIPE_API_KEY", "sk_test_provider_proof")
     db = _FakeDB()
     db.provider_invoices.rows.append(_paid_invoice())
-    client = _admin_client({"id": "u", "platform_role": "read_only_auditor"}, db)
+    client = _admin_client({"id": "u", "platform_role": "read_only_auditor", "_privileged_session": proven_verdict()}, db)
 
-    r = client.post("/api/admin/billing/provider-invoices/pinv-1/refund", json={"reason": "nope"})
+    r = client.post("/api/admin/billing/provider-invoices/pinv-1/refund", json={"reason": "nope", "operation_id": "op-test-00015"})
     assert r.status_code == 403
 
 
@@ -440,7 +449,7 @@ def test_admin_refund_overrides_any_provider_invoice(monkeypatch):
     client = _admin_client(_billing_admin(), db)
 
     r = client.post("/api/admin/billing/provider-invoices/pinv-1/refund",
-                    json={"reason": "chargeback resolution"})
+                    json={"reason": "chargeback resolution", "operation_id": "op-test-00016"})
 
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "refunded"
@@ -460,7 +469,7 @@ def test_admin_refund_live_key_requires_founder_readiness(monkeypatch):
     db.provider_invoices.rows.append(_paid_invoice())
     client = _admin_client(_billing_admin(), db)
 
-    r = client.post("/api/admin/billing/provider-invoices/pinv-1/refund", json={"reason": "live gate"})
+    r = client.post("/api/admin/billing/provider-invoices/pinv-1/refund", json={"reason": "live gate", "operation_id": "op-test-00017"})
     assert r.status_code == 503
     assert calls == []
 
@@ -470,7 +479,7 @@ def test_admin_refund_rejects_unpaid_invoice():
     db.provider_invoices.rows.append(_open_invoice())
     client = _admin_client(_billing_admin(), db)
 
-    r = client.post("/api/admin/billing/provider-invoices/pinv-1/refund", json={"reason": "not paid"})
+    r = client.post("/api/admin/billing/provider-invoices/pinv-1/refund", json={"reason": "not paid", "operation_id": "op-test-00018"})
     assert r.status_code == 409
 
 
@@ -478,5 +487,14 @@ def test_admin_actions_404_on_unknown_invoice():
     db = _FakeDB()
     client = _admin_client(_billing_admin(), db)
 
-    r = client.post("/api/admin/billing/provider-invoices/does-not-exist/void", json={"reason": "x"})
+    r = client.post("/api/admin/billing/provider-invoices/does-not-exist/void", json={"reason": "x", "operation_id": "op-test-00019"})
     assert r.status_code == 404
+
+
+# P01-E (ADM-005, D-08): the fail-closed audit tier (Assist reads; money,
+# messaging and critical actions) refuses unless the store acknowledges the
+# row. Give it an in-memory acknowledging store; nothing here asserts on it.
+@pytest.fixture(autouse=True)
+def _p01e_audit_store(monkeypatch):
+    from audit_test_support import fake_audit_store
+    fake_audit_store(monkeypatch)

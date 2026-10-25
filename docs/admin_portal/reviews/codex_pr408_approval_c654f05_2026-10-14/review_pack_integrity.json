@@ -1,0 +1,143 @@
+{
+  "head": "c654f054f84d56193026885110ba5ef74646bb45",
+  "stored_sha256_entries": 14,
+  "checks": [
+    {
+      "file": "CLAUDE_FOLLOWUP.md",
+      "matches": true
+    },
+    {
+      "file": "README.md",
+      "matches": true
+    },
+    {
+      "file": "REVIEW.md",
+      "matches": true
+    },
+    {
+      "file": "focused.xml",
+      "matches": true
+    },
+    {
+      "file": "focused_metadata.json",
+      "matches": true
+    },
+    {
+      "file": "late_insert_SIGINT.json",
+      "matches": true
+    },
+    {
+      "file": "redaction_probes.json",
+      "matches": true
+    },
+    {
+      "file": "reproduce_redaction_probes.py",
+      "matches": true
+    },
+    {
+      "file": "review_evidence.json",
+      "matches": true
+    },
+    {
+      "file": "review_pack_integrity.json",
+      "matches": true
+    },
+    {
+      "file": "session_probes.json",
+      "matches": true
+    },
+    {
+      "file": "session_probes.py",
+      "matches": true
+    },
+    {
+      "file": "signal_probes.json",
+      "matches": true
+    },
+    {
+      "file": "signal_probes.py",
+      "matches": true
+    }
+  ],
+  "zip_source": "/Users/rianray/Documents/Codex/2026-10-13/hel/outputs/EquineSync_PR408_Codex_Delta_Rework_d37759b_2026-10-14.zip",
+  "zip_comparisons": [
+    {
+      "file": "CLAUDE_FOLLOWUP.md",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "README.md",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "REVIEW.md",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "SHA256SUMS",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "focused.xml",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "focused_metadata.json",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "late_insert_SIGINT.json",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "redaction_probes.json",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "reproduce_redaction_probes.py",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "review_evidence.json",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "review_pack_integrity.json",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "session_probes.json",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "session_probes.py",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "signal_probes.json",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "signal_probes.py",
+      "zip_candidates": 1,
+      "matches": true
+    }
+  ],
+  "prior_review_files_count": 112,
+  "prior_review_files_changed": [],
+  "working_tree_clean": true
+}

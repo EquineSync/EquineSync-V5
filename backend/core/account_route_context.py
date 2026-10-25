@@ -13,6 +13,13 @@ from core.account_context import is_facility_context, resolve_active_context
 from core.permissions import PLATFORM_ROLES, platform_role
 
 
+def _privileged(user) -> bool:
+    """P01-D (D-03): a platform role reaches a disabled facility only on an ok
+    privileged session; otherwise the person is treated as the member they are."""
+    from core import privileged_session
+    return platform_role(user) in PLATFORM_ROLES and privileged_session.ok(user)
+
+
 async def resolve_read_facility_barn_id(
     db,
     user: Dict[str, Any],
@@ -34,7 +41,7 @@ async def resolve_read_facility_barn_id(
     if not account_id and user.get("barn_id") and user.get("home_barn_id"):
         barn_id = user["barn_id"]
         barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "status": 1})
-        if barn and (barn.get("status") or "").strip().lower() == "disabled" and platform_role(user) not in PLATFORM_ROLES:
+        if barn and (barn.get("status") or "").strip().lower() == "disabled" and not _privileged(user):
             raise HTTPException(status_code=403, detail="Facility unavailable")
         return barn_id
     body = await resolve_active_context(db, user, requested_account_id=account_id)
@@ -48,7 +55,7 @@ async def resolve_read_facility_barn_id(
 
     barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "status": 1})
     if barn and (barn.get("status") or "").strip().lower() == "disabled":
-        if platform_role(user) in PLATFORM_ROLES:
+        if _privileged(user):
             return barn_id
         raise HTTPException(status_code=403, detail="Facility unavailable")
 

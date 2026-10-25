@@ -13,6 +13,7 @@ from typing import Any, Dict, List
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
 os.environ.setdefault("DB_NAME", "equinesync_test")
@@ -442,7 +443,7 @@ def test_live_checkout_founder_proof_accepts_super_admin_and_skips_the_trial(mon
         "id": "founder-1",
         "barn_id": "barn-stripe-proof",
         "role": "admin",
-        "platform_role": "super_admin",
+        "platform_role": "super_admin", "_privileged_session": proven_verdict(),
     }, db)
 
     checkout = client.post("/api/subscriptions/checkout", json={
@@ -503,7 +504,7 @@ def test_live_checkout_founder_proof_path_uses_hosted_checkout_and_integration_i
         "id": "billing-admin-1",
         "barn_id": "barn-stripe-proof",
         "role": "admin",
-        "platform_role": "billing_admin",
+        "platform_role": "billing_admin", "_privileged_session": proven_verdict(),
     }, db)
 
     checkout = client.post("/api/subscriptions/checkout", json={
@@ -545,7 +546,7 @@ def test_live_checkout_founder_proof_path_enables_automatic_tax_only_with_tax_fl
         "id": "billing-admin-1",
         "barn_id": "barn-stripe-proof",
         "role": "admin",
-        "platform_role": "billing_admin",
+        "platform_role": "billing_admin", "_privileged_session": proven_verdict(),
     }, db)
 
     checkout = client.post("/api/subscriptions/checkout", json={

@@ -1,0 +1,90 @@
+{
+  "head": "b7d1026b518539e95e79734e7919b3c453eed4c1",
+  "provider_network_requests": 0,
+  "provider_implementation": "synthetic _FakeStripeOps only",
+  "staging_or_production_actions": 0,
+  "application_source_modified": false,
+  "probe_result": "6 unique probes passed asserting defect observations: 5 in followup_actions_pytest.txt plus 1 added isolated real-Mongo probe in normal_receipt_pytest.txt",
+  "observations": {
+    "CREDIT_MISMATCH_REPEAT": {
+      "actual_provider_amount": -50,
+      "first_reason": "amount_mismatch",
+      "first_verdict": "insufficient_evidence",
+      "ledger_amount": 1000,
+      "second_provider_reads": 0,
+      "second_verdict": "succeeded"
+    },
+    "PINNED_TARGET_DRIFT": {
+      "ledger_pi": "pi_new",
+      "local_totals": {
+        "pi_new": 1000,
+        "pi_x": 0
+      },
+      "provider_pi": "pi_x",
+      "recovery_context_pi": "pi_new",
+      "retry": 200
+    },
+    "REFUND_STATUS_RACE": {
+      "a": 200,
+      "b": 200,
+      "final_status": "succeeded",
+      "paid": 5000,
+      "provider_calls": 2,
+      "refunded": 5000,
+      "status_before_resume": "refunded"
+    },
+    "PENDING_DIRECT": {
+      "first": 200,
+      "operation_state": "succeeded",
+      "provider_reads": 0,
+      "provider_status": "pending",
+      "reconcile": "already_succeeded",
+      "refunded": 1000
+    },
+    "REAL_MONGO_STATUS_RACE": {
+      "a": 500,
+      "b": 500,
+      "final_status": "succeeded",
+      "markers": [
+        "mongo-status-a",
+        "mongo-status-b"
+      ],
+      "paid": 5000,
+      "provider_calls": 2,
+      "receipt_serialization_error": "[TypeError(\"'ObjectId' object is not iterable\"), TypeError('vars() argument must have __dict__ attribute')]",
+      "refunded": 5000,
+      "status_before_resume": "refunded"
+    },
+    "LOCAL_MONGO_CLEANUP": {
+      "remaining_database_names": [],
+      "temporary_database_names": [
+        "es_onboarding_recovery_3460d2f96dae4701b320e6b2ffdd6420"
+      ],
+      "verified_removed": true
+    },
+    "REAL_MONGO_NORMAL_RECEIPT": {
+      "get_status": 500,
+      "ledger_rows": 1,
+      "post_status": 500,
+      "provider_committed_effects": 1,
+      "provider_create_calls": 1,
+      "replay_status": 500,
+      "stored_operation_state": "succeeded",
+      "stored_receipt_id_type": "ObjectId"
+    },
+    "NORMAL_RECEIPT_MONGO_CLEANUP": {
+      "remaining_database_names": [],
+      "temporary_database_names": [
+        "es_onboarding_recovery_a97cb2e7f74a4ff6ac563abecbec28ad"
+      ],
+      "verified_removed": true
+    }
+  },
+  "prior_dispositions": {
+    "R-420-D02": "PARTIAL - completion bypasses evidence checks",
+    "R-420-D03": "PARTIAL - provider request stable but local/context target mutable",
+    "R-420-D04": "PARTIAL - markers repair sequential replay; derived status races",
+    "R-420-D05": "RESOLVED - source ordering corrected; ordinary suite run by root"
+  },
+  "local_mongo_databases_verified_removed": 2
+}

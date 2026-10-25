@@ -1,0 +1,47 @@
+{
+  "head": "bddc7152bed8bed366f8c913bcb69f187ee8b1b2",
+  "base": "65b550e8affae2f99d3e55cdf04797b611efa783",
+  "tree": "16dac38456546d04ed58de932ce355a82075333b",
+  "verdict": "REWORK",
+  "blocking_findings": 8,
+  "p1": 4,
+  "p2": 4,
+  "independent_submitted_backend_tests": {
+    "tests": 76,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "independent_submitted_frontend_tests": {
+    "suites": 5,
+    "passed": 69,
+    "failed": 0
+  },
+  "defect_observation_tests": {
+    "routes": 2,
+    "frontend": 8,
+    "recovery_race_scenarios": 2,
+    "reset_storage_failure_scenarios": 3,
+    "reset_full_app_sequence": 1,
+    "cors_negative_and_positive_control": true
+  },
+  "current_backend_ci": {
+    "passed": 5437,
+    "failed": 18,
+    "skipped": 0,
+    "new_as_reported_by_gate": 18
+  },
+  "stored_prior_pack": {
+    "checksums": 25,
+    "members": 26,
+    "build_record_checksum_verified": true
+  },
+  "limits": [
+    "No full local backend/frontend suite or build",
+    "No browser/staging/production/provider operation",
+    "No GitHub mutation or application-source edit",
+    "Observation tests assert reproducible defects, not acceptance",
+    "Current delivery originals are iCloud dataless; stored prior manifest verified without fresh ZIP byte-comparison"
+  ],
+  "created_at_utc": "2026-10-19T16:58:28.059434+00:00"
+}

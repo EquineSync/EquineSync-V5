@@ -1,0 +1,46 @@
+........................................................................ [ 88%]
+........F                                                                [100%]
+=================================== FAILURES ===================================
+________ test_accession_cli_writes_the_record_and_touches_nothing_else _________
+
+tmp_path = PosixPath('/private/var/folders/q2/jsclmbv91tgdh8lns8pd2pdm0000gn/T/pytest-of-rianray/pytest-15/test_accession_cli_writes_the_0')
+
+    def test_accession_cli_writes_the_record_and_touches_nothing_else(tmp_path):
+        artifact = tmp_path / "stead"
+        artifact.mkdir()
+        (artifact / "a.bin").write_bytes(b"\x00\x01\x02")
+        out = tmp_path / "out" / "STEAD_V0.3.1_ACCESSION.json"
+>       result = subprocess.run(
+            [sys.executable, str(BACKEND / "scripts" / "stead_accession.py"), "--artifact", str(artifact),
+             "--version", "0.3.1", "--output", str(out)],
+            capture_output=True, text=True, check=False,
+        )
+
+tests/test_service_register_and_stead.py:228: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+/opt/homebrew/Cellar/python@3.11/3.11.16/Frameworks/Python.framework/Versions/3.11/lib/python3.11/subprocess.py:548: in run
+    with Popen(*popenargs, **kwargs) as process:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/opt/homebrew/Cellar/python@3.11/3.11.16/Frameworks/Python.framework/Versions/3.11/lib/python3.11/subprocess.py:1026: in __init__
+    self._execute_child(args, executable, preexec_fn, close_fds,
+/opt/homebrew/Cellar/python@3.11/3.11.16/Frameworks/Python.framework/Versions/3.11/lib/python3.11/subprocess.py:1823: in _execute_child
+    sys.audit("subprocess.Popen", executable, args, cwd, env)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+event = 'subprocess.Popen'
+args = ('/Users/rianray/EquineSync-V5/.venv/bin/python', ['/Users/rianray/EquineSync-V5/.venv/bin/python', '/private/tmp/equi...pdm0000gn/T/pytest-of-rianray/pytest-15/test_accession_cli_writes_the_0/stead', '--version', '0.3.1', ...], None, None)
+
+    def fence(event, args):
+        if event in {"socket.connect", "socket.connect_ex", "socket.getaddrinfo", "socket.bind", "socket.sendto"}:
+            attempts.append(event)
+            raise RuntimeError("Local repair validation blocks network: " + event)
+        if event in {"subprocess.Popen", "os.system", "os.exec", "os.posix_spawn"}:
+            attempts.append(event)
+>           raise RuntimeError("Local repair validation blocks child processes: " + event)
+E           RuntimeError: Local repair validation blocks child processes: subprocess.Popen
+
+../docs/admin_portal/reviews/codex_pr465_rework_50ceec4_2026-10-21/artifacts/validation/run_isolated_pytest.py:32: RuntimeError
+=========================== short test summary info ============================
+FAILED tests/test_service_register_and_stead.py::test_accession_cli_writes_the_record_and_touches_nothing_else
+1 failed, 80 passed in 13.38s
+ISOLATION: shared conftest/lifespan excluded; network/process attempts=['subprocess.Popen']

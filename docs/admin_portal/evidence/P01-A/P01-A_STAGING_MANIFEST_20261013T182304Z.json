@@ -1,0 +1,618 @@
+{
+ "api_origin": "https://equinesync-api-app-development.onrender.com",
+ "audit_readback": {
+  "actions": [
+   "admin.assist.read.account",
+   "admin.assist.read.facility",
+   "admin.assist.read.horse",
+   "admin.assist.read.search"
+  ],
+  "source": "API readback, rows visible to the operator, since started_at"
+ },
+ "binding": {
+  "db_name": "equinesync_gate_d_app_development",
+  "local_uri_supplied": false,
+  "mongo_host_fingerprint": "1b26af1c8d5b",
+  "service_id": "srv-dac5ttp5efls73flnsgg",
+  "service_name": "equinesync-api-app-development",
+  "service_url": "https://equinesync-api-app-development.onrender.com"
+ },
+ "checks": [
+  {
+   "check": "search: 200 and no forbidden field or sentinel (raw response)",
+   "detail": {
+    "forbidden_paths": [],
+    "status": 200
+   },
+   "result": "PASS"
+  },
+  {
+   "check": "account: 200 and no forbidden field or sentinel (raw response)",
+   "detail": {
+    "forbidden_paths": [],
+    "status": 200
+   },
+   "result": "PASS"
+  },
+  {
+   "check": "horse: 200 and no forbidden field or sentinel (raw response)",
+   "detail": {
+    "forbidden_paths": [],
+    "status": 200
+   },
+   "result": "PASS"
+  },
+  {
+   "check": "facility: 200 and no forbidden field or sentinel (raw response)",
+   "detail": {
+    "forbidden_paths": [],
+    "status": 200
+   },
+   "result": "PASS"
+  },
+  {
+   "check": "search envelope has items[] containing the seeded fixture (canary)",
+   "detail": {
+    "item_ids": [
+     "apg-p01a-3561e743-u-secret",
+     "apg-p01a-3561e743-u-owner",
+     "apg-p01a-3561e743-u-cust",
+     "apg-p01a-3561e743-u-badmin"
+    ]
+   },
+   "result": "PASS"
+  },
+  {
+   "check": "account: the seeded user, with required support fields",
+   "detail": {
+    "missing": [],
+    "user_id": "apg-p01a-3561e743-u-secret"
+   },
+   "result": "PASS"
+  },
+  {
+   "check": "account: support collections present",
+   "detail": {
+    "horses": true,
+    "memberships": true,
+    "recent_audit": true,
+    "support_tickets": true
+   },
+   "result": "PASS"
+  },
+  {
+   "check": "account: profile.notes present with the Stripe-shaped id redacted",
+   "detail": {
+    "notes": "synthetic fixture [stripe_id_redacted]"
+   },
+   "result": "PASS"
+  },
+  {
+   "check": "horse: the seeded horse, its trainer and owner",
+   "detail": {
+    "horse": "apg-p01a-3561e743-h-1",
+    "owner": "apg-p01a-3561e743-u-owner",
+    "trainer": "apg-p01a-3561e743-u-secret"
+   },
+   "result": "PASS"
+  },
+  {
+   "check": "facility: the seeded barn, with both target users as members",
+   "detail": {
+    "facility": "apg-p01a-3561e743-b-1",
+    "member_ids": [
+     "apg-p01a-3561e743-u-secret",
+     "apg-p01a-3561e743-u-owner",
+     "apg-p01a-3561e743-u-badmin"
+    ]
+   },
+   "result": "PASS"
+  },
+  {
+   "check": "account without reason: 422",
+   "detail": {
+    "status": 422
+   },
+   "result": "PASS"
+  },
+  {
+   "check": "customer denied on account view: 403",
+   "detail": {
+    "status": 403
+   },
+   "result": "PASS"
+  },
+  {
+   "check": "barn_admin denied on account view: 403",
+   "detail": {
+    "status": 403
+   },
+   "result": "PASS"
+  }
+ ],
+ "cleanup": {
+  "recovery_filter": {
+   "apg_run_id": "3561e743",
+   "collections": {
+    "barns": [
+     "apg-p01a-3561e743-b-1"
+    ],
+    "horses": [
+     "apg-p01a-3561e743-h-1"
+    ],
+    "support_tickets": [
+     "apg-p01a-3561e743-t-1"
+    ],
+    "users": [
+     "apg-p01a-3561e743-u-secret",
+     "apg-p01a-3561e743-u-owner",
+     "apg-p01a-3561e743-u-cust",
+     "apg-p01a-3561e743-u-badmin"
+    ]
+   },
+   "fixture_provenance": "apg_synthetic"
+  },
+  "removed": {
+   "barns": 1,
+   "horses": 1,
+   "refresh_tokens(fixture users)": 2,
+   "support_tickets": 1,
+   "users": 4
+  },
+  "residual": {
+   "barns": 0,
+   "horses": 0,
+   "support_tickets": 0,
+   "users": 0
+  }
+ },
+ "created_at": "2026-10-13T18:23:30+00:00",
+ "db_name": "equinesync_gate_d_app_development",
+ "ended_at": "2026-10-13T18:23:38+00:00",
+ "errors": {
+  "cleanup": [],
+  "primary": null,
+  "session_revocation": []
+ },
+ "insert_reconciliation": {},
+ "inserts": {
+  "barns": {
+   "attempted": [
+    "apg-p01a-3561e743-b-1"
+   ],
+   "confirmed": [
+    "apg-p01a-3561e743-b-1"
+   ],
+   "uncertain": []
+  },
+  "horses": {
+   "attempted": [
+    "apg-p01a-3561e743-h-1"
+   ],
+   "confirmed": [
+    "apg-p01a-3561e743-h-1"
+   ],
+   "uncertain": []
+  },
+  "support_tickets": {
+   "attempted": [
+    "apg-p01a-3561e743-t-1"
+   ],
+   "confirmed": [
+    "apg-p01a-3561e743-t-1"
+   ],
+   "uncertain": []
+  },
+  "users": {
+   "attempted": [
+    "apg-p01a-3561e743-u-secret",
+    "apg-p01a-3561e743-u-owner",
+    "apg-p01a-3561e743-u-cust",
+    "apg-p01a-3561e743-u-badmin"
+   ],
+   "confirmed": [
+    "apg-p01a-3561e743-u-secret",
+    "apg-p01a-3561e743-u-owner",
+    "apg-p01a-3561e743-u-cust",
+    "apg-p01a-3561e743-u-badmin"
+   ],
+   "uncertain": []
+  }
+ },
+ "mode": "apply",
+ "outcome": "captured",
+ "owned": {
+  "barns": [
+   "apg-p01a-3561e743-b-1"
+  ],
+  "horses": [
+   "apg-p01a-3561e743-h-1"
+  ],
+  "support_tickets": [
+   "apg-p01a-3561e743-t-1"
+  ],
+  "users": [
+   "apg-p01a-3561e743-u-secret",
+   "apg-p01a-3561e743-u-owner",
+   "apg-p01a-3561e743-u-cust",
+   "apg-p01a-3561e743-u-badmin"
+  ]
+ },
+ "responses": {
+  "account": {
+   "body": {
+    "barn": {
+     "created_at": "2026-10-13T18:23:30+00:00",
+     "created_by_seed": "apg_fixtures",
+     "id": "apg-p01a-3561e743-b-1",
+     "name": "APG P01A 3561e743 Barn",
+     "status": "active"
+    },
+    "custodian_removals": [],
+    "decision": "FD-2026-09-09-31",
+    "grants": {
+     "held": [],
+     "issued": []
+    },
+    "horses": {
+     "followed": [
+      {
+       "apg_run_id": "3561e743",
+       "barn_id": "apg-p01a-3561e743-b-1",
+       "created_at": "2026-10-13T18:23:30+00:00",
+       "created_by_seed": "apg_fixtures",
+       "fixture_id": "apg-p01a-3561e743-h-1",
+       "fixture_provenance": "apg_synthetic",
+       "id": "apg-p01a-3561e743-h-1",
+       "name": "APG P01A 3561e743 Horse",
+       "population": "synthetic",
+       "primary_owner_id": "apg-p01a-3561e743-u-owner",
+       "trainer_id": "apg-p01a-3561e743-u-secret"
+      }
+     ],
+     "owned": []
+    },
+    "includes_minor_data": false,
+    "invoices": [],
+    "label": null,
+    "memberships": [],
+    "notifications_count": 0,
+    "recent_audit": [],
+    "support_tickets": [],
+    "user": {
+     "account_status": "active",
+     "barn_id": "apg-p01a-3561e743-b-1",
+     "created_at": "2026-10-13T18:23:30+00:00",
+     "email": "apg-p01a-3561e743-u-secret@fixtures.equinesync.invalid",
+     "email_verified": true,
+     "full_name": "APG P01A 3561e743 u-secret",
+     "id": "apg-p01a-3561e743-u-secret",
+     "mfa_enabled": false,
+     "minor_status": "adult",
+     "profile": {
+      "notes": "synthetic fixture [stripe_id_redacted]"
+     },
+     "role": "trainer",
+     "role_status": "active",
+     "workspace": "barn"
+    }
+   },
+   "params": {
+    "reason": "APG P01-A staging specimen"
+   },
+   "path": "/api/admin/portal/assist/accounts/apg-p01a-3561e743-u-secret",
+   "status": 200
+  },
+  "denied_barn_admin": {
+   "body": {
+    "detail": "Platform role required: platform_admin, super_admin, support_admin"
+   },
+   "params": {
+    "reason": "APG P01-A staging specimen"
+   },
+   "path": "/api/admin/portal/assist/accounts/apg-p01a-3561e743-u-secret",
+   "status": 403
+  },
+  "denied_customer": {
+   "body": {
+    "detail": "Platform role required: platform_admin, super_admin, support_admin"
+   },
+   "params": {
+    "reason": "APG P01-A staging specimen"
+   },
+   "path": "/api/admin/portal/assist/accounts/apg-p01a-3561e743-u-secret",
+   "status": 403
+  },
+  "facility": {
+   "body": {
+    "barn_admin_label": "Barn Admin",
+    "barn_admins": [
+     {
+      "barn_id": "apg-p01a-3561e743-b-1",
+      "created_at": "2026-10-13T18:23:30+00:00",
+      "email": "apg-p01a-3561e743-u-badmin@fixtures.equinesync.invalid",
+      "enrollment_path": null,
+      "full_name": "APG P01A 3561e743 u-badmin",
+      "id": "apg-p01a-3561e743-u-badmin",
+      "last_login_at": null,
+      "minor_status": "adult",
+      "platform_role": null,
+      "profile_type": null,
+      "role": "admin",
+      "role_status": "active"
+     }
+    ],
+    "decision": "FD-2026-09-09-31",
+    "facility": {
+     "created_at": "2026-10-13T18:23:30+00:00",
+     "created_by_seed": "apg_fixtures",
+     "id": "apg-p01a-3561e743-b-1",
+     "name": "APG P01A 3561e743 Barn",
+     "status": "active"
+    },
+    "horse_count": 1,
+    "horses": [
+     {
+      "id": "apg-p01a-3561e743-h-1",
+      "name": "APG P01A 3561e743 Horse",
+      "primary_owner_id": "apg-p01a-3561e743-u-owner",
+      "status": null
+     }
+    ],
+    "includes_minor_data": false,
+    "member_count": 3,
+    "members": [
+     {
+      "barn_id": "apg-p01a-3561e743-b-1",
+      "created_at": "2026-10-13T18:23:30+00:00",
+      "email": "apg-p01a-3561e743-u-secret@fixtures.equinesync.invalid",
+      "enrollment_path": null,
+      "full_name": "APG P01A 3561e743 u-secret",
+      "id": "apg-p01a-3561e743-u-secret",
+      "last_login_at": null,
+      "minor_status": "adult",
+      "platform_role": null,
+      "profile_type": null,
+      "role": "trainer",
+      "role_status": "active"
+     },
+     {
+      "barn_id": "apg-p01a-3561e743-b-1",
+      "created_at": "2026-10-13T18:23:30+00:00",
+      "email": "apg-p01a-3561e743-u-owner@fixtures.equinesync.invalid",
+      "enrollment_path": null,
+      "full_name": "APG P01A 3561e743 u-owner",
+      "id": "apg-p01a-3561e743-u-owner",
+      "last_login_at": null,
+      "minor_status": "adult",
+      "platform_role": null,
+      "profile_type": null,
+      "role": "horse_owner",
+      "role_status": "active"
+     },
+     {
+      "barn_id": "apg-p01a-3561e743-b-1",
+      "created_at": "2026-10-13T18:23:30+00:00",
+      "email": "apg-p01a-3561e743-u-badmin@fixtures.equinesync.invalid",
+      "enrollment_path": null,
+      "full_name": "APG P01A 3561e743 u-badmin",
+      "id": "apg-p01a-3561e743-u-badmin",
+      "last_login_at": null,
+      "minor_status": "adult",
+      "platform_role": null,
+      "profile_type": null,
+      "role": "admin",
+      "role_status": "active"
+     }
+    ],
+    "subscription": null,
+    "subscription_source": null,
+    "support_tickets_open": [
+     {
+      "apg_run_id": "3561e743",
+      "barn_id": "apg-p01a-3561e743-b-1",
+      "created_at": "2026-10-13T18:23:30+00:00",
+      "created_by_seed": "apg_fixtures",
+      "fixture_id": "apg-p01a-3561e743-t-1",
+      "fixture_provenance": "apg_synthetic",
+      "id": "apg-p01a-3561e743-t-1",
+      "population": "synthetic",
+      "status": "new",
+      "submitter_user_id": "apg-p01a-3561e743-u-owner",
+      "title": "APG P01A 3561e743 ticket"
+     }
+    ]
+   },
+   "params": {
+    "reason": "APG P01-A staging specimen"
+   },
+   "path": "/api/admin/portal/assist/facilities/apg-p01a-3561e743-b-1",
+   "status": 200
+  },
+  "horse": {
+   "body": {
+    "barn": {
+     "created_at": "2026-10-13T18:23:30+00:00",
+     "created_by_seed": "apg_fixtures",
+     "id": "apg-p01a-3561e743-b-1",
+     "name": "APG P01A 3561e743 Barn",
+     "status": "active"
+    },
+    "custodian_removals": [],
+    "decision": "FD-2026-09-09-31",
+    "grants": [],
+    "horse": {
+     "apg_run_id": "3561e743",
+     "barn_id": "apg-p01a-3561e743-b-1",
+     "created_at": "2026-10-13T18:23:30+00:00",
+     "created_by_seed": "apg_fixtures",
+     "fixture_id": "apg-p01a-3561e743-h-1",
+     "fixture_provenance": "apg_synthetic",
+     "id": "apg-p01a-3561e743-h-1",
+     "name": "APG P01A 3561e743 Horse",
+     "population": "synthetic",
+     "primary_owner_id": "apg-p01a-3561e743-u-owner",
+     "trainer_id": "apg-p01a-3561e743-u-secret"
+    },
+    "includes_minor_data": false,
+    "ledger": {
+     "alerts": [],
+     "care_profile": {},
+     "daily_checks": [],
+     "equipment": [],
+     "farrier_history": [],
+     "health": {
+      "allergies": [],
+      "injuries": [],
+      "medications": [],
+      "vet_records": [],
+      "wellness": []
+     },
+     "horse_id": "apg-p01a-3561e743-h-1",
+     "identity": {
+      "barn_id": "apg-p01a-3561e743-b-1",
+      "id": "apg-p01a-3561e743-h-1",
+      "name": "APG P01A 3561e743 Horse",
+      "primary_owner_id": "apg-p01a-3561e743-u-owner",
+      "trainer_id": "apg-p01a-3561e743-u-secret"
+     },
+     "listing": "not_listed",
+     "provider_visit_notes": [],
+     "service_providers": []
+    },
+    "owner": {
+     "barn_id": "apg-p01a-3561e743-b-1",
+     "created_at": null,
+     "email": "apg-p01a-3561e743-u-owner@fixtures.equinesync.invalid",
+     "enrollment_path": null,
+     "full_name": "APG P01A 3561e743 u-owner",
+     "id": "apg-p01a-3561e743-u-owner",
+     "platform_role": null,
+     "profile_type": null,
+     "role": "horse_owner",
+     "role_status": null
+    },
+    "service_requests": [],
+    "trainer": {
+     "barn_id": "apg-p01a-3561e743-b-1",
+     "created_at": "2026-10-13T18:23:30+00:00",
+     "email": "apg-p01a-3561e743-u-secret@fixtures.equinesync.invalid",
+     "enrollment_path": null,
+     "full_name": "APG P01A 3561e743 u-secret",
+     "id": "apg-p01a-3561e743-u-secret",
+     "platform_role": null,
+     "profile_type": null,
+     "role": "trainer",
+     "role_status": "active"
+    }
+   },
+   "params": {
+    "reason": "APG P01-A staging specimen"
+   },
+   "path": "/api/admin/portal/assist/horses/apg-p01a-3561e743-h-1",
+   "status": 200
+  },
+  "no_reason": {
+   "body": {
+    "detail": {
+     "code": "assist_reason_required",
+     "message": "State why you are opening this record; every assist read is audited with its reason."
+    }
+   },
+   "params": {},
+   "path": "/api/admin/portal/assist/accounts/apg-p01a-3561e743-u-secret",
+   "status": 422
+  },
+  "search": {
+   "body": {
+    "count": 4,
+    "decision": "FD-2026-09-09-31",
+    "items": [
+     {
+      "barn_id": "apg-p01a-3561e743-b-1",
+      "created_at": "2026-10-13T18:23:30+00:00",
+      "email": "apg-p01a-3561e743-u-secret@fixtures.equinesync.invalid",
+      "enrollment_path": null,
+      "full_name": "APG P01A 3561e743 u-secret",
+      "id": "apg-p01a-3561e743-u-secret",
+      "platform_role": null,
+      "profile_type": null,
+      "role": "trainer",
+      "role_status": "active"
+     },
+     {
+      "barn_id": "apg-p01a-3561e743-b-1",
+      "created_at": "2026-10-13T18:23:30+00:00",
+      "email": "apg-p01a-3561e743-u-owner@fixtures.equinesync.invalid",
+      "enrollment_path": null,
+      "full_name": "APG P01A 3561e743 u-owner",
+      "id": "apg-p01a-3561e743-u-owner",
+      "platform_role": null,
+      "profile_type": null,
+      "role": "horse_owner",
+      "role_status": "active"
+     },
+     {
+      "barn_id": "apg-p01a-3561e743-w-cust",
+      "created_at": "2026-10-13T18:23:30+00:00",
+      "email": "apg-p01a-3561e743-u-cust@fixtures.equinesync.invalid",
+      "enrollment_path": null,
+      "full_name": "APG P01A 3561e743 u-cust",
+      "id": "apg-p01a-3561e743-u-cust",
+      "platform_role": null,
+      "profile_type": null,
+      "role": "horse_owner",
+      "role_status": "active"
+     },
+     {
+      "barn_id": "apg-p01a-3561e743-b-1",
+      "created_at": "2026-10-13T18:23:30+00:00",
+      "email": "apg-p01a-3561e743-u-badmin@fixtures.equinesync.invalid",
+      "enrollment_path": null,
+      "full_name": "APG P01A 3561e743 u-badmin",
+      "id": "apg-p01a-3561e743-u-badmin",
+      "platform_role": null,
+      "profile_type": null,
+      "role": "admin",
+      "role_status": "active"
+     }
+    ],
+    "limit": 25
+   },
+   "params": {
+    "q": "APG P01A 3561e743"
+   },
+   "path": "/api/admin/portal/assist/search",
+   "status": 200
+  }
+ },
+ "run": "3561e743",
+ "sender_check": {
+  "notifications_for_fixture_users": 0,
+  "runtime_log_grep": "pending (operator)"
+ },
+ "sessions": [
+  {
+   "actor": "operator",
+   "attempted": true,
+   "logout_http": 200,
+   "method": "logout",
+   "state": "confirmed"
+  },
+  {
+   "actor": "customer",
+   "attempted": true,
+   "logout_http": 200,
+   "method": "logout",
+   "state": "confirmed"
+  },
+  {
+   "actor": "barn_admin",
+   "attempted": true,
+   "logout_http": 200,
+   "method": "logout",
+   "state": "confirmed"
+  }
+ ],
+ "started_at": "2026-10-13T18:23:31+00:00"
+}

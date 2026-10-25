@@ -1,0 +1,550 @@
+{
+  "head": "c81f9186a1fd7a1bb5c3a1db2c6460ef49aded79",
+  "tree": "fd6351c2a25d1a0963116e396e47e098fac550f6",
+  "parent": "3a6fdd83db6c1dc2705bbb929cb3451a2e45c82a",
+  "changed_files": [
+    "backend/core/privileged_session.py",
+    "backend/routes/auth.py",
+    "backend/tests/test_privileged_session_p01d.py",
+    "docs/admin_portal/APG-00_FIXTURES.md",
+    "docs/admin_portal/HANDOFF.md",
+    "docs/admin_portal/PACKET_P01-D_ADM-003.md",
+    "docs/admin_portal/evidence/P01-D/P01-D_BUILD_RECORD_2026-10-19.md",
+    "docs/admin_portal/evidence/P01-D/SHA256SUMS.txt",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/CLAUDE_FOLLOWUP.md",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/REVIEW.md",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/SHA256SUMS",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/auth/REVIEW.md",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/auth/auth_fault_results.json",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/auth/auth_fault_results.log",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/auth/reset_suites.log",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/auth/run_isolated_pytest.py",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/auth/test_auth_delta_probe.py",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/frontend/REVIEW.md",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/frontend/SHA256SUMS",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/frontend/asset_stub.cjs",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/frontend/cancel_replay_fixed.test.jsx",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/frontend/continuation_controls.test.jsx",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/frontend/continuation_results.json",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/frontend/continuation_run.log",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/frontend/jest.config.cjs",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/frontend/jest_results.json",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/frontend/jest_run.log",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/parent/correction.diff",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/parent/identity_ci.json",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/parent/integrity.json",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/parent/reset_and_guard.log",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/parent/reset_and_guard_bounded.log",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/parent/source_excerpts.json",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/routes/REVIEW.md",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/routes/SHA256SUMS",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/routes/notification_regression.log",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/routes/pd18_source_guard.log",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/routes/route_stepup_probe.py",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/routes/route_stepup_probe_output.json",
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/routes/run_isolated_pytest.py"
+  ],
+  "unchanged_scope_checks": {
+    "frontend": {
+      "exists": true,
+      "unchanged": true
+    },
+    "backend/notifications.py": {
+      "exists": true,
+      "unchanged": true
+    },
+    "backend/core/notification_editor_commands.py": {
+      "exists": true,
+      "unchanged": true
+    },
+    "backend/core/mfa.py": {
+      "exists": true,
+      "unchanged": true
+    },
+    "backend/auth_security.py": {
+      "exists": true,
+      "unchanged": true
+    },
+    "backend/core/auth.py": {
+      "exists": true,
+      "unchanged": true
+    },
+    "backend/core/session_epochs.py": {
+      "exists": true,
+      "unchanged": true
+    },
+    "backend/core/password_reset_sessions.py": {
+      "exists": true,
+      "unchanged": true
+    },
+    "backend/scripts/reset_platform_mfa.py": {
+      "exists": true,
+      "unchanged": true
+    },
+    "docs/admin_portal/PLATFORM_MFA_RECOVERY_RUNBOOK.md": {
+      "exists": true,
+      "unchanged": true
+    }
+  },
+  "manifests": {
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/SHA256SUMS": [
+      {
+        "file": "CLAUDE_FOLLOWUP.md",
+        "expected": "56b9507eeb6fc5d7d5fc5c9a8582a77b170b9804bdff4832be1d15c693133dc5",
+        "actual": "56b9507eeb6fc5d7d5fc5c9a8582a77b170b9804bdff4832be1d15c693133dc5",
+        "pass": true
+      },
+      {
+        "file": "REVIEW.md",
+        "expected": "a615f2407907ff457a845ced6a2cfd7c403e2936e1a84d41e12ef332a8de09b0",
+        "actual": "a615f2407907ff457a845ced6a2cfd7c403e2936e1a84d41e12ef332a8de09b0",
+        "pass": true
+      },
+      {
+        "file": "evidence/auth/REVIEW.md",
+        "expected": "a9520e7991be4a68287f7acc3c538fd8bcd5fefd82ee0eff89c67f9620228c4e",
+        "actual": "a9520e7991be4a68287f7acc3c538fd8bcd5fefd82ee0eff89c67f9620228c4e",
+        "pass": true
+      },
+      {
+        "file": "evidence/auth/auth_fault_results.json",
+        "expected": "54e13a37f489056a1fd560f99662b7fa1aaf1da3eeae9c741308c4bb141c0b0b",
+        "actual": "54e13a37f489056a1fd560f99662b7fa1aaf1da3eeae9c741308c4bb141c0b0b",
+        "pass": true
+      },
+      {
+        "file": "evidence/auth/auth_fault_results.log",
+        "expected": "db9ac404337d06f1cb065cd2a86c008ce2f4a3aca2efee0d1e91c4f5b1d2284d",
+        "actual": "db9ac404337d06f1cb065cd2a86c008ce2f4a3aca2efee0d1e91c4f5b1d2284d",
+        "pass": true
+      },
+      {
+        "file": "evidence/auth/reset_suites.log",
+        "expected": "e56d8eb70fc14be8ec1e3725b89e2ebea4fc29665551719e59082817c13030bc",
+        "actual": "e56d8eb70fc14be8ec1e3725b89e2ebea4fc29665551719e59082817c13030bc",
+        "pass": true
+      },
+      {
+        "file": "evidence/auth/run_isolated_pytest.py",
+        "expected": "3d73677851f159ef342135618236aca0b73e847430f4721a6705eaf4d579e7dd",
+        "actual": "3d73677851f159ef342135618236aca0b73e847430f4721a6705eaf4d579e7dd",
+        "pass": true
+      },
+      {
+        "file": "evidence/auth/test_auth_delta_probe.py",
+        "expected": "147de33383c6f01b431874b824f08b15232455b5ca55911e54293747f9427578",
+        "actual": "147de33383c6f01b431874b824f08b15232455b5ca55911e54293747f9427578",
+        "pass": true
+      },
+      {
+        "file": "evidence/frontend/REVIEW.md",
+        "expected": "8954adeef101984f8e1c987be6420ea944abbfdf70da75efe0b1dae025dc4668",
+        "actual": "8954adeef101984f8e1c987be6420ea944abbfdf70da75efe0b1dae025dc4668",
+        "pass": true
+      },
+      {
+        "file": "evidence/frontend/SHA256SUMS",
+        "expected": "4b803e16426778a5704a86e6b4a2582ab8d718b6a70f6d637b4c99fa2672d14f",
+        "actual": "4b803e16426778a5704a86e6b4a2582ab8d718b6a70f6d637b4c99fa2672d14f",
+        "pass": true
+      },
+      {
+        "file": "evidence/frontend/asset_stub.cjs",
+        "expected": "096a9373c67a03eaf1efbeb7dc9472e9c3841e253a5fc4bdf6a26fa2a493dd48",
+        "actual": "096a9373c67a03eaf1efbeb7dc9472e9c3841e253a5fc4bdf6a26fa2a493dd48",
+        "pass": true
+      },
+      {
+        "file": "evidence/frontend/cancel_replay_fixed.test.jsx",
+        "expected": "3cec77912eddadf42de6a0036e5f8cc85d5c4d7722109786f95fd59d1cef8fa5",
+        "actual": "3cec77912eddadf42de6a0036e5f8cc85d5c4d7722109786f95fd59d1cef8fa5",
+        "pass": true
+      },
+      {
+        "file": "evidence/frontend/continuation_controls.test.jsx",
+        "expected": "3206a7a37c25e796dcbfe584b2ea3da09f992b9d53e692d3fa062916690289c7",
+        "actual": "3206a7a37c25e796dcbfe584b2ea3da09f992b9d53e692d3fa062916690289c7",
+        "pass": true
+      },
+      {
+        "file": "evidence/frontend/continuation_results.json",
+        "expected": "0e33451810485e69b0839dd11def2ccdd7f9ea35a19f877a2c977695dc74b687",
+        "actual": "0e33451810485e69b0839dd11def2ccdd7f9ea35a19f877a2c977695dc74b687",
+        "pass": true
+      },
+      {
+        "file": "evidence/frontend/continuation_run.log",
+        "expected": "a1bd8ace095d3b071d54550536c6747aa5aa8597157935d46c3864d4b924d954",
+        "actual": "a1bd8ace095d3b071d54550536c6747aa5aa8597157935d46c3864d4b924d954",
+        "pass": true
+      },
+      {
+        "file": "evidence/frontend/jest.config.cjs",
+        "expected": "c8e6a2c6612a6aa812003995864c7e7dcd5e5fb99fc43684a240182430135965",
+        "actual": "c8e6a2c6612a6aa812003995864c7e7dcd5e5fb99fc43684a240182430135965",
+        "pass": true
+      },
+      {
+        "file": "evidence/frontend/jest_results.json",
+        "expected": "c7780872650cdbb4f72139c3ab1cf08902242ad278838c39049d004d686fd40a",
+        "actual": "c7780872650cdbb4f72139c3ab1cf08902242ad278838c39049d004d686fd40a",
+        "pass": true
+      },
+      {
+        "file": "evidence/frontend/jest_run.log",
+        "expected": "96f26df6e586f6aa3060c5929dc4ced0eae97a4e8f7079018d6b91bef290ab4c",
+        "actual": "96f26df6e586f6aa3060c5929dc4ced0eae97a4e8f7079018d6b91bef290ab4c",
+        "pass": true
+      },
+      {
+        "file": "evidence/parent/correction.diff",
+        "expected": "dc26e0b5723209f3a6f4a202ed547dba24e264a08c3fd5845bd6453ca62f795f",
+        "actual": "dc26e0b5723209f3a6f4a202ed547dba24e264a08c3fd5845bd6453ca62f795f",
+        "pass": true
+      },
+      {
+        "file": "evidence/parent/identity_ci.json",
+        "expected": "98d218bc36ddf65c577656a3e5196322633966df7456d9e9970e7d8c8f191418",
+        "actual": "98d218bc36ddf65c577656a3e5196322633966df7456d9e9970e7d8c8f191418",
+        "pass": true
+      },
+      {
+        "file": "evidence/parent/integrity.json",
+        "expected": "65f500aace79f078df886c0c8240e3891e537c2beb3a7a8a1e976a17f62a171e",
+        "actual": "65f500aace79f078df886c0c8240e3891e537c2beb3a7a8a1e976a17f62a171e",
+        "pass": true
+      },
+      {
+        "file": "evidence/parent/reset_and_guard.log",
+        "expected": "3e84f4d0a8caf1c1bdfe334169d7eb595257e49475a888a8e88db7dc1b55c4db",
+        "actual": "3e84f4d0a8caf1c1bdfe334169d7eb595257e49475a888a8e88db7dc1b55c4db",
+        "pass": true
+      },
+      {
+        "file": "evidence/parent/reset_and_guard_bounded.log",
+        "expected": "befeba0c89bdf3416631a6984058f23b2075c2aa85a42cac54acb75399cf14c0",
+        "actual": "befeba0c89bdf3416631a6984058f23b2075c2aa85a42cac54acb75399cf14c0",
+        "pass": true
+      },
+      {
+        "file": "evidence/parent/source_excerpts.json",
+        "expected": "f2af6b27e253fa40fcd267373564809368549dada638a47d523589b53d9d00d1",
+        "actual": "f2af6b27e253fa40fcd267373564809368549dada638a47d523589b53d9d00d1",
+        "pass": true
+      },
+      {
+        "file": "evidence/routes/REVIEW.md",
+        "expected": "6417bf85717cf5dd799975b54b088d068f486f3ffd2c145f1a135cedb2ec8821",
+        "actual": "6417bf85717cf5dd799975b54b088d068f486f3ffd2c145f1a135cedb2ec8821",
+        "pass": true
+      },
+      {
+        "file": "evidence/routes/SHA256SUMS",
+        "expected": "a0bdead5f6b5584e3b51db56ed54702805a52c172a2ce83393bac4777bb15c4d",
+        "actual": "a0bdead5f6b5584e3b51db56ed54702805a52c172a2ce83393bac4777bb15c4d",
+        "pass": true
+      },
+      {
+        "file": "evidence/routes/notification_regression.log",
+        "expected": "56364b69eb40691b1eff491d84b3b6c10d67e37780d02da63424d6c67a9cd2e1",
+        "actual": "56364b69eb40691b1eff491d84b3b6c10d67e37780d02da63424d6c67a9cd2e1",
+        "pass": true
+      },
+      {
+        "file": "evidence/routes/pd18_source_guard.log",
+        "expected": "98decad4bcd48c1e9ce77077b59a74da3deba963679a4e1e7f865c6bbce1c24f",
+        "actual": "98decad4bcd48c1e9ce77077b59a74da3deba963679a4e1e7f865c6bbce1c24f",
+        "pass": true
+      },
+      {
+        "file": "evidence/routes/route_stepup_probe.py",
+        "expected": "90d858900c5dac1af409bc46c41a45794ad3bc08e0f6a58c043f52239c203f44",
+        "actual": "90d858900c5dac1af409bc46c41a45794ad3bc08e0f6a58c043f52239c203f44",
+        "pass": true
+      },
+      {
+        "file": "evidence/routes/route_stepup_probe_output.json",
+        "expected": "e4fe768882ada2ec43fd90c95f8a55066efb3cabc719838d14c132c866e493fb",
+        "actual": "e4fe768882ada2ec43fd90c95f8a55066efb3cabc719838d14c132c866e493fb",
+        "pass": true
+      },
+      {
+        "file": "evidence/routes/run_isolated_pytest.py",
+        "expected": "3d73677851f159ef342135618236aca0b73e847430f4721a6705eaf4d579e7dd",
+        "actual": "3d73677851f159ef342135618236aca0b73e847430f4721a6705eaf4d579e7dd",
+        "pass": true
+      }
+    ],
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/frontend/SHA256SUMS": [
+      {
+        "file": "REVIEW.md",
+        "expected": "8954adeef101984f8e1c987be6420ea944abbfdf70da75efe0b1dae025dc4668",
+        "actual": "8954adeef101984f8e1c987be6420ea944abbfdf70da75efe0b1dae025dc4668",
+        "pass": true
+      },
+      {
+        "file": "asset_stub.cjs",
+        "expected": "096a9373c67a03eaf1efbeb7dc9472e9c3841e253a5fc4bdf6a26fa2a493dd48",
+        "actual": "096a9373c67a03eaf1efbeb7dc9472e9c3841e253a5fc4bdf6a26fa2a493dd48",
+        "pass": true
+      },
+      {
+        "file": "cancel_replay_fixed.test.jsx",
+        "expected": "3cec77912eddadf42de6a0036e5f8cc85d5c4d7722109786f95fd59d1cef8fa5",
+        "actual": "3cec77912eddadf42de6a0036e5f8cc85d5c4d7722109786f95fd59d1cef8fa5",
+        "pass": true
+      },
+      {
+        "file": "continuation_controls.test.jsx",
+        "expected": "3206a7a37c25e796dcbfe584b2ea3da09f992b9d53e692d3fa062916690289c7",
+        "actual": "3206a7a37c25e796dcbfe584b2ea3da09f992b9d53e692d3fa062916690289c7",
+        "pass": true
+      },
+      {
+        "file": "continuation_results.json",
+        "expected": "0e33451810485e69b0839dd11def2ccdd7f9ea35a19f877a2c977695dc74b687",
+        "actual": "0e33451810485e69b0839dd11def2ccdd7f9ea35a19f877a2c977695dc74b687",
+        "pass": true
+      },
+      {
+        "file": "continuation_run.log",
+        "expected": "a1bd8ace095d3b071d54550536c6747aa5aa8597157935d46c3864d4b924d954",
+        "actual": "a1bd8ace095d3b071d54550536c6747aa5aa8597157935d46c3864d4b924d954",
+        "pass": true
+      },
+      {
+        "file": "jest.config.cjs",
+        "expected": "c8e6a2c6612a6aa812003995864c7e7dcd5e5fb99fc43684a240182430135965",
+        "actual": "c8e6a2c6612a6aa812003995864c7e7dcd5e5fb99fc43684a240182430135965",
+        "pass": true
+      },
+      {
+        "file": "jest_results.json",
+        "expected": "c7780872650cdbb4f72139c3ab1cf08902242ad278838c39049d004d686fd40a",
+        "actual": "c7780872650cdbb4f72139c3ab1cf08902242ad278838c39049d004d686fd40a",
+        "pass": true
+      },
+      {
+        "file": "jest_run.log",
+        "expected": "96f26df6e586f6aa3060c5929dc4ced0eae97a4e8f7079018d6b91bef290ab4c",
+        "actual": "96f26df6e586f6aa3060c5929dc4ced0eae97a4e8f7079018d6b91bef290ab4c",
+        "pass": true
+      }
+    ],
+    "docs/admin_portal/reviews/codex_pr465_delta_rework_3a6fdd8_2026-10-21/evidence/routes/SHA256SUMS": [
+      {
+        "file": "REVIEW.md",
+        "expected": "6417bf85717cf5dd799975b54b088d068f486f3ffd2c145f1a135cedb2ec8821",
+        "actual": "6417bf85717cf5dd799975b54b088d068f486f3ffd2c145f1a135cedb2ec8821",
+        "pass": true
+      },
+      {
+        "file": "notification_regression.log",
+        "expected": "56364b69eb40691b1eff491d84b3b6c10d67e37780d02da63424d6c67a9cd2e1",
+        "actual": "56364b69eb40691b1eff491d84b3b6c10d67e37780d02da63424d6c67a9cd2e1",
+        "pass": true
+      },
+      {
+        "file": "pd18_source_guard.log",
+        "expected": "98decad4bcd48c1e9ce77077b59a74da3deba963679a4e1e7f865c6bbce1c24f",
+        "actual": "98decad4bcd48c1e9ce77077b59a74da3deba963679a4e1e7f865c6bbce1c24f",
+        "pass": true
+      },
+      {
+        "file": "route_stepup_probe.py",
+        "expected": "90d858900c5dac1af409bc46c41a45794ad3bc08e0f6a58c043f52239c203f44",
+        "actual": "90d858900c5dac1af409bc46c41a45794ad3bc08e0f6a58c043f52239c203f44",
+        "pass": true
+      },
+      {
+        "file": "route_stepup_probe_output.json",
+        "expected": "e4fe768882ada2ec43fd90c95f8a55066efb3cabc719838d14c132c866e493fb",
+        "actual": "e4fe768882ada2ec43fd90c95f8a55066efb3cabc719838d14c132c866e493fb",
+        "pass": true
+      },
+      {
+        "file": "run_isolated_pytest.py",
+        "expected": "3d73677851f159ef342135618236aca0b73e847430f4721a6705eaf4d579e7dd",
+        "actual": "3d73677851f159ef342135618236aca0b73e847430f4721a6705eaf4d579e7dd",
+        "pass": true
+      }
+    ],
+    "docs/admin_portal/evidence/P01-D/SHA256SUMS.txt": [
+      {
+        "file": "P01-D_BUILD_RECORD_2026-10-19.md",
+        "expected": "1e8659ea1526da7e2766b01241b5a6b6abdd5c1f05abe64799a975dba8509bd5",
+        "actual": "1e8659ea1526da7e2766b01241b5a6b6abdd5c1f05abe64799a975dba8509bd5",
+        "pass": true
+      }
+    ]
+  },
+  "resident_prior_pack_comparisons": [
+    {
+      "file": "CLAUDE_FOLLOWUP.md",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "REVIEW.md",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "SHA256SUMS",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "evidence/auth/REVIEW.md",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "evidence/auth/auth_fault_results.json",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "evidence/auth/auth_fault_results.log",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "evidence/auth/reset_suites.log",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "evidence/auth/run_isolated_pytest.py",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "evidence/auth/test_auth_delta_probe.py",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "evidence/frontend/REVIEW.md",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "evidence/frontend/SHA256SUMS",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "evidence/frontend/asset_stub.cjs",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "evidence/frontend/cancel_replay_fixed.test.jsx",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "evidence/frontend/continuation_controls.test.jsx",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "evidence/frontend/continuation_results.json",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "evidence/frontend/continuation_run.log",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "evidence/frontend/jest.config.cjs",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "evidence/frontend/jest_results.json",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "evidence/frontend/jest_run.log",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "evidence/parent/correction.diff",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "evidence/parent/identity_ci.json",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "evidence/parent/integrity.json",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "evidence/parent/reset_and_guard.log",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "evidence/parent/reset_and_guard_bounded.log",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "evidence/parent/source_excerpts.json",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "evidence/routes/REVIEW.md",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "evidence/routes/SHA256SUMS",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "evidence/routes/notification_regression.log",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "evidence/routes/pd18_source_guard.log",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "evidence/routes/route_stepup_probe.py",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "evidence/routes/route_stepup_probe_output.json",
+      "resident_file_exists": true,
+      "byte_identical": true
+    },
+    {
+      "file": "evidence/routes/run_isolated_pytest.py",
+      "resident_file_exists": true,
+      "byte_identical": true
+    }
+  ],
+  "prior_delivered_zip": {
+    "path": "/Users/rianray/Documents/Codex/2026-10-13/hel/outputs/EquineSync_PR465_Codex_Delta_Review_3a6fdd8_2026-10-21.zip",
+    "exists": true,
+    "ls_flags": "-rw-r--r--@ 1 rianray  staff  compressed,dataless 49270 Oct 21 14:25 /Users/rianray/Documents/Codex/2026-10-13/hel/outputs/EquineSync_PR465_Codex_Delta_Review_3a6fdd8_2026-10-21.zip",
+    "byte_comparison": "NOT_PERFORMED: file is dataless iCloud placeholder; initial open blocked and was terminated; resident prior review files compared instead"
+  },
+  "tracked_status": ""
+}

@@ -1,0 +1,46 @@
+{
+  "contract": "D-06 (accepted with amendments 15 Oct 2026); population per D-01c (18 Oct 2026)",
+  "label": "Provisional \u2014 derived exclusions; classification incomplete",
+  "subscriptions_total": 1,
+  "currencies": {
+    "eur": {
+      "active": {
+        "actual_cents": 0,
+        "actual_count": 0,
+        "estimated_cents": 0,
+        "estimated_count": 0
+      },
+      "past_due": {
+        "actual_cents": 12345,
+        "actual_count": 1,
+        "estimated_cents": 0,
+        "estimated_count": 0
+      }
+    }
+  },
+  "zero": {
+    "active": 0,
+    "past_due": 0
+  },
+  "unknown": {
+    "active": 0,
+    "past_due": 0,
+    "reasons": {}
+  },
+  "excluded": {
+    "trialing": 0,
+    "cancelled": 0,
+    "other_status": {},
+    "sandbox": 0,
+    "test_mode": 0,
+    "population": {}
+  },
+  "population": {
+    "included_classified": 1,
+    "included_derived": 0,
+    "excluded": 0,
+    "unknown": 0,
+    "not_evaluated": 0
+  },
+  "population_unknown_value": {}
+}

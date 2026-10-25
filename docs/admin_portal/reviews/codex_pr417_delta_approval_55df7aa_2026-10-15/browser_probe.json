@@ -1,0 +1,126 @@
+{
+  "head": "55df7aaae07fbadb73a48d8cccdeb724f1c26cf9",
+  "scope": "Production frontend built from exact head; real router/AuthContext; synthetic API transport uses captured offline backend probe responses where available. External requests intercepted; no live backend/staging/provider calls.",
+  "cases": [
+    {
+      "name": "integration_null_counters_then_real_zero",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "page_errors": [],
+      "console_errors": [],
+      "external_requests_intercepted": [
+        "https://fonts.googleapis.com/css2",
+        "https://fonts.googleapis.com/css2"
+      ],
+      "requests": [
+        "/api/auth/me",
+        "/api/admin/portal/integrations",
+        "/api/admin/portal/integrations/stripe",
+        "/api/admin/portal/integrations/resend",
+        "/api/admin/portal/integrations",
+        "/api/admin/portal/integrations/stripe"
+      ],
+      "title": "EquineSync | Stable Operating Software",
+      "url": "http://127.0.0.1:4315/admin/portal/integrations",
+      "genuine_ok_event_label": "HEALTHY",
+      "result": "PASS: R-417-01 and R-417-02"
+    },
+    {
+      "name": "report_all_failed_unknown_then_valid_zero_with_coverage",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "page_errors": [],
+      "console_errors": [],
+      "external_requests_intercepted": [
+        "https://fonts.googleapis.com/css2",
+        "https://fonts.googleapis.com/css2"
+      ],
+      "requests": [
+        "/api/auth/me",
+        "/api/admin/portal/reports/usage",
+        "/api/admin/portal/reports/subscriptions",
+        "/api/admin/portal/reports/facilities",
+        "/api/admin/portal/reports/usage",
+        "/api/admin/portal/reports/subscriptions",
+        "/api/admin/portal/reports/facilities"
+      ],
+      "title": "EquineSync | Stable Operating Software",
+      "url": "http://127.0.0.1:4315/admin/portal/reports",
+      "failed_freshness": {
+        "usage": "Coverage 0/6 · data through unknown (no valid observation)",
+        "subs": "Coverage 0/4 · data through unknown (no valid observation)",
+        "facilities": "Coverage 0/5 · data through unknown (no valid observation)"
+      },
+      "complete_freshness": {
+        "usage": "Coverage 6/6 · data through Oct 15, 2026, 6:01 AM",
+        "subs": "Coverage 4/4 · data through Oct 15, 2026, 6:01 AM",
+        "facilities": "Coverage 5/5 · data through Oct 15, 2026, 6:01 AM"
+      },
+      "result": "PASS: R-417-03 and R-417-04"
+    },
+    {
+      "name": "kpi_and_subscription_health_all_failed_then_zero",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "page_errors": [],
+      "console_errors": [],
+      "external_requests_intercepted": [
+        "https://fonts.googleapis.com/css2",
+        "https://fonts.googleapis.com/css2",
+        "https://fonts.googleapis.com/css2",
+        "https://fonts.googleapis.com/css2"
+      ],
+      "requests": [
+        "/api/auth/me",
+        "/api/admin/portal/me",
+        "/api/admin/portal/kpis",
+        "/api/admin/portal/subscription-health",
+        "/api/admin/portal/activity",
+        "/api/auth/me",
+        "/api/admin/portal/me",
+        "/api/admin/portal/kpis",
+        "/api/admin/portal/subscription-health",
+        "/api/admin/portal/activity"
+      ],
+      "title": "EquineSync | Stable Operating Software",
+      "url": "http://127.0.0.1:4315/admin/portal/dashboard",
+      "failed_kpi_freshness": "Coverage 0/11 · data through unknown (no valid observation)",
+      "subscription_health_failure_text": "SUBSCRIPTION HEALTH\nStatus counts + Stripe webhook health, derived locally — no Stripe API call.\nPartial data: provider.apple, provider.comped, provider.google, provider.manual, provider.stripe, status.active, status.canceled, status.incomplete, status.past_due, status.trialing, webhook.failed_last_24h, webhook.stuck_in_retry unavailable. Coverage 0/12. Unavailable is not zero.\nACTIVE\nunavailable\nTRIALING\nunavailable\nPAST-DUE\nunavailable\nCANCELED\nunavailable\nINCOMPLETE\nunavailable\nWEB (STRIPE)\nunavailable\nAPP STORE\nunavailable\nGOOGLE PLAY\nunavailable\nWEBHOOK HEALTH (LAST 24 H)\nFAILED (24 H)\nunavailable\nSTUCK IN RETRY\nunavailable",
+      "complete_kpi_freshness": "Coverage 11/11 · data through Oct 15, 2026, 6:01 AM",
+      "subscription_health_complete_text": "SUBSCRIPTION HEALTH\nStatus counts + Stripe webhook health, derived locally — no Stripe API call.\nACTIVE\n0\nTRIALING\n0\nPAST-DUE\n0\nCANCELED\n0\nINCOMPLETE\n0\nWEB (STRIPE)\n0\nAPP STORE\n0\nGOOGLE PLAY\n0\nWEBHOOK HEALTH (LAST 24 H)\nFAILED (24 H)\n0\nSTUCK IN RETRY\n0",
+      "subscription_health_complete_coverage_shown": false,
+      "subscription_health_data_through_shown": false,
+      "result": "PASS: original findings and subscription-health unavailable correction; residual metadata UI omission recorded"
+    },
+    {
+      "name": "mobile_kpi_unavailable",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "page_errors": [],
+      "console_errors": [],
+      "external_requests_intercepted": [
+        "https://fonts.googleapis.com/css2",
+        "https://fonts.googleapis.com/css2"
+      ],
+      "requests": [
+        "/api/auth/me",
+        "/api/admin/portal/me",
+        "/api/admin/portal/kpis",
+        "/api/admin/portal/subscription-health",
+        "/api/admin/portal/activity"
+      ],
+      "title": "EquineSync | Stable Operating Software",
+      "url": "http://127.0.0.1:4315/admin/portal/dashboard",
+      "horizontal_overflow": false,
+      "result": "PASS"
+    }
+  ]
+}

@@ -1,0 +1,93 @@
+{
+  "local_mongo_only": true,
+  "results": [
+    {
+      "adapter": "admin_user_action_editor",
+      "status": 200,
+      "response": {
+        "state": "completed",
+        "request_id": "review-suspend",
+        "adapter": "admin_user_action_editor",
+        "action": "suspend",
+        "result": {
+          "id": "review-target",
+          "ok": true
+        }
+      },
+      "receipt_status": 200,
+      "receipt": {
+        "state": "completed",
+        "request_id": "review-suspend",
+        "adapter": "admin_user_action_editor",
+        "action": "suspend",
+        "result": {
+          "id": "review-target",
+          "ok": true
+        }
+      },
+      "domain_status": "suspended",
+      "audit_rows": [
+        {
+          "action": "admin.user.suspend.intent",
+          "action_id": "3029fc1b48934487896226c557bfd85f"
+        }
+      ],
+      "audit_health": {
+        "degraded": true,
+        "failures_in_window": 1,
+        "window_seconds": 600,
+        "failures_total": 1,
+        "successes_total": 1,
+        "last_failure_at": "2026-10-16T04:40:52.524795+00:00",
+        "last_success_at": "2026-10-16T04:40:52.502357+00:00",
+        "scope": "process"
+      }
+    },
+    {
+      "adapter": "admin_facility_status_editor",
+      "status": 200,
+      "response": {
+        "state": "completed",
+        "request_id": "review-disable",
+        "adapter": "admin_facility_status_editor",
+        "action": "disable",
+        "result": {
+          "id": "review-facility",
+          "ok": true
+        }
+      },
+      "receipt_status": 200,
+      "receipt": {
+        "state": "completed",
+        "request_id": "review-disable",
+        "adapter": "admin_facility_status_editor",
+        "action": "disable",
+        "result": {
+          "id": "review-facility",
+          "ok": true
+        }
+      },
+      "domain_status": "disabled",
+      "audit_rows": [
+        {
+          "action": "admin.user.suspend.intent",
+          "action_id": "3029fc1b48934487896226c557bfd85f"
+        },
+        {
+          "action": "admin.facility.disabled.intent",
+          "action_id": "089eda6a40094b609c42cb6a249f198d"
+        }
+      ],
+      "audit_health": {
+        "degraded": true,
+        "failures_in_window": 2,
+        "window_seconds": 600,
+        "failures_total": 2,
+        "successes_total": 2,
+        "last_failure_at": "2026-10-16T04:40:52.539223+00:00",
+        "last_success_at": "2026-10-16T04:40:52.537710+00:00",
+        "scope": "process"
+      }
+    }
+  ]
+}

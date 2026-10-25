@@ -1,0 +1,195 @@
+{
+  "reviewed_head": "7d125f6ff0125ed9b95658e88e111ee04fa8082d",
+  "approved_script_head": "e21aed4713e487fb20984214952c57a6521f4f62",
+  "script_sha256": "81204f49e5210b113f4bb053c2920aa401286bd2bc8c9c3fdaa9ca96cc302b4e",
+  "approved_script_byte_identical": true,
+  "scope": "Local stored artifact consistency and approved-source comparison only. No live database, endpoint or provider calls.",
+  "runs": [
+    {
+      "file": "P01-A_STAGING_MANIFEST_20261013T181106Z.json",
+      "sha256": "819fc9b99851145411f7836ef504da3f75bc22c920b94f7956ed4d8a61ce1528",
+      "run": "f1603ad6",
+      "outcome": "failed",
+      "run_passed_by_approved_logic": false,
+      "created_at": "2026-10-13T18:11:38+00:00",
+      "started_at": "2026-10-13T18:11:40+00:00",
+      "ended_at": "2026-10-13T18:11:43+00:00",
+      "binding": {
+        "db_name": "equinesync_gate_d_app_development",
+        "local_uri_supplied": false,
+        "mongo_host_fingerprint": "1b26af1c8d5b",
+        "service_id": "srv-dac5ttp5efls73flnsgg",
+        "service_name": "equinesync-api-app-development",
+        "service_url": "https://equinesync-api-app-development.onrender.com"
+      },
+      "fixture_counts": {
+        "users": 4,
+        "barns": 1,
+        "horses": 1,
+        "support_tickets": 1
+      },
+      "confirmed_fixture_inserts": 7,
+      "fixture_removals": 7,
+      "fixture_residuals": {
+        "barns": 0,
+        "horses": 0,
+        "support_tickets": 0,
+        "users": 0
+      },
+      "sessions": [],
+      "fixture_refresh_removals": 0,
+      "sentinel_or_forbidden_removal_markers": 0,
+      "limit": "Manifest records sign-in 401, not whether the login was absent versus its password invalid."
+    },
+    {
+      "file": "P01-A_STAGING_MANIFEST_20261013T181716Z.json",
+      "sha256": "48c6affc3435297356e55ba817eb8d590e7d8b525c284b9d8bb00b6715860117",
+      "run": "c2ed6338",
+      "outcome": "failed",
+      "run_passed_by_approved_logic": false,
+      "created_at": "2026-10-13T18:18:10+00:00",
+      "started_at": "2026-10-13T18:18:11+00:00",
+      "ended_at": "2026-10-13T18:18:14+00:00",
+      "binding": {
+        "db_name": "equinesync_gate_d_app_development",
+        "local_uri_supplied": false,
+        "mongo_host_fingerprint": "1b26af1c8d5b",
+        "service_id": "srv-dac5ttp5efls73flnsgg",
+        "service_name": "equinesync-api-app-development",
+        "service_url": "https://equinesync-api-app-development.onrender.com"
+      },
+      "fixture_counts": {
+        "users": 4,
+        "barns": 1,
+        "horses": 1,
+        "support_tickets": 1
+      },
+      "confirmed_fixture_inserts": 7,
+      "fixture_removals": 7,
+      "fixture_residuals": {
+        "barns": 0,
+        "horses": 0,
+        "support_tickets": 0,
+        "users": 0
+      },
+      "sessions": [],
+      "fixture_refresh_removals": 0,
+      "sentinel_or_forbidden_removal_markers": 0,
+      "limit": "Manifest records sign-in 401, not whether the login was absent versus its password invalid."
+    },
+    {
+      "file": "P01-A_STAGING_MANIFEST_20261013T182304Z.json",
+      "sha256": "ad853b12aa07da7255273a7e9493bb5fd6e5f450a8dfd42bff3683fab8b5cb59",
+      "run": "3561e743",
+      "outcome": "captured",
+      "run_passed_by_approved_logic": true,
+      "created_at": "2026-10-13T18:23:30+00:00",
+      "started_at": "2026-10-13T18:23:31+00:00",
+      "ended_at": "2026-10-13T18:23:38+00:00",
+      "binding": {
+        "db_name": "equinesync_gate_d_app_development",
+        "local_uri_supplied": false,
+        "mongo_host_fingerprint": "1b26af1c8d5b",
+        "service_id": "srv-dac5ttp5efls73flnsgg",
+        "service_name": "equinesync-api-app-development",
+        "service_url": "https://equinesync-api-app-development.onrender.com"
+      },
+      "fixture_counts": {
+        "users": 4,
+        "barns": 1,
+        "horses": 1,
+        "support_tickets": 1
+      },
+      "confirmed_fixture_inserts": 7,
+      "fixture_removals": 7,
+      "fixture_residuals": {
+        "barns": 0,
+        "horses": 0,
+        "support_tickets": 0,
+        "users": 0
+      },
+      "sessions": [
+        {
+          "actor": "operator",
+          "attempted": true,
+          "logout_http": 200,
+          "method": "logout",
+          "state": "confirmed"
+        },
+        {
+          "actor": "customer",
+          "attempted": true,
+          "logout_http": 200,
+          "method": "logout",
+          "state": "confirmed"
+        },
+        {
+          "actor": "barn_admin",
+          "attempted": true,
+          "logout_http": 200,
+          "method": "logout",
+          "state": "confirmed"
+        }
+      ],
+      "fixture_refresh_removals": 2,
+      "sentinel_or_forbidden_removal_markers": 0,
+      "retained_response_checks_recomputed_identically": 13,
+      "retained_response_forbidden_paths": [],
+      "account_user_field_names": [
+        "account_status",
+        "barn_id",
+        "created_at",
+        "email",
+        "email_verified",
+        "full_name",
+        "id",
+        "mfa_enabled",
+        "minor_status",
+        "profile",
+        "role",
+        "role_status",
+        "workspace"
+      ],
+      "search_fixture_count": 4,
+      "facility_member_count": 3,
+      "facility_horse_count": 1,
+      "facility_ticket_count": 1,
+      "account_memberships_count": 0,
+      "account_owned_horses_count": 0,
+      "account_followed_horses_count": 1,
+      "account_support_tickets_count": 0,
+      "account_recent_audit_count": 0,
+      "audit_readback": {
+        "actions": [
+          "admin.assist.read.account",
+          "admin.assist.read.facility",
+          "admin.assist.read.horse",
+          "admin.assist.read.search"
+        ],
+        "source": "API readback, rows visible to the operator, since started_at"
+      },
+      "sender_check": {
+        "notifications_for_fixture_users": 0,
+        "runtime_log_grep": "pending (operator)"
+      },
+      "limit": "Recomputed sanitized-body checks match the stored raw-response check results; raw HTTP bodies and actor/target audit rows are intentionally not retained."
+    }
+  ],
+  "wording_limits": [
+    {
+      "file": "P01-A_STAGING_SPECIMENS_2026-10-13.md",
+      "line": 20,
+      "claim": "no such account on this database",
+      "correction": "Sign-in returned 401; the underlying reason is not established by the retained manifest."
+    },
+    {
+      "file": "P01-A_STAGING_SPECIMENS_2026-10-13.md",
+      "lines": [
+        51,
+        66
+      ],
+      "claim": "no mail activity at all; No mail was attempted to the fixtures",
+      "correction": "No matching email or fixture log lines were reported for the specified service/window; zero fixture notifications were counted. This is bounded observation, not exhaustive provider-delivery proof."
+    }
+  ]
+}

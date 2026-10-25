@@ -1,0 +1,65 @@
+diff --git a/backend/core/editor_commands.py b/backend/core/editor_commands.py
+index 2281413..db98e3f 100644
+--- a/backend/core/editor_commands.py
++++ b/backend/core/editor_commands.py
+@@ -94,6 +94,14 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
+     execute(parsed,request,user,context,base_version,request_id). The explicit
+     projection is stored, not the command input or a full domain response.
+     """
++    async def financial_attempt(user, context, request_id, outcome):
++        if adapter not in {'financial_reconciliation', 'financial_disclosure'} or not context.get('record_id'):
++            return
++        from core import financial_evidence as evidence
++        await evidence.record_audit(db, {'id':context['record_id'], 'barn_id':resolve_barn_id(user)},
++            action='invoice.editor_' + outcome, user=user, outcome=outcome,
++            metadata={'request_id':request_id, 'adapter':adapter, 'action':action})
++
+     async def recover(row, user):
+         if row["state"] == "pending" and reconcile:
+             proof = await reconcile(user, row["context"], row)
+@@ -114,13 +122,18 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
+     async def command(body: Command, request: Request, response: Response, user=Depends(get_current_user)):
+         response.headers["Cache-Control"] = "no-store"
+         context = {"adapter": adapter, **body.context.model_dump()}
+-        await authorize(db, user, context)
++        try:
++            await authorize(db, user, context)
++        except HTTPException:
++            await financial_attempt(user, context, body.request_id, 'denied')
++            raise
+         key = identity(user, adapter, action, body.request_id)
+         fingerprint = version({"context": context, "data": body.data, "base_version": body.base_version})
+         prior = await db[COLLECTION].find_one(key)
+         if prior:
+             if prior["fingerprint"] != fingerprint:
+                 raise HTTPException(409, {"code": "editor_command_mismatch", "message": "This request reference belongs to different input."})
++            await financial_attempt(user, context, body.request_id, 'receipt_checked')
+             return await recover(prior, user)
+         try:
+             allowed = set(data_fields) if data_fields is not None else (set(model.model_fields) if model is not dict else None)
+@@ -130,11 +143,12 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
+             if preflight:
+                 await preflight(parsed, user, context, body.base_version)
+         except (HTTPException, ValidationError, ValueError) as error:
++            await financial_attempt(user, context, body.request_id, 'rejected_before_effect')
+             status = error.status_code if isinstance(error, HTTPException) else 422
+             detail = error.detail if isinstance(error, HTTPException) else "Review the required fields."
+             message = detail if isinstance(detail, str) else (detail.get("message") if isinstance(detail, dict) else None)
+             raise HTTPException(status, {"code": "editor_command_rejected", "message": message or "Review the current requirements before trying again."}) from error
+-        row = {**key, "context": context, "fingerprint": fingerprint, "base_version": body.base_version, "state": "pending", "started_at": datetime.now(timezone.utc).isoformat()}
++        row = {**key, **({"execution_actor": {"id": user["id"], "role": user.get("role")}} if adapter in {"financial_reconciliation", "financial_disclosure"} else {}), "context": context, "fingerprint": fingerprint, "base_version": body.base_version, "state": "pending", "started_at": datetime.now(timezone.utc).isoformat()}
+         try:
+             await db[COLLECTION].insert_one(dict(row))
+         except DuplicateKeyError:
+@@ -162,7 +176,11 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
+             saved = await db[COLLECTION].find_one(key)
+             if not saved or saved.get("state") != "rejected" or saved.get("no_effect_proof") != safe_proof:
+                 raise HTTPException(409, "The rejection acknowledgement is unconfirmed. Check the saved action.")
++            await financial_attempt(user, context, body.request_id, 'rejected_no_effect')
+             return receipt_view(saved)
++        except Exception:
++            await financial_attempt(user, context, body.request_id, 'outcome_unknown')
++            raise
+         safe = validate_projection(project_result(result))
+         await db[COLLECTION].update_one({"_id": row["_id"], "state": "pending"}, {"$set": {"state": "completed", "result": safe, "completed_at": datetime.now(timezone.utc).isoformat()}})
+         saved = await db[COLLECTION].find_one(key)

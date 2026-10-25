@@ -1,0 +1,26 @@
+CONCURRENT_RETRY={"entered": [{"caller": "b", "attempt": 2, "replay": false}, {"caller": "a", "attempt": 2, "replay": false}], "synthetic_effects": 2}
+.FAILED_CLAIM={"state_when_body_entered": ["failed"]}
+.UNPERSISTED_CONTEXT={"effect_started": true, "durable_context": {}}
+.TRUNCATED_NEGATIVE={"effect_on_page_2": "cbtxn_1", "provider_reads": [{"limit": 100}], "retry": "allowed with the same operation_id", "state": "not_effected", "status": 200}
+.CHANGED_PROVIDER_PARAMS={"audit_ids": ["8eeb95660a234f16ae373ec870eb981b", "9e375987b77e44f1a8d6e36fea2c0e94"], "keys": [{"idempotency_key": "equinesync:admin.billing.credit:same-key-different-payload"}, {"idempotency_key": "equinesync:admin.billing.credit:same-key-different-payload"}]}
+.REFUND_TOTAL_REWIND={"after_reconcile": 1000, "before_reconcile": 2000, "first": 502, "provider_refund_calls": 2, "reconcile": 200, "second": 200}
+.PROVIDER_REPLAY={"first": 200, "provider_calls": 1, "second": 422, "second_body": {"detail": "Refund amount must be between 1 and the remaining refundable balance (0 cents)."}}
+.PROVIDER_LEDGER_DUPLICATE={"first": 502, "ledger_rows": 2, "operation_ids": ["provider-landed-ledger", "provider-landed-ledger"], "provider_calls": 1, "reconcile": 200}
+.MISSING_CONTEXT_NEGATIVE={"committed_effects": 1, "first": 502, "provider_lookup_calls": 0, "reconcile": 200, "state": "not_effected"}
+.FAILED_PROVIDER_REFUND={"first": 502, "local_refunded_amount_cents": 1000, "operation_state": "succeeded", "provider_status": "failed", "reconcile": 200}
+.context_ids_unique=true; nested_restore=true; cancellation_outcome=uncertain
+.outcome_readback={"absent": {"audit_action_id": "not-a-stored-action", "audit_outcome_recorded": false}, "extra_writes": 0, "present": {"audit_action_id": "98e9073b3da34757a24c55f677802f87", "audit_outcome": "success", "audit_outcome_recorded": true}, "unreadable": {"audit_action_id": "98e9073b3da34757a24c55f677802f87", "audit_outcome_recorded": null}}
+.alert_customer={"alert_ref": "av_3c85af41e989abc694c476f1", "count": 1, "drill_in": {"admin_ref": "cust_pending_123", "kind": "user"}, "facility_id": "b1", "facility_name": "Barn One", "key": "pending_user_approval_stale", "newest_at": "2020-01-01T00:00:00+00:00", "oldest_at": "2020-01-01T00:00:00+00:00", "severity": "warning"}; classification=unresolved; lost_audit_count=1
+.editor_routes=26; fail_closed_aliases=2; unresolved_editor=24; counts=[4, 18, 13, 77, 5]
+.
+=============================== warnings summary ===============================
+../../../../Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12: PendingDeprecationWarning: Please use `import python_multipart` instead.
+    import multipart
+
+../../../../tmp/equinesync-pr420-1a48bc3/source/backend/tests/test_admin_audit_durability_p01e.py:787
+  /tmp/equinesync-pr420-1a48bc3/source/backend/tests/test_admin_audit_durability_p01e.py:787: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+14 passed, 2 warnings in 1.59s

@@ -1,0 +1,111 @@
+{
+ "captured_at": "2026-10-15T04:38:38+00:00",
+ "mongodb_server_version": "8.0.26",
+ "database": "temporary, dropped after capture",
+ "source_tree": "working tree of the P01-B branch; committed head named in the PR",
+ "seeded_rows": [
+  {
+   "id": "t-canonical",
+   "submitter_user_id": "fx-u-same-1",
+   "barn_id": "fx-b-1",
+   "status": "new",
+   "source": "pilot_support_form"
+  },
+  {
+   "id": "t-user_id",
+   "user_id": "fx-u-same-1",
+   "barn_id": "fx-b-1",
+   "status": "open"
+  },
+  {
+   "id": "t-created_by",
+   "created_by_user_id": "fx-u-same-1",
+   "barn_id": "fx-b-1",
+   "status": "open"
+  },
+  {
+   "id": "t-requester",
+   "requester_user_id": "fx-u-same-1",
+   "barn_id": "fx-b-1",
+   "status": "open"
+  },
+  {
+   "id": "t-both",
+   "submitter_user_id": "fx-u-same-1",
+   "user_id": "fx-u-same-1",
+   "barn_id": "fx-b-1"
+  },
+  {
+   "id": "t-contradictory",
+   "submitter_user_id": "fx-u-same-2",
+   "user_id": "fx-u-same-1",
+   "barn_id": "fx-b-2"
+  },
+  {
+   "id": "t-other",
+   "submitter_user_id": "fx-u-same-2",
+   "barn_id": "fx-b-2",
+   "status": "new"
+  }
+ ],
+ "support_tickets_find_commands_as_received_by_the_server": [
+  {
+   "filter": {
+    "$or": [
+     {
+      "submitter_user_id": "fx-u-same-1"
+     },
+     {
+      "user_id": "fx-u-same-1"
+     },
+     {
+      "created_by_user_id": "fx-u-same-1"
+     },
+     {
+      "requester_user_id": "fx-u-same-1"
+     }
+    ]
+   },
+   "projection": {
+    "_id": 0
+   },
+   "limit": null
+  },
+  {
+   "filter": {
+    "$or": [
+     {
+      "submitter_user_id": "fx-u-same-2"
+     },
+     {
+      "user_id": "fx-u-same-2"
+     },
+     {
+      "created_by_user_id": "fx-u-same-2"
+     },
+     {
+      "requester_user_id": "fx-u-same-2"
+     }
+    ]
+   },
+   "projection": {
+    "_id": 0
+   },
+   "limit": null
+  }
+ ],
+ "account_fx-u-same-1_ticket_ids": [
+  "t-canonical",
+  "t-user_id",
+  "t-created_by",
+  "t-requester",
+  "t-both"
+ ],
+ "account_fx-u-same-2_ticket_ids": [
+  "t-contradictory",
+  "t-other"
+ ],
+ "each_id_once": true,
+ "contradictory_row_on_canonical_account_only": true,
+ "no_underscore_id_in_response": true
+}

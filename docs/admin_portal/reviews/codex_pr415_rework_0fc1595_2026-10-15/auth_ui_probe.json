@@ -1,0 +1,19 @@
+{
+  "source": "0fc1595df0102c971ff15c6976a4e67334fa4b80",
+  "network": "none",
+  "cases": [
+    {
+      "name": "uppercase_login_redirect",
+      "helper_target": "/admin/portal/LOGIN",
+      "final_route": "dashboard",
+      "blocks_login": false
+    },
+    {
+      "name": "start_over_during_pending_verification",
+      "back_enabled": true,
+      "credentials_visible_after_back": true,
+      "credentials_submit_disabled": true,
+      "late_result_creates_session_and_navigates": true
+    }
+  ]
+}

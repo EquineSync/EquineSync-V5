@@ -18,6 +18,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 ROOT = Path(__file__).resolve().parents[2]
 BACKEND = ROOT / "backend"
@@ -145,7 +146,7 @@ def test_registration_stores_the_fcm_token_under_its_own_key_and_echoes_only_the
 
     # disable covers both providers
     r4 = client.post("/api/notifications/push-token/disable")
-    assert r4.json() == {"ok": True, "disabled_count": 2}
+    assert r4.json() == {"ok": True, "disabled_count": 2, "scope": "account"}
     assert all(not x["enabled"] for x in db[PUSH_TOKEN_COLLECTION].rows)
 
 
@@ -226,6 +227,11 @@ def test_the_proof_route_dispatches_fcm_tokens_through_the_transport_and_records
     record = db[PUSH_SEND_COLLECTION].rows[0]
     assert record["provider"] == "fcm" and record["purpose"] == "founder_push_proof" and record["provider_ok"] is True
     assert FCM_TOKEN not in json.dumps(record) and record["token_hash"] == db[PUSH_TOKEN_COLLECTION].rows[0]["token_hash"]
+    # F-37-1: the proof carries an audit row, digests only
+    entry = db["audit_log"].rows[0]
+    assert entry["action"] == "notifications.push.proof_send" and entry["outcome"] == "success"
+    assert entry["resource_id"] == record["id"] and FCM_TOKEN not in json.dumps(entry)
+    assert entry["metadata"]["device_digest"] == record["token_hash"][:16]
 
     # a non-manager may not fire the proof
     owner = _client(db, {"id": "u-owner", "role": "horse_owner", "barn_id": "barn-1"})
@@ -233,10 +239,28 @@ def test_the_proof_route_dispatches_fcm_tokens_through_the_transport_and_records
 
     # A7: the founder is a horse_owner by barn role and super_admin by platform
     # role; the platform role may fire the proof to its own registered device.
-    founder = _client(db, {"id": "u-founder", "role": "horse_owner", "platform_role": "super_admin", "barn_id": "barn-1"})
+    founder = _client(db, {"id": "u-founder", "role": "horse_owner", "platform_role": "super_admin", "_privileged_session": proven_verdict(), "barn_id": "barn-1"})
     assert founder.post("/api/notifications/push-proof/send-me").status_code == 404  # no token of their own yet
     founder_token = "Zm91bmRlci1kZXZpY2U:APA91bF" + "y" * 120
     assert founder.post("/api/notifications/push-token", json={"provider": "fcm", "push_token": founder_token, "platform": "android"}).status_code == 200
     r = founder.post("/api/notifications/push-proof/send-me")
     assert r.status_code == 200, r.text
     assert calls[-1]["token"] == founder_token
+
+
+def test_a_sign_out_that_names_its_device_disables_only_that_device(monkeypatch):
+    """F-37-1 (13 Oct 2026): the founder's Android sign-out disabled the iPhone
+    too. With a device_id only that device's token is disabled; without one
+    (the web) the account-wide behaviour stays."""
+    db = _DB()
+    client = _client(db, MANAGER)
+    client.post("/api/notifications/push-token", json={"provider": "fcm", "push_token": FCM_TOKEN, "platform": "ios", "device_id": "iphone-1"})
+    android_token = "YW5kcm9pZC1kZXZpY2U:APA91bG" + "z" * 120
+    client.post("/api/notifications/push-token", json={"provider": "fcm", "push_token": android_token, "platform": "android", "device_id": "fold-1"})
+    r = client.post("/api/notifications/push-token/disable", json={"device_id": "fold-1"})
+    assert r.json() == {"ok": True, "disabled_count": 1, "scope": "device"}
+    by_device = {row["device_id"]: row["enabled"] for row in db[PUSH_TOKEN_COLLECTION].rows}
+    assert by_device == {"iphone-1": True, "fold-1": False}
+    r = client.post("/api/notifications/push-token/disable")
+    assert r.json() == {"ok": True, "disabled_count": 1, "scope": "account"}
+    assert all(not row["enabled"] for row in db[PUSH_TOKEN_COLLECTION].rows)

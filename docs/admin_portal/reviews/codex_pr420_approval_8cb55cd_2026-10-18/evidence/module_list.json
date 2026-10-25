@@ -1,0 +1,12 @@
+[
+  "backend/tests/test_admin_audit_durability_p01e.py",
+  "backend/tests/test_admin_editor_recovery.py",
+  "backend/tests/test_registered_editor_commands.py",
+  "backend/tests/test_finance_editor_commands.py",
+  "backend/tests/test_financial_evidence_capture.py",
+  "backend/tests/test_invoice_evidence_access.py",
+  "backend/tests/test_manual_payment_editor_rejection.py",
+  "backend/tests/test_manual_payment_evidence.py",
+  "backend/tests/test_service_register_and_stead.py",
+  "backend/tests/test_platform_role_isolation.py"
+]

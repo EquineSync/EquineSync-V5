@@ -1,0 +1,9 @@
+Exact source: 50ceec464dcdc3c964f8e5248a7b7500b862c589, base45562284e59acc7b68f7c268c56fc64a3a8df7a1.
+Command: /Users/rianray/EquineSync-V5/.venv/bin/python <managed-temp>/artifacts/validation/run_isolated_pytest.py /private/tmp/equinesync-pr465-50ceec4/source <managed-temp>/artifacts/validation/auth_fault_probe.py -s
+Captured output:
+STEP_UP_LOST_ACK: first route raised, first session fresh, same recovery code accepted for second session; both pass sensitive-action gate
+CLAIM_LOST_ACK: outcome unknown; code already consumed; retry with same code false (runbook still-usable claim disproved)
+.
+1 passed, 1 warning in 3.21s
+ISOLATION: shared conftest/lifespan excluded; network/process attempts=[]
+Exit0. Warning was python_multipart deprecation from Starlette. All storage synthetic in-memory. The real route body, recovery helpers, privileged-session evaluate/step-up functions are imported from exact head. HTTP dependency authentication itself was not exercised by this probe; actors were constructed from real open_session/evaluate over synthetic storage. No provider, live Mongo, staging or production call.

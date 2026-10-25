@@ -18,6 +18,7 @@ from core.billing_seats import (
     classify_billing_seat,
     render_billing_seat_markdown,
 )
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -65,7 +66,7 @@ def test_existing_valid_billing_seat_type_wins():
 
 
 def test_platform_role_projects_to_platform_admin_seat():
-    projected = classify_billing_seat({"role": "horse_owner", "platform_role": "super_admin"})
+    projected = classify_billing_seat({"role": "horse_owner", "platform_role": "super_admin", "_privileged_session": proven_verdict()})
     assert projected["billing_seat_type"] == "platform_admin"
     assert projected["account_origin"] == "platform_created"
     assert projected["portal_access_status"] == "active"

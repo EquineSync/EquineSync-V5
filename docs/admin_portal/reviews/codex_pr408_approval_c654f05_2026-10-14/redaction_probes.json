@@ -1,0 +1,129 @@
+{
+  "head": "c654f054f84d56193026885110ba5ef74646bb45",
+  "scope": "Direct offline fake dependency calls; network/DNS disabled; no credentials or real DB",
+  "results": [
+    {
+      "case": "setup_exception",
+      "exit": 1,
+      "diagnostics": [
+        {
+          "phase": "setup",
+          "type": "RuntimeError"
+        }
+      ],
+      "exception_text_absent": true
+    },
+    {
+      "case": "login_exception",
+      "exit": 1,
+      "diagnostics": [
+        {
+          "phase": "login",
+          "type": "RuntimeError"
+        }
+      ],
+      "exception_text_absent": true
+    },
+    {
+      "case": "primary_exception",
+      "exit": 1,
+      "diagnostics": [
+        {
+          "phase": "primary",
+          "type": "RuntimeError"
+        }
+      ],
+      "exception_text_absent": true
+    },
+    {
+      "case": "logout_exception",
+      "exit": 1,
+      "diagnostics": [
+        {
+          "phase": "logout",
+          "type": "RuntimeError"
+        }
+      ],
+      "exception_text_absent": true
+    },
+    {
+      "case": "cleanup_read_exception",
+      "exit": 1,
+      "diagnostics": [
+        {
+          "phase": "cleanup_read",
+          "type": "RuntimeError"
+        }
+      ],
+      "exception_text_absent": true
+    },
+    {
+      "case": "revoke_exception",
+      "exit": 1,
+      "diagnostics": [
+        {
+          "phase": "revoke",
+          "type": "RuntimeError"
+        }
+      ],
+      "exception_text_absent": true
+    },
+    {
+      "case": "after_exception",
+      "exit": 1,
+      "diagnostics": [
+        {
+          "phase": "after",
+          "type": "RuntimeError"
+        }
+      ],
+      "exception_text_absent": true
+    },
+    {
+      "case": "recovery_exception",
+      "exit": 1,
+      "diagnostics": [
+        {
+          "phase": "setup",
+          "type": "RuntimeError"
+        }
+      ],
+      "exception_text_absent": true
+    },
+    {
+      "case": "real_h11_exception",
+      "exit": 1,
+      "diagnostics": [
+        {
+          "phase": "primary",
+          "type": "LocalProtocolError"
+        }
+      ],
+      "exception_text_absent": true
+    },
+    {
+      "case": "dynamic_user_id_raw",
+      "exit": 1,
+      "known_secret_redacted": true,
+      "note": "Known password copied into an unexpected dynamic id field as a synthetic defensive probe; not a normal deployed response claim"
+    },
+    {
+      "case": "dynamic_user_id_repr",
+      "exit": 1,
+      "known_secret_redacted": true,
+      "note": "Known password copied into an unexpected dynamic id field as a synthetic defensive probe; not a normal deployed response claim"
+    },
+    {
+      "case": "dynamic_user_id_json_encoded",
+      "exit": 1,
+      "known_secret_redacted": true,
+      "note": "Known password copied into an unexpected dynamic id field as a synthetic defensive probe; not a normal deployed response claim"
+    },
+    {
+      "case": "dynamic_user_id_unicode_escape",
+      "exit": 1,
+      "known_secret_redacted": true,
+      "note": "Known password copied into an unexpected dynamic id field as a synthetic defensive probe; not a normal deployed response claim"
+    }
+  ]
+}

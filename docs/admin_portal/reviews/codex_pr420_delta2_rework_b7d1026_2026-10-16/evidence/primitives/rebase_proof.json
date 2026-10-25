@@ -1,0 +1,14 @@
+{
+  "old_change_patch_sha256": "84e8c6263ff0e2b3b7eb90a326e29f80c50082410fbb0a8a3d1bc01bbaa5d979",
+  "rebased_change_patch_sha256": "84e8c6263ff0e2b3b7eb90a326e29f80c50082410fbb0a8a3d1bc01bbaa5d979",
+  "change_patches_byte_equal": true,
+  "base_changed_paths": [
+    "backend/core/care_editor_commands.py",
+    "backend/tests/test_care_editor_recovery.py"
+  ],
+  "old_head_to_rebased_changed_paths": [
+    "backend/core/care_editor_commands.py",
+    "backend/tests/test_care_editor_recovery.py"
+  ],
+  "head_diff_equals_base_diff": true
+}

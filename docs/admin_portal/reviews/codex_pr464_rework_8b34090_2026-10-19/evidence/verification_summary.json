@@ -1,0 +1,78 @@
+{
+  "recorded_at_utc": "2026-10-19T13:59:46.444909+00:00",
+  "head": "8b340900acf3f64c087393edf41cb282207ceffd",
+  "base_and_main": "5bccfb62364ec4c9e3d41bde605de7b0a491707a",
+  "github_state": "OPEN",
+  "reviewDecision": "REVIEW_REQUIRED",
+  "mergeable": "MERGEABLE",
+  "autoMergeRequest": null,
+  "required_checks": [
+    {
+      "bucket": "pass",
+      "name": "Backend suite is collectable",
+      "state": "SUCCESS"
+    },
+    {
+      "bucket": "pending",
+      "name": "Backend known-failure non-regression gate",
+      "state": "IN_PROGRESS"
+    },
+    {
+      "bucket": "pass",
+      "name": "Frontend build",
+      "state": "SUCCESS"
+    }
+  ],
+  "all_reported_checks": [
+    {
+      "name": "Backend suite is collectable",
+      "status": "COMPLETED",
+      "conclusion": "SUCCESS"
+    },
+    {
+      "name": "Backend known-failure non-regression gate",
+      "status": "IN_PROGRESS",
+      "conclusion": ""
+    },
+    {
+      "name": "Frontend component tests",
+      "status": "COMPLETED",
+      "conclusion": "SUCCESS"
+    },
+    {
+      "name": "Frontend build",
+      "status": "COMPLETED",
+      "conclusion": "SUCCESS"
+    },
+    {
+      "name": "Vercel",
+      "status": "SUCCESS",
+      "conclusion": "SUCCESS"
+    },
+    {
+      "name": "Vercel Preview Comments",
+      "status": "COMPLETED",
+      "conclusion": "SUCCESS"
+    }
+  ],
+  "focused_tests": {
+    "name": "pytest",
+    "errors": "0",
+    "failures": "0",
+    "skipped": "0",
+    "tests": "121",
+    "time": "21.648",
+    "timestamp": "2026-10-19T08:58:05.221317-05:00",
+    "hostname": "Mac.lan"
+  },
+  "independent_discount": {
+    "controls": 64,
+    "grid_inputs": 588,
+    "changed_outputs": 60,
+    "unexpected_changes": 0,
+    "primary_rerun_identical": true,
+    "network_attempts": []
+  },
+  "brand_scan": "Brand spelling guard: 810 active source files; 0 violation(s).",
+  "initial_harness_failure": "10 brand-fixture tests failed because disposable extraction lacked frontend Babel dependencies; logs retained; existing node_modules symlink attached only in disposable source; same 121 tests then all passed."
+}

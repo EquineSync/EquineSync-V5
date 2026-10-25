@@ -20,7 +20,7 @@ from __future__ import annotations
 import logging
 import os
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Optional, Tuple
 
 import stripe
 from fastapi import HTTPException
@@ -153,6 +153,206 @@ def _ts_to_iso(ts: Optional[int]) -> Optional[str]:
     if not ts:
         return None
     return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+
+
+def _ref_id(value: Any) -> Optional[str]:
+    """An expandable Stripe reference as its id string (R-461-D01): a str is
+    the id; an expanded object yields its ``id``; anything else is None. The
+    expanded object stays transient (discount evidence); it is never
+    persisted as an id."""
+    if isinstance(value, str):
+        return value or None
+    if isinstance(value, dict):
+        ident = value.get("id")
+        return ident if isinstance(ident, str) and ident else None
+    return None
+
+
+def _coupon_of(ref: Any) -> Any:
+    """The coupon a Discount reference resolves to: the pinned API's
+    ``source.coupon`` (2026-04-22.dahlia) or the older flat ``coupon``; a str
+    is an unexpanded id; None when the reference carries neither."""
+    if not isinstance(ref, dict):
+        return None
+    source = ref.get("source")
+    if isinstance(source, dict) and "coupon" in source:
+        return source.get("coupon")
+    if "coupon" in ref:
+        return ref.get("coupon")
+    return None
+
+
+def _discount_refs(container: Any, list_key: str, legacy_key: Optional[str]) -> Tuple[Optional[list], str]:
+    """(references, state) for one discount scope. ``state`` is ``observed``
+    when the scope was present in the object (an empty list is an observed
+    "none"), ``unobserved`` when the object carried no key for it."""
+    if not isinstance(container, dict):
+        return None, "unobserved"
+    if list_key in container and isinstance(container.get(list_key), list):
+        refs = list(container.get(list_key) or [])
+        legacy = container.get(legacy_key) if legacy_key else None
+        if isinstance(legacy, dict) and len(refs) == 1 and isinstance(refs[0], str) and refs[0] == legacy.get("id"):
+            refs = [legacy]
+        return refs, "observed"
+    if legacy_key and legacy_key in container:
+        legacy = container.get(legacy_key)
+        return ([legacy] if legacy is not None else []), "observed"
+    return None, "unobserved"
+
+
+def _recurring_money_fields(obj: dict, *, now_ts: Optional[float] = None) -> dict:
+    """P01-F (D-06 / D-01c; Codex R-461-03/04, N-461-01): the recurring-value
+    evidence the admin contract (`core/recurring_revenue.py`) reads, projected
+    from a Stripe subscription object. Nothing is guessed:
+
+      currency                  items[0].price.currency (lower-cased)
+      provider_livemode         obj.livemode when it is a boolean
+      recurring_discount_cents  established only when the effective discount
+                                scopes were observed on the object: the
+                                subscription-level ``discounts`` (or legacy
+                                ``discount``) and the single item's ``discounts``
+                                always; the expanded customer's ``discount``
+                                whenever the subscription carries no
+                                subscription-level discount (provider precedence:
+                                a customer discount is inherited, not a fallback;
+                                an item-level discount together with a customer
+                                discount is unknown); every effective
+                                reference is expanded to a coupon whose
+                                applicability to this price can be decided
+                                (``applies_to.products``), the subscription has
+                                one item at quantity 1, subscription-level and
+                                item-level discounts do not both exist, and at
+                                most one recurring coupon applies. 0 when no
+                                effective recurring coupon applies; **None**
+                                (unknown) otherwise, with the reason in the
+                                basis. Omitted entirely only when the object
+                                carries no discount keys at any scope.
+      recurring_discount_basis  how the number was established.
+      recurring_discount_end    ISO end of a repeating coupon that was applied
+                                (the contract re-evaluates expiry at read time,
+                                N-461-01); None otherwise.
+    """
+    import time as _time
+    from decimal import Decimal, ROUND_HALF_UP
+
+    out: dict = {}
+    items_list = (obj.get("items") or {}).get("data")
+    items_list = list(items_list) if isinstance(items_list, list) else None
+    item = (items_list[0] if items_list else None) or {}
+    price = item.get("price") if isinstance(item, dict) else None
+    price = price if isinstance(price, dict) else {}
+    currency = price.get("currency")
+    if isinstance(currency, str) and currency.strip():
+        currency = currency.strip().lower()
+        out["currency"] = currency
+    else:
+        currency = None
+    livemode = obj.get("livemode")
+    if isinstance(livemode, bool):
+        out["provider_livemode"] = livemode
+
+    def unknown(reason: str) -> dict:
+        out["recurring_discount_cents"] = None
+        out["recurring_discount_basis"] = f"unknown:{reason}"
+        out["recurring_discount_end"] = None
+        return out
+
+    sub_refs, sub_state = _discount_refs(obj, "discounts", "discount")
+    item_refs, item_state = _discount_refs(item if isinstance(item, dict) else None, "discounts", None)
+    customer = obj.get("customer")
+    cust_refs, cust_state = _discount_refs(customer if isinstance(customer, dict) else None, "discounts", "discount")
+    if sub_state == "unobserved" and item_state == "unobserved" and cust_state == "unobserved":
+        return out  # no discount keys at all: nothing to say
+    if sub_state == "unobserved":
+        return unknown("subscription_discounts_unobserved")
+    if items_list is None or not items_list:
+        return unknown("items_unobserved")
+    if len(items_list) > 1:
+        return unknown("multi_item_unsupported")
+    quantity = item.get("quantity")
+    if quantity is not None and quantity != 1:
+        return unknown("quantity_unsupported")
+    if item_state == "unobserved":
+        return unknown("item_discounts_unobserved")
+
+    # Provider precedence (R-461-D02): a customer-level discount is inherited
+    # only by a subscription that carries no subscription-level discount of
+    # its own. A subscription that carries one (whether or not it applies to
+    # this price) does not fall back to the customer's. Subscription-level and
+    # item-level discounts on the same (single) item stack; that combination
+    # is not valued here. An item-level discount does not establish that the
+    # customer's discount is ineffective (Codex N-461-D2-01): with an item
+    # discount the customer scope must be observed, and if the customer also
+    # carries a discount the combination is unknown.
+    if sub_refs:
+        if item_refs:
+            return unknown("stacked_scopes")
+        effective = [("subscription", r) for r in sub_refs]
+    else:
+        if cust_state == "unobserved":
+            return unknown("customer_discounts_unobserved")
+        if item_refs and cust_refs:
+            return unknown("item_and_customer_unresolved")
+        effective = [("item", r) for r in item_refs] + [("customer", r) for r in cust_refs]
+
+    product = price.get("product")
+    product_id = product.get("id") if isinstance(product, dict) else (product if isinstance(product, str) else None)
+    now = _time.time() if now_ts is None else now_ts
+    applicable = []
+    for scope, ref in effective:
+        if not isinstance(ref, dict):
+            return unknown(f"{scope}_discount_unexpanded")
+        coupon = _coupon_of(ref)
+        if coupon is None or isinstance(coupon, str):
+            return unknown(f"{scope}_coupon_unexpanded")
+        if not isinstance(coupon, dict):
+            return unknown(f"{scope}_coupon_shape")
+        applies_to = coupon.get("applies_to")
+        if isinstance(applies_to, dict) and isinstance(applies_to.get("products"), list):
+            if product_id is None:
+                return unknown(f"{scope}_product_unknown")
+            if product_id not in applies_to["products"]:
+                continue  # restricted to other products: not applicable here
+        duration = coupon.get("duration")
+        end = ref.get("end")
+        if duration == "once":
+            continue
+        if duration == "repeating":
+            if isinstance(end, (int, float)) and not isinstance(end, bool) and end <= now:
+                continue
+        elif duration != "forever":
+            return unknown(f"{scope}_duration_{duration}")
+        applicable.append((scope, coupon, end))
+
+    if not applicable:
+        out["recurring_discount_cents"] = 0
+        out["recurring_discount_basis"] = "none"
+        out["recurring_discount_end"] = None
+        return out
+    if len(applicable) > 1:
+        return unknown("stacked")
+    scope, coupon, end = applicable[0]
+    gross = price.get("unit_amount")
+    amount_off = coupon.get("amount_off")
+    percent_off = coupon.get("percent_off")
+    if isinstance(amount_off, int) and not isinstance(amount_off, bool):
+        coupon_currency = (coupon.get("currency") or "").strip().lower()
+        if currency is None or coupon_currency != currency:
+            return unknown("amount_off_currency")
+        cents = amount_off
+    elif isinstance(percent_off, (int, float)) and not isinstance(percent_off, bool):
+        if not isinstance(gross, int) or isinstance(gross, bool):
+            return unknown("gross_missing")
+        cents = int((Decimal(gross) * Decimal(str(percent_off)) / Decimal(100)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    else:
+        return unknown("coupon_shape")
+    if isinstance(gross, int) and not isinstance(gross, bool):
+        cents = min(max(cents, 0), gross)
+    out["recurring_discount_cents"] = cents
+    out["recurring_discount_basis"] = f"coupon:{coupon.get('duration')}:{scope}"
+    out["recurring_discount_end"] = (
+        _ts_to_iso(int(end)) if isinstance(end, (int, float)) and not isinstance(end, bool) else None)
+    return out
 
 
 def _summary(*parts: Any) -> str:
@@ -465,8 +665,25 @@ def _safe_stripe_retrieve(retriever_fn):
         raise _TransientStripeError(str(ex))
 
 
+# P01-F (Codex R-461-03/04): the expansions that let a retrieve establish the
+# recurring discount under the pinned client's API version (stripe 15.1.0,
+# 2026-04-22.dahlia: a Discount carries its coupon under ``source.coupon``).
+# A webhook payload expands nothing, so a resync through this retrieve is the
+# path that resolves discount evidence at every scope the producer reads:
+# subscription-level discounts and the customer's discount (each to its coupon,
+# so product restrictions can be checked) and item-level discounts to the
+# Discount object only (its coupon stays an id: one level short of the
+# expansion depth, so an item-level discount remains unknown; F-P01F-2).
+SUBSCRIPTION_RETRIEVE_EXPAND = (
+    "discounts.source.coupon",
+    "items.data.discounts",
+    "customer.discount.source.coupon",
+)
+
+
 def _retrieve_stripe_subscription(stripe_subscription_id: str):
-    return stripe_client().v1.subscriptions.retrieve(stripe_subscription_id)
+    return stripe_client().v1.subscriptions.retrieve(
+        stripe_subscription_id, params={"expand": list(SUBSCRIPTION_RETRIEVE_EXPAND)})
 
 
 def _retrieve_stripe_invoice(stripe_invoice_id: str):
@@ -528,7 +745,7 @@ async def _h_checkout_session_completed(db, event):
         "owner_user_id": metadata.get("owner_user_id"),
         "plan_id": (plan or {}).get("id") or plan_tier_code,
         "plan_tier_code": plan_tier_code,
-        "stripe_customer_id": session.get("customer"),
+        "stripe_customer_id": _ref_id(session.get("customer")),
         "stripe_subscription_id": stripe_subscription_id,
         "stripe_price_id": price_id,
         "status": stripe_sub.get("status"),
@@ -542,6 +759,8 @@ async def _h_checkout_session_completed(db, event):
         "created_at": _now_iso(),
         "updated_at": _now_iso(),
         "last_event_at": _now_iso(),
+        # P01-F: currency, live mode and recurring discount for the admin contract.
+        **_recurring_money_fields(stripe_sub),
     }
     await db.subscriptions.insert_one(sub_doc)
     await db.barns.update_one(
@@ -590,7 +809,7 @@ async def _h_subscription_created(db, event):
     set_doc = {
         "barn_id": barn_id,
         "stripe_subscription_id": stripe_subscription_id,
-        "stripe_customer_id": obj.get("customer"),
+        "stripe_customer_id": _ref_id(obj.get("customer")),
         "stripe_price_id": price_id,
         "plan_tier_code": plan_tier_code,
         "status": obj.get("status"),
@@ -604,6 +823,7 @@ async def _h_subscription_created(db, event):
     }
     if raw_amount is not None:
         set_doc["amount_cents"] = raw_amount
+    set_doc.update(_recurring_money_fields(obj))  # P01-F
     await db.subscriptions.update_one(
         {"stripe_subscription_id": stripe_subscription_id},
         {
@@ -678,7 +898,7 @@ async def _h_subscription_updated(db, event):
         set_doc = {
             "barn_id": barn_id,
             "stripe_subscription_id": stripe_subscription_id,
-            "stripe_customer_id": obj.get("customer"),
+            "stripe_customer_id": _ref_id(obj.get("customer")),
             "stripe_price_id": new_price_id,
             "plan_id": (plan or {}).get("id") or plan_tier_code,
             "plan_tier_code": plan_tier_code,
@@ -693,6 +913,7 @@ async def _h_subscription_updated(db, event):
         }
         if raw_amount is not None:
             set_doc["amount_cents"] = raw_amount
+        set_doc.update(_recurring_money_fields(obj))  # P01-F
         await db.subscriptions.update_one(
             {"stripe_subscription_id": stripe_subscription_id},
             {
@@ -728,7 +949,7 @@ async def _h_subscription_updated(db, event):
     set_doc = {
         "barn_id": barn_id,
         "stripe_subscription_id": stripe_subscription_id,
-        "stripe_customer_id": obj.get("customer"),
+        "stripe_customer_id": _ref_id(obj.get("customer")),
         "status": obj.get("status"),
         "current_period_start": _period_bounds(obj)[0],
         "current_period_end": _period_bounds(obj)[1],
@@ -740,6 +961,7 @@ async def _h_subscription_updated(db, event):
     }
     if new_raw_amount is not None:
         set_doc["amount_cents"] = new_raw_amount
+    set_doc.update(_recurring_money_fields(obj))  # P01-F
     await db.subscriptions.update_one(
         {"stripe_subscription_id": stripe_subscription_id}, {"$set": set_doc},
     )
@@ -845,7 +1067,7 @@ async def _upsert_subscription_invoice(db, invoice_obj: dict, barn_id: str, *, e
         "barn_id": barn_id,
         "subscription_id": sub_id,
         "stripe_invoice_id": stripe_invoice_id,
-        "stripe_customer_id": invoice_obj.get("customer"),
+        "stripe_customer_id": _ref_id(invoice_obj.get("customer")),
         "amount_cents": invoice_obj.get("amount_due") or invoice_obj.get("amount_paid") or 0,
         "currency": invoice_obj.get("currency"),
         "status": invoice_obj.get("status"),
@@ -946,7 +1168,7 @@ async def _h_invoice_payment_failed(db, event):
         "barn_id": barn_id,
         "subscription_id": _invoice_subscription_id(obj),
         "stripe_invoice_id": iid,
-        "stripe_customer_id": obj.get("customer"),
+        "stripe_customer_id": _ref_id(obj.get("customer")),
         "amount_cents": obj.get("amount_due") or 0,
         "currency": obj.get("currency"),
         "status": obj.get("status"),  # whatever Stripe says (often "open").

@@ -1,0 +1,148 @@
+{
+  "base": "65b550e8affae2f99d3e55cdf04797b611efa783",
+  "method": "AST-selected actual test and production function bodies, synthetic collaborators; candidate uses its own source-local wrapper",
+  "wall_clock_cases": [
+    {
+      "revision": "base",
+      "wall_clock": "2026-10-19T12:00:00+00:00",
+      "projection_clock": "simulated fallback",
+      "result": "pass",
+      "assertion_line": null,
+      "final_discount_cents": null,
+      "final_basis": "unknown:subscription_coupon_unexpanded",
+      "all_original_assertions_completed": true
+    },
+    {
+      "revision": "base",
+      "wall_clock": "2026-10-21T06:00:00+00:00",
+      "projection_clock": "simulated fallback",
+      "result": "reproduced_assertion_failure",
+      "assertion_line": 895,
+      "final_discount_cents": 0,
+      "final_basis": "none",
+      "all_original_assertions_completed": false
+    },
+    {
+      "revision": "base",
+      "wall_clock": "2035-01-01T00:00:00+00:00",
+      "projection_clock": "simulated fallback",
+      "result": "reproduced_assertion_failure",
+      "assertion_line": 895,
+      "final_discount_cents": 0,
+      "final_basis": "none",
+      "all_original_assertions_completed": false
+    },
+    {
+      "revision": "candidate",
+      "wall_clock": "2026-10-19T12:00:00+00:00",
+      "projection_clock": "candidate source-local NOW_TS seam",
+      "result": "pass",
+      "assertion_line": null,
+      "final_discount_cents": null,
+      "final_basis": "unknown:subscription_coupon_unexpanded",
+      "all_original_assertions_completed": true
+    },
+    {
+      "revision": "candidate",
+      "wall_clock": "2026-10-21T06:00:00+00:00",
+      "projection_clock": "candidate source-local NOW_TS seam",
+      "result": "pass",
+      "assertion_line": null,
+      "final_discount_cents": null,
+      "final_basis": "unknown:subscription_coupon_unexpanded",
+      "all_original_assertions_completed": true
+    },
+    {
+      "revision": "candidate",
+      "wall_clock": "2035-01-01T00:00:00+00:00",
+      "projection_clock": "candidate source-local NOW_TS seam",
+      "result": "pass",
+      "assertion_line": null,
+      "final_discount_cents": null,
+      "final_basis": "unknown:subscription_coupon_unexpanded",
+      "all_original_assertions_completed": true
+    }
+  ],
+  "unwrapped_producer_boundaries": [
+    {
+      "revision": "base",
+      "seconds_from_expiry": -1,
+      "expected_discount": 2000,
+      "actual_discount": 2000,
+      "basis": "coupon:repeating:subscription",
+      "result": "pass"
+    },
+    {
+      "revision": "base",
+      "seconds_from_expiry": 0,
+      "expected_discount": 0,
+      "actual_discount": 0,
+      "basis": "none",
+      "result": "pass"
+    },
+    {
+      "revision": "base",
+      "seconds_from_expiry": 1,
+      "expected_discount": 0,
+      "actual_discount": 0,
+      "basis": "none",
+      "result": "pass"
+    },
+    {
+      "revision": "candidate",
+      "seconds_from_expiry": -1,
+      "expected_discount": 2000,
+      "actual_discount": 2000,
+      "basis": "coupon:repeating:subscription",
+      "result": "pass"
+    },
+    {
+      "revision": "candidate",
+      "seconds_from_expiry": 0,
+      "expected_discount": 0,
+      "actual_discount": 0,
+      "basis": "none",
+      "result": "pass"
+    },
+    {
+      "revision": "candidate",
+      "seconds_from_expiry": 1,
+      "expected_discount": 0,
+      "actual_discount": 0,
+      "basis": "none",
+      "result": "pass"
+    }
+  ],
+  "candidate_explicit_timestamp_controls": [
+    {
+      "seconds_from_expiry": -1,
+      "actual": 2000,
+      "expected": 2000,
+      "result": "pass"
+    },
+    {
+      "seconds_from_expiry": 0,
+      "actual": 0,
+      "expected": 0,
+      "result": "pass"
+    },
+    {
+      "seconds_from_expiry": 1,
+      "actual": 0,
+      "expected": 0,
+      "result": "pass"
+    }
+  ],
+  "effects": {
+    "services_started": 0,
+    "provider_calls": 0,
+    "persistent_database_operations": 0,
+    "application_imports": 0,
+    "blocked_attempts": 0
+  },
+  "limitations": [
+    "Not a full pytest/application/CI rerun",
+    "Only function-local imported time is substituted in isolated namespace, never global time",
+    "No database/provider/lifespan execution; existing-row MemoryDB and synchronous coroutine drain"
+  ]
+}

@@ -1,0 +1,53 @@
+[
+  {
+    "case": "attempt",
+    "direct_summary": {
+      "audit_action_id": "ca7861c6bc5c47838fe1f7290086864d",
+      "audit_intent_recorded": true,
+      "audit_outcome": "success",
+      "audit_outcome_recorded": false
+    },
+    "GET_summary": {
+      "audit_action_id": "ca7861c6bc5c47838fe1f7290086864d",
+      "audit_intent_recorded": true,
+      "audit_outcome": "success",
+      "audit_outcome_recorded": false,
+      "operation_id": "confirmed-loss-attempt"
+    },
+    "replay_summary": {
+      "audit_action_id": "ca7861c6bc5c47838fe1f7290086864d",
+      "audit_intent_recorded": true,
+      "audit_outcome": "success",
+      "audit_outcome_recorded": false,
+      "operation_id": "confirmed-loss-attempt"
+    },
+    "extra_audit_reads": 0,
+    "provider_calls": 1
+  },
+  {
+    "case": "reconcile",
+    "direct_summary": {
+      "audit_action_id": "c5ac53bcf6e74e5cbc34f57920ad61d2",
+      "audit_history": [],
+      "audit_intent_recorded": true,
+      "audit_outcome": "success",
+      "audit_outcome_recorded": false
+    },
+    "GET_summary": {
+      "audit_action_id": "c5ac53bcf6e74e5cbc34f57920ad61d2",
+      "audit_intent_recorded": true,
+      "audit_outcome": "success",
+      "audit_outcome_recorded": false,
+      "operation_id": "confirmed-loss-reconcile"
+    },
+    "replay_summary": {
+      "audit_action_id": "c5ac53bcf6e74e5cbc34f57920ad61d2",
+      "audit_intent_recorded": true,
+      "audit_outcome": "success",
+      "audit_outcome_recorded": false,
+      "operation_id": "confirmed-loss-reconcile"
+    },
+    "extra_audit_reads": 0,
+    "provider_calls": 1
+  }
+]

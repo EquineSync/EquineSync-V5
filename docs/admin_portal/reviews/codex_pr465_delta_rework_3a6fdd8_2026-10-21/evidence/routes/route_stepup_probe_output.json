@@ -1,0 +1,160 @@
+{
+  "head": "3a6fdd83db6c1dc2705bbb929cb3451a2e45c82a",
+  "original_seven_cases": [
+    {
+      "case": "11-minute-stepup",
+      "path": "/api/notifications/sms/proof-send",
+      "requires_step_up": true,
+      "status": 403,
+      "header": "step_up_required",
+      "effect_delta": {
+        "sms": 0,
+        "drain": 0,
+        "control": 0
+      },
+      "body": {
+        "detail": "Step-up verification required: confirm your authenticator code"
+      }
+    },
+    {
+      "case": "11-minute-stepup",
+      "path": "/api/notifications/drain",
+      "requires_step_up": true,
+      "status": 403,
+      "header": "step_up_required",
+      "effect_delta": {
+        "sms": 0,
+        "drain": 0,
+        "control": 0
+      },
+      "body": {
+        "detail": "Step-up verification required: confirm your authenticator code"
+      }
+    },
+    {
+      "case": "11-minute-stepup",
+      "path": "/api/editor-commands/notification_sms_proof/send",
+      "requires_step_up": true,
+      "status": 403,
+      "header": "step_up_required",
+      "effect_delta": {
+        "sms": 0,
+        "drain": 0,
+        "control": 0
+      },
+      "body": {
+        "detail": "Step-up verification required: confirm your authenticator code"
+      }
+    },
+    {
+      "case": "11-minute-stepup",
+      "path": "/api/admin/portal/users/target/suspend",
+      "requires_step_up": true,
+      "status": 403,
+      "header": "step_up_required",
+      "effect_delta": {
+        "sms": 0,
+        "drain": 0,
+        "control": 0
+      },
+      "body": {
+        "detail": "Step-up verification required: confirm your authenticator code"
+      }
+    },
+    {
+      "case": "bare-session",
+      "path": "/api/notifications/sms/proof-send",
+      "status": 403,
+      "header": "no_session",
+      "effect_delta": {
+        "sms": 0,
+        "drain": 0,
+        "control": 0
+      }
+    },
+    {
+      "case": "bare-session",
+      "path": "/api/notifications/drain",
+      "status": 403,
+      "header": "no_session",
+      "effect_delta": {
+        "sms": 0,
+        "drain": 0,
+        "control": 0
+      }
+    },
+    {
+      "case": "fresh-stepup",
+      "path": "/api/notifications/sms/proof-send",
+      "status": 200,
+      "effect_delta": {
+        "sms": 1,
+        "drain": 0,
+        "control": 0
+      }
+    }
+  ],
+  "additional_cases": [
+    {
+      "case": "bare-alias",
+      "path": "/api/editor-commands/notification_sms_proof/send",
+      "status": 403,
+      "header": "no_session"
+    },
+    {
+      "case": "fresh-stepup",
+      "path": "/api/notifications/drain",
+      "status": 200,
+      "effect_delta": {
+        "sms": 0,
+        "drain": 1,
+        "control": 0
+      }
+    },
+    {
+      "case": "fresh-stepup",
+      "path": "/api/editor-commands/notification_sms_proof/send",
+      "status": 200,
+      "effect_delta": {
+        "sms": 1,
+        "drain": 0,
+        "control": 0
+      }
+    },
+    {
+      "case": "direct-handler-unlisted-caller",
+      "path": "/api/notifications/sms/proof-send",
+      "status": 403,
+      "header": "step_up_required"
+    },
+    {
+      "case": "direct-handler-unlisted-caller",
+      "path": "/api/notifications/drain",
+      "status": 403,
+      "header": "step_up_required"
+    },
+    {
+      "case": "bare-self-push",
+      "path": "/api/notifications/push-proof/send-me",
+      "status": 403,
+      "header": "no_session"
+    },
+    {
+      "case": "stale-self-push-exception",
+      "path": "/api/notifications/push-proof/send-me",
+      "status": 200,
+      "effect_delta": {
+        "push": 1
+      }
+    }
+  ],
+  "total_cases": 14,
+  "total_effects": {
+    "sms": 2,
+    "drain": 1,
+    "control": 0,
+    "push": 1
+  },
+  "network_process_attempts": [],
+  "limits": "real routes and epoch/privileged-session helpers; in-memory DB and synthetic authenticated actor dependency; no application lifespan, real DB, actual login or provider call"
+}

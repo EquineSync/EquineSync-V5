@@ -1,5 +1,4 @@
 import useCareRead from "../hooks/useCareRead";
-import FeatureHomeTitle from "../components/FeatureHomeTitle";
 /**
  * OwnerCareLedger — Phase HorseOps-1E.
  *
@@ -26,10 +25,12 @@ import EmergencyVetAuthorizationCard from "../components/EmergencyVetAuthorizati
 import StallRestPanel from "../components/StallRestPanel";
 import CarePlanChangesPanel from "../components/CarePlanChangesPanel";
 import ProviderDocumentsList from "../components/ProviderDocumentsList";
-import OwnerCareDetails from "../components/OwnerCareDetails";
+import OwnerCareDetails, { OwnerCareSection } from "../components/OwnerCareDetails";
+import CuratedTimeline from "../components/CuratedTimeline";
+import { ownerHorsePurpose } from "../lib/ownerHorsePurposes";
 
 const CARE_STATUS_COPY = {
-  all_clear:            { label: "All clear", message: "Your horse's care is on track today." },
+  all_clear:            { label: "Care overview", message: "Review current instructions and recorded care activity below." },
   barn_reviewing:       { label: "Barn team reviewing", message: "The barn team is reviewing care for this horse." },
   follow_up_available:  { label: "Follow-up in progress", message: "Your follow-up is with the barn team." },
 };
@@ -74,11 +75,11 @@ const Pill = ({ status }) => (
   </span>
 );
 
-const TrainingSummarySection = ({ summary }) => {
+const TrainingSummarySection = ({ summary, showEmpty = false }) => {
   const lessons = summary?.upcoming_lessons || [];
   const training = summary?.recent_training || [];
   const plans = summary?.active_plans || [];
-  if (!lessons.length && !training.length && !plans.length) return null;
+  if (!lessons.length && !training.length && !plans.length) return showEmpty ? <p role="status">No shared training updates, lesson summaries or plan summaries were returned for this horse.</p> : null;
 
   return (
     <section
@@ -107,7 +108,7 @@ const TrainingSummarySection = ({ summary }) => {
               {[row.discipline || "Training update", row.date].filter(Boolean).join(" · ")}
             </div>
             <div className="text-[12px] text-equine-platinum/65 mt-1">
-              {[row.exercises, row.homework, row.rating ? `Rating ${row.rating}/10` : null].filter(Boolean).join(" · ")}
+              {[row.exercises, row.homework, row.rating != null && row.rating !== "" ? `Rating ${row.rating}/10` : null].filter(Boolean).join(" · ")}
             </div>
             {row.shared_at && (
               <div className="text-[11px] text-equine-platinum/50 mt-1" data-testid={`owner-training-log-shared-${row.id}`}>
@@ -129,20 +130,35 @@ const TrainingSummarySection = ({ summary }) => {
   );
 };
 
-export default function OwnerCareLedger() {
+function RecentOwnerRequests({ requests, showEmpty = false }) {
+  if (!requests?.length && !showEmpty) return null;
+  return <section className="rounded-lg border border-equine-hairline bg-equine-card p-4" data-testid="owner-recent-requests">
+    <h2 className="label-eyebrow mb-3">Your recent requests</h2>
+    {showEmpty && <p className="text-sm text-equine-inkMuted mb-3">Showing up to 10 recent care requests for this horse.</p>}
+    {requests?.length ? <ul className="space-y-4">{requests.map(request => <li key={request.id} data-testid={`owner-request-row-${request.id}`} className="space-y-2 text-sm">
+      <div className="flex flex-wrap items-start justify-between gap-2"><p className="break-words">{request.message}</p><Pill status={request.status} /></div>
+      {typeof request.staff_note === "string" && request.staff_note.trim() && <div className="border-l-2 border-equine-hairline pl-3"><div className="text-xs text-equine-inkMuted">Barn team note</div><p className="break-words">{request.staff_note}</p></div>}
+    </li>)}</ul> : <p role="status">No recent care requests were returned for this horse.</p>}
+  </section>;
+}
+
+export default function OwnerCareLedger({ purpose = null }) {
   const { horseId } = useParams();
   const { user } = useAuth();
   const barn = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id;
-  return <main className="min-h-screen bg-equine-black text-equine-ink"><OwnerCareLedgerBody key={JSON.stringify([horseId, user?.id, barn, user?.role])} horseId={horseId} /></main>;
+  const selectedPurpose = ownerHorsePurpose(purpose);
+  return <main className="min-h-screen bg-equine-black text-equine-ink"><OwnerCareLedgerBody key={JSON.stringify([horseId, user?.id, barn, user?.role, selectedPurpose?.key])} horseId={horseId} purpose={selectedPurpose} /></main>;
 }
 
-function OwnerCareLedgerBody({ horseId }) {
+function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   const { user } = useAuth();
   const location = useLocation();
   const origin = new URLSearchParams(location.search).get("from");
   const staffPreview = ["admin", "barn_manager"].includes(user?.role);
-  const backTo = staffPreview ? "/horses" : origin === "care" ? "/my-horses/care" : "/my-horses";
-  const backLabel = staffPreview ? "Back to Horses" : "Back to My Horses";
+  const purpose = staffPreview ? null : requestedPurpose;
+  const returnPurpose = purpose || ownerHorsePurpose(origin);
+  const backTo = staffPreview ? "/horses" : returnPurpose?.home || (origin === "care" ? "/my-horses/care" : "/my-horses");
+  const backLabel = staffPreview ? "Back to Horses" : returnPurpose ? `Back to ${returnPurpose.title}` : "Back to My Horses";
   const [data, setData] = useState(null);
   const [err, setErr]   = useState(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -155,14 +171,14 @@ function OwnerCareLedgerBody({ horseId }) {
   const refetch = useCallback(() => {
     const epoch = ++readEpoch.current;
     setErr(null); setRefreshing(true);
-    return read(`/horse-ledger/${horseId}/owner-summary`)
+    return read(`/horse-ledger/${encodeURIComponent(horseId)}/owner-summary`)
       .then((r) => {
         if (r.data?.horse_id !== horseId) throw new Error("The horse care record could not be confirmed.");
         if (epoch === readEpoch.current) { setData(r.data); setErr(null); }
       })
-      .catch(() => { if (epoch === readEpoch.current) { setData(null); setDrawerOpen(false); setTransferOpen(false); setErr("Care is unavailable in this account or facility. Return to My Horses or try again."); } })
+      .catch(() => { if (epoch === readEpoch.current) { setData(null); setDrawerOpen(false); setTransferOpen(false); setErr(purpose ? "This view is unavailable in this account or facility. Return to the horse chooser or try again." : "Care is unavailable in this account or facility. Return to My Horses or try again."); } })
       .finally(() => { if (epoch === readEpoch.current) setRefreshing(false); });
-  }, [horseId,read]);
+  }, [horseId,read,purpose]);
 
   useEffect(() => {
     refetch();
@@ -183,12 +199,12 @@ function OwnerCareLedgerBody({ horseId }) {
       {requestNotice && <p role="status">{requestNotice}</p>}
       <Link to={backTo} className="inline-block underline underline-offset-4 min-h-[44px] py-2">{backLabel}</Link>
       <header className="space-y-2">
-        <div className="label-eyebrow">Care ledger</div>
-        <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver">{staffPreview
-          ? <Link to="/horses" title="Open this feature's home" data-testid="feature-home-title" className="rounded-sm hover:underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4">Your horse's care</Link>
-          : <FeatureHomeTitle>Your horse's care</FeatureHomeTitle>}</h1>
+        <div className="label-eyebrow">{purpose ? "Your horse" : "Care ledger"}</div>
+        <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver"><Link to={backTo} title="Open this feature's home" data-testid="feature-home-title" className="rounded-sm hover:underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4">{purpose?.title || "Your horse's care"}</Link></h1>
+      {purpose && <p className="text-lg" data-testid="owner-purpose-horse">{data.visible_sections?.identity?.name || "Selected horse"}</p>}
       </header>
 
+      {!purpose && <>
       {/* care_status banner */}
       <section
         data-testid="owner-care-status"
@@ -216,18 +232,40 @@ function OwnerCareLedgerBody({ horseId }) {
       </section>
 
       <TrainingSummarySection summary={data.training_summary} />
+      <Link to={`${location.pathname}${location.search}#care-history`} className="inline-flex items-center min-h-11 underline">View recent care activity</Link>
       <OwnerCareDetails sections={data.visible_sections} />
-      <button type="button" onClick={refetch} disabled={refreshing} className="btn-secondary">{refreshing ? "Refreshing care…" : "Refresh care"}</button>
+      <section id="care-history" aria-labelledby="care-history-title" className="rounded-xl border border-equine-hairline bg-equine-card p-5 space-y-3">
+        <h2 id="care-history-title" className="font-display text-3xl">Recent care activity</h2>
+        <p>{data.visible_sections?.identity?.name || "Selected horse"}</p>
+        <p className="text-sm text-equine-inkMuted">Recent recorded care milestones. Current care instructions are shown separately above.</p>
+        <CuratedTimeline horseId={horseId} ownerView limit={40}/>
+      </section>
+      </>}
+      {purpose?.key === "training" && <section className="space-y-4" data-testid="owner-purpose-training">
+        <p className="text-sm text-equine-inkMuted">Recent shared training, returned lesson and plan summaries, and recorded riding instructions. This is not a complete training history.</p>
+        <TrainingSummarySection summary={data.training_summary} showEmpty />
+        <OwnerCareSection name="riding_training" sections={data.visible_sections} />
+      </section>}
+      {purpose?.key === "health" && <section className="space-y-4" data-testid="owner-purpose-health">
+        <p className="text-sm text-equine-inkMuted">Recorded health information and the existing documents available for this horse.</p>
+        <OwnerCareSection name="health" sections={data.visible_sections} />
+        <HorseDocumentsSection horseId={horseId} testid="owner-horse-documents" />
+        <ProviderDocumentsList horseId={horseId} testid="owner-provider-documents" />
+      </section>}
+      {purpose?.key === "requests" && <RecentOwnerRequests requests={data.recent_owner_requests} showEmpty />}
+      {purpose && <Link className="inline-flex min-h-11 items-center underline" to={`/owner/horses/${encodeURIComponent(horseId)}?from=${purpose.key}`}>View full horse care</Link>}
+      <button type="button" onClick={refetch} disabled={refreshing} className="btn-secondary">{refreshing ? "Refreshing…" : purpose ? `Refresh ${purpose.title.toLowerCase()}` : "Refresh care"}</button>
 
-      <button
+      {(!purpose || purpose.key === "requests") && <button
         type="button"
         onClick={() => setDrawerOpen(true)}
         data-testid="owner-request-ask-button"
         className="min-h-11 w-full sm:w-auto text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 text-equine-silver px-5 py-2.5 rounded"
       >
         Ask the barn
-      </button>
+      </button>}
 
+      {!purpose && <>
       <PassportTransferPanel
         horseId={horseId}
         onOpenTransfer={() => setTransferOpen(true)}
@@ -262,24 +300,8 @@ function OwnerCareLedgerBody({ horseId }) {
       {/* FD-2026-09-09-28 (A8): the owner sees every provider report on their horse */}
       <ProviderDocumentsList horseId={horseId} testid="owner-provider-documents" />
 
-      {/* recent owner requests */}
-      {(data.recent_owner_requests || []).length > 0 ? (
-        <section className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4">
-          <div className="label-eyebrow mb-3">Your recent requests</div>
-          <ul className="space-y-2">
-            {data.recent_owner_requests.map((r) => (
-              <li
-                key={r.id}
-                data-testid={`owner-request-row-${r.id}`}
-                className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-[13px]"
-              >
-                <span className="text-equine-silver/85 break-words">{r.message}</span>
-                <Pill status={r.status} />
-              </li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
+      <RecentOwnerRequests requests={data.recent_owner_requests} />
+      </>}
 
       {drawerOpen ? (
         <OwnerRequestDrawer horseId={horseId} onClose={() => setDrawerOpen(false)} onSaved={() => { setDrawerOpen(false); setRequestNotice("Your request is recorded in the care ledger. A separate staff notification was not sent."); refetch(); }} />
@@ -563,7 +585,7 @@ export function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
     try {
       if (submission) {
         if (!submission.request_id) { setError("This older request has no confirmation reference. Review your request history; it will not be sent again automatically."); return false; }
-        const { data: receipt } = await api.get(`/horse-ledger/${horseId}/owner-service-requests/create-receipts/${encodeURIComponent(submission.request_id)}`, scope.requestConfig);
+        const { data: receipt } = await api.get(`/horse-ledger/${encodeURIComponent(horseId)}/owner-service-requests/create-receipts/${encodeURIComponent(submission.request_id)}`, scope.requestConfig);
         if (!current()) return false;
         if (receipt.state === "complete" && receipt.request) return await finish(current);
         setError("The request outcome is still unknown. Keep this reference and check again; another request was not sent."); return false;
@@ -574,7 +596,7 @@ export function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
       await recovery.preserve({ request_type: type, preferred_contact: contact, message, submission: pending });
       if (!current()) return false;
       setSubmission(pending); submitted = true;
-      const response = await api.post(`/horse-ledger/${horseId}/owner-service-requests`, { ...body, request_id }, scope.requestConfig);
+      const response = await api.post(`/horse-ledger/${encodeURIComponent(horseId)}/owner-service-requests`, { ...body, request_id }, scope.requestConfig);
       if (!current()) return false;
       if (!response.data?.ok || !response.data?.id || response.data?.request_created !== true) throw new Error("The request needs a verified receipt before it can be cleared.");
       return await finish(current);

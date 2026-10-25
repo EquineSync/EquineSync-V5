@@ -35,10 +35,10 @@ test.each([
   expect(screen.getByRole("link", { name: "EquineSync home", exact: true })).toHaveAttribute("href", "/");
   expect(screen.getByText("Equine", { selector: "span", exact: true })).toHaveStyle({ color: equineColor });
   expect(screen.getByText("Sync", { selector: "span", exact: true })).toHaveStyle({ color: syncColor });
-  expect(screen.getByText("Every Horse. Every Task. In Sync.", { exact: true })).toHaveClass("uppercase");
+  expect(screen.getByTestId("logo-tagline").textContent).toBe("Every Horse. Every Task. In Sync.");
 });
 
-test.each(["uppercase", "lowercase", "capitalize"])("wordmark resets an inherited %s transform without changing the tagline", (ancestorTransform) => {
+test.each(["uppercase", "lowercase", "capitalize"])("wordmark and tagline retain their approved case under an inherited %s transform", (ancestorTransform) => {
   // JSDOM verifies this explicit CSS/DOM contract; release browser QA verifies actual pixels.
   const stylesheet = document.createElement("style");
   stylesheet.textContent = ".uppercase { text-transform: uppercase; } .lowercase { text-transform: lowercase; } .capitalize { text-transform: capitalize; }";
@@ -52,7 +52,7 @@ test.each(["uppercase", "lowercase", "capitalize"])("wordmark resets an inherite
     for (const part of wordmark().querySelectorAll("*")) {
       expect(["", "none"]).toContain(getComputedStyle(part).textTransform);
     }
-    expect(getComputedStyle(screen.getByText("Every Horse. Every Task. In Sync.")).textTransform).toBe("uppercase");
+    expect(getComputedStyle(screen.getByTestId("logo-tagline")).textTransform).toBe("none");
   } finally {
     stylesheet.remove();
   }
@@ -66,7 +66,7 @@ test.each([
   const view = show(props);
   expect(screen.getByRole("img", { name: "EquineSync", exact: true })).toHaveAttribute("src", icon);
   expect(screen.getByRole("link", { name: "EquineSync home", exact: true }).textContent).toBe("");
-  expect(screen.queryByText("Every Horse. Every Task. In Sync.")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("logo-tagline")).not.toBeInTheDocument();
   view.unmount();
 
   show({ ...props, linkTo: null });

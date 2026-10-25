@@ -1,0 +1,143 @@
+{
+  "code": 130,
+  "summary": {
+    "service_id": "srv-dac5ttp5efls73flnsgg",
+    "db_name": "equinesync_gate_d_app_development",
+    "api_origin": "https://equinesync-api-app-development.onrender.com",
+    "binding": {
+      "service_id": "srv-dac5ttp5efls73flnsgg",
+      "service_name": null,
+      "service_url": "https://equinesync-api-app-development.onrender.com",
+      "db_name": "equinesync_gate_d_app_development",
+      "mongo_host_fingerprint": "30dd3ac8bac8",
+      "local_uri_supplied": false
+    },
+    "run_id": "0123456789abcdef0123456789abcdef",
+    "started_at": "2026-10-14T11:39:59+00:00",
+    "checks": [
+      {
+        "name": "preflight_account_identity",
+        "result": "PASS",
+        "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+      },
+      {
+        "name": "preflight_no_platform_role",
+        "result": "PASS",
+        "detail": null
+      },
+      {
+        "name": "login_http_200",
+        "result": "FAIL",
+        "detail": "no response"
+      },
+      {
+        "name": "login_no_mfa_challenge",
+        "result": "FAIL",
+        "detail": ""
+      },
+      {
+        "name": "login_access_token_present",
+        "result": "FAIL",
+        "detail": ""
+      },
+      {
+        "name": "login_refresh_token_present",
+        "result": "FAIL",
+        "detail": ""
+      },
+      {
+        "name": "login_user_id",
+        "result": "FAIL",
+        "detail": null
+      },
+      {
+        "name": "login_user_email",
+        "result": "FAIL",
+        "detail": ""
+      },
+      {
+        "name": "login_no_platform_role",
+        "result": "FAIL",
+        "detail": null
+      },
+      {
+        "name": "login_session_attributed",
+        "result": "FAIL",
+        "detail": ""
+      },
+      {
+        "name": "session_revoked",
+        "result": "FAIL",
+        "detail": "no attributable session found"
+      },
+      {
+        "name": "after_account_identity",
+        "result": "PASS",
+        "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+      },
+      {
+        "name": "after_no_platform_role",
+        "result": "PASS",
+        "detail": null
+      },
+      {
+        "name": "after_no_new_active_sessions",
+        "result": "PASS",
+        "detail": 0
+      },
+      {
+        "name": "no_interrupt",
+        "result": "FAIL",
+        "detail": [
+          "SIGINT"
+        ]
+      }
+    ],
+    "diagnostics": [
+      {
+        "phase": "login",
+        "type": "DeferralExpired"
+      }
+    ],
+    "session": {
+      "state": "no attributable session found",
+      "attributed_rows": 0
+    },
+    "before": {
+      "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+      "platform_role": null,
+      "active_sessions": 1
+    },
+    "outcome": "interrupted",
+    "after": {
+      "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+      "platform_role": null,
+      "active_sessions": 1,
+      "new_active_sessions": 0
+    },
+    "finished_at": "2026-10-14T11:39:59+00:00",
+    "passed": false
+  },
+  "events": [
+    "login_in_flight",
+    "server_insert_after_cleanup"
+  ],
+  "db_closed": true,
+  "http_closed": true,
+  "login_attempted": true,
+  "logout_attempted": false,
+  "this_session_created": true,
+  "this_session_revoked": false,
+  "unrelated_session_unchanged": true,
+  "elapsed_seconds": 0.2037023750017397,
+  "defer_seconds": 0.2,
+  "late_row_explicit_recovery": {
+    "mode": "recover",
+    "run_id": "0123456789abcdef0123456789abcdef",
+    "active_rows_found": 1,
+    "revoked_confirmed": 1,
+    "remaining_active": 0,
+    "outcome": "recovered"
+  },
+  "late_row_revoked_after_explicit_recovery": true
+}

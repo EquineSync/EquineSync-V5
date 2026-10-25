@@ -1,0 +1,12 @@
+{
+  "source_head": "6af0294ba1f31c49629b1347c0404abae04a4937",
+  "method": "Read-only Babel compilation and React SSR with injected received payload state; not browser or network integration evidence",
+  "list_stale_retries_dd": "",
+  "list_pending_emails_dd": "",
+  "drawer_stale_retries_dd": "",
+  "drawer_retry_count_dd": "",
+  "reports_partial_coverage_present": true,
+  "reports_data_through_label_present": false,
+  "reports_payload_timestamp_present": false,
+  "reports_full_coverage_present": false
+}

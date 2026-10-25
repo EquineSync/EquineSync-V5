@@ -17,6 +17,7 @@ from typing import Any, Dict, List
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 ROOT = Path(__file__).resolve().parents[2]
 BACKEND = ROOT / "backend"
@@ -37,10 +38,10 @@ def _ago(days: int) -> str:
     return (NOW - timedelta(days=days)).isoformat()
 
 
-SUPER = {"id": "u-super", "email": "founder@example.com", "role": "admin", "platform_role": "super_admin"}
-PLATFORM = {"id": "u-platform", "email": "ops@example.com", "role": "admin", "platform_role": "platform_admin"}
-SUPPORT = {"id": "u-support", "email": "help@example.com", "role": "admin", "platform_role": "support_admin"}
-AUDITOR = {"id": "u-auditor", "email": "audit@example.com", "role": "admin", "platform_role": "read_only_auditor"}
+SUPER = {"id": "u-super", "email": "founder@example.com", "role": "admin", "platform_role": "super_admin", "_privileged_session": proven_verdict()}
+PLATFORM = {"id": "u-platform", "email": "ops@example.com", "role": "admin", "platform_role": "platform_admin", "_privileged_session": proven_verdict()}
+SUPPORT = {"id": "u-support", "email": "help@example.com", "role": "admin", "platform_role": "support_admin", "_privileged_session": proven_verdict()}
+AUDITOR = {"id": "u-auditor", "email": "audit@example.com", "role": "admin", "platform_role": "read_only_auditor", "_privileged_session": proven_verdict()}
 BARN_ADMIN = {"id": "u-barn", "email": "barn@example.com", "role": "admin", "barn_id": "barn-1"}
 
 
@@ -445,3 +446,12 @@ def test_register_cutover_plan_and_rf14_point_to_the_built_job():
     for needle in ("Dry run is the default", "Legal holds", "super_admin", "retention.purged",
                    "RETENTION_JOB_BATCH_SIZE", "does not delete the tombstoned user row"):
         assert needle in doc, needle
+
+
+# P01-E (ADM-005, D-08): the fail-closed audit tier (Assist reads; money,
+# messaging and critical actions) refuses unless the store acknowledges the
+# row. Give it an in-memory acknowledging store; nothing here asserts on it.
+@pytest.fixture(autouse=True)
+def _p01e_audit_store(monkeypatch):
+    from audit_test_support import fake_audit_store
+    fake_audit_store(monkeypatch)

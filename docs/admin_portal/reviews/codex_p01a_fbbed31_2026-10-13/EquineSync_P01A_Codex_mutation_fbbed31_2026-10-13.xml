@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="3" skipped="0" tests="11" time="12.930" timestamp="2026-10-13T09:15:42.729846-05:00" hostname="Mac.lan"><testcase classname="backend.tests.test_assist_query_projection_p01a" name="test_ql1_search_reads_users_with_the_summary_projection" time="11.553" /><testcase classname="backend.tests.test_assist_query_projection_p01a" name="test_ql2_account_view_reads_the_user_with_the_account_projection" time="0.007"><failure message="AssertionError: assert [{'_id': 0}] == [{'_id': 0, '..._at': 1, ...}]&#10;  &#10;  At index 0 diff: {'_id': 0} != {'_id': 0, 'id': 1, 'email': 1, 'full_name': 1, 'role': 1, 'role_status': 1, 'platform_role': 1, 'barn_id': 1, 'profile_type': 1, 'enrollment_path': 1, 'created_at': 1, 'account_status': 1, 'email_verified': 1, 'workspace': 1, 'minor_status': 1, 'mfa_enabled': 1, 'last_login_at': 1, 'profile': 1}&#10;  Use -v to get more diff">def test_ql2_account_view_reads_the_user_with_the_account_projection():
+        db, log = _db()
+        view = asyncio.run(assist.account_view(db, "fx-u-secret"))
+        projs = _user_projections(log)
+&gt;       assert projs == [assist.ACCOUNT_PROJECTION]
+E       AssertionError: assert [{'_id': 0}] == [{'_id': 0, '..._at': 1, ...}]
+E         
+E         At index 0 diff: {'_id': 0} != {'_id': 0, 'id': 1, 'email': 1, 'full_name': 1, 'role': 1, 'role_status': 1, 'platform_role': 1, 'barn_id': 1, 'profile_type': 1, 'enrollment_path': 1, 'created_at': 1, 'account_status': 1, 'email_verified': 1, 'workspace': 1, 'minor_status': 1, 'mfa_enabled': 1, 'last_login_at': 1, 'profile': 1}
+E         Use -v to get more diff
+
+backend/tests/test_assist_query_projection_p01a.py:167: AssertionError</failure></testcase><testcase classname="backend.tests.test_assist_query_projection_p01a" name="test_ql3_horse_view_reads_the_trainer_with_the_summary_projection" time="0.004" /><testcase classname="backend.tests.test_assist_query_projection_p01a" name="test_ql4_facility_view_reads_members_with_the_member_projection" time="0.002"><failure message="AssertionError: assert [{'_id': 0}] == [{'_id': 0, '...ail': 1, ...}]&#10;  &#10;  At index 0 diff: {'_id': 0} != {'_id': 0, 'id': 1, 'email': 1, 'full_name': 1, 'role': 1, 'role_status': 1, 'platform_role': 1, 'barn_id': 1, 'profile_type': 1, 'enrollment_path': 1, 'created_at': 1, 'minor_status': 1, 'last_login_at': 1}&#10;  Use -v to get more diff">def test_ql4_facility_view_reads_members_with_the_member_projection():
+        db, log = _db()
+        view = asyncio.run(assist.facility_view(db, "fx-b-1"))
+&gt;       assert _user_projections(log) == [assist.MEMBER_PROJECTION]
+E       AssertionError: assert [{'_id': 0}] == [{'_id': 0, '...ail': 1, ...}]
+E         
+E         At index 0 diff: {'_id': 0} != {'_id': 0, 'id': 1, 'email': 1, 'full_name': 1, 'role': 1, 'role_status': 1, 'platform_role': 1, 'barn_id': 1, 'profile_type': 1, 'enrollment_path': 1, 'created_at': 1, 'minor_status': 1, 'last_login_at': 1}
+E         Use -v to get more diff
+
+backend/tests/test_assist_query_projection_p01a.py:185: AssertionError</failure></testcase><testcase classname="backend.tests.test_assist_query_projection_p01a" name="test_ql5_owner_lookup_projection_is_preserved_unchanged" time="0.001" /><testcase classname="backend.tests.test_assist_query_projection_p01a" name="test_ql6_every_assist_projection_constant_is_safe_and_the_builder_refuses_unsafe_lists" time="0.003" /><testcase classname="backend.tests.test_assist_query_projection_p01a" name="test_responses_audit_and_logs_carry_no_secret_and_keep_support_fields[projection-applied]" time="0.054" /><testcase classname="backend.tests.test_assist_query_projection_p01a" name="test_responses_audit_and_logs_carry_no_secret_and_keep_support_fields[projection-ignored-scrub-only]" time="0.053" /><testcase classname="backend.tests.test_assist_query_projection_p01a" name="test_reason_is_still_required_and_customers_are_still_refused" time="0.098" /><testcase classname="backend.tests.test_assist_query_projection_p01a" name="test_scrub_alone_removes_every_user_secret_at_any_depth" time="0.004" /><testcase classname="backend.tests.test_assist_query_projection_p01a" name="test_projections_reach_the_server_and_mongodb_returns_no_secret" time="0.256"><failure message="AssertionError: QL-6: projection must name at least one field: {'_id': 0}&#10;assert []">_require_mongo = None, _captured_audit = []
+
+    def test_projections_reach_the_server_and_mongodb_returns_no_secret(_require_mongo, _captured_audit):
+        from motor.motor_asyncio import AsyncIOMotorClient
+        from pymongo import monitoring
+    
+        class Listener(monitoring.CommandListener):
+            def __init__(self):
+                self.finds: List[Dict[str, Any]] = []
+    
+            def started(self, event):
+                if event.command_name == "find":
+                    self.finds.append({"collection": event.command.get("find"),
+                                       "filter": dict(event.command.get("filter") or {}),
+                                       "projection": dict(event.command.get("projection") or {})})
+    
+            def succeeded(self, event):
+                pass
+    
+            def failed(self, event):
+                pass
+    
+        async def run():
+            listener = Listener()
+            client = AsyncIOMotorClient(os.environ.get("MONGO_URL", "mongodb://localhost:27017"),
+                                        serverSelectionTimeoutMS=5000, event_listeners=[listener])
+            name = f"equinesync_test_p01a_{uuid.uuid4().hex[:8]}"
+            mdb = client[name]
+            try:
+                await mdb.users.insert_many([dict(SUPPORT), copy.deepcopy(SECRET_USER), copy.deepcopy(OWNER)])
+                await mdb.barns.insert_one(dict(BARN))
+                await mdb.horses.insert_one(dict(HORSE))
+                await mdb.subscriptions.insert_one(dict(SUBSCRIPTION))
+                listener.finds.clear()
+                views = [await assist.search_accounts(mdb, "Fixture Secret"),
+                         await assist.account_view(mdb, "fx-u-secret"),
+                         await assist.horse_view(mdb, "fx-h-1"),
+                         await assist.facility_view(mdb, "fx-b-1")]
+                raw = await mdb.users.find_one({"id": "fx-u-secret"}, assist.ACCOUNT_PROJECTION)
+                return listener.finds, views, raw
+            finally:
+                await client.drop_database(name)
+                client.close()
+    
+        finds, views, raw = asyncio.run(run())
+        user_finds = [f for f in finds if f["collection"] == "users"]
+        assert len(user_finds) &gt;= 5, user_finds  # search, account, owner, trainer, members (+ the raw check)
+        for f in user_finds:
+&gt;           _assert_safe_projection(f["projection"])
+
+backend/tests/test_assist_query_projection_p01a.py:338: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+proj = {'_id': 0}
+
+    def _assert_safe_projection(proj: Any) -&gt; None:
+        assert isinstance(proj, dict) and proj, f"QL-6: projection must not be empty or None: {proj!r}"
+        assert proj.get("_id") == 0, proj
+        included = [k for k in proj if k != "_id"]
+        # {"_id": 0} alone means every field but _id: a full-row read.
+&gt;       assert included, f"QL-6: projection must name at least one field: {proj!r}"
+E       AssertionError: QL-6: projection must name at least one field: {'_id': 0}
+E       assert []
+
+backend/tests/test_assist_query_projection_p01a.py:144: AssertionError</failure></testcase></testsuite></testsuites>

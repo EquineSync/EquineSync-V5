@@ -1,0 +1,107 @@
+{
+  "scope": "Offline source extraction and fully fake Mongo/HTTP objects; no network or real database",
+  "reviewed_head": "cf8374326a5ef2f1918389fae56186e164d2bc76",
+  "script": "/Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/backend/scripts/apg_p01a_staging_specimens.py",
+  "script_sha256": "16efbc6c55e905b22e562832d769cc7d5552fd4d869450993c3f3ec2d6062192",
+  "recorded_at_utc": "2026-10-13T15:34:25.973993+00:00",
+  "results": [
+    {
+      "case": "collision",
+      "outcome": "Refused: refused: an ID for this run already exists in users",
+      "before_rows": {
+        "users": 1,
+        "barns": 0,
+        "horses": 0,
+        "support_tickets": 0
+      },
+      "remaining_rows": {
+        "users": 0,
+        "barns": 0,
+        "horses": 0,
+        "support_tickets": 0
+      },
+      "cleanup_calls": [
+        "users",
+        "barns",
+        "horses",
+        "support_tickets"
+      ],
+      "client_closed": true,
+      "evidence_returned": false
+    },
+    {
+      "case": "cleanup_failure",
+      "outcome": "RuntimeError: cleanup failure",
+      "before_rows": {
+        "users": 0,
+        "barns": 0,
+        "horses": 0,
+        "support_tickets": 0
+      },
+      "remaining_rows": {
+        "users": 4,
+        "barns": 0,
+        "horses": 0,
+        "support_tickets": 0
+      },
+      "cleanup_calls": [
+        "users"
+      ],
+      "client_closed": false,
+      "evidence_returned": false
+    },
+    {
+      "case": "capture_failure",
+      "outcome": "RuntimeError: capture connection failure",
+      "before_rows": {
+        "users": 0,
+        "barns": 0,
+        "horses": 0,
+        "support_tickets": 0
+      },
+      "remaining_rows": {
+        "users": 0,
+        "barns": 0,
+        "horses": 0,
+        "support_tickets": 0
+      },
+      "cleanup_calls": [
+        "users",
+        "barns",
+        "horses",
+        "support_tickets"
+      ],
+      "client_closed": true,
+      "evidence_returned": false
+    },
+    {
+      "case": "search_envelope",
+      "input": {
+        "status": 200,
+        "body": {
+          "decision": "FD-2026-09-09-31",
+          "items": [
+            {
+              "id": "seeded-fixture"
+            }
+          ],
+          "count": 1,
+          "limit": 25
+        }
+      },
+      "canary_check": {
+        "check": "search returns the seeded fixture (canary: API serves the seeded database)",
+        "result": "FAIL",
+        "detail": "status=200 ids=[]"
+      }
+    },
+    {
+      "case": "unbound_uri",
+      "api_origin": "https://equinesync-api-app-development.onrender.com",
+      "db_name": "customer_data",
+      "mongo_uri": "mongodb+srv://production-cluster.example.invalid/",
+      "outcome": "ACCEPTED",
+      "connection_attempted": false
+    }
+  ]
+}

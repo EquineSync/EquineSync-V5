@@ -1,0 +1,57 @@
+{
+  "fixture": {
+    "contract": "D-06 (accepted with amendments 15 Oct 2026); population per D-01c (18 Oct 2026)",
+    "label": "Provisional — derived exclusions; classification incomplete",
+    "subscriptions_total": 1,
+    "currencies": {
+      "eur": {
+        "active": {
+          "actual_cents": 0,
+          "actual_count": 0,
+          "estimated_cents": 0,
+          "estimated_count": 0
+        },
+        "past_due": {
+          "actual_cents": 12345,
+          "actual_count": 1,
+          "estimated_cents": 0,
+          "estimated_count": 0
+        }
+      }
+    },
+    "zero": {
+      "active": 0,
+      "past_due": 0
+    },
+    "unknown": {
+      "active": 0,
+      "past_due": 0,
+      "reasons": {}
+    },
+    "excluded": {
+      "trialing": 0,
+      "cancelled": 0,
+      "other_status": {},
+      "sandbox": 0,
+      "test_mode": 0,
+      "population": {}
+    },
+    "population": {
+      "included_classified": 1,
+      "included_derived": 0,
+      "excluded": 0,
+      "unknown": 0,
+      "not_evaluated": 0
+    },
+    "population_unknown_value": {}
+  },
+  "kpi_text": "Provisional — derived exclusions; classification incomplete Active: 0 actual; estimated $0.00 (0, catalog list price, not in the headline); 0 at zero; 0 unknown . Past-due (separate): $0.00 actual (0); estimated $0.00 (0); 0 unknown. Other currencies (never added to USD): EUR active €0.00 (0). Excluded: trialing 0, cancelled 0, other status 0, sandbox 0, test mode 0, population 0. Population coverage: 1 classified, 0 derived, 0 excluded, 0 unknown.",
+  "billing": {
+    "active": "0 actual · est. $0.00 (0, separate) · 0 zero · 0 unknown",
+    "past_due": "0 actual · est. $0.00 (0, separate) · 0 zero · 0 unknown",
+    "coverage": "Excluded: trialing 0, cancelled 0, other status 0, sandbox 0, test mode 0, population 0. Population coverage: 1 classified, 0 derived, 0 excluded, 0 unknown. Other currencies, never added to USD: EUR active 0.00 (0)."
+  },
+  "expected_eur_past_due": "123.45",
+  "kpi_displays_eur_past_due": false,
+  "billing_displays_eur_past_due": false
+}

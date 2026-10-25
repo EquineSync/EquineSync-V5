@@ -8,8 +8,12 @@ initiates the request.
 """
 from __future__ import annotations
 
+import asyncio
+from copy import deepcopy
 import os
 from typing import Any, Dict, List, Optional
+
+import pytest
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
 os.environ.setdefault("DB_NAME", "equinesync_test")
@@ -17,6 +21,8 @@ os.environ.setdefault("DB_NAME", "equinesync_test")
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from core import audit
+from core.account_lifecycle import export_user_data
 from routes.account import build_router
 
 
@@ -125,6 +131,14 @@ class _FakeDB:
         return getattr(self, name)
 
 
+@pytest.fixture(autouse=True)
+def fake_db(monkeypatch):
+    """Keep the real audit writer on in-memory storage, including route tests."""
+    db = _FakeDB()
+    monkeypatch.setattr(audit, "db", db)
+    return db
+
+
 def _client(db: _FakeDB, user: Dict[str, Any]):
     async def get_current_user():
         return dict(user)
@@ -165,11 +179,7 @@ def test_adult_self_delete_happy_path():
     assert stored["full_name"] == "Deleted User"
     assert stored["password_hash"] != None and stored["password_hash"] != ""
 
-    # Note: audit.record() writes to the shared core.db.db singleton, not the
-    # fake db this router was built with — same pattern every other router in
-    # this codebase uses (e.g. routes/auth.py's logout/logout_all never pass
-    # `_db` either). It's fail-open by design, so it can't be asserted against
-    # here without a real Mongo instance; that's out of scope for this suite.
+    # The module fixture also isolates audit.record's default database.
 
 
 def test_delete_requires_confirm_flag():
@@ -302,8 +312,8 @@ def test_barn_admin_with_co_admin_can_self_delete():
     assert resp.status_code == 200, resp.text
 
 
-def test_export_excludes_password_hash_and_includes_account():
-    db = _FakeDB()
+def test_export_excludes_password_hash_and_includes_account(fake_db):
+    db = fake_db
     user = _adult(password_hash="super-secret-hash")
     db.users.rows.append(dict(user))
     client = _client(db, user)
@@ -315,3 +325,159 @@ def test_export_excludes_password_hash_and_includes_account():
     assert body["account"]["email"] == "adult@example.com"
     assert "generated_at" in body
     assert "note" in body
+
+
+@pytest.mark.parametrize("field, value", [
+    ("_id", "synthetic-storage-id"),
+    ("password_hash", "invalid-synthetic-password-verifier"),
+    ("mfa_secret", "invalid-synthetic-totp-seed"),
+    ("mfa_pending_secret", "invalid-synthetic-pending-seed"),
+    ("mfa_recovery_hashes", ["invalid-synthetic-recovery-verifier"]),
+    ("mfa_trusted_devices", [{"hash": "invalid-synthetic-device-verifier", "ip": "192.0.2.1"}]),
+    ("session_version", 3),
+    ("password_reset_session_version", 2),
+    ("_editor_command_proofs", {"synthetic": "internal-receipt"}),
+    ("_privileged_session", {"synthetic": "internal-verdict"}),
+    ("future_internal_field", "synthetic-unknown-value"),
+    ("via_invite_id", "synthetic-invite-id"),
+    ("previous_workspace_id", "synthetic-previous-id"),
+    ("joined_barn_at", "2026-10-01T12:00:00Z"),
+    ("joined_via_invite_id", "synthetic-invite-id"),
+    ("joined_via_request_id", "synthetic-request-id"),
+    ("mfa_enabled", False),
+    ("mfa_enrolled_at", "2026-10-01T12:00:00Z"),
+], ids=lambda value: None if isinstance(value, str) else type(value).__name__)
+def test_export_excludes_credentials_internal_and_unknown_fields(fake_db, field, value):
+    # Deliberately invalid synthetic material; no credentials or live exports.
+    user = _adult(**{field: value})
+    fake_db.users.rows.append(deepcopy(user))
+    original = deepcopy(user)
+    with _client(fake_db, user) as client:
+        response = client.get("/api/account/export")
+    assert response.status_code == 200
+    assert response.json()["account"] == _adult()
+    assert user == original
+    assert fake_db.users.rows == [original]
+
+
+def test_export_preserves_known_profile_and_consent_without_mutating_input(fake_db):
+    profile = {
+        "horse_name": "Synthetic Horse", "horse_relationship": "owner",
+        "horse_breed": "Test breed", "horse_age": "9", "discipline": "Dressage",
+        "skill_level": "Novice", "goals": "Learning", "specialties": "Training",
+        "years_experience": "3", "certifications": "Test certificate",
+        "stall_capacity": 0, "boarding_options": "Pasture", "service_radius_miles": 20,
+        "bio": "Synthetic profile", "facility_or_provider_name": "Synthetic Barn",
+        "facility_or_provider_contact": "Test Contact", "relationship_to_horse": "owner",
+        "rider_name": "Test Rider", "barn_name": "Synthetic Barn", "service_type": "farrier",
+        "facility_association": "Synthetic Barn", "display_name": "Test Trainer",
+        "facility_affiliation": "Synthetic Barn", "service_area": "Test county",
+        "role_type": "independent", "facility_name": "Synthetic Barn",
+        "facility_address": "1 Test Lane", "facility_role": "owner",
+        "provider_type": "farrier", "billing_identity": "business",
+        "credential_license": "synthetic-license", "lesson_program": False,
+        "lesson_disciplines_taught": ["dressage"], "provider_type_detail": "Test service",
+        "facility_point_of_contact": "Test Contact", "facility_or_trainer_phone": "555-0100",
+        "facility_city": "Test City", "facility_state": "TX",
+        "ownership_interest": "Learning", "connection_description": "Test participant",
+        "facility_services": ["boarding", "riding_lessons_english"],
+        "facility_services_other": None, "lesson_disciplines_western": [],
+        "lesson_disciplines_english": ["dressage"],
+        "lesson_disciplines_combination": "dressage, trail",
+    }
+    consent = {
+        "terms_version": "2026-09-14", "privacy_version": "2026-09-14",
+        "terms_accepted_at": "2026-10-01T12:00:00Z",
+        "privacy_accepted_at": "2026-10-01T12:00:00Z",
+        "source": "marketplace_signup", "ip": "192.0.2.1",
+    }
+    expected = _adult(
+        phone=None, location="Test City", country="US", state="TX",
+        role_status="active", email_verified=False, profile_type="horse_owner",
+        enrollment_path="individual_horse_owner", birthdate=None, minor_status=None,
+        membership_tier="free", subscription_plan_code="free",
+        subscription_customer_type="individual_owner", subscription_status="free",
+        subscription_updated_at="2026-10-02T12:00:00.000002+00:00",
+        subscription_cancelled_at="2026-10-01T12:00:00.000001+00:00",
+        trial_expires_at=None, limited_trial_expires_at=None, trial_used=False,
+        signup_source="marketplace", created_at="2026-10-01T12:00:00Z",
+        updated_at="2026-10-02T12:00:00Z", deleted_at=None, photo_url=None, workspace="private",
+        profile=profile, signup_consent=consent,
+    )
+    user = deepcopy(expected)
+    user["profile"]["future_private_field"] = {"synthetic": "excluded"}
+    user["signup_consent"]["future_private_field"] = "excluded"
+    original = deepcopy(user)
+    fake_db.users.rows.append(deepcopy(user))
+    exported = asyncio.run(export_user_data(fake_db, user))
+    assert exported["account"] == expected
+    # User-row timestamps must survive even without separate subscription rows.
+    assert exported["subscription_history"] == {"subscriptions": [], "store_billing_events": []}
+    assert user == original
+    assert fake_db.users.rows == [original]
+    # The exported containers must not alias the authenticated input.
+    exported["account"]["profile"]["facility_services"].append("other")
+    exported["account"]["signup_consent"]["source"] = "changed export"
+    assert user == original
+    assert fake_db.users.rows == [original]
+
+
+@pytest.mark.parametrize("nested", [None, {}])
+def test_export_preserves_null_and_empty_profile_shapes(fake_db, nested):
+    user = _adult(profile=deepcopy(nested), signup_consent=deepcopy(nested))
+    result = asyncio.run(export_user_data(fake_db, user))
+    assert result["account"] == user
+
+
+@pytest.mark.parametrize("overrides, expected", [
+    ({"phone": {"future_secret": "excluded"}}, {}),
+    ({"subscription_updated_at": {"future_secret": "excluded"}}, {}),
+    ({"subscription_cancelled_at": ["unexpected container"]}, {}),
+    ({"profile": ["unexpected container"]}, {}),
+    ({"signup_consent": "unexpected value"}, {}),
+    ({"profile": {"display_name": {"future_secret": "excluded"}}}, {"profile": {}}),
+    ({"profile": {"facility_services": ["boarding", {"future_secret": "excluded"}]}}, {"profile": {}}),
+    ({"signup_consent": {"source": ["unexpected container"]}}, {"signup_consent": {}}),
+])
+def test_export_omits_malformed_containers_in_allowed_fields(fake_db, overrides, expected):
+    user = _adult(**overrides)
+    original = deepcopy(user)
+    result = asyncio.run(export_user_data(fake_db, user))
+    assert result["account"] == _adult(**expected)
+    assert user == original
+
+
+def test_export_preserves_envelope_records_and_repeated_request_audit(fake_db):
+    user = _adult()
+    fake_db.users.rows.append(deepcopy(user))
+    owner = {"id": "owner-1", "barn_id": "barn-1", "user_id": user["id"]}
+    fake_db.owners.rows.append(dict(owner))
+    fake_db.horses.rows.append({
+        "id": "horse-1", "name": "Synthetic Horse", "barn_id": "barn-1",
+        "owner_user_id": user["id"], "unrelated_detail": "not in horse reference",
+    })
+    with _client(fake_db, user) as client:
+        first = client.get("/api/account/export")
+        second = client.get("/api/account/export")
+    assert first.status_code == second.status_code == 200
+    for response in (first, second):
+        body = response.json()
+        assert set(body) == {
+            "generated_at", "account", "owners", "riders", "invoices",
+            "student_profiles", "guardian_links", "guardian_workflow_consents",
+            "messages", "incidents", "horses_owned_reference", "audit_log_about_me",
+            "subscription_history", "note",
+        }
+        assert body["account"] == user
+        assert body["owners"] == [owner]
+        assert body["horses_owned_reference"] == [{"id": "horse-1", "name": "Synthetic Horse"}]
+        assert body["subscription_history"] == {"subscriptions": [], "store_billing_events": []}
+    assert len(fake_db.audit_log.rows) == 2
+    for row in fake_db.audit_log.rows:
+        assert row["action"] == "account.export_requested"
+        assert row["actor_user_id"] == user["id"]
+        assert row["resource_id"] == user["id"]
+        assert row["barn_id"] == user["barn_id"]
+    assert first.json()["audit_log_about_me"] == []
+    assert len(second.json()["audit_log_about_me"]) == 1
+    assert fake_db.users.rows == [user]

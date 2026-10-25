@@ -12,6 +12,7 @@ from pathlib import Path
 
 from routes import pulse
 from routes.pulse import build_today_pulse
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -134,7 +135,7 @@ def test_today_pulse_platform_admin_gets_counts_only_platform_scope():
         service_requests=[{"source": "owner_care_ledger", "status": "new", "staff_note": "hidden"}],
         horse_ledger_alerts=[{"status": "open", "triggers": ["hidden"], "source_check_id": "chk_hidden"}],
     )
-    user = {"id": "u_platform", "role": "admin", "platform_role": "platform_admin"}
+    user = {"id": "u_platform", "role": "admin", "platform_role": "platform_admin", "_privileged_session": proven_verdict()}
 
     body = asyncio.run(build_today_pulse(db, user))
 
@@ -237,7 +238,7 @@ def test_unknown_platform_role_does_not_grant_platform_pulse_counts():
         users=[{"id": "u1"}, {"id": "u2"}],
         barns=[{"id": "barn_a"}],
     )
-    user = {"id": "u_bad_platform", "role": "admin", "platform_role": "surprise_admin"}
+    user = {"id": "u_bad_platform", "role": "admin", "platform_role": "surprise_admin", "_privileged_session": proven_verdict()}
 
     body = asyncio.run(build_today_pulse(db, user))
 

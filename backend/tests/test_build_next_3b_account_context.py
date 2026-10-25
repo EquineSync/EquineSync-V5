@@ -18,6 +18,7 @@ from core.account_memberships import (
     MEMBERSHIP_STATUS_PENDING_REVIEW,
     SOURCE_USERS_MIRROR,
 )
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -210,7 +211,7 @@ def test_platform_role_is_reported_but_not_converted_to_membership():
             "id": "u_1",
             "role": "admin",
             "barn_id": "barn_a",
-            "platform_role": "super_admin",
+            "platform_role": "super_admin", "_privileged_session": proven_verdict(),
         },
     ))
 

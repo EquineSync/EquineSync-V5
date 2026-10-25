@@ -1,0 +1,78 @@
+{
+  "captured_at": "2026-10-21T14:03:15.582983+00:00",
+  "runs": [
+    {
+      "lease": "CI-CLOCK-01",
+      "pr": 477,
+      "head": "045fea2cf8798a12058a50b920b9630504f234ab",
+      "run": 39610046712,
+      "status": "completed",
+      "conclusion": "success",
+      "jobs": [
+        {
+          "name": "Backend suite is collectable",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Frontend build",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Frontend component tests",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Backend known-failure non-regression gate",
+          "status": "completed",
+          "conclusion": "success"
+        }
+      ],
+      "backend_passed": 5437,
+      "backend_failed": 0,
+      "backend_skipped": 0
+    },
+    {
+      "lease": "CI-ADMIN-AUDIT-01",
+      "pr": 478,
+      "head": "37505118a9ff5f75ae371958cf7556226c41ba5d",
+      "run": 39610154120,
+      "status": "completed",
+      "conclusion": "failure",
+      "jobs": [
+        {
+          "name": "Frontend component tests",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Backend suite is collectable",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Backend known-failure non-regression gate",
+          "status": "completed",
+          "conclusion": "failure"
+        },
+        {
+          "name": "Frontend build",
+          "status": "completed",
+          "conclusion": "success"
+        }
+      ],
+      "backend_passed": 5442,
+      "backend_failed": 1,
+      "backend_skipped": 0,
+      "audit_module_passed": 32,
+      "only_failure": "backend/tests/test_recurring_revenue_p01f.py::test_pr_rs_resync_resolves_the_pinned_shape_with_the_declared_expansions",
+      "failure_disposition": "Unchanged base clock test; separate reviewed fix in PR477. No waiver: gate remains failed until composed candidate passes fresh CI."
+    }
+  ],
+  "integration_owner": "G3",
+  "merge_performed": false,
+  "production_or_staging_action": false,
+  "main_at_handoff": "65b550e8affae2f99d3e55cdf04797b611efa783"
+}

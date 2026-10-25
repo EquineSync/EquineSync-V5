@@ -1,0 +1,15 @@
+2026-10-19T14:11:15.6971773Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +133b9fdaa7656e32d185c2a7b13f289c02c07b4c:refs/remotes/pull/464/merge
+2026-10-19T14:11:17.4801284Z  * [new ref]         133b9fdaa7656e32d185c2a7b13f289c02c07b4c -> pull/464/merge
+2026-10-19T14:11:17.7870825Z HEAD is now at 133b9fd Merge 91da197ae608532c4c6506bb83b94a8ec9462aa8 into 5bccfb62364ec4c9e3d41bde605de7b0a491707a
+2026-10-19T14:11:17.7898685Z 133b9fdaa7656e32d185c2a7b13f289c02c07b4c
+2026-10-19T14:11:18.6556663Z node: v24.21.0
+2026-10-19T14:15:10.9867577Z FAIL src/components/AppShell.aiEntry.test.jsx
+2026-10-19T14:15:10.9869520Z   ● groom reaches AI Drafts from the actual sidebar and page search
+2026-10-19T14:15:10.9871298Z     Unable to find an element by: [data-testid="global-search-unavailable"]
+2026-10-19T14:15:11.0045322Z       at src/components/AppShell.aiEntry.test.jsx:28:23
+2026-10-19T14:15:19.1670036Z FAIL src/components/AppShell.aiEntry.test.jsx
+2026-10-19T14:15:19.1700460Z   ● groom reaches AI Drafts from the actual sidebar and page search
+2026-10-19T14:15:19.1729361Z     Unable to find an element by: [data-testid="global-search-unavailable"]
+2026-10-19T14:15:19.1886173Z       at src/components/AppShell.aiEntry.test.jsx:28:23
+2026-10-19T14:15:19.1886602Z Test Suites: 1 failed, 204 passed, 205 total
+2026-10-19T14:15:19.1886985Z Tests:       1 failed, 2010 passed, 2011 total

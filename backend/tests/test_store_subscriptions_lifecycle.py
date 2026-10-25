@@ -16,6 +16,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
 os.environ.setdefault("DB_NAME", "equinesync_test")
@@ -132,7 +133,7 @@ def test_the_admin_dunning_view_never_lists_a_store_row():
     db.subscriptions.rows.append({"_id": "oid_store", **_store_row()})
     db.barns.rows.append({"id": "barn-1", "name": "Barn One"})
     db.barns.rows.append({"id": "barn-store-1", "name": "Store Barn"})
-    client = _admin_client({"id": "u", "platform_role": "billing_admin"}, db)
+    client = _admin_client({"id": "u", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}, db)
     r = client.get("/api/admin/portal/dunning")
     assert r.status_code == 200, r.text
     body = r.json()

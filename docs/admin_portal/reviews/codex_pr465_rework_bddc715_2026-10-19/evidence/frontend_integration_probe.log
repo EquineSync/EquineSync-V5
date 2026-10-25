@@ -1,0 +1,16 @@
+PASS ../../../../../tmp/equinesync-pr465-bddc715/review_pack/evidence/frontend_integration_probe.test.jsx
+  ✓ OBSERVED: Sign in again with expired_idle restores same identity then bounces back without login form (120 ms)
+  ✓ OBSERVED: Sign in again with expired_absolute restores same identity then bounces back without login form (31 ms)
+  ✓ OBSERVED: Sign in again with revoked restores same identity then bounces back without login form (27 ms)
+  ✓ OBSERVED: Sign in again with mfa_not_proven restores same identity then bounces back without login form (35 ms)
+  ✓ OBSERVED: Sign in again with no_session restores same identity then bounces back without login form (35 ms)
+  ✓ OBSERVED: Sign in again with no_verdict restores same identity then bounces back without login form (27 ms)
+  ✓ OBSERVED: enrolment sign-in link also restores password session and returns to ended notice after factor enabled (31 ms)
+  ✓ OBSERVED: enrolled account settings expose disable but no replacement enrollment action required by runbook A.3 (55 ms)
+
+Test Suites: 1 passed, 1 total
+Tests:       8 passed, 8 total
+Snapshots:   0 total
+Time:        3.87 s
+Ran all test suites.
+Test results written to: ../../../../../tmp/equinesync-pr465-bddc715/review_pack/evidence/frontend_integration_probe.json

@@ -1,0 +1,257 @@
+......................................                                   [100%]
+=============================== warnings summary ===============================
+backend/tests/test_service_register_and_stead.py::test_register_records_r2_atlas_and_supabase_as_approved_but_unused
+  /Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/backend/core/lifespan.py:161: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+backend/tests/test_service_register_and_stead.py::test_register_records_r2_atlas_and_supabase_as_approved_but_unused
+backend/tests/test_service_register_and_stead.py::test_register_records_r2_atlas_and_supabase_as_approved_but_unused
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/applications.py:4495: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    return self.router.on_event(event_type)
+
+backend/tests/test_service_register_and_stead.py::test_register_records_r2_atlas_and_supabase_as_approved_but_unused
+  /Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/backend/core/lifespan.py:827: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("shutdown")
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+==================================== PASSES ====================================
+______ test_register_records_r2_atlas_and_supabase_as_approved_but_unused ______
+---------------------------- Captured stderr setup -----------------------------
+2026-10-13 10:32:27,055 WARNING core.billing_provisioning STRIPE_API_KEY not set — skipping Stripe provisioning. Local catalog rows still upserted with configured Stripe Price IDs.
+2026-10-13 10:32:28,834 INFO core.lifespan startup complete: env=development db_ok=True indexes_ensured=True index_blocks_failed=none index_blocks_skipped=owner_digest,retention task_materializer=False notifications=False owner_digest=False weekly_recap=False auto_nudges=False subscription_emails=False dunning_tick=False community_help_escalation=False retention_job=False retention_apply=False sms_send=False push_send=False
+__________ test_public_sign_up_ignores_a_platform_role_in_the_request __________
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 10:32:29,814 WARNING equinesync.mailer [mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=owner@example.com subject=Confirm your EquineSync email preview=<!DOCTYPE html> <html lang="en"> <head> <meta charset="utf-8" /> <meta name="viewport" content="width=device-width, initial-scale=1" /> <title>EquineSync</title…
+2026-10-13 10:32:29,814 WARNING equinesync.mailer [mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=owner@example.com subject=Welcome to EquineSync preview=             <div style='font-family: Inter, sans-serif; color: #232734; max-width: 560px; margin: 0 auto;'>               <div style='font-family: Cormorant Ga…
+2026-10-13 10:32:29,816 ERROR core.audit audit.record failed (fail-open) action=auth.marketplace_signup
+Traceback (most recent call last):
+  File "/Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/backend/core/audit.py", line 171, in record
+    await (_db if _db is not None else db).audit_log.insert_one(entry)
+RuntimeError: Task <Task pending name='anyio.from_thread.BlockingPortal._call_func' coro=<BlockingPortal._call_func() running at /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/anyio/from_thread.py:259> cb=[TaskGroup._spawn.<locals>.task_done() at /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/anyio/_backends/_asyncio.py:821]> got Future <Future pending cb=[_chain_future.<locals>._call_check_cancel() at /opt/homebrew/Cellar/python@3.11/3.11.16/Frameworks/Python.framework/Versions/3.11/lib/python3.11/asyncio/futures.py:387]> attached to a different loop
+2026-10-13 10:32:29,818 INFO httpx HTTP Request: POST http://testserver/api/auth/signup "HTTP/1.1 200 OK"
+2026-10-13 10:32:30,207 WARNING equinesync.mailer [mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=reg@example.com subject=Confirm your EquineSync email preview=<!DOCTYPE html> <html lang="en"> <head> <meta charset="utf-8" /> <meta name="viewport" content="width=device-width, initial-scale=1" /> <title>EquineSync</title…
+2026-10-13 10:32:30,208 INFO httpx HTTP Request: POST http://testserver/api/auth/register "HTTP/1.1 200 OK"
+------------------------------ Captured log call -------------------------------
+WARNING  equinesync.mailer:mailer.py:96 [mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=owner@example.com subject=Confirm your EquineSync email preview=<!DOCTYPE html> <html lang="en"> <head> <meta charset="utf-8" /> <meta name="viewport" content="width=device-width, initial-scale=1" /> <title>EquineSync</title…
+WARNING  equinesync.mailer:mailer.py:96 [mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=owner@example.com subject=Welcome to EquineSync preview=             <div style='font-family: Inter, sans-serif; color: #232734; max-width: 560px; margin: 0 auto;'>               <div style='font-family: Cormorant Ga…
+ERROR    core.audit:audit.py:173 audit.record failed (fail-open) action=auth.marketplace_signup
+Traceback (most recent call last):
+  File "/Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/backend/core/audit.py", line 171, in record
+    await (_db if _db is not None else db).audit_log.insert_one(entry)
+RuntimeError: Task <Task pending name='anyio.from_thread.BlockingPortal._call_func' coro=<BlockingPortal._call_func() running at /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/anyio/from_thread.py:259> cb=[TaskGroup._spawn.<locals>.task_done() at /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/anyio/_backends/_asyncio.py:821]> got Future <Future pending cb=[_chain_future.<locals>._call_check_cancel() at /opt/homebrew/Cellar/python@3.11/3.11.16/Frameworks/Python.framework/Versions/3.11/lib/python3.11/asyncio/futures.py:387]> attached to a different loop
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/signup "HTTP/1.1 200 OK"
+WARNING  equinesync.mailer:mailer.py:96 [mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=reg@example.com subject=Confirm your EquineSync email preview=<!DOCTYPE html> <html lang="en"> <head> <meta charset="utf-8" /> <meta name="viewport" content="width=device-width, initial-scale=1" /> <title>EquineSync</title…
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/register "HTTP/1.1 200 OK"
+_ test_a_barn_admin_without_a_platform_role_is_refused_by_the_portal_with_an_audit_denial _
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 10:32:31,151 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 403 Forbidden"
+2026-10-13 10:32:31,152 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/users "HTTP/1.1 403 Forbidden"
+2026-10-13 10:32:31,154 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/me "HTTP/1.1 403 Forbidden"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/users "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/me "HTTP/1.1 403 Forbidden"
+__ test_the_holders_page_lists_platform_roles_for_super_admin_and_the_auditor __
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 10:32:31,191 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 200 OK"
+2026-10-13 10:32:31,229 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 200 OK"
+2026-10-13 10:32:31,266 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 403 Forbidden"
+2026-10-13 10:32:31,302 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 403 Forbidden"
+2026-10-13 10:32:31,339 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 403 Forbidden"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 403 Forbidden"
+_____ test_assist_reads_need_a_platform_role_and_a_reason_and_are_audited ______
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 10:32:31,498 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=olive "HTTP/1.1 403 Forbidden"
+2026-10-13 10:32:31,499 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=support%20ticket "HTTP/1.1 403 Forbidden"
+2026-10-13 10:32:31,500 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/features "HTTP/1.1 403 Forbidden"
+2026-10-13 10:32:31,537 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=olive "HTTP/1.1 403 Forbidden"
+2026-10-13 10:32:31,539 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=support%20ticket "HTTP/1.1 403 Forbidden"
+2026-10-13 10:32:31,540 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/features "HTTP/1.1 403 Forbidden"
+2026-10-13 10:32:31,577 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=support%20ticket "HTTP/1.1 403 Forbidden"
+2026-10-13 10:32:31,578 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=olive "HTTP/1.1 403 Forbidden"
+2026-10-13 10:32:31,580 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/features "HTTP/1.1 200 OK"
+2026-10-13 10:32:31,581 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/naming "HTTP/1.1 200 OK"
+2026-10-13 10:32:31,617 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=support%20ticket "HTTP/1.1 403 Forbidden"
+2026-10-13 10:32:31,619 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=olive "HTTP/1.1 403 Forbidden"
+2026-10-13 10:32:31,620 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/features "HTTP/1.1 200 OK"
+2026-10-13 10:32:31,621 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/naming "HTTP/1.1 200 OK"
+2026-10-13 10:32:31,728 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2 "HTTP/1.1 422 Unprocessable Entity"
+2026-10-13 10:32:31,730 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=hi "HTTP/1.1 422 Unprocessable Entity"
+2026-10-13 10:32:31,799 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=Ticket%20t-1%3A%20invoice "HTTP/1.1 200 OK"
+2026-10-13 10:32:31,871 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=Ticket%20t-1%3A%20invoice "HTTP/1.1 200 OK"
+2026-10-13 10:32:31,935 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=Ticket%20t-1%3A%20invoice "HTTP/1.1 200 OK"
+2026-10-13 10:32:31,984 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/me "HTTP/1.1 200 OK"
+2026-10-13 10:32:32,030 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/me "HTTP/1.1 200 OK"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=olive "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=support%20ticket "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/features "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=olive "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=support%20ticket "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/features "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=support%20ticket "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=olive "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/features "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/naming "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=support%20ticket "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=olive "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/features "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/naming "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2 "HTTP/1.1 422 Unprocessable Entity"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=hi "HTTP/1.1 422 Unprocessable Entity"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=Ticket%20t-1%3A%20invoice "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=Ticket%20t-1%3A%20invoice "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=Ticket%20t-1%3A%20invoice "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/me "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/me "HTTP/1.1 200 OK"
+___ test_assist_reaches_any_account_any_horse_and_any_facility_across_barns ____
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 10:32:32,083 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=OLIVE "HTTP/1.1 200 OK"
+2026-10-13 10:32:32,085 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=x.test "HTTP/1.1 200 OK"
+2026-10-13 10:32:32,088 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=support%20ticket%20t-1 "HTTP/1.1 200 OK"
+2026-10-13 10:32:32,090 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/horses/h-bella?reason=support%20ticket%20t-3 "HTTP/1.1 200 OK"
+2026-10-13 10:32:32,092 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/facilities/barn-2?reason=facility%20review "HTTP/1.1 200 OK"
+2026-10-13 10:32:32,094 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/nobody?reason=looking%20for%20it "HTTP/1.1 404 Not Found"
+2026-10-13 10:32:32,096 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/horses/h-none?reason=looking%20for%20it "HTTP/1.1 404 Not Found"
+2026-10-13 10:32:32,099 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/facilities/barn-none?reason=looking%20for%20it "HTTP/1.1 404 Not Found"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=OLIVE "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=x.test "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=support%20ticket%20t-1 "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/horses/h-bella?reason=support%20ticket%20t-3 "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/facilities/barn-2?reason=facility%20review "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/nobody?reason=looking%20for%20it "HTTP/1.1 404 Not Found"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/horses/h-none?reason=looking%20for%20it "HTTP/1.1 404 Not Found"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/facilities/barn-none?reason=looking%20for%20it "HTTP/1.1 404 Not Found"
+_______________ test_assist_strips_secrets_and_flags_minor_data ________________
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 10:32:32,205 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=password%20reset%20help "HTTP/1.1 200 OK"
+2026-10-13 10:32:32,209 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/facilities/barn-2?reason=billing%20question "HTTP/1.1 200 OK"
+2026-10-13 10:32:32,212 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/rider-3?reason=guardian%20asked "HTTP/1.1 200 OK"
+2026-10-13 10:32:32,216 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/facilities/barn-3?reason=guardian%20asked "HTTP/1.1 200 OK"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=password%20reset%20help "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/facilities/barn-2?reason=billing%20question "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/rider-3?reason=guardian%20asked "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/facilities/barn-3?reason=guardian%20asked "HTTP/1.1 200 OK"
+____ test_feature_usability_reports_function_activity_failures_and_support _____
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 10:32:32,292 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/features?days=7 "HTTP/1.1 200 OK"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/features?days=7 "HTTP/1.1 200 OK"
+________________ test_admin_and_barn_admin_are_named_distinctly ________________
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 10:32:32,353 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/barn-admin-2?reason=who%20is%20this "HTTP/1.1 200 OK"
+2026-10-13 10:32:32,416 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/es-platform?reason=who%20is%20this "HTTP/1.1 200 OK"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/barn-admin-2?reason=who%20is%20this "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/es-platform?reason=who%20is%20this "HTTP/1.1 200 OK"
+_ test_responses_audit_and_logs_carry_no_secret_and_keep_support_fields[projection-applied] _
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 10:32:32,483 DEBUG asyncio Using selector: KqueueSelector
+2026-10-13 10:32:32,485 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=Fixture "HTTP/1.1 200 OK"
+2026-10-13 10:32:32,486 DEBUG asyncio Using selector: KqueueSelector
+2026-10-13 10:32:32,488 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/fx-u-secret?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+2026-10-13 10:32:32,488 DEBUG asyncio Using selector: KqueueSelector
+2026-10-13 10:32:32,490 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/horses/fx-h-1?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+2026-10-13 10:32:32,491 DEBUG asyncio Using selector: KqueueSelector
+2026-10-13 10:32:32,492 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/facilities/fx-b-1?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+------------------------------ Captured log call -------------------------------
+DEBUG    asyncio:selector_events.py:54 Using selector: KqueueSelector
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=Fixture "HTTP/1.1 200 OK"
+DEBUG    asyncio:selector_events.py:54 Using selector: KqueueSelector
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/fx-u-secret?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+DEBUG    asyncio:selector_events.py:54 Using selector: KqueueSelector
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/horses/fx-h-1?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+DEBUG    asyncio:selector_events.py:54 Using selector: KqueueSelector
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/facilities/fx-b-1?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+_ test_responses_audit_and_logs_carry_no_secret_and_keep_support_fields[projection-ignored-scrub-only] _
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 10:32:32,649 DEBUG asyncio Using selector: KqueueSelector
+2026-10-13 10:32:32,651 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=Fixture "HTTP/1.1 200 OK"
+2026-10-13 10:32:32,651 DEBUG asyncio Using selector: KqueueSelector
+2026-10-13 10:32:32,653 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/fx-u-secret?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+2026-10-13 10:32:32,653 DEBUG asyncio Using selector: KqueueSelector
+2026-10-13 10:32:32,654 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/horses/fx-h-1?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+2026-10-13 10:32:32,655 DEBUG asyncio Using selector: KqueueSelector
+2026-10-13 10:32:32,656 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/facilities/fx-b-1?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+------------------------------ Captured log call -------------------------------
+DEBUG    asyncio:selector_events.py:54 Using selector: KqueueSelector
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=Fixture "HTTP/1.1 200 OK"
+DEBUG    asyncio:selector_events.py:54 Using selector: KqueueSelector
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/fx-u-secret?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+DEBUG    asyncio:selector_events.py:54 Using selector: KqueueSelector
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/horses/fx-h-1?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+DEBUG    asyncio:selector_events.py:54 Using selector: KqueueSelector
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/facilities/fx-b-1?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+________ test_reason_is_still_required_and_customers_are_still_refused _________
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 10:32:32,698 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/fx-u-secret "HTTP/1.1 422 Unprocessable Entity"
+2026-10-13 10:32:32,789 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/fx-u-secret?reason=ticket%20FX-T-NEW "HTTP/1.1 403 Forbidden"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/fx-u-secret "HTTP/1.1 422 Unprocessable Entity"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/fx-u-secret?reason=ticket%20FX-T-NEW "HTTP/1.1 403 Forbidden"
+--------------------------- Captured stderr teardown ---------------------------
+2026-10-13 10:32:35,980 INFO core.lifespan shutting down: closing database client
+---------------------------- Captured log teardown -----------------------------
+INFO     core.lifespan:lifespan.py:829 shutting down: closing database client
+=========================== short test summary info ============================
+PASSED backend/tests/test_service_register_and_stead.py::test_register_records_r2_atlas_and_supabase_as_approved_but_unused
+PASSED backend/tests/test_service_register_and_stead.py::test_register_carries_the_decided_retention_table_and_slas
+PASSED backend/tests/test_service_register_and_stead.py::test_rf14_reads_the_register_and_the_decision_docs_point_to_it
+PASSED backend/tests/test_service_register_and_stead.py::test_stead_note_records_supersession_until_an_accession_exists
+PASSED backend/tests/test_service_register_and_stead.py::test_repository_holds_no_stead_component
+PASSED backend/tests/test_service_register_and_stead.py::test_accession_record_is_byte_exact_and_stable
+PASSED backend/tests/test_service_register_and_stead.py::test_accession_cli_writes_the_record_and_touches_nothing_else
+PASSED backend/tests/test_platform_role_isolation.py::test_public_sign_up_ignores_a_platform_role_in_the_request
+PASSED backend/tests/test_platform_role_isolation.py::test_no_route_sets_accepts_or_copies_platform_role
+PASSED backend/tests/test_platform_role_isolation.py::test_bootstrap_script_refuses_an_unknown_role_before_touching_the_database
+PASSED backend/tests/test_platform_role_isolation.py::test_a_barn_admin_without_a_platform_role_is_refused_by_the_portal_with_an_audit_denial
+PASSED backend/tests/test_platform_role_isolation.py::test_the_holders_page_lists_platform_roles_for_super_admin_and_the_auditor
+PASSED backend/tests/test_platform_role_isolation.py::test_section_maps_and_sidebar_carry_the_page_for_super_admin_and_the_auditor
+PASSED backend/tests/test_platform_role_isolation.py::test_program_admin_is_retired_and_clients_never_see_a_bare_admin
+PASSED backend/tests/test_equinesync_admin_console.py::test_assist_reads_need_a_platform_role_and_a_reason_and_are_audited
+PASSED backend/tests/test_equinesync_admin_console.py::test_assist_reaches_any_account_any_horse_and_any_facility_across_barns
+PASSED backend/tests/test_equinesync_admin_console.py::test_assist_strips_secrets_and_flags_minor_data
+PASSED backend/tests/test_equinesync_admin_console.py::test_feature_usability_reports_function_activity_failures_and_support
+PASSED backend/tests/test_equinesync_admin_console.py::test_admin_and_barn_admin_are_named_distinctly
+PASSED backend/tests/test_assist_query_projection_p01a.py::test_ql1_search_reads_users_with_the_summary_projection
+PASSED backend/tests/test_assist_query_projection_p01a.py::test_ql2_account_view_reads_the_user_with_the_account_projection
+PASSED backend/tests/test_assist_query_projection_p01a.py::test_ql3_horse_view_reads_the_trainer_with_the_summary_projection
+PASSED backend/tests/test_assist_query_projection_p01a.py::test_ql4_facility_view_reads_members_with_the_member_projection
+PASSED backend/tests/test_assist_query_projection_p01a.py::test_ql5_owner_lookup_projection_is_preserved_unchanged
+PASSED backend/tests/test_assist_query_projection_p01a.py::test_ql6_every_assist_projection_constant_is_safe_and_the_builder_refuses_unsafe_lists
+PASSED backend/tests/test_assist_query_projection_p01a.py::test_responses_audit_and_logs_carry_no_secret_and_keep_support_fields[projection-applied]
+PASSED backend/tests/test_assist_query_projection_p01a.py::test_responses_audit_and_logs_carry_no_secret_and_keep_support_fields[projection-ignored-scrub-only]
+PASSED backend/tests/test_assist_query_projection_p01a.py::test_reason_is_still_required_and_customers_are_still_refused
+PASSED backend/tests/test_assist_query_projection_p01a.py::test_scrub_alone_removes_every_user_secret_at_any_depth
+PASSED backend/tests/test_assist_query_projection_p01a.py::test_projections_reach_the_server_and_mongodb_returns_no_secret
+PASSED backend/tests/test_apg_p01a_staging_specimens_script.py::test_target_binding_refuses_wrong_hosts_unconfirmed_and_production_databases
+PASSED backend/tests/test_apg_p01a_staging_specimens_script.py::test_every_fixture_row_carries_the_full_marker_set_and_run_id
+PASSED backend/tests/test_apg_p01a_staging_specimens_script.py::test_sentinel_targets_never_log_in_and_login_actors_hold_no_sentinel
+PASSED backend/tests/test_apg_p01a_staging_specimens_script.py::test_search_term_is_run_specific_and_matches_the_target_by_name_substring
+PASSED backend/tests/test_apg_p01a_staging_specimens_script.py::test_cleanup_is_limited_to_this_runs_created_rows
+PASSED backend/tests/test_apg_p01a_staging_specimens_script.py::test_redaction_removes_tokens_and_challenges
+PASSED backend/tests/test_apg_p01a_staging_specimens_script.py::test_checks_pass_on_good_results_and_fail_on_empty_search_sentinel_or_missing_denial
+PASSED backend/tests/test_apg_p01a_staging_specimens_script.py::test_dry_run_writes_nothing_and_prints_no_secret
+38 passed, 4 warnings in 16.00s

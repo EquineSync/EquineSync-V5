@@ -1,0 +1,972 @@
+{"timestamp": "2026-10-19T16:50:03.523797+00:00", "level": "INFO", "logger": "stripe", "message": "message='Request to Stripe api' method=get url=https://api.stripe.com/v1/products?limit=100&active=true", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:03.915224+00:00", "level": "INFO", "logger": "stripe", "message": "message='Stripe API response' path=https://api.stripe.com/v1/products?limit=100&active=true response_code=401", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:03.915650+00:00", "level": "INFO", "logger": "stripe", "message": "error_code=None error_message='Invalid API Key provided: sk_test_******************lder' error_param=None error_type=invalid_request_error message='Stripe v1 API error received'", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:03.916409+00:00", "level": "WARNING", "logger": "core.billing_provisioning", "message": "Dev Stripe catalog: could not provision tier=service_provider_premium \u2014 local plan row will lack Stripe IDs until a valid key is configured. Reason: Invalid API Key provided: sk_test_******************lder", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:03.926598+00:00", "level": "INFO", "logger": "stripe", "message": "message='Request to Stripe api' method=get url=https://api.stripe.com/v1/products?limit=100&active=true", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:04.023003+00:00", "level": "INFO", "logger": "stripe", "message": "message='Stripe API response' path=https://api.stripe.com/v1/products?limit=100&active=true response_code=401", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:04.023283+00:00", "level": "INFO", "logger": "stripe", "message": "error_code=None error_message='Invalid API Key provided: sk_test_******************lder' error_param=None error_type=invalid_request_error message='Stripe v1 API error received'", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:04.023477+00:00", "level": "WARNING", "logger": "core.billing_provisioning", "message": "Dev Stripe catalog: could not provision tier=advanced_barn \u2014 local plan row will lack Stripe IDs until a valid key is configured. Reason: Invalid API Key provided: sk_test_******************lder", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:04.030782+00:00", "level": "INFO", "logger": "stripe", "message": "message='Request to Stripe api' method=get url=https://api.stripe.com/v1/products?limit=100&active=true", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:04.125817+00:00", "level": "INFO", "logger": "stripe", "message": "message='Stripe API response' path=https://api.stripe.com/v1/products?limit=100&active=true response_code=401", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:04.126115+00:00", "level": "INFO", "logger": "stripe", "message": "error_code=None error_message='Invalid API Key provided: sk_test_******************lder' error_param=None error_type=invalid_request_error message='Stripe v1 API error received'", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:04.126351+00:00", "level": "WARNING", "logger": "core.billing_provisioning", "message": "Dev Stripe catalog: could not provision tier=trainer_lesson_50 \u2014 local plan row will lack Stripe IDs until a valid key is configured. Reason: Invalid API Key provided: sk_test_******************lder", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:04.133064+00:00", "level": "INFO", "logger": "core.billing_provisioning", "message": "Stripe catalog provisioned (dev/test mode).", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:04.284875+00:00", "level": "INFO", "logger": "core.lifespan", "message": "startup complete: env=development db_ok=True indexes_ensured=True index_blocks_failed=none index_blocks_skipped=none task_materializer=True notifications=True owner_digest=True weekly_recap=True auto_nudges=True subscription_emails=True dunning_tick=True community_help_escalation=True retention_job=True retention_apply=False sms_send=False push_send=False", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:04.333519+00:00", "level": "INFO", "logger": "equinesync.request", "message": "request completed", "request_id": "e40e2017f5054230a255373123fe35d4", "user_id": "routes-operator", "barn_id": "routes-home", "user_role": "admin", "method": "POST", "path": "/api/admin/portal/users/routes-target/suspend", "status_code": 403, "duration_ms": 7.06}
+{"timestamp": "2026-10-19T16:50:04.341577+00:00", "level": "INFO", "logger": "httpx", "message": "HTTP Request: POST http://testserver/api/admin/portal/users/routes-target/suspend \"HTTP/1.1 403 Forbidden\"", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:04.350265+00:00", "level": "INFO", "logger": "equinesync.request", "message": "request completed", "request_id": "f75a1e26c89b4ed28b968eebc945e4f7", "user_id": "routes-operator", "barn_id": "routes-home", "user_role": "admin", "method": "POST", "path": "/api/admin/portal/users/routes-target/reactivate", "status_code": 200, "duration_ms": 7.69}
+{"timestamp": "2026-10-19T16:50:04.350530+00:00", "level": "INFO", "logger": "httpx", "message": "HTTP Request: POST http://testserver/api/admin/portal/users/routes-target/reactivate \"HTTP/1.1 200 OK\"", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:04.357810+00:00", "level": "INFO", "logger": "equinesync.request", "message": "request completed", "request_id": "e84cb278c15043ffb34a5187b77332e0", "user_id": "routes-operator", "barn_id": "routes-home", "user_role": "admin", "method": "POST", "path": "/api/admin/portal/facilities/routes-disabled/reenable", "status_code": 200, "duration_ms": 6.7}
+{"timestamp": "2026-10-19T16:50:04.358065+00:00", "level": "INFO", "logger": "httpx", "message": "HTTP Request: POST http://testserver/api/admin/portal/facilities/routes-disabled/reenable \"HTTP/1.1 200 OK\"", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:04.365808+00:00", "level": "ERROR", "logger": "equinesync.request", "message": "request failed", "request_id": "616a10538bb045b2900fd422919dc1e6", "user_id": "routes-operator", "barn_id": "routes-home", "user_role": "admin", "method": "PUT", "path": "/api/admin/billing/providers/routes-provider/fee-tier", "status_code": 500, "duration_ms": 7.17, "exc_type": "ValueError", "exc_info": "Traceback (most recent call last):\n  File \"/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/encoders.py\", line 322, in jsonable_encoder\n    data = dict(obj)\n           ^^^^^^^^^\nTypeError: 'ObjectId' object is not iterable\n\nDuring handling of the above exception, another exception occurred:\n\nTraceback (most recent call last):\n  File \"/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/encoders.py\", line 327, in jsonable_encoder\n    data = vars(obj)\n           ^^^^^^^^^\nTypeError: vars() argument must have __dict__ attribute\n\nThe above exception was the direct cause of the following exception:\n\nTraceback (most recent call last):\n  File \"/private/tmp/equinesync-pr465-bddc715/source/backend/core/middleware.py\", line 70, in __call__\n    await self.app(scope, receive, send_wrapper)\n  File \"/private/tmp/equinesync-pr465-bddc715/source/backend/auth_security.py\", line 172, in __call__\n    await self.app(scope, receive, send_with_headers)\n  File \"/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/middleware/cors.py\", line 85, in __call__\n    await self.app(scope, receive, send)\n  File \"/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/middleware/exceptions.py\", line 65, in __call__\n    await wrap_app_handling_exceptions(self.app, conn)(scope, receive, send)\n  File \"/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/_exception_handler.py\", line 64, in wrapped_app\n    raise exc\n  File \"/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/_exception_handler.py\", line 53, in wrapped_app\n    await app(scope, receive, sender)\n  File \"/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/routing.py\", line 756, in __call__\n    await self.middleware_stack(scope, receive, send)\n  File \"/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/routing.py\", line 776, in app\n    await route.handle(scope, receive, send)\n  File \"/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/routing.py\", line 297, in handle\n    await self.app(scope, receive, send)\n  File \"/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/routing.py\", line 77, in app\n    await wrap_app_handling_exceptions(app, request)(scope, receive, send)\n  File \"/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/_exception_handler.py\", line 64, in wrapped_app\n    raise exc\n  File \"/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/_exception_handler.py\", line 53, in wrapped_app\n    await app(scope, receive, sender)\n  File \"/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/routing.py\", line 72, in app\n    response = await func(request)\n               ^^^^^^^^^^^^^^^^^^^\n  File \"/private/tmp/equinesync-pr465-bddc715/source/backend/core/audit_route.py\", line 55, in handler\n    return await original(request)\n           ^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/routing.py\", line 296, in app\n    content = await serialize_response(\n              ^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/routing.py\", line 180, in serialize_response\n    return jsonable_encoder(response_content)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/encoders.py\", line 287, in jsonable_encoder\n    encoded_value = jsonable_encoder(\n                    ^^^^^^^^^^^^^^^^^\n  File \"/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/encoders.py\", line 287, in jsonable_encoder\n    encoded_value = jsonable_encoder(\n                    ^^^^^^^^^^^^^^^^^\n  File \"/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/encoders.py\", line 330, in jsonable_encoder\n    raise ValueError(errors) from e\nValueError: [TypeError(\"'ObjectId' object is not iterable\"), TypeError('vars() argument must have __dict__ attribute')]"}
+F{"timestamp": "2026-10-19T16:50:04.650339+00:00", "level": "INFO", "logger": "equinesync.request", "message": "request completed", "request_id": "96bd58b370b84efdb3845515136bcb44", "user_id": "routes-push-operator", "barn_id": "routes-home", "user_role": "horse_owner", "method": "GET", "path": "/api/admin/portal/me", "status_code": 403, "duration_ms": 8.74}
+{"timestamp": "2026-10-19T16:50:04.650575+00:00", "level": "INFO", "logger": "httpx", "message": "HTTP Request: GET http://testserver/api/admin/portal/me \"HTTP/1.1 403 Forbidden\"", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{"timestamp": "2026-10-19T16:50:04.654928+00:00", "level": "INFO", "logger": "equinesync.request", "message": "request completed", "request_id": "8e75cbacff8b4d6ebe3c3c7ed7968898", "user_id": "routes-push-operator", "barn_id": "routes-home", "user_role": "horse_owner", "method": "POST", "path": "/api/notifications/push-proof/send-me", "status_code": 200, "duration_ms": 3.83}
+{"timestamp": "2026-10-19T16:50:04.655229+00:00", "level": "INFO", "logger": "httpx", "message": "HTTP Request: POST http://testserver/api/notifications/push-proof/send-me \"HTTP/1.1 200 OK\"", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+{
+  "control_status": 403,
+  "control_header": "no_session",
+  "push_status": 200,
+  "provider_stub_calls": [
+    {
+      "url": "https://exp.host/--/api/v2/push/send",
+      "target": "synthetic-own-device"
+    }
+  ],
+  "response": {
+    "ok": true,
+    "provider": "expo",
+    "purpose": "founder_push_proof",
+    "token_hash": "synthetic",
+    "message": "Urgent barn update. Please open EquineSync for details."
+  }
+}
+.{"timestamp": "2026-10-19T16:50:04.675384+00:00", "level": "INFO", "logger": "core.lifespan", "message": "shutting down: closing database client", "request_id": null, "user_id": null, "barn_id": null, "user_role": null}
+
+=================================== FAILURES ===================================
+_________ test_stale_stepup_protected_control_and_unguarded_mutations __________
+
+obj = ObjectId('6ad64a3c956803d2d3913c35'), include = None, exclude = None
+by_alias = True, exclude_unset = False, exclude_defaults = False
+exclude_none = False, custom_encoder = {}, sqlalchemy_safe = True
+
+    def jsonable_encoder(
+        obj: Annotated[
+            Any,
+            Doc(
+                """
+                The input object to convert to JSON.
+                """
+            ),
+        ],
+        include: Annotated[
+            Optional[IncEx],
+            Doc(
+                """
+                Pydantic's `include` parameter, passed to Pydantic models to set the
+                fields to include.
+                """
+            ),
+        ] = None,
+        exclude: Annotated[
+            Optional[IncEx],
+            Doc(
+                """
+                Pydantic's `exclude` parameter, passed to Pydantic models to set the
+                fields to exclude.
+                """
+            ),
+        ] = None,
+        by_alias: Annotated[
+            bool,
+            Doc(
+                """
+                Pydantic's `by_alias` parameter, passed to Pydantic models to define if
+                the output should use the alias names (when provided) or the Python
+                attribute names. In an API, if you set an alias, it's probably because you
+                want to use it in the result, so you probably want to leave this set to
+                `True`.
+                """
+            ),
+        ] = True,
+        exclude_unset: Annotated[
+            bool,
+            Doc(
+                """
+                Pydantic's `exclude_unset` parameter, passed to Pydantic models to define
+                if it should exclude from the output the fields that were not explicitly
+                set (and that only had their default values).
+                """
+            ),
+        ] = False,
+        exclude_defaults: Annotated[
+            bool,
+            Doc(
+                """
+                Pydantic's `exclude_defaults` parameter, passed to Pydantic models to define
+                if it should exclude from the output the fields that had the same default
+                value, even when they were explicitly set.
+                """
+            ),
+        ] = False,
+        exclude_none: Annotated[
+            bool,
+            Doc(
+                """
+                Pydantic's `exclude_none` parameter, passed to Pydantic models to define
+                if it should exclude from the output any fields that have a `None` value.
+                """
+            ),
+        ] = False,
+        custom_encoder: Annotated[
+            Optional[Dict[Any, Callable[[Any], Any]]],
+            Doc(
+                """
+                Pydantic's `custom_encoder` parameter, passed to Pydantic models to define
+                a custom encoder.
+                """
+            ),
+        ] = None,
+        sqlalchemy_safe: Annotated[
+            bool,
+            Doc(
+                """
+                Exclude from the output any fields that start with the name `_sa`.
+    
+                This is mainly a hack for compatibility with SQLAlchemy objects, they
+                store internal SQLAlchemy-specific state in attributes named with `_sa`,
+                and those objects can't (and shouldn't be) serialized to JSON.
+                """
+            ),
+        ] = True,
+    ) -> Any:
+        """
+        Convert any object to something that can be encoded in JSON.
+    
+        This is used internally by FastAPI to make sure anything you return can be
+        encoded as JSON before it is sent to the client.
+    
+        You can also use it yourself, for example to convert objects before saving them
+        in a database that supports only JSON.
+    
+        Read more about it in the
+        [FastAPI docs for JSON Compatible Encoder](https://fastapi.tiangolo.com/tutorial/encoder/).
+        """
+        custom_encoder = custom_encoder or {}
+        if custom_encoder:
+            if type(obj) in custom_encoder:
+                return custom_encoder[type(obj)](obj)
+            else:
+                for encoder_type, encoder_instance in custom_encoder.items():
+                    if isinstance(obj, encoder_type):
+                        return encoder_instance(obj)
+        if include is not None and not isinstance(include, (set, dict)):
+            include = set(include)
+        if exclude is not None and not isinstance(exclude, (set, dict)):
+            exclude = set(exclude)
+        if isinstance(obj, BaseModel):
+            # TODO: remove when deprecating Pydantic v1
+            encoders: Dict[Any, Any] = {}
+            if not PYDANTIC_V2:
+                encoders = getattr(obj.__config__, "json_encoders", {})  # type: ignore[attr-defined]
+                if custom_encoder:
+                    encoders.update(custom_encoder)
+            obj_dict = _model_dump(
+                obj,
+                mode="json",
+                include=include,
+                exclude=exclude,
+                by_alias=by_alias,
+                exclude_unset=exclude_unset,
+                exclude_none=exclude_none,
+                exclude_defaults=exclude_defaults,
+            )
+            if "__root__" in obj_dict:
+                obj_dict = obj_dict["__root__"]
+            return jsonable_encoder(
+                obj_dict,
+                exclude_none=exclude_none,
+                exclude_defaults=exclude_defaults,
+                # TODO: remove when deprecating Pydantic v1
+                custom_encoder=encoders,
+                sqlalchemy_safe=sqlalchemy_safe,
+            )
+        if dataclasses.is_dataclass(obj):
+            obj_dict = dataclasses.asdict(obj)
+            return jsonable_encoder(
+                obj_dict,
+                include=include,
+                exclude=exclude,
+                by_alias=by_alias,
+                exclude_unset=exclude_unset,
+                exclude_defaults=exclude_defaults,
+                exclude_none=exclude_none,
+                custom_encoder=custom_encoder,
+                sqlalchemy_safe=sqlalchemy_safe,
+            )
+        if isinstance(obj, Enum):
+            return obj.value
+        if isinstance(obj, PurePath):
+            return str(obj)
+        if isinstance(obj, (str, int, float, type(None))):
+            return obj
+        if isinstance(obj, dict):
+            encoded_dict = {}
+            allowed_keys = set(obj.keys())
+            if include is not None:
+                allowed_keys &= set(include)
+            if exclude is not None:
+                allowed_keys -= set(exclude)
+            for key, value in obj.items():
+                if (
+                    (
+                        not sqlalchemy_safe
+                        or (not isinstance(key, str))
+                        or (not key.startswith("_sa"))
+                    )
+                    and (value is not None or not exclude_none)
+                    and key in allowed_keys
+                ):
+                    encoded_key = jsonable_encoder(
+                        key,
+                        by_alias=by_alias,
+                        exclude_unset=exclude_unset,
+                        exclude_none=exclude_none,
+                        custom_encoder=custom_encoder,
+                        sqlalchemy_safe=sqlalchemy_safe,
+                    )
+                    encoded_value = jsonable_encoder(
+                        value,
+                        by_alias=by_alias,
+                        exclude_unset=exclude_unset,
+                        exclude_none=exclude_none,
+                        custom_encoder=custom_encoder,
+                        sqlalchemy_safe=sqlalchemy_safe,
+                    )
+                    encoded_dict[encoded_key] = encoded_value
+            return encoded_dict
+        if isinstance(obj, (list, set, frozenset, GeneratorType, tuple, deque)):
+            encoded_list = []
+            for item in obj:
+                encoded_list.append(
+                    jsonable_encoder(
+                        item,
+                        include=include,
+                        exclude=exclude,
+                        by_alias=by_alias,
+                        exclude_unset=exclude_unset,
+                        exclude_defaults=exclude_defaults,
+                        exclude_none=exclude_none,
+                        custom_encoder=custom_encoder,
+                        sqlalchemy_safe=sqlalchemy_safe,
+                    )
+                )
+            return encoded_list
+    
+        if type(obj) in ENCODERS_BY_TYPE:
+            return ENCODERS_BY_TYPE[type(obj)](obj)
+        for encoder, classes_tuple in encoders_by_class_tuples.items():
+            if isinstance(obj, classes_tuple):
+                return encoder(obj)
+    
+        try:
+>           data = dict(obj)
+                   ^^^^^^^^^
+E           TypeError: 'ObjectId' object is not iterable
+
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/encoders.py:322: TypeError
+
+During handling of the above exception, another exception occurred:
+
+obj = ObjectId('6ad64a3c956803d2d3913c35'), include = None, exclude = None
+by_alias = True, exclude_unset = False, exclude_defaults = False
+exclude_none = False, custom_encoder = {}, sqlalchemy_safe = True
+
+    def jsonable_encoder(
+        obj: Annotated[
+            Any,
+            Doc(
+                """
+                The input object to convert to JSON.
+                """
+            ),
+        ],
+        include: Annotated[
+            Optional[IncEx],
+            Doc(
+                """
+                Pydantic's `include` parameter, passed to Pydantic models to set the
+                fields to include.
+                """
+            ),
+        ] = None,
+        exclude: Annotated[
+            Optional[IncEx],
+            Doc(
+                """
+                Pydantic's `exclude` parameter, passed to Pydantic models to set the
+                fields to exclude.
+                """
+            ),
+        ] = None,
+        by_alias: Annotated[
+            bool,
+            Doc(
+                """
+                Pydantic's `by_alias` parameter, passed to Pydantic models to define if
+                the output should use the alias names (when provided) or the Python
+                attribute names. In an API, if you set an alias, it's probably because you
+                want to use it in the result, so you probably want to leave this set to
+                `True`.
+                """
+            ),
+        ] = True,
+        exclude_unset: Annotated[
+            bool,
+            Doc(
+                """
+                Pydantic's `exclude_unset` parameter, passed to Pydantic models to define
+                if it should exclude from the output the fields that were not explicitly
+                set (and that only had their default values).
+                """
+            ),
+        ] = False,
+        exclude_defaults: Annotated[
+            bool,
+            Doc(
+                """
+                Pydantic's `exclude_defaults` parameter, passed to Pydantic models to define
+                if it should exclude from the output the fields that had the same default
+                value, even when they were explicitly set.
+                """
+            ),
+        ] = False,
+        exclude_none: Annotated[
+            bool,
+            Doc(
+                """
+                Pydantic's `exclude_none` parameter, passed to Pydantic models to define
+                if it should exclude from the output any fields that have a `None` value.
+                """
+            ),
+        ] = False,
+        custom_encoder: Annotated[
+            Optional[Dict[Any, Callable[[Any], Any]]],
+            Doc(
+                """
+                Pydantic's `custom_encoder` parameter, passed to Pydantic models to define
+                a custom encoder.
+                """
+            ),
+        ] = None,
+        sqlalchemy_safe: Annotated[
+            bool,
+            Doc(
+                """
+                Exclude from the output any fields that start with the name `_sa`.
+    
+                This is mainly a hack for compatibility with SQLAlchemy objects, they
+                store internal SQLAlchemy-specific state in attributes named with `_sa`,
+                and those objects can't (and shouldn't be) serialized to JSON.
+                """
+            ),
+        ] = True,
+    ) -> Any:
+        """
+        Convert any object to something that can be encoded in JSON.
+    
+        This is used internally by FastAPI to make sure anything you return can be
+        encoded as JSON before it is sent to the client.
+    
+        You can also use it yourself, for example to convert objects before saving them
+        in a database that supports only JSON.
+    
+        Read more about it in the
+        [FastAPI docs for JSON Compatible Encoder](https://fastapi.tiangolo.com/tutorial/encoder/).
+        """
+        custom_encoder = custom_encoder or {}
+        if custom_encoder:
+            if type(obj) in custom_encoder:
+                return custom_encoder[type(obj)](obj)
+            else:
+                for encoder_type, encoder_instance in custom_encoder.items():
+                    if isinstance(obj, encoder_type):
+                        return encoder_instance(obj)
+        if include is not None and not isinstance(include, (set, dict)):
+            include = set(include)
+        if exclude is not None and not isinstance(exclude, (set, dict)):
+            exclude = set(exclude)
+        if isinstance(obj, BaseModel):
+            # TODO: remove when deprecating Pydantic v1
+            encoders: Dict[Any, Any] = {}
+            if not PYDANTIC_V2:
+                encoders = getattr(obj.__config__, "json_encoders", {})  # type: ignore[attr-defined]
+                if custom_encoder:
+                    encoders.update(custom_encoder)
+            obj_dict = _model_dump(
+                obj,
+                mode="json",
+                include=include,
+                exclude=exclude,
+                by_alias=by_alias,
+                exclude_unset=exclude_unset,
+                exclude_none=exclude_none,
+                exclude_defaults=exclude_defaults,
+            )
+            if "__root__" in obj_dict:
+                obj_dict = obj_dict["__root__"]
+            return jsonable_encoder(
+                obj_dict,
+                exclude_none=exclude_none,
+                exclude_defaults=exclude_defaults,
+                # TODO: remove when deprecating Pydantic v1
+                custom_encoder=encoders,
+                sqlalchemy_safe=sqlalchemy_safe,
+            )
+        if dataclasses.is_dataclass(obj):
+            obj_dict = dataclasses.asdict(obj)
+            return jsonable_encoder(
+                obj_dict,
+                include=include,
+                exclude=exclude,
+                by_alias=by_alias,
+                exclude_unset=exclude_unset,
+                exclude_defaults=exclude_defaults,
+                exclude_none=exclude_none,
+                custom_encoder=custom_encoder,
+                sqlalchemy_safe=sqlalchemy_safe,
+            )
+        if isinstance(obj, Enum):
+            return obj.value
+        if isinstance(obj, PurePath):
+            return str(obj)
+        if isinstance(obj, (str, int, float, type(None))):
+            return obj
+        if isinstance(obj, dict):
+            encoded_dict = {}
+            allowed_keys = set(obj.keys())
+            if include is not None:
+                allowed_keys &= set(include)
+            if exclude is not None:
+                allowed_keys -= set(exclude)
+            for key, value in obj.items():
+                if (
+                    (
+                        not sqlalchemy_safe
+                        or (not isinstance(key, str))
+                        or (not key.startswith("_sa"))
+                    )
+                    and (value is not None or not exclude_none)
+                    and key in allowed_keys
+                ):
+                    encoded_key = jsonable_encoder(
+                        key,
+                        by_alias=by_alias,
+                        exclude_unset=exclude_unset,
+                        exclude_none=exclude_none,
+                        custom_encoder=custom_encoder,
+                        sqlalchemy_safe=sqlalchemy_safe,
+                    )
+                    encoded_value = jsonable_encoder(
+                        value,
+                        by_alias=by_alias,
+                        exclude_unset=exclude_unset,
+                        exclude_none=exclude_none,
+                        custom_encoder=custom_encoder,
+                        sqlalchemy_safe=sqlalchemy_safe,
+                    )
+                    encoded_dict[encoded_key] = encoded_value
+            return encoded_dict
+        if isinstance(obj, (list, set, frozenset, GeneratorType, tuple, deque)):
+            encoded_list = []
+            for item in obj:
+                encoded_list.append(
+                    jsonable_encoder(
+                        item,
+                        include=include,
+                        exclude=exclude,
+                        by_alias=by_alias,
+                        exclude_unset=exclude_unset,
+                        exclude_defaults=exclude_defaults,
+                        exclude_none=exclude_none,
+                        custom_encoder=custom_encoder,
+                        sqlalchemy_safe=sqlalchemy_safe,
+                    )
+                )
+            return encoded_list
+    
+        if type(obj) in ENCODERS_BY_TYPE:
+            return ENCODERS_BY_TYPE[type(obj)](obj)
+        for encoder, classes_tuple in encoders_by_class_tuples.items():
+            if isinstance(obj, classes_tuple):
+                return encoder(obj)
+    
+        try:
+            data = dict(obj)
+        except Exception as e:
+            errors: List[Exception] = []
+            errors.append(e)
+            try:
+>               data = vars(obj)
+                       ^^^^^^^^^
+E               TypeError: vars() argument must have __dict__ attribute
+
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/encoders.py:327: TypeError
+
+The above exception was the direct cause of the following exception:
+
+client = <starlette.testclient.TestClient object at 0x10b699b90>
+isolated_app_database = Database(MongoClient(host=['127.0.0.1:27017'], document_class=dict, tz_aware=False, connect=True, serverselectiontimeoutms=5000), 'equinesync_test_pr465_routes_probe')
+
+    def test_stale_stepup_protected_control_and_unguarded_mutations(client, isolated_app_database):
+        db=isolated_app_database
+        db.users.insert_one({'id':'routes-operator','role':'admin','platform_role':'super_admin','barn_id':'routes-home','email_verified':True,'full_name':'Synthetic Operator'})
+        db.barns.insert_many([{'id':'routes-home','status':'active'},{'id':'routes-disabled','status':'disabled'}])
+        db.users.insert_one({'id':'routes-target','role':'horse_owner','barn_id':'routes-home','account_status':'suspended','full_name':'Synthetic Target'})
+        db.users.insert_one({'id':'routes-provider','role':'service_provider','barn_id':'routes-home','full_name':'Synthetic Provider'})
+        token=establish_privileged_session(db,'routes-operator')
+        db.privileged_sessions.update_many({'user_id':'routes-operator'},{'$set':{'step_up_at':(datetime.now(timezone.utc)-timedelta(minutes=11)).isoformat()}})
+        h={'Authorization':'Bearer '+token}
+        results=[]
+        for method,path,body in [
+            ('POST','/api/admin/portal/users/routes-target/suspend',None),
+            ('POST','/api/admin/portal/users/routes-target/reactivate',None),
+            ('POST','/api/admin/portal/facilities/routes-disabled/reenable',None),
+            ('PUT','/api/admin/billing/providers/routes-provider/fee-tier',{'tier':'free','reason':'Synthetic review probe'}),
+            ('POST','/api/admin/provider-invoices/run',None),
+        ]:
+>           r=client.request(method,path,headers=h,json=body)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+/tmp/equinesync-pr465-routes-probes/test_routes_stepup.py:24: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/testclient.py:516: in request
+    return super().request(
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/httpx/_client.py:825: in request
+    return self.send(request, auth=auth, follow_redirects=follow_redirects)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/httpx/_client.py:914: in send
+    response = self._send_handling_auth(
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/httpx/_client.py:942: in _send_handling_auth
+    response = self._send_handling_redirects(
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/httpx/_client.py:979: in _send_handling_redirects
+    response = self._send_single_request(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/httpx/_client.py:1014: in _send_single_request
+    response = transport.handle_request(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/testclient.py:398: in handle_request
+    raise exc
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/testclient.py:395: in handle_request
+    portal.call(self.app, scope, receive, send)
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/anyio/from_thread.py:334: in call
+    return cast(T_Retval, self.start_task_soon(func, *args).result())
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/opt/homebrew/Cellar/python@3.11/3.11.16/Frameworks/Python.framework/Versions/3.11/lib/python3.11/concurrent/futures/_base.py:456: in result
+    return self.__get_result()
+           ^^^^^^^^^^^^^^^^^^^
+/opt/homebrew/Cellar/python@3.11/3.11.16/Frameworks/Python.framework/Versions/3.11/lib/python3.11/concurrent/futures/_base.py:401: in __get_result
+    raise self._exception
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/anyio/from_thread.py:259: in _call_func
+    retval = await retval_or_awaitable
+             ^^^^^^^^^^^^^^^^^^^^^^^^^
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/applications.py:1054: in __call__
+    await super().__call__(scope, receive, send)
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/applications.py:123: in __call__
+    await self.middleware_stack(scope, receive, send)
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/middleware/errors.py:186: in __call__
+    raise exc
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/middleware/errors.py:164: in __call__
+    await self.app(scope, receive, _send)
+backend/core/middleware.py:70: in __call__
+    await self.app(scope, receive, send_wrapper)
+backend/auth_security.py:172: in __call__
+    await self.app(scope, receive, send_with_headers)
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/middleware/cors.py:85: in __call__
+    await self.app(scope, receive, send)
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/middleware/exceptions.py:65: in __call__
+    await wrap_app_handling_exceptions(self.app, conn)(scope, receive, send)
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/_exception_handler.py:64: in wrapped_app
+    raise exc
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/_exception_handler.py:53: in wrapped_app
+    await app(scope, receive, sender)
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/routing.py:756: in __call__
+    await self.middleware_stack(scope, receive, send)
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/routing.py:776: in app
+    await route.handle(scope, receive, send)
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/routing.py:297: in handle
+    await self.app(scope, receive, send)
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/routing.py:77: in app
+    await wrap_app_handling_exceptions(app, request)(scope, receive, send)
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/_exception_handler.py:64: in wrapped_app
+    raise exc
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/_exception_handler.py:53: in wrapped_app
+    await app(scope, receive, sender)
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/routing.py:72: in app
+    response = await func(request)
+               ^^^^^^^^^^^^^^^^^^^
+backend/core/audit_route.py:55: in handler
+    return await original(request)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/routing.py:296: in app
+    content = await serialize_response(
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/routing.py:180: in serialize_response
+    return jsonable_encoder(response_content)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/encoders.py:287: in jsonable_encoder
+    encoded_value = jsonable_encoder(
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/encoders.py:287: in jsonable_encoder
+    encoded_value = jsonable_encoder(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+obj = ObjectId('6ad64a3c956803d2d3913c35'), include = None, exclude = None
+by_alias = True, exclude_unset = False, exclude_defaults = False
+exclude_none = False, custom_encoder = {}, sqlalchemy_safe = True
+
+    def jsonable_encoder(
+        obj: Annotated[
+            Any,
+            Doc(
+                """
+                The input object to convert to JSON.
+                """
+            ),
+        ],
+        include: Annotated[
+            Optional[IncEx],
+            Doc(
+                """
+                Pydantic's `include` parameter, passed to Pydantic models to set the
+                fields to include.
+                """
+            ),
+        ] = None,
+        exclude: Annotated[
+            Optional[IncEx],
+            Doc(
+                """
+                Pydantic's `exclude` parameter, passed to Pydantic models to set the
+                fields to exclude.
+                """
+            ),
+        ] = None,
+        by_alias: Annotated[
+            bool,
+            Doc(
+                """
+                Pydantic's `by_alias` parameter, passed to Pydantic models to define if
+                the output should use the alias names (when provided) or the Python
+                attribute names. In an API, if you set an alias, it's probably because you
+                want to use it in the result, so you probably want to leave this set to
+                `True`.
+                """
+            ),
+        ] = True,
+        exclude_unset: Annotated[
+            bool,
+            Doc(
+                """
+                Pydantic's `exclude_unset` parameter, passed to Pydantic models to define
+                if it should exclude from the output the fields that were not explicitly
+                set (and that only had their default values).
+                """
+            ),
+        ] = False,
+        exclude_defaults: Annotated[
+            bool,
+            Doc(
+                """
+                Pydantic's `exclude_defaults` parameter, passed to Pydantic models to define
+                if it should exclude from the output the fields that had the same default
+                value, even when they were explicitly set.
+                """
+            ),
+        ] = False,
+        exclude_none: Annotated[
+            bool,
+            Doc(
+                """
+                Pydantic's `exclude_none` parameter, passed to Pydantic models to define
+                if it should exclude from the output any fields that have a `None` value.
+                """
+            ),
+        ] = False,
+        custom_encoder: Annotated[
+            Optional[Dict[Any, Callable[[Any], Any]]],
+            Doc(
+                """
+                Pydantic's `custom_encoder` parameter, passed to Pydantic models to define
+                a custom encoder.
+                """
+            ),
+        ] = None,
+        sqlalchemy_safe: Annotated[
+            bool,
+            Doc(
+                """
+                Exclude from the output any fields that start with the name `_sa`.
+    
+                This is mainly a hack for compatibility with SQLAlchemy objects, they
+                store internal SQLAlchemy-specific state in attributes named with `_sa`,
+                and those objects can't (and shouldn't be) serialized to JSON.
+                """
+            ),
+        ] = True,
+    ) -> Any:
+        """
+        Convert any object to something that can be encoded in JSON.
+    
+        This is used internally by FastAPI to make sure anything you return can be
+        encoded as JSON before it is sent to the client.
+    
+        You can also use it yourself, for example to convert objects before saving them
+        in a database that supports only JSON.
+    
+        Read more about it in the
+        [FastAPI docs for JSON Compatible Encoder](https://fastapi.tiangolo.com/tutorial/encoder/).
+        """
+        custom_encoder = custom_encoder or {}
+        if custom_encoder:
+            if type(obj) in custom_encoder:
+                return custom_encoder[type(obj)](obj)
+            else:
+                for encoder_type, encoder_instance in custom_encoder.items():
+                    if isinstance(obj, encoder_type):
+                        return encoder_instance(obj)
+        if include is not None and not isinstance(include, (set, dict)):
+            include = set(include)
+        if exclude is not None and not isinstance(exclude, (set, dict)):
+            exclude = set(exclude)
+        if isinstance(obj, BaseModel):
+            # TODO: remove when deprecating Pydantic v1
+            encoders: Dict[Any, Any] = {}
+            if not PYDANTIC_V2:
+                encoders = getattr(obj.__config__, "json_encoders", {})  # type: ignore[attr-defined]
+                if custom_encoder:
+                    encoders.update(custom_encoder)
+            obj_dict = _model_dump(
+                obj,
+                mode="json",
+                include=include,
+                exclude=exclude,
+                by_alias=by_alias,
+                exclude_unset=exclude_unset,
+                exclude_none=exclude_none,
+                exclude_defaults=exclude_defaults,
+            )
+            if "__root__" in obj_dict:
+                obj_dict = obj_dict["__root__"]
+            return jsonable_encoder(
+                obj_dict,
+                exclude_none=exclude_none,
+                exclude_defaults=exclude_defaults,
+                # TODO: remove when deprecating Pydantic v1
+                custom_encoder=encoders,
+                sqlalchemy_safe=sqlalchemy_safe,
+            )
+        if dataclasses.is_dataclass(obj):
+            obj_dict = dataclasses.asdict(obj)
+            return jsonable_encoder(
+                obj_dict,
+                include=include,
+                exclude=exclude,
+                by_alias=by_alias,
+                exclude_unset=exclude_unset,
+                exclude_defaults=exclude_defaults,
+                exclude_none=exclude_none,
+                custom_encoder=custom_encoder,
+                sqlalchemy_safe=sqlalchemy_safe,
+            )
+        if isinstance(obj, Enum):
+            return obj.value
+        if isinstance(obj, PurePath):
+            return str(obj)
+        if isinstance(obj, (str, int, float, type(None))):
+            return obj
+        if isinstance(obj, dict):
+            encoded_dict = {}
+            allowed_keys = set(obj.keys())
+            if include is not None:
+                allowed_keys &= set(include)
+            if exclude is not None:
+                allowed_keys -= set(exclude)
+            for key, value in obj.items():
+                if (
+                    (
+                        not sqlalchemy_safe
+                        or (not isinstance(key, str))
+                        or (not key.startswith("_sa"))
+                    )
+                    and (value is not None or not exclude_none)
+                    and key in allowed_keys
+                ):
+                    encoded_key = jsonable_encoder(
+                        key,
+                        by_alias=by_alias,
+                        exclude_unset=exclude_unset,
+                        exclude_none=exclude_none,
+                        custom_encoder=custom_encoder,
+                        sqlalchemy_safe=sqlalchemy_safe,
+                    )
+                    encoded_value = jsonable_encoder(
+                        value,
+                        by_alias=by_alias,
+                        exclude_unset=exclude_unset,
+                        exclude_none=exclude_none,
+                        custom_encoder=custom_encoder,
+                        sqlalchemy_safe=sqlalchemy_safe,
+                    )
+                    encoded_dict[encoded_key] = encoded_value
+            return encoded_dict
+        if isinstance(obj, (list, set, frozenset, GeneratorType, tuple, deque)):
+            encoded_list = []
+            for item in obj:
+                encoded_list.append(
+                    jsonable_encoder(
+                        item,
+                        include=include,
+                        exclude=exclude,
+                        by_alias=by_alias,
+                        exclude_unset=exclude_unset,
+                        exclude_defaults=exclude_defaults,
+                        exclude_none=exclude_none,
+                        custom_encoder=custom_encoder,
+                        sqlalchemy_safe=sqlalchemy_safe,
+                    )
+                )
+            return encoded_list
+    
+        if type(obj) in ENCODERS_BY_TYPE:
+            return ENCODERS_BY_TYPE[type(obj)](obj)
+        for encoder, classes_tuple in encoders_by_class_tuples.items():
+            if isinstance(obj, classes_tuple):
+                return encoder(obj)
+    
+        try:
+            data = dict(obj)
+        except Exception as e:
+            errors: List[Exception] = []
+            errors.append(e)
+            try:
+                data = vars(obj)
+            except Exception as e:
+                errors.append(e)
+>               raise ValueError(errors) from e
+E               ValueError: [TypeError("'ObjectId' object is not iterable"), TypeError('vars() argument must have __dict__ attribute')]
+
+/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/encoders.py:330: ValueError
+------------------------------ Captured log call -------------------------------
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/admin/portal/users/routes-target/suspend "HTTP/1.1 403 Forbidden"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/admin/portal/users/routes-target/reactivate "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/admin/portal/facilities/routes-disabled/reenable "HTTP/1.1 200 OK"
+ERROR    equinesync.request:middleware.py:73 request failed
+Traceback (most recent call last):
+  File "/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/encoders.py", line 322, in jsonable_encoder
+    data = dict(obj)
+           ^^^^^^^^^
+TypeError: 'ObjectId' object is not iterable
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/encoders.py", line 327, in jsonable_encoder
+    data = vars(obj)
+           ^^^^^^^^^
+TypeError: vars() argument must have __dict__ attribute
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr465-bddc715/source/backend/core/middleware.py", line 70, in __call__
+    await self.app(scope, receive, send_wrapper)
+  File "/private/tmp/equinesync-pr465-bddc715/source/backend/auth_security.py", line 172, in __call__
+    await self.app(scope, receive, send_with_headers)
+  File "/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/middleware/cors.py", line 85, in __call__
+    await self.app(scope, receive, send)
+  File "/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/middleware/exceptions.py", line 65, in __call__
+    await wrap_app_handling_exceptions(self.app, conn)(scope, receive, send)
+  File "/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/_exception_handler.py", line 64, in wrapped_app
+    raise exc
+  File "/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/_exception_handler.py", line 53, in wrapped_app
+    await app(scope, receive, sender)
+  File "/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/routing.py", line 756, in __call__
+    await self.middleware_stack(scope, receive, send)
+  File "/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/routing.py", line 776, in app
+    await route.handle(scope, receive, send)
+  File "/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/routing.py", line 297, in handle
+    await self.app(scope, receive, send)
+  File "/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/routing.py", line 77, in app
+    await wrap_app_handling_exceptions(app, request)(scope, receive, send)
+  File "/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/_exception_handler.py", line 64, in wrapped_app
+    raise exc
+  File "/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/_exception_handler.py", line 53, in wrapped_app
+    await app(scope, receive, sender)
+  File "/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/routing.py", line 72, in app
+    response = await func(request)
+               ^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/equinesync-pr465-bddc715/source/backend/core/audit_route.py", line 55, in handler
+    return await original(request)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/routing.py", line 296, in app
+    content = await serialize_response(
+              ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/routing.py", line 180, in serialize_response
+    return jsonable_encoder(response_content)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/encoders.py", line 287, in jsonable_encoder
+    encoded_value = jsonable_encoder(
+                    ^^^^^^^^^^^^^^^^^
+  File "/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/encoders.py", line 287, in jsonable_encoder
+    encoded_value = jsonable_encoder(
+                    ^^^^^^^^^^^^^^^^^
+  File "/Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/encoders.py", line 330, in jsonable_encoder
+    raise ValueError(errors) from e
+ValueError: [TypeError("'ObjectId' object is not iterable"), TypeError('vars() argument must have __dict__ attribute')]
+=============================== warnings summary ===============================
+../../../../Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12: PendingDeprecationWarning: Please use `import python_multipart` instead.
+    import multipart
+
+../../../../tmp/equinesync-pr465-bddc715/source/backend/tests/conftest.py:251
+  /tmp/equinesync-pr465-bddc715/source/backend/tests/conftest.py:251: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    item.add_marker(getattr(pytest.mark, MARKER_REQUIRES_MONGO))
+
+../../../../tmp/equinesync-pr465-bddc715/source/backend/tests/conftest.py:255
+  /tmp/equinesync-pr465-bddc715/source/backend/tests/conftest.py:255: PytestUnknownMarkWarning: Unknown pytest.mark.behavioral - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    item.add_marker(getattr(pytest.mark, marker))
+
+test_routes_stepup.py::test_stale_stepup_protected_control_and_unguarded_mutations
+  /private/tmp/equinesync-pr465-bddc715/source/backend/core/lifespan.py:163: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+test_routes_stepup.py::test_stale_stepup_protected_control_and_unguarded_mutations
+test_routes_stepup.py::test_stale_stepup_protected_control_and_unguarded_mutations
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/applications.py:4495: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    return self.router.on_event(event_type)
+
+test_routes_stepup.py::test_stale_stepup_protected_control_and_unguarded_mutations
+  /private/tmp/equinesync-pr465-bddc715/source/backend/core/lifespan.py:841: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("shutdown")
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED ../../../../tmp/equinesync-pr465-routes-probes/test_routes_stepup.py::test_stale_stepup_protected_control_and_unguarded_mutations
+1 failed, 1 passed, 7 warnings in 4.97s

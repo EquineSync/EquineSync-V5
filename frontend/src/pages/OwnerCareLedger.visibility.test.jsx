@@ -48,10 +48,32 @@ test("the current authorized care plan is rendered without staff editing or inte
   expect(api.post).not.toHaveBeenCalled();
 });
 
-test("unknown care status does not become a confirmed All clear", async () => {
+test("the no-follow-up state is a record overview, not assurance that care was performed", async () => {
+  show(); await screen.findByText('Synthetic feed');
+  expect(screen.getByTestId('owner-care-status')).toHaveTextContent('Care overview');
+  expect(screen.getByTestId('owner-care-status')).toHaveTextContent('Review current instructions and recorded care activity below.');
+  expect(screen.queryByText('All clear', {exact:true})).not.toBeInTheDocument();
+  expect(screen.queryByText(/care is on track today/i)).not.toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test.each([
+  ['barn_reviewing', 'Barn team reviewing', 'The barn team is reviewing care for this horse.'],
+  ['follow_up_available', 'Follow-up in progress', 'Your follow-up is with the barn team.'],
+])('the existing %s state retains its scoped follow-up meaning', async (care_status, label, message) => {
+  api.get.mockResolvedValue({data:{...fixture(),care_status}});
+  show(); await screen.findByTestId('owner-care-status');
+  expect(screen.getByTestId('owner-care-status')).toHaveTextContent(label);
+  expect(screen.getByTestId('owner-care-status')).toHaveTextContent(message);
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("unknown care status remains unavailable", async () => {
   api.get.mockResolvedValue({ data: { ...fixture(), care_status: 'unrecognized' } });
   show(); await screen.findByTestId('owner-care-status');
   expect(screen.queryByText('All clear', {exact:true})).not.toBeInTheDocument();
+  expect(screen.getByTestId('owner-care-status')).toHaveTextContent('Status unavailable');
+  expect(screen.queryByText('Care overview', {exact:true})).not.toBeInTheDocument();
 });
 
 test("switching horse hides the previous record before the next read resolves", async () => {
@@ -166,5 +188,27 @@ test("owner care context still returns to its own care roster", async () => {
   render(<MemoryRouter initialEntries={['/owner/horses/Juniper?from=care']}><Routes><Route path="/owner/horses/:horseId" element={<OwnerCareLedger />} /></Routes></MemoryRouter>);
   await screen.findByText('Synthetic feed');
   expect(screen.getByRole('link', {name:'Back to My Horses'})).toHaveAttribute('href', '/my-horses/care');
-  expect(screen.getByTestId('feature-home-title')).toHaveAttribute('href', '/my-horses');
+  expect(screen.getByTestId('feature-home-title')).toHaveAttribute('href', '/my-horses/care');
+});
+
+test.each([
+  ['', '/my-horses', 'Back to My Horses'],
+  ['?from=training', '/my-horses/training', 'Back to Training Notes'],
+  ['?from=health', '/my-horses/health', 'Back to Health'],
+  ['?from=requests', '/my-horses/requests', 'Back to Requests'],
+  ['?from=https://unrelated.invalid', '/my-horses', 'Back to My Horses'],
+])('full-care title and Back preserve only a known current origin %s', async (query, destination, backLabel) => {
+  render(<MemoryRouter initialEntries={[`/owner/horses/Juniper${query}`]}><Routes><Route path="/owner/horses/:horseId" element={<OwnerCareLedger />} /></Routes></MemoryRouter>);
+  await screen.findByText('Synthetic feed');
+  expect(screen.getByRole('link', {name:backLabel})).toHaveAttribute('href', destination);
+  expect(screen.getByTestId('feature-home-title')).toHaveAttribute('href', destination);
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test('the Daily Care chooser title stays in the named care home', async () => {
+  api.get.mockResolvedValue({data:{items:[]}});
+  render(<MemoryRouter initialEntries={['/my-horses/care']}><OwnerHorses care /></MemoryRouter>);
+  await screen.findByText(/No horses are linked/);
+  expect(screen.getByRole('link',{name:'Daily Care'})).toHaveAttribute('href','/my-horses/care');
+  expect(api.post).not.toHaveBeenCalled();
 });

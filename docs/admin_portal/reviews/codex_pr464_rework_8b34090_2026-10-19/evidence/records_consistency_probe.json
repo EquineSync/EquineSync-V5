@@ -1,0 +1,34 @@
+{
+  "head": "8b340900acf3f64c087393edf41cb282207ceffd",
+  "result": "R-464-01 reproduced",
+  "contradictions": [
+    {
+      "file": "docs/admin_portal/HANDOFF.md",
+      "line": 5,
+      "asserted": "ADM-008 is complete within the reviewed scope",
+      "contradiction": "APG-01 stays open on ADM-003 (part 2), ADM-005 and ADM-008."
+    },
+    {
+      "file": "docs/admin_portal/HANDOFF.md",
+      "line": 93,
+      "asserted": "P01-E and P01-F are accepted (D-22 / D-23, 19 Oct).",
+      "contradiction": "P01-E's packet acceptance is not recorded."
+    },
+    {
+      "file": "docs/admin_portal/APG_GATE_REGISTER.csv",
+      "line": 3,
+      "column": "founder_acceptance_status",
+      "stale_value": "NOT_RECORDED for the gate. Packet P01-A (ADM-002 original fix) accepted by the Founder 14 Oct 2026 (D-15); packet P01-I / F-P01A-1 accepted 14 Oct 2026 (D-17) within documented local-test limitations; packet P01-B / ADM-004 accepted 15 Oct 2026 (D-18) within documented local-test limitations; packet P01-C / ADM-003 part 1 accepted 15 Oct 2026 (D-19) within documented local-test limitations; packet P01-G / ADM-009 accepted 15 Oct 2026 (D-20) and its subscription-health follow-up accepted 15 Oct 2026 (D-21), ADM-009 complete within the reviewed scope; ADM-002, ADM-004 and ADM-009 have nothing outstanding (a Jobs heartbeat, delivery evidence, population exclusion, MRR normalisation, pulse and CSV are deferred separately); ADM-003 (part 2, P01-D / D-03), ADM-005 and ADM-008 remain before the gate closes",
+      "task_status": "Complete within the reviewed scope (D-23, 19 Oct 2026): P01-F merged as 5bccfb6 (tree 73db0501 = Codex-approved 9c7a108). Preserved, not closed: rows written before P01-F or from a webhook stay unknown until an operator resync (no backfill); ADM-054 population field; D-06 (7) publication gate; item-level discount valuation (F-P01F-2); gross amount (F-P01F-1). Codex notes N-461-D2-01..03 applied in the records PR that records D-23 (item + customer discount unknown; six persistence sites; fixtures grain wording)."
+    }
+  ],
+  "keep_unchanged": {
+    "task_ids": "ADM-002;ADM-003;ADM-004;ADM-005;ADM-008;ADM-009",
+    "gate_status": "IN_PROGRESS",
+    "test_status": "NOT_RUN",
+    "release_authorization_status": "NOT_RECORDED",
+    "post_deployment_verification": "NOT_RUN"
+  },
+  "gate_founder_acceptance": "NOT_RECORDED for the gate remains correct",
+  "scope": "D-22 and D-23 are packet acceptances, not gate closure"
+}

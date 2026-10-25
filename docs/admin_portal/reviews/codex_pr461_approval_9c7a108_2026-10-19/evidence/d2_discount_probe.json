@@ -1,0 +1,894 @@
+{
+  "customer_inheritance_no_attached_discount": {
+    "input": {
+      "id": "sub_review",
+      "status": "active",
+      "livemode": true,
+      "discounts": [
+        {
+          "id": "di_review",
+          "object": "discount",
+          "end": null,
+          "source": {
+            "type": "coupon",
+            "coupon": {
+              "id": "coupon_review",
+              "object": "coupon",
+              "duration": "forever",
+              "percent_off": 20,
+              "amount_off": null,
+              "currency": null
+            }
+          }
+        }
+      ],
+      "customer": {
+        "id": "cus_review",
+        "object": "customer",
+        "discount": {
+          "id": "di_review",
+          "object": "discount",
+          "end": null,
+          "source": {
+            "type": "coupon",
+            "coupon": {
+              "id": "coupon_review",
+              "object": "coupon",
+              "duration": "forever",
+              "percent_off": 20,
+              "amount_off": null,
+              "currency": null
+            }
+          }
+        }
+      },
+      "items": {
+        "object": "list",
+        "has_more": false,
+        "data": [
+          {
+            "id": "si_review",
+            "quantity": 1,
+            "discounts": [
+              {
+                "id": "di_review",
+                "object": "discount",
+                "end": null,
+                "source": {
+                  "type": "coupon",
+                  "coupon": {
+                    "id": "coupon_review",
+                    "object": "coupon",
+                    "duration": "forever",
+                    "percent_off": 10,
+                    "amount_off": null,
+                    "currency": null
+                  }
+                }
+              }
+            ],
+            "price": {
+              "id": "price_review",
+              "unit_amount": 10000,
+              "currency": "usd",
+              "product": "prod_plan",
+              "recurring": {
+                "interval": "month",
+                "interval_count": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    "projection": {
+      "currency": "usd",
+      "provider_livemode": true,
+      "recurring_discount_cents": 2000,
+      "recurring_discount_basis": "coupon:forever:customer",
+      "recurring_discount_end": null
+    },
+    "valuation": {
+      "subscription_id": "sub_review",
+      "status": "active",
+      "bucket": "active",
+      "disposition": "counted",
+      "population": {
+        "state": "included",
+        "basis": "classified",
+        "kind": "customer"
+      },
+      "live": {
+        "state": "live",
+        "reason": null
+      },
+      "basis": "actual",
+      "monthly_equivalent_cents": 8000,
+      "currency": "usd",
+      "unknown_reasons": []
+    }
+  },
+  "subscription_overrides_customer": {
+    "input": {
+      "id": "sub_review",
+      "status": "active",
+      "livemode": true,
+      "discounts": [
+        {
+          "id": "di_review",
+          "object": "discount",
+          "end": null,
+          "source": {
+            "type": "coupon",
+            "coupon": {
+              "id": "coupon_review",
+              "object": "coupon",
+              "duration": "forever",
+              "percent_off": 20,
+              "amount_off": null,
+              "currency": null
+            }
+          }
+        }
+      ],
+      "customer": {
+        "id": "cus_review",
+        "object": "customer",
+        "discount": {
+          "id": "di_review",
+          "object": "discount",
+          "end": null,
+          "source": {
+            "type": "coupon",
+            "coupon": {
+              "id": "coupon_review",
+              "object": "coupon",
+              "duration": "forever",
+              "percent_off": 20,
+              "amount_off": null,
+              "currency": null
+            }
+          }
+        }
+      },
+      "items": {
+        "object": "list",
+        "has_more": false,
+        "data": [
+          {
+            "id": "si_review",
+            "quantity": 1,
+            "discounts": [
+              {
+                "id": "di_review",
+                "object": "discount",
+                "end": null,
+                "source": {
+                  "type": "coupon",
+                  "coupon": {
+                    "id": "coupon_review",
+                    "object": "coupon",
+                    "duration": "forever",
+                    "percent_off": 10,
+                    "amount_off": null,
+                    "currency": null
+                  }
+                }
+              }
+            ],
+            "price": {
+              "id": "price_review",
+              "unit_amount": 10000,
+              "currency": "usd",
+              "product": "prod_plan",
+              "recurring": {
+                "interval": "month",
+                "interval_count": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    "projection": {
+      "currency": "usd",
+      "provider_livemode": true,
+      "recurring_discount_cents": 1000,
+      "recurring_discount_basis": "coupon:forever:subscription",
+      "recurring_discount_end": null
+    },
+    "valuation": {
+      "subscription_id": "sub_review",
+      "status": "active",
+      "bucket": "active",
+      "disposition": "counted",
+      "population": {
+        "state": "included",
+        "basis": "classified",
+        "kind": "customer"
+      },
+      "live": {
+        "state": "live",
+        "reason": null
+      },
+      "basis": "actual",
+      "monthly_equivalent_cents": 9000,
+      "currency": "usd",
+      "unknown_reasons": []
+    }
+  },
+  "original_D02_inapplicable_subscription_blocks_customer_fallback": {
+    "input": {
+      "id": "sub_review",
+      "status": "active",
+      "livemode": true,
+      "discounts": [
+        {
+          "id": "di_review",
+          "object": "discount",
+          "end": null,
+          "source": {
+            "type": "coupon",
+            "coupon": {
+              "id": "coupon_review",
+              "object": "coupon",
+              "duration": "forever",
+              "percent_off": 20,
+              "amount_off": null,
+              "currency": null
+            }
+          }
+        }
+      ],
+      "customer": {
+        "id": "cus_review",
+        "object": "customer",
+        "discount": {
+          "id": "di_review",
+          "object": "discount",
+          "end": null,
+          "source": {
+            "type": "coupon",
+            "coupon": {
+              "id": "coupon_review",
+              "object": "coupon",
+              "duration": "forever",
+              "percent_off": 20,
+              "amount_off": null,
+              "currency": null
+            }
+          }
+        }
+      },
+      "items": {
+        "object": "list",
+        "has_more": false,
+        "data": [
+          {
+            "id": "si_review",
+            "quantity": 1,
+            "discounts": [
+              {
+                "id": "di_review",
+                "object": "discount",
+                "end": null,
+                "source": {
+                  "type": "coupon",
+                  "coupon": {
+                    "id": "coupon_review",
+                    "object": "coupon",
+                    "duration": "forever",
+                    "percent_off": 10,
+                    "amount_off": null,
+                    "currency": null
+                  }
+                }
+              }
+            ],
+            "price": {
+              "id": "price_review",
+              "unit_amount": 10000,
+              "currency": "usd",
+              "product": "prod_plan",
+              "recurring": {
+                "interval": "month",
+                "interval_count": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    "projection": {
+      "currency": "usd",
+      "provider_livemode": true,
+      "recurring_discount_cents": 0,
+      "recurring_discount_basis": "none",
+      "recurring_discount_end": null
+    },
+    "valuation": {
+      "subscription_id": "sub_review",
+      "status": "active",
+      "bucket": "active",
+      "disposition": "counted",
+      "population": {
+        "state": "included",
+        "basis": "classified",
+        "kind": "customer"
+      },
+      "live": {
+        "state": "live",
+        "reason": null
+      },
+      "basis": "actual",
+      "monthly_equivalent_cents": 10000,
+      "currency": "usd",
+      "unknown_reasons": []
+    }
+  },
+  "nonrecurring_subscription_does_not_fallback": {
+    "input": {
+      "id": "sub_review",
+      "status": "active",
+      "livemode": true,
+      "discounts": [
+        {
+          "id": "di_review",
+          "object": "discount",
+          "end": null,
+          "source": {
+            "type": "coupon",
+            "coupon": {
+              "id": "coupon_review",
+              "object": "coupon",
+              "duration": "forever",
+              "percent_off": 20,
+              "amount_off": null,
+              "currency": null
+            }
+          }
+        }
+      ],
+      "customer": {
+        "id": "cus_review",
+        "object": "customer",
+        "discount": {
+          "id": "di_review",
+          "object": "discount",
+          "end": null,
+          "source": {
+            "type": "coupon",
+            "coupon": {
+              "id": "coupon_review",
+              "object": "coupon",
+              "duration": "forever",
+              "percent_off": 20,
+              "amount_off": null,
+              "currency": null
+            }
+          }
+        }
+      },
+      "items": {
+        "object": "list",
+        "has_more": false,
+        "data": [
+          {
+            "id": "si_review",
+            "quantity": 1,
+            "discounts": [
+              {
+                "id": "di_review",
+                "object": "discount",
+                "end": null,
+                "source": {
+                  "type": "coupon",
+                  "coupon": {
+                    "id": "coupon_review",
+                    "object": "coupon",
+                    "duration": "forever",
+                    "percent_off": 10,
+                    "amount_off": null,
+                    "currency": null
+                  }
+                }
+              }
+            ],
+            "price": {
+              "id": "price_review",
+              "unit_amount": 10000,
+              "currency": "usd",
+              "product": "prod_plan",
+              "recurring": {
+                "interval": "month",
+                "interval_count": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    "projection": {
+      "currency": "usd",
+      "provider_livemode": true,
+      "recurring_discount_cents": 0,
+      "recurring_discount_basis": "none",
+      "recurring_discount_end": null
+    },
+    "valuation": {
+      "subscription_id": "sub_review",
+      "status": "active",
+      "bucket": "active",
+      "disposition": "counted",
+      "population": {
+        "state": "included",
+        "basis": "classified",
+        "kind": "customer"
+      },
+      "live": {
+        "state": "live",
+        "reason": null
+      },
+      "basis": "actual",
+      "monthly_equivalent_cents": 10000,
+      "currency": "usd",
+      "unknown_reasons": []
+    }
+  },
+  "fully_expanded_item_plus_customer": {
+    "input": {
+      "id": "sub_review",
+      "status": "active",
+      "livemode": true,
+      "discounts": [
+        {
+          "id": "di_review",
+          "object": "discount",
+          "end": null,
+          "source": {
+            "type": "coupon",
+            "coupon": {
+              "id": "coupon_review",
+              "object": "coupon",
+              "duration": "forever",
+              "percent_off": 20,
+              "amount_off": null,
+              "currency": null
+            }
+          }
+        }
+      ],
+      "customer": {
+        "id": "cus_review",
+        "object": "customer",
+        "discount": {
+          "id": "di_review",
+          "object": "discount",
+          "end": null,
+          "source": {
+            "type": "coupon",
+            "coupon": {
+              "id": "coupon_review",
+              "object": "coupon",
+              "duration": "forever",
+              "percent_off": 20,
+              "amount_off": null,
+              "currency": null
+            }
+          }
+        }
+      },
+      "items": {
+        "object": "list",
+        "has_more": false,
+        "data": [
+          {
+            "id": "si_review",
+            "quantity": 1,
+            "discounts": [
+              {
+                "id": "di_review",
+                "object": "discount",
+                "end": null,
+                "source": {
+                  "type": "coupon",
+                  "coupon": {
+                    "id": "coupon_review",
+                    "object": "coupon",
+                    "duration": "forever",
+                    "percent_off": 10,
+                    "amount_off": null,
+                    "currency": null
+                  }
+                }
+              }
+            ],
+            "price": {
+              "id": "price_review",
+              "unit_amount": 10000,
+              "currency": "usd",
+              "product": "prod_plan",
+              "recurring": {
+                "interval": "month",
+                "interval_count": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    "projection": {
+      "currency": "usd",
+      "provider_livemode": true,
+      "recurring_discount_cents": 1000,
+      "recurring_discount_basis": "coupon:forever:item",
+      "recurring_discount_end": null
+    },
+    "valuation": {
+      "subscription_id": "sub_review",
+      "status": "active",
+      "bucket": "active",
+      "disposition": "counted",
+      "population": {
+        "state": "included",
+        "basis": "classified",
+        "kind": "customer"
+      },
+      "live": {
+        "state": "live",
+        "reason": null
+      },
+      "basis": "actual",
+      "monthly_equivalent_cents": 9000,
+      "currency": "usd",
+      "unknown_reasons": []
+    }
+  },
+  "legacy_flat_item_plus_customer": {
+    "input": {
+      "id": "sub_review",
+      "status": "active",
+      "livemode": true,
+      "discounts": [],
+      "customer": {
+        "id": "cus_review",
+        "object": "customer",
+        "discount": {
+          "id": "di_review",
+          "object": "discount",
+          "end": null,
+          "source": {
+            "type": "coupon",
+            "coupon": {
+              "id": "coupon_review",
+              "object": "coupon",
+              "duration": "forever",
+              "percent_off": 20,
+              "amount_off": null,
+              "currency": null
+            }
+          }
+        }
+      },
+      "items": {
+        "object": "list",
+        "has_more": false,
+        "data": [
+          {
+            "id": "si_review",
+            "quantity": 1,
+            "discounts": [
+              {
+                "id": "di_review",
+                "object": "discount",
+                "end": null,
+                "coupon": {
+                  "id": "coupon_review",
+                  "object": "coupon",
+                  "duration": "forever",
+                  "percent_off": 10,
+                  "amount_off": null,
+                  "currency": null
+                }
+              }
+            ],
+            "price": {
+              "id": "price_review",
+              "unit_amount": 10000,
+              "currency": "usd",
+              "product": "prod_plan",
+              "recurring": {
+                "interval": "month",
+                "interval_count": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    "projection": {
+      "currency": "usd",
+      "provider_livemode": true,
+      "recurring_discount_cents": 1000,
+      "recurring_discount_basis": "coupon:forever:item",
+      "recurring_discount_end": null
+    },
+    "valuation": {
+      "subscription_id": "sub_review",
+      "status": "active",
+      "bucket": "active",
+      "disposition": "counted",
+      "population": {
+        "state": "included",
+        "basis": "classified",
+        "kind": "customer"
+      },
+      "live": {
+        "state": "live",
+        "reason": null
+      },
+      "basis": "actual",
+      "monthly_equivalent_cents": 9000,
+      "currency": "usd",
+      "unknown_reasons": []
+    }
+  },
+  "documented_modern_resync_item_coupon_unexpanded": {
+    "input": {
+      "id": "sub_review",
+      "status": "active",
+      "livemode": true,
+      "discounts": [],
+      "customer": {
+        "id": "cus_review",
+        "object": "customer",
+        "discount": {
+          "id": "di_review",
+          "object": "discount",
+          "end": null,
+          "source": {
+            "type": "coupon",
+            "coupon": {
+              "id": "coupon_review",
+              "object": "coupon",
+              "duration": "forever",
+              "percent_off": 20,
+              "amount_off": null,
+              "currency": null
+            }
+          }
+        }
+      },
+      "items": {
+        "object": "list",
+        "has_more": false,
+        "data": [
+          {
+            "id": "si_review",
+            "quantity": 1,
+            "discounts": [
+              {
+                "id": "di_review",
+                "object": "discount",
+                "end": null,
+                "source": {
+                  "type": "coupon",
+                  "coupon": "coupon_review"
+                }
+              }
+            ],
+            "price": {
+              "id": "price_review",
+              "unit_amount": 10000,
+              "currency": "usd",
+              "product": "prod_plan",
+              "recurring": {
+                "interval": "month",
+                "interval_count": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    "projection": {
+      "currency": "usd",
+      "provider_livemode": true,
+      "recurring_discount_cents": null,
+      "recurring_discount_basis": "unknown:item_coupon_unexpanded",
+      "recurring_discount_end": null
+    },
+    "valuation": {
+      "subscription_id": "sub_review",
+      "status": "active",
+      "bucket": "active",
+      "disposition": "counted",
+      "population": {
+        "state": "included",
+        "basis": "classified",
+        "kind": "customer"
+      },
+      "live": {
+        "state": "live",
+        "reason": null
+      },
+      "basis": "unknown",
+      "monthly_equivalent_cents": null,
+      "currency": "usd",
+      "unknown_reasons": [
+        "discount_unknown"
+      ]
+    }
+  },
+  "subscription_and_item_stack_stays_unknown": {
+    "input": {
+      "id": "sub_review",
+      "status": "active",
+      "livemode": true,
+      "discounts": [
+        {
+          "id": "di_review",
+          "object": "discount",
+          "end": null,
+          "source": {
+            "type": "coupon",
+            "coupon": {
+              "id": "coupon_review",
+              "object": "coupon",
+              "duration": "forever",
+              "percent_off": 20,
+              "amount_off": null,
+              "currency": null
+            }
+          }
+        }
+      ],
+      "customer": {
+        "id": "cus_review",
+        "object": "customer",
+        "discount": {
+          "id": "di_review",
+          "object": "discount",
+          "end": null,
+          "source": {
+            "type": "coupon",
+            "coupon": {
+              "id": "coupon_review",
+              "object": "coupon",
+              "duration": "forever",
+              "percent_off": 20,
+              "amount_off": null,
+              "currency": null
+            }
+          }
+        }
+      },
+      "items": {
+        "object": "list",
+        "has_more": false,
+        "data": [
+          {
+            "id": "si_review",
+            "quantity": 1,
+            "discounts": [
+              {
+                "id": "di_review",
+                "object": "discount",
+                "end": null,
+                "source": {
+                  "type": "coupon",
+                  "coupon": {
+                    "id": "coupon_review",
+                    "object": "coupon",
+                    "duration": "forever",
+                    "percent_off": 10,
+                    "amount_off": null,
+                    "currency": null
+                  }
+                }
+              }
+            ],
+            "price": {
+              "id": "price_review",
+              "unit_amount": 10000,
+              "currency": "usd",
+              "product": "prod_plan",
+              "recurring": {
+                "interval": "month",
+                "interval_count": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    "projection": {
+      "currency": "usd",
+      "provider_livemode": true,
+      "recurring_discount_cents": null,
+      "recurring_discount_basis": "unknown:stacked_scopes",
+      "recurring_discount_end": null
+    },
+    "valuation": {
+      "subscription_id": "sub_review",
+      "status": "active",
+      "bucket": "active",
+      "disposition": "counted",
+      "population": {
+        "state": "included",
+        "basis": "classified",
+        "kind": "customer"
+      },
+      "live": {
+        "state": "live",
+        "reason": null
+      },
+      "basis": "unknown",
+      "monthly_equivalent_cents": null,
+      "currency": "usd",
+      "unknown_reasons": [
+        "discount_unknown"
+      ]
+    }
+  },
+  "expiry_preserved": {
+    "projection": {
+      "currency": "usd",
+      "provider_livemode": true,
+      "recurring_discount_cents": 2000,
+      "recurring_discount_basis": "coupon:repeating:subscription",
+      "recurring_discount_end": "2026-10-19T12:01:00+00:00"
+    },
+    "before": {
+      "subscription_id": "sub_review",
+      "status": "active",
+      "bucket": "active",
+      "disposition": "counted",
+      "population": {
+        "state": "included",
+        "basis": "classified",
+        "kind": "customer"
+      },
+      "live": {
+        "state": "live",
+        "reason": null
+      },
+      "basis": "actual",
+      "monthly_equivalent_cents": 8000,
+      "currency": "usd",
+      "unknown_reasons": []
+    },
+    "after": {
+      "subscription_id": "sub_review",
+      "status": "active",
+      "bucket": "active",
+      "disposition": "counted",
+      "population": {
+        "state": "included",
+        "basis": "classified",
+        "kind": "customer"
+      },
+      "live": {
+        "state": "live",
+        "reason": null
+      },
+      "basis": "actual",
+      "monthly_equivalent_cents": 10000,
+      "currency": "usd",
+      "unknown_reasons": []
+    }
+  },
+  "scope": {
+    "sdk_version": "15.1.0",
+    "network_calls": 0,
+    "database_calls": 0,
+    "source": "/tmp/equinesync-pr461-9c7a108/source",
+    "head": "9c7a108ccfdf061668b7fa902d51ffb5c876c36c",
+    "reachability_limit": "Current resync does not expand the nested item coupon; fully expanded and legacy item cases are helper inputs, not observed Stripe responses.",
+    "primary_documentation": [
+      "https://docs.stripe.com/api/subscriptions/create",
+      "https://docs.stripe.com/api/subscription_items/object",
+      "https://docs.stripe.com/billing/subscriptions/coupons#update-a-subscription"
+    ]
+  }
+}

@@ -1,0 +1,81 @@
+{
+  "head": "8cb55cd4e5708449669a081ec59c133d6befb643",
+  "base": "d93b6448bfac8cf84a5bf74ae2d78936a88944ed",
+  "prior_head": "b13a08bd6c34b803526f643dd299df1834448031",
+  "prior_base": "d9b00bf39f48f499bfff5544c597d6c385a0a635",
+  "head_tree": "31a89aacd124aacede5854f84e84a08a7df837df",
+  "merge_base": "d93b6448bfac8cf84a5bf74ae2d78936a88944ed",
+  "commits_on_base": [
+    "8cb55cd4e5708449669a081ec59c133d6befb643 P01-E records: Codex approval of 3b2ff03 stored; N-420-D6-01; status after the #419 reconciliation",
+    "eef6d4e8c3e689b5523f18bc1b1edada7d1f06c7 P01-E: durable audit for privileged operations (ADM-005, D-08) \u2014 squashed and rebased onto main after #419 (5dbc35d)"
+  ],
+  "branch_paths": 372,
+  "new_main_paths": 145,
+  "authored_overlaps": [
+    "backend/core/editor_commands.py"
+  ],
+  "nonoverlap_branch_blobs_preserved": 371,
+  "nonoverlap_main_blobs_preserved": 144,
+  "whole_tree_explained_by_base_plus_original_patch_except_verified_overlap": true,
+  "merge_file_overlap_exit": 0,
+  "merge_file_overlap_equals_head": true,
+  "overlap_sha256": "19e4f3ddeeac955d0c4b39e273d086f2caab8055be06ccfacd9f616af3e69b50",
+  "branch_patch_id_excluding_overlap": "c4696160e5b0bbf23442d3cfb81838850d5de21f",
+  "docs_admin_portal_tree": "7fd1aa0bf1071adc83f5b7c2e91bf323078c6b2c",
+  "docs_subtree_equals_prior_head": true,
+  "preview_tree": "579e110e015277c6a331cf63eee64c9bea78d110",
+  "preview_base": "a0753e50aa55ce61189acbab765622e96511e2c8",
+  "preview_delta_paths_count": 142,
+  "preview_delta_paths_equal_new_main_delta_paths": true,
+  "preview_delta_nonoverlap_blobs_equal_new_main": true,
+  "preview_delta_patch_id_excluding_overlap": "989b5b5ce7173e3d1371e69b7db064839ed650a8",
+  "authored_whitespace_exit": 0,
+  "packs": [
+    {
+      "path": "docs/admin_portal/reviews/codex_pr420_approval_3b2ff03_2026-10-17",
+      "verified_members": 42,
+      "all_match": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr420_delta2_rework_b7d1026_2026-10-16",
+      "verified_members": 42,
+      "all_match": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr420_delta3_rework_8e12688_2026-10-16",
+      "verified_members": 57,
+      "all_match": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr420_delta4_rework_e0fa08c_2026-10-16",
+      "verified_members": 57,
+      "all_match": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr420_delta5_rework_f906789_2026-10-17",
+      "verified_members": 63,
+      "all_match": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr420_delta_rework_1a48bc3_2026-10-16",
+      "verified_members": 35,
+      "all_match": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr420_rework_cfe76c4_2026-10-15",
+      "verified_members": 26,
+      "all_match": true
+    }
+  ],
+  "backlog_rows": 52,
+  "backlog_changed_rows": [
+    "ADM-005"
+  ],
+  "backlog_changed_columns": [
+    "status",
+    "verification_status",
+    "technical_review_status"
+  ],
+  "decision_and_gate_register_byte_identical_to_base": true,
+  "test_evidence": "No application tests run by this identity reviewer."
+}

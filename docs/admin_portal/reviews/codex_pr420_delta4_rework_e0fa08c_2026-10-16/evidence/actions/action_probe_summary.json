@@ -1,0 +1,189 @@
+{
+  "disposable_mongo_databases": 2,
+  "findings": [],
+  "head": "e0fa08c6a7e9abd6818849f9d2fae26c36cd2d2a",
+  "mongo_cleanup_verified": true,
+  "provider_network_calls": 0,
+  "result": "no blocking findings in delegated scope",
+  "results": [
+    {
+      "case": "cached_credit_validation",
+      "ledger_rows": 1,
+      "provider_calls": 1,
+      "provider_reads": 3,
+      "statuses": [
+        502,
+        200,
+        200,
+        200
+      ],
+      "verdicts": [
+        "insufficient_evidence",
+        "insufficient_evidence",
+        "succeeded"
+      ]
+    },
+    {
+      "audit_outcome": "pending",
+      "audit_status": 202,
+      "case": "direct_refund_pending",
+      "ledger_rows": 1,
+      "provider_calls": 1,
+      "statuses": [
+        202,
+        409
+      ],
+      "verdict": "in_flight"
+    },
+    {
+      "audit_outcome": "failed",
+      "audit_status": 409,
+      "case": "direct_refund_failed",
+      "ledger_rows": 0,
+      "provider_calls": 1,
+      "statuses": [
+        409,
+        409
+      ],
+      "verdict": "provider_failed"
+    },
+    {
+      "audit_outcome": "uncertain",
+      "audit_status": 502,
+      "case": "direct_refund_succeeded_missing",
+      "ledger_rows": 1,
+      "provider_calls": 1,
+      "statuses": [
+        502,
+        409
+      ],
+      "verdict": "uncertain"
+    },
+    {
+      "case": "pinned_refund_binding",
+      "local_totals": {
+        "pi_new": 0,
+        "pi_x": 1000
+      },
+      "provider_calls": 2,
+      "provider_effects": 1,
+      "provider_pi": "pi_x",
+      "statuses": [
+        502,
+        200
+      ]
+    },
+    {
+      "case": "pinned_credit_currency_preserved",
+      "ledger_rows": 1,
+      "operation_state": "succeeded",
+      "pinned_currency": "usd",
+      "provider_calls": 1,
+      "provider_currency": "usd",
+      "provider_effects": 1,
+      "statuses": [
+        503,
+        200
+      ]
+    },
+    {
+      "audit_outcome": "uncertain",
+      "audit_status": 502,
+      "case": "direct_credit_currency_currency_mismatch",
+      "direct_reason": "currency_mismatch",
+      "ledger_rows": 1,
+      "provider_calls": 1,
+      "provider_reads": 2,
+      "statuses": [
+        502,
+        200,
+        200
+      ]
+    },
+    {
+      "audit_outcome": "uncertain",
+      "audit_status": 502,
+      "case": "direct_credit_currency_missing_fields",
+      "direct_reason": "missing_fields",
+      "ledger_rows": 1,
+      "provider_calls": 1,
+      "provider_reads": 2,
+      "statuses": [
+        502,
+        200,
+        200
+      ]
+    },
+    {
+      "case": "lost_reply_credit_currency",
+      "ledger_rows": 1,
+      "provider_calls": 1,
+      "provider_reads": 3,
+      "statuses": [
+        502,
+        200,
+        200,
+        200
+      ],
+      "verdicts": [
+        "insufficient_evidence",
+        "insufficient_evidence",
+        "succeeded"
+      ]
+    },
+    {
+      "case": "real_mongo_refund_status_CAS",
+      "final_status": "refunded",
+      "ledger_rows": 2,
+      "provider_calls": 2,
+      "refunded": 5000,
+      "status_before_resume": "refunded",
+      "statuses": [
+        200,
+        200,
+        200
+      ]
+    },
+    {
+      "case": "local_mongo_cleanup",
+      "databases": [
+        "es_onboarding_recovery_09104ca2d3994d72b79b695653a06b40"
+      ],
+      "remaining": [],
+      "verified_removed": true
+    },
+    {
+      "case": "real_mongo_normal_receipt",
+      "ledger_rows": 1,
+      "operation_state": "succeeded",
+      "provider_calls": 1,
+      "provider_effects": 1,
+      "receipt_internal_id_present": false,
+      "statuses": [
+        200,
+        200,
+        200
+      ]
+    },
+    {
+      "case": "local_mongo_cleanup",
+      "databases": [
+        "es_onboarding_recovery_886721c35b5442bd9b7a3081140f323e"
+      ],
+      "remaining": [],
+      "verified_removed": true
+    }
+  ],
+  "scope": [
+    "R-420-D03 currency",
+    "N-420-D3-01 HTTP audit status",
+    "D02/D04/D07 preservation"
+  ],
+  "source_edits": false,
+  "tests": {
+    "failed": 0,
+    "passed": 11,
+    "seconds": 4.18,
+    "skipped": 0
+  }
+}

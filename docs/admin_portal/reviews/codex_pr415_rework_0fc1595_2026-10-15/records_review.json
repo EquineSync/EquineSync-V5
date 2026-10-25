@@ -1,0 +1,11 @@
+{
+  "N-414-01": "Resolved: current open-task list removes ADM-004; historic decisions preserved",
+  "ADM-003": "In progress, P01-C pending review, P01-D not reviewed, Founder acceptance not recorded",
+  "APG-01": "Still open",
+  "D-03": "Still open",
+  "PR414_merge": "ba6fc64, parent aa74b00, tree equals bb4ec31",
+  "stored_PR414_pack": "12/12 checksums verified; original external zip dataless, no comparison claimed",
+  "authored_diff_check": "PASS with core.whitespace=cr-at-eol; archived review packs excluded",
+  "correction": "R-415-02: no trusted-device skip is an inaccurate current-state claim; no new remember-device offer is supported",
+  "runtime_scope": "Only AdminLogin.jsx; AuthContext, routes, policy and backend unchanged"
+}

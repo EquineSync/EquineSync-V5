@@ -112,6 +112,9 @@ TEST_ENV_DEFAULTS = {
     # Rate limiting keyed on a shared in-process counter makes ordering-
     # dependent failures; tests that exercise it enable it explicitly.
     "RATE_LIMIT_ENABLED": "false",
+    # The session TestClient outlives per-test audit-store monkeypatches.
+    # Automatic dunning must be opt-in; direct/manual dunning tests still run.
+    "DISABLE_DUNNING_TICK": "true",
     # Inline AI originals now require explicit encrypted custody before dispatch.
     # Synthetic fixtures only: never a generated or production fallback key.
     "INPUT_RECOVERY_ENABLED": "true",

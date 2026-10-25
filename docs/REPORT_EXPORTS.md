@@ -45,3 +45,53 @@ Every download writes one audit entry, `report_export.generated`, with the famil
 - It does not change the QuickBooks or payroll exports (CSV-compatible manifests, RF12); CSV remains a support utility.
 - It does not claim a document store: files are generated on request and returned in the response, nothing is written to object storage.
 - Report rows are capped at 2,000 per source per export; longer histories need a filter.
+
+### Selection coverage and downloaded context
+
+Native family/custom-file and Premium provider exports retain the **2,000
+matched, authorized rows per source** limit. Internal native cursor traversal
+applies the existing raw equality/list or provider date predicate and current
+source/author/program visibility before counting output rows. Stream exhaustion
+proves completeness even when exactly 2,000 rows match; a 2,001st authorized match
+marks the file partial and supplies only `at_least_2001`, not an invented grand
+total. Internal batches are 256 rows. A 100,000-examined-row/source ceiling,
+15-second Mongo command ceiling and 30-second request read window hold an
+unproven/incomplete result with an error; they never label it complete. These
+limits are internal safeguards, not a public paging or unlimited-export feature.
+
+Every generation shares a versioned selection/coverage context across manifest,
+a separate visible XLSX **Report context** sheet, and wrapped/repeated PDF
+context. Business counts exclude context rows. Context distinguishes requested
+and effective criteria, read-window/generation UTC, source-specific date basis,
+skipped-source labels and complete/partial coverage. It does not promise an
+atomic snapshot, source freshness or an enforced as-of. Partial financial sums
+are subtotals of exported rows. Existing business-cell shortening remains
+explicit; critical selection context wraps rather than silently shortening.
+Private/unsupported filter descriptions are withheld without dropping the
+actual existing selection predicate. Nested secret-shaped keys and internal DB
+keys are excluded before cell serialization; strings remain literal spreadsheet
+cells. Provider dates retain inclusive lexical first-ten-character comparisons:
+the horse roster remains undated; grants use `last_service_date`.
+
+Grant-dependent provider reports conservatively hold when linked-catalog 500,
+assignment 1000, ledger-grant 500 or disabled-facility 1000 resolver coverage cannot
+be established, or when its current scope changes. Disabled lookup failures do
+not release a falsely complete file. Own-provider invoices retain their
+independent provider-user query and need no horse grant. Existing shared policy,
+plan entitlement and financial projections are unchanged. Explicit current
+session/account/facility/membership/capability and provider checks occur after
+awaited reads/rendering/audit and immediately before release; this is a final-read
+boundary, not a linearizable revocation guarantee against every writer.
+
+A metadata-only `report_export.generated` event follows successful native
+rendering or actual manifest JSON serialization. It does not certify delivery to
+a browser. Failed generation creates no successful generation event. Native
+responses carry a coverage header where the browser exposes it; downloaded
+context is the persistent authority. Existing Reports controls can narrow status
+or category; provider controls can narrow their supported dates.
+
+The legacy `/reports/export` manifest's 250-row limit and other backlog financial
+report limits remain separate residuals. This work does not mount AdvancedReports,
+expand roles/entitlements, activate new analytics or providers, schedule/share/send
+a report, mutate business records, or rewrite historical downloads. Source tests
+and one bounded principal do not establish whole-family or production acceptance.

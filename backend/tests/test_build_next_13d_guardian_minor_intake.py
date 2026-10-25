@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from routes.guardian_intake import build_router
+from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -161,7 +162,7 @@ def test_guardian_patch_persists_whitelisted_fields_and_fixed_pending_consent():
         "emergency_contact_phone": "555-0100",
         "medical_allergy_notes": "Bee allergy",
         "consent_status": "approved",
-        "platform_role": "super_admin",
+        "platform_role": "super_admin", "_privileged_session": proven_verdict(),
         "guardian_user_id": "attacker",
         "student_profile_id": "student_attacker",
         "rider_id": "rider_attacker",

@@ -99,7 +99,9 @@ class _Stripe(K._FakeStripe):
 
     def _refund_create(self, params, options=None):
         self.calls.append({"kind": "refund", "params": params, "options": options})
-        return K._FakeStripeObj({"id": "re_test_1", "status": "succeeded"})
+        # a Stripe refund object always carries amount, payment_intent and status; the route judges them (R-420-D02)
+        return K._FakeStripeObj({"id": "re_test_1", "status": "succeeded", "amount": params.get("amount"),
+                                 "payment_intent": params.get("payment_intent")})
 
 
 def _stripe(monkeypatch) -> List[Dict[str, Any]]:
@@ -338,7 +340,7 @@ def test_an_ineligible_practice_never_becomes_the_payee(monkeypatch):
     _attest(db, pid, user=VET2, full_name="Dr. Locum", title="Partner")
     assert _payee_of(_invoice(db, VET2))["payee_kind"] == "practice"
     hold = _client(build_admin_router, BILLING_ADMIN, db).post(
-        f"/api/admin/billing/kyc/accounts/practice/{pid}/override", json={"action": "hold", "reason": "Dispute"})
+        f"/api/admin/billing/kyc/accounts/practice/{pid}/override", json={"action": "hold", "reason": "Dispute", "operation_id": "op-test-00001"})
     assert hold.status_code == 200, hold.text
     assert _payee_of(_invoice(db, VET2))["payee_kind"] == "individual"
 
@@ -423,7 +425,7 @@ def test_checkout_pays_the_practice_with_its_own_tier_and_block_rule(monkeypatch
     assert c.status_code == 409 and c.json()["detail"] == "This practice has no Authorized Representative on file."
     _attest(db, pid, user=VET2, full_name="Dr. Locum", title="Partner")
     hold = admin.post(f"/api/admin/billing/kyc/accounts/practice/{pid}/override",
-                      json={"action": "hold", "reason": "Dispute"})
+                      json={"action": "hold", "reason": "Dispute", "operation_id": "op-test-00002"})
     assert hold.status_code == 200, hold.text
     c = owner.post(f"/api/provider-invoices/{later['id']}/checkout")
     assert c.status_code == 409 and "hold" in c.json()["detail"].lower()
@@ -449,7 +451,7 @@ def test_refunds_reverse_from_the_stored_payee(monkeypatch):
 
     # Provider tier: the practitioner who issued it refunds it.
     r = _client(build_provider_router, VET, db).post("/api/service-provider/invoices/pinv-paid/refund",
-                                                     json={"amount_cents": 2500, "reason": "Overcharge"})
+                                                     json={"amount_cents": 2500, "reason": "Overcharge", "operation_id": "op-test-00003"})
     assert r.status_code == 200, r.text
     refund = calls[-1]
     assert refund["kind"] == "refund"
@@ -470,13 +472,13 @@ def test_refunds_reverse_from_the_stored_payee(monkeypatch):
         "stripe_payment_intent_id": "pi_old", "refunded_amount_cents": 0,
     })
     admin = _client(build_admin_router, BILLING_ADMIN, db)
-    r = admin.post("/api/admin/billing/provider-invoices/pinv-paid/refund", json={"reason": "Dispute settled"})
+    r = admin.post("/api/admin/billing/provider-invoices/pinv-paid/refund", json={"reason": "Dispute settled", "operation_id": "op-test-00004"})
     assert r.status_code == 200, r.text
     assert calls[-1]["params"]["amount"] == 7500
     assert calls[-1]["params"]["metadata"]["payee_connect_account_id"] == "acct_prac"
     assert db.provider_billing_actions.rows[-1]["tier"] == "platform"
     assert db.provider_billing_actions.rows[-1]["payee_id"] == pid
-    r = admin.post("/api/admin/billing/provider-invoices/pinv-old/refund", json={"reason": "Dispute settled"})
+    r = admin.post("/api/admin/billing/provider-invoices/pinv-old/refund", json={"reason": "Dispute settled", "operation_id": "op-test-00005"})
     assert r.status_code == 200, r.text
     meta = calls[-1]["params"]["metadata"]
     assert meta["payee_kind"] == "individual" and meta["payee_id"] == "vet-1" and meta["payee_connect_account_id"] == ""
@@ -627,3 +629,12 @@ def test_provider_invoice_page_offers_the_payee_choice_and_shows_billed_by():
     dashboard = (ROOT / "frontend" / "src" / "features" / "dashboards" / "ServiceProviderDashboard.jsx").read_text(
         encoding="utf-8")
     assert 'to="/service-provider/invoices"' in dashboard
+
+
+# P01-E (ADM-005, D-08): the fail-closed audit tier (Assist reads; money,
+# messaging and critical actions) refuses unless the store acknowledges the
+# row. Give it an in-memory acknowledging store; nothing here asserts on it.
+@pytest.fixture(autouse=True)
+def _p01e_audit_store(monkeypatch):
+    from audit_test_support import fake_audit_store
+    fake_audit_store(monkeypatch)

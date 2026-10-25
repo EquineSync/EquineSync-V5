@@ -1,0 +1,81 @@
+{
+  "head": "6b6a0fc216bead9639acc8b66bade2fba58c80df",
+  "working_tree_clean": true,
+  "base": "3d7b235c0ea528a1e3cf48910320d21b735f27ca",
+  "packs": [
+    {
+      "path": "docs/admin_portal/reviews/codex_pr416_approval_6c65ce6_2026-10-15",
+      "file_count": 16,
+      "checksum_count": 15,
+      "expected_checksum_count": 15,
+      "checksum_mismatches": [],
+      "unlisted_files": [],
+      "missing_files": [],
+      "original_unpacked_pack": "/tmp/equinesync-pr416-6c65ce6/pack",
+      "original_pack_inventory_equal": true,
+      "original_pack_byte_differences": [],
+      "review_equal_original_standalone": true,
+      "review_sha256": "1c619ebb8506e0b21a418fa1faf5119fd222a36b29aea647a0743811e0df3340",
+      "original_zip_comparison": "Not opened: delivered ZIP marked dataless; all stored pack members compared byte-for-byte against resident original delivery pack.",
+      "passed": true
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr417_delta_approval_55df7aa_2026-10-15",
+      "file_count": 39,
+      "checksum_count": 38,
+      "expected_checksum_count": 38,
+      "checksum_mismatches": [],
+      "unlisted_files": [],
+      "missing_files": [],
+      "original_unpacked_pack": "/tmp/equinesync-pr417-delta-55df7aa/pack",
+      "original_pack_inventory_equal": true,
+      "original_pack_byte_differences": [],
+      "review_equal_original_standalone": true,
+      "review_sha256": "b546db647aa700cc7d4e320ce66864d5dd376b9cb97e387e0fd5c99cb7df211a",
+      "original_zip_comparison": "Not opened: delivered ZIP marked dataless; all stored pack members compared byte-for-byte against resident original delivery pack.",
+      "passed": true
+    }
+  ],
+  "prior_review_pack_preservation": {
+    "3d7b235": {
+      "previous_file_count": 315,
+      "changed_or_deleted": [],
+      "preserved": true
+    },
+    "55df7aa": {
+      "previous_file_count": 324,
+      "changed_or_deleted": [],
+      "preserved": true
+    }
+  },
+  "guard_delta": {
+    "removed": [
+      "docs/admin_portal/reviews/codex_pr415_approval_8c3d40d_2026-10-15/jest_summary.json"
+    ],
+    "added": [
+      "docs/admin_portal/reviews/codex_pr416_approval_6c65ce6_2026-10-15/pack_guard_review.json"
+    ],
+    "retained_expected_path": true,
+    "all_ast_outside_allowlist_unchanged": true,
+    "removed_path_guard_hits": [],
+    "retained_path_guard_hits": [
+      {
+        "line": 96,
+        "text": "    \"purpose\": \"Archived Jest summary contains existing Stead component/test names; preserving original record bytes requires this exact-file allowlist entry. No wildcard, directory bypass or product allowance added.\""
+      }
+    ],
+    "added_path_guard_hits": [
+      {
+        "line": 157,
+        "text": "        \"text\": \"    \\\"purpose\\\": \\\"Archived Jest summary contains existing Stead component/test names; preserving original record bytes requires this exact-file allowlist entry. No wildcard, directory bypass or product allowance added.\\\"\""
+      },
+      {
+        "line": 219,
+        "text": "        \"text\": \"    \\\"purpose\\\": \\\"Archived Jest summary contains existing Stead component/test names; preserving original record bytes requires this exact-file allowlist entry. No wildcard, directory bypass or product allowance added.\\\"\""
+      }
+    ],
+    "justification": "The new exact file stores prior review evidence quoting the mascot guard terms; it does not authorize new runtime usage. Removed condensed jest summary has no guard-triggering lines.",
+    "passed": true
+  },
+  "verdict": "APPROVED"
+}

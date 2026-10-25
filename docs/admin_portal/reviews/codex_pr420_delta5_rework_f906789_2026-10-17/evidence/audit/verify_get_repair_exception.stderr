@@ -1,0 +1,33 @@
+JWT_SECRET is missing or insecure in development; using an EPHEMERAL secret generated for this process only. Sessions will be invalidated on restart. Set JWT_SECRET in backend/.env for stable dev sessions.
+operation get-repair-false: audit summary not persisted
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr420-f906789/source/backend/core/operations.py", line 307, in set_audit_summary
+    result = await self._db[COLLECTION].update_one(
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/equinesync-pr420-f906789/evidence/audit/verify_get_repair_exception.py", line 17, in dropping
+    raise RuntimeError('synthetic final summary write loss')
+RuntimeError: synthetic final summary write loss
+operation get-repair-false: audit repair not persisted
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr420-f906789/source/backend/routes/admin_billing_actions.py", line 766, in get_operation
+    result = await db[ops.COLLECTION].update_one(
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/equinesync-pr420-f906789/evidence/audit/verify_get_repair_exception.py", line 22, in dropping
+    raise RuntimeError('synthetic GET repair response lost')
+RuntimeError: synthetic GET repair response lost
+operation get-repair-true: audit summary not persisted
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr420-f906789/source/backend/core/operations.py", line 307, in set_audit_summary
+    result = await self._db[COLLECTION].update_one(
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/equinesync-pr420-f906789/evidence/audit/verify_get_repair_exception.py", line 17, in dropping
+    raise RuntimeError('synthetic final summary write loss')
+RuntimeError: synthetic final summary write loss
+operation get-repair-true: audit repair not persisted
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr420-f906789/source/backend/routes/admin_billing_actions.py", line 766, in get_operation
+    result = await db[ops.COLLECTION].update_one(
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/equinesync-pr420-f906789/evidence/audit/verify_get_repair_exception.py", line 22, in dropping
+    raise RuntimeError('synthetic GET repair response lost')
+RuntimeError: synthetic GET repair response lost

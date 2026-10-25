@@ -30,8 +30,13 @@ This module is the rule behind ``routes/admin_portal/assist.py``:
   two names; ``ROLE_LABELS["admin"]`` in core/constants.py says "Barn
   Admin"; the portal calls itself "EquineSync Admin".
 
-Secrets never cross this layer (``SENSITIVE_KEYS`` are stripped from
-every document, recursively) and Stripe-shaped identifiers are redacted.
+Secrets never cross this layer. Every user read here fetches an explicit
+inclusion-only field list (SR-01, FD-2026-09-24-32: secret fields are
+excluded at the query, never post-filtered); the lists are checked at import
+against the shared ``USER_SECRET_FIELDS``. As defence in depth, ``scrub``
+also strips ``SENSITIVE_KEYS``, ``USER_SECRET_FIELDS`` and trusted-device
+``hash`` keys from every document, recursively, and redacts Stripe-shaped
+identifiers.
 """
 from __future__ import annotations
 
@@ -44,6 +49,7 @@ from fastapi import HTTPException
 from core import audit
 from core import horse_ledger_grants as hlg
 from core import leasee_grants as fd08
+from core.helpers import USER_SECRET_FIELDS
 from core.rf4_feature_completion_certification import FEATURE_MODULE_CLASSIFICATIONS
 
 DECISION = "FD-2026-09-09-31"
@@ -70,13 +76,16 @@ SENSITIVE_KEYS = frozenset({
     "stripe_secret_key", "stripe_webhook_secret", "client_secret", "api_key", "mfa_secret", "totp_secret",
     "reset_token", "verification_token", "subscription_id",
 })
+# Defence in depth only: the projections below keep these out of every user
+# read. ``hash`` is the per-device digest inside ``mfa_trusted_devices``.
+SCRUB_KEYS = SENSITIVE_KEYS | USER_SECRET_FIELDS | {"hash"}
 _STRIPE_RE = re.compile(r"\b(?:cus|sub|in|pi|ch|acct|price|prod|seti|pm|cs|evt|txn|tr|po|re)_[A-Za-z0-9]{14,}\b")
 
 
 def scrub(value: Any) -> Any:
     """Strip secret-bearing keys and Stripe-shaped identifiers, recursively."""
     if isinstance(value, dict):
-        return {k: scrub(v) for k, v in value.items() if k not in SENSITIVE_KEYS and k != "_id"}
+        return {k: scrub(v) for k, v in value.items() if k not in SCRUB_KEYS}
     if isinstance(value, list):
         return [scrub(v) for v in value]
     if isinstance(value, str):
@@ -100,8 +109,12 @@ def _is_minor_data(user: Optional[Dict[str, Any]]) -> bool:
 
 async def record_access(db, operator: Dict[str, Any], *, scope: str, target_kind: str, target_id: Optional[str],
                         reason: str, request=None, includes_minor_data: bool = False,
-                        extra: Optional[Dict[str, Any]] = None) -> None:
-    await audit.record(
+                        extra: Optional[Dict[str, Any]] = None, required: bool = False) -> None:
+    """Write the ``admin.assist.read.<scope>`` row. With ``required`` (P01-E, D-08: the
+    customer-data reads) the store must acknowledge the row first, or
+    ``audit.AuditUnavailable`` (503) is raised and the caller returns nothing."""
+    write = audit.record_required if required else audit.record
+    await write(
         action=f"admin.assist.read.{scope}", user=operator, request=request,
         resource_type=target_kind, resource_id=target_id, outcome="success", status_code=200,
         metadata={"reason": reason, "decision": DECISION, "includes_minor_data": includes_minor_data,
@@ -113,6 +126,22 @@ async def record_access(db, operator: Dict[str, Any], *, scope: str, target_kind
 
 USER_SUMMARY_FIELDS = ("id", "email", "full_name", "role", "role_status", "platform_role", "barn_id",
                        "profile_type", "enrollment_path", "created_at")
+
+
+# SR-01: each user read below names its fields. A projection that is None or
+# {} would fetch the whole row, so every one is built here and checked once.
+_FORBIDDEN_USER_FIELDS = (USER_SECRET_FIELDS | SENSITIVE_KEYS) - {"_id"}
+
+
+def _inclusion(fields: Iterable[str]) -> Dict[str, int]:
+    fields = tuple(fields)
+    leaked = _FORBIDDEN_USER_FIELDS.intersection(fields)
+    if leaked or not fields:
+        raise RuntimeError(f"assist projection must list safe fields only: {sorted(leaked)}")
+    return {"_id": 0, **{f: 1 for f in fields}}
+
+
+SUMMARY_PROJECTION = _inclusion(USER_SUMMARY_FIELDS)
 
 
 def _summary(user: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -127,7 +156,7 @@ async def search_accounts(db, q: str) -> List[Dict[str, Any]]:
         return []
     pattern = {"$regex": re.escape(needle), "$options": "i"}
     rows = await db.users.find({"$or": [{"email": pattern}, {"full_name": pattern}, {"id": needle}]},
-                               {"_id": 0}).to_list(SEARCH_LIMIT)
+                               SUMMARY_PROJECTION).to_list(SEARCH_LIMIT)
     return [_summary(r) for r in rows[:SEARCH_LIMIT]]
 
 
@@ -140,8 +169,73 @@ def _account_label(user: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+# The account fields support reads. ``mfa_enabled`` is the boolean only; the
+# MFA material itself stays behind USER_SECRET_FIELDS.
+ACCOUNT_VIEW_FIELDS = USER_SUMMARY_FIELDS + ("account_status", "email_verified", "workspace", "minor_status",
+                                             "mfa_enabled", "last_login_at", "profile")
+ACCOUNT_PROJECTION = _inclusion(ACCOUNT_VIEW_FIELDS)
+
+# Barn and subscription documents carry no user secrets, but support needs a
+# known shape, not whatever a document happens to hold.
+BARN_VIEW_FIELDS = ("id", "name", "facility_type", "disciplines", "address", "timezone", "contact_email",
+                    "contact_phone", "status", "disabled_at", "disabled_reason", "reenabled_at", "created_by",
+                    "created_at", "updated_at", "source", "account_type", "billing_scope", "owner_user_id",
+                    "subscription_status", "subscription_tier_code", "subscription_updated_at", "stripe_customer_id",
+                    "stripe_connect_status", "payout_eligibility", "dunning_restricted", "dunning_stage",
+                    "demo_seed", "created_by_seed")
+BARN_PROJECTION = _inclusion(BARN_VIEW_FIELDS)
+# Includes every field subscription_provider() reads (core/store_subscriptions.py).
+SUBSCRIPTION_VIEW_FIELDS = ("id", "barn_id", "owner_user_id", "plan_tier_code", "plan_id", "status", "billing_cycle",
+                            "amount_cents", "currency", "current_period_start", "current_period_end", "trial_end",
+                            "cancel_at_period_end", "canceled_at", "billing_provider", "purchase_platform", "store",
+                            "store_product_id", "store_environment", "source_conflict", "stripe_customer_id",
+                            "stripe_subscription_id", "stripe_price_id", "apple_original_transaction_id",
+                            "apple_product_id", "dunning_stage", "created_at", "updated_at")
+SUBSCRIPTION_PROJECTION = _inclusion(SUBSCRIPTION_VIEW_FIELDS)
+
+# --- support tickets: who asked -------------------------------------------------------------------
+#
+# ADM-004 / P01-B (APG-00 finding S5, E-07-6). The one live intake path, ``POST /api/support/tickets``
+# (routes/support.py, the pilot support form), stores the requester as ``submitter_user_id``; the admin
+# support roster and detail read that same field. The account view used to join on three names that
+# no writer sets, so a person's tickets never appeared on their account. Older rows may still carry one
+# of the legacy names below; they are read here, never written. When a row carries more than one of
+# these fields the canonical one decides: a ticket belongs to exactly one requester.
+TICKET_REQUESTER_FIELD = "submitter_user_id"
+TICKET_REQUESTER_LEGACY_FIELDS = ("user_id", "created_by_user_id", "requester_user_id")
+TICKET_REQUESTER_FIELDS = (TICKET_REQUESTER_FIELD,) + TICKET_REQUESTER_LEGACY_FIELDS
+TICKET_LIMIT = 200
+
+
+def ticket_requester_id(ticket: Dict[str, Any]) -> Optional[str]:
+    """The user id a ticket belongs to: the canonical field, else the first legacy field that is set."""
+    for field in TICKET_REQUESTER_FIELDS:
+        value = (ticket or {}).get(field)
+        if value:
+            return str(value)
+    return None
+
+
+async def tickets_for_user(db, user_id: str) -> List[Dict[str, Any]]:
+    """Every support ticket this person asked for, each once, whichever intake path wrote it.
+
+    The query matches any requester field. The cursor is scanned and a row kept only if
+    ``ticket_requester_id`` resolves to this person, so a row whose canonical field names someone
+    else is not theirs even if a legacy field says otherwise. The scan stops once TICKET_LIMIT
+    eligible tickets are collected or the cursor is exhausted: rows that belong to someone else
+    never consume the limit (Codex R-413-01)."""
+    out: List[Dict[str, Any]] = []
+    async for row in db.support_tickets.find({"$or": [{f: user_id} for f in TICKET_REQUESTER_FIELDS]},
+                                             {"_id": 0}):
+        if ticket_requester_id(row) == user_id:
+            out.append(row)
+            if len(out) >= TICKET_LIMIT:
+                break
+    return out
+
+
 async def account_view(db, user_id: str) -> Optional[Dict[str, Any]]:
-    user = await db.users.find_one({"id": user_id}, {"_id": 0})
+    user = await db.users.find_one({"id": user_id}, ACCOUNT_PROJECTION)
     if not user:
         return None
     memberships = await db.account_memberships.find({"user_id": user_id}, {"_id": 0}).to_list(100)
@@ -155,16 +249,14 @@ async def account_view(db, user_id: str) -> Optional[Dict[str, Any]]:
     invoices = await db.provider_invoices.find(
         {"$or": [{"provider_user_id": user_id}, {"owner_user_id": user_id}, {"billed_user_id": user_id}]},
         {"_id": 0}).to_list(500)
-    tickets = await db.support_tickets.find(
-        {"$or": [{"user_id": user_id}, {"created_by_user_id": user_id}, {"requester_user_id": user_id}]},
-        {"_id": 0}).to_list(200)
+    tickets = await tickets_for_user(db, user_id)
     removals = await db[hlg.REMOVAL_COLLECTION].find(
         {"$or": [{"target_user_id": user_id}, {"initiated_by_user_id": user_id}, {"owner_user_id": user_id}]},
         {"_id": 0}).to_list(200)
     recent_audit = await db.audit_log.find(
         {"$or": [{"actor_user_id": user_id}, {"resource_id": user_id}]}, {"_id": 0}).sort("ts", -1).to_list(50)
     notifications = await db.notifications.count_documents({"user_id": user_id})
-    barn = await db.barns.find_one({"id": user.get("barn_id")}, {"_id": 0}) if user.get("barn_id") else None
+    barn = await db.barns.find_one({"id": user.get("barn_id")}, BARN_PROJECTION) if user.get("barn_id") else None
     return scrub({
         "decision": DECISION,
         "user": user,
@@ -193,8 +285,9 @@ async def horse_view(db, horse_id: str) -> Optional[Dict[str, Any]]:
     # empty redaction list is exactly that.
     ledger = await hlg.compose_granted_view(db, horse, {"id": None, "category": "equinesync_admin", "redactions": []})
     owner = await hlg.horse_owner_user(db, horse)
-    trainer = await db.users.find_one({"id": horse.get("trainer_id")}, {"_id": 0}) if horse.get("trainer_id") else None
-    barn = await db.barns.find_one({"id": horse.get("barn_id")}, {"_id": 0}) if horse.get("barn_id") else None
+    trainer = (await db.users.find_one({"id": horse.get("trainer_id")}, SUMMARY_PROJECTION)
+               if horse.get("trainer_id") else None)
+    barn = await db.barns.find_one({"id": horse.get("barn_id")}, BARN_PROJECTION) if horse.get("barn_id") else None
     grants = await db[hlg.COLLECTION].find({"horse_id": horse_id}, {"_id": 0}).to_list(500)
     removals = await db[hlg.REMOVAL_COLLECTION].find({"horse_id": horse_id}, {"_id": 0}).to_list(200)
     requests_ = await db.service_requests.find({"horse_id": horse_id}, {"_id": 0}).to_list(200)
@@ -218,17 +311,19 @@ async def horse_view(db, horse_id: str) -> Optional[Dict[str, Any]]:
 # --- any facility ---------------------------------------------------------------------------------
 
 MEMBER_FIELDS = USER_SUMMARY_FIELDS + ("minor_status", "last_login_at")
+MEMBER_PROJECTION = _inclusion(MEMBER_FIELDS)
 
 
 async def facility_view(db, barn_id: str) -> Optional[Dict[str, Any]]:
-    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0})
+    barn = await db.barns.find_one({"id": barn_id}, BARN_PROJECTION)
     if not barn:
         return None
-    members = await db.users.find({"barn_id": barn_id}, {"_id": 0}).to_list(2000)
+    members = await db.users.find({"barn_id": barn_id}, MEMBER_PROJECTION).to_list(2000)
     horses = await db.horses.find({"barn_id": barn_id}, {"_id": 0}).to_list(2000)
     tickets = await db.support_tickets.find({"barn_id": barn_id}, {"_id": 0}).to_list(500)
     open_tickets = [t for t in tickets if (t.get("status") or "") not in ("resolved", "closed")]
-    subscription = await db.subscriptions.find_one({"barn_id": barn_id}, {"_id": 0}) if hasattr(db, "subscriptions") else None
+    subscription = (await db.subscriptions.find_one({"barn_id": barn_id}, SUBSCRIPTION_PROJECTION)
+                    if hasattr(db, "subscriptions") else None)
     # FD-2026-09-11-03: the source that sold the subscription, so support
     # sends a store-bought subscription's cancellation or refund to the store.
     subscription_source = None

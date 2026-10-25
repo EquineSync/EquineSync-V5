@@ -32,7 +32,7 @@ Assist reads are for support work and are open to `super_admin`, `platform_admin
 | Route | Returns |
 | --- | --- |
 | `GET /admin/portal/assist/search?q=` | accounts across every barn matching an email, name, or id (25 at most) |
-| `GET /admin/portal/assist/accounts/{user_id}?reason=` | the whole user row, its facility, memberships, every horse owned or followed (in any barn), the ledger grants held and issued, custodian removals, invoices, support tickets, notification count, recent audit trail |
+| `GET /admin/portal/assist/accounts/{user_id}?reason=` | the account's explicit support fields (identity, role and platform role, role and account status, email verification, workspace and barn, minor status, whether MFA is enabled, last sign-in, `profile`; `ACCOUNT_VIEW_FIELDS` in `core/platform_assist.py`), its facility, memberships, every horse owned or followed (in any barn), the ledger grants held and issued, custodian removals, invoices, support tickets, notification count, recent audit trail |
 | `GET /admin/portal/assist/horses/{horse_id}?reason=` | the whole horse and its full ledger with no redaction (care profile, health, farrier history, visit notes, daily checks, alerts, equipment, providers), owner, trainer, facility, grants, removals, service requests |
 | `GET /admin/portal/assist/facilities/{barn_id}?reason=` | the facility, its Barn Admins and members, horses, subscription posture, open support tickets |
 | `GET /admin/portal/assist/features?days=` | the feature usability report (below) |
@@ -44,7 +44,7 @@ Assist reads are for support work and are open to `super_admin`, `platform_admin
 
 **Nothing mutates.** The assist surface is read-only; account, facility, subscription, and support actions stay on their existing portal surfaces with their existing audit shapes.
 
-**What never crosses.** Secret-bearing keys are stripped from every document, recursively (`password_hash`, tokens, refresh tokens, API keys, webhook secrets, MFA secrets, `subscription_id` per the Admin-4 invariant), and Stripe-shaped identifiers are redacted in every string.
+**What never crosses.** Every user read behind Assist names its fields with an inclusion-only projection, so the authentication secrets in `USER_SECRET_FIELDS` (the password hash, MFA secrets, recovery hashes, trusted devices, session version) are never fetched (SR-01, FD-2026-09-24-32; P01-A, #400). Barn and subscription reads also name their fields. As a second layer, secret-bearing keys are stripped from every returned document, recursively (`password_hash`, tokens, refresh tokens, API keys, webhook secrets, MFA secrets, `USER_SECRET_FIELDS`, trusted-device hashes, `subscription_id` per the Admin-4 invariant), and Stripe-shaped identifiers are redacted in every string. `profile` is returned as a whole: it is not a closed schema, so it is protected only by that recursive strip for *known* secret key names. An unknown sensitive value placed inside `profile` would not be excluded at the query.
 
 ## Feature usability insight
 

@@ -1,0 +1,62 @@
+{
+  "APG_BACKLOG.csv": {
+    "row_count_before": 52,
+    "row_count_after": 52,
+    "membership_unchanged": true,
+    "changes": {
+      "ADM-003": {
+        "status": {
+          "before": "In progress: part 1 (P01-C) COMPLETE, accepted by the Founder 15 Oct 2026 within the reviewed scope and documented local-test limitations (D-19): AdminLogin completes the MFA challenge through the existing verifyMfa, honours a safe internal ?redirect=, preserves the forbidden rule for non-platform accounts, offers no remember-device control and passes remember_device=false when challenged (the unchanged AuthContext.login still forwards a saved device token the server may accept), and holds Start over while a verification is in flight. Codex approved 8c3d40d (#415); merged 353c200 (tree identical). Part 2 (P01-D: mandatory enrolment for platform roles, step-up, remembered-device policy) waits on D-03",
+          "after": "In progress: part 1 (P01-C) COMPLETE, accepted by the Founder 15 Oct 2026 within the reviewed scope and documented local-test limitations (D-19): AdminLogin completes the MFA challenge through the existing verifyMfa, honours a safe internal ?redirect=, preserves the forbidden rule for non-platform accounts, offers no remember-device control and passes remember_device=false when challenged (the unchanged AuthContext.login still forwards a saved device token the server may accept), and holds Start over while a verification is in flight. Codex approved 8c3d40d (#415); merged 353c200 (tree identical). Part 2 (P01-D): D-03 accepted with amendments 15 Oct 2026 (enrolment + proof the session completed MFA; remembered devices never substitute, server-side; 30 min idle / 12 h absolute with refresh not restarting either; 10-min step-up bound to user and session; recovery path protected; privileged endpoints beyond /admin/portal identified); P01-D is third in the accepted build order after P01-E and P01-F. Before D-03 it waited on D-03"
+        }
+      },
+      "ADM-005": {
+        "status": {
+          "before": "Planned",
+          "after": "Decision recorded: D-08 accepted with amendments 15 Oct 2026 (fail closed for Assist customer-data reads and explicitly identified money, messaging and critical actions; fail open only for an explicit routine-read list with a visible degraded indication and failure count; intent persisted before external actions and outcomes linked to a stable action id; a later audit failure is never proof that no charge or email occurred). P01-E is first in the accepted build order; not started"
+        }
+      },
+      "ADM-008": {
+        "status": {
+          "before": "Planned",
+          "after": "Decision recorded: D-06 accepted with amendments 15 Oct 2026 (net recurring value after recurring discounts; trials and cancelled excluded; past-due separate; per-cycle normalisation, half-up per subscription, summed; currencies separate; explicit zero never falls back; catalog fallback by plan and cycle as a separate estimate; missing amount/cycle/currency/discount disclosed as unknown; both surfaces share one contract; D-01c still required before publication). P01-F is second in the accepted build order after P01-E; the \u00a72 fixtures are revised first; not started"
+        }
+      },
+      "ADM-009": {
+        "status": {
+          "before": "In progress (P01-G accepted D-20; follow-up in review): P01-G built 15 Oct 2026; Codex REWORK R-417-01..04 and N-417-01 at 6af0294 applied: a failed KPI, report or subscription-health read is null and named in _unavailable with _coverage, _generated_at and a _data_through that is null when no read succeeded (never the attempt time); partial KPI results not cached; integrations separate configured from observed using the webhook handler's STATUS_OK / REPLAY_STATUSES contract and report its processed_at; webhooks configured from the signing secret; a failed slug listed as unavailable; null counters read unavailable on both surfaces; every KPI and report card states coverage and data-through from its own response; subscription-health shows a null count as unavailable and its coverage in the partial notice only, with no data-through (N-417-D01, recorded limit). Codex approved 55df7aa and the rebased final head 6b6a0fc; merged as bb832a3 (tree identical); Founder accepted 15 Oct 2026 (D-20) within the reviewed scope and documented limitations. Follow-up directed with D-20 and built the same day: the subscription-health card states its own coverage and data-through for complete and partial results, unknown when no read succeeded (PACKET_P01-G_ADM-009.md, Follow-up); in Codex review. Known limit: SCHEDULER_ENABLED is a stated intent (loops consult DISABLE_* flags); Resend and Jobs stay configured_unobserved until a delivery record / heartbeat exists. Out of scope: population exclusion (D-01c), MRR normalisation (ADM-008 / D-06), CSV export, pulse",
+          "after": "Complete within the reviewed scope (D-20 original packet, D-21 follow-up): P01-G built 15 Oct 2026; Codex REWORK R-417-01..04 and N-417-01 at 6af0294 applied: a failed KPI, report or subscription-health read is null and named in _unavailable with _coverage, _generated_at and a _data_through that is null when no read succeeded (never the attempt time); partial KPI results not cached; integrations separate configured from observed using the webhook handler's STATUS_OK / REPLAY_STATUSES contract and report its processed_at; webhooks configured from the signing secret; a failed slug listed as unavailable; null counters read unavailable on both surfaces; every KPI and report card states coverage and data-through from its own response; subscription-health shows a null count as unavailable and its coverage in the partial notice only, with no data-through (N-417-D01, recorded limit). Codex approved 55df7aa and the rebased final head 6b6a0fc; merged as bb832a3 (tree identical); Founder accepted 15 Oct 2026 (D-20) within the reviewed scope and documented limitations. Follow-up directed with D-20 and built the same day: the subscription-health card states its own coverage and data-through for complete and partial results, unknown when no read succeeded (PACKET_P01-G_ADM-009.md, Follow-up); Codex approved 13c874c (#418), merged fe19253 (tree identical), Founder accepted 15 Oct 2026 (D-21). Deferred separately and preserved, not closed by D-21: a Jobs heartbeat and delivery evidence (SCHEDULER_ENABLED is a stated intent, loops consult DISABLE_* flags; Resend and Jobs stay configured_unobserved until a delivery record / heartbeat exists), population exclusion (D-01c), MRR normalisation (ADM-008 / D-06), the CSV export, the pulse route"
+        },
+        "technical_review_status": {
+          "before": "P01-G: APPROVED at 6b6a0fc (Codex final-head, 15 Oct; merged bb832a3, tree identical) after REWORK at 6af0294 and delta approval at 55df7aa; follow-up (subscription-health freshness) PENDING Codex review",
+          "after": "P01-G: APPROVED at 6b6a0fc (Codex final-head, 15 Oct; merged bb832a3, tree identical) after REWORK at 6af0294 and delta approval at 55df7aa; follow-up (subscription-health freshness) APPROVED at 13c874c (Codex, 15 Oct; merged fe19253, tree identical)"
+        },
+        "founder_acceptance_status": {
+          "before": "NOT_RECORDED",
+          "after": "ACCEPTED: original P01-G scope accepted by the Founder 15 Oct 2026 at 6b6a0fc, merged bb832a3, 'within the reviewed scope and documented limitations' (D-20); the subscription-health follow-up accepted 15 Oct 2026 at 13c874c, merged fe19253, 'within the reviewed scope and documented local-test limitations', ADM-009 complete within that scope (D-21). Jobs heartbeat, delivery evidence, population exclusion (D-01c), MRR normalisation (D-06), pulse and CSV deferred separately. Not APG-01 closure, staging verification, resolution of outstanding policy decisions or production authorization"
+        }
+      }
+    }
+  },
+  "APG_GATE_REGISTER.csv": {
+    "row_count_before": 10,
+    "row_count_after": 10,
+    "membership_unchanged": true,
+    "changes": {
+      "APG-01": {
+        "technical_review_status": {
+          "before": "Per packet: P01-A APPROVED (Codex: code fbbed31, staging tooling e21aed4, staging evidence de7124c); P01-I APPROVED (Codex, 97e7f54; merged 4b5af4c, tree identical); P01-B APPROVED (Codex, 9837076; merged aa74b00, tree identical); P01-C APPROVED (Codex, 8c3d40d; merged 353c200, tree identical); P01-G APPROVED (Codex, 6b6a0fc; merged bb832a3, tree identical); gate review not started",
+          "after": "Per packet: P01-A APPROVED (Codex: code fbbed31, staging tooling e21aed4, staging evidence de7124c); P01-I APPROVED (Codex, 97e7f54; merged 4b5af4c, tree identical); P01-B APPROVED (Codex, 9837076; merged aa74b00, tree identical); P01-C APPROVED (Codex, 8c3d40d; merged 353c200, tree identical); P01-G APPROVED (Codex, 6b6a0fc; merged bb832a3, tree identical; follow-up 13c874c, merged fe19253, tree identical); gate review not started"
+        },
+        "founder_acceptance_status": {
+          "before": "NOT_RECORDED for the gate. Packet P01-A (ADM-002 original fix) accepted by the Founder 14 Oct 2026 (D-15); packet P01-I / F-P01A-1 accepted 14 Oct 2026 (D-17) within documented local-test limitations; packet P01-B / ADM-004 accepted 15 Oct 2026 (D-18) within documented local-test limitations; packet P01-C / ADM-003 part 1 accepted 15 Oct 2026 (D-19) within documented local-test limitations; packet P01-G / ADM-009 accepted 15 Oct 2026 (D-20) within the reviewed scope and documented limitations, with the subscription-health freshness follow-up directed under the same packet; ADM-002 and ADM-004 have nothing outstanding; ADM-003 (part 2, P01-D / D-03), ADM-005, ADM-008 and ADM-009 (follow-up) remain before the gate closes",
+          "after": "NOT_RECORDED for the gate. Packet P01-A (ADM-002 original fix) accepted by the Founder 14 Oct 2026 (D-15); packet P01-I / F-P01A-1 accepted 14 Oct 2026 (D-17) within documented local-test limitations; packet P01-B / ADM-004 accepted 15 Oct 2026 (D-18) within documented local-test limitations; packet P01-C / ADM-003 part 1 accepted 15 Oct 2026 (D-19) within documented local-test limitations; packet P01-G / ADM-009 accepted 15 Oct 2026 (D-20) and its subscription-health follow-up accepted 15 Oct 2026 (D-21), ADM-009 complete within the reviewed scope; ADM-002, ADM-004 and ADM-009 have nothing outstanding (a Jobs heartbeat, delivery evidence, population exclusion, MRR normalisation, pulse and CSV are deferred separately); ADM-003 (part 2, P01-D / D-03), ADM-005 and ADM-008 remain before the gate closes"
+        },
+        "evidence_reference": {
+          "before": "docs/admin_portal/evidence/P01-A/ (ADM-002 complete, including the P01-I follow-up) docs/admin_portal/evidence/P01-I/ and docs/admin_portal/evidence/P01-B/ (ADM-004 complete) and docs/admin_portal/evidence/P01-C/ (ADM-003 part 1) and docs/admin_portal/evidence/P01-G/ (ADM-009, in progress); packets in APG-00_FIXTURES.md \u00a73",
+          "after": "docs/admin_portal/evidence/P01-A/ (ADM-002 complete, including the P01-I follow-up) docs/admin_portal/evidence/P01-I/ and docs/admin_portal/evidence/P01-B/ (ADM-004 complete) and docs/admin_portal/evidence/P01-C/ (ADM-003 part 1) and docs/admin_portal/evidence/P01-G/ (ADM-009 complete within the reviewed scope); packets in APG-00_FIXTURES.md \u00a73"
+        }
+      }
+    }
+  }
+}

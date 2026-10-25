@@ -1,0 +1,104 @@
+{
+  "head": "97e7f54819e0b11bcf1eef46f8f2de8630e3518e",
+  "base": "f226afef315aae2880cf2aa38f492222137d8df9",
+  "scope": "Read-only source, packet, tests, and stored evidence review. No test suite rerun by this subagent; parent independently runs the 53 focused tests. No provider/staging/vault calls or repository edits.",
+  "blockers": [],
+  "acceptance_review": [
+    {
+      "cases": "MI-1, MI-2, MI-3, MI-4c",
+      "result": "adequate",
+      "path": "backend/tests/test_assist_horse_minor_owner_p01i.py",
+      "lines": [
+        90,
+        118
+      ],
+      "evidence": "Real admin router response is required 200; one admin.assist.read.horse audit call is captured; response and audit flags are independently asserted for minor_13_to_17, under_13 and adult; target/reason and owner summary are also pinned."
+    },
+    {
+      "cases": "MI-4a, MI-4b and policy",
+      "result": "adequate",
+      "path": "backend/tests/test_assist_horse_minor_owner_p01i.py",
+      "lines": [
+        125,
+        153
+      ],
+      "evidence": "Explicit unknown, absent, null, empty and blank statuses assert both response/audit flags. Independent classifier table preserves current normalization and missing-owner behavior; no classifier code changed."
+    },
+    {
+      "cases": "Projection fake fidelity",
+      "result": "adequate",
+      "path": "backend/tests/test_assist_query_projection_p01a.py",
+      "lines": [
+        88,
+        119
+      ],
+      "evidence": "_Rec logs and applies inclusion projections to returned user rows. New fixture wraps users/barns/subscriptions (new test lines 75-79), so omitted minor_status cannot leak from the full fixture row into classification."
+    },
+    {
+      "cases": "MI-5",
+      "result": "adequate",
+      "path": "backend/tests/test_assist_horse_minor_owner_p01i.py",
+      "lines": [
+        160,
+        179
+      ],
+      "evidence": "Nonempty exact owner projection, inclusion-only values and forbidden-field exclusion are checked; only minor_status extends expected keys. SENTINEL absence is checked in response, captured audit, logs and direct helper return."
+    },
+    {
+      "cases": "MI-6",
+      "result": "adequate",
+      "path": "backend/tests/test_assist_horse_minor_owner_p01i.py",
+      "lines": [
+        200,
+        253
+      ],
+      "evidence": "Uses real Motor collection in unique temporary database, inserts synthetic minor/adult owners, records commands, requires nonempty owner find matches and exact projections, asserts true minor and false adult controls, inspects direct projected owner and secret absence, and drops test DB in finally."
+    },
+    {
+      "cases": "P01-A projection pins preserved",
+      "result": "adequate",
+      "path": "backend/tests/test_assist_query_projection_p01a.py",
+      "lines": [
+        51,
+        54,
+        197,
+        203,
+        337,
+        344
+      ],
+      "evidence": "Only minor_status added to shared expected OWNER_LOOKUP_PROJECTION. Query and real-server projection assertions and all secret checks remain."
+    },
+    {
+      "cases": "Other shared-helper caller",
+      "result": "adequate for one-field change",
+      "path": "backend/tests/test_assist_horse_minor_owner_p01i.py",
+      "lines": [
+        186,
+        193
+      ],
+      "evidence": "Checks account-standing result invariant across minor/adult/absent status. Source request_removal passes helper result only to owner_account_standing, which reads role, barn_id and id; existing test_horse_ledger_grants.py custodian-removal routes (315 onward) cover request behavior."
+    }
+  ],
+  "source_limits": [
+    "Audit tests capture kwargs sent to core.audit.record; they do not establish audit persistence. Build record MI-2 explicitly describes captured kwargs.",
+    "Real-Mongo tests verify core helper/view projections and flags; router/audit classification is covered separately using projection-respecting fakes. This matches packet MI-6 scope.",
+    "New other-caller invariance test covers one fixture directly; broader removal behavior is covered by existing route regression tests and source confirms minor_status is not consumed there.",
+    "Build-record 244-pass broader suite and nine-failure mutation check are builder-reported; this subagent did not reproduce them. Parent independently reruns focused suite.",
+    "No staging run or Founder acceptance is claimed in the build record; APG-01 remains open."
+  ],
+  "stored_capture_consistency": {
+    "captured_at": "2026-10-15T01:03:13+00:00",
+    "mongodb_server_version": "8.0.26",
+    "owner_find_count": 3,
+    "owner_find_projections_exact": true,
+    "users_find_count": 5,
+    "minor_flag": true,
+    "adult_flag": false,
+    "sentinel_present": false,
+    "raw_owner_fields_exact": true,
+    "owner_summary_omits_minor_status": true,
+    "sha256": "7679f58cf24515d4a70f6597e14639df3123787aef6841b96df620163a4a8718",
+    "time_note": "2026-10-15 01:03 UTC is 14 Oct evening in America/Chicago; no material conflict with dated 14 Oct local build record."
+  },
+  "verdict": "No material test-adequacy or packet-scope blocker found. Defined cases are meaningfully asserted; final disposition depends on parent independent execution and full PR review."
+}

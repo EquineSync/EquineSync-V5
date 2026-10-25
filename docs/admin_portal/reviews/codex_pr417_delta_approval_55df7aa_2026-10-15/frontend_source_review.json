@@ -1,0 +1,65 @@
+{
+  "head": "55df7aaae07fbadb73a48d8cccdeb724f1c26cf9",
+  "delta_base": "6af0294",
+  "review_type": "read-only source and regression-test review; parent independently executes suites and browser",
+  "blocking_findings": [],
+  "resolved": [
+    {
+      "id": "R-417-02",
+      "evidence": [
+        "frontend/src/pages/admin/AdminIntegrations.jsx:53-59,133-142",
+        "frontend/src/pages/admin/AdminIntegrationDrawer.jsx:20-26,123-138"
+      ],
+      "result": "Backend null counters now explicitly render unavailable and carry data-unavailable; genuine numeric zero survives on both surfaces. List covers stale and pending email counts; drawer additionally covers retry count."
+    },
+    {
+      "id": "R-417-04",
+      "evidence": [
+        "frontend/src/pages/admin/AdminKpiCards.jsx:26-32,174-176",
+        "frontend/src/pages/admin/AdminReports.jsx:64-80,267,284,305"
+      ],
+      "result": "KPI footer always renders coverage and response data-through. Each report card renders its own response metadata independent of partial status; missing timestamp reads unknown (no valid observation). No client clock is introduced."
+    },
+    {
+      "id": "N-417-01 UI",
+      "evidence": [
+        "frontend/src/pages/admin/AdminSubscriptionHealth.jsx:34-35,75-82"
+      ],
+      "result": "Null/undefined values on all existing subscription-health pills render unavailable; partial notice lists failed names and coverage. Genuine zero remains numeric zero."
+    }
+  ],
+  "nonblocking_notes": [
+    {
+      "topic": "Subscription-health freshness",
+      "evidence": "frontend/src/pages/admin/AdminSubscriptionHealth.jsx:73-120",
+      "note": "This expanded surface receives _data_through but does not display it, and complete coverage is not displayed. The revised packet explicitly promises null rendering plus a partial notice here, while R-417-04 originally targeted reports and KPI. Retain as a residual limitation if reporting overall ADM-009 acceptance; not an introduced failure or reopening of the original four corrections."
+    },
+    {
+      "topic": "Undefined counter wording",
+      "evidence": [
+        "frontend/src/pages/admin/AdminIntegrations.jsx:133,139",
+        "frontend/src/pages/admin/AdminIntegrationDrawer.jsx:123,129,135"
+      ],
+      "note": "Outer field-existence guards intentionally omit absent counter fields; Count handles undefined only if invoked. Actual failed-read contract uses null, which is fixed. The builder wording should not be read as proof absent fields display unavailable."
+    },
+    {
+      "topic": "Test title overstatement",
+      "evidence": "frontend/src/pages/admin/AdminIntegrationDrawer.counts.test.jsx:8-20",
+      "note": "First test title mentions genuine zero but only tests null stale/retry. The second test tests pending email null and zero; shared Count branch and list zero checks provide supporting coverage. No blocker."
+    }
+  ],
+  "test_source_review": {
+    "new_or_changed_frontend_cases": 11,
+    "checks": [
+      "null counts versus numeric zero",
+      "all-failed KPI metadata unknown",
+      "full KPI coverage",
+      "distinct per-card report timestamps",
+      "complete and partial report metadata",
+      "all-failed report unknown metadata",
+      "subscription-health failure names and null values"
+    ],
+    "execution": "not run by this subagent; parent owns suite/build/browser execution to avoid duplication"
+  },
+  "repo_changes": "none"
+}
