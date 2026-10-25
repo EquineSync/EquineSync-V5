@@ -674,8 +674,6 @@ def register_lifecycle(app, *, send_nudges):
                 try:
                     from routes.recurring_charges import run_daily_recurring_automation
                     result = await run_daily_recurring_automation(db)
-                    from core.trainer_invoice_operations import run_scheduled as run_trainer_invoice_schedules
-                    await run_trainer_invoice_schedules(db)
                     logger.info("Barn monthly invoice automation pass: %s", result)
                 except Exception:
                     logger.exception("Barn monthly invoice automation loop failed")
@@ -683,6 +681,21 @@ def register_lifecycle(app, *, send_nudges):
 
         if os.environ.get("DISABLE_BARN_RECURRING_AUTOMATION", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_barn_recurring_automation_loop())
+
+        # Trainer schedules retain their separate, default-off domain opt-in.
+        async def _trainer_invoice_automation_loop():
+            await asyncio.sleep(35 * 60)
+            while True:
+                try:
+                    from core.trainer_invoice_operations import run_scheduled as run_trainer_invoice_schedules
+                    result = await run_trainer_invoice_schedules(db)
+                    logger.info("Trainer invoice automation pass: %s", result)
+                except Exception:
+                    logger.exception("Trainer invoice automation loop failed")
+                await asyncio.sleep(24 * 3600)
+
+        if os.environ.get("ENABLE_TRAINER_INVOICE_AUTOMATION", "false").lower() in ("1", "true", "yes"):
+            asyncio.create_task(_trainer_invoice_automation_loop())
 
         # ---------- Phase 15.D — Subscription email dispatcher ----------
         # Consumes `subscriptions.pending_emails` (populated by 15.B webhook

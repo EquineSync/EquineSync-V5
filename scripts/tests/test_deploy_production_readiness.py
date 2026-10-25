@@ -1,0 +1,264 @@
+"""Finite production-workflow tests with non-forwarding command fixtures.
+
+Runs the workflow's actual shell bodies in bash. PATH contains only local
+fixtures for curl/date/jq/seq/sleep; none invokes real commands or networking.
+All credentials, URLs, responses, timestamps and deploy identities are synthetic.
+No application import, GitHub dispatch or hosting operation is performed.
+"""
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW = ROOT / ".github/workflows/deploy.yml"
+START = "2026-10-24T00:00:00Z"
+NEW = "2026-10-24T00:00:01Z"
+TRIGGER = "Trigger Render production deploy"
+WAIT = "Wait for Render production deploy"
+HEALTH = "Verify production health"
+
+
+def production_steps():
+    text = WORKFLOW.read_text()
+    production = text.split("\n  production:\n", 1)[1]
+    matches = list(re.finditer(r"^      - name: (.+)$", production, re.MULTILINE))
+    steps = {}
+    for i, match in enumerate(matches):
+        stop = matches[i + 1].start() if i + 1 < len(matches) else len(production)
+        block = production[match.end():stop]
+        body = block.split("        run: |\n", 1)[1]
+        lines = body.splitlines()
+        if any(line.strip() and not line.startswith("          ") for line in lines):
+            raise AssertionError("Unexpected workflow indentation")
+        steps[match.group(1)] = (block, "\n".join(line[10:] for line in lines) + "\n")
+    return steps
+
+
+# The same inert executable is installed under each command name. It never
+# delegates to another executable. Unknown commands/expressions fail closed.
+STUB = r'''
+import datetime
+import json
+import os
+from pathlib import Path
+import sys
+
+root = Path(os.environ["FIXTURE_ROOT"])
+config = json.loads((root / "config.json").read_text())
+command = Path(sys.argv[0]).name
+args = sys.argv[1:]
+with (root / "calls.jsonl").open("a") as stream:
+    stream.write(json.dumps({"command": command, "args": args}) + "\n")
+
+if command == "sleep":
+    assert args in (["10"], ["15"])
+elif command == "seq":
+    assert args in (["1", "18"], ["1", "40"])
+    print("\n".join(str(i) for i in range(1, int(args[1]) + 1)))
+elif command == "date":
+    if args == ["-u", "+%Y-%m-%dT%H:%M:%SZ"]:
+        print("2026-10-24T00:00:00Z")
+    elif len(args) == 4 and args[:2] == ["-u", "-d"] and args[3] == "+%s":
+        try:
+            print(int(datetime.datetime.fromisoformat(args[2].replace("Z", "+00:00")).timestamp()))
+        except ValueError:
+            sys.exit(1)
+    else:
+        sys.exit(98)
+elif command == "jq":
+    try:
+        value = json.loads(sys.stdin.read())
+    except ValueError:
+        sys.exit(1)
+    expression = args[-1]
+    if args == ["."]:
+        print(json.dumps(value))
+    elif expression == ".id // .deploy.id // empty":
+        print(value.get("id") or value.get("deploy", {}).get("id") or "")
+    elif expression == ".status // .deploy.status // empty":
+        print(value.get("status") or value.get("deploy", {}).get("status") or "")
+    elif expression == ".started_at // empty":
+        print(value.get("started_at") or "")
+    else:
+        sys.exit(98)
+elif command == "curl":
+    if "--request" in args:
+        method = args[args.index("--request") + 1]
+        if method == "POST":
+            result = config.get("post", {"body": {"id": "dep-synthetic"}, "exit": 0})
+        elif method == "GET":
+            result = config.get("poll", {"body": {"status": "live"}, "exit": 0})
+        else:
+            sys.exit(98)
+        body = result.get("body", "")
+        sys.stdout.write(body if isinstance(body, str) else json.dumps(body))
+        sys.exit(result.get("exit", 0))
+    else:
+        result = config.get("health", {"body": {"started_at": "2026-10-24T00:00:01Z"}, "code": "200"})
+        if result.get("exit", 0):
+            sys.exit(result["exit"])
+        body = result["body"]
+        sys.stdout.write((body if isinstance(body, str) else json.dumps(body)) + "\n" + result["code"])
+else:
+    sys.exit(98)
+'''
+
+
+class WorkflowFixture:
+    def __init__(self, root, response=None, overrides=None):
+        self.root = root
+        self.bin = root / "bin"
+        self.bin.mkdir()
+        (root / "config.json").write_text(json.dumps(response or {}))
+        (root / "calls.jsonl").write_text("")
+        self.output = root / "github-output"
+        self.output.write_text("")
+        for name in ("curl", "date", "jq", "seq", "sleep"):
+            script = self.bin / name
+            script.write_text("#!" + sys.executable + " -I\n" + STUB)
+            script.chmod(0o700)
+        # Deliberately do not inherit credentials, shell hooks or the user's PATH.
+        self.env = {
+            "PATH": str(self.bin), "LC_ALL": "C", "FIXTURE_ROOT": str(root),
+            "RENDER_SERVICE_ID": "srv-synthetic", "RENDER_API_KEY": "synthetic-not-a-key",
+            "HEALTH_URL": "https://readiness.invalid/api/health/ready",
+            "GITHUB_REF": "refs/heads/release/production", "GITHUB_SHA": "a" * 40,
+            "GITHUB_OUTPUT": str(self.output),
+        }
+        for key, value in (overrides or {}).items():
+            if value is None:
+                self.env.pop(key, None)
+            else:
+                self.env[key] = value
+
+    def run(self, name):
+        body = production_steps()[name][1]
+        body = body.replace("${{ steps.deploy.outputs.deploy_id }}", "dep-synthetic")
+        body = body.replace("${{ steps.deploy.outputs.deploy_started_at }}", START)
+        if "${{" in body:
+            raise AssertionError("Unexpected workflow expression")
+        return subprocess.run(["/bin/bash", "--noprofile", "--norc", "-c", body],
+                              cwd=self.root, env=self.env, text=True,
+                              capture_output=True, timeout=15)
+
+    def calls(self, command=None):
+        records = [json.loads(line) for line in (self.root / "calls.jsonl").read_text().splitlines()]
+        return [r for r in records if command is None or r["command"] == command]
+
+
+class ProductionReadinessTests(unittest.TestCase):
+    def fixture(self, **kwargs):
+        temporary = tempfile.TemporaryDirectory(prefix="equinesync-workflow-fixture-")
+        self.addCleanup(temporary.cleanup)
+        return WorkflowFixture(Path(temporary.name), **kwargs)
+
+    def test_missing_health_target_stops_before_dispatch(self):
+        for value in (None, ""):
+            with self.subTest(value=value):
+                f = self.fixture(overrides={"HEALTH_URL": value})
+                result = f.run(TRIGGER)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(f.calls(), [])
+                self.assertEqual(f.output.read_text(), "")
+
+    def test_whitespace_health_target_stops_before_dispatch(self):
+        for value in (" ", "\t\n "):
+            with self.subTest(value=value):
+                f = self.fixture(overrides={"HEALTH_URL": value})
+                result = f.run(TRIGGER)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("PRODUCTION_HEALTH_URL variable is required", result.stderr)
+                self.assertEqual(f.calls(), [])
+
+    def test_exact_commit_and_returned_deploy_identity_preserved(self):
+        f = self.fixture()
+        result = f.run(TRIGGER)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = f.calls("curl")
+        self.assertEqual(len(calls), 1)
+        args = calls[0]["args"]
+        self.assertEqual(args[args.index("--request") + 1], "POST")
+        self.assertEqual(json.loads(args[args.index("--data") + 1]),
+                         {"commitId": "a" * 40, "clearCache": "do_not_clear"})
+        self.assertEqual(f.output.read_text(), "deploy_started_at=" + START + "\ndeploy_id=dep-synthetic\n")
+
+    def test_wrong_branch_stops_before_dispatch(self):
+        f = self.fixture(overrides={"GITHUB_REF": "refs/heads/main"})
+        result = f.run("Enforce production branch")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(f.calls(), [])
+
+    def test_old_or_equal_instance_does_not_pass(self):
+        for stamp in ("2026-10-23T23:59:59Z", START):
+            with self.subTest(stamp=stamp):
+                f = self.fixture(response={"health": {"body": {"started_at": stamp}, "code": "200"}})
+                result = f.run(HEALTH)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(len(f.calls("curl")), 18)
+
+    def test_new_instance_failed_readiness_stops_immediately(self):
+        f = self.fixture(response={"health": {"body": {"started_at": NEW,
+            "index_blocks_failed": ["synthetic-index"]}, "code": "503"}})
+        result = f.run(HEALTH)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("HTTP 503", result.stderr)
+        self.assertIn("synthetic-index", result.stderr)
+        self.assertEqual(len(f.calls("curl")), 1)
+
+    def test_new_ready_instance_passes_workflow_gate(self):
+        f = self.fixture()
+        result = f.run(HEALTH)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(f.calls("curl")), 1)
+
+    def test_unusable_readiness_never_passes(self):
+        cases = [{"body": {}, "code": "200"},
+                 {"body": {"started_at": "invalid"}, "code": "200"},
+                 {"body": "not json", "code": "200"},
+                 {"body": "", "code": "000", "exit": 7}]
+        for health in cases:
+            with self.subTest(health=health):
+                f = self.fixture(response={"health": health})
+                result = f.run(HEALTH)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(len(f.calls("curl")), 18)
+
+    def test_lost_dispatch_acknowledgment_has_no_automatic_retry(self):
+        f = self.fixture(response={"post": {"body": "", "exit": 28}})
+        result = f.run(TRIGGER)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(f.calls("curl")), 1)
+        self.assertNotIn("deploy_id=", f.output.read_text())
+
+    def test_failed_canceled_or_unresolved_deploy_is_not_redispatched(self):
+        for status in ("build_failed", "canceled", "build_in_progress"):
+            with self.subTest(status=status):
+                f = self.fixture(response={"poll": {"body": {"status": status}}})
+                result = f.run(WAIT)
+                self.assertNotEqual(result.returncode, 0)
+                calls = f.calls("curl")
+                self.assertEqual(len(calls), 40 if status == "build_in_progress" else 1)
+                for call in calls:
+                    args = call["args"]
+                    self.assertEqual(args[args.index("--request") + 1], "GET")
+                    self.assertTrue(args[args.index("--url") + 1].endswith("/dep-synthetic"))
+
+    def test_health_step_is_required_and_guard_precedes_dispatch(self):
+        steps = production_steps()
+        metadata = steps[HEALTH][0].split("        run: |", 1)[0]
+        self.assertNotIn("        if:", metadata)
+        trigger = steps[TRIGGER][1]
+        self.assertLess(trigger.index("PRODUCTION_HEALTH_URL variable is required"),
+                        trigger.index("deploy_started_at="))
+        self.assertLess(trigger.index("deploy_started_at="), trigger.index("--request POST"))
+        gate_d = WORKFLOW.read_text().split("\n  production:\n", 1)[0]
+        self.assertNotIn("PRODUCTION_HEALTH_URL variable is required", gate_d)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
