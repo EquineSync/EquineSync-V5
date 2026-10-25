@@ -120,7 +120,8 @@ def _base(user, horse, kind: str, status: str, note: Optional[str]) -> Dict[str,
 
 # ---- starting a move -------------------------------------------------------
 
-async def start_facility_move(db, user, *, horse_id: str, destination_barn_id: str, note: Optional[str]) -> Dict[str, Any]:
+async def start_facility_move(db, user, *, horse_id: str, destination_barn_id: str, note: Optional[str],
+                              transfer_id: Optional[str] = None) -> Dict[str, Any]:
     horse = await _horse(db, horse_id)
     owner = is_owner_of(user, horse)
     if not owner and not _is_source_lead(user, horse):
@@ -138,6 +139,9 @@ async def start_facility_move(db, user, *, horse_id: str, destination_barn_id: s
     row = {**_base(user, horse, KIND_FACILITY, status, note),
            "destination_barn_id": destination_barn_id, "destination_barn_name": barn.get("name"),
            "owner_approved": bool(owner) or not owner_account}
+    if transfer_id:
+        # The physical stage of an ownership transfer (horse_transfer_continuity).
+        row["transfer_id"] = transfer_id
     await te.reserve_creation(db, 'horse_open_move_claims', horse_id, row['id'], COLLECTION, {'completed','declined','cancelled'})
     if te.CURRENT.get():await te.update_one(db, 'horses', {'id':horse_id}, {'$set': {'last_move_request_id':row['id']}})
     await db[COLLECTION].insert_one(te.proven_row(dict(row), {"id":row["id"],"status":row["status"]}))
@@ -230,6 +234,9 @@ async def _save(db, row: Dict[str, Any], user, action: str, fields: Dict[str, An
     await te.update_one(db, COLLECTION, {"id": row["id"]}, te.proven_update({"$set": {**fields, "updated_at": now, "history": history}, "$unset": {"editor_effect_request_id": ""}}, {"id":row["id"],"status":fields.get("status",row.get("status"))}))
     saved=await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
     await te.record_proof(db,user,{"id":row["id"],"status":saved["status"]})
+    if saved.get("transfer_id") and saved["status"] in ("completed", "declined", "cancelled"):
+        from core import horse_transfer_continuity
+        await horse_transfer_continuity.on_move_finished(db, saved)
     return saved
 
 

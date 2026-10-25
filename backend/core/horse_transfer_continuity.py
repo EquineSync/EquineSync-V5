@@ -1,0 +1,393 @@
+"""Ownership transfer as staged continuity (FF-07-R005, R010, R011).
+
+Accepting a transfer changes who owns the horse. It does not move the horse,
+end its care at the barn it is in, or close the case. Five stages are recorded
+on the transfer request, against the same Horse ID:
+
+* **proposal**: the transfer was started (the request's creation fields);
+* **acceptance**: the new owner accepted. Ownership changes in one
+  transaction with the archive snapshot, and only if the horse and request
+  still match what the new owner reviewed;
+* **physical_movement**: not applicable when the horse stays at its barn.
+  Otherwise pending until a facility move (FD-2026-10-05-49) linked to the
+  transfer completes. The move copies health history and moves equipment;
+  this module never does;
+* **responsibility_access**: who owned the horse before and after, and
+  whether the new owner can reach the barn the horse is still at;
+* **reconciliation**: the new owner, or the management of the barn the horse
+  is at, confirms each critical care item (active medication, open injury,
+  stall rest) captured at acceptance. Not required when the horse stays and
+  has none.
+
+The case stays ``held`` until the horse has moved (or did not need to) and
+reconciliation is recorded. Repeating an action with the same ``request_id``
+returns the recorded result instead of applying it twice.
+
+Only used when ``HLC_FEATURES`` names ``staged_transfers``; otherwise the
+original single-step acceptance in routes/horse_transfers.py runs.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import re
+from datetime import datetime, timezone
+from typing import Any, Dict, Iterable, List, Optional
+
+from fastapi import HTTPException
+from pymongo.read_concern import ReadConcern
+from pymongo.write_concern import WriteConcern
+
+from core import barn_scope
+from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS, is_owner_of
+
+log = logging.getLogger(__name__)
+
+REQUESTS = "horse_transfer_requests"
+ARCHIVES = "horse_transfer_archives"
+SCHEMA = 1
+HELD, COMPLETED = "held", "completed"
+# Every field acceptance reads from the horse must be unchanged when it writes.
+_HORSE_GUARD = ("barn_id",) + OWNER_FIELDS + OWNER_LIST_FIELDS
+_REQUEST_ID = re.compile(r"^[A-Za-z0-9_-]{6,128}$")
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _name(person: Optional[Dict[str, Any]]) -> Optional[str]:
+    return (person or {}).get("full_name") or (person or {}).get("email")
+
+
+def request_id_of(value: Optional[str]) -> str:
+    if not isinstance(value, str) or not _REQUEST_ID.fullmatch(value):
+        raise HTTPException(422, "A request_id of 6 to 128 letters, digits, '-' or '_' is required.")
+    return value
+
+
+def owner_ids(horse: Dict[str, Any]) -> List[str]:
+    out: List[str] = []
+    values: List[Any] = [horse.get(f) for f in OWNER_FIELDS]
+    for f in OWNER_LIST_FIELDS:
+        values += list(horse.get(f) or [])
+    for value in values:
+        if value and value not in out:
+            out.append(value)
+    return out
+
+
+def _cross_barn(transfer: Dict[str, Any]) -> bool:
+    destination = transfer.get("destination_barn_id")
+    return bool(destination and destination != transfer.get("source_barn_id"))
+
+
+def _today() -> str:
+    return datetime.now(timezone.utc).date().isoformat()
+
+
+async def critical_items(db, horse: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Care that must not be dropped when the horse changes hands."""
+    hid, barn = horse["id"], horse.get("barn_id")
+    today = _today()
+    items: List[Dict[str, Any]] = []
+    meds = await db.medications.find({"horse_id": hid, "barn_id": barn},
+                                     {"_id": 0, "id": 1, "name": 1, "dosage": 1, "end_date": 1}).to_list(200)
+    for med in meds:
+        end = str(med.get("end_date") or "")[:10]
+        if med.get("id") and not (end and end < today):
+            label = " ".join(str(v) for v in (med.get("name"), med.get("dosage")) if v) or "Medication"
+            items.append({"id": f"medication:{med['id']}", "kind": "medication", "label": label})
+    injuries = await db.injuries.find({"horse_id": hid, "barn_id": barn, "status": {"$ne": "resolved"}},
+                                      {"_id": 0, "id": 1, "title": 1}).to_list(100)
+    items += [{"id": f"injury:{row['id']}", "kind": "injury", "label": row.get("title") or "Open injury"}
+              for row in injuries if row.get("id")]
+    rests = await db.stall_rest_orders.find({"horse_id": hid, "ended_at": None},
+                                            {"_id": 0, "id": 1, "reason": 1}).to_list(20)
+    items += [{"id": f"stall_rest:{row['id']}", "kind": "stall_rest",
+               "label": "Stall rest" + (f": {row['reason']}" if row.get("reason") else "")}
+              for row in rests if row.get("id")]
+    return sorted(items, key=lambda item: item["id"])
+
+
+def review_version(transfer: Dict[str, Any], horse: Dict[str, Any], items: Iterable[Dict[str, Any]]) -> str:
+    """What the new owner reviewed: the request, the horse's barn and owners,
+    and the critical items. Any change means a fresh review."""
+    basis = {
+        "transfer": {k: transfer.get(k) for k in ("id", "status", "updated_at", "from_owner_user_id",
+                                                  "to_owner_user_id", "source_barn_id", "destination_barn_id")},
+        "horse": {k: horse.get(k) for k in _HORSE_GUARD},
+        "items": [item["id"] for item in items],
+    }
+    return hashlib.sha256(json.dumps(basis, sort_keys=True, default=str).encode()).hexdigest()
+
+
+async def preview(db, user, transfer: Dict[str, Any], horse: Dict[str, Any]) -> Dict[str, Any]:
+    items = await critical_items(db, horse)
+    cross = _cross_barn(transfer)
+    return {
+        "review_version": review_version(transfer, horse, items),
+        "ownership": {"from_owner_user_id": transfer.get("from_owner_user_id"),
+                      "to_owner_user_id": transfer.get("to_owner_user_id")},
+        "horse_stays_at_barn_id": horse.get("barn_id"),
+        "physical_movement_required": cross,
+        "destination_barn_id": transfer.get("destination_barn_id"),
+        "critical_items": _items_for(user, transfer, items),
+        "reconciliation_required": cross or bool(items),
+        "successor_access": "membership_at_current_barn" if cross else "same_barn",
+    }
+
+
+def _horse_guard(horse: Dict[str, Any]) -> Dict[str, Any]:
+    query: Dict[str, Any] = {"id": horse["id"]}
+    for field in _HORSE_GUARD:
+        query[field] = horse[field] if field in horse else {"$exists": False}
+    return query
+
+
+async def _in_transaction(db, apply):
+    async with await db.client.start_session() as session:
+        return await session.with_transaction(
+            apply, read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"),
+            max_commit_time_ms=10000)
+
+
+def _changed(message: str) -> HTTPException:
+    return HTTPException(409, {"code": "transfer_review_changed", "message": message})
+
+
+async def accept(db, user, transfer: Dict[str, Any], horse: Dict[str, Any], *, request_id: str,
+                 reviewed_version: Optional[str], reason: Optional[str], snapshot: Dict[str, Any],
+                 policy_version: str) -> Dict[str, Any]:
+    """Record acceptance and the ownership change; leave the horse where it is.
+
+    The caller has checked the request is ready for this user to accept.
+    """
+    if transfer.get("from_owner_user_id") not in owner_ids(horse):
+        raise _changed("The horse's ownership changed after this transfer was proposed.")
+    if horse.get("barn_id") != transfer.get("source_barn_id"):
+        raise _changed("The horse is no longer at the barn this transfer was proposed from.")
+    items = await critical_items(db, horse)
+    if reviewed_version != review_version(transfer, horse, items):
+        raise _changed("Something changed since you reviewed this transfer. Review it again before accepting.")
+
+    tid, uid, now = transfer["id"], user["id"], _now()
+    cross = _cross_barn(transfer)
+    previous = owner_ids(horse)
+    archive_id = f"hta_{tid}"
+    reconciliation = {"state": "open" if (cross or items) else "not_required"}
+    continuity = {
+        "schema": SCHEMA, "version": 1,
+        "state": HELD if reconciliation["state"] == "open" else COMPLETED,
+        "critical_items": items,
+        "stages": {
+            "proposal": {"state": "recorded", "at": transfer.get("created_at"),
+                         "by_user_id": transfer.get("created_by_user_id")},
+            "acceptance": {"state": "recorded", "at": now, "by_user_id": uid, "by_name": _name(user),
+                           "request_id": request_id, "reason_provided": bool(reason)},
+            "physical_movement": {"state": "pending" if cross else "not_applicable",
+                                  "from_barn_id": transfer.get("source_barn_id"),
+                                  "to_barn_id": transfer.get("destination_barn_id") if cross else None,
+                                  "move_id": None},
+            "responsibility_access": {"state": "recorded", "at": now, "previous_owner_ids": previous,
+                                      "new_owner_id": uid,
+                                      "successor_access": "pending" if cross else "same_barn"},
+            "reconciliation": reconciliation,
+        },
+    }
+    if continuity["state"] == COMPLETED:
+        continuity["completed_at"] = now
+    ownership = {"owner_id": uid, "primary_owner_id": uid, "owner_user_id": uid,
+                 "secondary_owner_ids": [], "owner_user_ids": [uid],
+                 "ownership_transfer_last_id": tid, "ownership_transfer_last_at": now}
+
+    async def apply(session):
+        claimed = await db[REQUESTS].update_one(
+            {"id": tid, "to_owner_user_id": uid, "status": transfer.get("status"),
+             "updated_at": transfer.get("updated_at"), "continuity": {"$exists": False}},
+            {"$set": {"status": "accepted", "accepted_at": now, "updated_at": now,
+                      "acceptance_reason_provided": bool(reason), "archive_id": archive_id,
+                      "continuity": continuity}},
+            session=session)
+        if claimed.matched_count != 1:
+            raise _changed("This transfer changed while you were accepting it. Review it again.")
+        await db[ARCHIVES].insert_one({"_id": archive_id, "id": archive_id, "transfer_id": tid,
+                                       "horse_id": horse["id"], "policy_version": policy_version,
+                                       "created_at": now, "snapshot": snapshot}, session=session)
+        moved = await db.horses.update_one(_horse_guard(horse), {"$set": ownership}, session=session)
+        if moved.matched_count != 1:
+            raise _changed("The horse's record changed while you were accepting. Review it again.")
+
+    await _in_transaction(db, apply)
+    if cross:
+        await grant_successor_access(db, await load(db, tid))
+    return await load(db, tid)
+
+
+async def load(db, transfer_id: str) -> Dict[str, Any]:
+    row = await db[REQUESTS].find_one({"id": transfer_id}, {"_id": 0})
+    if not row:
+        raise HTTPException(404, "Transfer request not found.")
+    return row
+
+
+async def _bump(db, transfer: Dict[str, Any], changes: Dict[str, Any]) -> bool:
+    """Apply a continuity change only if nobody else changed it first."""
+    version = transfer["continuity"]["version"]
+    result = await db[REQUESTS].update_one(
+        {"id": transfer["id"], "continuity.version": version},
+        {"$set": {**changes, "continuity.version": version + 1, "updated_at": _now()}})
+    return result.matched_count == 1
+
+
+async def grant_successor_access(db, transfer: Dict[str, Any]) -> str:
+    """Let the new owner reach the barn their horse is still at, the same way a
+    move keeps an owner with horses at two barns (FD-2026-10-05-50). A failure
+    is recorded, not hidden, and can be retried."""
+    stage = transfer["continuity"]["stages"]["responsibility_access"]
+    if stage.get("successor_access") not in ("pending", "failed"):
+        return stage.get("successor_access")
+    barn_id = transfer["source_barn_id"]
+    owner = await db.users.find_one({"id": transfer["to_owner_user_id"]}, {"_id": 0, "password_hash": 0})
+    outcome = "failed"
+    try:
+        if owner and owner.get("barn_id") == barn_id:
+            outcome = "already_at_barn"
+        elif owner:
+            from core.account_memberships import upsert_invite_membership
+            await upsert_invite_membership(
+                db, owner, invite={"role": "horse_owner", "id": transfer["id"],
+                                   "invited_by_id": transfer.get("created_by_user_id")},
+                barn_id=barn_id, is_primary=False)
+            outcome = "membership_granted"
+    except Exception:  # noqa: BLE001 - the stage records the failure for a retry
+        log.exception("successor access for transfer %s failed", transfer["id"])
+    await _bump(db, transfer, {"continuity.stages.responsibility_access.successor_access": outcome})
+    return outcome
+
+
+def _current_barn(transfer: Dict[str, Any]) -> Optional[str]:
+    physical = transfer["continuity"]["stages"]["physical_movement"]
+    return physical.get("to_barn_id") if physical["state"] == "completed" else transfer.get("source_barn_id")
+
+
+def _is_new_owner(user, transfer, horse=None) -> bool:
+    if user.get("id") != transfer.get("to_owner_user_id"):
+        return False
+    return horse is None or is_owner_of(user, horse)
+
+
+def _is_management_at(user, barn_id) -> bool:
+    return bool(barn_id) and barn_scope.is_barn_management(user) and user.get("barn_id") == barn_id
+
+
+def may_see_care_labels(user, transfer: Dict[str, Any]) -> bool:
+    """Critical item names are care records. Before acceptance only the people
+    who already hold them see the names; the new owner sees counts until the
+    transfer is accepted (transfer policy v1)."""
+    if not transfer.get("continuity"):
+        return (user.get("id") == transfer.get("from_owner_user_id")
+                or _is_management_at(user, transfer.get("source_barn_id")))
+    return _is_new_owner(user, transfer) or any(
+        _is_management_at(user, transfer.get(k)) for k in ("source_barn_id", "destination_barn_id"))
+
+
+def _items_for(user, transfer: Dict[str, Any], items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    if may_see_care_labels(user, transfer):
+        return items
+    return [{"id": item["id"], "kind": item["kind"]} for item in items]
+
+
+def project(user, transfer: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """What this person sees of the stages and what they may do next."""
+    continuity = transfer.get("continuity")
+    if not continuity:
+        return None
+    stages = continuity["stages"]
+    physical, reconciliation = stages["physical_movement"], stages["reconciliation"]
+    hold: List[str] = []
+    if physical["state"] in ("pending", "in_progress"):
+        hold.append("physical_movement_" + physical["state"])
+    if reconciliation["state"] == "open":
+        hold.append("reconciliation_pending")
+    held = continuity["state"] == HELD
+    managing_here = _is_management_at(user, _current_barn(transfer))
+    return {
+        "state": continuity["state"], "version": continuity["version"], "hold_reasons": hold,
+        "critical_items": _items_for(user, transfer, continuity["critical_items"]), "stages": stages,
+        "completed_at": continuity.get("completed_at"),
+        "can_start_move": held and physical["state"] == "pending" and (
+            _is_new_owner(user, transfer) or _is_management_at(user, transfer.get("source_barn_id"))),
+        "can_reconcile": held and physical["state"] in ("completed", "not_applicable")
+        and reconciliation["state"] == "open" and (_is_new_owner(user, transfer) or managing_here),
+        "can_retry_successor_access": held and stages["responsibility_access"].get("successor_access") == "failed"
+        and _is_new_owner(user, transfer),
+    }
+
+
+async def start_move(db, user, transfer: Dict[str, Any], *, note: Optional[str]) -> Dict[str, Any]:
+    """Begin the physical move, as an ordinary facility move linked to this
+    transfer. The receiving barn still accepts the horse itself."""
+    from core import horse_moves
+    view = project(user, transfer)
+    physical = transfer["continuity"]["stages"]["physical_movement"]
+    if physical["state"] == "in_progress" and physical.get("move_id"):
+        return transfer
+    if not view or not view["can_start_move"]:
+        raise HTTPException(403, "Only the new owner or the barn the horse is at can start its move.")
+    move = await horse_moves.start_facility_move(
+        db, user, horse_id=transfer["horse_id"], destination_barn_id=physical["to_barn_id"],
+        note=note, transfer_id=transfer["id"])
+    await _bump(db, transfer, {"continuity.stages.physical_movement": {
+        **physical, "state": "in_progress", "move_id": move["id"], "started_at": _now(),
+        "started_by_user_id": user.get("id")}})
+    return await load(db, transfer["id"])
+
+
+async def on_move_finished(db, move: Dict[str, Any]) -> None:
+    """Called by horse_moves when a move linked to a transfer ends."""
+    tid = move.get("transfer_id")
+    if not tid:
+        return
+    transfer = await db[REQUESTS].find_one({"id": tid}, {"_id": 0})
+    if not transfer or not transfer.get("continuity"):
+        return
+    physical = transfer["continuity"]["stages"]["physical_movement"]
+    if physical.get("move_id") not in (None, move["id"]) or physical["state"] == "completed":
+        return
+    if move.get("status") == "completed":
+        update = {**physical, "state": "completed", "move_id": move["id"], "completed_at": move.get("completed_at") or _now()}
+    else:
+        update = {**physical, "state": "pending", "move_id": None, "last_move_id": move["id"],
+                  "last_move_outcome": move.get("status")}
+    for _ in range(3):
+        if await _bump(db, transfer, {"continuity.stages.physical_movement": update}):
+            return
+        transfer = await load(db, tid)
+
+
+async def reconcile(db, user, transfer: Dict[str, Any], *, request_id: str, continuity_version: Optional[int],
+                    acknowledged: List[str], note: Optional[str]) -> Dict[str, Any]:
+    """Close the case once every critical care item is confirmed handed over."""
+    stage = transfer["continuity"]["stages"]["reconciliation"]
+    if stage["state"] == "recorded" and stage.get("request_id") == request_id:
+        return transfer
+    view = project(user, transfer)
+    if not view or not view["can_reconcile"]:
+        if view and view["hold_reasons"] and view["hold_reasons"][0].startswith("physical_movement"):
+            raise HTTPException(409, "The horse has not arrived at its new barn yet.")
+        raise HTTPException(403, "Only the new owner or the management of the barn the horse is at can reconcile.")
+    if continuity_version != transfer["continuity"]["version"]:
+        raise _changed("This transfer changed since you opened it. Review it again.")
+    required = {item["id"] for item in transfer["continuity"]["critical_items"]}
+    if set(acknowledged or []) != required:
+        raise HTTPException(422, "Confirm each critical care item has been handed over.")
+    now = _now()
+    recorded = {"state": "recorded", "at": now, "by_user_id": user.get("id"), "by_name": _name(user),
+                "request_id": request_id, "acknowledged": sorted(required),
+                "note": (note or "").strip()[:1000] or None}
+    if not await _bump(db, transfer, {"continuity.stages.reconciliation": recorded,
+                                      "continuity.state": COMPLETED, "continuity.completed_at": now}):
+        raise _changed("This transfer changed while you were saving. Review it again.")
+    return await load(db, transfer["id"])

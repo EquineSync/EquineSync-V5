@@ -1,0 +1,268 @@
+"""FF-07-R005/R010/R011: ownership transfer as staged continuity.
+
+Accepting changes the owner only. A cross-barn horse moves through an ordinary
+facility move linked to the transfer, and the case stays held until the horse
+has moved and each critical care item is confirmed handed over. Runs against
+an isolated loopback replica set because acceptance is one transaction.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+from unittest.mock import AsyncMock
+from urllib.parse import urlparse
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from motor.motor_asyncio import AsyncIOMotorClient
+
+from core import hlc_features
+from core import horse_transfer_continuity as continuity
+from routes import horse_moves as moves_routes
+from routes import horse_transfers
+
+FUTURE = "2999-01-01"
+
+
+def _u(uid, role, barn):
+    return {"id": uid, "role": role, "barn_id": barn, "email": f"{uid}@x.test", "full_name": uid.title()}
+
+
+USERS = {u["id"]: u for u in (
+    _u("olive", "horse_owner", "barn-a"), _u("nina", "horse_owner", "barn-b"),
+    _u("sam", "horse_owner", "barn-a"), _u("mgr-a", "barn_manager", "barn-a"),
+    _u("mgr-b", "barn_manager", "barn-b"), _u("tr-a", "trainer", "barn-a"),
+)}
+
+
+def _run(callback, monkeypatch, *, staged=True, medication=True):
+    url = os.getenv("HLC_TEST_MONGO_URL") or os.getenv("PAYER_TEST_MONGO_URL")
+    if not url:
+        pytest.skip("Set HLC_TEST_MONGO_URL to an isolated loopback replica set")
+    parsed = urlparse(url)
+    if parsed.hostname not in {"127.0.0.1", "localhost"} or parsed.username or "," in parsed.netloc:
+        raise RuntimeError("Only isolated loopback Mongo is permitted")
+    monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.STAGED_TRANSFERS if staged else "")
+    monkeypatch.setattr("routes.horse_transfers.audit.record", AsyncMock())
+    monkeypatch.setattr("routes.horse_moves.audit.record", AsyncMock())
+
+    async def main():
+        client = AsyncIOMotorClient(url, serverSelectionTimeoutMS=2000)
+        db = client["es_hlc_transfer_" + uuid4().hex]
+        await db.users.insert_many([dict(u) for u in USERS.values()])
+        await db.barns.insert_many([{"id": "barn-a", "name": "Alder Farm", "status": "active"},
+                                    {"id": "barn-b", "name": "Birch Stables", "status": "active"}])
+        await db.horses.insert_one({"id": "h-1", "barn_id": "barn-a", "name": "Bella", "owner_id": "olive",
+                                    "primary_owner_id": "olive", "owner_user_id": "olive", "stall": "A-4"})
+        await db.horse_equipment.insert_one({"id": "eq-1", "horse_id": "h-1", "barn_id": "barn-a", "status": "active"})
+        if medication:
+            await db.medications.insert_many([
+                {"id": "med-1", "horse_id": "h-1", "barn_id": "barn-a", "name": "Bute", "dosage": "1 g", "end_date": FUTURE},
+                {"id": "med-old", "horse_id": "h-1", "barn_id": "barn-a", "name": "Old", "end_date": "2020-01-01"}])
+            await db.injuries.insert_one({"id": "inj-1", "horse_id": "h-1", "barn_id": "barn-a",
+                                          "title": "RF heel", "status": "active"})
+        holder = {"user": USERS["olive"]}
+
+        async def current():
+            return dict(holder["user"])
+
+        app = FastAPI()
+        app.include_router(horse_transfers.build_router(db=db, get_current_user=current, new_id=lambda: uuid4().hex),
+                           prefix="/api")
+        app.include_router(moves_routes.build_router(db=db, get_current_user=current), prefix="/api")
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+                def as_user(uid):
+                    holder["user"] = USERS[uid]
+                    return c
+                await callback(as_user, db)
+        finally:
+            await client.drop_database(db.name)
+            client.close()
+
+    asyncio.run(main())
+
+
+async def _proposed(as_user, *, to="nina"):
+    created = await as_user("olive").post("/api/horse-transfers", json={"horse_id": "h-1", "new_owner_user_id": to})
+    assert created.status_code == 200, created.text
+    tid = created.json()["id"]
+    if created.json()["status"] == "owner_approved":
+        approved = await as_user("mgr-a").post(f"/api/horse-transfers/{tid}/barn-approve", json={})
+        assert approved.status_code == 200, approved.text
+    return tid
+
+
+async def _accept(as_user, tid, *, request_id="accept-0001", uid="nina"):
+    preview = await as_user(uid).get(f"/api/horse-transfers/{tid}/continuity-preview")
+    assert preview.status_code == 200, preview.text
+    return await as_user(uid).post(f"/api/horse-transfers/{tid}/accept", json={
+        "request_id": request_id, "review_version": preview.json()["review_version"]})
+
+
+def test_switch_off_keeps_single_step_acceptance_and_says_why(monkeypatch):
+    async def check(as_user, db):
+        caps = (await as_user("nina").get("/api/horse-transfers/capabilities")).json()
+        assert caps["staged_continuity"]["available"] is False and caps["staged_continuity"]["reason"]
+        assert caps["management_recorded_ownership"]["available"] is False
+        tid = await _proposed(as_user)
+        assert (await as_user("nina").get(f"/api/horse-transfers/{tid}/continuity-preview")).status_code == 404
+        accepted = await as_user("nina").post(f"/api/horse-transfers/{tid}/accept", json={})
+        assert accepted.status_code == 200, accepted.text
+        assert "continuity" not in accepted.json()
+        horse = await db.horses.find_one({"id": "h-1"})
+        assert horse["owner_id"] == "nina" and horse["barn_id"] == "barn-b"
+    _run(check, monkeypatch, staged=False)
+
+
+def test_cross_barn_acceptance_changes_owner_only_and_holds_the_case(monkeypatch):
+    async def check(as_user, db):
+        assert (await as_user("nina").get("/api/horse-transfers/capabilities")).json()["staged_continuity"]["available"]
+        tid = await _proposed(as_user)
+        # The recipient sees what will be handed over but not care record names.
+        preview = (await as_user("nina").get(f"/api/horse-transfers/{tid}/continuity-preview")).json()
+        assert preview["physical_movement_required"] is True and preview["horse_stays_at_barn_id"] == "barn-a"
+        assert [i["id"] for i in preview["critical_items"]] == ["injury:inj-1", "medication:med-1"]
+        assert all("label" not in i for i in preview["critical_items"])
+        labelled = (await as_user("mgr-a").get(f"/api/horse-transfers/{tid}/continuity-preview")).json()
+        assert {i["label"] for i in labelled["critical_items"]} == {"RF heel", "Bute 1 g"}
+        assert (await as_user("sam").get(f"/api/horse-transfers/{tid}/continuity-preview")).status_code == 404
+
+        stale = await as_user("nina").post(f"/api/horse-transfers/{tid}/accept",
+                                           json={"request_id": "accept-0001", "review_version": "0" * 64})
+        assert stale.status_code == 409 and stale.json()["detail"]["code"] == "transfer_review_changed"
+        missing_id = await as_user("nina").post(f"/api/horse-transfers/{tid}/accept",
+                                                json={"review_version": preview["review_version"]})
+        assert missing_id.status_code == 422
+
+        accepted = await _accept(as_user, tid)
+        assert accepted.status_code == 200, accepted.text
+        body = accepted.json()
+        assert body["status"] == "accepted" and body["archive_id"] == f"hta_{tid}"
+        staged = body["continuity"]
+        assert staged["state"] == "held"
+        assert staged["hold_reasons"] == ["physical_movement_pending", "reconciliation_pending"]
+        assert staged["stages"]["physical_movement"]["state"] == "pending"
+        assert staged["stages"]["responsibility_access"]["previous_owner_ids"] == ["olive"]
+        assert staged["stages"]["responsibility_access"]["successor_access"] == "membership_granted"
+        assert staged["can_start_move"] and not staged["can_reconcile"]
+
+        horse = await db.horses.find_one({"id": "h-1"}, {"_id": 0})
+        assert horse["barn_id"] == "barn-a" and horse["stall"] == "A-4"
+        assert [horse[f] for f in ("owner_id", "primary_owner_id", "owner_user_id")] == ["nina"] * 3
+        assert horse["owner_user_ids"] == ["nina"] and horse["secondary_owner_ids"] == []
+        assert (await db.horse_equipment.find_one({"id": "eq-1"}))["barn_id"] == "barn-a"
+        assert await db.account_memberships.count_documents({"user_id": "nina", "barn_id": "barn-a"}) == 1
+
+        # The same attempt again is the recorded result; a new attempt is refused.
+        again = await as_user("nina").post(f"/api/horse-transfers/{tid}/accept", json={"request_id": "accept-0001"})
+        assert again.status_code == 200 and again.json()["continuity"]["version"] == staged["version"]
+        other = await as_user("nina").post(f"/api/horse-transfers/{tid}/accept", json={"request_id": "accept-0002"})
+        assert other.status_code == 409
+        assert await db.horse_transfer_archives.count_documents({"transfer_id": tid}) == 1
+
+        # Still listed as pending work, for both sides.
+        assert tid in [t["id"] for t in (await as_user("nina").get("/api/horse-transfers/pending")).json()["items"]]
+        assert tid in [t["id"] for t in (await as_user("mgr-b").get("/api/horse-transfers/pending")).json()["items"]]
+        early = await as_user("nina").post(f"/api/horse-transfers/{tid}/reconcile", json={
+            "request_id": "recon-0001", "continuity_version": staged["version"],
+            "acknowledged_item_ids": ["injury:inj-1", "medication:med-1"]})
+        assert early.status_code == 409 and "not arrived" in early.text
+    _run(check, monkeypatch)
+
+
+def test_linked_move_then_reconciliation_closes_the_case(monkeypatch):
+    async def check(as_user, db):
+        tid = await _proposed(as_user)
+        assert (await _accept(as_user, tid)).status_code == 200
+        assert (await as_user("sam").post(f"/api/horse-transfers/{tid}/start-move", json={})).status_code == 404
+        assert (await as_user("tr-a").post(f"/api/horse-transfers/{tid}/start-move", json={})).status_code == 404
+        # The previous owner is still a party to the transfer but no longer moves the horse.
+        assert (await as_user("olive").post(f"/api/horse-transfers/{tid}/start-move", json={})).status_code == 403
+        started = await as_user("nina").post(f"/api/horse-transfers/{tid}/start-move", json={"note": "Trailer Sat"})
+        assert started.status_code == 200, started.text
+        physical = started.json()["continuity"]["stages"]["physical_movement"]
+        assert physical["state"] == "in_progress"
+        move = await db.horse_move_requests.find_one({"id": physical["move_id"]}, {"_id": 0})
+        assert move["transfer_id"] == tid and move["status"] == "awaiting_destination"
+        repeat = await as_user("nina").post(f"/api/horse-transfers/{tid}/start-move", json={})
+        assert repeat.json()["continuity"]["stages"]["physical_movement"]["move_id"] == move["id"]
+
+        # The receiving barn turns the horse away: the move stage is pending again.
+        declined = await as_user("mgr-b").post(f"/api/horse-moves/{move['id']}/decline", json={"reason": "No stall"})
+        assert declined.status_code == 200, declined.text
+        after = (await as_user("nina").get(f"/api/horse-transfers/{tid}")).json()["continuity"]
+        assert after["stages"]["physical_movement"]["state"] == "pending"
+        assert after["stages"]["physical_movement"]["last_move_outcome"] == "declined"
+
+        restarted = await as_user("nina").post(f"/api/horse-transfers/{tid}/start-move", json={})
+        move_id = restarted.json()["continuity"]["stages"]["physical_movement"]["move_id"]
+        arrived = await as_user("mgr-b").post(f"/api/horse-moves/{move_id}/approve")
+        assert arrived.status_code == 200, arrived.text
+        assert (await db.horses.find_one({"id": "h-1"}))["barn_id"] == "barn-b"
+        view = (await as_user("mgr-b").get(f"/api/horse-transfers/{tid}")).json()["continuity"]
+        assert view["stages"]["physical_movement"]["state"] == "completed"
+        assert view["hold_reasons"] == ["reconciliation_pending"] and view["can_reconcile"]
+        assert not (await as_user("mgr-a").get(f"/api/horse-transfers/{tid}")).json()["continuity"]["can_reconcile"]
+
+        partial = await as_user("mgr-b").post(f"/api/horse-transfers/{tid}/reconcile", json={
+            "request_id": "recon-0001", "continuity_version": view["version"], "acknowledged_item_ids": ["injury:inj-1"]})
+        assert partial.status_code == 422
+        stale = await as_user("mgr-b").post(f"/api/horse-transfers/{tid}/reconcile", json={
+            "request_id": "recon-0001", "continuity_version": view["version"] - 1,
+            "acknowledged_item_ids": ["injury:inj-1", "medication:med-1"]})
+        assert stale.status_code == 409
+        done = await as_user("mgr-b").post(f"/api/horse-transfers/{tid}/reconcile", json={
+            "request_id": "recon-0001", "continuity_version": view["version"],
+            "acknowledged_item_ids": ["medication:med-1", "injury:inj-1"], "note": "Meds in tack trunk"})
+        assert done.status_code == 200, done.text
+        closed = done.json()["continuity"]
+        assert closed["state"] == "completed" and closed["hold_reasons"] == []
+        assert closed["stages"]["reconciliation"]["by_user_id"] == "mgr-b"
+        replay = await as_user("mgr-b").post(f"/api/horse-transfers/{tid}/reconcile", json={
+            "request_id": "recon-0001", "continuity_version": view["version"],
+            "acknowledged_item_ids": ["medication:med-1", "injury:inj-1"]})
+        assert replay.status_code == 200 and replay.json()["continuity"]["version"] == closed["version"]
+        assert tid not in [t["id"] for t in (await as_user("nina").get("/api/horse-transfers/pending")).json()["items"]]
+    _run(check, monkeypatch)
+
+
+def test_same_barn_transfer_without_critical_care_closes_at_acceptance(monkeypatch):
+    async def check(as_user, db):
+        tid = await _proposed(as_user, to="sam")
+        accepted = await _accept(as_user, tid, uid="sam")
+        assert accepted.status_code == 200, accepted.text
+        staged = accepted.json()["continuity"]
+        assert staged["state"] == "completed" and staged["hold_reasons"] == []
+        assert staged["stages"]["physical_movement"]["state"] == "not_applicable"
+        assert staged["stages"]["reconciliation"]["state"] == "not_required"
+        assert staged["stages"]["responsibility_access"]["successor_access"] == "same_barn"
+    _run(check, monkeypatch, medication=False)
+
+
+def test_acceptance_is_one_transaction(monkeypatch):
+    async def check(as_user, db):
+        tid = await _proposed(as_user)
+        # The horse write is the last write; when it fails, nothing remains.
+        monkeypatch.setattr(continuity, "_horse_guard", lambda horse: {"id": horse["id"], "barn_id": "elsewhere"})
+        failed = await _accept(as_user, tid)
+        assert failed.status_code == 409, failed.text
+        row = await db.horse_transfer_requests.find_one({"id": tid})
+        assert row["status"] == "barn_approved" and "continuity" not in row
+        assert await db.horse_transfer_archives.count_documents({}) == 0
+        assert (await db.horses.find_one({"id": "h-1"}))["owner_id"] == "olive"
+    _run(check, monkeypatch)
+
+
+def test_ownership_changed_after_proposal_is_refused(monkeypatch):
+    async def check(as_user, db):
+        tid = await _proposed(as_user)
+        preview = (await as_user("nina").get(f"/api/horse-transfers/{tid}/continuity-preview")).json()
+        await db.horses.update_one({"id": "h-1"}, {"$set": {"owner_id": "sam", "primary_owner_id": "sam",
+                                                            "owner_user_id": "sam"}})
+        refused = await as_user("nina").post(f"/api/horse-transfers/{tid}/accept", json={
+            "request_id": "accept-0001", "review_version": preview["review_version"]})
+        assert refused.status_code == 409 and "ownership changed" in refused.text
+    _run(check, monkeypatch)
