@@ -153,6 +153,21 @@ def test_retry_returns_the_same_record_and_a_changed_retry_is_refused(_require_m
     _run(scenario)
 
 
+def test_a_retry_after_the_task_ends_replays_instead_of_refusing(_require_mongo):
+    # An offline retry can arrive after C1 was fed. It must return the saved
+    # preparation, not a stale refusal.
+    async def scenario(db, call):
+        first = await call(GROOM, "POST", "/api/care-preparations", json=_body())
+        await db.tasks.update_one({"id": "c1"}, {"$set": {"status": "completed",
+                                                          "updated_at": "2026-10-25T09:00:00+00:00"}})
+        again = await call(GROOM, "POST", "/api/care-preparations", json=_body(
+            prepared_at=first.json()["preparation"]["prepared_at"]))
+        assert again.status_code == 200, again.text
+        assert again.json()["replayed"] is True
+        assert again.json()["preparation"]["id"] == first.json()["preparation"]["id"]
+    _run(scenario)
+
+
 def test_concurrent_duplicates_write_once(_require_mongo):
     async def scenario(db, call):
         body = prep.PreparationIn.model_validate(_body())
@@ -206,6 +221,7 @@ def test_medication_preparation_is_held_and_unknown_kinds_are_invalid(_require_m
     {"outcome": "prepared", "items": []},                                        # prepared names what
     {"items": [{"kind": "hay", "item": "Hay", "quantity": 0, "unit": "flakes"}]},
     {"prepared_at": "2026-10-25T07:00:00"},                                     # no offset
+    {"prepared_at": "0001-01-01T00:00:00+05:00"},                              # calendar edge
     {"task_version": None},                                                      # task without its version
     {"surprise": True},
 ])

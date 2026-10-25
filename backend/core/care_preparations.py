@@ -8,7 +8,8 @@ the occurrence it was prepared for stays pending until someone records the
 actual care outcome on the task itself.
 
 Medication preparation is held: it needs a qualification binding this slice
-does not have. Owners and community helpers do not record preparations here.
+does not have. The hold keys on the item kind the preparer declares; whatever
+the kind, a preparation never logs or counts as a medication given. Owners and community helpers do not record preparations here.
 
 Off unless ``CARE_PREPARATION_ENABLED`` is true for the environment.
 """
@@ -114,11 +115,11 @@ class PreparationIn(BaseModel):
     def _prepared_at(cls, value: str) -> str:
         try:
             parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        except ValueError as error:
+            if parsed.tzinfo is None or parsed.utcoffset() is None:
+                raise ValueError("must include a time zone offset")
+            return parsed.astimezone(timezone.utc).isoformat()
+        except OverflowError as error:  # a date at the calendar's edge
             raise ValueError("must be a date and time") from error
-        if parsed.tzinfo is None or parsed.utcoffset() is None:
-            raise ValueError("must include a time zone offset")
-        return parsed.astimezone(timezone.utc).isoformat()
 
     @model_validator(mode="after")
     def _shape(self) -> "PreparationIn":
