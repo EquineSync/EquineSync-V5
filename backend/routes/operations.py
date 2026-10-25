@@ -1788,6 +1788,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         barn_id = resolve_barn_id(user)
         repeat = await _fr.find_repeat(db, "incidents", barn_id, body.client_write_id)
         if repeat:
+            _fr.require_replay_author(repeat, "reported_by_user_id", user)
             return {**clean(repeat), "duplicate": True}
         doc = body.model_dump()
         _validate_incident_facts(body)
