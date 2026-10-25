@@ -37,7 +37,7 @@ def test_step_up_email_log_records_the_adapter_answer_and_the_original_action(mo
     assert len(calls) == 1 and calls[0]["preserve_ambiguity"] is True
     (log,) = db.provider_kyc_notification_log.rows
     assert log["status"] == recorded
-    assert log["action_id"] == "acct_1:step_up"
+    assert log["action_id"].startswith("acct_1:step_up:")
     assert log.get("provider_message_id") == ("re_123" if recorded == "sent" else None)
     assert len(db.notifications.rows) == 1          # the inbox row is intent, not delivery
 
@@ -48,4 +48,15 @@ def test_withheld_notice_keeps_its_original_action(monkeypatch):
     _seed_vet(db, _account())
     _apply(db, _account(requirements={"currently_due": ["individual.id_number"]}))
     (log,) = db.provider_kyc_notification_log.rows
-    assert log["status"] == "withheld_staged_automation" and log["action_id"] == "acct_1:step_up"
+    assert log["status"] == "withheld_staged_automation" and log["action_id"].startswith("acct_1:step_up:")
+
+
+def test_a_new_requirement_cycle_never_reuses_an_earlier_notice_id(monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _DB()
+    _seed_vet(db, _account())
+    _apply(db, _account(requirements={"currently_due": ["individual.id_number"]}))
+    _apply(db, _account())                                            # cleared
+    _apply(db, _account(requirements={"currently_due": ["individual.verification.document"]}))
+    first, second = (row["action_id"] for row in db.provider_kyc_notification_log.rows)
+    assert first != second and first.startswith("acct_1:step_up:") and second.startswith("acct_1:step_up:")

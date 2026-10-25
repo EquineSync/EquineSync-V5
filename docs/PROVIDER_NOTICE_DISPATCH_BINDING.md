@@ -9,10 +9,10 @@ individual, practice and barn Connect accounts). Other Provider notices
 
 | Field | Where it comes from |
 | --- | --- |
-| Original action | `action_id`: `<stripe account>:step_up` or `<stripe account>:deadline:<N>d`, on every `provider_kyc_notification_log` row |
+| Original action | `action_id`: `<stripe account>:step_up:<cycle>` or `<stripe account or row id>:deadline:<N>d:<cycle>`, on every `provider_kyc_notification_log` row. `<cycle>` is a short hash of the requirements due and the deadline, so a later requirement cycle never reuses an earlier notice's id |
 | Recipient | Individual: the account holder. Practice: the Authorized Representative, else active owners/representatives (`practice_recipients`). Barn: admin, barn owner, barn manager (`_BARN_RECIPIENT_ROLES`). Resolved at send time from current rows |
 | Channel | In-app inbox (`notify_inbox`, legacy mode) always; email through `mailer.send` only when `PROVIDER_KYC_EXTERNAL_NOTIFICATIONS_ENABLED` is true. No SMS or push |
-| Payload | Outstanding requirement names and deadline date; no account id or provider name in the email body (pinned by `test_step_up_email_is_sent_when_the_flag_allows`) |
+| Payload | Outstanding requirement names, deadline date and where to go. The body names Stripe; practice and barn notices start with the practice or barn name. No Stripe account id, and no individual's name (individual case pinned by `test_step_up_email_is_sent_when_the_flag_allows`) |
 | Repeat suppression | Step-up: once per requirement cycle (`previously_due`). Reminders: once per offset (`reminders_sent`) |
 
 ## States are what the adapter answered

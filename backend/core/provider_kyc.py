@@ -30,6 +30,8 @@ so nothing that reads it breaks.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 import uuid
@@ -372,6 +374,15 @@ _MAILER_STATES = {
 }
 
 
+def _requirement_cycle(elig: Dict[str, Any]) -> str:
+    """A short stable id for one requirement cycle: what Stripe asks for and by
+    when. A cleared-then-new cycle gets a different id, so one cycle's notice
+    is never taken for another's."""
+    due = sorted(set(elig.get("past_due") or []) | set(elig.get("currently_due") or []))
+    material = json.dumps({"due": due, "deadline": elig.get("current_deadline")}, sort_keys=True)
+    return hashlib.sha256(material.encode()).hexdigest()[:16]
+
+
 async def _email(db, user_row: Dict[str, Any], *, event_type: str, subject: str, body: str, now: datetime,
                  action_id: Optional[str] = None) -> str:
     """Send through mailer.send when the staged-automation flag allows;
@@ -575,7 +586,7 @@ async def apply_account_update(db, account_obj: Dict[str, Any], *, now: Optional
                 subject="EquineSync — payment verification needed",
                 body=(f"{prefix}Stripe needs {outstanding} to keep EquineSync payouts active. "
                       f"Sign in and open {target['where']} to complete verification."),
-                now=current, action_id=f"{account_id}:step_up",
+                now=current, action_id=f"{account_id}:step_up:{_requirement_cycle(elig)}",
             ))
         await audit.record(
             action="provider.kyc.step_up_required", actor_role="system", barn_id=_audit_barn_id(target, row),
@@ -679,7 +690,8 @@ async def run_provider_kyc_reminder_tick(db, *, now: Optional[datetime] = None,
                         db, recipient, event_type="provider.kyc.deadline_reminder",
                         subject=f"EquineSync — payment verification due in {days} day{plural}",
                         body=f"{prefix}Stripe still needs {outstanding}. Sign in and open {target['where']} to finish.",
-                        now=current, action_id=f"{row.get('stripe_connect_account_id') or row['id']}:deadline:{key}",
+                        now=current, action_id=(f"{row.get('stripe_connect_account_id') or row['id']}"
+                                                f":deadline:{key}:{_requirement_cycle(elig)}"),
                     ))
                 already.add(key)
                 await db[target["collection"]].update_one(
