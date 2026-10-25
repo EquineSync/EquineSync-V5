@@ -145,7 +145,7 @@ class Proposals:
             fail('The schedule or source changed. Reload the proposal before confirming.')
         return {'context_version': digest(bound), 'output_version': output_version, 'candidate': candidate,
             'lesson': {k: lesson.get(k) for k in ('id', 'start_time', 'duration_min', 'rider_id', 'horse_id')},
-            'selection': selection, 'guardian': domain['guardian'], 'arena': domain['arena'],
+            'selection': selection, 'guardian': domain['guardian'], 'arena': domain['arena'], 'participants': domain.get('participants'),
             'blockers': ['scheduling_agreement_required'] + domain['blockers'],
             'communications': {'status': 'not_approved', 'guardian_review_required': True, 'recipient_review_required': True, 'content_review_required': True, 'send_allowed': False},
             'calendar_changed': False, 'effect': 'pending_scheduling_agreement_only'}

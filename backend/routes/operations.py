@@ -1872,13 +1872,19 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if len(rows) > 1000:
             raise HTTPException(409, "Arena review exceeds its safe bound. Review the arena schedule manually.")
         arena = _classify_arena_conflicts(arena_data, rows)
+        # FF-15-R009: recorded trainer/horse/rider conflicts; unknown stays unknown.
+        from core import schedule_participant_availability as participant_availability
+        participants = await participant_availability.assess(db, actor, lesson, arena_data)
         blocked = []
         if gate["decision"] != DECISION_ALLOW: blocked.append("guardian_agreement_required")
         if arena["requires_review"]: blocked.append("arena_agreement_required")
+        blocked.extend(participants["view"]["blockers"])
         return {"version_material": {"rider": rider, "students": students,
-                "links": sorted(links, key=lambda r: str(r.get("id"))), "consents": sorted(consents, key=lambda r: str(r.get("id"))), "arena_rows": rows},
+                "links": sorted(links, key=lambda r: str(r.get("id"))), "consents": sorted(consents, key=lambda r: str(r.get("id"))), "arena_rows": rows,
+                "participants": participants["version_material"]},
             "guardian": {"decision": gate["decision"], "public_code": gate.get("public_code"), "change_agreement_approved": False},
             "arena": {"state": arena["state"], "conflict_count": len(arena["overlaps"]), "requires_review": arena["requires_review"]},
+            "participants": participants["view"],
             "blockers": blocked}
 
     from routes.schedule_change_proposals import build_router as schedule_proposals_router

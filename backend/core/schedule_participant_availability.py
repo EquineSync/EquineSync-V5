@@ -1,0 +1,228 @@
+"""Recorded participant conflicts for a reviewed schedule proposal (FF-15-R009).
+
+The proposal context already classifies arena conflicts. This adds the
+trainer, horse and rider: does another recorded lesson or training session
+use the same person or horse in the proposed window?
+
+Only recorded schedule rows are evidence. EquineSync keeps no personal
+availability calendar, so "no recorded conflict" never means "available",
+and anything that cannot be read is "unknown", never clear:
+
+* a lesson has ``start_time`` and ``duration_min`` (default 60, as LessonIn)
+  and is checked for overlap;
+* a training session has only ``date`` (no duration, no rider), so one on the
+  proposed barn-local day is "unknown" for its trainer and horse;
+* a row whose time cannot be read, a read past the row bound, an unreadable
+  barn time zone, or any read failure makes the affected subjects unknown.
+
+Rows that decide the result join the proposal's context version, so a
+conflict that appears, moves or ends after review makes the confirmation
+stale, while an unrelated edit to another lesson does not.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import date, datetime, time, timedelta, timezone
+from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
+
+from core import barn_clock
+from core.tenancy import barn_filter, find_barn_doc, resolve_barn_id
+
+CLEAR, CONFLICT, UNKNOWN = "no_recorded_conflict", "recorded_conflict", "unknown"
+NOT_APPLICABLE = "not_applicable"  # a lesson without a horse has no horse to check
+SUBJECTS = ("trainer", "horse", "rider")
+ROW_LIMIT = 500
+_ISO_DAY = r"^\d{4}-\d{2}-\d{2}"
+# Collection -> the field holding its recorded time.
+TIME_FIELD = {"lessons": "start_time", "training": "date"}
+_ROW_FIELDS = ("id", "start_time", "date", "duration_min", "status", "cancelled", "completed", "updated_at",
+               "trainer_id", "horse_id", "rider_id",
+               "substitute_trainer_id", "substitute_horse_id", "substitute_rider_id")
+PROJECTION = {"_id": 0, **{key: 1 for key in _ROW_FIELDS}}
+
+Window = Tuple[datetime, datetime]
+
+
+def effective_participants(record: Dict[str, Any]) -> Dict[str, Optional[str]]:
+    """The trainer, horse and rider a lesson or session currently uses."""
+    out = {}
+    for subject in SUBJECTS:
+        value = record.get(f"substitute_{subject}_id") or record.get(f"{subject}_id")
+        out[subject] = value if isinstance(value, str) and value else None
+    return out
+
+
+def _inactive(row: Dict[str, Any]) -> bool:
+    status = row.get("status")
+    return (isinstance(status, str) and status in {"cancelled", "completed"}) or row.get("cancelled") is True or row.get("completed") is True
+
+
+def _aware(value: Any) -> Optional[datetime]:
+    if isinstance(value, datetime):  # a BSON date reads back as naive UTC
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if not isinstance(value, str) or "T" not in value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else None
+
+
+def _row_time(collection: str, row: Dict[str, Any], zone: ZoneInfo) -> Dict[str, Any]:
+    """What is readable about a row's time: an exact window, a start, a day."""
+    value = row.get(TIME_FIELD[collection])
+    start = _aware(value)
+    if start is not None:
+        local_day = start.astimezone(zone).date()
+        if collection != "lessons":
+            return {"day": local_day, "day_exact": True}
+        minutes = row.get("duration_min", 60)
+        if type(minutes) is not int or not 1 <= minutes <= 480:
+            return {"start": start, "day": local_day, "day_exact": True}
+        return {"window": (start, start + timedelta(minutes=minutes)), "day": local_day, "day_exact": True}
+    if isinstance(value, str) and len(value) >= 10:
+        try:  # a bare or naive date: the day is known only roughly, the instant not at all
+            return {"day": date.fromisoformat(value[:10]), "day_exact": "T" not in value}
+        except ValueError:
+            pass
+    return {}
+
+
+def _verdict(collection: str, row: Dict[str, Any], proposed: Window, day: date,
+             participants: Dict[str, Optional[str]], zone: ZoneInfo) -> Tuple[List[str], Optional[str]]:
+    """(subjects this row touches, CONFLICT / UNKNOWN / None for no effect)."""
+    if _inactive(row):
+        return [], None
+    used = effective_participants(row)
+    hits = [s for s in SUBJECTS if participants.get(s) and used.get(s) == participants[s]]
+    if not hits:
+        return [], None
+    try:
+        known = _row_time(collection, row, zone)
+    except (OverflowError, ValueError):
+        known = {}
+    window = known.get("window")
+    if window is not None:
+        return hits, CONFLICT if window[0] < proposed[1] and proposed[0] < window[1] else None
+    if "start" in known:  # a lesson start with an unreadable length: it could run up to 480 minutes
+        start = known["start"]
+        return hits, UNKNOWN if start < proposed[1] and proposed[0] < start + timedelta(minutes=480) else None
+    if "day" not in known:
+        return hits, UNKNOWN
+    # A naive time's barn-local day is uncertain by one either way; a
+    # training session's day is exact but it has no time window.
+    reach = 0 if known["day_exact"] else 1
+    return hits, UNKNOWN if abs((known["day"] - day).days) <= reach else None
+
+
+def _view(result: Dict[str, Any]) -> Dict[str, Any]:
+    blockers: List[str] = []
+    if any(entry["state"] == CONFLICT for entry in result.values()):
+        blockers.append("participant_conflict_review_required")
+    if any(entry["state"] == UNKNOWN for entry in result.values()):
+        blockers.append("participant_availability_unknown")
+    return {"subjects": result, "personal_availability": "not_recorded", "blockers": blockers}
+
+
+def malformed_participants(record: Dict[str, Any]) -> set:
+    """Subjects whose stored id is present but not a usable string."""
+    out = set()
+    for subject in SUBJECTS:
+        for key in (f"substitute_{subject}_id", f"{subject}_id"):
+            value = record.get(key)
+            if value is not None and value != "" and not isinstance(value, str):
+                out.add(subject)
+    return out
+
+
+def classify(proposed: Window, day: date, participants: Dict[str, Optional[str]],
+             rows: List[Tuple[str, Dict[str, Any]]], zone: ZoneInfo, *, truncated: bool = False,
+             malformed: frozenset = frozenset()) -> Tuple[Dict[str, Any], list]:
+    """Pure classification of (collection, row) pairs; returns (view, deciding rows)."""
+    def initial(subject):
+        if subject in malformed:
+            return UNKNOWN
+        if participants.get(subject):
+            return CLEAR
+        return NOT_APPLICABLE if subject == "horse" else UNKNOWN
+    result = {subject: {"state": initial(subject), "conflict_count": 0} for subject in SUBJECTS}
+    deciding = []
+    for collection, row in rows:
+        hits, verdict = _verdict(collection, row, proposed, day, participants, zone)
+        if verdict is None:
+            continue
+        deciding.append([collection, row])
+        for subject in hits:
+            entry = result[subject]
+            if verdict == CONFLICT:
+                entry["state"], entry["conflict_count"] = CONFLICT, entry["conflict_count"] + 1
+            elif entry["state"] == CLEAR:
+                entry["state"] = UNKNOWN
+    if truncated:
+        for entry in result.values():
+            if entry["state"] == CLEAR:
+                entry["state"] = UNKNOWN
+    return _view(result), deciding
+
+
+def _unknown() -> Dict[str, Any]:
+    return {"view": _view({s: {"state": UNKNOWN, "conflict_count": 0} for s in SUBJECTS}),
+            "version_material": {"read": "unavailable"}}
+
+
+async def _zone(db, barn_id: str) -> ZoneInfo:
+    # Read directly: barn_clock.barn_settings hides a failed read behind the
+    # default zone, which would shift the window and could read as clear.
+    barn = await find_barn_doc(db, barn_id) or {}
+    name = barn.get("timezone")
+    if name is None:
+        return barn_clock.zone_for(None)
+    return ZoneInfo(name)  # an invalid stored zone raises and reads as unknown
+
+
+def _sort_key(pair) -> Tuple[str, str, str]:
+    collection, row = pair
+    body = json.dumps(row, sort_keys=True, default=str)
+    return collection, str(row.get("id")), hashlib.sha256(body.encode()).hexdigest()
+
+
+async def assess(db, actor: Dict[str, Any], lesson: Dict[str, Any], arena_data: Dict[str, Any]) -> Dict[str, Any]:
+    """Read recorded lessons and sessions for the lesson's participants.
+
+    Returns ``{"view": ..., "version_material": ...}``. Any failure makes
+    every subject unknown; it never reports a clear schedule.
+    """
+    participants = effective_participants(lesson)
+    try:
+        zone = await _zone(db, resolve_barn_id(actor))
+        day = date.fromisoformat(arena_data["date"])
+        start_local, end_local = time.fromisoformat(arena_data["start_time"]), time.fromisoformat(arena_data["end_time"])
+        minutes = (end_local.hour * 60 + end_local.minute) - (start_local.hour * 60 + start_local.minute)
+        start = datetime.combine(day, start_local, zone).astimezone(timezone.utc)
+        proposed = (start, start + timedelta(minutes=minutes))
+        # Stored times are ISO strings, so a lexical range covers the local day
+        # in any zone; rows whose time is not ISO-shaped are read separately.
+        low, high = (day - timedelta(days=1)).isoformat(), (day + timedelta(days=2)).isoformat()
+        ors = [{key: value} for subject, value in participants.items() if value
+               for key in (f"{subject}_id", f"substitute_{subject}_id")]
+        rows: List[Tuple[str, Dict[str, Any]]] = []
+        truncated = False
+        for collection, field in TIME_FIELD.items():
+            if not ors:
+                continue
+            for bound in ({field: {"$gte": low, "$lt": high}}, {field: {"$not": {"$regex": _ISO_DAY}}}):
+                found = await db[collection].find(barn_filter(actor, {"$or": ors, **bound}), PROJECTION
+                                                  ).sort("id", 1).limit(ROW_LIMIT + 2).to_list(ROW_LIMIT + 2)
+                if collection == "lessons":
+                    found = [row for row in found if row.get("id") != lesson.get("id")]
+                truncated = truncated or len(found) > ROW_LIMIT
+                rows.extend((collection, row) for row in found[:ROW_LIMIT])
+        view, deciding = classify(proposed, day, participants, rows, zone, truncated=truncated,
+                                  malformed=frozenset(malformed_participants(lesson)))
+    except Exception:  # noqa: BLE001 - any failure (PyMongoError, BSON decode, bad zone) is "unknown", never clear
+        return _unknown()
+    material = {"participants": participants, "truncated": truncated, "rows": sorted(deciding, key=_sort_key)}
+    return {"view": view, "version_material": material}
