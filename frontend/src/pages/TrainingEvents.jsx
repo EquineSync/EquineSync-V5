@@ -6,6 +6,7 @@ import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import { useAuth } from "../context/AuthContext";
 import { useTrainingEventsAvailable } from "../lib/trainingEventsCapability";
 import { registerRecoveryLifecycle } from "../lib/recoveryLifecycle";
+import { CancelPanel, ReadinessPanel, RideTimesPanel } from "./TrainingEventPanels";
 
 // FF-17 training events: blank or template events, divisions with optional
 // caps and waitlists, and one entry per rider-horse pair per division. The
@@ -25,6 +26,8 @@ const STATE_LABEL = { interested: "Interested", entered: "Entered", waitlisted: 
 const GUARDIAN_ROLES = ["parent"];
 const CONFIRMATION_LABEL = { not_recorded: "Show office: not recorded", confirmed: "Show office: confirmed", declined: "Show office: declined" };
 const STATUS_ACTIONS = { draft: [["open", "Open for entries"]], open: [["closed", "Close entries"]], closed: [["open", "Reopen entries"]], cancelled: [] };
+
+const rideText = (ride) => (ride?.at ? ` · rides ${ride.at.replace("T", " ")}${ride.ring ? ` ${ride.ring}` : ""}${ride.source_version ? ` (${ride.source_version})` : ""}` : "");
 
 const errorText = (e, fallback) => {
   const detail = e?.response?.data?.detail;
@@ -59,7 +62,7 @@ export function attemptId(key, body) {
 }
 const attemptDone = (key) => store.remove(ATTEMPT_PREFIX + key);
 
-async function send(key, method, url, body) {
+export async function send(key, method, url, body) {
   const request_id = attemptId(key, body);
   try {
     const response = await api[method](url, { request_id, ...body });
@@ -199,6 +202,7 @@ function EntryRow({ event, entry, onChanged, setError, reload }) {
       <span>{who}</span>{" — "}
       <span>{STATE_LABEL[entry.state] || entry.state}{entry.state === "waitlisted" ? ` #${entry.waitlist_position}` : ""}</span>
       {entry.state === "entered" && <span> · {CONFIRMATION_LABEL[entry.confirmation?.state] || ""}</span>}
+      <span>{rideText(entry.ride_time)}</span>
       {entry.guardian_authority_current === false && (
         <p role="status">This rider is a minor whose guardian authority or event consent has been withdrawn. Review this place.</p>
       )}
@@ -278,7 +282,7 @@ function MyEntryRow({ event, entry, canReview, onChanged, reload, setError }) {
   };
   return (
     <li>
-      {who} — {STATE_LABEL[entry.state] || entry.state}{entry.state === "waitlisted" ? ` #${entry.waitlist_position}` : ""}
+      {who} — {STATE_LABEL[entry.state] || entry.state}{entry.state === "waitlisted" ? ` #${entry.waitlist_position}` : ""}{rideText(entry.ride_time)}
       {entry.state === "requested" && canReview && (
         <div className="flex gap-2 flex-wrap">
           <label>Division for {who}<select value={division} onChange={(e) => setDivision(e.target.value)}>
@@ -360,7 +364,6 @@ export function TrainingEventDetail() {
   const [error, setError] = useState("");
   const [templateName, setTemplateName] = useState("");
   const [note, setNote] = useState("");
-  const [confirmCancel, setConfirmCancel] = useState(false);
 
   const load = useCallback(() => {
     let live = true;
@@ -370,7 +373,7 @@ export function TrainingEventDetail() {
   }, [eventId]);
   useEffect(() => (available ? load() : undefined), [available, load]);
 
-  const changed = (next) => { setEvent(next); setNote(""); setConfirmCancel(false); };
+  const changed = (next) => { setEvent(next); setNote(""); };
   const status = async (target) => {
     setError("");
     try { changed(await send(`${event.id}:status:${target}`, "post", `${HOME}/${event.id}/status`, { version: event.version, status: target })); }
@@ -399,15 +402,9 @@ export function TrainingEventDetail() {
             <>
               <div className="flex gap-2">
                 {(STATUS_ACTIONS[event.status] || []).map(([target, label]) => <button key={target} type="button" onClick={() => status(target)}>{label}</button>)}
-                {event.status !== "cancelled" && !confirmCancel && <button type="button" onClick={() => setConfirmCancel(true)}>Cancel event</button>}
-                {confirmCancel && (
-                  <>
-                    <button type="button" onClick={() => status("cancelled")}>Yes, cancel this event</button>
-                    <button type="button" onClick={() => setConfirmCancel(false)}>Keep the event</button>
-                  </>
-                )}
               </div>
-              <p className="text-sm">Cancelling needs every entry withdrawn first. It never refunds, reallocates or cancels transport by itself.</p>
+              <CancelPanel event={event} onChanged={changed} />
+              <p className="text-sm">Cancelling shows everything it touches first. It never refunds, reallocates or cancels transport by itself.</p>
               <p className="text-sm">Roster: {event.roster_visibility === "names_released" ? "names released to participants" : "participants see counts only"}.</p>
               {event.status === "open" && (event.divisions || []).length > 0 && <AddEntryForm event={event} onChanged={changed} reload={load} />}
               <h3 className="font-semibold">Entries</h3>
@@ -415,6 +412,8 @@ export function TrainingEventDetail() {
                 <ul>{event.entries.map((entry) => <EntryRow key={entry.id} event={event} entry={entry} onChanged={changed} setError={setError} reload={load} />)}</ul>
               )}
               <p className="text-sm">A withdrawal frees a place but admits nobody automatically. Admit the first waitlisted pair yourself.</p>
+              <ReadinessPanel event={event} staff onChanged={load} />
+              {["open", "closed"].includes(event.status) && <RideTimesPanel event={event} onApplied={load} />}
               <label>Template name<input value={templateName} onChange={(e) => setTemplateName(e.target.value)} maxLength={100} /></label>
               <button type="button" disabled={!templateName.trim()} onClick={saveTemplate}>Save structure as a template</button>
             </>
@@ -428,6 +427,7 @@ export function TrainingEventDetail() {
                     onChanged={changed} reload={load} setError={setError} />
                 ))}</ul>
               )}
+              <ReadinessPanel event={event} staff={false} onChanged={load} />
               {event.roster ? (
                 <><h3 className="font-semibold">Entered riders</h3>
                   <ul>{event.roster.map((row, i) => <li key={i}>{row.rider_name}{row.horse_name ? ` on ${row.horse_name}` : ""}</li>)}</ul></>
