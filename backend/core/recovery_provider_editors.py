@@ -25,3 +25,20 @@ def validate_payload(adapter,payload,context=None):
     if pending is not None:
         _object(pending,{'request_id','action','state'})
         if pending.get('action') not in ACTIONS[adapter] or pending.get('state') not in {'unknown','pending'} or not isinstance(pending.get('request_id'),str) or not 6<=len(pending['request_id'])<=128:raise HTTPException(422,'Invalid provider action reference')
+
+
+# Dormant decision contract. Deliberately NOT added to FIELDS/FORM_FIELDS or
+# authorize/validate_references dispatch until the shared whole-response API,
+# current Identity/HLC facts and all three terminal writers are integrated.
+ORIGINAL_SCOPE_ADAPTERS = frozenset({"provider_client_decision_editor"})
+
+
+def validate_decision_payload(payload, context):
+    from core.provider_client_decision_commands import validate_recovery_payload
+    return validate_recovery_payload(payload, context)
+
+
+async def authorize_decision_snapshot(view, *, adapter, reader_id, context, payload, now):
+    from core.provider_client_decision_commands import authorize_recovery_snapshot
+    return await authorize_recovery_snapshot(
+        view, adapter=adapter, reader_id=reader_id, context=context, payload=payload, now=now)

@@ -60,9 +60,21 @@ def test_owner_arena_request_is_approved_into_a_booking(client, isolated_app_dat
     assert data["source_request_id"] == sr["id"] and data["status"] == "reserved" and data["visibility"] == "shared_with_owners"
     assert (data["arena_name"], data["date"], data["start_time"], data["end_time"], data["horse_name"]) == ("Indoor", "2026-10-04", "09:00", "10:00", "Comet")
 
-    # once published, the owner sees their reservation on the shared board
+    # once published, owners see availability without private request associations
     assert client.post("/api/arena-schedule-share", headers=admin, json={"enabled": True, "title": "Arena Schedule", "note": ""}).status_code == 200
     shared = client.get("/api/arena-schedule-share", headers=owner)
     assert shared.status_code == 200 and shared.json()["share"]["enabled"] is True
-    assert [b["source_request_id"] for b in shared.json()["blocks"]] == [sr["id"]]
-    assert client.get("/api/arena-schedule-share", headers=admin).json()["share"]["enabled"] is True
+    expected_availability = [{
+        "id": blocks[0]["id"], "arena_name": "Indoor", "date": "2026-10-04",
+        "start_time": "09:00", "end_time": "10:00", "title": "Reserved", "status": "reserved",
+    }]
+    assert shared.json()["blocks"] == expected_availability
+    other_shared = client.get("/api/arena-schedule-share", headers=other)
+    assert other_shared.status_code == 200
+    assert other_shared.json()["blocks"] == expected_availability
+
+    # staff retain the request linkage and horse identity needed to manage the booking
+    staff_shared = client.get("/api/arena-schedule-share", headers=admin)
+    assert staff_shared.status_code == 200 and staff_shared.json()["share"]["enabled"] is True
+    assert [b["source_request_id"] for b in staff_shared.json()["blocks"]] == [sr["id"]]
+    assert [b["horse_name"] for b in staff_shared.json()["blocks"]] == ["Comet"]

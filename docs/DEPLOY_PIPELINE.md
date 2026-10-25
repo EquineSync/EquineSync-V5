@@ -1,8 +1,8 @@
 # Deploy Pipeline
 
-Date: 2026-09-02 (status updated 2026-09-08)
+Date: 2026-09-02 (documentation reconciled 2026-10-24)
 
-Status: `PIPELINE_ACTIVE_GATE_D` — Gate D secrets installed 8 Sep 2026; automated deploys to the Gate D service are green on `main`. Production path still `PENDING`: see `docs/V5_PRODUCTION_CUTOVER_PLAN.md`.
+Historical status: Gate D secrets were installed on 8 Sep 2026. Subsequent production cutover and promotion records are retained in `docs/V5_PRODUCTION_CUTOVER_PLAN.md`; production is no longer described as pending here. Those records do not attest the currently deployed revision or its readiness. Bind each proposed release and rollback to [the compatibility checklist](RELEASE_COMPATIBILITY_CHECKLIST.md) and its own evidence.
 
 ## Purpose
 
@@ -26,7 +26,7 @@ Variables:
 | Name | Scope | Purpose |
 | --- | --- | --- |
 | `GATE_D_HEALTH_URL` | optional | Overrides the default Gate D `/api/health/ready` URL |
-| `PRODUCTION_HEALTH_URL` | optional | Health URL checked after a production deploy |
+| `PRODUCTION_HEALTH_URL` | required in `production` | Approved production `/api/health/ready` target; blank or whitespace-only values stop before deploy dispatch |
 
 GitHub Environments:
 
@@ -42,3 +42,5 @@ The automatic `main` deploy is authorized only for the Gate D non-production app
 ## Production Boundary
 
 The production job is available only through `workflow_dispatch`, must be launched from the `release/production` branch, and must pass the GitHub `production` environment approval gate. It is intentionally separate from the automatic Gate D deploy path.
+
+The release owner must bind `PRODUCTION_HEALTH_URL` to the intended service. A nonblank URL alone does not prove that mapping. The workflow requires the target before dispatch, then checks readiness from a process started after the dispatch timestamp. Exact commit/deploy identity, provider availability, rollback compatibility and full journey acceptance require their separate evidence in the compatibility checklist. An uncertain dispatch outcome must be reconciled before any retry.

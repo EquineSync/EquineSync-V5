@@ -385,9 +385,11 @@ async def _care_guard_row(attempt, collection_name, logical_id, expected_id, fac
     return Int64(revision + 1)
 
 
-def _care_validate_plan(plan, actor_id):
+def _care_validate_plan(plan, actor_id, *, kind="mutation"):
     # This fixes operation/proof identity, not a production source or anchor
     # schema. A future fixed policy still must validate every domain reference.
+    if kind not in {"mutation", "read"}:
+        _care_fail("decision_kind_mismatch")
     if type(plan) is not dict or set(plan) != {
         "operation", "fingerprint", "expected_postimage"
     }:
@@ -395,8 +397,12 @@ def _care_validate_plan(plan, actor_id):
     operation = plan["operation"]
     if (type(operation) is not tuple or len(operation) != 5
             or any(type(part) is not str or not part for part in operation)
-            or operation[0] != actor_id):
+            or (kind == "mutation" and operation[0] != actor_id)):
         _care_fail("invalid_operation_identity")
+    # R1 retains the original operation actor, independently of its current
+    # reader. The fixed read policy must bind the exact sealed operation/proof
+    # and authorize that reader; this shape check grants no access. The attempt
+    # actor and required users guard remain the current reader's identity.
     fingerprint = plan["fingerprint"]
     if (type(fingerprint) is not str or len(fingerprint) != 64
             or any(c not in "0123456789abcdef" for c in fingerprint)):
@@ -429,7 +435,7 @@ async def _prepare_care(db, *, actor, action, binding, expected, session, kind):
         _care_check(attempt, db, session)
         if ("users", actor["id"]) not in attempt.guards:
             _care_fail("canonical_actor_not_guarded")
-        attempt.plan = _care_validate_plan(plan, actor["id"])
+        attempt.plan = _care_validate_plan(plan, actor["id"], kind=kind)
         attempt.phase = "prepared"
         return _care_handle(attempt)
     except BaseException:
@@ -561,3 +567,337 @@ def discard_care_context(context):
     attempt.phase = "invalid"
     attempt.projection = None
 
+
+
+# ID-W1: canonical facts only. This does not populate _CARE_POLICIES, certify
+# installed indexes or authorize any consumer. Context must be constructed from
+# authenticated server state and the original validated request, never a draft.
+@_care_dataclass(frozen=True)
+class PrincipalContext:
+    actor_id: str
+    requested_barn_id: str | None
+    home_barn_id: str
+    home_role: object
+    barn_id: str
+    role: object
+    membership_id: str | None = None
+
+
+@_care_dataclass(frozen=True)
+class CanonicalPrincipal:
+    context: PrincipalContext
+    physical_user_id: object
+    user_facts: object
+    physical_membership_id: object
+    membership_facts: object
+    is_provider: bool
+    _attempt: object
+
+
+_PRINCIPAL_MEMBERSHIP_FIELDS = (
+    "id", "user_id", "membership_status", "account_type", "barn_id",
+    "account_id", "source", "role",
+)
+
+
+def _principal_facts(row, fields):
+    # Keep absence distinct from null and prevent caller mutation of evidence.
+    # Consumed principal/membership facts are scalar. Structured/malformed
+    # authority inputs are unavailable, never normalized into permission.
+    facts = {}
+    for field in fields:
+        value = row.get(field)
+        if value is not None and type(value) not in {str, bool, int, float}:
+            _care_fail("principal_fact_malformed")
+        facts[field] = (field in row, value)
+    return _CareMappingProxy(facts)
+
+
+def _principal_same_facts(left, right):
+    return (left.keys() == right.keys() and all(
+        left[key][0] is right[key][0]
+        and type(left[key][1]) is type(right[key][1])
+        and left[key][1] == right[key][1] for key in left))
+
+
+def _principal_same_context(left, right):
+    return all(type(getattr(left, field)) is type(getattr(right, field))
+               and getattr(left, field) == getattr(right, field)
+               for field in PrincipalContext.__dataclass_fields__)
+
+
+async def resolve_canonical_principal(db, *, original, session):
+    """Resolve and witness fixed principal facts in an already active attempt.
+
+    Requires a separately certified, fixed storage binding (empty by default).
+    The result is internal evidence, not an allow decision or client receipt.
+    This function neither starts/commits transactions nor installs indexes.
+    Any failure requires caller abort; no permissive fallback is available.
+    """
+    from core import account_memberships as memberships
+
+    # Readiness is checked before database access, even for malformed contexts.
+    attempt = memberships._principal_attempt(db, session)
+    if type(original) is not PrincipalContext:
+        _care_fail("principal_context_unbound")
+    if (not isinstance(original.actor_id, str) or not original.actor_id
+            or (original.requested_barn_id is not None
+                and not isinstance(original.requested_barn_id, str))):
+        _care_fail("principal_context_malformed")
+    row = await memberships._principal_user(attempt, original.actor_id)
+    facts = _principal_facts(row, memberships._PRINCIPAL_USER_FIELDS)
+    home_barn = row.get("barn_id") or "primary"
+    home_role = row.get("role")
+    if (not isinstance(home_barn, str) or not home_barn
+            or (home_role and not isinstance(home_role, str))):
+        _care_fail("principal_context_malformed")
+    requested = (original.requested_barn_id or "").strip()
+    selected = None
+    member_facts = _CareMappingProxy({})
+    physical_member = None
+    effective_role, effective_barn = home_role, home_barn
+    if requested and requested != home_barn:
+        attempt = memberships._principal_attempt(db, session, memberships=True)
+        # Preserve active_barn's actual query/projection/cap and post-cap
+        # exclusions. No new sort or one-role-per-barn constraint is introduced.
+        rows = await db.account_memberships.find(
+            {"user_id": original.actor_id, "membership_status": "active",
+             "account_type": "facility"}, {"_id": 0}, session=session,
+        ).to_list(length=100)
+        memberships._principal_check(attempt)
+        if len(rows) > 100:
+            _care_fail("principal_membership_cap_invalid")
+        by_barn = {}
+        for member in rows:
+            _principal_facts(member, _PRINCIPAL_MEMBERSHIP_FIELDS)
+            barn = member.get("barn_id") or member.get("account_id")
+            if not barn or barn == home_barn or member.get("source") == "users_mirror":
+                continue
+            if not isinstance(barn, str):
+                _care_fail("principal_membership_malformed")
+            by_barn.setdefault(barn, member)
+        selected = by_barn.get(requested)
+        if not selected or not isinstance(selected.get("id"), str) or not selected["id"]:
+            _care_fail("principal_membership_unavailable")
+        # Keep the selector projection intact, then resolve the stored unique ID
+        # to its physical row. Never trust the generated upsert return ID.
+        physical = await db.account_memberships.find(
+            {"id": {"$eq": selected["id"]}},
+            {"_id": 1, **{field: 1 for field in _PRINCIPAL_MEMBERSHIP_FIELDS}},
+            session=session,
+        ).limit(2).to_list(length=2)
+        memberships._principal_check(attempt)
+        member_facts = _principal_facts(selected, _PRINCIPAL_MEMBERSHIP_FIELDS)
+        if (len(physical) != 1 or physical[0].get("_id") is None
+                or not _principal_same_facts(
+                    _principal_facts(physical[0], _PRINCIPAL_MEMBERSHIP_FIELDS), member_facts)):
+            _care_fail("principal_membership_identity_changed")
+        physical_member = _care_copy(physical[0]["_id"])
+        effective_role = selected.get("role") or home_role
+        effective_barn = requested
+    actual = PrincipalContext(
+        original.actor_id, original.requested_barn_id, home_barn, home_role,
+        effective_barn, effective_role, selected["id"] if selected else None,
+    )
+    if not _principal_same_context(actual, original):
+        _care_fail("principal_selection_changed")
+    if effective_role and not isinstance(effective_role, str):
+        _care_fail("principal_role_malformed")
+    provider = (effective_role or "").strip().lower() in {
+        "service_provider", "veterinarian", "farrier",
+    }
+    # A users-row guard protects the membership set only with the certified
+    # atomic participant contract; the empty binding cannot grant that claim.
+    await memberships._guard_principal(attempt, row)
+    return CanonicalPrincipal(actual, _care_copy(row["_id"]), facts,
+                              physical_member, member_facts, provider, attempt)
+
+
+async def revalidate_canonical_principal(db, *, principal, session):
+    """Recheck original identity/facts in the SAME attempt before consumption.
+
+    Never renew the original authority basis after a transaction retry. A new
+    attempt needs a freshly reviewed consumer contract; errors require abort.
+    """
+    from core import account_memberships as memberships
+
+    if type(principal) is not CanonicalPrincipal:
+        _care_fail("principal_context_unbound")
+    attempt = principal._attempt
+    if attempt.db is not db or attempt.session is not session:
+        _care_fail("principal_attempt_changed")
+    memberships._principal_check(attempt)
+    current = await resolve_canonical_principal(db, original=principal.context, session=session)
+    if (type(current.physical_user_id) is not type(principal.physical_user_id)
+            or current.physical_user_id != principal.physical_user_id
+            or not _principal_same_facts(current.user_facts, principal.user_facts)
+            or type(current.physical_membership_id) is not type(principal.physical_membership_id)
+            or current.physical_membership_id != principal.physical_membership_id
+            or not _principal_same_facts(current.membership_facts, principal.membership_facts)
+            or current.is_provider != principal.is_provider):
+        _care_fail("principal_facts_changed")
+    return current
+
+
+def principal_context_from_authenticated_user(user):
+    """Project a CURRENT authenticated server principal, never request JSON.
+
+    This pure conversion cannot establish authentication provenance, refresh
+    database facts or grant permission. The later guarded resolver must compare
+    this selection with canonical rows. Do not pass historical receipt selectors
+    or synthesize missing home context from the current effective barn.
+    """
+    if (type(user) is not dict or not {"id", "home_barn_id", "home_role", "barn_id"} <= user.keys()
+            or any(type(user[key]) is not str or not user[key]
+                   for key in ("id", "home_barn_id", "barn_id"))):
+        _care_fail("principal_server_context_unavailable")
+    home_role, role = user["home_role"], user.get("role")
+    if any(value is not None and type(value) is not str for value in (home_role, role)):
+        _care_fail("principal_server_context_unavailable")
+    home, barn = user["home_barn_id"], user["barn_id"]
+    membership_id = user.get("active_membership_id")
+    if barn == home:
+        if membership_id is not None or type(role) is not type(home_role) or role != home_role:
+            _care_fail("principal_server_context_inconsistent")
+        requested = None
+    else:
+        if type(membership_id) is not str or not membership_id:
+            _care_fail("principal_server_context_inconsistent")
+        requested = barn
+    return PrincipalContext(user["id"], requested, home, home_role, barn, role, membership_id)
+
+
+def _principal_evaluation_view(db, session, view):
+    if (view is None or db is None or session is None
+            or getattr(view, "_db", None) is not db
+            or getattr(view, "_session", None) is not session):
+        _care_fail("principal_evaluation_view_mismatch")
+
+
+async def current_principal_context(view, authenticated_user, now):
+    """Read-only Provider/Care callback shape; returns selection, not authority.
+
+    `now` belongs to the caller's evaluation; it is not read or certified here.
+    No database read/write, clock access, permission/default inference or receipt
+    lookup occurs. The consumer must subsequently run guarded orchestration.
+    """
+    from core import account_memberships as memberships
+
+    db, session = getattr(view, "_db", None), getattr(view, "_session", None)
+    _principal_evaluation_view(db, session, view)
+    memberships._principal_attempt(db, session)
+    return principal_context_from_authenticated_user(authenticated_user)
+
+
+class PrincipalEvaluation:
+    """Opaque same-view evidence of actual principal resolution; never allow."""
+    __slots__ = ("__weakref__",)
+
+    def __new__(cls):
+        _care_fail("principal_evaluation_unminted")
+
+    def __copy__(self):
+        raise TypeError("Principal evaluations cannot be copied")
+
+    def __deepcopy__(self, memo):
+        raise TypeError("Principal evaluations cannot be copied")
+
+    def __reduce_ex__(self, protocol):
+        raise TypeError("Principal evaluations cannot be serialized")
+
+
+@_care_dataclass(frozen=True)
+class _PrincipalEvaluationRecord:
+    db: object
+    session: object
+    view: object
+    original: PrincipalContext
+    principal: CanonicalPrincipal
+
+
+_PRINCIPAL_EVALUATIONS = _CareWeakKeys()
+# Hold a view only while preparation is pending; its identity need not be
+# hashable or weak-referenceable. A newer attempt supersedes pending work too.
+_PRINCIPAL_PREPARATIONS = {}
+
+
+async def prepare_principal_evaluation(db, *, original, actor_id, barn_id, session, view):
+    """Identity-only storage orchestration BEFORE a read-only policy callback.
+
+    No provisional/frozen plan, proof or receipt is required or created. Bind
+    actor/barn to the original reviewed command for source review, or to the
+    independently validated CURRENT reader for disclosure. This helper supplies
+    neither rule. `original` is that principal's context, not receipt selectors.
+    Caller owns the transaction and must abort on failure/cancellation. Never
+    call this write-bearing phase from a write-free authority evaluator.
+    """
+    from core import account_memberships as memberships
+
+    pending = (view, object())
+    _PRINCIPAL_PREPARATIONS[id(view)] = pending
+    try:
+        # Invalidate minted AND in-flight evidence before validation/await. Even
+        # a failed or cancelled refresh must supersede an older preparation.
+        for previous, record in list(_PRINCIPAL_EVALUATIONS.items()):
+            if record.view is view:
+                _PRINCIPAL_EVALUATIONS.pop(previous, None)
+        _principal_evaluation_view(db, session, view)
+        if (type(original) is not PrincipalContext
+                or type(actor_id) is not str or not actor_id
+                or type(barn_id) is not str or not barn_id
+                or original.actor_id != actor_id or original.barn_id != barn_id):
+            _care_fail("principal_evaluation_context_mismatch")
+        original = _care_copy(original)
+        principal = await resolve_canonical_principal(db, original=original, session=session)
+        _principal_evaluation_view(db, session, view)
+        memberships._principal_check(principal._attempt)
+        if not _principal_same_context(principal.context, original):
+            _care_fail("principal_evaluation_context_mismatch")
+        if _PRINCIPAL_PREPARATIONS.get(id(view)) is not pending:
+            _care_fail("principal_evaluation_superseded")
+        handle = object.__new__(PrincipalEvaluation)
+        _PRINCIPAL_EVALUATIONS[handle] = _PrincipalEvaluationRecord(
+            db, session, view, original, principal,
+        )
+        return handle
+    finally:
+        # An older completion/cancellation cannot clear a newer pending call.
+        if _PRINCIPAL_PREPARATIONS.get(id(view)) is pending:
+            _PRINCIPAL_PREPARATIONS.pop(id(view), None)
+
+
+def require_principal_evaluation(handle, *, db, view, session, actor_id, barn_id):
+    """Pure same-view/attempt provenance check for a read-only evaluator.
+
+    Returns the actual guarded CanonicalPrincipal, not a policy decision or an
+    A/receipt observation. No reads/writes or clock access. Recreate evidence for
+    each transaction/view; a principal handle cannot be restored from a draft.
+    """
+    from core import account_memberships as memberships
+
+    if type(handle) is not PrincipalEvaluation:
+        _care_fail("principal_evaluation_unminted")
+    record = _PRINCIPAL_EVALUATIONS.get(handle)
+    if record is None:
+        _care_fail("principal_evaluation_unavailable")
+    try:
+        _principal_evaluation_view(db, session, view)
+        if (record.db is not db or record.session is not session or record.view is not view
+                or type(actor_id) is not str or type(barn_id) is not str
+                or record.original.actor_id != actor_id or record.original.barn_id != barn_id
+                or not _principal_same_context(record.principal.context, record.original)
+                or record.principal._attempt.db is not db
+                or record.principal._attempt.session is not session):
+            _care_fail("principal_evaluation_context_mismatch")
+        memberships._principal_check(record.principal._attempt)
+        return record.principal
+    except BaseException:
+        _PRINCIPAL_EVALUATIONS.pop(handle, None)
+        raise
+
+
+def discard_principal_evaluation(handle):
+    """Idempotent cleanup of a local handle; no transaction or storage effect."""
+    if type(handle) is not PrincipalEvaluation:
+        _care_fail("principal_evaluation_unminted")
+    _PRINCIPAL_EVALUATIONS.pop(handle, None)
