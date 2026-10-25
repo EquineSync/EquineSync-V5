@@ -18,7 +18,7 @@ test("uncertain turnout offers exact discovery and retains its original instead 
   expect(dismiss).not.toHaveBeenCalled(); expect(retryItem).not.toHaveBeenCalled();
 });
 test("a definitively missing turnout receipt exposes the existing explicit retry action", () => {
-  subscribe.mockImplementation(fn => { fn([row({ state: "failed", turnoutReceiptMissing: true, error: "No receipt found" })]); return () => {}; }); render(<PendingWrites />);
+  subscribe.mockImplementation(fn => { fn([row({ state: "failed", turnoutReceiptMissing: true, errorStatus: 404, error: "No receipt found" })]); return () => {}; }); render(<PendingWrites />);
   fireEvent.click(screen.getByRole("button", { name: "Retry" })); expect(retryItem).toHaveBeenCalledWith("saved-command");
 });
 test("unrelated held conflicts retain their existing review acknowledgement", () => {

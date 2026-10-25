@@ -19,7 +19,8 @@
  * session and the server rechecks it. A 403 is a refusal by the current
  * owning rule and is never retried, automatically or in bulk. A 401 means the
  * session ended; the same person may retry explicitly after signing in again.
- * Retry is per item and only for an eligible item (FF-39-R007/R008).
+ * Only an eligible item is retried, from its own row or by "Retry now"
+ * for every eligible item (FF-39-R007/R008).
  *
  * taskSync.js is an adapter over this engine, so task completion and the
  * D4 field writes share one queue, one retry ladder and one header badge.
@@ -169,6 +170,8 @@ const bulkRefusals = (item, data) => {
 const saveAttempt = (item, context) => {
   const current = load(context).find((entry) => entry.id === item.id);
   if (!current || current.state === "synced" || (current.state === "held" && item.state !== "synced")) return false;
+  // Another tab's refusal or rejection is final for this send.
+  if (current.state === "failed" && item.state === "syncing") return false;
   const { body: _body, meta: _meta, commandCopies: _copies, ...change } = item;
   append({ type: "event", id: item.id, change }, context);
   return true;
@@ -176,7 +179,9 @@ const saveAttempt = (item, context) => {
 
 const attemptItem = async (item, context) => {
   if (!sameContext(context, currentContext)) return false;
-  if (["synced", "failed", "held"].includes(item.state)) return false;
+  // The pass's snapshot can be stale: another tab may have settled this item.
+  const latest = load(context).find((entry) => entry.id === item.id);
+  if (!latest || ["synced", "failed", "held"].includes(latest.state) || ["synced", "failed", "held"].includes(item.state)) return false;
   if (item.nextAttemptAt && Date.now() < item.nextAttemptAt) return false;
   item.state = "syncing";
   item.attempts = (item.attempts || 0) + 1;
@@ -224,6 +229,7 @@ const attemptItem = async (item, context) => {
       item.error = detailText(err?.response?.data?.detail) || `HTTP ${status}`;
       item.errorStatus = status;
       item.authorityDenied = status === AUTHORITY_DENIED;
+      item.turnoutReceiptMissing = false;
       // An earlier attempt whose reply never arrived may have been saved
       // before this answer, so the item never claims nothing was saved.
       item.outcomeUnknown = Boolean(item.unconfirmedAttempt);
@@ -341,7 +347,8 @@ export const getQueueSummary = () => {
  */
 export const isRetryEligible = (item) => Boolean(item) && !item.commandCopies && (
   item.state === "queued"
-  || (item.state === "failed" && (item.turnoutReceiptMissing === true || item.errorStatus === SESSION_ENDED)));
+  || (item.state === "failed" && !item.authorityDenied
+      && ((item.turnoutReceiptMissing === true && item.errorStatus === 404) || item.errorStatus === SESSION_ENDED)));
 
 const requeue = (item) => {
   if (item.state === "failed") { item.attempts = 0; item.error = null; item.errorStatus = null; }

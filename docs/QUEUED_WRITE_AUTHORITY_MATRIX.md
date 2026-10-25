@@ -15,17 +15,20 @@ an offline, emergency or guardian override.
 
 | Server answer | Queue state | Visible label | Retry |
 | --- | --- | --- | --- |
-| No reply, 5xx, 408, 429 | `queued` (backoff ladder) | Waiting to sync | Automatic; "Retry now" sends at once |
+| No reply, 5xx, 408, 429 | `queued` (backoff ladder) | Waiting to sync | Automatic; also sent at once by "Retry now" when that is offered |
 | 2xx | `synced` | Saved to Equine Sync | None |
 | 202 with `conflict` | `held` | Needs review | None; staff review in `sync_conflicts` |
-| 401 (session ended, refresh failed) | `failed` | Needs attention | Explicit, per item, after the same person signs in |
+| 401 (session ended, refresh failed) | `failed` | Needs attention | Explicit (the item's Retry, or "Retry now" for every eligible item) after the same person signs in |
 | 403 (current authority refused) | `failed`, `authorityDenied` | Needs attention | Never; dismiss only |
 | Other 4xx (input rejected) | `failed` | Needs attention | Never; dismiss only |
 | 200 bulk with refused items | `failed`, `partial`, `failedTaskIds` | Needs attention | Never; accepted tasks stay saved |
 
 If an earlier attempt's reply was lost and the next attempt is refused, the item
 carries `outcomeUnknown` and says the earlier attempt may already have been
-saved, instead of claiming nothing was saved. Turnout commands keep their own
+saved, instead of claiming nothing was saved. (A send the device's own session
+check stopped also counts as unconfirmed, so the message errs toward caution.)
+Before each send the queue re-reads the item, so a refusal recorded by another
+tab is final for that send too. Turnout commands keep their own
 exact-receipt lane (`reconcileTurnout`), unchanged.
 
 ## Checks every queued route repeats on each request

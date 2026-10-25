@@ -49,7 +49,7 @@ export const SyncHeaderBadge = () => {
           type="button"
           data-testid="sync-header-toggle"
           aria-expanded={open}
-          aria-controls="sync-header-items"
+          aria-controls={open ? "sync-header-items" : undefined}
           onClick={() => setOpen((value) => !value)}
           className="underline-offset-2 hover:underline"
         >
