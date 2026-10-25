@@ -39,6 +39,7 @@ sys.path.insert(0, str(ROOT))
 _SHELL_DB_NAME = os.environ.get("DB_NAME")
 load_dotenv(ROOT / ".env")
 
+
 def _default_database(client):
     """The database the connection string names, or None when it names none.
 
@@ -50,7 +51,6 @@ def _default_database(client):
         return client.get_default_database()
     except ConfigurationError:
         return None
-
 
 
 def _parse_args(argv=None):
