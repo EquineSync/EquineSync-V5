@@ -12,6 +12,7 @@ import HorseshoeIcon from "./icons/HorseshoeIcon";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
 import { getRoleNavigation } from "../lib/roleNavigation";
+import { useArrivalsAvailable } from "../lib/arrivalsCapability";
 import ProfileMenu from "./ProfileMenu";
 
 const ICONS = {
@@ -41,16 +42,28 @@ const ICONS = {
 };
 
 const REVIEW_ROLES = ["admin", "barn_manager", "trainer"];
+// FF-12: barn roles that work arrivals and departures. Shown only where the
+// server says the feature is switched on.
+const ARRIVAL_ROLES = ["admin", "barn_owner", "barn_manager", "groom", "working_student"];
+export const ARRIVALS_ITEM = { to: "/horse-stays", label: "Arrivals & Departures", icon: "horse" };
+
+export function withArrivals(sections, available) {
+  if (!available || !sections.length) return sections;
+  const at = Math.max(0, sections.findIndex((section) => section.label === "Operations"));
+  return sections.map((section, i) => (i === at ? { ...section, items: [...section.items, ARRIVALS_ITEM] } : section));
+}
 
 export default function Sidebar({ onNavigate }) {
   const { user } = useAuth();
   const canReview = REVIEW_ROLES.includes(user?.role);
   const [pendingCount, setPendingCount] = useState(0);
+  const arrivals = useArrivalsAvailable(ARRIVAL_ROLES.includes(user?.role));
   const navSections = getRoleNavigation(user);
+  const shownSections = withArrivals(navSections, arrivals);
   const { pathname } = useLocation();
   // Prefer the most specific destination; aliases of one destination share
   // its first canonical entry rather than claiming several current pages.
-  const activeItem = navSections.flatMap(section => section.items).reduce((current, entry) => {
+  const activeItem = shownSections.flatMap(section => section.items).reduce((current, entry) => {
     if (!matchPath({ path: entry.to, end: Boolean(entry.end) }, pathname)) return current;
     return !current || entry.to.length > current.to.length ? entry : current;
   }, null);
@@ -84,7 +97,7 @@ export default function Sidebar({ onNavigate }) {
 
       {/* Nav sections */}
       <nav className="flex-1 overflow-y-auto scrollbar-luxe py-4 px-3">
-        {navSections.map((sec, si) => (
+        {shownSections.map((sec, si) => (
           <div key={sec.label} className={si > 0 ? "mt-5" : ""}>
             <div className="px-3 pb-2 text-[9.5px] tracking-[0.28em] uppercase text-equine-lavender/70 font-semibold">{sec.label}</div>
             {sec.items.map((item) => {
