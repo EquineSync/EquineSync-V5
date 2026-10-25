@@ -82,6 +82,14 @@ class ArrivalIn(BaseModel):
     received_by_user_id: Optional[str] = None
 
 
+class CorrectionIn(BaseModel):
+    request_id: str
+    version: int
+    reason: str = Field(max_length=500)
+    actual_at: Optional[str] = None
+    location: Optional[str] = Field(default=None, max_length=200)
+
+
 class FinishIn(BaseModel):
     request_id: str
     version: int
@@ -194,6 +202,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                           request_id=hs.request_id_of(body.request_id), rev=body.rev,
                                           status=body.status, disposition=body.disposition, reason=body.reason)
         await _audit("horse_stay.obligation_updated", user, request, stay)
+        return stay
+
+    @router.post("/horse-stays/{stay_id}/corrections")
+    async def correct_event(stay_id: str, body: CorrectionIn, request: Request, user=Depends(get_current_user)):
+        _on()
+        stay = await hs.correct_event(db, user, stay_id, request_id=hs.request_id_of(body.request_id),
+                                      version=body.version, actual_at=body.actual_at, location=body.location,
+                                      reason=body.reason)
+        await _audit("horse_stay.corrected", user, request, stay)
         return stay
 
     @router.post("/horse-stays/{stay_id}/finish")

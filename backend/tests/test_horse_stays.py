@@ -174,8 +174,12 @@ def test_readiness_items_follow_responsibility_and_never_overwrite(monkeypatch):
                                                                   "status": "needs_info"})
         assert stale.status_code == 409
         assert stale.json()["detail"]["current"]["status"] == "done"
+        unexplained = await as_user("mgr").post(url + "contacts", json={"request_id": "item-0007", "rev": 1,
+                                                                        "status": "needs_info"})
+        assert unexplained.status_code == 422  # changing a recorded outcome needs its reason
         corrected = await as_user("mgr").post(url + "contacts", json={"request_id": "item-0006", "rev": 1,
-                                                                      "status": "needs_info", "note": "Vet number?"})
+                                                                      "status": "needs_info", "note": "Vet number?",
+                                                                      "reason": "Vet number missing"})
         assert corrected.status_code == 200
         row = await db.horse_stays.find_one({"id": stay["id"]})
         contacts = next(i for i in row["items"] if i["key"] == "contacts")
@@ -420,7 +424,9 @@ def test_departure_and_space_writes_refuse_a_stale_read(monkeypatch):
         assert "access" not in [o["kind"] for o in (await as_user("mgr").get(url)).json()["obligations"]]
         await as_user("mgr").post(f"{url}/items/space_released", json={"request_id": "space-0001", "rev": 0, "status": "done"})
         stale = await hs.load(db, groom, stay["id"])  # released is done here
-        await as_user("mgr").post(f"{url}/items/space_released", json={"request_id": "space-0002", "rev": 1, "status": "open"})
+        reopened = await as_user("mgr").post(f"{url}/items/space_released", json={
+            "request_id": "space-0002", "rev": 1, "status": "open", "reason": "Released too early"})
+        assert reopened.status_code == 200, reopened.text
         _stale(monkeypatch, stale)
         with pytest.raises(hs.HTTPException) as dirty:
             await hs.update_item(db, groom, stay["id"], "space_cleaned", request_id="space-0003", rev=0, status="done")
@@ -466,4 +472,91 @@ def test_follow_up_cannot_be_added_to_a_cancelled_departure(monkeypatch):
             await hs.add_obligation(db, mgr, stay["id"], request_id="ob-000001", kind="records",
                                     description="Send records", responsible_role="management")
         assert refused.value.status_code == 409
+    _run(check, monkeypatch)
+
+
+# ---- notices and corrections (FF-12 R008) ---------------------------------------
+
+def test_notices_go_once_per_person_to_current_relationships(monkeypatch):
+    async def check(as_user, db):
+        await db.horses.update_one({"id": "h-1"}, {"$set": {"secondary_owner_ids": ["bo"]}})  # bo: owner and management
+        stay = await _open(as_user)
+        opened = await db.notifications.find({"event_id": stay["id"]}, {"_id": 0}).to_list(50)
+        assert sorted(n["user_id"] for n in opened) == ["bo", "olive"]  # not the manager who opened it; bo once
+        url = f"/api/horse-stays/{stay['id']}"
+        asked = await as_user("mgr").post(f"{url}/items/contacts", json={"request_id": "item-00001", "rev": 0, "status": "needs_info"})
+        assert asked.status_code == 200
+        needs = [n["user_id"] for n in await db.notifications.find({"event_type": "horse_stay.needs_info"}).to_list(50)]
+        assert sorted(needs) == ["bo", "olive"]  # the owner is responsible; management sees it too
+        # The trainer is no longer assigned when the horse arrives: no notice for them.
+        await db.horses.update_one({"id": "h-1"}, {"$set": {"trainer_id": None}})
+        arrived = await _arrive(as_user, stay, "2026-10-20T05:00:00Z")
+        assert arrived.status_code == 200
+        again = await _arrive(as_user, stay, "2026-10-20T05:00:00Z")  # replay
+        arrivals = [n["user_id"] for n in await db.notifications.find({"event_type": "horse_stay.arrival"}).to_list(50)]
+        assert sorted(arrivals) == ["bo", "mgr", "olive"] and again.status_code == 200
+        outcomes = (await as_user("olive").get(url)).json()["notices"]
+        assert [o["event_key"] for o in outcomes] == ["opened", "needs_info:contacts:1", "arrival"]
+        await db.notifications.update_many({"user_id": "olive"}, {"$set": {"read_at": "2026-10-25T00:00:00Z"}})
+        outcomes = (await as_user("mgr").get(url)).json()["notices"]
+        assert next(o for o in outcomes if o["event_key"] == "arrival")["read"] == 1
+        assert "notices" not in (await as_user("groom").get(url)).json()
+    _run(check, monkeypatch)
+
+
+def test_a_failed_notice_does_not_undo_the_event(monkeypatch):
+    async def check(as_user, db):
+        async def broken(*args, **kwargs):
+            raise RuntimeError("inbox unavailable")
+        monkeypatch.setattr(hs, "_current_people", broken)
+        stay = await _open(as_user)
+        assert stay["status"] == "open"
+        row = await db.horse_stays.find_one({"id": stay["id"]})
+        assert row["notices"][0]["outcome"] == "failed"
+    _run(check, monkeypatch)
+
+
+def test_correcting_the_arrival_keeps_the_original_and_flags_recorded_reviews(monkeypatch):
+    async def check(as_user, db):
+        stay = await _open(as_user)
+        view = (await _arrive(as_user, stay, "2026-10-20T05:00:00Z")).json()  # local 19 Oct
+        url = f"/api/horse-stays/{stay['id']}"
+        done = await as_user("groom").post(f"{url}/items/day_1", json={"request_id": "day-00001", "rev": 0, "status": "done"})
+        version = done.json()["version"]
+        assert (await as_user("groom").post(f"{url}/corrections", json={
+            "request_id": "corr-0001", "version": version, "reason": "x", "actual_at": "2026-10-21T18:00:00Z"})).status_code == 403
+        assert (await as_user("mgr").post(f"{url}/corrections", json={
+            "request_id": "corr-0002", "version": version, "reason": " ", "actual_at": "2026-10-21T18:00:00Z"})).status_code == 422
+        fixed = await as_user("mgr").post(f"{url}/corrections", json={
+            "request_id": "corr-0003", "version": version, "reason": "Trailer was two days late",
+            "actual_at": "2026-10-21T18:00:00Z"})
+        assert fixed.status_code == 200, fixed.text
+        body = fixed.json()
+        assert body["arrival"]["local_date"] == "2026-10-21"
+        assert body["corrections"][0]["previous"]["local_date"] == "2026-10-19"
+        assert body["corrections"][0]["reason"] == "Trailer was two days late"
+        day1, day2 = _item(body, "day_1"), _item(body, "day_2")
+        assert day1["suggested_date"] == "2026-10-19" and "review_after_correction" in day1["flags"]
+        assert day2["suggested_date"] == "2026-10-22" and "review_after_correction" not in day2["flags"]
+        assert view["arrival"]["local_date"] == "2026-10-19"
+        # Changing day 1's recorded outcome is itself a correction, with a reason kept in history.
+        changed = await as_user("groom").post(f"{url}/items/day_1", json={
+            "request_id": "day-00002", "rev": 1, "status": "skipped", "reason": "Was not reviewed after all"})
+        assert changed.status_code == 200 and "review_after_correction" not in _item(changed.json(), "day_1")["flags"]
+        row = await db.horse_stays.find_one({"id": stay["id"]})
+        history = next(i for i in row["items"] if i["key"] == "day_1")["history"]
+        assert history[-1]["status"] == "done" and history[-1]["correction_reason"] == "Was not reviewed after all"
+    _run(check, monkeypatch)
+
+
+def test_the_same_event_is_noticed_once(monkeypatch):
+    async def check(as_user, db):
+        stay = await _open(as_user)
+        case, horse, _ = await hs.load(db, dict(USERS["mgr"]), stay["id"])
+        for _ in range(2):  # e.g. a retry after a lost response
+            await hs.notify(db, case, horse, event_key="arrival", title="Bella has arrived",
+                            roles_wanted=set(hs.ROLES), actor=USERS["mgr"])
+        row = await db.horse_stays.find_one({"id": stay["id"]})
+        assert [n["event_key"] for n in row["notices"]].count("arrival") == 1
+        assert await db.notifications.count_documents({"event_type": "horse_stay.arrival", "user_id": "olive"}) == 1
     _run(check, monkeypatch)
