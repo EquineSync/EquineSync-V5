@@ -95,10 +95,14 @@ test("a reentrant observer cannot rebind beginValidation's returned ticket to a 
 });
 
 test.each([false, true])("invalidate(%s) keeps authority observation separate from the existing invalidation event", notify => {
-  const order = [], before = sessionIdentity.version();
+  const order = [], observed = [], before = sessionIdentity.version();
   global.window = { dispatchEvent: jest.fn(event => order.push(event.type)) };
-  subscribe(() => { order.push("authority"); expect(sessionIdentity.get()).toBeNull(); });
+  subscribe(() => {
+    order.push("authority");
+    observed.push({ identity: sessionIdentity.get(), version: sessionIdentity.version() });
+  });
   sessionIdentity.invalidate(notify);
+  expect(observed).toEqual([{ identity: null, version: before + 1 }]);
   expect(sessionIdentity.version()).toBe(before + 1);
   expect(order).toEqual(notify ? ["authority", SESSION_INVALIDATED_EVENT] : ["authority"]);
   expect(window.dispatchEvent).toHaveBeenCalledTimes(notify ? 1 : 0);
