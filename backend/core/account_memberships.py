@@ -477,6 +477,42 @@ async def ensure_principal_identity_index(db):
     return await db.users.create_index(spec.pop("key"), **spec)
 
 
+PRINCIPAL_READINESS_ENV = "IDENTITY_PRINCIPAL_READINESS"
+
+
+async def bind_principal_readiness(db, *, environ=None):
+    """Startup only, behind IDENTITY_PRINCIPAL_READINESS=1. Returns the reason
+    readiness stayed unbound, or None once bound.
+
+    Binds users-row principal readiness for this database after verifying the
+    installed users.id unique index (it never installs it) and a replica set
+    (transactions). Membership participation stays unbound: its writers are
+    not all certified, so membership-mode attempts still refuse.
+    """
+    global _PRINCIPAL_BINDINGS
+    import os
+
+    if (os.environ if environ is None else environ).get(PRINCIPAL_READINESS_ENV) != "1":
+        return "switch_off"
+    spec = principal_identity_index_spec()
+    index = (await db.users.index_information()).get(spec["name"])
+    if (not index or [tuple(part) for part in index.get("key", [])] != spec["key"]
+            or index.get("unique") is not True or index.get("sparse")
+            or any(index.get(option) for option in ("partialFilterExpression", "collation"))):
+        return "users_id_unique_index_missing"
+    hello = await db.command("hello")
+    replica_set = hello.get("setName")
+    if not isinstance(replica_set, str) or not replica_set:
+        return "transactions_unavailable"
+    _PRINCIPAL_BINDINGS = _PrincipalMap({PRINCIPAL_STORAGE_VERSION: _PrincipalReadiness(
+        db, PRINCIPAL_STORAGE_VERSION,
+        identity_evidence="users.id is a stable generated key, never reassigned",
+        users_index_evidence=f"{spec['name']} installed: unique, non-sparse, no partial filter or collation",
+        driver_evidence=f"replica set {replica_set}: native multi-document transactions",
+    )})
+    return None
+
+
 def _principal_transaction(db, session):
     from bson.int64 import Int64
 
