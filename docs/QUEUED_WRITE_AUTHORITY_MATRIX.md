@@ -16,7 +16,7 @@ an offline, emergency or guardian override.
 | Server answer | Queue state | Visible label | Retry |
 | --- | --- | --- | --- |
 | No reply, 5xx, 408, 429 | `queued` (backoff ladder) | Waiting to sync | Automatic; also sent at once by "Retry now" when that is offered |
-| 2xx | `synced` | Saved to Equine Sync | None |
+| 2xx | `synced` | Saved to EquineSync | None |
 | 202 with `conflict` | `held` | Needs review | None; staff review in `sync_conflicts` |
 | 401 (session ended, refresh failed) | `failed` | Needs attention | Explicit (the item's Retry, or "Retry now" for every eligible item) after the same person signs in |
 | 403 (current authority refused) | `failed`, `authorityDenied` | Needs attention | Never; dismiss only |

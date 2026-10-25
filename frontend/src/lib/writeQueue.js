@@ -382,7 +382,7 @@ export const clearSynced = () => load().filter((item) => item.state === "synced"
 export const clearAll = () => { if (currentContext) load().forEach((item) => retire(item.id)); };
 
 export const stateLabel = (state) => ({
-  queued: "Waiting to sync", syncing: "Sending", synced: "Saved to Equine Sync",
+  queued: "Waiting to sync", syncing: "Sending", synced: "Saved to EquineSync",
   failed: "Needs attention", held: "Needs review",
 }[state] || state);
 
