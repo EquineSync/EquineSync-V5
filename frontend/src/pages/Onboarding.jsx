@@ -21,7 +21,7 @@ import SetupCompletePanel from "../components/onboarding/SetupCompletePanel";
 import OperationsSetupStep from "../components/onboarding/OperationsSetupStep";
 
 /**
- * Setup concierge — guided onboarding shell.
+ * Guided setup — self-service onboarding shell (FF-05-R011: no staffed service).
  * Scoped composition and guarded step navigation. Editors live under components/onboarding/*.
  * Private input preservation is separate from saved operational records.
  */
@@ -189,7 +189,7 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
     <div data-testid="onboarding-page" className="max-w-7xl">
       <div className="mb-5"><Logo size={68} /></div>
       <PageHeader
-        eyebrow="Setup Concierge"
+        eyebrow="Guided setup"
         title="Welcome to your barn"
         subtitle="A guided walkthrough to bring your facility online. Private recovery preserves unfinished input; use each editor’s action to save official records."
         action={
