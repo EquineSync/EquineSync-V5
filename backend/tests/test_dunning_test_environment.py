@@ -140,6 +140,7 @@ class _Probe:
     def __init__(self, flag, tick_raises):
         self.unexpected, self.errors, self.tasks, self.tick_calls = [], [], [], []
         self.index_results, self.skipped, self.dependency_calls = [], [], []
+        self.job_failures = []
         self.timer, self.db, self.original_store = _Timer(), _Database(), _Database()
         self.client_closed = False
         self.env = {name: "true" for name in _OTHER_LOOPS}
@@ -193,6 +194,7 @@ class _Probe:
             mark_started=lambda: self.dependency_calls.append("runtime.started"),
             mark_index_block=lambda name, ok: self.index_results.append((name, ok)),
             mark_index_block_skipped=self.skipped.append,
+            mark_job_failure=lambda name: self.job_failures.append(name),
             snapshot=lambda: {"indexes_ensured": True, "index_blocks_failed": [],
                               "index_blocks_skipped": self.skipped},
         )
