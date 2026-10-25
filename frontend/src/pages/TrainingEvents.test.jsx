@@ -36,6 +36,11 @@ const renderAt = (path) => render(
   </MemoryRouter>,
 );
 
+const PREVIEW = { preview_version: "pv1", families: 2, show_office_to_contact: 1, places_freed: 1, waitlist: [],
+  affected: [{ entry_id: "tee_1", rider_name: "Ada Rider", horse_name: "Horse 1", state: "entered", division: "Cross rails" },
+             { entry_id: "tee_2", rider_name: "Bea Rider", horse_name: null, state: "waitlisted", division: "Cross rails" }],
+  downstream: { transport: "not_recorded_in_equinesync", refunds: "never_automatic", notices: "not_sent" } };
+
 function serve({ available = true, events = [event()], detail = event(), templates = [] } = {}) {
   api.get.mockImplementation((url) => {
     if (url === "/training-events/capabilities") return Promise.resolve({ data: { available } });
@@ -43,6 +48,8 @@ function serve({ available = true, events = [event()], detail = event(), templat
     if (url === "/training-event-templates") return Promise.resolve({ data: { items: templates } });
     if (url === "/riders") return Promise.resolve({ data: [{ id: "r3", full_name: "Cy Rider" }] });
     if (url === "/horses") return Promise.resolve({ data: [{ id: "h3", name: "Horse 3" }] });
+    if (url.endsWith("/documents")) return Promise.resolve({ data: { requirements: [], entries: [], can_review: false } });
+    if (url.endsWith("/withdrawal-preview")) return Promise.resolve({ data: PREVIEW });
     if (url.startsWith("/training-events/")) return Promise.resolve({ data: detail });
     return Promise.reject(new Error(`unexpected ${url}`));
   });
@@ -150,15 +157,21 @@ test("a refused change shows the server's reason, reloads, and a corrected retry
   expect(api.post.mock.calls[1][1].request_id).not.toBe(api.post.mock.calls[0][1].request_id);
 });
 
-test("cancelling asks once more and needs no entries", async () => {
-  serve({ detail: event({ entries: [] }) });
+test("cancelling shows the impact first and confirms exactly that preview", async () => {
+  serve();
   api.post.mockResolvedValue({ data: event({ status: "cancelled", entries: [] }) });
   renderAt("/training-events/tev_1");
   fireEvent.click(await screen.findByText("Cancel event"));
+  expect(await screen.findByText(/2 entries will be withdrawn \(2 families\)/)).toBeInTheDocument();
+  expect(screen.getByText(/Tell the show office about 1 confirmed entry/)).toBeInTheDocument();
+  expect(screen.getByText(/refunds: never automatic/)).toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByText("Yes, cancel this event"));
+  const confirm = screen.getByText("Cancel and withdraw these entries");
+  expect(confirm).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "Organiser cancelled" } });
+  fireEvent.click(confirm);
   await waitFor(() => expect(api.post).toHaveBeenCalled());
-  expect(api.post.mock.calls[0]).toEqual(["/training-events/tev_1/status", expect.objectContaining({ status: "cancelled", version: 3 })]);
+  expect(api.post.mock.calls[0]).toEqual(["/training-events/tev_1/cancel", expect.objectContaining({ preview_version: "pv1", reason: "Organiser cancelled" })]);
   expect(await screen.findByText(/^cancelled/)).toBeInTheDocument();
 });
 
@@ -338,4 +351,10 @@ test("a refused review reloads and the row re-reads the current division and ver
   expect(api.post.mock.calls[1][1]).toMatchObject({ version: 2, decision: "approve" });
   expect(api.post.mock.calls[1][1].division_id).toBeUndefined();
   expect(api.post.mock.calls[1][1].request_id).not.toBe(api.post.mock.calls[0][1].request_id);
+});
+
+test("an entry shows its ride time with the source version", async () => {
+  serve({ detail: event({ entries: [entry({ ride_time: { at: "2026-11-14T09:10", ring: "Ring 1", source_version: "Prize list v2" } })] }) });
+  renderAt("/training-events/tev_1");
+  expect(await screen.findByText(/rides 2026-11-14 09:10 Ring 1 \(Prize list v2\)/)).toBeInTheDocument();
 });
