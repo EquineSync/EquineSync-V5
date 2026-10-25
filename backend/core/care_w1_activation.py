@@ -46,6 +46,23 @@ SOURCE_VERSION = "care-hay:v1"
 AS_OF_TOLERANCE = timedelta(minutes=5)
 DRIVER = {"motor": "3.3.1", "pymongo": "4.5.0"}
 
+
+def _transaction_options():
+    from pymongo.read_concern import ReadConcern
+    from pymongo.write_concern import WriteConcern
+    return {"read_concern": ReadConcern("snapshot"), "write_concern": WriteConcern("majority")}
+
+
+# Explicit, so a connection string cannot weaken what W1's guards rely on.
+TRANSACTION_OPTIONS = _transaction_options()
+# What an active W1 still cannot do; shown with readiness and in the matrix.
+LIMITS = (
+    "Each assignment plans at most 14 days (15 occurrences) and is not extended: after its horizon the "
+    "horse's hay tasks for that meal stop, and a second assignment for the same horse and meal is refused "
+    "until a revision writer exists. Use it for trials, not a barn's ongoing feeding.",
+    "A request id that returns 409 is finished, whatever happened; send a new request id to try again.",
+)
+
 # (collection, keys, options). Every W1 record also has a deterministic _id.
 INDEXES: Tuple[Tuple[str, Tuple[Tuple[str, int], ...], Dict[str, Any]], ...] = (
     # One feed task template per horse and meal, legacy or W1. A concurrent
@@ -155,7 +172,8 @@ async def _indexes_present(db) -> List[str]:
     for collection, keys, options in INDEXES:
         info = (await db[collection].index_information()).get(options["name"])
         if (not info or [tuple(k) for k in info.get("key", [])] != [tuple(k) for k in keys]
-                or info.get("unique") is not True
+                or info.get("unique") is not True or info.get("sparse")
+                or any(info.get(option) is not None for option in ("collation", "expireAfterSeconds"))
                 or info.get("partialFilterExpression") != options.get("partialFilterExpression")):
             missing.append(options["name"])
     return missing
@@ -286,10 +304,15 @@ async def _preflight(parsed, user, context, base_version):
     if (data.on is not True or base_version != "new" or context.get("subject_id") != data.horse_id
             or context.get("record_id") != data.meal_id):
         raise ValueError("The assignment does not match its horse and meal.")
-    as_of = w1.utc(data.as_of)
+    try:
+        as_of = w1.utc(data.as_of)
+        w1.due_instants(data)  # the bounded window, before anything is claimed
+    except w1.CareAssignmentHeld as error:
+        # A naive instant, an unknown zone or an unbounded window is the
+        # client's input to fix (422), not a server fault.
+        raise ValueError(str(error)) from error
     if abs(as_of - datetime.now(timezone.utc)) > AS_OF_TOLERANCE:
         raise ValueError("as_of must be the present time.")
-    w1.due_instants(data)  # the bounded window, before anything is claimed
 
 
 def _principal(user):
@@ -323,7 +346,7 @@ async def _assign(db, parsed, request, user):
     async with transaction(db) as (session, view):
         pending = None
         try:
-            async with session.start_transaction():
+            async with session.start_transaction(**TRANSACTION_OPTIONS):
                 pending = await w1.stage_hay_assignment(db, original=original, operation=scope,
                                                         raw_data=dict(parsed), session=session, view=view)
         except BaseException as error:
@@ -338,11 +361,15 @@ async def _assign(db, parsed, request, user):
 
 
 def _commit_outcome(error) -> str:
-    """A commit the driver cannot confirm either way is unknown, never aborted."""
+    """Aborted only when the driver says the transaction did not commit.
+
+    Anything else after staging (an unknown-commit label, a cancellation or a
+    timeout while the commit was in flight) may have landed, so it is unknown.
+    """
     labels = getattr(error, "has_error_label", None)
-    if callable(labels) and labels("UnknownTransactionCommitResult"):
-        return "unknown"
-    return "aborted"
+    if callable(labels) and labels("TransientTransactionError") and not labels("UnknownTransactionCommitResult"):
+        return "aborted"
+    return "unknown"
 
 
 async def _receipt(db, user, locator, expected_fingerprint=None):
@@ -351,7 +378,7 @@ async def _receipt(db, user, locator, expected_fingerprint=None):
     async with transaction(db) as (session, view):
         pending = None
         try:
-            async with session.start_transaction():
+            async with session.start_transaction(**TRANSACTION_OPTIONS):
                 operation = await commands.read_domain_operation(db, locator=locator, session=session,
                                                                  expected_fingerprint=expected_fingerprint)
                 pending = await w1.prepare_hay_receipt(db, original_reader=original, locator=locator,
@@ -385,11 +412,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/care/w1/readiness")
     async def readiness(response: Response, user=Depends(get_current_user)):
-        from core import barn_scope
+        from core.permissions import has_platform_role
 
-        barn_scope.require_barn_management(user, "Barn management reviews W1 readiness")
+        # Environment detail (replica set, driver, evidence): platform operators only.
+        if not has_platform_role(user, "super_admin", "platform_admin", "ops_admin"):
+            raise HTTPException(403, "Platform operators review W1 readiness")
         response.headers["Cache-Control"] = "no-store"
         report = await evaluate(db)
-        return {**report, "active": active(db)}
+        return {**report, "active": active(db), "limits": list(LIMITS)}
 
     return router

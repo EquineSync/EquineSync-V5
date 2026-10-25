@@ -206,6 +206,10 @@ def test_unauthorized_or_stale_requests_claim_nothing(_require_mongo):
         assert denied.status_code == 403 and denied.json()["detail"]["code"] == "editor_operation_unavailable"
         old = await _body(db, as_of=(datetime.now(timezone.utc) - timedelta(hours=1)).isoformat())
         assert (await call(LEAD, "POST", ASSIGN, json=old)).status_code == 422
+        for bad in ({"as_of": "2026-10-25T07:00:00"}, {"zone": "Mars/Olympus"},
+                    {"horizon": (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()}):
+            r = await call(LEAD, "POST", ASSIGN, json=await _body(db, **bad))
+            assert r.status_code == 422, (bad, r.text)
         wrong = await _body(db)
         wrong["context"]["record_id"] = "meal-pm"
         assert (await call(LEAD, "POST", ASSIGN, json=wrong)).status_code == 422
@@ -241,8 +245,10 @@ def test_held_until_every_contract_is_met(_require_mongo, monkeypatch):
                             {**ALL_PARTICIPANTS, "horse_move_release": None})
         reason = await _activate(db)
         assert reason.startswith("legacy_participants: Legacy writers not yet participating: horse_move_release")
-        report = (await call(LEAD, "GET", "/api/care/w1/readiness")).json()
+        assert (await call(LEAD, "GET", "/api/care/w1/readiness")).status_code == 403  # barn role is not enough
+        report = (await call({**LEAD, "platform_role": "super_admin"}, "GET", "/api/care/w1/readiness")).json()
         assert report["active"] is False and report["contracts"]["a1_r1"]["satisfied"] is True
+        assert report["limits"] == list(activation.LIMITS) and "14 days" in report["limits"][0]
         assert report["contracts"]["legacy_participants"]["satisfied"] is False
         assert set(report["contracts"]) == w1.READINESS_CONTRACTS
         assert (await call(GROOM, "GET", "/api/care/w1/readiness")).status_code == 403
@@ -250,14 +256,14 @@ def test_held_until_every_contract_is_met(_require_mongo, monkeypatch):
 
 
 def test_the_real_module_evidence_is_still_incomplete():
-    # Guards against flipping W1 on before Horse lifecycle participates.
-    import importlib
-    fresh = importlib.reload(activation)
-    try:
-        assert fresh.PARTICIPANT_EVIDENCE["horse_move_release"] is None
-        assert fresh.SOURCE_RETIREMENT_EVIDENCE["horse_departure"] is None
-    finally:
-        importlib.reload(activation)
+    # Guards against flipping W1 on before Horse lifecycle participates. Reads
+    # a private copy of the module so the patched registries are untouched.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_w1_evidence_copy", activation.__file__)
+    fresh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fresh)
+    assert fresh.PARTICIPANT_EVIDENCE["horse_move_release"] is None
+    assert fresh.SOURCE_RETIREMENT_EVIDENCE["horse_departure"] is None
 
 
 def test_attempt_ids_differ_per_transaction_and_reject_ended_views(_require_mongo):
@@ -328,3 +334,41 @@ def test_the_duplicate_check_needs_its_settings_and_hides_the_url(monkeypatch, c
     monkeypatch.delenv("MONGO_URL", raising=False)
     assert _script().main() == 2
     assert "Nothing was read" in capsys.readouterr().err
+
+
+
+class _DriverError(Exception):
+    def __init__(self, *labels):
+        self.labels = set(labels)
+
+    def has_error_label(self, label):
+        return label in self.labels
+
+
+def test_only_a_driver_confirmed_abort_counts_as_aborted():
+    assert activation._commit_outcome(_DriverError("TransientTransactionError")) == "aborted"
+    assert activation._commit_outcome(_DriverError("UnknownTransactionCommitResult")) == "unknown"
+    assert activation._commit_outcome(
+        _DriverError("TransientTransactionError", "UnknownTransactionCommitResult")) == "unknown"
+    assert activation._commit_outcome(asyncio.CancelledError()) == "unknown"
+    assert activation._commit_outcome(TimeoutError()) == "unknown"
+
+
+def test_transactions_use_snapshot_reads_and_majority_writes():
+    assert activation.TRANSACTION_OPTIONS["read_concern"].level == "snapshot"
+    assert activation.TRANSACTION_OPTIONS["write_concern"].document == {"w": "majority"}
+
+
+def test_binding_twice_or_for_another_database_keeps_one_per_database(_require_mongo):
+    async def scenario(db, call):
+        assert await _activate(db) is None
+        assert await activation.bind(db, {activation.ENV: "1"}) is None
+        assert sum(1 for b in w1._W1_BINDINGS if b.database is db) == 1
+        assert sum(1 for b in commands._DOMAIN_GUARD_BINDINGS if b.db is db) == 1
+        other = db.client["es_w1_other_" + uuid.uuid4().hex[:8]]
+        try:
+            reason = await activation.bind(other, {activation.ENV: "1"})
+            assert reason and not activation.active(other) and activation.active(db)
+        finally:
+            await db.client.drop_database(other.name)
+    _run(scenario)
