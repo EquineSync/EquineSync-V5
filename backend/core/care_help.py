@@ -27,7 +27,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal, Mapping, Optional
 
@@ -176,11 +175,16 @@ async def save_settings(db, *, user, barn_id: str, body: SettingsIn, now: Option
     now = now or datetime.now(timezone.utc)
     ids = list(dict.fromkeys(body.recipient_user_ids))
     recipients = await current_recipients(db, barn_id, ids)
-    if body.need_help_enabled and not recipients:
-        raise HTTPException(422, "Name at least one current admin, manager or trainer to receive help requests")
-    unknown = sorted(set(ids) - {r["user_id"] for r in recipients})
-    if unknown:
-        raise HTTPException(422, "Every recipient must be a current admin, manager or trainer of this barn")
+    current = [r["user_id"] for r in recipients]
+    if body.need_help_enabled:
+        if not recipients:
+            raise HTTPException(422, "Name at least one current admin, manager or trainer to receive help requests")
+        if len(current) != len(ids):
+            raise HTTPException(422, "Every recipient must be a current admin, manager or trainer of this barn")
+    else:
+        # Turning it off is never blocked by someone who has since left; the
+        # list keeps only the people who are still current.
+        ids = current
     stamp = now.isoformat()
     change = {"need_help_enabled": body.need_help_enabled, "recipient_user_ids": ids,
               "changed_at": stamp, "changed_by": _actor(user)}
@@ -238,7 +242,7 @@ async def request_help(db, *, user, barn_id: str, body: HelpRequestIn, now: Opti
     fingerprint = _fingerprint(body)
     existing = await db[REQUESTS].find_one({"_id": rid})
     if existing is not None:
-        return _replay(existing, fingerprint)
+        return await _resume(db, existing, fingerprint, now, notify)
     config = await settings(db, barn_id)
     if not config.get("need_help_enabled"):
         raise _off_response()
@@ -251,36 +255,62 @@ async def request_help(db, *, user, barn_id: str, body: HelpRequestIn, now: Opti
            "requested_by": _actor(user), "requested_at": stamp, "recipients": recipients,
            "state": "no_recipient" if not recipients else "pending_send", "sent_at": None,
            "acknowledged_at": None, "acknowledged_by": None, "fingerprint": fingerprint}
-    replay = await _write_once(db, REQUESTS, doc, fingerprint)
-    if replay is not None:
-        return replay
-    if recipients:
+    try:
+        await db[REQUESTS].insert_one(dict(doc))
+    except DuplicateKeyError:  # a concurrent retry of this operation wrote first
+        return await _resume(db, await db[REQUESTS].find_one({"_id": rid}), fingerprint, now, notify)
+    return await _deliver(db, doc, now, notify, replayed=False)
+
+
+async def _resume(db, existing: Dict[str, Any], fingerprint: str, now: datetime, notify) -> Dict[str, Any]:
+    """A retry returns the saved request; one that never confirmed delivery tries again."""
+    if existing.get("fingerprint") != fingerprint:
+        raise HTTPException(409, {"code": "care_help_operation_reused",
+                                  "message": "This operation was already saved with different details."})
+    return await _deliver(db, existing, now, notify, replayed=True)
+
+
+async def _deliver(db, doc: Dict[str, Any], now: datetime, notify, *, replayed: bool) -> Dict[str, Any]:
+    if doc["state"] in ("pending_send", "delivery_failed") and doc.get("recipients"):
         try:
             await (notify or _notify)(db, doc, now)
-            update = {"state": "sent", "sent_at": stamp}
+            update = {"state": "sent", "sent_at": now.isoformat()}
         except Exception:  # the request stays; the person is told to call
             update = {"state": "delivery_failed"}
-        await db[REQUESTS].update_one({"_id": rid}, {"$set": update})
-        doc.update(update)
-    out = {"record": _public(doc), "replayed": False}
-    if doc["state"] != "sent":
-        # Who to reach directly; the request itself reached nobody.
-        out["direct_contact"] = recipients
+        # Only from an unconfirmed state: an acknowledgement that landed while
+        # the notices were being written is never overwritten.
+        await db[REQUESTS].update_one({"_id": doc["_id"], "state": {"$in": ["pending_send", "delivery_failed"]}},
+                                      {"$set": update})
+        doc = await db[REQUESTS].find_one({"_id": doc["_id"]})
+    out = {"record": _public(doc), "replayed": replayed}
+    if doc["state"] in ("pending_send", "no_recipient", "delivery_failed"):
+        # Who to reach directly; the request itself reached nobody for sure.
+        out["direct_contact"] = list(doc.get("recipients") or [])
     return out
+
+
+def notification_id(request_id: str, user_id: str) -> str:
+    """One inbox row per request and recipient, so a retry never notifies twice."""
+    return "carehelp_" + hashlib.sha256(json.dumps([request_id, user_id]).encode()).hexdigest()[:32]
 
 
 async def _notify(db, doc: Dict[str, Any], now: datetime) -> None:
     ts = now.isoformat()
     urgent = doc["urgency"] == "urgent"
+    who = doc["requested_by"].get("name") or "A team member"
     for recipient in doc["recipients"]:
-        await db.notifications.insert_one({
-            "id": uuid.uuid4().hex, "user_id": recipient["user_id"], "event_id": doc["id"],
-            "event_type": "care.help_requested", "category": "care_help",
-            "title": ("Urgent: " if urgent else "") + f"{doc['requested_by']['name']} asked for help",
-            "summary": doc["message"][:200], "task_id": doc["task_id"],
-            "subject_horse_ids": [doc["horse_id"]] if doc["horse_id"] else [],
-            "occurred_at": ts, "read_at": None, "created_at": ts,
-        })
+        nid = notification_id(doc["id"], recipient["user_id"])
+        try:
+            await db.notifications.insert_one({
+                "_id": nid, "id": nid, "user_id": recipient["user_id"], "event_id": doc["id"],
+                "event_type": "care.help_requested", "category": "care_help",
+                "title": ("Urgent: " if urgent else "") + f"{who} asked for help",
+                "summary": doc["message"][:200], "task_id": doc["task_id"],
+                "subject_horse_ids": [doc["horse_id"]] if doc["horse_id"] else [],
+                "occurred_at": ts, "read_at": None, "created_at": ts,
+            })
+        except DuplicateKeyError:
+            continue  # this recipient was already told on an earlier attempt
 
 
 async def acknowledge(db, *, user, barn_id: str, request_id: str, now: Optional[datetime] = None):

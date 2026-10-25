@@ -251,3 +251,81 @@ def test_contact_validation_and_scope(_require_mongo):
         assert (await call(JO, "GET", "/api/care-help/requests")).status_code == 403
         assert (await call(PAT, "GET", "/api/care-help/requests")).json() == []
     _run(scenario)
+
+
+def test_an_acknowledgement_during_send_is_never_overwritten(_require_mongo):
+    async def scenario(db, call):
+        await _turn_on(call, "mgr")
+
+        async def notify_then_recipient_acks(db, doc, now):
+            await help_._notify(db, doc, now)
+            # The recipient sees the inbox row and acknowledges before "sent" is written.
+            await help_.acknowledge(db, user=MANAGER, barn_id=BARN, request_id=doc["id"])
+        body = help_.HelpRequestIn.model_validate(_help())
+        result = await help_.request_help(db, user=JO, barn_id=BARN, body=body, notify=notify_then_recipient_acks)
+        assert result["record"]["state"] == "acknowledged"
+        assert result["record"]["acknowledged_by"]["user_id"] == "mgr"
+    _run(scenario)
+
+
+def test_a_retry_after_failed_or_unconfirmed_delivery_tries_again_once(_require_mongo):
+    async def scenario(db, call):
+        await _turn_on(call, "mgr", "tri")
+        body = help_.HelpRequestIn.model_validate(_help())
+
+        async def half(db, doc, now):  # the first recipient is told, then it fails
+            first = {**doc, "recipients": doc["recipients"][:1]}
+            await help_._notify(db, first, now)
+            raise RuntimeError("inbox unavailable")
+        failed = await help_.request_help(db, user=JO, barn_id=BARN, body=body, notify=half)
+        assert failed["record"]["state"] == "delivery_failed"
+        assert [c["user_id"] for c in failed["direct_contact"]] == ["mgr", "tri"]
+        retry = await help_.request_help(db, user=JO, barn_id=BARN, body=body)
+        assert retry["replayed"] is True and retry["record"]["state"] == "sent" and "direct_contact" not in retry
+        notes = await db.notifications.find({"event_id": failed["record"]["id"]}).to_list(10)
+        assert sorted(n["user_id"] for n in notes) == ["mgr", "tri"]  # nobody told twice
+        # A request stuck before any notice was confirmed also resumes on retry.
+        await db.care_help_requests.update_one({"_id": failed["record"]["id"]},
+                                               {"$set": {"state": "pending_send", "sent_at": None}})
+        again = await help_.request_help(db, user=JO, barn_id=BARN, body=body)
+        assert again["record"]["state"] == "sent" and await db.notifications.count_documents({}) == 2
+    _run(scenario)
+
+
+def test_a_replay_still_says_who_to_contact(_require_mongo):
+    async def scenario(db, call):
+        await _turn_on(call, "tri")
+        await db.users.update_one({"id": "tri"}, {"$set": {"barn_id": "barn-z"}})
+        first = await call(JO, "POST", "/api/care-help/requests", json=_help())
+        assert first.json()["record"]["state"] == "no_recipient"
+        replay = await call(JO, "POST", "/api/care-help/requests", json=_help())
+        assert replay.json()["replayed"] is True and replay.json()["direct_contact"] == []
+    _run(scenario)
+
+
+def test_turning_it_off_is_not_blocked_by_someone_who_left(_require_mongo):
+    async def scenario(db, call):
+        await _turn_on(call, "mgr", "tri")
+        await db.users.update_one({"id": "tri"}, {"$set": {"role": "groom"}})
+        off = await call(MANAGER, "PUT", "/api/care-help/settings",
+                         json={"need_help_enabled": False, "recipient_user_ids": ["mgr", "tri"]})
+        assert off.status_code == 200, off.text
+        assert off.json()["need_help_enabled"] is False and off.json()["recipient_user_ids"] == ["mgr"]
+        stale_on = await call(MANAGER, "PUT", "/api/care-help/settings",
+                              json={"need_help_enabled": True, "recipient_user_ids": ["mgr", "tri"]})
+        assert stale_on.status_code == 422
+    _run(scenario)
+
+
+def test_settings_and_acknowledgement_scope(_require_mongo):
+    async def scenario(db, call):
+        await _turn_on(call, "mgr")
+        assert (await call(JO, "GET", "/api/care-help/settings")).status_code == 403
+        row = (await call(JO, "POST", "/api/care-help/requests", json=_help())).json()["record"]
+        foreign_mgr = {**PAT, "id": "mgr"}  # same id, other barn
+        assert (await call(foreign_mgr, "POST", f"/api/care-help/requests/{row['id']}/acknowledge")).status_code == 404
+        # Off now: a retry of the saved request still replays rather than refusing.
+        await call(MANAGER, "PUT", "/api/care-help/settings", json={"need_help_enabled": False})
+        replay = await call(JO, "POST", "/api/care-help/requests", json=_help())
+        assert replay.status_code == 200 and replay.json()["replayed"] is True
+    _run(scenario)
