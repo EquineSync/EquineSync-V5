@@ -328,9 +328,20 @@ def admin_view(user_row: Dict[str, Any], *, now: Optional[datetime] = None) -> D
 # --- inbox + email -----------------------------------------------------------------
 
 async def notify_inbox(db, user_id: str, *, event_type: str, title: str, summary: str, resource_id: str,
-                       now: datetime, category: str = "provider_kyc") -> None:
-    """Same document shape notifications.py's ``_deliver_inbox`` writes."""
+                       now: datetime, category: str = "provider_kyc", stable_notice: bool = False,
+                       stable_admission=None):
+    """Legacy calls retain their shape/return. Stable mode requires a separately
+    admitted current authority transaction; its acknowledgement is not commit.
+    No production caller opts in until the complete Provider integration binds.
+    """
     ts = iso(now)
+    if stable_notice or stable_admission is not None:
+        from core.provider_client_decision_commands import write_stable_inbox
+        return await write_stable_inbox(db, admission=stable_admission, projection={
+            "user_id": user_id, "event_id": resource_id, "event_type": event_type,
+            "category": category, "title": title, "summary": summary,
+            "task_id": None, "subject_horse_ids": [], "occurred_at": ts, "created_at": ts,
+        })
     await db.notifications.insert_one({
         "id": str(uuid.uuid4()),
         "user_id": user_id,

@@ -67,7 +67,8 @@ from core import recovery_profiles, recovery_communications, recovery_onboarding
 from core import recovery_ai_care_handoff
 from core import recovery_care_editors, recovery_finance, recovery_documents, recovery_workspace, recovery_notifications, recovery_admin_editors, recovery_provider_editors
 from core import recovery_schedule_change, recovery_turnout
-REGISTERED_EDITOR_MODULES = (recovery_turnout, recovery_schedule_change, recovery_ai_care_handoff, recovery_care_editors, recovery_finance, recovery_documents, recovery_workspace, recovery_notifications, recovery_admin_editors, recovery_provider_editors)
+from core import recovery_horse_ownership
+REGISTERED_EDITOR_MODULES = (recovery_turnout, recovery_schedule_change, recovery_ai_care_handoff, recovery_care_editors, recovery_finance, recovery_documents, recovery_workspace, recovery_notifications, recovery_admin_editors, recovery_provider_editors, recovery_horse_ownership)
 for module in REGISTERED_EDITOR_MODULES:
     FIELDS.update(module.FIELDS)
     FORM_FIELDS.update(module.FORM_FIELDS)
@@ -331,7 +332,18 @@ def validate_payload(adapter, payload, context=None):
         if adapter in module.FIELDS:
             pending = payload.get("pendingCreate")
             if pending is not None:
-                _object(pending, {"request_id", "action", "state"})
+                # Feature-owned opt-in only. A retained original selector is
+                # transport data, never current action/read authority.
+                retained_scope = adapter in getattr(module, "ORIGINAL_SCOPE_ADAPTERS", ())
+                _object(pending, {"request_id", "action", "state"}
+                        | ({"original_scope"} if retained_scope else set()))
+                if retained_scope:
+                    original = pending.get("original_scope")
+                    _object(original, {"actor_id", "barn_id"})
+                    if (set(original) != {"actor_id", "barn_id"}
+                            or any(type(value) is not str or not value.strip() or len(value) > 256
+                                   for value in original.values())):
+                        fail(422, "recovery_schema_invalid", "The original action context is unavailable.")
                 if not isinstance(pending.get("action"), str) or not 1 <= len(pending["action"]) <= 128:
                     fail(422, "recovery_schema_invalid", "Invalid action reference.")
             module.validate_payload(adapter, payload, context)

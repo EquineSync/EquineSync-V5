@@ -313,12 +313,14 @@ def test_receipt_accounts_for_saved_and_duplicate_selected_items():
 
 
 def test_binary_provenance_hashes_extracted_bytes_not_uploader_claim():
-    db = FakeDb()
-    with TestClient(app_for(db, MANAGER)) as client:
+    db, storage = FakeDb(), FakeStorage()
+    content = b"stored private source"
+    with TestClient(app_for(db, MANAGER, storage=storage)) as client:
         intent = client.post("/api/ai/draft-jobs/upload-intents", json={
-            "source_type": "photo_inventory", "filename": "synthetic.png", "mime_type": "image/png", "byte_size": 20,
+            "source_type": "photo_inventory", "filename": "synthetic.png", "mime_type": "image/png", "byte_size": len(content),
         }).json()
         source_id = intent["source"]["id"]
+        storage.objects[db["ai_draft_sources"].rows[0]["storage_key"]] = content
         assert client.post(f"/api/ai/draft-jobs/upload-intents/{source_id}/confirm", json={
             "source_id": source_id, "sha256": "a" * 64,
         }).status_code == 200
@@ -327,7 +329,7 @@ def test_binary_provenance_hashes_extracted_bytes_not_uploader_claim():
         job = response.json()["job"]
         assert save(client, job, payload(job)).status_code == 200
         restored = client.get(f"/api/ai/draft-jobs/{job['id']}").json()["job"]
-        expected = sha256(b"stored private source").hexdigest()
+        expected = sha256(content).hexdigest()
         assert restored["source"]["sha256"] == expected
     assert all(row["source_hash"] == expected for row in db["inventory"].rows)
 

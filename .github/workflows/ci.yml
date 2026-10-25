@@ -193,6 +193,7 @@ jobs:
             --collect-log collect.log \
             --live-collect-log live-collect.txt \
             --not-live-collect-log not-live-collect.txt \
+            --pytest-output pytest-output.txt \
             --pytest-exit-code-file pytest-exit-code.txt \
             --summary-output ci-known-failure-gate-summary.md
 

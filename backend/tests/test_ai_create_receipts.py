@@ -137,6 +137,72 @@ def test_auxiliary_audit_failure_cannot_relabel_completed_paid_extraction():
     assert extractor.calls == 1
 
 
+@pytest.mark.parametrize("landed", [False, True])
+@pytest.mark.parametrize("manual_review", [False, True])
+def test_uncertain_result_publication_holds_original_receipt_and_allowance(landed, manual_review, monkeypatch):
+    db, extractor = setup()
+    monkeypatch.setenv("AI_DAILY_JOB_LIMIT", "1")
+    private = "synthetic-private-result-write-detail"
+    status = "draft_needs_manual_review" if manual_review else "draft_ready"
+    extract = extractor.extract
+
+    async def result(**kwargs):
+        draft = await extract(**kwargs)
+        if manual_review:
+            draft["extraction_status"] = "manual_review_required"
+        return draft
+
+    extractor.extract = result
+    update_one = db["ai_draft_jobs"].update_one
+    writes = []
+
+    async def lost_ack(query, update, **kwargs):
+        writes.append(update.get("$set", {}).get("status"))
+        if writes[-1] == status:
+            if landed:
+                await update_one(query, update, **kwargs)
+            raise AutoReconnect(private)
+        return await update_one(query, update, **kwargs)
+
+    db["ai_draft_jobs"].update_one = lost_ack
+    receipt_path = "/api/ai/draft-jobs/create-receipts/" + BODY["idempotency_key"]
+    with TestClient(app_for(db, USER, extractor=extractor), raise_server_exceptions=False) as client:
+        first = client.post("/api/ai/draft-jobs", json=BODY)
+        assert first.status_code == 503 and "receipt reconciliation" in first.text
+        assert private not in first.text
+        receipt = client.get(receipt_path)
+        assert receipt.status_code == 200
+        job = receipt.json()["job"]
+        assert job["status"] == (status if landed else "running")
+        assert bool(job.get("draft_result")) is landed
+        assert bool(job.get("completed_at")) is landed
+        for _ in range(2):
+            replay = client.post("/api/ai/draft-jobs", json=BODY)
+            assert replay.status_code == 201 and replay.json()["create_replayed"]
+            assert replay.json()["job"] == job
+            assert client.get(receipt_path).json()["job"] == job
+        assert client.post("/api/ai/draft-jobs", json={**BODY, "prompt": "Changed"}).status_code == 409
+        assert client.get("/api/ai/draft-jobs/create-receipts/absent-request-123").status_code == 404
+
+        find_one = db["ai_draft_jobs"].find_one
+
+        async def unreadable(*args, **kwargs):
+            raise AutoReconnect(private)
+
+        db["ai_draft_jobs"].find_one = unreadable
+        assert client.get(receipt_path).status_code == 500
+        assert client.post("/api/ai/draft-jobs", json=BODY).status_code == 500
+        db["ai_draft_jobs"].find_one = find_one
+        assert client.get(receipt_path).json()["job"] == job
+        assert client.post("/api/ai/draft-jobs", json={**BODY, "idempotency_key": "new-intent-123"}).status_code == 429
+    assert writes == [status]
+    assert extractor.calls == 1
+    assert db["ai_usage_daily"].rows[0]["draft_jobs_created"] == 1
+    assert len(db["ai_draft_jobs"].rows) == 1
+    assert private not in str(db["ai_draft_jobs"].rows)
+    assert "inventory" not in db and "ai_draft_reviews" not in db
+
+
 @pytest.mark.requires_mongo
 def test_real_mongo_concurrent_claims_start_only_one_extractor(_require_mongo):
     from motor.motor_asyncio import AsyncIOMotorClient

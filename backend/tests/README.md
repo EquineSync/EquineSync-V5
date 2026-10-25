@@ -45,6 +45,23 @@ controls still pass. It fails if a new failure or error appears, collection
 decreases, selected non-live inventory decreases, the live inventory expands
 without baseline review, parsing fails, or the baseline is missing/malformed.
 
+Selected inventory means named pytest testcases, including each full parameter
+suffix. The JUnit named identities must equal the explicit non-live collection
+identities, with no duplicates, missing cases or unexpected replacements. The
+gate counts passed/failed/errored/skipped named cases from their XML children
+and checks the corresponding suite attributes, including skipped counts.
+
+Pytest 9 can include passing subtests in the JUnit suite's aggregate `tests`
+attribute without creating extra named testcase nodes. The required
+`--pytest-output` is the existing captured terminal output: its final complete
+summary must independently agree with all named outcome and deselection counts.
+Only an explicit passing-subtest count may explain aggregate inflation:
+`suite.tests = named testcase count + passing subtests`. Missing, malformed or
+contradictory summaries and unsupported unsuccessful-subtest shapes fail closed.
+Passing subtests are displayed separately; they neither increase selected
+inventory nor hide any failure, error or skip. The baseline and live allowlist
+remain unchanged.
+
 New failures must not be added automatically. Any baseline expansion requires a
 direct baseline-file change, written rationale, identification of the newly
 accepted failing tests, separate review, and no claim that the underlying
@@ -96,7 +113,7 @@ Run all commands from the repository root.
 python -m pytest backend/tests --collect-only -q
 
 # CI-runnable backend measurement set. Requires MongoDB.
-python -m pytest backend/tests -m "not live" --junitxml=junit-backend.xml -rf -q
+python -m pytest backend/tests -m "not live" --junitxml=junit-backend.xml -rf -q 2>&1 | tee pytest-output.txt
 
 # Compare a completed non-live run against the reviewed baseline.
 python backend/tests/ci_known_failure_gate.py \
@@ -105,6 +122,7 @@ python backend/tests/ci_known_failure_gate.py \
   --collect-log collect.log \
   --live-collect-log live-collect.txt \
   --not-live-collect-log not-live-collect.txt \
+  --pytest-output pytest-output.txt \
   --pytest-exit-code-file pytest-exit-code.txt
 
 # Explicit live inventory. Requires a running, seeded API if executed.
