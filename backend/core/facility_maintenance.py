@@ -318,10 +318,12 @@ async def people(db, user) -> Dict[str, Any]:
     """Current staff of this barn who can be assigned work or join a team."""
     require_permission(user, WORK_CAP)
     barn_id = resolve_barn_id(user)
-    home = await db.users.find(barn_filter(user), {"_id": 0, "id": 1}).to_list(1000)
+    staff_roles = sorted(STAFF_ASSIGNMENT_TARGET_ROLES)
+    home = await db.users.find(barn_filter(user, {"role": {"$in": staff_roles}}), {"_id": 0, "id": 1}).to_list(None)
     guests = await db[MEMBERSHIPS].find(
         {"membership_status": "active", "account_type": "facility", "source": {"$ne": "users_mirror"},
-         "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]}, {"_id": 0, "user_id": 1}).to_list(1000)
+         "role": {"$in": staff_roles}, "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]},
+        {"_id": 0, "user_id": 1}).to_list(None)
     items = []
     for user_id in dict.fromkeys([r.get("id") for r in home] + [g.get("user_id") for g in guests]):
         person = await barn_principal(db, barn_id, user_id)
@@ -372,10 +374,9 @@ def issue_view(issue: Dict[str, Any], user) -> Dict[str, Any]:
                                     for r in issue.get("information_requests") or []]
     resolution = issue.get("resolution")
     if resolution:
-        performer = resolution.get("performer") or {}
+        # The typed "who did it" is often a staff name, so the reporter never sees it.
         base["resolution"] = {"work_performed": resolution.get("work_performed"), "resolution": resolution.get("resolution"),
-                              "performed_at": resolution.get("performed_at"),
-                              "performer": {"name": performer.get("name") if not performer.get("user_id") else "Barn staff"}}
+                              "performed_at": resolution.get("performed_at"), "performer": {"name": "Barn staff"}}
     base["resolution_amendments"] = []
     disposition = issue.get("disposition")
     if disposition:
@@ -876,7 +877,9 @@ async def set_responsibility(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
         raise _changed("routing_changed", "Someone changed this routing. Review the current team.",
                        {"team_id": (current or {}).get("team_id")})
     if body.get("team_id") is None:
-        await db[RESPONSIBILITIES].delete_one({**key, "team_id": expected})
+        result = await db[RESPONSIBILITIES].delete_one({**key, "team_id": expected})
+        if expected is not None and result.deleted_count != 1:
+            raise _changed("routing_changed", "Someone changed this routing. Review the current team.")
         return {**{k: key[k] for k in ("target_kind", "target_id")}, "team_id": None}
     team = await _team(db, user, body.get("team_id"))
     fields = {"team_id": team["id"], "target_label": target["label"], "updated_at": _now(), "updated_by": _actor(user)}

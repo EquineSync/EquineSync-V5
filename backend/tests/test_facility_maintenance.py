@@ -489,3 +489,21 @@ def test_malformed_bodies_are_422_not_500(client, db, on):
     assert report(client, rid="rep-kind", target={"kind": {"a": 1}}).status_code == 422
     r = client.post(f"{ROOT}/teams", headers=h("manager_fm"), json={"request_id": "team-bad", "name": "T", "member_ids": [{"a": 1}]})
     assert r.status_code == 422
+
+
+def test_the_same_request_losing_its_own_race_gets_the_recorded_result(client, db, on, monkeypatch):
+    from core import facility_maintenance as fm
+    issue = ok(report(client))["issue"]
+    first = ok(act(client, issue, "note", "note-race", text="Checked", visibility="internal"))
+    # Replay from a reader that saw the old version just before the original committed.
+    stale = dict(db.maintenance_issues.find_one({"id": issue["id"]}, {"_id": 0}), version=issue["version"], request_log=[])
+    calls = {"n": 0}
+    real = fm._issue
+
+    async def first_read_stale(db_, user, issue_id):
+        calls["n"] += 1
+        return stale if calls["n"] == 1 else await real(db_, user, issue_id)
+    monkeypatch.setattr(fm, "_issue", first_read_stale)
+    again = ok(act(client, issue, "note", "note-race", text="Checked", visibility="internal"))
+    assert again["replayed"] is True and again["issue"]["version"] == first["issue"]["version"]
+    assert len(again["issue"]["notes"]) == 1
