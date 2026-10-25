@@ -464,6 +464,13 @@ api_router.include_router(build_care_router(
     new_id=new_id,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# Care availability for operators (routes/care_capabilities.py, FF-08/09/10/11
+# -R011): read-only; which Care lanes are available and why a held one is not.
+from routes.care_capabilities import build_router as build_care_capabilities_router  # noqa: E402
+api_router.include_router(build_care_capabilities_router(
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
 # FD-08 — leasee access grants on a horse (routes/leasee_grants.py): the
 # owner, the assigned trainer, or a barn admin/manager grants; the owner keeps
 # oversight and may revoke any grant; every write carries audit history.
