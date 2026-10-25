@@ -125,6 +125,20 @@ INVENTORY_CANDIDATE_TEMPLATE = {
     "notes": [],
 }
 
+# FF-05-R006: each visible object (or group) from one room photo is its own
+# candidate with where it is in the photo. The region is fractions of the
+# image (x, y, width, height from the top-left), or null when not given.
+PHOTO_INVENTORY_CANDIDATE_TEMPLATE = {
+    **INVENTORY_CANDIDATE_TEMPLATE,
+    "source_reference": {"region_xywh": None, "description": None},
+}
+PHOTO_INVENTORY_RULES = (
+    "Photo rules: list each distinct visible object, or each group of identical objects, as its own "
+    "candidate with its own source_reference. Set quantity to null unless the count is clearly visible. "
+    "Never guess what is inside closed or opaque containers; describe them as containers. "
+    "Category describes what is visible; it never says an item is safe or fit to use."
+)
+
 SERVICE_HISTORY_CANDIDATE_TEMPLATE = {
     "provider": None,
     "service_type": None,
@@ -233,8 +247,9 @@ def private_ai_storage_key(*, barn_id: str, source_id: str, filename: str) -> st
 
 def image_request_text(source_type: str, prompt: str) -> str:
     """Shared with admission accounting so task/schema text cannot be omitted."""
+    rules = f"{PHOTO_INVENTORY_RULES}\n" if source_type == "photo_inventory" else ""
     return (
-        f"{draft_system_instruction()}\nTask: {prompt}\n"
+        f"{draft_system_instruction()}\nTask: {prompt}\n{rules}"
         f"Required JSON shape: {output_schema_hint(source_type)}"
     )
 
@@ -311,7 +326,7 @@ def output_schema_hint(source_type: str) -> str:
             "visible_storage_state": None,
             "visible_inventory_categories": [],
             "visible_count_estimates": [],
-            "draft_inventory_candidates": [INVENTORY_CANDIDATE_TEMPLATE],
+            "draft_inventory_candidates": [PHOTO_INVENTORY_CANDIDATE_TEMPLATE],
             "organization_or_reorder_suggestions": [],
             "not_counted_or_uncertain": [],
             "review_questions": [],
@@ -705,7 +720,26 @@ def normalize_draft_payload(parsed: Dict[str, Any], *, source_type: str) -> Dict
 _CANDIDATE_METADATA_FIELDS = {
     "id", "record_type", "review_status", "candidate_status", "source_confidence", "confidence",
     "payment_status_candidate", "priority", "requires_human_confirmation", "draft_only", "review_required",
+    "source_reference",
 }
+
+
+def _source_reference(value: Any) -> Optional[Dict[str, Any]]:
+    """Keep a reference only when it is well formed; never invent one."""
+    if not isinstance(value, dict):
+        return None
+    region = value.get("region_xywh")
+    if not (isinstance(region, list) and len(region) == 4
+            and all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and 0 <= v <= 1
+                    for v in region)
+            and region[2] > 0 and region[3] > 0
+            and region[0] + region[2] <= 1.0001 and region[1] + region[3] <= 1.0001):
+        region = None
+    description = value.get("description")
+    description = description.strip()[:200] if isinstance(description, str) and description.strip() else None
+    if region is None and description is None:
+        return None
+    return {"region_xywh": [round(float(v), 4) for v in region] if region else None, "description": description}
 
 
 def _has_candidate_content(value: Any) -> bool:
@@ -747,6 +781,8 @@ def _normalize_inventory_candidates(parsed: Dict[str, Any]) -> None:
             item["notes"] = [] if item.get("notes") in (None, "") else [str(item["notes"])]
         if item.get("review_status") not in INVENTORY_REVIEW_STATUSES:
             item["review_status"] = "needs_review"
+        if "source_reference" in item:
+            item["source_reference"] = _source_reference(item["source_reference"])
         normalized.append(item)
     parsed["draft_inventory_candidates"] = normalized
 
