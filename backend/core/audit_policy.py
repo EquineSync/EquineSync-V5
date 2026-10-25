@@ -187,6 +187,14 @@ OUTSIDE_P01E_ROUTERS = frozenset({
     ("POST", "/api/admin/billing/trainer-package-purchases/{purchase_id}/resync"),  # routes/trainer_billing_packages.py
     ("POST", "/api/minor-contact-restrictions"),             # routes/minor_contact_restrictions.py (platform or barn admin)
     ("POST", "/api/minor-contact-restrictions/{restriction_id}/withdraw"),
+    # routes/provider_credentials.py (#546, FF-27-R002), behind PROVIDER_FEATURES=credentials.
+    # The queue and item reads name providers; the decision changes a provider's
+    # verified standing and already calls enforce_step_up in its handler; its
+    # audit row is the plain fail-open audit.record after the write. Its
+    # STEP_UP_ACTIONS entry needs an APG-01 matrix row, a Founder decision.
+    ("GET", "/api/admin/provider-credentials"),
+    ("GET", "/api/admin/provider-credentials/{credential_id}"),
+    ("POST", "/api/admin/provider-credentials/{credential_id}/decision"),
 })
 
 ALL_CLASSIFIED = FAIL_CLOSED_READS | FAIL_CLOSED_ACTIONS | ROUTINE_READS | UNRESOLVED
