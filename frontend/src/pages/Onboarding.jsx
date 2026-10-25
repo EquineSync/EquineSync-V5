@@ -133,7 +133,7 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
 
   if (scope.locked) return <p role="status">Setup is locked. Reopen this page after signing in again.</p>;
   if (loadError) return <div role="alert">Setup could not be loaded. Your private drafts have not been removed.<button className="btn-secondary ml-3" onClick={() => setRetry((n) => n + 1)}>Retry setup</button></div>;
-  if (loading || !progress) return <BrandLoader label="Loading concierge…" />;
+  if (loading || !progress) return <BrandLoader label="Loading setup…" />;
 
   const stepIndex = steps.findIndex((s) => s.id === currentId);
   const current = steps[stepIndex];

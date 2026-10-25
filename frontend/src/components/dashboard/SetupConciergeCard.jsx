@@ -20,7 +20,8 @@ const SetupConciergeCard = ({ progress, steps }) => {
           <Sparkles strokeWidth={1.4} className="text-equine-black" />
         </div>
         <div className="flex-1 min-w-0">
-          <div className="label-eyebrow">Setup concierge</div>
+          {/* FF-05-R011: self-service setup; no staffed service or first-week deliverables are promised. */}
+          <div className="label-eyebrow">Guided setup</div>
           <div className="flex items-end justify-between gap-4 flex-wrap">
             <h3 className="font-display text-3xl text-equine-ivory mt-1">
               Finish setting up your barn
@@ -44,6 +45,9 @@ const SetupConciergeCard = ({ progress, steps }) => {
               {progress.percent}% complete
             </span>
           </div>
+          <p className="mt-2 text-equine-platinum/60 text-[12.5px]" data-testid="setup-self-service-note">
+            You set this up yourself, at your own pace. For help, <Link to="/support" className="underline underline-offset-4">contact support</Link>.
+          </p>
         </div>
       </div>
 
