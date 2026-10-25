@@ -216,7 +216,7 @@ const permit = (element, roles) => <RoleProtected roles={roles}>{element}</RoleP
 // FF-12 arrivals: the server decides each person's projection.
 const HORSE_STAY_ROLES = ["admin", "barn_owner", "barn_manager", "groom", "working_student", "trainer", "horse_owner"];
 // FF-17 training events: staff manage; owners and guardians see their own riders' entries.
-const TRAINING_EVENT_ROLES = ["admin", "barn_manager", "trainer", "horse_owner", "parent"];
+const TRAINING_EVENT_ROLES = ["admin", "barn_manager", "trainer", "horse_owner", "parent", "rider"];
 
 const ROLE_DASHBOARD_ROLES = {
   facility: ["admin", "barn_owner"],
