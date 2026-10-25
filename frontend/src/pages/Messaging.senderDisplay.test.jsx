@@ -1,5 +1,5 @@
 import React from "react";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 
 jest.mock("sonner", () => ({ toast: { error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: () => "today", activeBarn: { get: () => "barn" } }));
@@ -24,7 +24,9 @@ function message(extra = {}) {
 
 test("staff inbox renders the server-provided sender snapshot without a profile lookup", async () => {
   api.get.mockResolvedValue({ data: [message({ from_name: "  Current Owner  " })] });
-  render(<Messaging />);
+  await act(async () => {
+    render(<Messaging />);
+  });
   expect(await screen.findByText("From Current Owner · today")).toBeInTheDocument();
   expect(api.get).toHaveBeenCalledTimes(1);
   expect(api.get).toHaveBeenCalledWith("/messages", expect.objectContaining({ _expectedUser: "manager" }));
@@ -33,7 +35,9 @@ test("staff inbox renders the server-provided sender snapshot without a profile 
 
 test.each([undefined, null, "", " \t ", 0, {}, []])("a missing or invalid legacy sender label is neutral, never the viewer (%p)", async from_name => {
   api.get.mockResolvedValue({ data: [message({ from_name })] });
-  render(<Messaging />);
+  await act(async () => {
+    render(<Messaging />);
+  });
   expect(await screen.findByText("From Member · today")).toBeInTheDocument();
   expect(screen.queryByText(/From Viewing Manager/)).not.toBeInTheDocument();
   expect(screen.getByText("Existing stored reply")).toBeInTheDocument();
