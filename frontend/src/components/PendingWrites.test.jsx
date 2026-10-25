@@ -1,8 +1,11 @@
 import React from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import PendingWrites from "./PendingWrites";
-import { subscribe, retryFailed, dismiss, reconcileTurnout } from "../lib/writeQueue";
-jest.mock("../lib/writeQueue", () => ({ subscribe: jest.fn(), retryFailed: jest.fn(), dismiss: jest.fn(), reconcileTurnout: jest.fn(), isTurnoutCommand: row => Boolean(row.body?.turnout_source_version || row.meta?.turnout), stateLabel: value => value }));
+import { subscribe, retryItem, dismiss, reconcileTurnout } from "../lib/writeQueue";
+jest.mock("../lib/writeQueue", () => {
+  const actual = jest.requireActual("../lib/writeQueue");
+  return { subscribe: jest.fn(), retryItem: jest.fn(), dismiss: jest.fn(), reconcileTurnout: jest.fn(), isTurnoutCommand: row => Boolean(row.body?.turnout_source_version || row.meta?.turnout), isRetryEligible: actual.isRetryEligible, stateLabel: actual.stateLabel };
+});
 beforeEach(() => jest.clearAllMocks());
 const row = (extra = {}) => ({ id: "saved-command", kind: "task_complete", state: "held", body: { turnout_source_version: "source" }, meta: { label: "Turnout" }, ...extra });
 test("uncertain turnout offers exact discovery and retains its original instead of dismissing it", () => {
@@ -12,14 +15,41 @@ test("uncertain turnout offers exact discovery and retains its original instead 
   expect(screen.queryByRole("button", { name: "OK" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Check saved outcome" })); expect(reconcileTurnout).toHaveBeenCalledWith("saved-command");
-  expect(dismiss).not.toHaveBeenCalled(); expect(retryFailed).not.toHaveBeenCalled();
+  expect(dismiss).not.toHaveBeenCalled(); expect(retryItem).not.toHaveBeenCalled();
 });
 test("a definitively missing turnout receipt exposes the existing explicit retry action", () => {
-  subscribe.mockImplementation(fn => { fn([row({ state: "failed", turnoutReceiptMissing: true, error: "No receipt found" })]); return () => {}; }); render(<PendingWrites />);
-  fireEvent.click(screen.getByRole("button", { name: "Retry" })); expect(retryFailed).toHaveBeenCalledTimes(1);
+  subscribe.mockImplementation(fn => { fn([row({ state: "failed", turnoutReceiptMissing: true, errorStatus: 404, error: "No receipt found" })]); return () => {}; }); render(<PendingWrites />);
+  fireEvent.click(screen.getByRole("button", { name: "Retry" })); expect(retryItem).toHaveBeenCalledWith("saved-command");
 });
 test("unrelated held conflicts retain their existing review acknowledgement", () => {
   subscribe.mockImplementation(fn => { fn([row({ body: {} })]); return () => {}; }); render(<PendingWrites />);
   expect(screen.queryByRole("button", { name: "Check saved outcome" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "OK" })); expect(dismiss).toHaveBeenCalledWith("saved-command");
+});
+test("a refusal by current access offers dismissal only and never a retry", () => {
+  subscribe.mockImplementation(fn => { fn([row({ kind: "daily_check", state: "failed", body: {}, errorStatus: 403, authorityDenied: true, error: "Insufficient role" })]); return () => {}; }); render(<PendingWrites />);
+  expect(screen.getByText("Needs attention")).toBeInTheDocument();
+  expect(screen.getByText(/your current access refused it, so it was not saved/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" })); expect(dismiss).toHaveBeenCalledWith("saved-command");
+});
+test("a refusal after a lost reply never claims the earlier attempt was not saved", () => {
+  subscribe.mockImplementation(fn => { fn([row({ kind: "incident", state: "failed", body: {}, errorStatus: 403, authorityDenied: true, outcomeUnknown: true })]); return () => {}; }); render(<PendingWrites />);
+  expect(screen.getByText(/an earlier attempt may already have been saved/)).toBeInTheDocument();
+  expect(screen.queryByText(/so it was not saved/)).not.toBeInTheDocument();
+});
+test("rejected input stays for review while a session that ended can be retried after sign-in", () => {
+  subscribe.mockImplementation(fn => { fn([
+    row({ id: "rejected", kind: "incident", state: "failed", body: {}, errorStatus: 422, error: "Title is required" }),
+    row({ id: "signed-out", kind: "incident", state: "failed", body: {}, errorStatus: 401, error: "Not authenticated" }),
+  ]); return () => {}; }); render(<PendingWrites />);
+  expect(screen.getByText(/Title is required/)).toBeInTheDocument();
+  expect(screen.getByText(/your session ended/)).toBeInTheDocument();
+  const retries = screen.getAllByRole("button", { name: "Retry" });
+  expect(retries).toHaveLength(1); fireEvent.click(retries[0]); expect(retryItem).toHaveBeenCalledWith("signed-out");
+});
+test("each item shows when it was recorded and the governed state wording", () => {
+  subscribe.mockImplementation(fn => { fn([row({ kind: "daily_check", state: "queued", body: { queued_at: "2026-10-25T09:30:00Z" }, meta: { label: "Water check" } })]); return () => {}; }); render(<PendingWrites />);
+  expect(screen.getByText("Waiting to sync")).toBeInTheDocument();
+  expect(screen.getByText(/recorded/)).toBeInTheDocument();
 });

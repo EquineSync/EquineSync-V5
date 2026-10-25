@@ -1,7 +1,22 @@
 // WS-D4: the unsent, sending, not-saved and held-for-review items of one kind
 // (or one horse), so a field write is never invisible while it waits.
 import React, { useEffect, useState } from "react";
-import { subscribe, retryFailed, dismiss, stateLabel, reconcileTurnout } from "../lib/writeQueue";
+import { subscribe, retryItem, isRetryEligible, dismiss, stateLabel, reconcileTurnout } from "../lib/writeQueue";
+
+const recordedAt = (x) => {
+  const at = new Date(x.body?.queued_at || x.enqueuedAt || "");
+  return Number.isNaN(at.getTime()) ? null : at.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+};
+
+// A refusal is described by what is known: current access refused it, and an
+// earlier attempt whose reply was lost may already have been saved.
+const failedText = (x) => {
+  if (x.authorityDenied) return x.outcomeUnknown
+    ? "your current access refused it, and an earlier attempt may already have been saved. Check the record before entering it again"
+    : "your current access refused it, so it was not saved";
+  if (x.errorStatus === 401) return "your session ended. Sign in again, then retry";
+  return x.error;
+};
 
 export default function PendingWrites({ kinds = [], horseId = null, testid = "pending-writes" }) {
   const [q, setQ] = useState([]);
@@ -21,12 +36,13 @@ export default function PendingWrites({ kinds = [], horseId = null, testid = "pe
           <span>
             <span className="uppercase tracking-[0.14em] text-[10.5px] mr-2">{stateLabel(x.state)}</span>
             {x.meta?.label || x.kind.replace(/_/g, " ")}
-            {x.state === "failed" && x.error ? ` — ${x.error}` : ""}
+            {recordedAt(x) && <span className="opacity-70">{` · recorded ${recordedAt(x)}`}</span>}
+            {x.state === "failed" && failedText(x) ? ` — ${failedText(x)}` : ""}
             {x.state === "held" ? (x.body?.turnout_source_version || x.meta?.turnout) ? " — original outcome needs confirmation" : " — a matching record exists; staff will review" : ""}
           </span>
           {x.state === "failed" && (
             <span className="flex gap-2 shrink-0">
-              <button type="button" onClick={retryFailed} className="underline underline-offset-2">Retry</button>
+              {isRetryEligible(x) && <button type="button" onClick={() => retryItem(x.id)} className="underline underline-offset-2">Retry</button>}
               <button type="button" onClick={() => dismiss(x.id)} className="underline underline-offset-2">Dismiss</button>
             </span>
           )}
