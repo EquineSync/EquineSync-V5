@@ -10,6 +10,11 @@ Owner side (any signed-in user; requests addressed to them by user id):
   GET  /me/client-requests                          pending requests + the owner's horses
   POST /me/client-requests/{id}/approve             {horse_ids}
   POST /me/client-requests/{id}/decline
+
+With ``PROVIDER_FEATURES=client_decision_guard`` the three decisions run
+through core/provider_client_decision_policy.py (FF-26-R008): current
+principals, current horse ownership at commit, one terminal winner, and an
+optional ``operation_id`` that makes a retry return the first outcome.
 """
 from __future__ import annotations
 
@@ -22,6 +27,7 @@ from pydantic import BaseModel, EmailStr, Field
 
 from core import audit
 from core import provider_client_requests as pcr
+from core import provider_features
 from core.provider_access import is_provider_user
 from core.provider_entitlements import require_provider_capability
 from core.minor_communication import resolve_delivery_recipients
@@ -36,6 +42,15 @@ class ClientRequestIn(BaseModel):
 
 class ApproveIn(BaseModel):
     horse_ids: List[str] = Field(..., min_length=1, max_length=50)
+    operation_id: Optional[str] = None
+
+
+class DecisionIn(BaseModel):
+    operation_id: Optional[str] = None
+
+
+def _guard_on() -> bool:
+    return provider_features.enabled(provider_features.CLIENT_DECISION_GUARD)
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
@@ -144,8 +159,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return [pcr.view(r) for r in rows]
 
     @router.post("/service-provider/client-requests/{request_id}/cancel")
-    async def cancel_request(request_id: str, request: Request, user=Depends(get_current_user)):
+    async def cancel_request(request_id: str, request: Request, body: Optional[DecisionIn] = None,
+                             user=Depends(get_current_user)):
         await _gate(user, request, request_id)
+        if _guard_on():
+            return await _guarded_terminal("cancel", request_id, request, body, user)
         row = await db[pcr.COLLECTION].find_one({"id": request_id, "provider_user_id": user["id"]}, {"_id": 0})
         if not row:
             raise HTTPException(404, "Request not found")
@@ -178,8 +196,96 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(409, "This request has expired; ask the provider to send it again.")
         return row
 
+    async def _guarded(call, request_id: str, request: Request, user):
+        """Run a guarded decision, then its notice and audit effects once.
+
+        Effects follow the decision that actually committed on the row. A
+        refusal from the actor who did commit (a retry with a fresh operation
+        after a lost response) still completes any effects left unrun.
+        """
+        from core import provider_client_decision_policy as policy
+        try:
+            row, _ = await call(policy)
+        except HTTPException as error:
+            if error.status_code == 409:
+                current = await db[pcr.COLLECTION].find_one({"id": request_id}, {"_id": 0})
+                decided = policy.committed_decision(current)
+                if decided and decided["actor_id"] == user.get("id"):
+                    await _decision_effects(policy, current, request, user)
+            raise
+        await _decision_effects(policy, row, request, user)
+        return pcr.view(row)
+
+    async def _decision_effects(policy, row, request: Request, user) -> None:
+        now = pcr.now_utc()
+        decided = await policy.claim_effects(db, row=row, now=now)
+        if decided is None:
+            return
+        action, op, request_id = decided["action"], decided["operation_id"], row["id"]
+        effects = {"notice": "not_requested"}
+        if action == "approve":
+            count = len(row.get("grant_ids") or [])
+            proof = row.get("pcl01_approval_proof") or {}
+            created = [e["grant_id"] for e in proof.get("grants") or [] if e.get("created")]
+            effects["notice"] = await _provider_notice(
+                policy, row["provider_user_id"], event_type="provider_client_request.approved",
+                title=f"{user.get('full_name') or 'A client'} approved your request",
+                summary=f"You now have access to {count} horse{'s' if count != 1 else ''}. They appear in your operating center.",
+                request_id=request_id, now=now)
+            effects["audit"] = await policy.required_audit(
+                action="provider_client_request.approved", user=user, request=request,
+                resource_type="provider_client_request", resource_id=request_id,
+                metadata={"horse_ids": row.get("horse_ids"), "grant_ids": row.get("grant_ids"),
+                          "created_grant_ids": created, "operation_id": op, "contract": policy.CONTRACT_ID})
+            for grant_id in created:
+                if await policy.required_audit(
+                        action="ledger_grant.created", user=user, request=request,
+                        resource_type="horse_access_grant", resource_id=grant_id,
+                        metadata={"category": "provider", "grantee_user_id": row["provider_user_id"],
+                                  "granted_by_role": "owner", "client_request_id": request_id}) != "recorded":
+                    effects["audit"] = "failed"
+        else:
+            if action == "decline":
+                effects["notice"] = await _provider_notice(
+                    policy, row["provider_user_id"], event_type="provider_client_request.declined",
+                    title="A client request was declined",
+                    summary=f"{user.get('full_name') or 'The client'} declined your request to see their horses' records.",
+                    request_id=request_id, now=now)
+            effects["audit"] = await policy.required_audit(
+                action=f"provider_client_request.{'declined' if action == 'decline' else 'cancelled'}",
+                user=user, request=request, resource_type="provider_client_request", resource_id=request_id,
+                metadata={"operation_id": op, "contract": policy.CONTRACT_ID})
+        await policy.record_effects(db, request_id=request_id, op=op, effects=effects)
+
+    async def _provider_notice(policy, provider_id, *, event_type, title, summary, request_id, now) -> str:
+        # A past decision grants no new delivery authority: only a provider who
+        # is still a current principal is told.
+        if not await policy.provider_is_current(db, provider_id):
+            return "skipped_recipient_not_current"
+        try:
+            await notify_inbox(db, provider_id, event_type=event_type, category="provider_access",
+                               title=title, summary=summary, resource_id=request_id, now=now)
+            return "recorded"
+        except Exception:
+            return "failed"
+
+    def _guarded_terminal(action: str, request_id: str, request: Request, body, user):
+        async def call(policy):
+            op = policy.operation_id((body or DecisionIn()).operation_id)
+            return await policy.terminal(db, action=action, user=user, request_id=request_id, op=op)
+        return _guarded(call, request_id, request, user)
+
+    def _guarded_approve(request_id: str, body: ApproveIn, request: Request, user):
+        async def call(policy):
+            op = policy.operation_id(body.operation_id)
+            return await policy.approve(db, user=user, request_id=request_id,
+                                        horse_ids=list(dict.fromkeys(body.horse_ids)), op=op)
+        return _guarded(call, request_id, request, user)
+
     @router.post("/me/client-requests/{request_id}/approve")
     async def approve_request(request_id: str, body: ApproveIn, request: Request, user=Depends(get_current_user)):
+        if _guard_on():
+            return await _guarded_approve(request_id, body, request, user)
         row = await _owner_pending(user, request_id)
         try:
             updated = await pcr.approve(db, row=row, owner=user, horse_ids=list(dict.fromkeys(body.horse_ids)), request=request)
@@ -198,7 +304,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return pcr.view(updated)
 
     @router.post("/me/client-requests/{request_id}/decline")
-    async def decline_request(request_id: str, request: Request, user=Depends(get_current_user)):
+    async def decline_request(request_id: str, request: Request, body: Optional[DecisionIn] = None,
+                              user=Depends(get_current_user)):
+        if _guard_on():
+            return await _guarded_terminal("decline", request_id, request, body, user)
         row = await _owner_pending(user, request_id)
         ts = pcr.iso(pcr.now_utc())
         await db[pcr.COLLECTION].update_one({"id": request_id}, {"$set": {"status": pcr.STATUS_DECLINED, "decided_at": ts, "updated_at": ts}})

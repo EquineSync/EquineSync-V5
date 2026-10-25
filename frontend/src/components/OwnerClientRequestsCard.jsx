@@ -5,7 +5,7 @@
  * they approve, and access can be withdrawn later from the horse's Ledger
  * access tab.
  */
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { UserCheck } from "lucide-react";
 import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
@@ -13,19 +13,37 @@ import { Card, StatusPill } from "./Primitives";
 
 const LABEL = { vet: "veterinarian", farrier: "farrier", other: "care provider" };
 
+// One id per decision attempt, kept until the server answers definitively, so
+// a retry after a lost response returns the first outcome instead of a conflict.
+function newOperationId() {
+  const random = globalThis.crypto?.randomUUID?.();
+  return random || `op-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
 function RequestRow({ row, horses, onDone }) {
   const [chosen, setChosen] = useState(() => new Set(horses.map((h) => h.id)));
   const [busy, setBusy] = useState(false);
+  const attempt = useRef(null);
+  const operationFor = (key) => {
+    if (!attempt.current || attempt.current.key !== key) attempt.current = { key, id: newOperationId() };
+    return attempt.current.id;
+  };
   const toggle = (id) => setChosen((prev) => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next; });
 
   const decide = async (action) => {
     if (action === "approve" && chosen.size === 0) { toast.error("Choose at least one horse to share, or decline."); return; }
     setBusy(true);
+    const horseIds = [...chosen];
+    const operation_id = operationFor(action === "approve" ? `approve:${[...horseIds].sort().join(",")}` : action);
     try {
-      await api.post(`/me/client-requests/${row.id}/${action}`, action === "approve" ? { horse_ids: [...chosen] } : undefined);
+      await api.post(`/me/client-requests/${row.id}/${action}`, action === "approve" ? { horse_ids: horseIds, operation_id } : { operation_id });
+      attempt.current = null;
       toast.success(action === "approve" ? `${row.provider_name} can now see ${chosen.size} horse${chosen.size === 1 ? "" : "s"}.` : "Request declined.");
       onDone();
     } catch (err) {
+      // Keep the id only when the outcome is unknown (no response, or 5xx).
+      const status = err?.response?.status;
+      if (status && status < 500) attempt.current = null;
       toast.error(err?.response?.data?.detail || "Could not update the request.");
     } finally { setBusy(false); }
   };

@@ -26,13 +26,31 @@ test("the owner unticks a horse and approves; only the chosen horses are sent", 
   expect(screen.getByTestId("client-request-message-pcr_1")).toHaveTextContent("I saw Bella last spring.");
   await userEvent.click(screen.getByTestId("client-request-horse-pcr_1-h2"));
   await userEvent.click(screen.getByTestId("client-request-approve-pcr_1"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/me/client-requests/pcr_1/approve", { horse_ids: ["h1"] }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/me/client-requests/pcr_1/approve",
+    { horse_ids: ["h1"], operation_id: expect.stringMatching(/^[A-Za-z0-9_-]{8,80}$/) }));
+});
+
+test("a retry after an unknown outcome reuses the operation id; a definite answer starts a new one", async () => {
+  api.post.mockRejectedValueOnce({ response: { status: 503, data: { detail: "We could not confirm this decision." } } });
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: "This request changed." } } });
+  render(<OwnerClientRequestsCard />);
+  const approve = await screen.findByTestId("client-request-approve-pcr_1");
+  await userEvent.click(approve);
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  await userEvent.click(approve);
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  await userEvent.click(approve);
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(3));
+  const ids = api.post.mock.calls.map((call) => call[1].operation_id);
+  expect(ids[1]).toBe(ids[0]);
+  expect(ids[2]).not.toBe(ids[1]);
 });
 
 test("decline posts without horses", async () => {
   render(<OwnerClientRequestsCard />);
   await userEvent.click(await screen.findByTestId("client-request-decline-pcr_1"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/me/client-requests/pcr_1/decline", undefined));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/me/client-requests/pcr_1/decline",
+    { operation_id: expect.stringMatching(/^[A-Za-z0-9_-]{8,80}$/) }));
 });
 
 test("nothing renders when there is no pending request", async () => {
