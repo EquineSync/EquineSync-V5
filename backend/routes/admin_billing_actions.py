@@ -1556,8 +1556,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "eligibility_view": kyc.eligibility_view,
             }
         row = await _load_kyc_practice(account_id)
+        # The view shows the representative as current now (FF-26-R007); writes use the stored row.
+        current = await practices.with_current_representative(db, row)
         return {
-            "kind": kind, "row": row, "collection": "provider_practices", "view": practices.admin_view(row),
+            "kind": kind, "row": row, "collection": "provider_practices", "view": practices.admin_view(current),
             "ledger": {"provider_user_id": None, "provider_role": None, "practice_id": account_id},
             "ledger_query": {"practice_id": account_id, "action": {"$in": _KYC_LEDGER_ACTIONS}},
             "review_query": {"practice_id": account_id},
@@ -1577,7 +1579,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if practices.practice_accounts_enabled():
             # KYC-2: practices sit on the same roster with kind "practice".
             practice_rows = await db.provider_practices.find({}, {"_id": 0}).to_list(5000)
-            everything += [practices.admin_view(p, now=now) for p in practice_rows]
+            everything += [practices.admin_view(await practices.with_current_representative(db, p), now=now)
+                           for p in practice_rows]
         items = [i for i in everything if i["status"] == status] if status else list(everything)
         # FD-2026-09-19-01: the first-payout summary per account, for the tripwire.
         account_by_owner = {r.get("id"): r.get("stripe_connect_account_id") for r in rows}

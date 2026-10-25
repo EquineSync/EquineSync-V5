@@ -106,7 +106,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         row = await db.provider_practices.find_one({"id": practice_id}, {"_id": 0})
         if not row:
             raise HTTPException(404, "Practice not found")
-        return row
+        # Views and checks see the representative as current now (FF-26-R007).
+        return await practices.with_current_representative(db, row)
 
     async def _memberships(practice_id: str) -> List[Dict[str, Any]]:
         return await db.provider_practice_memberships.find({"practice_id": practice_id}, {"_id": 0}).to_list(500)
@@ -176,7 +177,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "my_membership": practices.membership_view(me),
             "counts": {"active": len([m for m in memberships if practices.is_active(m)]),
                        "invited": len([m for m in memberships if m.get("status") == practices.STATUS_INVITED]),
-                       "attested": len(practices.active_attested(memberships))},
+                       "attested": len(await practices.current_attested(db, memberships))},
         }
 
     # =========================================================================
@@ -211,7 +212,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             {"user_id": user.get("id"), "status": {"$ne": practices.STATUS_LEFT}}, {"_id": 0}).to_list(200)
         items = []
         for m in memberships:
-            practice = await db.provider_practices.find_one({"id": m.get("practice_id")}, {"_id": 0})
+            practice = await practices.with_current_representative(
+                db, await db.provider_practices.find_one({"id": m.get("practice_id")}, {"_id": 0}))
             if not practice:
                 continue
             items.append({
@@ -268,7 +270,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         practice = await _load_practice(practice_id)
         _require_provider(user)
         await _require_manager(practice_id, user)
-        if not practices.active_attested(await _memberships(practice_id)):
+        if not await practices.current_attested(db, await _memberships(practice_id)):
             raise HTTPException(
                 409, "An Authorized Representative must attest before the practice's payment account can be created.")
         is_live = _require_live_provider_payments_guard()
