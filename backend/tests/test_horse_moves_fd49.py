@@ -360,3 +360,4 @@ def test_the_release_never_touches_a_care_marked_template():
                                    "care_instruction_binding_id": "cib-1"})
     released = asyncio.run(hm._release_schedule(db, "h-1", "barn-a", "2026-10-25T00:00:00+00:00"))
     assert released["templates_retired"] == 0 and db.task_templates.rows[-1]["active"] is True
+    assert released["templates_held_for_care"] == 1

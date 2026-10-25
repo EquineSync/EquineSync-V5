@@ -367,7 +367,12 @@ async def _release_schedule(db, horse_id: str, barn_id: str, now: str) -> Dict[s
             res = await te.delete_many(db, "tasks", future)
             removed += int(getattr(res, "deleted_count", 0) or 0)
             retired += 1
-    return {"templates_retired": retired, "templates_unlinked": unlinked, "future_tasks_removed": removed}
+    held = await db.task_templates.count_documents(
+        {"barn_id": barn_id, "active": True, "linked_horse_ids": horse_id, MARKER: {"$exists": True}})
+    summary = {"templates_retired": retired, "templates_unlinked": unlinked, "future_tasks_removed": removed}
+    if held:  # left for Care's writer; said, not hidden
+        summary["templates_held_for_care"] = held
+    return summary
 
 
 async def _complete_facility(db, user, row: Dict[str, Any]) -> Dict[str, Any]:
