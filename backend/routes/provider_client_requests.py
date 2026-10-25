@@ -181,8 +181,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def my_requests(user=Depends(get_current_user)):
         rows = await db[pcr.COLLECTION].find({"owner_user_id": user["id"]}, {"_id": 0}).sort([("created_at", -1)]).to_list(length=100)
         horses = await pcr.owner_horses(db, user)
+        views = [pcr.view(r) for r in rows]
+        from core import provider_credentials as credentials
+        if credentials.enabled():
+            # FF-27-R002: the owner deciding a request sees the provider's
+            # credential status: verified, pending (self-reported only),
+            # expired or unknown. Never the number or the evidence.
+            for item in views:
+                item["provider_credentials"] = await credentials.summary_for(db, item.get("provider_user_id"))
         return {
-            "requests": [pcr.view(r) for r in rows],
+            "requests": views,
             "horses": [{"id": h.get("id"), "name": h.get("name"), "barn_id": h.get("barn_id")} for h in horses],
         }
 
