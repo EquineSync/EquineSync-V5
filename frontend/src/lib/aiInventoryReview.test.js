@@ -40,3 +40,12 @@ test("a candidate merged into another is folded in, not saved twice", () => {
   expect(rows[3].mergedInto).toBeNull();  // target is itself merged away: no chains
   expect(rows.filter((r) => savedInventoryRow(r, dispositions[r.suffix])).map((r) => r.suffix)).toEqual(["0", "2", "3"]);
 });
+
+test("parts are named apart, and a merge into a rejected candidate is undone rather than lost", () => {
+  const split = inventoryReviewEntries([{ item_name: "Saddles" }], (s) => ({ 0: "split_into:2" })[s]);
+  expect(split.map((r) => r.candidate.item_name)).toEqual(["Saddles (part 1)", "Saddles (part 2)"]);
+  const dispositions = { 0: "rejected", 1: "merged_into:0" };
+  const rows = inventoryReviewEntries([{ item_name: "Hay" }, { item_name: "Hay bales" }], (s) => dispositions[s]);
+  expect(rows[1].mergedInto).toBeNull();
+  expect(rows.filter((r) => savedInventoryRow(r, dispositions[r.suffix])).map((r) => r.suffix)).toEqual(["1"]);
+});

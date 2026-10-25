@@ -56,6 +56,12 @@ export const splitParts = (disposition) => {
   return Number.isFinite(n) ? Math.min(Math.max(n, 2), MAX_SPLIT_PARTS) : 2;
 };
 
+// Each part gets its own name, so the parts are never saved as duplicates of
+// one another (official save skips a repeated name, category and place).
+export const partName = (name, part) => `${name || "Item"} (part ${part})`;
+
+const EXCLUDED = ["rejected", "duplicate"];
+
 export const mergedTarget = (disposition) => (
   typeof disposition === "string" && disposition.startsWith(MERGED_PREFIX) ? disposition.slice(MERGED_PREFIX.length) : null
 );
@@ -74,7 +80,7 @@ export const inventoryReviewEntries = (candidates, dispositionOf) => {
     for (let part = 1; part <= parts; part += 1) {
       rows.push({
         suffix: `${index}.${part}`, sourceIndex: index, splitPart: { part, of: parts, from: nameOf(candidate) },
-        candidate: { ...candidate, quantity: null,
+        candidate: { ...candidate, quantity: null, item_name: partName(candidate.item_name || candidate.name, part),
           notes: [...notes, `Part ${part} of ${parts} split in review from "${nameOf(candidate)}".`] },
       });
     }
@@ -82,17 +88,21 @@ export const inventoryReviewEntries = (candidates, dispositionOf) => {
   const present = new Set(rows.map((row) => row.suffix));
   for (const row of rows) {
     const target = mergedTarget(dispositionOf(row.suffix));
-    // A merge into a row that no longer exists (or into itself) is ignored.
+    // A merge into a row that no longer exists, into itself, into a merged
+    // row, or into one rejected or marked duplicate is ignored: the item is
+    // never lost with a row it was folded into.
     row.mergedInto = target && target !== row.suffix && present.has(target)
-      && !mergedTarget(dispositionOf(target)) ? target : null;
+      && !mergedTarget(dispositionOf(target)) && !EXCLUDED.includes(dispositionOf(target)) ? target : null;
   }
   for (const row of rows) {
     const merged = rows.filter((other) => other.mergedInto === row.suffix);
     row.mergedFrom = merged.map((other) => other.suffix);
     if (merged.length) {
       const notes = Array.isArray(row.candidate.notes) ? row.candidate.notes : [];
-      row.candidate = { ...row.candidate, notes: [...notes, ...merged.map((other) =>
-        `Merged in review with "${nameOf(other.candidate)}" as the same item.`)] };
+      row.candidate = { ...row.candidate, notes: [...notes, ...merged.map((other) => {
+        const where = other.candidate.source_reference && other.candidate.source_reference.description;
+        return `Merged in review with "${nameOf(other.candidate)}" as the same item${where ? ` (seen at: ${where})` : ""}.`;
+      })] };
     }
   }
   return rows;

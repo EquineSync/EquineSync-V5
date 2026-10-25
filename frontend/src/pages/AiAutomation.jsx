@@ -1,7 +1,7 @@
 import AiExtractionFailure, { extractionFailureMessage } from "../components/AiExtractionFailure";
 import InventorySourceObservation from "../components/InventorySourceObservation";
 import { hasCurrentQuantity, inventoryReviewFields, isObservedInventorySource, inventoryReviewEntries,
-  savedInventoryRow, MERGED_PREFIX, SPLIT_PREFIX } from "../lib/aiInventoryReview";
+  savedInventoryRow, partName, MERGED_PREFIX, SPLIT_PREFIX } from "../lib/aiInventoryReview";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, ClipboardCheck, Edit3, FileSearch, FileUp, PackageCheck, RefreshCw, ShieldCheck, Sparkles, XCircle } from "lucide-react";
 import { toast } from "sonner";
@@ -816,6 +816,22 @@ function AiWorkspace({ recoveryUser }) {
       toast.error("Verify each entered current quantity before confirming. Leave unknown stock blank.");
       return;
     }
+    if (!pendingSaves.current[job.id] && lane === "inventory_supply") {
+      // Split parts saved under one name would be skipped as duplicates of each other.
+      const seen = new Set();
+      const clash = inventoryRowsFor(job).filter((row) => row.splitPart && savedInventoryRow(row, candidateDisposition[row.key]))
+        .some((row) => {
+          const fields = inventoryReviewFields(job.source_type, row.candidate, candidateEdits[row.key]);
+          const name = `${row.sourceIndex}|${String(fields.item_name || "").trim().toLowerCase()}|${fields.category || ""}|${fields.storage_location || ""}`;
+          if (seen.has(name)) return true;
+          seen.add(name);
+          return false;
+        });
+      if (clash) {
+        toast.error("Give each split part its own name before saving, or they will be saved as one item.");
+        return;
+      }
+    }
     const payload = pendingSaves.current[job.id] || {
       lane,
       items: buildOfficialSaveItems(job, lane),
@@ -925,6 +941,22 @@ function AiWorkspace({ recoveryUser }) {
       ...current,
       [key]: disposition,
     }));
+  };
+
+  // Split a candidate into two parts that start from what was already edited
+  // on it, each with its own name and an unknown count. A candidate that
+  // others were merged into must have those merges undone first.
+  const splitCandidate = (job, row) => {
+    if (pendingSaves.current[job.id]) return;
+    if (officialSaveConfirm?.jobId === job.id) cancelOfficialSaveConfirm();
+    const parent = candidateEdits[row.key] || {};
+    const name = parent.item_name || row.candidate.item_name || row.candidate.name;
+    setCandidateEdits((current) => ({
+      ...current,
+      [`${row.key}.1`]: { ...parent, item_name: partName(name, 1), quantity: "" },
+      [`${row.key}.2`]: { ...parent, item_name: partName(name, 2), quantity: "" },
+    }));
+    setCandidateDisposition((current) => ({ ...current, [row.key]: `${SPLIT_PREFIX}2` }));
   };
 
   // Undo a split: the parts' own edits and decisions go with them.
@@ -1645,12 +1677,12 @@ function AiWorkspace({ recoveryUser }) {
                             >
                               <XCircle className="w-3.5 h-3.5" /> Reject candidate
                             </button>
-                            {isObservedInventorySource(job.source_type) && !row.splitPart && (
+                            {job.source_type === "photo_inventory" && !row.splitPart && !row.mergedFrom.length && (
                               <button
                                 className="btn-secondary inline-flex items-center gap-1.5 !py-1.5 !px-3 text-[12.5px]"
                                 data-testid={`ai-draft-inventory-split-${job.id}-${index}`}
                                 disabled={reviewLocked(job)}
-                                onClick={() => markCandidateDisposition(job, editKey, `${SPLIT_PREFIX}2`)}
+                                onClick={() => splitCandidate(job, row)}
                                 type="button"
                               >
                                 Split into two items
@@ -1667,8 +1699,9 @@ function AiWorkspace({ recoveryUser }) {
                                 Undo split
                               </button>
                             )}
-                            {isObservedInventorySource(job.source_type) && !row.mergedFrom.length
-                              && rows.filter((other) => other.suffix !== row.suffix && !other.mergedInto).length > 0 && (
+                            {job.source_type === "photo_inventory" && !row.mergedFrom.length
+                              && rows.some((other) => other.suffix !== row.suffix && !other.mergedInto
+                                && !["rejected", "duplicate"].includes(candidateDisposition[other.key])) && (
                               <select
                                 className="rounded-lg border border-equine-cloud bg-white px-2 py-1.5 text-[12.5px] text-equine-ink"
                                 aria-label={`Merge ${candidateFieldValue(display, "item_name", "this candidate")} into another candidate`}
@@ -1678,9 +1711,10 @@ function AiWorkspace({ recoveryUser }) {
                                 onChange={(event) => event.target.value && markCandidateDisposition(job, editKey, `${MERGED_PREFIX}${event.target.value}`)}
                               >
                                 <option value="">Same item as…</option>
-                                {rows.filter((other) => other.suffix !== row.suffix && !other.mergedInto).map((other) => (
+                                {rows.map((other, position) => ({ other, position })).filter(({ other }) => other.suffix !== row.suffix
+                                  && !other.mergedInto && !["rejected", "duplicate"].includes(candidateDisposition[other.key])).map(({ other, position }) => (
                                   <option key={other.suffix} value={other.suffix}>
-                                    {candidateFieldValue(inventoryReviewFields(job.source_type, other.candidate, candidateEdits[other.key] || {}, retainedProposalOnly(job)), "item_name", "Unnamed candidate")}
+                                    {`${position + 1}. ${candidateFieldValue(inventoryReviewFields(job.source_type, other.candidate, candidateEdits[other.key] || {}, retainedProposalOnly(job)), "item_name", "Unnamed candidate")}`}
                                   </option>
                                 ))}
                               </select>

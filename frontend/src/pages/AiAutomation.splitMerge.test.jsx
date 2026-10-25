@@ -72,3 +72,25 @@ test("a split kept in private recovery comes back after a reload", async () => {
   await submit();
   expect(names()).toHaveLength(4);
 });
+
+test("split parts carry earlier edits under their own names, and two parts with one name are not saved", async () => {
+  await open();
+  fireEvent.change(screen.getByTestId("ai-draft-inventory-edit-category-observed-0"), { target: { value: "tack" } });
+  fireEvent.click(screen.getByTestId("ai-draft-inventory-split-observed-0"));
+  expect(screen.getByTestId("ai-draft-inventory-edit-item_name-observed-0")).toHaveValue("English saddle (part 1)");
+  expect(screen.getByTestId("ai-draft-inventory-edit-category-observed-1")).toHaveValue("tack");
+  fireEvent.change(screen.getByTestId("ai-draft-inventory-edit-item_name-observed-1"), { target: { value: "English saddle (part 1)" } });
+  fireEvent.click(screen.getByTestId("ai-draft-official-save-open-inventory-observed"));
+  expect(toast.error).toHaveBeenCalledWith("Give each split part its own name before saving, or they will be saved as one item.");
+  expect(screen.queryByTestId("ai-draft-official-save-confirm-observed")).not.toBeInTheDocument();
+});
+
+test("a candidate merged into one that is then rejected comes back to be saved", async () => {
+  await open();
+  fireEvent.change(screen.getByTestId("ai-draft-inventory-merge-observed-2"), { target: { value: "1" } });
+  fireEvent.click(screen.getByTestId("ai-draft-inventory-mark-rejected-observed-1"));
+  expect(screen.queryByTestId("ai-draft-inventory-merged-observed-2")).not.toBeInTheDocument();
+  await submit();
+  expect(names()).toEqual(expect.arrayContaining(["green container"]));
+  expect(api.post.mock.calls[0][1].items).toHaveLength(2);
+});
