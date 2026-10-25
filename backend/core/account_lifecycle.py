@@ -30,6 +30,7 @@ invented fresh:
 """
 from __future__ import annotations
 
+import logging
 import secrets
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -41,8 +42,11 @@ from core.minor_safety import (
     normalize_minor_status,
     requires_guardian,
 )
+from core.account_memberships import MEMBERSHIP_COLLECTION, MEMBERSHIP_STATUS_ENDED
 from core.tenancy import resolve_barn_id
 from core.store_subscriptions import manage_through_for, subscription_provider
+
+logger = logging.getLogger(__name__)
 
 BARN_ADMIN_ROLES = {"admin", "barn_owner"}
 
@@ -364,6 +368,123 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
 # Deletion
 # ---------------------------------------------------------------------------
 
+ACCOUNT_ENDED_REASON = "Account ended"
+_SYSTEM_ACTOR = {"id": None, "full_name": "EquineSync", "role": "system"}
+_GRANT_BATCH = 500
+
+
+def _horse_grant_revokers():
+    from core import horse_ledger_grants, leasee_grants
+    return {leasee_grants.GRANT_TYPE: leasee_grants.revoke, horse_ledger_grants.GRANT_TYPE: horse_ledger_grants.revoke}
+
+
+async def _revoke_horse_grants(db, query: Dict[str, Any], actor: Dict[str, Any]) -> int:
+    """Revoke matching active/pending horse grants in batches through each
+    module's own revoke. A row that fails is skipped once, never looped on."""
+    from core import leasee_grants
+
+    revokers = _horse_grant_revokers()
+    open_statuses = [leasee_grants.STATUS_ACTIVE, leasee_grants.STATUS_PENDING]
+    seen, ended = set(), 0
+    while True:
+        rows = await db[leasee_grants.COLLECTION].find(
+            {**query, "status": {"$in": open_statuses}, "id": {"$nin": sorted(seen)}}, {"_id": 0},
+        ).to_list(_GRANT_BATCH)
+        if not rows:
+            return ended
+        for row in rows:
+            seen.add(row.get("id"))
+            revoke = revokers.get(row.get("grant_type"))
+            if revoke is None:
+                logger.warning("grant %s of type %s has no revoker", row.get("id"), row.get("grant_type"))
+                continue
+            await revoke(db, grant_row=row, actor=dict(actor), reason=ACCOUNT_ENDED_REASON)
+            ended += 1
+
+
+async def _end_horse_access_grants(db, user: Dict[str, Any], actor: Dict[str, Any]) -> int:
+    uid, email = user["id"], (user.get("email") or "").strip().lower()
+    received = [{"grantee_user_id": uid}, {"granted_by_user_id": uid}]
+    if email:
+        # An invitation addressed to this account's email before it claimed it.
+        received.append({"grantee_user_id": None, "grantee_email": email})
+    return await _revoke_horse_grants(db, {"$or": received}, actor)
+
+
+async def end_horse_grants_of_ended_accounts(db, *, actor: Optional[Dict[str, Any]] = None,
+                                             apply: bool = True) -> Dict[str, Any]:
+    """Idempotent sweep: horse grants whose grantor or grantee account has
+    ENDED (deleted or disabled). A suspension is not an end: owner horse
+    grants keep running through one (founder decision, 25 Oct 2026)."""
+    from core.account_memberships import MEMBERSHIP_STATUS_ENDED, PRINCIPAL_STATUS_PROJECTION, membership_status_for_user
+    from core import leasee_grants
+
+    people = set()
+    async for row in db[leasee_grants.COLLECTION].find(
+            {"status": {"$in": [leasee_grants.STATUS_ACTIVE, leasee_grants.STATUS_PENDING]}},
+            {"_id": 0, "grantee_user_id": 1, "granted_by_user_id": 1}):
+        people.update(v for v in (row.get("grantee_user_id"), row.get("granted_by_user_id")) if v)
+    ended = sorted(u["id"] for u in await db.users.find(
+        {"id": {"$in": sorted(people)}}, PRINCIPAL_STATUS_PROJECTION).to_list(len(people) or 1)
+        if membership_status_for_user(u) == MEMBERSHIP_STATUS_ENDED)
+    query = {"$or": [{"grantee_user_id": {"$in": ended}}, {"granted_by_user_id": {"$in": ended}}]}
+    found = await db[leasee_grants.COLLECTION].count_documents(
+        {**query, "status": {"$in": [leasee_grants.STATUS_ACTIVE, leasee_grants.STATUS_PENDING]}}) if ended else 0
+    revoked = await _revoke_horse_grants(db, query, actor or _SYSTEM_ACTOR) if (apply and ended) else 0
+    return {"ended_accounts": len(ended), "open_grants": found, "revoked": revoked}
+
+
+def _staff_grant_queries(uids):
+    """What ends when these accounts end (founder decision, 25 Oct 2026):
+    every staff grant they received; lesson cover and billing-program grants
+    they gave. Invoice authority and draft preparation follow the grantee, so
+    the granting manager ending changes nothing for them."""
+    from core import barn_grants
+
+    ids = {"$in": sorted(uids)}
+    return (
+        {"$or": [{"grantee_user_id": ids}, {"grantor_user_id": ids, "kind": barn_grants.LESSON_COVER}],
+         "status": {"$in": list(barn_grants._OPEN)}},
+        {"$or": [{"grantee_user_id": ids}, {"grantor_user_id": ids}], "status": "active"},
+    )
+
+
+async def _end_staff_grants(db, uids, now: str) -> int:
+    from core import barn_grants, trainer_billing_authority as billing_authority
+
+    privileges, billing = _staff_grant_queries(uids)
+    first = await db[barn_grants.COLLECTION].update_many(privileges, {"$set": {
+        "status": "revoked", "revoked_at": now, "revoked_by_user_id": None,
+        "revoked_by_name": _SYSTEM_ACTOR["full_name"], "revoke_reason": ACCOUNT_ENDED_REASON}})
+    second = await db[billing_authority.GRANTS].update_many(billing, {
+        "$set": {"status": "revoked", "revoked_by": None, "revoked_at": now,
+                 "revocation_reason": ACCOUNT_ENDED_REASON}, "$inc": {"version": 1}})
+    return int(getattr(first, "modified_count", 0) or 0) + int(getattr(second, "modified_count", 0) or 0)
+
+
+async def end_staff_grants_of_ended_accounts(db, *, apply: bool = True) -> Dict[str, Any]:
+    """Idempotent sweep for accounts that ENDED without going through
+    deletion (disabled). Suspended accounts are not ended."""
+    from core.account_memberships import MEMBERSHIP_STATUS_ENDED, PRINCIPAL_STATUS_PROJECTION, membership_status_for_user
+    from core import barn_grants, trainer_billing_authority as billing_authority
+
+    people = set()
+    for collection, status in ((barn_grants.COLLECTION, {"$in": list(barn_grants._OPEN)}),
+                               (billing_authority.GRANTS, "active")):
+        async for row in db[collection].find({"status": status}, {"_id": 0, "grantee_user_id": 1, "grantor_user_id": 1}):
+            people.update(v for v in (row.get("grantee_user_id"), row.get("grantor_user_id")) if v)
+    ended = sorted(u["id"] for u in await db.users.find(
+        {"id": {"$in": sorted(people)}}, PRINCIPAL_STATUS_PROJECTION).to_list(len(people) or 1)
+        if membership_status_for_user(u) == MEMBERSHIP_STATUS_ENDED)
+    if not ended:
+        return {"ended_accounts": 0, "open_grants": 0, "revoked": 0}
+    privileges, billing = _staff_grant_queries(ended)
+    found = (await db[barn_grants.COLLECTION].count_documents(privileges)
+             + await db[billing_authority.GRANTS].count_documents(billing))
+    revoked = await _end_staff_grants(db, ended, datetime.now(timezone.utc).isoformat()) if apply else 0
+    return {"ended_accounts": len(ended), "open_grants": found, "revoked": revoked}
+
+
 async def anonymize_and_deactivate_user(
     db,
     user: Dict[str, Any],
@@ -418,6 +539,50 @@ async def anonymize_and_deactivate_user(
         sub for sub in await db.subscriptions.find({"owner_user_id": uid}, {"_id": 0}).to_list(2000)
         if subscription_provider(sub) in ("apple", "google")
     ]
+
+    # FF-04-R009: every membership row (mirror and invite) ends now, not at
+    # the next startup backfill, so no membership reader treats this account
+    # as a current member. The rows stay for attribution. This runs after
+    # the revocations above so a failure here cannot leave them undone; the
+    # tombstoned user row already reads as ended to every status check.
+    try:
+        await db[MEMBERSHIP_COLLECTION].update_many(
+            {"user_id": uid, "membership_status": {"$ne": MEMBERSHIP_STATUS_ENDED}},
+            {"$set": {"membership_status": MEMBERSHIP_STATUS_ENDED, "updated_at": now}},
+        )
+    except Exception:
+        logger.exception("account deletion: membership rows for %s not ended", uid)
+    # FF-04-R009: what this account gave or received ends with it. Each step
+    # is separate and logged; a failure is stamped on the user row so support
+    # can finish it (end_horse_grants_of_ended_accounts repeats the horse step).
+    actor = {"id": performed_by.get("id"), "full_name": performed_by.get("full_name") or "EquineSync",
+             "role": performed_by.get("role")}
+    incomplete = []
+
+    async def _step(name, run):
+        try:
+            await run()
+        except Exception:
+            logger.exception("account deletion: %s for %s not ended", name, uid)
+            incomplete.append(name)
+
+    # Owner horse grants (leases, ledger viewers), through each module's own
+    # revoke. A suspension does not reach here; they keep running through one.
+    await _step("horse_access_grants", lambda: _end_horse_access_grants(db, user, actor))
+    # Staff grants: all it received; lesson cover and billing-program grants
+    # it gave (invoice authority and draft preparation follow the grantee).
+    await _step("staff_grants", lambda: _end_staff_grants(db, [uid], now))
+
+    async def _delegations():
+        from core.delegation import end_for_account
+        await end_for_account(db, uid, now=now)
+    await _step("delegations", _delegations)
+    if incomplete:
+        try:
+            await db.users.update_one({"id": uid}, {"$set": {"deletion_cleanup_incomplete": incomplete,
+                                                             "deletion_cleanup_at": now}})
+        except Exception:
+            logger.exception("account deletion: could not record incomplete cleanup for %s", uid)
 
     return {
         "deleted_at": now,

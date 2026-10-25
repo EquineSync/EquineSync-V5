@@ -1,0 +1,125 @@
+"""Training events, templates and entries (FF-17-R001/R002). See core/training_events.py.
+
+Every route except ``capabilities`` answers 404 unless ``TRAINING_FEATURES``
+names ``events``, so an environment without the switch shows nothing new.
+"""
+from __future__ import annotations
+
+from typing import Any, Dict
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
+
+from core import audit, training_features
+from core import training_events as te
+
+
+def build_router(*, db, get_current_user) -> APIRouter:
+    router = APIRouter(tags=["training-events"])
+
+    def _on() -> None:
+        if not training_features.enabled(training_features.EVENTS):
+            raise HTTPException(404, "Not found")
+
+    async def _audit(action: str, user, request: Request, resource_id: str, metadata: Dict[str, Any]) -> None:
+        await audit.record(action=action, user=user, request=request, resource_type="training_event",
+                           resource_id=resource_id, outcome="success", status_code=200, metadata=metadata, _db=db)
+
+    @router.get("/training-events/capabilities")
+    async def capabilities(user=Depends(get_current_user)):
+        return te.capabilities(training_features.enabled(training_features.EVENTS))
+
+    @router.get("/training-event-templates")
+    async def list_templates(user=Depends(get_current_user)):
+        _on()
+        return {"items": await te.list_templates(db, user)}
+
+    @router.post("/training-event-templates")
+    async def create_template(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        template = await te.create_template(db, user, body)
+        await _audit("training_event_template.created", user, request, template["id"], {"version": template["version"]})
+        return template
+
+    @router.patch("/training-event-templates/{template_id}")
+    async def update_template(template_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        template = await te.update_template(db, user, template_id, body)
+        await _audit("training_event_template.updated", user, request, template_id, {"version": template["version"]})
+        return template
+
+    @router.post("/training-events/{event_id}/template")
+    async def template_from_event(event_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        template = await te.template_from_event(db, user, event_id, body)
+        await _audit("training_event_template.copied", user, request, template["id"], {"source_event_id": event_id})
+        return template
+
+    @router.get("/training-events")
+    async def list_events(user=Depends(get_current_user)):
+        _on()
+        return {"items": await te.list_events(db, user)}
+
+    @router.post("/training-events")
+    async def create_event(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        event = await te.create_event(db, user, body)
+        await _audit("training_event.created", user, request, event["id"], {"origin": event.get("origin")})
+        return event
+
+    @router.post("/training-events/interest")
+    async def season_interest(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        result = await te.season_interest(db, user, body)
+        await _audit("training_event.season_interest", user, request, str(body.get("rider_id")),
+                     {"outcomes": [r["outcome"] for r in result["results"]]})
+        return result
+
+    @router.get("/training-events/{event_id}")
+    async def get_event(event_id: str, user=Depends(get_current_user)):
+        _on()
+        return await te.get_event(db, user, event_id)
+
+    @router.patch("/training-events/{event_id}")
+    async def update_event(event_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        event = await te.update_event(db, user, event_id, body)
+        await _audit("training_event.updated", user, request, event_id, {"version": event["version"]})
+        return event
+
+    @router.post("/training-events/{event_id}/status")
+    async def set_status(event_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        event = await te.set_event_status(db, user, event_id, body)
+        await _audit("training_event.status", user, request, event_id, {"status": event["status"], "version": event["version"]})
+        return event
+
+    @router.post("/training-events/{event_id}/entries")
+    async def create_entry(event_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        event = await te.create_entry(db, user, event_id, body)
+        await _audit("training_event.entry_created", user, request, event_id, {"intent": body.get("intent")})
+        return event
+
+    @router.post("/training-events/{event_id}/entries/{entry_id}/admit")
+    async def admit(event_id: str, entry_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        event = await te.admit_entry(db, user, event_id, entry_id, body)
+        await _audit("training_event.entry_admitted", user, request, event_id, {"entry_id": entry_id})
+        return event
+
+    @router.post("/training-events/{event_id}/entries/{entry_id}/withdraw")
+    async def withdraw(event_id: str, entry_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        event = await te.withdraw_entry(db, user, event_id, entry_id, body)
+        await _audit("training_event.entry_withdrawn", user, request, event_id, {"entry_id": entry_id})
+        return event
+
+    @router.post("/training-events/{event_id}/entries/{entry_id}/confirmation")
+    async def confirmation(event_id: str, entry_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        event = await te.record_confirmation(db, user, event_id, entry_id, body)
+        await _audit("training_event.entry_confirmation", user, request, event_id,
+                     {"entry_id": entry_id, "state": body.get("state")})
+        return event
+
+    return router

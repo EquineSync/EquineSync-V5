@@ -10,8 +10,11 @@ switching it off deactivates that template. The engine does the rest.
 """
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
+
+from fastapi import HTTPException
 
 from core.barn_clock import barn_zone
 from core.helpers import iso, new_id, now_utc
@@ -20,6 +23,63 @@ from core.helpers import iso, new_id, now_utc
 MEAL_TIMES: Dict[str, str] = {"morning": "07:00", "midday": "12:00", "evening": "17:00"}
 DEFAULT_MEAL_TIME = "07:00"
 DEFAULT_TENANT_ID = "default"
+
+
+def build_w1_hay_records(plan, plan_digest, operation, *, staged_at):
+    """Pure NEW-assignment postimages; no legacy defaults or storage effects."""
+    from core.care_instruction_versions import MARKER, proof_projection, _id
+    from task_engine import TaskEngine
+    plan, operation = deepcopy(plan), deepcopy(operation)
+    common = {"tenant_id": plan["tenant_id"], "barn_id": plan["barn_id"],
+              "horse_id": plan["horse_id"], "feed_template_id": plan["meal_id"],
+              MARKER: plan["binding_id"], "created_at": staged_at}
+    version = {**common, "_id": plan["version_id"], "id": plan["version_id"],
+               "effective_from": plan["effective_from"], "effective_until": plan["effective_until"],
+               "zone": plan["zone"], "local_time": plan["local_time"],
+               "source": plan["source"], "receipt_id": plan["receipt_id"], "plan_digest": plan_digest}
+    binding = {**common, "_id": plan["binding_id"], "id": plan["binding_id"],
+               "template_id": plan["template_id"], "state": "scheduled"}
+    selector = {**common, "_id": _id("selection", plan["binding_id"]),
+                "intervals": [{"from": plan["effective_from"], "until": plan["effective_until"],
+                               "version_id": plan["version_id"]}]}
+    template = {**common, "_id": plan["template_id"], "id": plan["template_id"],
+                "category": "feed", "title": "Hay care", "linked_horse_ids": [plan["horse_id"]],
+                "feed_horse_id": plan["horse_id"], "active": True,
+                "instruction_version_id": plan["version_id"],
+                "materialized_until": plan["horizon"], "care_rolling_state": "held",
+                "updated_at": staged_at}
+    tasks, events = TaskEngine.build_w1_hay_occurrences(plan, plan_digest, staged_at=staged_at)
+    proof = {**common, "_id": plan["proof_id"], "id": plan["proof_id"],
+             "operation": operation, "result": proof_projection(plan, plan_digest),
+             "task_ids": [t["id"] for t in tasks], "event_ids": [e["id"] for e in events],
+             "audit_id": plan["audit_id"], "authorization": None}
+    return [("care_instruction_bindings", binding), ("care_instruction_versions", version),
+            ("care_instruction_selections", selector), ("task_templates", template),
+            *[("tasks", t) for t in tasks], *[("task_events", e) for e in events],
+            ("care_assignment_proofs", proof)]
+
+
+def _care_marked(template) -> bool:
+    return bool(template) and "care_instruction_binding_id" in template
+
+
+def _hold_care_template(template):
+    # A clean 409 at every legacy writer: the record exists, it is just not
+    # this path's to change until a participating revision writer is bound.
+    if _care_marked(template):
+        raise HTTPException(409, {"code": "care_assignment_held",
+                                  "message": "A versioned care instruction manages this meal. "
+                                             "It cannot be changed from here."})
+
+
+async def require_meal_retirable(db, *, barn_id: str, feed_template_id: str) -> None:
+    """Hold before the wizard deletes a meal that a care instruction still uses."""
+    protected = await db.task_templates.find_one(
+        {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "category": "feed",
+         "feed_template_id": feed_template_id, "active": True,
+         "care_instruction_binding_id": {"$exists": True}},
+        {"_id": 0, "care_instruction_binding_id": 1})
+    _hold_care_template(protected)
 
 
 def meal_time(meal: Optional[str]) -> str:
@@ -113,28 +173,40 @@ async def horse_feed_view(db, *, barn_id: str, horse: Dict[str, Any]) -> Dict[st
     meals.sort(key=lambda m: (order.get((m.get("meal") or "").lower(), 9), str(m.get("created_at") or "")))
     links = await db.task_templates.find(
         {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "category": "feed", "feed_horse_id": horse["id"]},
-        {"_id": 0, "id": 1, "feed_template_id": 1, "active": 1, "dtstart": 1},
+        {"_id": 0, "id": 1, "feed_template_id": 1, "active": 1, "dtstart": 1,
+         "care_instruction_binding_id": 1},
     ).to_list(200)
     by_meal = {l.get("feed_template_id"): l for l in links}
     out = []
     for m in meals:
         link = by_meal.get(m["id"])
-        out.append({
+        held = _care_marked(link)
+        row = {
             "feed_template_id": m["id"],
             "meal": m.get("meal"),
             "time": meal_time(m.get("meal")),
-            "ration": ration_text(m),
-            "instructions": m.get("instructions"),
+            # A held meal's ration is its frozen instruction version, not the
+            # wizard's current text, so this legacy view does not restate it.
+            "ration": None if held else ration_text(m),
+            "instructions": None if held else m.get("instructions"),
             "on_schedule": bool(link and link.get("active")),
             "task_template_id": link.get("id") if link else None,
-        })
+        }
+        if held:
+            row["care_assignment_held"] = True
+        out.append(row)
     return {"horse_id": horse["id"], "feed_plan": horse.get("feed_plan"), "meals": out}
 
 
 async def set_horse_meal(db, engine, *, user: Dict[str, Any], barn_id: str, horse: Dict[str, Any],
                          feed_template: Dict[str, Any], on: bool) -> Dict[str, Any]:
     """Switch one meal on or off for one horse. Returns what changed."""
+    protected = await db.task_templates.find_one({"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id,
+        "feed_horse_id": horse["id"], "feed_template_id": feed_template["id"],
+        "care_instruction_binding_id": {"$exists": True}}, {"_id": 0, "care_instruction_binding_id": 1})
+    _hold_care_template(protected)
     existing = await find_task_template(db, barn_id=barn_id, horse_id=horse["id"], feed_template_id=feed_template["id"])
+    _hold_care_template(existing)
     stamp = iso(now_utc())
     if on:
         if existing and existing.get("active"):
@@ -167,7 +239,10 @@ async def retire_meal(db, *, barn_id: str, feed_template_id: str) -> int:
     stamp = iso(now_utc())
     scope = {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "category": "feed",
              "feed_template_id": feed_template_id, "active": True}
-    rows = await db.task_templates.find(scope, {"_id": 0, "id": 1}).to_list(500)
+    await require_meal_retirable(db, barn_id=barn_id, feed_template_id=feed_template_id)
+    rows = await db.task_templates.find(scope, {"_id": 0, "id": 1, "care_instruction_binding_id": 1}).to_list(500)
+    for row in rows:
+        _hold_care_template(row)
     ids = [r["id"] for r in rows]
     if not ids:
         return 0

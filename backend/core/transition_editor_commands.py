@@ -110,6 +110,11 @@ def register_moves(router,db,get_current_user,namespace):
                 allowed=view['can_answer'] if action in {'approve','decline'} else view['can_cancel'] if action=='cancel' else view['can_delete_retained'] if action=='delete-retained' else view['can_delete_own_training']
                 if not allowed:raise HTTPException(403,'This transition is not awaiting your decision.')
                 if action in {'approve','delete-retained','delete-my-training'} and body.get('confirmed') is not True:raise HTTPException(422,'Confirm this current transition decision.')
+                # Care W1 hold, refused here so no receipt is left pending for a move that cannot proceed.
+                if action=='approve' and row.get('kind')==hm.KIND_FACILITY and row.get('status')=='awaiting_destination':await hm.require_schedule_releasable(db,row['horse_id'],row.get('source_barn_id'))
+            if action=='facility':
+                horse=await db.horses.find_one({'id':body.get('horse_id')},{'_id':0,'barn_id':1})
+                if horse:await hm.require_schedule_releasable(db,body.get('horse_id'),horse.get('barn_id'))
             if model:
                 try:model(**{k:v for k,v in body.items() if k!='confirmed'})
                 except Exception as exc:raise HTTPException(422,'Review the required move fields.') from exc

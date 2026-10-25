@@ -85,6 +85,21 @@ def register(router, db, get_current_user, group, namespace):
 async def update_one(db, collection, query, updates, *, final_result=None, **kwargs):
     if final_result is not None: updates = proven_update(updates, final_result)
     from core import care_editor_commands as ce
+    session = kwargs.get('session')
+    if session is not None:
+        # The caller owns session qualification, subject witnesses and commit.
+        # Keep a reviewed entry intact across transaction callback retries;
+        # without one, guarded_source supplies only the current-row baseline.
+        if kwargs.get('upsert', False) is not False:
+            raise HTTPException(409, 'Session-bound authority updates require an existing record.')
+        before = await db[collection].find_one(query, session=session)
+        if before is None:
+            raise HTTPException(409, 'This authority record changed before the action could be saved.')
+        expected = ce.guarded_source(collection, before)
+        result = await db[collection].update_one(ce.snapshot_filter(query, expected, updates), updates, **kwargs)
+        if result.matched_count != 1:
+            raise HTTPException(409, 'This authority record changed before the action could be saved.')
+        return result
     if getattr(db, '_student_contact_transaction', None) is True:
         # A retrying transaction must retain the originally reviewed baseline.
         # ce.update_one consumes rows.pop(), so use its non-consuming source
@@ -132,8 +147,9 @@ def proven_update(update, result):
     return {**update, '$set': {**update.get('$set', {}), **{PROOF_FIELD+'.'+key: value for key,value in marker.items()}}}
 
 
-async def final_insert(db, collection, row):
-    await db[collection].insert_one(proven_row(dict(row)))
+async def final_insert(db, collection, row, *, session=None):
+    kwargs = {} if session is None else {'session': session}
+    await db[collection].insert_one(proven_row(dict(row)), **kwargs)
 
 
 async def acknowledge_noop(db, collection, row):

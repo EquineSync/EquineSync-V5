@@ -132,6 +132,8 @@ import AdminLogin from "./pages/admin/AdminLogin";
 import AdminMonitoringProof from "./pages/admin/AdminMonitoringProof";
 import BarnAccess from "./pages/BarnAccess";
 import HorseMoves from "./pages/HorseMoves";
+import { HorseStaysList, HorseStayDetail } from "./pages/HorseStays";
+import { TrainingEventsList, TrainingEventDetail } from "./pages/TrainingEvents";
 import AddPeople from "./pages/AddPeople";
 
 const Protected = ({ children }) => {
@@ -211,6 +213,10 @@ const AnalyticsRouteTracker = () => {
 };
 
 const permit = (element, roles) => <RoleProtected roles={roles}>{element}</RoleProtected>;
+// FF-12 arrivals: the server decides each person's projection.
+const HORSE_STAY_ROLES = ["admin", "barn_owner", "barn_manager", "groom", "working_student", "trainer", "horse_owner"];
+// FF-17 training events: staff manage; owners and guardians see their own riders' entries.
+const TRAINING_EVENT_ROLES = ["admin", "barn_manager", "trainer", "horse_owner", "parent"];
 
 const ROLE_DASHBOARD_ROLES = {
   facility: ["admin", "barn_owner"],
@@ -456,6 +462,10 @@ function App() {
               <Route path="/support" element={<Support />} />
               <Route path="/barn-access" element={<BarnAccess />} />
               <Route path="/horse-moves" element={permit(<HorseMoves />, ["admin", "barn_owner", "barn_manager", "trainer", "horse_owner"])} />
+              <Route path="/horse-stays" element={permit(<HorseStaysList />, HORSE_STAY_ROLES)} />
+              <Route path="/horse-stays/:stayId" element={permit(<HorseStayDetail />, HORSE_STAY_ROLES)} />
+              <Route path="/training-events" element={permit(<TrainingEventsList />, TRAINING_EVENT_ROLES)} />
+              <Route path="/training-events/:eventId" element={permit(<TrainingEventDetail />, TRAINING_EVENT_ROLES)} />
               <Route path="/add-people" element={permit(<AddPeople />, ["admin", "barn_owner", "barn_manager", "trainer"])} />
             </Route>
             <Route path="*" element={<Navigate to="/" replace />} />

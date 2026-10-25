@@ -1,0 +1,432 @@
+"""Care source gaps and release boundaries (FF-08/09/10/11-R011).
+
+One row per Care action. A ``current`` row names the mounted route(s) it runs
+under today, the existing authority check on that route and the primary
+records it writes (not every audit or notice row). A ``held`` row names the
+exact prerequisite that keeps the lane unavailable and the operator-facing
+reason. Holding a lane never blocks an
+unrelated current action.
+
+This module describes source; it grants nothing. A current row adds no
+permission beyond its route's own check, and nothing here enables a held row.
+``tests/test_care_capability_matrix.py`` compares the rows with the mounted
+app, so a new Care writer cannot ship without being classified here.
+"""
+from __future__ import annotations
+
+import importlib
+from dataclasses import dataclass
+from typing import Dict, List, Mapping, Optional, Tuple
+
+CURRENT = "current"
+HELD = "held"
+FAMILIES = {
+    "FF-08": "Horse care plans, care ledger and instruction changes",
+    "FF-09": "Daily care, preparation, feed, turnout and exceptions",
+    "FF-10": "Clinical orders, medication, provider visits and wellness",
+    "FF-11": "Owner care requests, updates and owner-visible care",
+    "FF-21": "Care tasks, recurrence and capture",
+    "FF-41": "Incidents, emergencies, welfare and biosecurity",
+}
+
+
+@dataclass(frozen=True)
+class Prerequisite:
+    id: str
+    label: str
+    owner: str
+
+
+@dataclass(frozen=True)
+class Action:
+    id: str
+    family: str
+    requirements: Tuple[str, ...]
+    label: str
+    state: str
+    routes: Tuple[Tuple[str, str], ...] = ()
+    authority: str = ""
+    writers: Tuple[str, ...] = ()
+    reason: str = ""
+    prerequisites: Tuple[str, ...] = ()
+    # A built lane behind an environment switch: ``switch`` names the module
+    # whose ``enabled()`` decides it. Held while off; current while on, with
+    # these routes, authority and writers.
+    switch: str = ""
+    switched_routes: Tuple[Tuple[str, str], ...] = ()
+    switched_authority: str = ""
+    switched_writers: Tuple[str, ...] = ()
+    # Shown with a switched lane while it is on: what still limits it.
+    on_note: str = ""
+
+
+PREREQUISITES: Dict[str, Prerequisite] = {p.id: p for p in (
+    Prerequisite("identity_care_authority",
+                 "Positive Care act/read authority (A1/R1) bound to the current actor and source", "Identity"),
+    Prerequisite("native_transaction_readiness",
+                 "Every competing writer participates in one verified replica-set transaction and unique index",
+                 "Care"),
+    Prerequisite("instruction_revision_writer",
+                 "A participating writer for revising, replacing and retiring a versioned instruction", "Care"),
+    Prerequisite("producer_source_retirement",
+                 "Producer save receipts and meal retirement participate in the instruction's conflict boundary",
+                 "Horse lifecycle"),
+    Prerequisite("horse_move_participation",
+                 "Horse moves release a versioned instruction through its participating writer, not directly",
+                 "Horse lifecycle"),
+    Prerequisite("environment_switch",
+                 "The lane is built and is turned on per environment by a deployment setting", "Release"),
+    Prerequisite("help_escalation_configuration",
+                 "Named trigger, recipient, channel and enabled state for reminders, help and escalation",
+                 "Care with Communications"),
+    Prerequisite("communications_receipt_contract",
+                 "Delivery and acknowledgement recorded separately from sending", "Communications"),
+    Prerequisite("clinical_qualification_policy",
+                 "Named qualified clinical role and effective-version rules for clinical instructions",
+                 "Qualified clinical policy owner"),
+    Prerequisite("legacy_detail_source",
+                 "The controlling source for a legacy checklist detail that the adopted design does not carry",
+                 "Governance source review"),
+    Prerequisite("owner_publication_contract",
+                 "Care-to-owner producer, publication event and recipient receipt for owner-visible care",
+                 "Care with Communications"),
+    Prerequisite("specialist_incident_stage",
+                 "An explicit stage decision for the G9-deferred specialist incident workflows",
+                 "Release governance"),
+    Prerequisite("qualified_incident_policy",
+                 "Named policy for clinical, regulatory and evacuation instructions", "Qualified policy owner"),
+)}
+
+
+def _r(*pairs: str) -> Tuple[Tuple[str, str], ...]:
+    out = []
+    for pair in pairs:
+        method, path = pair.split(" ", 1)
+        out.append((method, path))
+    return tuple(out)
+
+
+ACTIONS: Tuple[Action, ...] = (
+    # ---------------- FF-08 care plans and instructions ----------------
+    Action("care_plan_change", "FF-08", ("FF-08-R002", "FF-08-R003"), "Record a care plan change", CURRENT,
+           _r("POST /api/horse-ledger/{horse_id}/care-plan-changes",
+              "POST /api/editor-commands/care_editor_plan_change/save"),
+           "horse_ledger._require_mutator: admin or barn_manager, horse in the barn",
+           ("care_plan_changes", "horse_care_profiles", "owner_updates", "horse_ledger_audit")),
+    Action("care_profile_edit", "FF-08", ("FF-08-R001", "FF-08-R002"), "Edit the horse care profile", CURRENT,
+           _r("PATCH /api/horse-ledger/{horse_id}/care-profile",
+              "POST /api/editor-commands/care_editor_profile/save"),
+           "horse_ledger._require_mutator: admin or barn_manager, horse in the barn",
+           ("horse_care_profiles", "horse_ledger_audit")),
+    Action("care_equipment", "FF-08", ("FF-08-R001",), "Record horse equipment and gear", CURRENT,
+           _r("POST /api/horse-ledger/{horse_id}/equipment",
+              "PATCH /api/horse-ledger/{horse_id}/equipment/{equipment_id}",
+              "POST /api/editor-commands/care_editor_equipment/create",
+              "POST /api/editor-commands/care_editor_equipment/update"),
+           "horse_ledger._require_mutator: admin or barn_manager, horse in the barn",
+           ("horse_equipment", "horse_ledger_audit")),
+    Action("legacy_meal_schedule", "FF-08", ("FF-08-R001",), "Put a horse on or off a barn meal", CURRENT,
+           _r("PUT /api/horses/{horse_id}/feed/{feed_template_id}"),
+           "barn_scope.require_barn_lead: admin, barn_manager or trainer", ("task_templates", "tasks")),
+    Action("stall_rest", "FF-08", ("FF-08-R004",), "Start or end a temporary stall rest", CURRENT,
+           _r("POST /api/horses/{horse_id}/stall-rest", "POST /api/horses/{horse_id}/stall-rest/end",
+              "POST /api/editor-commands/care_editor_stall_start/start",
+              "POST /api/editor-commands/care_editor_stall_end/end"),
+           "require_capability('stall_rest:manage')", ("stall_rest_orders", "horses")),
+    Action("ai_checklist_draft", "FF-08", ("FF-08-R007",), "Prepare and review a private AI care checklist draft",
+           CURRENT,
+           _r("POST /api/ai/care-checklists/{horse_id}/prepare",
+              "POST /api/ai/care-checklists/{horse_id}/jobs/{job_id}/review"),
+           "ai_care_checklists.current_care_actor: the actor's current care-profile editor authority",
+           ("ai_draft_jobs", "ai_draft_sources")),
+    Action("versioned_hay_instruction", "FF-08", ("FF-08-R001", "FF-08-R003", "FF-08-R010"),
+           "Assign a versioned hay instruction", HELD,
+           reason="Not active here. It turns on only when its switch is on and every readiness contract "
+                  "holds (GET /api/care/w1/readiness lists each one). Plan changes and the meal schedule keep "
+                  "working.",
+           prerequisites=("identity_care_authority", "native_transaction_readiness", "environment_switch"),
+           switch="core.care_w1_activation",
+           switched_routes=_r("POST /api/editor-commands/care_hay_assignment/assign",
+                              "GET /api/editor-commands/care_hay_assignment/assign/{request_id}",
+                              "GET /api/care/w1/readiness"),
+           switched_authority="assign: barn_scope.require_barn_lead before the claim, then Identity's A1 policy "
+                              "in the transaction; receipt: Identity's R1 policy; readiness: barn management",
+           switched_writers=("registered_editor_command_receipts", "care_instruction_bindings",
+                             "care_instruction_versions", "care_instruction_selections", "task_templates", "tasks",
+                             "task_events", "care_assignment_proofs", "audit_log"),
+           on_note="Test horses only: nothing revises or retires an assignment yet, so it holds moves, "
+                   "ownership transfers and meal retirement for that horse and barn, and it plans at most 14 "
+                   "days without extension."),
+    Action("instruction_revision", "FF-08", ("FF-08-R003", "FF-08-R004"),
+           "Revise, replace or retire a versioned instruction", HELD,
+           reason="Not built yet. A new assignment is the only versioned change planned; revision and "
+                  "retirement need their own participating writer.",
+           prerequisites=("instruction_revision_writer", "identity_care_authority")),
+    Action("ai_checklist_apply", "FF-08", ("FF-08-R007",), "Apply an AI checklist to the care plan", HELD,
+           reason="Held. AI checklist drafts stay private for human review; applying one to a care plan "
+                  "is not available.",
+           prerequisites=("identity_care_authority", "clinical_qualification_policy")),
+
+    # ---------------- FF-09 daily care ----------------
+    Action("task_outcome", "FF-09", ("FF-09-R001", "FF-09-R003", "FF-09-R004"),
+           "Record a care task outcome", CURRENT,
+           _r("POST /api/tasks/{task_id}/complete", "POST /api/tasks/bulk-complete",
+              "POST /api/tasks/{task_id}/skip", "POST /api/tasks/{task_id}/void",
+              "POST /api/feed-tasks/{task_id}/complete"),
+           "barn_scope.require_barn_staff (legacy feed tasks: barn staff, no provider writes)",
+           ("tasks", "task_events", "task_completions", "task_evidence", "vet_records", "farrier_history",
+            "feed_tasks")),
+    Action("daily_check", "FF-09", ("FF-09-R003", "FF-09-R005"), "Record or amend a daily check", CURRENT,
+           _r("POST /api/horse-ledger/{horse_id}/daily-checks",
+              "PATCH /api/horse-ledger/{horse_id}/daily-checks/{check_id}",
+              "PATCH /api/horse-ledger/{horse_id}/alerts/{alert_id}",
+              "POST /api/editor-commands/care_editor_alert_close/close"),
+           "horse_ledger._require_check_creator (staff roles); amend: the author, admin or barn_manager",
+           ("horse_daily_check_logs", "horse_ledger_alerts", "horse_ledger_alert_events", "horse_ledger_audit")),
+    Action("missed_care", "FF-09", ("FF-09-R007",), "Sweep and acknowledge missed care", CURRENT,
+           _r("POST /api/care/missed/sweep", "POST /api/care/missed/{miss_id}/acknowledge",
+              "POST /api/editor-commands/care_editor_miss/acknowledge"),
+           "require_capability('care:acknowledge_miss')", ("care_misses", "tasks", "notifications")),
+    Action("community_help", "FF-09", ("FF-09-R008",), "Community help reports, review and alerts", CURRENT,
+           _r("PUT /api/community-help/settings/facility", "PUT /api/community-help/settings/trainer",
+              "PUT /api/community-help/membership", "POST /api/community-help/tasks/{task_id}/report",
+              "POST /api/community-help/alerts", "POST /api/community-help/alerts/{alert_id}/acknowledge",
+              "POST /api/community-help/reports/{report_id}/recuse",
+              "POST /api/community-help/reports/{report_id}/appeal",
+              "POST /api/community-help/reports/{report_id}/approve",
+              "POST /api/community-help/reports/{report_id}/reject",
+              "POST /api/community-help/escalations/run",
+              "POST /api/community-help/editor-commands/care_editor_community_alert/alert",
+              "POST /api/community-help/editor-commands/care_editor_community_review/acknowledge",
+              "POST /api/community-help/editor-commands/care_editor_community_review/approve",
+              "POST /api/community-help/editor-commands/care_editor_community_review/recuse",
+              "POST /api/community-help/editor-commands/care_editor_community_review/reject",
+              "POST /api/community-help/editor-commands/care_editor_community_task/report"),
+           "community_help: opted-in active member to report or alert; admin, barn_manager or trainer to "
+           "review (approval completes the task as the reviewer); require_capability('barn:manage') for "
+           "facility settings and escalation runs",
+           ("community_help_settings", "community_help_members", "community_help_reports",
+            "community_help_alerts", "notifications", "tasks", "task_completions", "task_events")),
+    Action("queued_write_resolution", "FF-09", ("FF-09-R010",), "Resolve a queued care write held as a duplicate",
+           CURRENT,
+           _r("POST /api/sync-conflicts/{conflict_id}/resolve"),
+           "sync_conflicts: admin or barn_manager",
+           ("sync_conflicts", "horse_daily_check_logs", "medication_logs")),
+    Action("record_preparation", "FF-09", ("FF-09-R002",), "Record a feed or supplement preparation", HELD,
+           reason="Off here. Preparation is its own record and never counts as feeding or administration; "
+                  "task outcomes keep working.",
+           prerequisites=("environment_switch",), switch="core.care_preparations",
+           switched_routes=_r("POST /api/care-preparations", "GET /api/horses/{horse_id}/care-preparations"),
+           switched_authority="barn_scope.require_barn_staff, providers refused; medication preparation held",
+           switched_writers=("care_preparations",),
+           on_note="Medication preparation stays held. A preparation never counts as feeding."),
+    Action("staff_need_help", "FF-09", ("FF-09-R006",),
+           "Ask for help with a care task, or record a direct contact", HELD,
+           reason="Off here. Record the exception on the task and contact your manager directly. Where it is "
+                  "on, each barn still keeps Need help off until a barn manager turns it on.",
+           prerequisites=("environment_switch",), switch="core.care_help",
+           switched_routes=_r("GET /api/care-help/settings", "PUT /api/care-help/settings",
+                              "POST /api/care-help/requests", "GET /api/care-help/requests",
+                              "POST /api/care-help/requests/{request_id}/acknowledge",
+                              "POST /api/care-help/contacts"),
+           switched_authority="settings: barn management saves, barn leads read; requests: barn staff create, "
+                              "barn leads list; contacts: barn staff; acknowledge: a named recipient only; "
+                              "providers refused",
+           switched_writers=("care_help_settings", "care_help_requests", "care_direct_contacts", "notifications"),
+           on_note="Each barn keeps Need help off until a barn manager turns it on and names its recipients."),
+    Action("legacy_detailed_checklists", "FF-09", ("FF-09-R011",),
+           "Use the legacy detailed barn checklists", HELD,
+           reason="Held. These checklist details come from an older design that the adopted Care design does "
+                  "not carry; daily checks and task outcomes cover current work.",
+           prerequisites=("legacy_detail_source",)),
+
+    # ---------------- FF-10 clinical ----------------
+    Action("medication_order", "FF-10", ("FF-10-R001",), "Record a medication order", CURRENT,
+           _r("POST /api/medications"),
+           "care._reject_provider_care_write: barn staff only, no provider writes; horse in scope",
+           ("medications",)),
+    Action("medication_administration", "FF-10", ("FF-10-R002", "FF-10-R003"),
+           "Log, amend or void a medication administration", CURRENT,
+           _r("POST /api/medication-logs", "PATCH /api/medication-logs/{log_id}",
+              "POST /api/medication-logs/{log_id}/void"),
+           "care._reject_provider_care_write (barn staff); amend or void: care._require_med_log_amender",
+           ("medication_logs",)),
+    Action("clinical_records", "FF-10", ("FF-10-R003", "FF-10-R007"), "Record vet visits, injuries and wellness",
+           CURRENT,
+           _r("POST /api/vet-records", "POST /api/injuries", "POST /api/wellness"),
+           "care._reject_provider_care_write: barn staff only, no provider writes; horse in scope",
+           ("vet_records", "injuries", "wellness", "horses")),
+    Action("provider_assignment", "FF-10", ("FF-10-R004",), "Assign providers to a horse", CURRENT,
+           _r("POST /api/horse-ledger/{horse_id}/service-providers",
+              "POST /api/horse-ledger/{horse_id}/provider-assignments",
+              "PATCH /api/horse-ledger/{horse_id}/provider-assignments/{assignment_id}",
+              "POST /api/editor-commands/care_editor_assignment/create",
+              "POST /api/editor-commands/care_editor_assignment/update",
+              "POST /api/editor-commands/care_editor_provider/create"),
+           "horse_ledger._require_mutator: admin or barn_manager, horse in the barn",
+           ("service_providers", "horse_provider_assignments", "horse_ledger_audit")),
+    Action("service_request", "FF-10", ("FF-10-R005",), "Request, approve or decline a service", CURRENT,
+           _r("POST /api/service-requests", "POST /api/service-requests/{sr_id}/approve",
+              "POST /api/service-requests/{sr_id}/decline",
+              "POST /api/editor-commands/service_request_editor/create",
+              "POST /api/editor-commands/service_request_editor/create_owner_request"),
+           "request: barn staff, or the horse's owner, guardian, lessee or rider; decide: "
+           "require_capability('service_request:approve')",
+           ("service_requests",)),
+    Action("provider_care_schedule", "FF-10", ("FF-10-R006",), "Provider care schedules", CURRENT,
+           _r("POST /api/service-provider/care-schedules",
+              "PATCH /api/service-provider/care-schedules/{schedule_id}",
+              "DELETE /api/service-provider/care-schedules/{schedule_id}",
+              "POST /api/service-provider/care-schedules/{schedule_id}/serviced",
+              "POST /api/editor-commands/provider_reminder_editor/create"),
+           "provider_entitlements.require_provider_capability + require_provider_horse_access",
+           ("provider_care_schedules",)),
+    Action("provider_care_reminder_delivery", "FF-10", ("FF-10-R006",),
+           "Mute provider care reminders or run the reminder pass", CURRENT,
+           _r("POST /api/me/care-reminders/{schedule_id}/mute",
+              "POST /api/me/care-reminders/{schedule_id}/unmute",
+              "POST /api/admin/care-reminders/run"),
+           "mute: an owner the schedule names; run: platform role with step-up",
+           ("provider_care_schedules", "notifications")),
+    Action("emergency_authorization", "FF-10", ("FF-10-R008",), "Save the owner's emergency vet authorization",
+           CURRENT,
+           _r("POST /api/editor-commands/care_editor_emergency/save"),
+           "safeguarding: the horse's owner only", ("horses",)),
+    Action("specialist_clinical_lanes", "FF-10", ("FF-10-R011",),
+           "Dental, nutrition and AI clinical lanes", HELD,
+           reason="Held. These specialist lanes need a named qualified clinical policy; medication, vet "
+                  "records and provider visits keep working.",
+           prerequisites=("clinical_qualification_policy", "identity_care_authority")),
+    Action("clinical_instruction_versions", "FF-10", ("FF-10-R001", "FF-10-R003"),
+           "Effective-version corrections of clinical instructions", HELD,
+           reason="Held. Clinical instruction versions need the qualified role and effective-version rules.",
+           prerequisites=("clinical_qualification_policy", "native_transaction_readiness")),
+
+    # ---------------- FF-11 owner care ----------------
+    Action("owner_service_request", "FF-11", ("FF-11-R002", "FF-11-R003", "FF-11-R008"),
+           "Owner care request and its review", CURRENT,
+           _r("POST /api/horse-ledger/{horse_id}/owner-service-requests",
+              "PATCH /api/horse-ledger/{horse_id}/owner-service-requests/{rid}",
+              "POST /api/editor-commands/care_editor_owner_status/update"),
+           "request: the horse's owner or current custodian; review: admin or barn_manager",
+           ("service_requests", "horse_ledger_audit")),
+    Action("owner_update", "FF-11", ("FF-11-R005",), "Human-reviewed owner update", CURRENT,
+           _r("POST /api/owner-updates", "PATCH /api/owner-updates/{update_id}",
+              "POST /api/owner-updates/{update_id}/submit", "POST /api/owner-updates/{update_id}/approve",
+              "POST /api/owner-updates/{update_id}/request-changes",
+              "POST /api/owner-updates/{update_id}/publish", "POST /api/owner-updates/{update_id}/archive"),
+           "require_capability('owner_update:create|review|publish|archive')", ("owner_updates",)),
+    Action("transfer_snapshot_policy", "FF-11", ("FF-11-R001",),
+           "Set which care sections a passport transfer hands to a new owner", CURRENT,
+           _r("PUT /api/horse-ledger/{horse_id}/owner-visibility-policy",
+              "PUT /api/horse-ledger/templates/owner-visibility",
+              "POST /api/horse-ledger/templates/owner-visibility/apply",
+              "POST /api/editor-commands/care_editor_visibility/save",
+              "POST /api/editor-commands/care_editor_visibility_template/save",
+              "POST /api/editor-commands/care_editor_visibility_template/apply"),
+           "horse_ledger._require_mutator / _require_barn_template_manager: admin or barn_manager",
+           ("horse_owner_visibility_policy", "horse_owner_visibility_templates", "horse_ledger_audit")),
+    Action("owner_care_publication", "FF-11", ("FF-11-R007", "FF-11-R011"),
+           "Publish care changes to the owner as they happen", HELD,
+           reason="Held. Owners read their horse's care ledger now; automatic publication of each care "
+                  "change needs a publication and receipt contract.",
+           prerequisites=("owner_publication_contract", "identity_care_authority")),
+
+    # ---------------- FF-21 tasks ----------------
+    Action("task_board_edit", "FF-21", ("FF-21-R001", "FF-21-R003"), "Create or edit a one-off care task", CURRENT,
+           _r("POST /api/tasks", "PATCH /api/tasks/{task_id}"),
+           "barn_scope.require_barn_staff", ("tasks", "task_events")),
+    Action("task_reassign", "FF-21", ("FF-21-R003",), "Reassign a care task", CURRENT,
+           _r("POST /api/tasks/{task_id}/reassign"), "barn_scope.require_barn_lead: admin, barn_manager or trainer",
+           ("tasks", "task_events")),
+    Action("task_template_edit", "FF-21", ("FF-21-R002",), "Create or change a recurring care task", CURRENT,
+           _r("POST /api/task-templates", "PATCH /api/task-templates/{tpl_id}",
+              "DELETE /api/task-templates/{tpl_id}", "POST /api/tasks/materialize"),
+           "barn_scope.require_barn_lead: admin, barn_manager or trainer", ("task_templates", "tasks")),
+    Action("ai_care_handoff", "FF-21", ("FF-21-R010",), "Record a reviewed AI capture into the daily-care log",
+           CURRENT,
+           _r("POST /api/editor-commands/ai_care_handoff/record"),
+           "ai_care_handoffs: the reviewing actor's current authority over the AI draft and horse",
+           ("horse_daily_check_logs", "horse_ledger_audit", "horse_ledger_alerts", "horse_ledger_alert_events")),
+
+    # ---------------- FF-41 incidents ----------------
+    Action("incident", "FF-41", ("FF-41-R001", "FF-41-R003", "FF-41-R006"),
+           "Report, escalate, preserve and resolve an incident", CURRENT,
+           _r("POST /api/incidents", "POST /api/incidents/{incident_id}/escalate",
+              "POST /api/incidents/{incident_id}/evidence", "POST /api/incidents/{incident_id}/preserve",
+              "POST /api/incidents/{incident_id}/resolve",
+              "POST /api/editor-commands/care_editor_incident/escalate",
+              "POST /api/editor-commands/care_editor_incident/evidence",
+              "POST /api/editor-commands/care_editor_incident/preserve",
+              "POST /api/editor-commands/care_editor_incident/resolve"),
+           "report: any signed-in barn member; escalate and evidence: staff (incident:escalate, "
+           "incident:evidence); resolve and preserve: admin, barn_manager or trainer (incident:resolve)",
+           ("incidents", "incident_evidence", "notifications")),
+    Action("safety_stop", "FF-41", ("FF-41-R002",), "Raise or lift a safety stop", CURRENT,
+           _r("POST /api/lessons/{lesson_id}/safety-stop", "POST /api/safety-stops/{stop_id}/lift",
+              "POST /api/editor-commands/safety_stop_lift/lift"),
+           "require_capability('safety_stop:raise|lift')", ("safety_stops", "lessons")),
+    Action("specialist_incident_reports", "FF-41", ("FF-41-R005",),
+           "Biosecurity, fire, weather and evacuation reports", HELD,
+           reason="Deferred (G9). Record these as ordinary incidents; the specialist workflows and "
+                  "regulatory handoffs are not launched here.",
+           prerequisites=("specialist_incident_stage", "qualified_incident_policy", "environment_switch"),
+           switch="core.specialist_incidents",
+           switched_routes=_r("POST /api/specialist-incidents", "GET /api/specialist-incidents/{report_id}",
+                              "GET /api/incidents/{incident_id}/specialist-reports",
+                              "POST /api/specialist-incidents/{report_id}/observations",
+                              "POST /api/specialist-incidents/{report_id}/performed-moves",
+                              "POST /api/specialist-incidents/{report_id}/instructions",
+                              "POST /api/specialist-incidents/{report_id}/planned-moves",
+                              "POST /api/specialist-incidents/{report_id}/handoff"),
+           switched_authority="require_capability('incident:evidence') to report, observe and record moves; "
+                              "'incident:resolve' for instructions, planned moves and handoffs; providers refused",
+           switched_writers=("specialist_incident_reports",),
+           on_note="Turned on here for testing. The G9 stage decision and a named qualified incident policy are "
+                   "still not recorded; nothing here is a clearance or a filing."),
+)
+
+_BY_ID = {a.id: a for a in ACTIONS}
+
+
+def action(action_id: str) -> Action:
+    return _BY_ID[action_id]
+
+
+def state(row: Action, env: Optional[Mapping[str, str]] = None) -> str:
+    """The row's state in this environment: a switched lane is current while on."""
+    if row.switch and importlib.import_module(row.switch).enabled(env):
+        return CURRENT
+    return row.state
+
+
+def classified_routes(env: Optional[Mapping[str, str]] = None) -> Dict[Tuple[str, str], str]:
+    """Every (method, path) a current row claims here, mapped to its row id."""
+    out: Dict[Tuple[str, str], str] = {}
+    for row in ACTIONS:
+        routes = row.switched_routes if row.switch and state(row, env) == CURRENT else row.routes
+        for route in routes:
+            out[route] = row.id
+    return out
+
+
+def operator_view(family: Optional[str] = None, env: Optional[Mapping[str, str]] = None) -> Dict[str, object]:
+    """What an operator may see: each lane, whether it is available, and why not."""
+    rows: List[Dict[str, object]] = []
+    for row in ACTIONS:
+        if family and row.family != family:
+            continue
+        live = state(row, env)
+        item: Dict[str, object] = {"id": row.id, "family": row.family, "requirements": list(row.requirements),
+                                   "label": row.label, "state": live}
+        if live == CURRENT and row.on_note:
+            item["note"] = row.on_note
+        if live == HELD:
+            item["reason"] = row.reason
+            item["prerequisites"] = [{"id": p, "label": PREREQUISITES[p].label, "owner": PREREQUISITES[p].owner}
+                                     for p in row.prerequisites]
+        rows.append(item)
+    return {"families": [{"id": k, "name": v} for k, v in FAMILIES.items() if not family or k == family],
+            "note": "Available means the lane is in service. Each action still checks the person's own "
+                    "role and the horse before it saves anything.",
+            "actions": rows}

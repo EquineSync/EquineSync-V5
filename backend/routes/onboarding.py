@@ -531,9 +531,12 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
     @router.delete("/feed-templates/{tid}")
     async def delete_feed_template(tid: str, user=Depends(get_current_user)):
         require_setup_role(user)  # audit findings 16 and 23: barn setup is management's
+        from core import feed_schedule as fs
+        # Hold before deleting: a meal a care instruction still uses must not
+        # vanish underneath it (the retirement below would then refuse).
+        await fs.require_meal_retirable(db, barn_id=resolve_barn_id(user), feed_template_id=tid)
         await db.feed_templates.delete_one(barn_filter(user, {"id": tid}))
         # F-35-6: every horse on this meal comes off it.
-        from core import feed_schedule as fs
         retired = await fs.retire_meal(db, barn_id=resolve_barn_id(user), feed_template_id=tid)
         return {"ok": True, "retired_task_templates": retired}
 

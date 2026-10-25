@@ -67,7 +67,8 @@ def test_ae1_the_77_approved_classes_are_implemented_exactly_and_nothing_stays_u
     assert ap._P01E_ROUTINE_READS <= ap.ROUTINE_READS and len(ap._P01E_ROUTINE_READS) == 13
     assert not (ap.FAIL_CLOSED_READS & ap.FAIL_CLOSED_ACTIONS) and not (ap.FAIL_CLOSED_READS & ap.ROUTINE_READS)
     assert ap.UNRESOLVED == frozenset() and len(ap.ALL_CLASSIFIED) == 4 + 18 + 13 + 77
-    assert len(ap.OUTSIDE_P01E_ROUTERS) == 5 and not (ap.OUTSIDE_P01E_ROUTERS & ap.ALL_CLASSIFIED)
+    # the five D-08b packets plus the three provider-credential reviewer routes named on main (#551)
+    assert len(ap.OUTSIDE_P01E_ROUTERS) == 5 + 3 and not (ap.OUTSIDE_P01E_ROUTERS & ap.ALL_CLASSIFIED)
     # F-PM-4: the uncovered platform routes are exactly the matrix's list, and not classified.
     with MATRIX.open(encoding="utf-8", newline="") as fh:
         uncovered = {(r["method"], r["path"]) for r in csv.DictReader(fh) if "F-PM-4" in r["d08_audit_class"]}

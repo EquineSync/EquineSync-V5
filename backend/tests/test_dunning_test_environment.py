@@ -28,6 +28,8 @@ _REAL_IMPORT = builtins.__import__
 _ALLOWED_IMPORTS = frozenset({
     "__future__", "asyncio", "collections", "contextlib", "contextvars",
     "datetime", "fastapi", "logging", "re", "typing", "uuid",
+    # Pure job declarations read for the startup witness line (FF-44-R002).
+    "core.background_jobs",
 })
 _OTHER_LOOPS = (
     "DISABLE_TASK_MATERIALIZER", "DISABLE_NOTIFICATIONS", "DISABLE_OWNER_DIGEST",
@@ -138,6 +140,7 @@ class _Probe:
     def __init__(self, flag, tick_raises):
         self.unexpected, self.errors, self.tasks, self.tick_calls = [], [], [], []
         self.index_results, self.skipped, self.dependency_calls = [], [], []
+        self.job_failures = []
         self.timer, self.db, self.original_store = _Timer(), _Database(), _Database()
         self.client_closed = False
         self.env = {name: "true" for name in _OTHER_LOOPS}
@@ -191,6 +194,7 @@ class _Probe:
             mark_started=lambda: self.dependency_calls.append("runtime.started"),
             mark_index_block=lambda name, ok: self.index_results.append((name, ok)),
             mark_index_block_skipped=self.skipped.append,
+            mark_job_failure=lambda name: self.job_failures.append(name),
             snapshot=lambda: {"indexes_ensured": True, "index_blocks_failed": [],
                               "index_blocks_skipped": self.skipped},
         )

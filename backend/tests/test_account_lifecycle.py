@@ -126,6 +126,7 @@ class _FakeDB:
         self.refresh_tokens = _Collection([])
         self.subscriptions = _Collection([])
         self.store_billing_events = _Collection([])
+        self.account_memberships = _Collection([])
 
     def __getitem__(self, name):
         return getattr(self, name)

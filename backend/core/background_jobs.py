@@ -1,0 +1,153 @@
+"""FF-44-R002 / FF-44-R004 — the background jobs `core/lifespan.py` starts.
+
+One declaration per scheduled job: what it does, who answers for it, the one
+switch that turns it on or off, and what it can change outside the database.
+`core/lifespan.py` keeps its own inline switch checks; a source test pins
+that every switch here appears there next to the job it starts, and that
+every `asyncio.create_task(...)` there is declared here, so the two cannot
+drift.
+
+`effective_states(env)` answers "would this job start with this
+environment?" without importing the application, so the restore preflight
+(`backend/scripts/restore_preflight.py`) can check a restored target's
+environment before anything boots against restored data. It reads switch
+names and boolean values only and never returns another value.
+
+Accountable roles are the existing ones in docs/STAGING_REHEARSAL_RUNBOOK.md
+section 1. No named person is assigned here.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Dict, Mapping, Optional, Tuple
+
+TRUE_VALUES = ("1", "true", "yes")
+
+# Effect classes. A restored or isolated copy must start with every job that
+# has any effect other than DATA_WRITE turned off; DATA_WRITE jobs are off too
+# unless the run manifest admits them.
+OUTBOUND_MESSAGE = "outbound_message"   # email, SMS or push to a person
+PAYMENT = "payment"                     # invoices, charges, dunning, provider money
+DATA_WRITE = "data_write"               # creates or changes application records
+DATA_DELETE = "data_delete"             # removes records (retention apply)
+PROVIDER_CALL = "provider_call"         # calls an external provider API
+
+
+@dataclass(frozen=True)
+class JobSpec:
+    name: str
+    loop: str                   # the coroutine lifespan.py hands to create_task
+    switch: str                 # environment variable that controls it
+    on_when_unset: bool         # True: a DISABLE_* switch; False: an ENABLE_* opt-in
+    purpose: str
+    accountable: str            # existing accountable role, not a person
+    effects: Tuple[str, ...]
+    cadence: str
+    timezone: str = "UTC"
+    failure_signal: str = "logger.exception in the loop; the loop continues"
+
+
+JOBS: Tuple[JobSpec, ...] = (
+    JobSpec("task_materializer", "_materialize_loop", "DISABLE_TASK_MATERIALIZER", True,
+            "Rolling task materialization, document-expiry notices and missed-care stamps.",
+            "Care domain owner", (DATA_WRITE, OUTBOUND_MESSAGE), "every 15 minutes after a 60 s warm-up"),
+    JobSpec("notifications", "_notification_dispatcher_supervisor", "DISABLE_NOTIFICATIONS", True,
+            "Drains queued notifications to email/SMS/push adapters.",
+            "Communications owner", (OUTBOUND_MESSAGE, PROVIDER_CALL), "continuous drain, restarted after 15 s on exit",
+            failure_signal="logger.exception or logger.error; the supervisor restarts the dispatcher"),
+    JobSpec("owner_digest", "_digest_loop", "DISABLE_OWNER_DIGEST", True,
+            "Daily owner digest email.", "Communications owner", (OUTBOUND_MESSAGE,),
+            "daily at OWNER_DIGEST_HOUR_UTC (default 07)"),
+    JobSpec("owner_weekly_recap", "_weekly_recap_loop", "DISABLE_OWNER_WEEKLY_RECAP", True,
+            "Weekly owner recap email.", "Communications owner", (OUTBOUND_MESSAGE,),
+            "weekly on OWNER_WEEKLY_RECAP_DOW at OWNER_WEEKLY_RECAP_HOUR_UTC (default Sun 18)"),
+    JobSpec("auto_nudges", "_nudge_loop", "DISABLE_AUTO_NUDGES", True,
+            "Daily concierge nudges to inactive members.", "Communications owner", (OUTBOUND_MESSAGE, DATA_WRITE),
+            "daily after a 6 h warm-up"),
+    JobSpec("care_reminders", "_care_reminders_loop", "DISABLE_CARE_REMINDERS", True,
+            "Provider care reminders seven days before and on the due date.", "Provider owner",
+            (OUTBOUND_MESSAGE, DATA_WRITE), "daily after a 20 min warm-up"),
+    JobSpec("ai_workflow_cleanup", "consume_workflow_cleanup", "DISABLE_AI_WORKFLOW_CLEANUP", True,
+            "Bounded cancellation cleanup of AI workflow journals; never resumes generation.",
+            "AI owner", (DATA_WRITE, PROVIDER_CALL), "continuous consumer",
+            failure_signal="per-task outcome on its cleanup journal rows; logger.warning on a failed pass"),
+    JobSpec("provider_invoice_automation", "_provider_invoice_automation_loop", "DISABLE_PROVIDER_INVOICE_AUTOMATION", True,
+            "Recurring provider invoices and reminders.", "Finance owner", (PAYMENT, OUTBOUND_MESSAGE, DATA_WRITE),
+            "daily after a 25 min warm-up"),
+    JobSpec("barn_recurring_automation", "_barn_recurring_automation_loop", "DISABLE_BARN_RECURRING_AUTOMATION", True,
+            "Automatic monthly barn invoices for barns that opted in.", "Finance owner",
+            (PAYMENT, OUTBOUND_MESSAGE, DATA_WRITE), "daily after a 35 min warm-up"),
+    JobSpec("trainer_invoice_automation", "_trainer_invoice_automation_loop", "ENABLE_TRAINER_INVOICE_AUTOMATION", False,
+            "Trainer invoice schedules; separate default-off opt-in.", "Finance owner",
+            (PAYMENT, OUTBOUND_MESSAGE, DATA_WRITE), "daily after a 35 min warm-up"),
+    JobSpec("subscription_email_dispatcher", "_subscription_email_loop", "DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER", True,
+            "Sends subscription emails queued by billing webhooks.", "Finance owner", (OUTBOUND_MESSAGE, DATA_WRITE),
+            "every SUBSCRIPTION_EMAIL_INTERVAL_SECONDS (default 900)",
+            failure_signal="audit.job_pass row per pass; logger.exception on a failed iteration"),
+    JobSpec("dunning_tick", "_dunning_loop", "DISABLE_DUNNING_TICK", True,
+            "Dunning state transitions and notices for overdue subscriptions.", "Finance owner",
+            (PAYMENT, OUTBOUND_MESSAGE, DATA_WRITE), "every DUNNING_TICK_INTERVAL_SECONDS (default 3600)"),
+    JobSpec("community_help_escalation", "_community_help_escalation_loop", "DISABLE_COMMUNITY_HELP_ESCALATION", True,
+            "Escalates unanswered community help requests.", "Communications owner", (OUTBOUND_MESSAGE, DATA_WRITE),
+            "every COMMUNITY_HELP_ESCALATION_INTERVAL_SECONDS (default 900)"),
+    JobSpec("retention_job", "_retention_loop", "DISABLE_RETENTION_JOB", True,
+            "Data retention pass; removes records only when RETENTION_JOB_APPLY is true.",
+            "Operational backup/restore custodian", (DATA_WRITE,), "every RETENTION_JOB_INTERVAL_SECONDS (default 86400)"),
+)
+
+# Switches that are not jobs but change what a job or request can do outside
+# the database. Each is off unless set to a true value.
+EFFECT_SWITCHES: Tuple[Tuple[str, str], ...] = (
+    ("RETENTION_JOB_APPLY", DATA_DELETE),
+    ("TWILIO_SMS_ENABLED", OUTBOUND_MESSAGE),
+    ("PROVIDER_KYC_EXTERNAL_NOTIFICATIONS_ENABLED", OUTBOUND_MESSAGE),
+)
+
+# Credentials whose mere presence lets startup or a request reach a provider,
+# whatever the job switches say. Startup itself can call Stripe:
+# lifespan.py's catalog check (billing_provisioning.ensure_stripe_catalog)
+# may create Products and Prices outside production when a key is set.
+PROVIDER_CREDENTIALS: Tuple[Tuple[str, str], ...] = (
+    ("STRIPE_API_KEY", PAYMENT),
+    ("RESEND_API_KEY", OUTBOUND_MESSAGE),
+    ("TWILIO_AUTH_TOKEN", OUTBOUND_MESSAGE),
+    ("TWILIO_API_KEY_SECRET", OUTBOUND_MESSAGE),
+    ("FCM_SERVICE_ACCOUNT_FILE", OUTBOUND_MESSAGE),
+    ("OPENAI_API_KEY", PROVIDER_CALL),
+)
+
+
+# Read so that a job is never reported off when lifespan.py would start it.
+# lifespan.py reads DISABLE_* switches without stripping whitespace (" true"
+# leaves the job on), so an off switch must match exactly; an opt-in or effect
+# switch counts as on when any reader would take it as true.
+def _exactly_true(value: Optional[str]) -> bool:
+    return (value or "").lower() in TRUE_VALUES
+
+
+def _loosely_true(value: Optional[str]) -> bool:
+    return (value or "").strip().lower() in TRUE_VALUES
+
+
+def job_enabled(job: JobSpec, env: Mapping[str, str]) -> bool:
+    value = env.get(job.switch)
+    return not _exactly_true(value) if job.on_when_unset else _loosely_true(value)
+
+
+def effective_states(env: Mapping[str, str]) -> Dict[str, bool]:
+    """Job name (and effect switch name) -> would it be on with this env."""
+    states = {job.name: job_enabled(job, env) for job in JOBS}
+    states.update({name: _loosely_true(env.get(name)) for name, _ in EFFECT_SWITCHES})
+    return states
+
+
+def credentials_present(env: Mapping[str, str]) -> Dict[str, bool]:
+    """Credential name -> set to a non-empty value. Presence only."""
+    return {name: bool((env.get(name) or "").strip()) for name, _ in PROVIDER_CREDENTIALS}
+
+
+def disabled_environment() -> Dict[str, str]:
+    """The switch values that start every job and effect switch off."""
+    values = {job.switch: ("true" if job.on_when_unset else "false") for job in JOBS}
+    values.update({name: "false" for name, _ in EFFECT_SWITCHES})
+    return values

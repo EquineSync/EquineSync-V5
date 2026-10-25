@@ -23,9 +23,14 @@ on:
       - main
   pull_request:
 
-# A new push supersedes an in-flight run on the same ref.
+# A new push to a pull request supersedes its in-flight run. A push to main
+# never does: main no longer requires PRs to be up to date before merging
+# (25 Oct 2026), so each merge's own main run is the only check of that
+# combination. Every main commit gets its own group (its SHA) and always runs
+# to completion. Sharing one group with cancel-in-progress off would not do:
+# GitHub keeps only the newest pending run in a group and cancels the rest.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: true
 
 env:

@@ -86,7 +86,7 @@ export default function Horses() {
       {horses.length === 0 ? (
         <Empty>
           <div className="font-display text-2xl text-equine-ivory mb-1">No horses yet</div>
-          <div className="text-[13px] text-equine-platinum/60 mb-4">Add your first horse — or use Setup Concierge to bulk-import via CSV.</div>
+          <div className="text-[13px] text-equine-platinum/60 mb-4">Add your first horse — or use guided setup to bulk-import via CSV.</div>
           <button onClick={() => setAddOpen(true)} data-testid="horses-empty-add" className="btn-primary inline-flex items-center gap-2">
             <Plus className="w-4 h-4" /> Add first horse
           </button>
