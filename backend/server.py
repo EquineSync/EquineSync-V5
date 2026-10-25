@@ -512,6 +512,18 @@ api_router.include_router(build_operations_router(
     new_id=new_id,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-41-R005 specialist incident reports (routes/specialist_incidents.py):
+# biosecurity, fire, weather and evacuation facts on an ordinary incident.
+# These workflows keep their G9 deferral: off unless
+# CARE_SPECIALIST_INCIDENTS_ENABLED is true for this environment.
+from core import specialist_incidents as _specialist_incidents  # noqa: E402
+if _specialist_incidents.enabled():
+    from routes.specialist_incidents import build_router as build_specialist_incidents_router  # noqa: E402
+    api_router.include_router(build_specialist_incidents_router(
+        db=db,
+        get_current_user=get_current_user,
+    ), dependencies=PRODUCT_FACILITY_DEPS)
+
 # WS-D4 field reliability (FD-2026-09-20-06): staff review of queued writes
 # held on arrival as duplicates (routes/sync_conflicts.py).
 api_router.include_router(build_sync_conflicts_router(
