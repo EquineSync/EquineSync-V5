@@ -115,6 +115,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
                      {"entry_id": entry_id, "decision": body.get("decision")})
         return event
 
+    @router.get("/training-events/{event_id}/documents")
+    async def documents(event_id: str, user=Depends(get_current_user)):
+        _on()
+        return await te.documents_view(db, user, event_id)
+
+    @router.post("/training-events/{event_id}/entries/{entry_id}/documents/{requirement_key}/accept")
+    async def accept_document(event_id: str, entry_id: str, requirement_key: str, request: Request,
+                              body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        result = await te.accept_document(db, user, event_id, entry_id, requirement_key, body)
+        await _audit("training_event.document_accepted", user, request, event_id,
+                     {"entry_id": entry_id, "requirement": requirement_key, "document_id": body.get("document_id")})
+        return result
+
     @router.post("/training-events/{event_id}/entries/{entry_id}/admit")
     async def admit(event_id: str, entry_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         _on()
