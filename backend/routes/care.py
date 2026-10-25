@@ -483,6 +483,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 {"_id": 0},
             )
             if existing:
+                _fr.require_replay_author(existing, "completed_by", user)
                 return {**clean(existing), "duplicate": True} if queued else clean(existing)
         if queued:
             # A queued dose that lands after the slot was voided is refused, not replayed.

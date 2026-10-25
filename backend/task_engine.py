@@ -676,6 +676,8 @@ class TaskEngine:
             {"_id": 0},
         )
         if existing:
+            from core.field_reliability import require_replay_author
+            require_replay_author(existing, "completed_by_user_id", user)
             return {"task": task, "completion": existing, "deduped": True}
 
         from core.recovery_attachments import validate_task_references

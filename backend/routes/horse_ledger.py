@@ -1922,6 +1922,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(422, "client_write_id must be a stable id of 6 to 128 characters.")
         repeat = await _fr.find_repeat(db, "horse_daily_check_logs", horse["barn_id"], client_write_id)
         if repeat:
+            _fr.require_replay_author(repeat, "checked_by_user_id", user)
             return {"ok": True, "id": repeat["id"], "duplicate": True}
         now_iso = datetime.now(timezone.utc).isoformat()
         checked_at = body.get("checked_at") or now_iso
