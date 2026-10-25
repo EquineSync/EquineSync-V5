@@ -549,7 +549,9 @@ def _entry_view(entry: Dict[str, Any], names: Dict[str, Dict[str, str]], *, full
             "horse_name": names["horses"].get(entry.get("horse_id"), "Horse no longer listed") if entry.get("horse_id") else None}
     if full:  # staff, or the participant's own entry
         view.update({k: deepcopy(entry.get(k)) for k in ("id", "event_id", "rider_id", "horse_id", "state", "version",
-                                                          "waitlist_position", "created_at", "updated_at")})
+                                                          "waitlist_position", "ride_time", "created_at", "updated_at")})
+        if not staff and isinstance(view.get("ride_time"), dict):
+            view["ride_time"] = {k: view["ride_time"].get(k) for k in ("at", "ring", "source_version")}
         confirmation = entry.get("confirmation") or {}
         # The show-office note and who recorded it are staff working notes.
         view["confirmation"] = deepcopy(confirmation) if staff else {"state": confirmation.get("state")}

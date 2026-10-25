@@ -151,4 +151,29 @@ def build_router(*, db, get_current_user) -> APIRouter:
                      {"entry_id": entry_id, "state": body.get("state")})
         return event
 
+    # FF-17-R003: source-grounded ride times.
+    from core import training_event_ride_times as ride_times
+
+    @router.post("/training-events/{event_id}/ride-time-imports")
+    async def create_ride_time_import(event_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        view = await ride_times.create_import(db, user, event_id, body)
+        await _audit("training_event.ride_times_imported", user, request, event_id,
+                     {"import_id": view["id"], "source_version": view["source_version"], "counts": view["counts"]})
+        return view
+
+    @router.get("/training-events/{event_id}/ride-time-imports/{import_id}")
+    async def get_ride_time_import(event_id: str, import_id: str, user=Depends(get_current_user)):
+        _on()
+        return await ride_times.import_view(db, user, event_id, import_id)
+
+    @router.post("/training-events/{event_id}/ride-time-imports/{import_id}/apply")
+    async def apply_ride_time_import(event_id: str, import_id: str, request: Request, body: Dict[str, Any] = Body(...),
+                                     user=Depends(get_current_user)):
+        _on()
+        view = await ride_times.apply_import(db, user, event_id, import_id, body)
+        await _audit("training_event.ride_times_applied", user, request, event_id,
+                     {"import_id": import_id, "rows": view["applied_rows"]})
+        return view
+
     return router
