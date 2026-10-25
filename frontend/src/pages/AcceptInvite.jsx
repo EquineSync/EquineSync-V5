@@ -65,7 +65,7 @@ export default function AcceptInvite() {
               A seat at the barn awaits.
             </h2>
             <p className="mt-6 text-equine-silver/85 text-[15px] leading-relaxed">
-              Set your password to join the team. We'll walk you through a brief concierge setup so you can hit the ground running.
+              Set your password to join the team. A short guided setup follows so you can get started.
             </p>
           </div>
           <div className="text-[11px] tracking-[0.22em] uppercase text-equine-icyLight/55">© <span className="normal-case">EquineSync</span> · Crafted for elite equestrian operations</div>
