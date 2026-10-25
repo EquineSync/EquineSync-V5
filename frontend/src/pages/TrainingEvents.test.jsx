@@ -1,0 +1,227 @@
+import React from "react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { TrainingEventsList, TrainingEventDetail, clearPrivateEventWork } from "./TrainingEvents";
+import { withTrainingEvents, TRAINING_EVENTS_ITEM } from "../components/Sidebar";
+import { api } from "../lib/api";
+import { resetTrainingEventsAvailable } from "../lib/trainingEventsCapability";
+
+let mockUser = { id: "trainer-1", role: "trainer", barn_id: "barn-b" };
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn(), patch: jest.fn() }, fmtDate: (v) => String(v) }));
+
+const division = (extra = {}) => ({ id: "div_a", name: "Cross rails", capacity: 2, waitlist: true, entered: 1, waitlisted: 1, ...extra });
+const entry = (extra = {}) => ({
+  id: "tee_1", event_id: "tev_1", division_id: "div_a", rider_id: "r1", horse_id: "h1", rider_name: "Ada Rider", horse_name: "Horse 1",
+  state: "entered", version: 2, waitlist_position: null, confirmation: { state: "not_recorded" }, ...extra,
+});
+const event = (extra = {}) => ({
+  id: "tev_1", version: 3, status: "open", title: "Autumn Classic", start_date: "2026-11-14", end_date: "2026-11-15",
+  location: "Show grounds", roster_visibility: "count_only", divisions: [division()], entered_total: 1, can_manage: true,
+  entries: [entry(), entry({ id: "tee_2", rider_id: "r2", rider_name: "Bea Rider", state: "waitlisted", waitlist_position: 1 })],
+  ...extra,
+});
+
+function Where() {
+  const location = useLocation();
+  return <div data-testid="where">{location.pathname}</div>;
+}
+
+const renderAt = (path) => render(
+  <MemoryRouter initialEntries={[path]}>
+    <Routes>
+      <Route path="/training-events" element={<><TrainingEventsList /><Where /></>} />
+      <Route path="/training-events/:eventId" element={<><TrainingEventDetail /><Where /></>} />
+    </Routes>
+  </MemoryRouter>,
+);
+
+function serve({ available = true, events = [event()], detail = event(), templates = [] } = {}) {
+  api.get.mockImplementation((url) => {
+    if (url === "/training-events/capabilities") return Promise.resolve({ data: { available } });
+    if (url === "/training-events") return Promise.resolve({ data: { items: events } });
+    if (url === "/training-event-templates") return Promise.resolve({ data: { items: templates } });
+    if (url === "/riders") return Promise.resolve({ data: [{ id: "r3", full_name: "Cy Rider" }] });
+    if (url === "/horses") return Promise.resolve({ data: [{ id: "h3", name: "Horse 3" }] });
+    if (url.startsWith("/training-events/")) return Promise.resolve({ data: detail });
+    return Promise.reject(new Error(`unexpected ${url}`));
+  });
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  resetTrainingEventsAvailable();
+  clearPrivateEventWork();
+  mockUser = { id: "trainer-1", role: "trainer", barn_id: "barn-b" };
+});
+
+test("switched off shows the notice and asks for nothing else", async () => {
+  serve({ available: false });
+  renderAt("/training-events");
+  expect(await screen.findByText(/not switched on in this environment/)).toBeInTheDocument();
+  expect(api.get.mock.calls.map(([url]) => url)).toEqual(["/training-events/capabilities"]);
+});
+
+test("staff create a blank draft event with its divisions and open it", async () => {
+  serve({ events: [] });
+  api.post.mockResolvedValue({ data: event({ id: "tev_new", status: "draft" }) });
+  renderAt("/training-events");
+  fireEvent.change(await screen.findByLabelText("Title"), { target: { value: "Winter series" } });
+  fireEvent.change(screen.getByLabelText("Division name"), { target: { value: "Open" } });
+  fireEvent.change(screen.getByLabelText("Cap"), { target: { value: "4" } });
+  fireEvent.click(screen.getByLabelText("Waitlist"));
+  fireEvent.click(screen.getByText("Create draft event"));
+  await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/training-events/tev_new"));
+  const [url, body] = api.post.mock.calls[0];
+  expect(url).toBe("/training-events");
+  expect(body).toMatchObject({ title: "Winter series", kind: "show", divisions: [{ name: "Open", capacity: 4, waitlist: true }] });
+  expect(body.request_id).toMatch(/^[a-z0-9-]{6,}$/);
+  expect(body.template_id).toBeUndefined();
+});
+
+test("starting from a template sends its id and version, not divisions", async () => {
+  serve({ events: [], templates: [{ id: "tet_1", name: "Hunter show", version: 4 }] });
+  api.post.mockResolvedValue({ data: event({ id: "tev_t" }) });
+  renderAt("/training-events");
+  fireEvent.change(await screen.findByLabelText("Title"), { target: { value: "Spring" } });
+  fireEvent.change(screen.getByLabelText("Start from"), { target: { value: "tet_1" } });
+  expect(await screen.findByText(/people, dates and notes are never copied/)).toBeInTheDocument();
+  expect(screen.queryByLabelText("Division name")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText("Create draft event"));
+  await waitFor(() => expect(api.post).toHaveBeenCalled());
+  expect(api.post.mock.calls[0][1]).toMatchObject({ template_id: "tet_1", template_version: 4 });
+  expect(api.post.mock.calls[0][1].divisions).toBeUndefined();
+});
+
+test("a lost response is retried with the same request id", async () => {
+  serve({ events: [] });
+  api.post.mockRejectedValueOnce({ message: "Network lost" }).mockResolvedValueOnce({ data: event({ id: "tev_r" }) });
+  renderAt("/training-events");
+  fireEvent.change(await screen.findByLabelText("Title"), { target: { value: "Retry show" } });
+  fireEvent.click(screen.getByText("Create draft event"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("The event was not created.");
+  fireEvent.click(screen.getByText("Create draft event"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  expect(api.post.mock.calls[1][1].request_id).toBe(api.post.mock.calls[0][1].request_id);
+});
+
+test("staff see every entry, act with the version they read, and see the server's result", async () => {
+  serve();
+  const admitted = event({ entries: [entry(), entry({ id: "tee_2", rider_id: "r2", rider_name: "Bea Rider", state: "entered", version: 3 })] });
+  api.post.mockResolvedValueOnce({ data: admitted })
+    .mockResolvedValueOnce({ data: event({ entries: [entry({ state: "withdrawn" }), admitted.entries[1]] }) });
+  renderAt("/training-events/tev_1");
+  expect(await screen.findByText("Ada Rider on Horse 1")).toBeInTheDocument();
+  expect(screen.getByText("Waitlisted #1")).toBeInTheDocument();
+  expect(screen.getByText(/participants see counts only/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Admit Bea Rider on Horse 1" }));
+  await waitFor(() => expect(screen.queryByText("Waitlisted #1")).not.toBeInTheDocument());
+  expect(api.post.mock.calls[0]).toEqual(["/training-events/tev_1/entries/tee_2/admit", expect.objectContaining({ version: 2 })]);
+  const withdraw = screen.getByRole("button", { name: "Withdraw Ada Rider on Horse 1" });
+  expect(withdraw).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("Withdrawal reason for Ada Rider on Horse 1"), { target: { value: "Lame" } });
+  fireEvent.click(withdraw);
+  expect(await screen.findByText("Withdrawn")).toBeInTheDocument();
+  expect(api.post.mock.calls[1]).toEqual(["/training-events/tev_1/entries/tee_1/withdraw", expect.objectContaining({ version: 2, reason: "Lame" })]);
+  expect(screen.getByText(/admits nobody automatically/)).toBeInTheDocument();
+});
+
+test("recording the show office's answer is per entry", async () => {
+  serve();
+  api.post.mockResolvedValue({ data: event({ entries: [entry({ confirmation: { state: "confirmed" } })] }) });
+  renderAt("/training-events/tev_1");
+  fireEvent.click(await screen.findByRole("button", { name: "Record show office confirmed for Ada Rider on Horse 1" }));
+  expect(await screen.findByText(/Show office: confirmed/)).toBeInTheDocument();
+  expect(api.post.mock.calls[0]).toEqual(["/training-events/tev_1/entries/tee_1/confirmation", expect.objectContaining({ state: "confirmed", version: 2 })]);
+});
+
+test("a refused change shows the server's reason, reloads, and a corrected retry is a new change", async () => {
+  serve();
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "waitlist_order", message: "Admit the first entry on the waitlist before later ones." } } } });
+  renderAt("/training-events/tev_1");
+  await screen.findByText("Ada Rider on Horse 1");
+  const gets = () => api.get.mock.calls.filter(([url]) => url === "/training-events/tev_1").length;
+  const before = gets();
+  fireEvent.click(screen.getByRole("button", { name: "Admit Bea Rider on Horse 1" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Admit the first entry on the waitlist");
+  await waitFor(() => expect(gets()).toBe(before + 1));
+  fireEvent.click(screen.getByRole("button", { name: "Admit Bea Rider on Horse 1" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  expect(api.post.mock.calls[1][1].request_id).not.toBe(api.post.mock.calls[0][1].request_id);
+});
+
+test("cancelling asks once more and needs no entries", async () => {
+  serve({ detail: event({ entries: [] }) });
+  api.post.mockResolvedValue({ data: event({ status: "cancelled", entries: [] }) });
+  renderAt("/training-events/tev_1");
+  fireEvent.click(await screen.findByText("Cancel event"));
+  expect(api.post).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Yes, cancel this event"));
+  await waitFor(() => expect(api.post).toHaveBeenCalled());
+  expect(api.post.mock.calls[0]).toEqual(["/training-events/tev_1/status", expect.objectContaining({ status: "cancelled", version: 3 })]);
+  expect(await screen.findByText(/^cancelled/)).toBeInTheDocument();
+});
+
+test("while the server has not answered, the page does not claim the feature is off", async () => {
+  let answer;
+  api.get.mockImplementation((url) => (url === "/training-events/capabilities"
+    ? new Promise((resolve) => { answer = resolve; }) : Promise.resolve({ data: { items: [] } })));
+  renderAt("/training-events");
+  expect(await screen.findByText(/Checking whether training events are available/)).toBeInTheDocument();
+  expect(screen.queryByText(/not switched on/)).not.toBeInTheDocument();
+  answer({ data: { available: false } });
+  expect(await screen.findByText(/not switched on in this environment/)).toBeInTheDocument();
+});
+
+test("a staff member the server does not let manage this event sees no controls and no crash", async () => {
+  serve({ detail: { ...event({ can_manage: false }), entries: undefined, my_entries: undefined, roster: null } });
+  renderAt("/training-events/tev_1");
+  expect(await screen.findByText(/None of your riders are on this event/)).toBeInTheDocument();
+  expect(screen.queryByText("Cancel event")).not.toBeInTheDocument();
+});
+
+test("staff add a pair to a division as interest or entry", async () => {
+  serve();
+  api.post.mockResolvedValue({ data: event() });
+  renderAt("/training-events/tev_1");
+  const rider = await screen.findByLabelText("Rider");
+  await screen.findByText("Cy Rider");
+  fireEvent.change(rider, { target: { value: "r3" } });
+  fireEvent.change(screen.getByLabelText("Record as"), { target: { value: "interest" } });
+  fireEvent.click(screen.getByText("Save entry"));
+  await waitFor(() => expect(api.post).toHaveBeenCalled());
+  expect(api.post.mock.calls[0]).toEqual(["/training-events/tev_1/entries", expect.objectContaining({
+    rider_id: "r3", horse_id: null, division_id: "div_a", intent: "interest" })]);
+});
+
+test("participants see counts and their own entries, never other names unless released", async () => {
+  mockUser = { id: "owner-1", role: "horse_owner", barn_id: "barn-b" };
+  serve({ detail: { ...event({ can_manage: false }), entries: undefined, roster: null,
+    my_entries: [entry({ state: "waitlisted", waitlist_position: 2, confirmation: { state: "not_recorded" } })] } });
+  renderAt("/training-events/tev_1");
+  expect(await screen.findByText(/Ada Rider on Horse 1 — Waitlisted/)).toBeInTheDocument();
+  expect(screen.getByText(/has not released the names/)).toBeInTheDocument();
+  expect(screen.queryByText("Bea Rider")).not.toBeInTheDocument();
+  expect(screen.queryByText("Admit")).not.toBeInTheDocument();
+  expect(screen.queryByText("Create draft event")).not.toBeInTheDocument();
+  const row = screen.getByRole("row", { name: /Cross rails/ });
+  expect(Array.from(row.querySelectorAll("td")).map((cell) => cell.textContent)).toEqual(["Cross rails", "1", "2", "1 waiting"]);
+});
+
+test("a released roster lists only what the server sent", async () => {
+  mockUser = { id: "owner-1", role: "horse_owner", barn_id: "barn-b" };
+  serve({ detail: { ...event({ can_manage: false, roster_visibility: "names_released" }), entries: undefined, my_entries: [],
+    roster: [{ division_id: "div_a", rider_name: "Bea Rider", horse_name: "Horse 2" }] } });
+  renderAt("/training-events/tev_1");
+  expect(await screen.findByText("Bea Rider on Horse 2")).toBeInTheDocument();
+  expect(screen.getByText(/None of your riders are on this event/)).toBeInTheDocument();
+});
+
+test("the sidebar shows Training events only when switched on", () => {
+  const sections = [{ label: "Account", items: [] }, { label: "Trainer", items: [{ to: "/lessons" }] }];
+  expect(withTrainingEvents(sections, false)).toBe(sections);
+  const shown = withTrainingEvents(sections, true);
+  expect(shown[1].items).toEqual([{ to: "/lessons" }, TRAINING_EVENTS_ITEM]);
+  expect(shown[0].items).toEqual([]);
+  expect(withTrainingEvents([{ label: "Rider", items: [] }], true)[0].items).toEqual([TRAINING_EVENTS_ITEM]);
+});
