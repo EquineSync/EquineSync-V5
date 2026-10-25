@@ -142,6 +142,9 @@ _STEP_UP_ACCESS_CHANGE = {
     ("POST", "/api/admin/users/{user_id}/grant-facility-access"),
     ("POST", "/api/admin/review-queue/{user_id}/approve"),
     ("POST", "/api/admin/review-queue/{user_id}/reject"),
+    # Founder decision, 25 Oct 2026: a provider credential decision changes the
+    # provider's verified standing; access_change, SA PA SUP as the code allows.
+    ("POST", "/api/admin/provider-credentials/{credential_id}/decision"),
 }
 _STEP_UP_FINANCIAL_POLICY = {
     ("PUT", "/api/admin/billing/providers/{user_id}/fee-tier"),
