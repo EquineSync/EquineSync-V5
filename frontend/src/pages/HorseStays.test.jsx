@@ -1,7 +1,8 @@
 import React from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
-import { HorseStaysList, HorseStayDetail, ArrivalEntryLink } from "./HorseStays";
+import { HorseStaysList, HorseStayDetail, ArrivalEntryLink, itemChanges } from "./HorseStays";
+import { sealRecovery } from "../lib/recoveryLifecycle";
 import { withArrivals, ARRIVALS_ITEM } from "../components/Sidebar";
 import { api } from "../lib/api";
 import { resetArrivalsAvailable } from "../lib/arrivalsCapability";
@@ -121,4 +122,38 @@ test("Operations gains the entry only when the server says the feature is on", (
   expect(on[1].items).toEqual([{ to: "/billing" }, ARRIVALS_ITEM]);
   expect(on[0].items).toEqual([{ to: "/today" }]);
   expect(withArrivals([{ label: "Facility", items: [] }], true)[0].items).toEqual([ARRIVALS_ITEM]);
+});
+
+
+test("an unsaved entry typed against an older version is set aside, not sent over someone's change", async () => {
+  api.get.mockResolvedValue({ data: stay() });
+  const first = renderAt("/horse-stays/hst_1");
+  fireEvent.change(await screen.findByTestId("horse-stay-status-contacts"), { target: { value: "needs_info" } });
+  first.unmount();
+  // Meanwhile management marked it done.
+  api.get.mockResolvedValue({ data: stay({ stages: [{ stage: "pre_arrival", items: [item("contacts", { status: "done", rev: 1 })] }] }) });
+  renderAt("/horse-stays/hst_1");
+  await screen.findByTestId("horse-stay-set-aside-contacts");
+  expect(screen.getByTestId("horse-stay-status-contacts")).toHaveValue("done");
+  expect(screen.getByTestId("horse-stay-save-contacts")).toBeDisabled();
+});
+
+test("signing out clears unsaved arrival work from this tab", async () => {
+  api.get.mockResolvedValue({ data: stay() });
+  const view = renderAt("/horse-stays/hst_1");
+  fireEvent.change(await screen.findByTestId("horse-stay-arrival-location"), { target: { value: "Stall 7" } });
+  expect(Object.keys(window.sessionStorage).some((k) => k.startsWith("hst-draft:"))).toBe(true);
+  view.unmount();
+  await sealRecovery();
+  expect(Object.keys(window.sessionStorage).some((k) => k.startsWith("hst-"))).toBe(false);
+});
+
+test("only what changed is sent, and a reason only with a status that needs one", () => {
+  const base = item("day_1", { stage: "days_1_5", suggested_date: "2026-10-19", can_move_date: true, note: "" });
+  const draft = { status: "open", reason: "", note: "", suggested_date: "2026-10-19" };
+  expect(itemChanges(base, draft)).toEqual({});
+  expect(itemChanges(base, { ...draft, suggested_date: "" })).toEqual({});
+  expect(itemChanges(base, { ...draft, suggested_date: "2026-10-20" })).toEqual({ suggested_date: "2026-10-20" });
+  expect(itemChanges(base, { ...draft, status: "done", reason: "typed for skipped" })).toEqual({ status: "done" });
+  expect(itemChanges(base, { ...draft, status: "skipped", reason: " Left early " })).toEqual({ status: "skipped", reason: "Left early" });
 });

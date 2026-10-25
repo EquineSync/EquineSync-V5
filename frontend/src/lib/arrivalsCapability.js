@@ -25,7 +25,10 @@ export function resetArrivalsAvailable() {
 export function useArrivalsAvailable(enabled = true) {
   const [available, setAvailable] = useState(false);
   useEffect(() => {
-    if (!enabled) return undefined;
+    if (!enabled) {
+      setAvailable(false);
+      return undefined;
+    }
     let live = true;
     arrivalsAvailable().then((value) => { if (live) setAvailable(value); });
     return () => { live = false; };

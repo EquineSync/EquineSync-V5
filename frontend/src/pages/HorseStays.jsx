@@ -5,6 +5,7 @@ import { api, fmtDate } from "../lib/api";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import { useAuth } from "../context/AuthContext";
 import { useArrivalsAvailable } from "../lib/arrivalsCapability";
+import { registerRecoveryLifecycle } from "../lib/recoveryLifecycle";
 
 // FF-12 arrival checklists. One case per arrival; each person sees the items
 // their roles allow, once. The server decides every permission; this page
@@ -18,21 +19,74 @@ const errorText = (e, fallback) => {
   return detail?.message || fallback;
 };
 
-// One stable id per intended change, kept for this browser tab, so a retry
-// after a lost response repeats the same change instead of making a new one.
-function useAttemptId(key) {
-  const [id, setId] = useState(() => {
-    let stored = null;
-    try { stored = window.sessionStorage.getItem(key); } catch (_) { /* storage unavailable */ }
-    const value = stored || `${key.replace(/[^A-Za-z0-9_-]/g, "-").slice(0, 80)}-${Date.now().toString(36)}`;
-    try { window.sessionStorage.setItem(key, value); } catch (_) { /* storage unavailable */ }
-    return value;
-  });
-  const clear = () => {
+// Unsaved entries live in this tab only (sessionStorage), are scoped to the
+// person, expire, and are cleared when the app seals private work at sign-out.
+const DRAFT_PREFIX = "hst-draft:";
+const ATTEMPT_PREFIX = "hst-attempt:";
+const DRAFT_TTL_MS = 12 * 60 * 60 * 1000;
+
+const store = {
+  get(key) {
+    try { return JSON.parse(window.sessionStorage.getItem(key) || "null"); } catch (_) { return null; }
+  },
+  set(key, value) {
+    try { window.sessionStorage.setItem(key, JSON.stringify(value)); } catch (_) { /* storage unavailable */ }
+  },
+  remove(key) {
     try { window.sessionStorage.removeItem(key); } catch (_) { /* storage unavailable */ }
-    setId(`${key.replace(/[^A-Za-z0-9_-]/g, "-").slice(0, 80)}-${Date.now().toString(36)}`);
+  },
+};
+
+export function clearPrivateStayWork() {
+  try {
+    Object.keys(window.sessionStorage)
+      .filter((key) => key.startsWith(DRAFT_PREFIX) || key.startsWith(ATTEMPT_PREFIX))
+      .forEach((key) => window.sessionStorage.removeItem(key));
+  } catch (_) { /* storage unavailable */ }
+  return true;
+}
+registerRecoveryLifecycle({ seal: async () => clearPrivateStayWork() });
+
+// The id of an intended change. The same entry sent again (after a lost
+// response) reuses its id, so it is applied once; a different entry gets a
+// new id.
+function attemptId(key, body) {
+  const fingerprint = JSON.stringify(body);
+  const saved = store.get(ATTEMPT_PREFIX + key);
+  if (saved && saved.body === fingerprint) return saved.id;
+  const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  store.set(ATTEMPT_PREFIX + key, { id, body: fingerprint });
+  return id;
+}
+
+const attemptDone = (key) => store.remove(ATTEMPT_PREFIX + key);
+
+// A private draft of only the fields the person changed, tied to the version
+// it was typed against. A draft typed against an older version is set aside
+// rather than sent over someone else's change.
+export function usePrivateDraft(key, base, baseRev) {
+  const [state, setState] = useState(() => {
+    const saved = store.get(DRAFT_PREFIX + key);
+    if (!saved || Date.now() - (saved.at || 0) > DRAFT_TTL_MS) return { fields: {}, setAside: false };
+    if (saved.rev !== baseRev) {
+      store.remove(DRAFT_PREFIX + key);
+      return { fields: {}, setAside: true };
+    }
+    return { fields: saved.fields || {}, setAside: false };
+  });
+  const value = { ...base, ...state.fields };
+  const update = (patch) => setState((current) => {
+    const merged = { ...current.fields, ...patch };
+    const fields = Object.fromEntries(Object.entries(merged).filter(([k, v]) => v !== base[k]));
+    if (Object.keys(fields).length) store.set(DRAFT_PREFIX + key, { rev: baseRev, at: Date.now(), fields });
+    else store.remove(DRAFT_PREFIX + key);
+    return { fields, setAside: false };
+  });
+  const discard = () => {
+    store.remove(DRAFT_PREFIX + key);
+    setState({ fields: {}, setAside: false });
   };
-  return [id, clear];
+  return [value, update, discard, state.setAside];
 }
 
 const STAGE_COPY = {
@@ -76,6 +130,9 @@ export function ArrivalEntryLink({ horseId }) {
   );
 }
 
+// Only paths inside this app; never "//host" or a full URL.
+const safeInternal = (value) => typeof value === "string" && value.startsWith("/") && !value.startsWith("//");
+
 function Unavailable({ message }) {
   return (
     <div className="max-w-2xl mx-auto px-4 py-10 space-y-3" data-testid="horse-stays-unavailable">
@@ -83,29 +140,6 @@ function Unavailable({ message }) {
       <Link to={HOME} className="text-equine-lilac">Arrivals and departures</Link>
     </div>
   );
-}
-
-// A private draft of a form, kept in this browser for this person and case
-// only. It is restored when the form reopens and is never submitted on its own.
-export function usePrivateDraft(key, initial) {
-  const [value, setValue] = useState(() => {
-    try {
-      const saved = window.localStorage.getItem(key);
-      return saved ? { ...initial, ...JSON.parse(saved) } : initial;
-    } catch (_) {
-      return initial;
-    }
-  });
-  const update = (patch) => setValue((current) => {
-    const next = { ...current, ...patch };
-    try { window.localStorage.setItem(key, JSON.stringify(next)); } catch (_) { /* storage unavailable */ }
-    return next;
-  });
-  const discard = () => {
-    try { window.localStorage.removeItem(key); } catch (_) { /* storage unavailable */ }
-    setValue(initial);
-  };
-  return [value, update, discard];
 }
 
 export function HorseStaysList() {
@@ -129,12 +163,12 @@ export function HorseStaysList() {
   const setFilter = (patch) => {
     const next = new URLSearchParams(params);
     Object.entries(patch).forEach(([k, v]) => (v ? next.set(k, v) : next.delete(k)));
-    setParams(next);
+    setParams(next, { state: location.state });
   };
 
   if (state.off) return <Unavailable message="Arrival and departure checklists are not available here." />;
-  const cameFrom = typeof location.state?.from === "string" && location.state.from.startsWith("/")
-    && !location.state.from.startsWith(HOME) ? location.state.from : null;
+  const cameFrom = safeInternal(location.state?.from) && !location.state.from.startsWith(HOME)
+    ? location.state.from : null;
 
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="horse-stays-page">
@@ -188,27 +222,39 @@ export function HorseStaysList() {
   );
 }
 
+// Only what the person changed, so nothing they did not touch is sent.
+export function itemChanges(item, draft) {
+  const body = {};
+  if (draft.status !== item.status) {
+    body.status = draft.status;
+    if (["not_applicable", "skipped"].includes(draft.status)) body.reason = draft.reason.trim();
+  }
+  if ((draft.note || "") !== (item.note || "")) body.note = draft.note;
+  if (item.can_move_date && draft.suggested_date && draft.suggested_date !== item.suggested_date) {
+    body.suggested_date = draft.suggested_date;
+  }
+  return body;
+}
+
 function ItemRow({ stay, item, userId, onSaved }) {
-  const [draft, setDraft, discard] = usePrivateDraft(`hst-item:${userId}:${stay.id}:${item.key}`,
-    { status: item.status, reason: "", note: item.note || "", suggested_date: item.suggested_date || "" });
-  const [attemptId, clearAttempt] = useAttemptId(`hst-item-${stay.id}-${item.key}-${item.rev}`);
+  const key = `${userId}:${stay.id}:${item.key}`;
+  const [draft, setDraft, discard, setAside] = usePrivateDraft(key,
+    { status: item.status, reason: "", note: item.note || "", suggested_date: item.suggested_date || "" }, item.rev);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState(null);
   const [current, setCurrent] = useState(null);
+  const changes = itemChanges(item, draft);
+  const changed = Object.keys(changes).length > 0;
+  const needsReason = "reason" in changes;
 
   const save = async () => {
     setWorking(true);
     setError(null);
-    const body = { request_id: attemptId, rev: item.rev };
-    if (draft.status !== item.status) Object.assign(body, { status: draft.status, reason: draft.reason || null });
-    if ((draft.note || "") !== (item.note || "")) body.note = draft.note;
-    if (item.suggested_date && draft.suggested_date && draft.suggested_date !== item.suggested_date) {
-      body.suggested_date = draft.suggested_date;
-    }
     try {
-      const response = await api.post(`${HOME}/${stay.id}/items/${item.key}`, body);
+      const response = await api.post(`${HOME}/${stay.id}/items/${item.key}`,
+        { request_id: attemptId(key, { rev: item.rev, ...changes }), rev: item.rev, ...changes });
       discard();
-      clearAttempt();
+      attemptDone(key);
       onSaved(response.data);
     } catch (e) {
       setCurrent(e?.response?.data?.detail?.current || null);
@@ -217,10 +263,6 @@ function ItemRow({ stay, item, userId, onSaved }) {
       setWorking(false);
     }
   };
-
-  const changed = draft.status !== item.status || (draft.note || "") !== (item.note || "")
-    || (item.suggested_date && draft.suggested_date !== item.suggested_date);
-  const needsReason = ["not_applicable", "skipped"].includes(draft.status) && draft.status !== item.status;
 
   return (
     <li className="rounded border border-equine-silver/10 p-3 space-y-2" data-testid={`horse-stay-item-${item.key}`}>
@@ -233,6 +275,11 @@ function ItemRow({ stay, item, userId, onSaved }) {
         {item.suggested_date ? ` · suggested ${item.suggested_date}` : ""}
         {item.reason ? ` · ${item.reason}` : ""}
       </div>
+      {setAside ? (
+        <p className="text-[12px] text-equine-platinum/70" data-testid={`horse-stay-set-aside-${item.key}`}>
+          This item changed since your unsaved entry, so the entry was set aside. Review the item as it is now.
+        </p>
+      ) : null}
       {item.flags.map((flag) => (
         <p key={flag} className="text-[12px] text-equine-platinum/70">{FLAG_COPY[flag] || flag}</p>
       ))}
@@ -247,6 +294,7 @@ function ItemRow({ stay, item, userId, onSaved }) {
           </select>
           {item.can_move_date ? (
             <input type="date" className={input} value={draft.suggested_date} aria-label={`Date for ${item.title}`}
+              data-testid={`horse-stay-date-${item.key}`}
               onChange={(e) => setDraft({ suggested_date: e.target.value })} />
           ) : null}
           {needsReason ? (
@@ -255,7 +303,7 @@ function ItemRow({ stay, item, userId, onSaved }) {
           ) : null}
           <input className={input} value={draft.note} placeholder="Note (optional)" aria-label="Note" maxLength={1000}
             onChange={(e) => setDraft({ note: e.target.value })} />
-          <button type="button" className={button} disabled={working || !changed || (needsReason && !draft.reason.trim())}
+          <button type="button" className={button} disabled={working || !changed || (needsReason && !changes.reason)}
             data-testid={`horse-stay-save-${item.key}`} onClick={save}>
             {working ? "Saving…" : "Save"}
           </button>
@@ -272,28 +320,36 @@ function ItemRow({ stay, item, userId, onSaved }) {
   );
 }
 
-function ArrivalForm({ stay, userId, onSaved }) {
-  const [draft, setDraft, discard] = usePrivateDraft(`hst-arrival:${userId}:${stay.id}`,
-    { actual_at: "", location: "", observations: "", belongings_received: "" });
-  const [attemptId, clearAttempt] = useAttemptId(`hst-arrival-${stay.id}`);
+function ArrivalForm({ stay, userId, onSaved, onReload }) {
+  const key = `${userId}:${stay.id}:arrival`;
+  const [draft, setDraft, discard] = usePrivateDraft(key,
+    { actual_at: "", location: "", observations: "", belongings_received: "" }, "arrival");
   const [working, setWorking] = useState(false);
   const [error, setError] = useState(null);
+  const [conflict, setConflict] = useState(false);
   const open = stay.stages.flatMap((s) => s.items).filter((i) => i.stage === "pre_arrival" && i.status !== "done"
     && i.status !== "not_applicable");
 
   const save = async () => {
+    const at = new Date(draft.actual_at);
+    if (Number.isNaN(at.getTime())) {
+      setError("Enter when the horse arrived.");
+      return;
+    }
     setWorking(true);
     setError(null);
+    const body = {
+      version: stay.version, actual_at: at.toISOString(), location: draft.location,
+      observations: draft.observations || null, belongings_received: draft.belongings_received || null,
+    };
     try {
-      const response = await api.post(`${HOME}/${stay.id}/arrival`, {
-        request_id: attemptId, version: stay.version, actual_at: new Date(draft.actual_at).toISOString(),
-        location: draft.location, observations: draft.observations || null,
-        belongings_received: draft.belongings_received || null,
-      });
+      const response = await api.post(`${HOME}/${stay.id}/arrival`,
+        { request_id: attemptId(key, { ...body, version: undefined }), ...body });
       discard();
-      clearAttempt();
+      attemptDone(key);
       onSaved(response.data);
     } catch (e) {
+      setConflict(e?.response?.status === 409);
       setError(errorText(e, "Not saved. Your entry is kept here; try again."));
     } finally {
       setWorking(false);
@@ -322,6 +378,11 @@ function ArrivalForm({ stay, userId, onSaved }) {
         {working ? "Saving…" : "Record arrival"}
       </button>
       {error ? <p role="alert" className="text-[12px] text-equine-platinum/85">{error}</p> : null}
+      {conflict ? (
+        <button type="button" className={button} onClick={onReload} data-testid="horse-stay-arrival-reload">
+          Show the current record
+        </button>
+      ) : null}
     </fieldset>
   );
 }
@@ -336,21 +397,34 @@ export function HorseStayDetail() {
   const [error, setError] = useState(null);
   const [missing, setMissing] = useState(false);
   // Back returns to where this person came from, with their filters.
-  const back = useMemo(() => (typeof location.state?.from === "string" && location.state.from.startsWith(HOME)
+  const back = useMemo(() => (safeInternal(location.state?.from) && location.state.from.startsWith(HOME)
     ? location.state.from : HOME), [location.state]);
+  const [reloads, setReloads] = useState(0);
+  const reload = useCallback(() => setReloads((n) => n + 1), []);
 
-  const load = useCallback(() => {
+  useEffect(() => {
+    let live = true;
+    setError(null);
+    setMissing(false);
     api.get(`${HOME}/${stayId}`)
-      .then((response) => { setStay(response.data); setMissing(false); })
+      .then((response) => { if (live) setStay(response.data); })
       .catch((e) => {
+        if (!live) return;
         if (e?.response?.status === 404) setMissing(true);
         else setError(errorText(e, "Could not load this arrival."));
       });
-  }, [stayId]);
-  useEffect(load, [load]);
+    return () => { live = false; };
+  }, [stayId, reloads]);
 
   if (missing) return <Unavailable message="This arrival is not available to you." />;
-  if (error) return <div className="p-6 text-equine-platinum/75" role="alert">{error}</div>;
+  if (error) {
+    return (
+      <div className="p-6 space-y-3">
+        <p className="text-equine-platinum/75" role="alert">{error}</p>
+        <button type="button" className={button} onClick={reload}>Try again</button>
+      </div>
+    );
+  }
   if (!stay) return <div className="p-6 text-equine-platinum/55">Loading…</div>;
 
   return (
@@ -361,10 +435,10 @@ export function HorseStayDetail() {
       </button>
       <header className="space-y-1">
         <div className="label-eyebrow"><FeatureHomeTitle>Arrivals and departures</FeatureHomeTitle></div>
-        <h1 className="text-3xl font-serif text-equine-silver">{stay.horse_name || stay.horse_id}: arrival</h1>
+        <h1 className="text-3xl font-serif text-equine-silver">{stay.horse_name || stay.horse_id}: {stay.kind === "departure" ? "departure" : "arrival"}</h1>
         <p className="text-[12px] text-equine-platinum/60">
           You see this as {stay.my_roles.map((r) => ROLE_COPY[r]).join(" and ")}.
-          {stay.status !== "open" ? ` This arrival is ${stay.status}.` : ""}
+          {stay.status !== "open" ? ` This ${stay.kind === "departure" ? "departure" : "arrival"} is ${stay.status}.` : ""}
         </p>
       </header>
       {stay.readiness ? (
@@ -378,7 +452,7 @@ export function HorseStayDetail() {
           {stay.arrival.observations ? <p className="mt-1">Observed: {stay.arrival.observations}</p> : null}
           {stay.arrival.belongings_received ? <p className="mt-1">Belongings: {stay.arrival.belongings_received}</p> : null}
         </section>
-      ) : stay.can_record_arrival ? <ArrivalForm stay={stay} userId={userId} onSaved={setStay} /> : null}
+      ) : stay.can_record_arrival ? <ArrivalForm stay={stay} userId={userId} onSaved={setStay} onReload={reload} /> : null}
       {stay.stages.map((stage) => (
         <section key={stage.stage} className="space-y-2">
           <h2 className="label-eyebrow">{STAGE_COPY[stage.stage] || stage.stage}</h2>
