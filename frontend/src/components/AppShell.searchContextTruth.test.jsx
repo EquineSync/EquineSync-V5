@@ -11,14 +11,7 @@ jest.mock("../lib/api", () => {
   return {
     ...real,
     api: { get: jest.fn(), post: jest.fn(), put: jest.fn(), patch: jest.fn(), delete: jest.fn() },
-    subscribeAuthorityChanges: jest.fn(listener => {
-      const before = mockBeforeSubscribe;
-      mockBeforeSubscribe = null;
-      before?.();
-      const unsubscribe = jest.fn(real.subscribeAuthorityChanges(listener));
-      mockSubscriptions.push(unsubscribe);
-      return unsubscribe;
-    }),
+    subscribeAuthorityChanges: jest.fn(),
   };
 });
 jest.mock("../lib/recoveryLifecycle", () => ({ sealRecovery: jest.fn(), requestRecoveryLeave: jest.fn() }));
@@ -45,6 +38,15 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockSubscriptions = [];
   mockBeforeSubscribe = null;
+  // CRA resets mock implementations before each test; retain the real producer lifecycle.
+  subscribeAuthorityChanges.mockImplementation(listener => {
+    const before = mockBeforeSubscribe;
+    mockBeforeSubscribe = null;
+    before?.();
+    const unsubscribe = jest.fn(jest.requireActual("../lib/api").subscribeAuthorityChanges(listener));
+    mockSubscriptions.push(unsubscribe);
+    return unsubscribe;
+  });
   localStorage.clear();
   tokens.set({ token: "synthetic-access", refresh_token: "synthetic-refresh" });
   mockAuth = { user: actor(), loading: false };

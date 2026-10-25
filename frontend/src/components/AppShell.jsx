@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import Sidebar from "./Sidebar";
@@ -133,21 +133,19 @@ export default function AppShell() {
     return () => { observeAuthority.current = () => {}; unsubscribe(); };
   }, []);
 
-  const navResults = useMemo(() => {
-    const query = normalize(searchValue.trim());
-    if (query.length < MIN_SEARCH_LENGTH) return [];
-    return getRoleNavigation(user)
-      .flatMap((section) => section.items || [])
-      .filter((item) => normalize(item.label).includes(query))
-      .slice(0, 4)
-      .map((item) => ({
-        key: `nav-${item.to}-${item.label}`,
-        label: "Page",
-        title: item.label,
-        subtitle: "Open workspace page",
-        to: item.to,
-      }));
-  }, [searchValue, user, contextKey]);
+  // Recompute on every render so same-object authorization changes are visible.
+  const navQuery = normalize(searchValue.trim());
+  const navResults = navQuery.length < MIN_SEARCH_LENGTH ? [] : getRoleNavigation(user)
+    .flatMap((section) => section.items || [])
+    .filter((item) => normalize(item.label).includes(navQuery))
+    .slice(0, 4)
+    .map((item) => ({
+      key: `nav-${item.to}-${item.label}`,
+      label: "Page",
+      title: item.label,
+      subtitle: "Open workspace page",
+      to: item.to,
+    }));
 
   useEffect(() => {
     const query = normalize(searchValue.trim());
