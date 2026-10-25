@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
-import { subscribe as subscribeWriteQueue, retryFailed } from "../../lib/writeQueue";
+import { subscribe as subscribeWriteQueue, retryFailed, isRetryEligible } from "../../lib/writeQueue";
+import PendingWrites from "../PendingWrites";
 import { CloudOff, RotateCw } from "lucide-react";
 
 /** Per-task sync indicator (queued / syncing / retry / failed / synced). */
@@ -23,37 +24,54 @@ export const SyncDot = ({ state }) => {
   );
 };
 
-/** Header badge that surfaces aggregate queue state + manual retry. */
+/** Header badge: aggregate queue state; opens the item list (FF-39-R008). */
 export const SyncHeaderBadge = () => {
   const [q, setQ] = useState([]);
+  const [open, setOpen] = useState(false);
   useEffect(() => subscribeWriteQueue(setQ), []);
   const pending = q.filter((x) => x.state === "queued" || x.state === "syncing").length;
   const failed  = q.filter((x) => x.state === "failed").length;
   const held    = q.filter((x) => x.state === "held").length;
+  const retryable = q.filter((x) => x.state === "failed" && isRetryEligible(x)).length;
   if (pending === 0 && failed === 0 && held === 0) return null;
   return (
-    <div
-      data-testid="sync-header-badge"
-      className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-full border text-[11.5px] tracking-wide ${
-        failed > 0
-          ? "bg-equine-clay/10 border-equine-clay/30 text-equine-clay"
-          : "bg-equine-lilac/10 border-equine-lilac/30 text-equine-navy"
-      }`}
-    >
-      {failed > 0 ? <CloudOff className="w-3.5 h-3.5" /> : <RotateCw className="w-3.5 h-3.5 animate-spin" />}
-      <span>
-        {failed > 0
-          ? `${failed} sync issue${failed > 1 ? "s" : ""}`
-          : pending > 0 ? `Syncing ${pending}…` : `${held} held for review`}
-      </span>
-      {failed > 0 && (
+    <div className="relative inline-block">
+      <div
+        data-testid="sync-header-badge"
+        className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-full border text-[11.5px] tracking-wide ${
+          failed > 0
+            ? "bg-equine-clay/10 border-equine-clay/30 text-equine-clay"
+            : "bg-equine-lilac/10 border-equine-lilac/30 text-equine-navy"
+        }`}
+      >
+        {failed > 0 ? <CloudOff className="w-3.5 h-3.5" /> : <RotateCw className="w-3.5 h-3.5 animate-spin" />}
         <button
-          data-testid="sync-retry-now"
-          onClick={() => retryFailed()}
-          className="ml-1 underline underline-offset-2 hover:text-equine-ink transition-colors"
+          type="button"
+          data-testid="sync-header-toggle"
+          aria-expanded={open}
+          aria-controls="sync-header-items"
+          onClick={() => setOpen((value) => !value)}
+          className="underline-offset-2 hover:underline"
         >
-          Retry now
+          {failed > 0
+            ? `${failed} need${failed > 1 ? "" : "s"} attention`
+            : pending > 0 ? `Waiting to sync ${pending}` : `${held} need${held > 1 ? "" : "s"} review`}
         </button>
+        {retryable > 0 && (
+          <button
+            type="button"
+            data-testid="sync-retry-now"
+            onClick={() => retryFailed()}
+            className="ml-1 underline underline-offset-2 hover:text-equine-ink transition-colors"
+          >
+            Retry now
+          </button>
+        )}
+      </div>
+      {open && (
+        <div id="sync-header-items" className="absolute right-0 z-50 mt-2 w-[380px] max-w-[92vw] bg-equine-card border border-equine-hairline rounded-2xl shadow-2xl p-2">
+          <PendingWrites testid="sync-header-items-list" />
+        </div>
       )}
     </div>
   );

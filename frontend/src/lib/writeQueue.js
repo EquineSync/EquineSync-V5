@@ -14,6 +14,13 @@
  * silently dropped), held (the server answered 202 with a sync conflict:
  * nothing duplicated, a staff member reviews it).
  *
+ * Authority is always the server's current answer (FF-39-R005). A cached
+ * capability never authorizes a send: every attempt carries the current
+ * session and the server rechecks it. A 403 is a refusal by the current
+ * owning rule and is never retried, automatically or in bulk. A 401 means the
+ * session ended; the same person may retry explicitly after signing in again.
+ * Retry is per item and only for an eligible item (FF-39-R007/R008).
+ *
  * taskSync.js is an adapter over this engine, so task completion and the
  * D4 field writes share one queue, one retry ladder and one header badge.
  */
@@ -137,6 +144,8 @@ export const subscribe = (fn) => {
 // ── attempt ────────────────────────────────────────────────────────────────
 const isNonRetryableStatus = (status) =>
   Boolean(status && status >= 400 && status < 500 && status !== 408 && status !== 429);
+const SESSION_ENDED = 401;
+const AUTHORITY_DENIED = 403;
 
 const scheduleRetry = (item) => {
   const idx = Math.min(item.attempts - 1, RETRY_DELAYS.length - 1);
@@ -148,6 +157,13 @@ const detailText = (detail) => {
   if (!detail) return null;
   if (typeof detail === "string") return detail;
   return detail.message || detail.code || JSON.stringify(detail);
+};
+
+const bulkRefusals = (item, data) => {
+  const accepted = new Set((Array.isArray(data.results) ? data.results : []).filter((row) => row?.ok === true).map((row) => row.task_id));
+  return (item.body?.items || []).filter((entry) => !accepted.has(entry.task_id)).map((entry) => ({
+    task_id: entry.task_id, error: (data.results || []).find((row) => row?.task_id === entry.task_id)?.error,
+  }));
 };
 
 const saveAttempt = (item, context) => {
@@ -181,6 +197,16 @@ const attemptItem = async (item, context) => {
       item.conflictId = data.sync_conflict_id || null;
       item.error = null;
       item.result = { existing_id: data.existing_id, differences: data.differences || [], kind: data.kind };
+    } else if (item.kind === "task_bulk_complete" && bulkRefusals(item, data).length) {
+      // A batch answers 200 with per-task results. Accepted tasks are saved
+      // on the server; refused ones stay itemized instead of reading "Saved".
+      const refused = bulkRefusals(item, data);
+      item.state = "failed";
+      item.partial = true;
+      item.errorStatus = res?.status || null;
+      item.failedTaskIds = refused.map((row) => row.task_id);
+      item.result = { items: (data.results || []).map((row) => ({ task_id: row?.task_id, ok: row?.ok === true, deduped: Boolean(row?.deduped) })) };
+      item.error = `${refused.length} of ${item.body.items.length} tasks were not saved: ${detailText(refused[0].error) || "no result was returned"}`;
     } else {
       item.state = "synced";
       item.syncedAt = new Date().toISOString();
@@ -197,9 +223,14 @@ const attemptItem = async (item, context) => {
       item.state = "failed";
       item.error = detailText(err?.response?.data?.detail) || `HTTP ${status}`;
       item.errorStatus = status;
+      item.authorityDenied = status === AUTHORITY_DENIED;
+      // An earlier attempt whose reply never arrived may have been saved
+      // before this answer, so the item never claims nothing was saved.
+      item.outcomeUnknown = Boolean(item.unconfirmedAttempt);
     } else {
       scheduleRetry(item);
       item.error = err?.message || "network";
+      item.unconfirmedAttempt = true;
     }
   }
   saveAttempt(item, context);
@@ -301,12 +332,32 @@ export const getQueueSummary = () => {
   };
 };
 
+/**
+ * An item may be retried when another attempt can change the answer: one
+ * waiting on the transport ladder (sent now), one whose session ended (the
+ * server re-evaluates it under the current session), or the explicit turnout
+ * lane after its exact receipt was reported missing. A refusal by current
+ * authority and any other rejected input stay put until dismissed.
+ */
+export const isRetryEligible = (item) => Boolean(item) && !item.commandCopies && (
+  item.state === "queued"
+  || (item.state === "failed" && (item.turnoutReceiptMissing === true || item.errorStatus === SESSION_ENDED)));
+
+const requeue = (item) => {
+  if (item.state === "failed") { item.attempts = 0; item.error = null; item.errorStatus = null; }
+  item.state = "queued"; item.nextAttemptAt = 0;
+  return saveAttempt(item, currentContext);
+};
+
+export const retryItem = (id) => {
+  const item = load().find((entry) => entry.id === id);
+  if (!isRetryEligible(item) || !requeue(item)) return false;
+  processQueue().catch(() => {});
+  return true;
+};
+
 export const retryFailed = () => {
-  const q = load();
-  for (const item of q) {
-    if (item.state === "failed") { item.state = "queued"; item.nextAttemptAt = 0; item.attempts = 0; item.error = null; }
-  }
-  q.filter((item) => item.state === "queued").forEach((item) => saveAttempt(item, currentContext));
+  load().filter(isRetryEligible).forEach(requeue);
   processQueue().catch(() => {});
 };
 
@@ -319,8 +370,8 @@ export const clearSynced = () => load().filter((item) => item.state === "synced"
 export const clearAll = () => { if (currentContext) load().forEach((item) => retire(item.id)); };
 
 export const stateLabel = (state) => ({
-  queued: "Unsent, will retry", syncing: "Sending", synced: "Saved",
-  failed: "Not saved", held: "Held for staff review",
+  queued: "Waiting to sync", syncing: "Sending", synced: "Saved to Equine Sync",
+  failed: "Needs attention", held: "Needs review",
 }[state] || state);
 
 // test seam

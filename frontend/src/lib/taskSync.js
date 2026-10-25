@@ -67,7 +67,8 @@ export const enqueueBulkComplete = (task_ids, { shared_note, turnout_task_ids = 
 };
 
 export const getPendingForTask = (task_id) =>
-  wq.getPending((x) => isTaskItem(x) && (x.meta?.task_id === task_id || x.meta?.task_ids?.includes(task_id))).map(_legacyShape);
+  wq.getPending((x) => isTaskItem(x) && (x.meta?.task_id === task_id
+    || (x.failedTaskIds || x.meta?.task_ids)?.includes(task_id))).map(_legacyShape);
 
 export const getQueueSummary = () => {
   const q = wq.load().filter(isTaskItem);
