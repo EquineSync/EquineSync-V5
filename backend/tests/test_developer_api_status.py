@@ -31,6 +31,10 @@ def _probe(value=None):
 
 
 def test_schema_and_docs_stay_published_by_default():
+    local_env = BACKEND / ".env"
+    if local_env.exists() and "API_SCHEMA_PUBLIC" in local_env.read_text():
+        import pytest
+        pytest.skip("backend/.env sets API_SCHEMA_PUBLIC; the default cannot be observed here")
     assert _probe() == "/openapi.json True True"
 
 

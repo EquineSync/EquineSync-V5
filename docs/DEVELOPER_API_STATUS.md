@@ -3,10 +3,13 @@
 Source: `main` at `229570d1`, 25 October 2026.
 
 **No public developer API is offered.** Every `/api` route is a first-party
-endpoint of the EquineSync web and native apps. It is authenticated by a
-person's session token (`core/auth.py` `get_current_user`, `HTTPBearer`),
-scoped by that person's role and active barn, and free to change with the
-apps that call it. No route takes a third-party API key, OAuth client or
+endpoint of the EquineSync web and native apps and free to change with the
+apps that call it. Every route that acts on account data is authenticated by
+a person's session token (`core/auth.py` `get_current_user`, `HTTPBearer`)
+and scoped by that person's role and active barn. The routes without a
+session are the app's own public pages and sign-in (for example health
+checks, login and refresh, the public plan list) and the inbound webhooks
+below. No route takes a third-party API key, OAuth client or
 scope. Nothing carries a version, compatibility or deprecation promise, and
 there are no published rate limits for outside callers.
 
@@ -14,9 +17,9 @@ there are no published rate limits for outside callers.
 
 | Surface | What it is |
 | --- | --- |
-| `/openapi.json`, `/docs`, `/redoc` | FastAPI's generated description of the internal endpoints. Published by default; `API_SCHEMA_PUBLIC=false` removes all three for an environment. Live tests read `/openapi.json` from the deployed API, so switching it off where they run needs those tests changed first |
+| `/openapi.json`, `/docs`, `/redoc` | FastAPI's generated description of the internal endpoints. Published by default; `API_SCHEMA_PUBLIC=false` removes all three for an environment. Three live tests read `/openapi.json` from the deployed API and skip when it is absent, so switching it off where they run loses that coverage |
 | `backend/routes/backlog.py` integration routes (`/integrations/placeholders`, `/integrations/{provider}/prepare`) | Internal readiness records behind `integration:read`/`integration:write`. They prepare nothing for outside callers |
-| Inbound webhooks (Stripe, Resend, Twilio, DocuSign) | Provider-to-EquineSync callbacks, each verified by its own signature (FF-40-R004). Not an API offered to developers |
+| Inbound webhooks (Stripe, Resend, Twilio, DocuSign) | Provider-to-EquineSync callbacks. Stripe, Resend and DocuSign verify their signatures. Twilio's inbound SMS and status routes (`notifications.py`) verify only when `TWILIO_VALIDATE_WEBHOOK_SIGNATURES=true`, which defaults to false (open item for FF-40-R004). Not an API offered to developers |
 
 ## Before a developer API could be offered
 
