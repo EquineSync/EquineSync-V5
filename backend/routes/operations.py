@@ -508,9 +508,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 raise HTTPException(409, "Safety Stop blocks lesson/training participation")
 
         for source in (horse or {}, rider or {}):
-            if source.get("safety_stop_active") is True:
+            # Missing/null flags stay optional; a malformed stored flag or
+            # suitability cannot establish "no stop". Never echo the value.
+            source_flag = source.get("safety_stop_active")
+            source_suitability = source.get("suitability_status")
+            if (source_flag is not None and type(source_flag) is not bool) or (
+                source_suitability is not None and not isinstance(source_suitability, str)
+            ):
+                raise HTTPException(409, "Safety status is unavailable. Refresh the horse and rider records before scheduling.")
+            if source_flag is True:
                 raise HTTPException(409, "Safety Stop blocks lesson/training participation")
-            source_suitability = (source.get("suitability_status") or "").strip().lower()
+            source_suitability = (source_suitability or "").strip().lower()
             if source_suitability in {"blocked", "not_suitable", "safety_stop"}:
                 raise HTTPException(409, "Safety Stop blocks lesson/training participation")
 
