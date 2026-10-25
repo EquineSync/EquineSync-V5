@@ -129,6 +129,7 @@ from routes.barn_joining import build_router as build_barn_joining_router
 from routes.horse_moves import build_router as build_horse_moves_router
 from routes.horse_stays import build_router as build_horse_stays_router
 from routes.training_events import build_router as build_training_events_router
+from routes.training_event_duties import build_router as build_training_event_duties_router
 from routes.safeguarding import build_router as build_safeguarding_router
 from routes.service_provider_payments import build_router as build_service_provider_payments_router
 from routes.provider_practices import build_router as build_provider_practices_router
@@ -300,6 +301,11 @@ api_router.include_router(build_horse_stays_router(
 
 # FF-17: training events, templates and entries, behind TRAINING_FEATURES=events.
 api_router.include_router(build_training_events_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# FF-17-R009: event duties and the return checklist.
+api_router.include_router(build_training_event_duties_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
