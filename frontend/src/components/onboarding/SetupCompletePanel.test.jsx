@@ -28,3 +28,20 @@ test("no panel before completion; panel without Stead when loading failed or blo
     unmount();
   }
 });
+
+// FF-47-R007: the flag removes only the badge; setup completion still shows.
+test("with the flag off the completion panel is unchanged except that Stead is absent", () => {
+  const on = render(<SetupCompletePanel progress={{ completed: true }} />);
+  on.getByTestId("stead-badge").remove();
+  const withoutBadge = on.container.innerHTML;
+  on.unmount();
+  for (const value of ["false", "", undefined]) {
+    if (value === undefined) delete process.env.REACT_APP_ENABLE_STEAD;
+    else process.env.REACT_APP_ENABLE_STEAD = value;
+    const off = render(<SetupCompletePanel progress={{ completed: true }} />);
+    expect(off.queryByTestId("stead-badge")).toBeNull();
+    expect(off.getByTestId("onboarding-complete-panel")).toHaveTextContent("Setup complete");
+    expect(off.container.innerHTML).toBe(withoutBadge);
+    off.unmount();
+  }
+});

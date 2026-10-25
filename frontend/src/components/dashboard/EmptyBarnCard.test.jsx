@@ -47,3 +47,21 @@ test("the card stays but Stead does not render on a failed load, a refresh, offl
   mount({ summary: empty });
   expect(screen.queryByTestId("stead-badge")).toBeNull();
 });
+
+// FF-47-R007: the flag removes only the badge. The card, its copy and its
+// action are byte-identical with the flag off.
+test("with the flag off the card is unchanged except that Stead is absent", () => {
+  const on = mount({ summary: empty });
+  on.getByTestId("stead-badge").remove();
+  const withoutBadge = on.container.innerHTML;
+  on.unmount();
+  for (const value of ["false", "", "1", "yes", undefined]) {
+    if (value === undefined) delete process.env.REACT_APP_ENABLE_STEAD;
+    else process.env.REACT_APP_ENABLE_STEAD = value;
+    const off = mount({ summary: empty });
+    expect(off.queryByTestId("stead-badge")).toBeNull();
+    expect(off.getByTestId("empty-barn-add-horse")).toHaveTextContent("Add a horse");
+    expect(off.container.innerHTML).toBe(withoutBadge);
+    off.unmount();
+  }
+});
