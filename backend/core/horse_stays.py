@@ -75,6 +75,46 @@ ARRIVAL_ITEMS = (
     ("isolation", "arrival", "Isolation or quarantine decision recorded", MANAGEMENT, _ALL),
 ) + tuple((key, "days_1_5", f"Day {n} review", CARE_STAFF, _ALL) for n, key in enumerate(DAY_KEYS, 1))
 
+PHYSICAL, TEMPORARY, SERVICE_ENDING = "physical_departure", "temporary_absence", "service_ending"
+DEPARTURE_TYPES = (PHYSICAL, TEMPORARY, SERVICE_ENDING)
+_CARE_TEAM = frozenset({OWNER, MANAGEMENT, CARE_STAFF})
+_TRAINING = frozenset({TRAINER, OWNER, MANAGEMENT})
+_SPACE = frozenset({MANAGEMENT, CARE_STAFF})
+
+# key, stage, title, responsible role, roles that see it, departure types it applies to.
+# Source: adopted Barn lifecycle V3.1 steps 7 and 8 (temporary departures;
+# departure, transfer, access revocation, record handoff, financial
+# reconciliation and space release).
+DEPARTURE_ITEMS = (
+    ("records_handoff", "last_week", "Records for the receiving party prepared", MANAGEMENT, _OWNER_AND_MANAGEMENT,
+     (PHYSICAL, TEMPORARY, SERVICE_ENDING)),
+    ("belongings_gathered", "last_week", "Belongings and equipment gathered", CARE_STAFF, _CARE_TEAM, (PHYSICAL, TEMPORARY)),
+    ("care_handoff", "last_week", "Care instructions for the receiver prepared", CARE_STAFF, _ALL, (PHYSICAL, TEMPORARY)),
+    ("training_handoff", "last_week", "Training handover noted", TRAINER, _TRAINING, (PHYSICAL, SERVICE_ENDING)),
+    ("access_review", "last_week", "Access changes reviewed", MANAGEMENT, _OWNER_AND_MANAGEMENT, (PHYSICAL, SERVICE_ENDING)),
+    ("financial_followup", "last_week", "Financial follow-up noted (nothing is settled here)", MANAGEMENT,
+     _OWNER_AND_MANAGEMENT, (PHYSICAL, SERVICE_ENDING)),
+    ("departure_confirmed", "departure_day", "Departure details confirmed with the owner", MANAGEMENT, _ALL,
+     (PHYSICAL, TEMPORARY, SERVICE_ENDING)),
+    ("space_released", "departure_day", "Space released", MANAGEMENT, _SPACE, (PHYSICAL,)),
+    ("space_cleaned", "departure_day", "Space cleaned", CARE_STAFF, _SPACE, (PHYSICAL,)),
+    ("space_ready", "departure_day", "Space ready for another horse", MANAGEMENT, _SPACE, (PHYSICAL,)),
+    ("follow_up_reviewed", "after_departure", "Open follow-up reviewed", MANAGEMENT, _ALL,
+     (PHYSICAL, TEMPORARY, SERVICE_ENDING)),
+)
+# Each space step waits for the one before it: a space is never reused dirty.
+SPACE_ORDER = {"space_cleaned": "space_released", "space_ready": "space_cleaned"}
+OBLIGATION_KINDS = {
+    "records": _OWNER_AND_MANAGEMENT, "belongings": _CARE_TEAM, "notes": frozenset({MANAGEMENT, CARE_STAFF, TRAINER}),
+    "access": _OWNER_AND_MANAGEMENT, "space": _SPACE, "financial": _OWNER_AND_MANAGEMENT,
+}
+MAX_OBLIGATIONS = 100
+# A last-week item still open at departure becomes a follow-up obligation.
+CARRIED_TO_OBLIGATION = {"records_handoff": "records", "belongings_gathered": "belongings",
+                         "care_handoff": "notes", "training_handoff": "notes", "access_review": "access",
+                         "financial_followup": "financial"}
+
+
 STATUSES = ("open", "done", "needs_info", "not_applicable", "skipped")
 _REASONED = ("not_applicable", "skipped")
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9_-]{6,128}$")
@@ -147,6 +187,20 @@ def _new_item(key, stage, title, responsible, visible) -> Dict[str, Any]:
             "history": []}
 
 
+def _departure_items(departure_type: str) -> List[Dict[str, Any]]:
+    return [_new_item(key, stage, title, responsible, visible)
+            for key, stage, title, responsible, visible, types in DEPARTURE_ITEMS if departure_type in types]
+
+
+def _obligation(kind: str, description: str, responsible_role: str, *, source_item: Optional[str] = None,
+                by_user_id: Optional[str] = None) -> Dict[str, Any]:
+    return {"id": f"hob_{uuid.uuid4().hex[:16]}", "kind": kind, "description": description[:500],
+            "responsible_role": responsible_role, "visible_to": sorted(OBLIGATION_KINDS[kind]),
+            "status": "open", "rev": 0, "disposition": None, "reason": None, "source_item": source_item,
+            "created_at": _iso(), "created_by_user_id": by_user_id, "updated_at": None,
+            "updated_by_user_id": None, "history": []}
+
+
 def _changed(code: str, message: str, current: Any = None) -> HTTPException:
     detail: Dict[str, Any] = {"code": code, "message": message}
     if current is not None:
@@ -195,7 +249,18 @@ def _flags(item: Dict[str, Any], case: Dict[str, Any], today: str) -> List[str]:
         planned = case.get("planned_departure_date")
         if suggested and planned and suggested > planned:
             flags.append("after_planned_departure")
+    if case["kind"] == DEPARTURE and item["status"] == "open":
+        if item["stage"] in ("departure_day", "after_departure") and item["key"] != "departure_confirmed" \
+                and not case.get("departure"):
+            flags.append("waits_for_departure")
+        before = SPACE_ORDER.get(item["key"])
+        if before and _item(case, before)["status"] != "done":
+            flags.append("waits_for_" + before)
     return flags
+
+
+def _item(case: Dict[str, Any], key: str) -> Dict[str, Any]:
+    return next(i for i in case["items"] if i["key"] == key)
 
 
 def _allowed_statuses(item: Dict[str, Any], case: Dict[str, Any], today: str) -> List[str]:
@@ -207,6 +272,24 @@ def _allowed_statuses(item: Dict[str, Any], case: Dict[str, Any], today: str) ->
         if item.get("suggested_date") and item["suggested_date"] <= today:
             allowed.insert(0, "done")
         return allowed + (["open"] if item["status"] != "open" else [])
+    if case["kind"] == DEPARTURE:
+        departed = bool(case.get("departure"))
+        if item["stage"] == "last_week" and departed:
+            return []  # still-open work became a follow-up obligation at departure
+        if item["stage"] in ("departure_day", "after_departure") and item["key"] != "departure_confirmed" \
+                and not departed:
+            return []
+        before = SPACE_ORDER.get(item["key"])
+        after = next((k for k, v in SPACE_ORDER.items() if v == item["key"]), None)
+        # A later space step that is done keeps the earlier ones done.
+        reopen = ["open"] if item["status"] != "open" and not (after and _item(case, after)["status"] == "done") else []
+        if before:
+            # A space is released, then cleaned, then ready: never reused dirty.
+            if _item(case, before)["status"] != "done":
+                return reopen
+            return (["done"] if item["status"] != "done" else []) + reopen
+        if item["key"] == "space_released":
+            return [s for s in ("done", "needs_info") if s != item["status"]] + reopen
     allowed = ["done", "needs_info", "not_applicable"]
     return allowed + (["open"] if item["status"] != "open" else [])
 
@@ -267,7 +350,40 @@ def project(case: Dict[str, Any], horse: Dict[str, Any], roles: Set[str], today:
         "readiness": _readiness(case, roles) if case["kind"] == ARRIVAL else None,
         "can_record_arrival": case["kind"] == ARRIVAL and case["status"] == OPEN and not case.get("arrival")
         and bool(roles & {MANAGEMENT, CARE_STAFF}),
-        "can_close": case["status"] == OPEN and MANAGEMENT in roles and bool(case.get("arrival")),
+        "can_close": case["status"] == OPEN and MANAGEMENT in roles and bool(case.get(case["kind"])),
+        **(_departure_projection(case, roles) if case["kind"] == DEPARTURE else {}),
+    }
+
+
+def _obligation_view(ob: Dict[str, Any], case: Dict[str, Any], roles: Set[str]) -> Dict[str, Any]:
+    may = case["status"] != CANCELLED and bool(roles & {ob["responsible_role"], MANAGEMENT})
+    return {**{k: ob.get(k) for k in ("id", "kind", "description", "responsible_role", "status", "rev",
+                                      "disposition", "reason", "source_item", "created_at", "updated_at")},
+            "can_update": may, "allowed_statuses": [s for s in ("resolved", "waived", "open")
+                                                   if s != ob["status"]] if may else []}
+
+
+def _departure_projection(case: Dict[str, Any], roles: Set[str]) -> Dict[str, Any]:
+    departure = case.get("departure")
+    public = None
+    if departure:
+        public = {k: departure.get(k) for k in ("actual_at", "local_date", "location", "recorded_at")}
+        if roles & _NOT_TRAINER:
+            public.update({k: departure.get(k) for k in ("departed_with", "belongings_sent", "records_handed",
+                                                         "open_at_departure", "recorded_by_name")})
+    obligations = [o for o in case.get("obligations") or [] if roles & set(o["visible_to"])]
+    return {
+        "plan": {k: case.get(k) for k in ("departure_type", "planned_date", "destination",
+                                          *(("notice_reference", "transfer_id", "move_id")
+                                            if roles & _OWNER_AND_MANAGEMENT else ()))},
+        "departure": public,
+        "care_continues": None if departure else
+        "Current care, feeding and turnout continue at this barn until the departure is recorded.",
+        "obligations": [_obligation_view(o, case, roles) for o in obligations],
+        "open_obligations": sum(1 for o in obligations if o["status"] == "open"),
+        "can_record_departure": case["status"] == OPEN and not departure and bool(roles & {MANAGEMENT, CARE_STAFF}),
+        "can_change_plan": case["status"] == OPEN and not departure and bool(roles & {MANAGEMENT, OWNER}),
+        "can_add_obligation": case["status"] != CANCELLED and MANAGEMENT in roles,
     }
 
 
@@ -323,16 +439,19 @@ async def _view(db, user, stay_id: str) -> Dict[str, Any]:
 
 
 async def create(db, user, *, horse_id: str, kind: str, request_id: str, expected_date: Optional[str] = None,
-                 planned_departure_date: Optional[str] = None) -> Dict[str, Any]:
+                 planned_departure_date: Optional[str] = None,
+                 departure: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Barn management opens an arrival for a horse that is at their barn or
     has a facility move open to it."""
     from core import horse_moves
+    if kind == DEPARTURE:
+        return await _create_departure(db, user, horse_id=horse_id, request_id=request_id, **(departure or {}))
     if kind != ARRIVAL:
-        raise HTTPException(422, "Only arrivals can be opened here.")
+        raise HTTPException(422, "Choose an arrival or a departure.")
     prior = await db[COLLECTION].find_one({"create_request_id": request_id, "created_by_user_id": user.get("id")},
-                                          {"_id": 0, "id": 1, "horse_id": 1})
+                                          {"_id": 0, "id": 1, "horse_id": 1, "kind": 1})
     if prior:
-        if prior["horse_id"] != horse_id:
+        if prior["horse_id"] != horse_id or prior.get("kind") != kind:
             raise HTTPException(409, {"code": "request_id_reused",
                                       "message": "That request id was already used for a different horse."})
         return await _view(db, user, prior["id"])
@@ -381,7 +500,9 @@ async def update_item(db, user, stay_id: str, key: str, *, request_id: str, rev:
     if not item or not roles & set(item["visible_to"]):
         raise HTTPException(404, "Checklist item not found")
     if case["status"] != OPEN:
-        raise HTTPException(409, f"This arrival is {case['status']}.")
+        raise HTTPException(409, f"This {case['kind']} is {case['status']}.")
+    if case["kind"] == DEPARTURE and case.get("departure") and item["stage"] == "last_week":
+        raise HTTPException(409, "Last-week work still open at departure is now follow-up. Update the follow-up instead.")
     today = await local_today(db, case["barn_id"])
     view = _item_view(item, case, roles, today)
     if not view["can_update"]:
@@ -413,9 +534,13 @@ async def update_item(db, user, stay_id: str, key: str, *, request_id: str, rev:
     update = {f"items.$.{k}": v for k, v in changes.items()}
     update.update({"items.$.rev": item["rev"] + 1, "items.$.updated_at": now,
                    "items.$.updated_by_user_id": user.get("id")})
+    # Ordered space steps also require their neighbours unchanged since read.
+    neighbours = [SPACE_ORDER.get(key)] + [k for k, v in SPACE_ORDER.items() if v == key]
+    guards = [{"items": {"$elemMatch": {"key": n, "rev": _item(case, n)["rev"]}}}
+              for n in neighbours if n and any(i["key"] == n for i in case["items"])]
     result = await db[COLLECTION].update_one(
-        {"id": stay_id, "status": OPEN, "items": {"$elemMatch": {"key": key, "rev": item["rev"]}},
-         "request_log.request_id": {"$ne": request_id}},
+        {"$and": [{"id": stay_id, "status": OPEN, "items": {"$elemMatch": {"key": key, "rev": item["rev"]}},
+                   "request_log.request_id": {"$ne": request_id}}, *guards]},
         {"$set": update, "$inc": {"version": 1},
          "$push": {"items.$.history": {"$each": [previous], "$slice": -ITEM_HISTORY},
                    "request_log": _log(request_id, f"item:{key}", user)}})
@@ -433,9 +558,9 @@ def _parse_instant(value: Any) -> datetime:
     if instant.tzinfo is None:
         raise HTTPException(422, "actual_at must include a time zone.")
     if instant > _now() + timedelta(minutes=5):
-        raise HTTPException(422, "An arrival cannot be recorded in the future.")
+        raise HTTPException(422, "That time is in the future.")
     if instant < _now() - timedelta(days=EARLIEST_ARRIVAL_DAYS):
-        raise HTTPException(422, "That arrival time is too far in the past.")
+        raise HTTPException(422, "That time is too far in the past.")
     return instant.astimezone(timezone.utc)
 
 
@@ -496,34 +621,232 @@ async def record_arrival(db, user, stay_id: str, *, request_id: str, version: in
 
 async def finish(db, user, stay_id: str, *, request_id: str, version: int, outcome: str,
                  reason: Optional[str] = None) -> Dict[str, Any]:
-    """Management closes an arrival after the horse came, or cancels one that
-    did not happen. Items still open stay open and are listed, not completed."""
+    """Management closes a case after the arrival or departure happened, or
+    cancels one that did not. Items and follow-up still open stay open and
+    are listed, not completed; follow-up stays workable after closing."""
     case, horse, roles = await load(db, user, stay_id)
     if _logged(case, request_id, outcome, user):
         return await _view(db, user, stay_id)
+    noun = case["kind"]  # "arrival" or "departure", which is also the event's field
     if MANAGEMENT not in roles:
-        raise HTTPException(403, "Only barn management can close an arrival.")
+        raise HTTPException(403, f"Only barn management can close a {noun}.")
     if case["status"] != OPEN:
-        raise HTTPException(409, f"This arrival is already {case['status']}.")
-    if outcome == "closed" and not case.get("arrival"):
-        raise HTTPException(409, "Record the arrival before closing it, or cancel it.")
+        raise HTTPException(409, f"This {noun} is already {case['status']}.")
+    if outcome == "closed" and not case.get(noun):
+        raise HTTPException(409, f"Record the {noun} before closing it, or cancel it.")
     if outcome == "cancelled":
-        if case.get("arrival"):
-            raise HTTPException(409, "An arrival that happened is closed, not cancelled.")
+        if case.get(noun):
+            raise HTTPException(409, f"A {noun} that happened is closed, not cancelled.")
         if not (reason or "").strip():
             raise HTTPException(422, "Give a reason.")
     elif outcome != "closed":
         raise HTTPException(422, "Choose closed or cancelled.")
     if version != case["version"]:
-        raise _changed("stay_changed", "This arrival changed since you opened it. Review it again.")
+        raise _changed("stay_changed", f"This {noun} changed since you opened it. Review it again.")
     status = CLOSED if outcome == "closed" else CANCELLED
     result = await db[COLLECTION].update_one(
         {"id": stay_id, "version": version, "status": OPEN, "request_log.request_id": {"$ne": request_id}},
         {"$set": {"status": status, "closed_at": _iso(), "closed_by_user_id": user.get("id"),
                   "close_reason": (reason or "").strip()[:500] or None, "version": version + 1,
-                  "left_open": [i["key"] for i in case["items"] if i["status"] in ("open", "needs_info")]},
+                  "left_open": [i["key"] for i in case["items"] if i["status"] in ("open", "needs_info")]
+                  + [o["id"] for o in case.get("obligations") or [] if o["status"] == "open"]},
          "$push": {"request_log": _log(request_id, outcome, user)}})
     if result.matched_count != 1:
         return await _refused(db, user, stay_id, request_id, outcome, _changed(
-            "stay_changed", "This arrival changed since you opened it. Review it again."))
+            "stay_changed", f"This {noun} changed since you opened it. Review it again."))
+    return await _view(db, user, stay_id)
+
+
+# ---- departures (FF-12 R005 to R007) -------------------------------------------
+
+def _plan_fields(departure_type, planned_date, destination, notice_reference) -> Dict[str, Any]:
+    if departure_type not in DEPARTURE_TYPES:
+        raise HTTPException(422, "Choose a physical departure, a temporary absence or a service ending.")
+    planned = _date_of(planned_date, "planned_date")
+    if not planned:
+        raise HTTPException(422, "Give the planned date. It can be changed later.")
+    return {"departure_type": departure_type, "planned_date": planned,
+            "destination": (destination or "").strip()[:200] or None,
+            # A reference to notice or terms that already exist; nothing new is created.
+            "notice_reference": (notice_reference or "").strip()[:300] or None}
+
+
+async def _create_departure(db, user, *, horse_id: str, request_id: str, departure_type: Optional[str] = None,
+                            planned_date: Optional[str] = None, destination: Optional[str] = None,
+                            notice_reference: Optional[str] = None, transfer_id: Optional[str] = None
+                            ) -> Dict[str, Any]:
+    """Barn management, or the owner, plans a departure from the barn the horse
+    is at. Planning changes nothing about the horse or its care."""
+    from core import horse_moves
+    prior = await db[COLLECTION].find_one({"create_request_id": request_id, "created_by_user_id": user.get("id")},
+                                          {"_id": 0, "id": 1, "horse_id": 1, "kind": 1})
+    if prior:
+        if prior["horse_id"] != horse_id or prior.get("kind") != DEPARTURE:
+            raise HTTPException(409, {"code": "request_id_reused",
+                                      "message": "That request id was already used for a different horse."})
+        return await _view(db, user, prior["id"])
+    horse = await _horse(db, horse_id)
+    barn_id = horse.get("barn_id")
+    roles = roles_for(user, horse, barn_id) if barn_id else set()
+    if not roles:
+        raise HTTPException(404, "Horse not found")
+    if not roles & {MANAGEMENT, OWNER}:
+        raise HTTPException(403, "Only barn management or the owner can plan a departure.")
+    plan = _plan_fields(departure_type, planned_date, destination, notice_reference)
+    if transfer_id and not await db.horse_transfer_requests.find_one({"id": transfer_id, "horse_id": horse_id},
+                                                                    {"_id": 0, "id": 1}):
+        raise HTTPException(422, "That transfer is not for this horse.")
+    leaving = await db[horse_moves.COLLECTION].find_one(
+        {"horse_id": horse_id, "kind": horse_moves.KIND_FACILITY, "source_barn_id": barn_id,
+         "status": {"$in": list(horse_moves.OPEN_STATUSES)}}, {"_id": 0, "id": 1})
+    now = _iso()
+    case = {
+        "id": f"hst_{uuid.uuid4().hex[:24]}", "kind": DEPARTURE, "horse_id": horse_id, "barn_id": barn_id,
+        "status": OPEN, "version": 1, "created_at": now, "created_by_user_id": user.get("id"),
+        "create_request_id": request_id, **plan, "transfer_id": transfer_id, "move_id": (leaving or {}).get("id"),
+        "items": _departure_items(plan["departure_type"]), "departure": None, "obligations": [],
+        "request_log": [{"request_id": request_id, "op": "create", "by_user_id": user.get("id"), "at": now}],
+    }
+    await ensure_indexes(db)
+    try:
+        await db[COLLECTION].insert_one(dict(case))
+    except DuplicateKeyError:
+        raise HTTPException(409, "This horse already has an open departure from this barn.") from None
+    return await _view(db, user, case["id"])
+
+
+async def change_plan(db, user, stay_id: str, *, request_id: str, version: int, planned_date: Optional[str] = None,
+                      departure_type: Optional[str] = None, destination: Optional[str] = None,
+                      notice_reference: Optional[str] = None) -> Dict[str, Any]:
+    """The last week is a plan, not a waiting period: its date moves freely.
+    The kind of ending changes only before any item has been worked on."""
+    case, horse, roles = await load(db, user, stay_id)
+    if _logged(case, request_id, "plan", user):
+        return await _view(db, user, stay_id)
+    if case["kind"] != DEPARTURE or case["status"] != OPEN or case.get("departure"):
+        raise HTTPException(409, "This departure can no longer be re-planned.")
+    if not roles & {MANAGEMENT, OWNER}:
+        raise HTTPException(403, "Only barn management or the owner can change the plan.")
+    if version != case["version"]:
+        raise _changed("stay_changed", "This departure changed since you opened it. Review it again.")
+    plan = _plan_fields(departure_type or case["departure_type"], planned_date or case["planned_date"],
+                        destination if destination is not None else case.get("destination"),
+                        notice_reference if notice_reference is not None else case.get("notice_reference"))
+    update: Dict[str, Any] = dict(plan)
+    if plan["departure_type"] != case["departure_type"]:
+        if any(i["rev"] for i in case["items"]):
+            raise HTTPException(409, "Work has started on this checklist; plan a new departure instead.")
+        update["items"] = _departure_items(plan["departure_type"])
+    result = await db[COLLECTION].update_one(
+        {"id": stay_id, "version": version, "status": OPEN, "departure": None,
+         "request_log.request_id": {"$ne": request_id}},
+        {"$set": {**update, "version": version + 1}, "$push": {"request_log": _log(request_id, "plan", user)}})
+    if result.matched_count != 1:
+        return await _refused(db, user, stay_id, request_id, "plan", _changed(
+            "stay_changed", "This departure changed since you opened it. Review it again."))
+    return await _view(db, user, stay_id)
+
+
+async def record_departure(db, user, stay_id: str, *, request_id: str, actual_at: str, location: Optional[str] = None,
+                           departed_with: Optional[str] = None, belongings_sent: Optional[str] = None,
+                           records_handed: Optional[str] = None) -> Dict[str, Any]:
+    """What actually happened on the day: the horse left (or the service
+    ended). Care at this barn continued until now; nothing else is changed.
+    Last-week items still open become follow-up obligations."""
+    case, horse, roles = await load(db, user, stay_id)
+    if _logged(case, request_id, "departure", user):
+        return await _view(db, user, stay_id)
+    if case["kind"] != DEPARTURE or case["status"] != OPEN or case.get("departure"):
+        raise HTTPException(409, "The departure cannot be recorded here.")
+    if not roles & {MANAGEMENT, CARE_STAFF}:
+        raise HTTPException(403, "Only barn management or care staff record a departure.")
+    if records_handed not in (None, "yes", "partly", "no"):
+        raise HTTPException(422, "Records handed over must be yes, partly or no.")
+    instant = _parse_instant(actual_at)
+    local_date = instant.astimezone(await barn_clock.barn_zone(db, case["barn_id"])).date()
+    open_items = [i for i in case["items"] if i["stage"] == "last_week" and i["status"] in ("open", "needs_info")]
+    obligations = [_obligation(CARRIED_TO_OBLIGATION[i["key"]], f"Still open at departure: {i['title']}",
+                               i["responsible_role"], source_item=i["key"], by_user_id=user.get("id"))
+                   for i in open_items if i["key"] in CARRIED_TO_OBLIGATION]
+    departure = {
+        "actual_at": instant.isoformat(), "local_date": local_date.isoformat(),
+        "location": (location or "").strip()[:200] or None, "departed_with": (departed_with or "").strip()[:200] or None,
+        "belongings_sent": (belongings_sent or "").strip()[:2000] or None, "records_handed": records_handed,
+        "open_at_departure": [i["key"] for i in open_items],
+        "recorded_by_user_id": user.get("id"), "recorded_by_name": _name(user), "recorded_at": _iso(),
+    }
+    # Follow-up is built from the items as read, so any change since then
+    # (every item write bumps the version) refuses this write.
+    result = await db[COLLECTION].update_one(
+        {"id": stay_id, "version": case["version"], "status": OPEN, "departure": None,
+         "request_log.request_id": {"$ne": request_id}},
+        {"$set": {"departure": departure}, "$push": {"obligations": {"$each": obligations},
+                                                     "request_log": _log(request_id, "departure", user)},
+         "$inc": {"version": 1}})
+    if result.matched_count != 1:
+        return await _refused(db, user, stay_id, request_id, "departure", _changed(
+            "stay_changed", "The checklist changed while you were recording. Review it and record again."))
+    return await _view(db, user, stay_id)
+
+
+async def add_obligation(db, user, stay_id: str, *, request_id: str, kind: str, description: str,
+                         responsible_role: str) -> Dict[str, Any]:
+    case, horse, roles = await load(db, user, stay_id)
+    if _logged(case, request_id, "obligation:add", user):
+        return await _view(db, user, stay_id)
+    if case["kind"] != DEPARTURE or case["status"] == CANCELLED or MANAGEMENT not in roles:
+        raise HTTPException(403, "Only barn management adds follow-up to a departure.")
+    if kind not in OBLIGATION_KINDS or responsible_role not in ROLES or responsible_role not in OBLIGATION_KINDS[kind]:
+        raise HTTPException(422, "Choose a follow-up kind and a responsible role that can see it.")
+    if not (description or "").strip():
+        raise HTTPException(422, "Describe what is outstanding.")
+    ob = _obligation(kind, description.strip(), responsible_role, by_user_id=user.get("id"))
+    result = await db[COLLECTION].update_one(
+        {"id": stay_id, "status": {"$ne": CANCELLED}, f"obligations.{MAX_OBLIGATIONS - 1}": {"$exists": False},
+         "request_log.request_id": {"$ne": request_id}},
+        {"$push": {"obligations": ob, "request_log": _log(request_id, "obligation:add", user)}, "$inc": {"version": 1}})
+    if result.matched_count != 1:
+        return await _refused(db, user, stay_id, request_id, "obligation:add", HTTPException(
+            409, "This departure was cancelled or has too much open follow-up to add more."))
+    return await _view(db, user, stay_id)
+
+
+async def update_obligation(db, user, stay_id: str, obligation_id: str, *, request_id: str, rev: int, status: str,
+                            disposition: Optional[str] = None, reason: Optional[str] = None) -> Dict[str, Any]:
+    """Follow-up keeps its responsible role and status until it is settled,
+    even after the checklist is closed. Resolving financial follow-up records
+    what happened; it does not settle or refund anything."""
+    case, horse, roles = await load(db, user, stay_id)
+    op = f"obligation:{obligation_id}"
+    if _logged(case, request_id, op, user):
+        return await _view(db, user, stay_id)
+    ob = next((o for o in case.get("obligations") or [] if o["id"] == obligation_id), None)
+    if not ob or not roles & set(ob["visible_to"]):
+        raise HTTPException(404, "Follow-up not found")
+    view = _obligation_view(ob, case, roles)
+    if not view["can_update"]:
+        raise HTTPException(403, "This follow-up is not yours to update.")
+    if rev != ob["rev"]:
+        raise _changed("obligation_changed", "Someone changed this follow-up. Review it.", view)
+    if status not in view["allowed_statuses"]:
+        raise HTTPException(422, "That status is not available for this follow-up.")
+    if status == "resolved" and not (disposition or "").strip():
+        raise HTTPException(422, "Say how it was settled (for example: records sent to the new barn).")
+    if status == "waived" and not (reason or "").strip():
+        raise HTTPException(422, "Give the reason it is no longer needed.")
+    previous = {k: ob.get(k) for k in ("status", "disposition", "reason", "updated_at", "updated_by_user_id")}
+    result = await db[COLLECTION].update_one(
+        {"id": stay_id, "obligations": {"$elemMatch": {"id": obligation_id, "rev": rev}},
+         "request_log.request_id": {"$ne": request_id}},
+        {"$set": {"obligations.$.status": status,
+                  "obligations.$.disposition": (disposition or "").strip()[:1000] or None,
+                  "obligations.$.reason": (reason or "").strip()[:500] or None,
+                  "obligations.$.rev": rev + 1, "obligations.$.updated_at": _iso(),
+                  "obligations.$.updated_by_user_id": user.get("id")},
+         "$push": {"obligations.$.history": {"$each": [previous], "$slice": -ITEM_HISTORY},
+                   "request_log": _log(request_id, op, user)},
+         "$inc": {"version": 1}})
+    if result.matched_count != 1:
+        return await _refused(db, user, stay_id, request_id, op, _changed(
+            "obligation_changed", "Someone changed this follow-up. Review it."))
     return await _view(db, user, stay_id)
