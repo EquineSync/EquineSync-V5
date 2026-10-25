@@ -20,13 +20,14 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
 
 from core import barn_scope
+from core.horse_scope import horse_read_filter
 from core.leasee_grants import is_owner_of
 
 COLLECTION = "horse_life_facts"
@@ -76,9 +77,21 @@ def may_record(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
         barn_scope.is_barn_management(user) and user.get("barn_id") == horse.get("barn_id"))
 
 
+def bounds(asserted: str):
+    """The earliest and latest day a year, month or day can mean (ISO strings)."""
+    parts = [int(p) for p in asserted.split("-")]
+    if len(parts) == 3:
+        day = date(*parts).isoformat()
+        return day, day
+    if len(parts) == 2:
+        nxt = date(parts[0] + (parts[1] == 12), parts[1] % 12 + 1, 1)
+        return date(parts[0], parts[1], 1).isoformat(), (nxt - timedelta(days=1)).isoformat()
+    return date(parts[0], 1, 1).isoformat(), date(parts[0], 12, 31).isoformat()
+
+
 def _sort_key(fact: Dict[str, Any]):
     # A partial date sorts at its earliest day; ties go to the later record.
-    return (fact["asserted_date"].ljust(10, "0"), fact["recorded_at"])
+    return (bounds(fact["asserted_date"])[0], fact["recorded_at"])
 
 
 def effective(facts: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -96,7 +109,8 @@ def may_read(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
 
 
 async def _horse_for(db, user, horse_id: str) -> Dict[str, Any]:
-    horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
+    # horse_read_filter keeps people removed from the horse (FD-27) out.
+    horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0})
     if not horse or not may_read(user, horse):
         raise HTTPException(404, "Horse not found")
     return horse
@@ -113,29 +127,35 @@ async def _facts(db, horse_id: str, session=None) -> List[Dict[str, Any]]:
 
 
 def _check(event: str, asserted: str, current: List[Dict[str, Any]]) -> None:
-    """A new fact must fit the facts already standing."""
+    """A new fact must fit the facts already standing. Partial dates are
+    ranges: a fact is refused only where the ranges certainly conflict."""
     if event not in EVENTS:
         raise HTTPException(422, "Choose birth, retirement, return to work, disappearance, found or death.")
+    first, last = bounds(asserted)
     births = [f for f in current if f["event"] == "birth"]
+    deaths = [f for f in current if f["event"] == "death"]
+    others = [f for f in current if f["event"] not in ("birth", "death")]
     if event == "birth" and births:
         raise HTTPException(409, "A birth is already recorded. Correct it instead.")
-    key = asserted.ljust(10, "0")
-    if event != "birth" and births and key < births[0]["asserted_date"].ljust(10, "0"):
-        raise HTTPException(422, "A life event cannot be dated before the recorded birth.")
-    if event == "birth" and any(f["asserted_date"].ljust(10, "0") < key for f in current):
-        raise HTTPException(422, "A birth cannot be dated after other recorded life events.")
-    deaths = [f for f in current if f["event"] == "death"]
-    if deaths and event != "death" and key >= deaths[0]["asserted_date"].ljust(10, "0"):
-        raise HTTPException(409, "The horse is recorded as dead by then. Correct the death record if it is wrong.")
     if event == "death" and deaths:
         raise HTTPException(409, "A death is already recorded. Correct it instead.")
+    if event != "birth" and births and last < bounds(births[0]["asserted_date"])[0]:
+        raise HTTPException(422, "A life event cannot be dated before the recorded birth.")
+    if event == "birth" and any(bounds(f["asserted_date"])[1] < first for f in current):
+        raise HTTPException(422, "A birth cannot be dated after other recorded life events.")
+    if deaths and event not in ("birth", "death") and first > bounds(deaths[0]["asserted_date"])[1]:
+        raise HTTPException(409, "The horse is recorded as dead by then. Correct the death record if it is wrong.")
+    if event == "death" and any(bounds(f["asserted_date"])[0] > last for f in others):
+        raise HTTPException(409, "Other life events are recorded after that date. Correct them first.")
 
 
 async def _sync_horse(db, horse_id: str, session=None) -> Dict[str, Any]:
     state = effective(await _facts(db, horse_id, session))
+    # The counter makes every fact write touch the horse, so two concurrent
+    # writes always conflict and one re-checks against the other.
     await db.horses.update_one({"id": horse_id}, {"$set": {"life_status": state["life_status"],
-                                                           "life_status_fact_id": state["basis_fact_id"]}},
-                               session=session)
+                                                           "life_status_fact_id": state["basis_fact_id"]},
+                                                  "$inc": {"life_rev": 1}}, session=session)
     return state
 
 
@@ -227,7 +247,12 @@ async def correct(db, user, horse_id: str, fact_id: str, *, request_id: str, rea
         _check(fact["event"], fact["asserted_date"], current)
         await db[COLLECTION].insert_one(dict(fact), session=session)
         await _sync_horse(db, horse_id, session)
-    await _in_transaction(db, apply)
+    try:
+        await _in_transaction(db, apply)
+    except (DuplicateKeyError, HTTPException):
+        if await _replayed(db, user, request_id, "correct", horse_id):  # this same correction already landed
+            return await view(db, user, horse_id)
+        raise
     return await view(db, user, horse_id)
 
 

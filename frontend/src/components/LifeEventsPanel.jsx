@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { api, fmtDate } from "../lib/api";
 
 // FF-06-R006: birth, retirement, disappearance, return and death as recorded
@@ -16,7 +16,9 @@ const button = "min-h-11 text-[11px] tracking-[0.18em] uppercase border border-e
 const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 const errorText = (e, fallback) => {
   const detail = e?.response?.data?.detail;
-  return typeof detail === "string" ? detail : detail?.message || fallback;
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) return detail.map((d) => d?.msg).filter(Boolean).join(" ") || fallback;
+  return detail?.message || fallback;
 };
 const wellFormed = (data) => Boolean(data && Array.isArray(data.facts) && data.effective && Array.isArray(data.events));
 const EMPTY = { event: "retirement", source: "reported", asserted_date: "", source_detail: "", note: "", reason: "" };
@@ -29,8 +31,17 @@ export default function LifeEventsPanel({ horseId }) {
   const [error, setError] = useState(null);
   const [working, setWorking] = useState(false);
 
+  const current = useRef(horseId);
+  current.current = horseId;
+
   useEffect(() => {
     let live = true;
+    // A different horse starts clean: nothing typed for one goes to another.
+    setState(null);
+    setForm(EMPTY);
+    setCorrecting(null);
+    setAttempt(null);
+    setError(null);
     Promise.resolve()
       .then(() => api.get(`/horses/${horseId}/life-facts`))
       .then((response) => { if (live) setState(wellFormed(response?.data) ? response.data : null); })
@@ -46,6 +57,8 @@ export default function LifeEventsPanel({ horseId }) {
   };
 
   const submit = async () => {
+    if (working) return;
+    const forHorse = horseId;
     const id = attempt || newId();
     setAttempt(id);
     setWorking(true);
@@ -54,16 +67,17 @@ export default function LifeEventsPanel({ horseId }) {
       const response = correcting
         ? await api.post(`/horses/${horseId}/life-facts/${correcting}/correct`, {
           request_id: id, reason: form.reason, event: form.event, source: form.source,
-          asserted_date: form.asserted_date, source_detail: form.source_detail, note: form.note || null })
+          asserted_date: form.asserted_date, source_detail: form.source_detail, note: form.note })
         : await api.post(`/horses/${horseId}/life-facts`, {
           request_id: id, event: form.event, source: form.source, asserted_date: form.asserted_date,
           source_detail: form.source_detail, note: form.note || null });
+      if (current.current !== forHorse) return; // the page moved to another horse meanwhile
       if (wellFormed(response?.data)) setState(response.data);
       setForm(EMPTY);
       setCorrecting(null);
       setAttempt(null);
     } catch (e) {
-      setError(errorText(e, "Not saved. Your entry is kept; try again."));
+      if (current.current === forHorse) setError(errorText(e, "Not saved. Your entry is kept; try again."));
     } finally {
       setWorking(false);
     }

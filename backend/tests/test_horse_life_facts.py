@@ -195,3 +195,76 @@ def test_two_corrections_at_once_make_one_successor(monkeypatch):
         assert sum(not isinstance(r, BaseException) for r in results) == 1, results
         assert await db.horse_life_facts.count_documents({"supersedes": fact_id}) == 1
     _run(check, monkeypatch)
+
+
+def test_partial_dates_are_ranges(monkeypatch):
+    async def check(as_user, db):
+        url = "/api/horses/h-1/life-facts"
+        assert (await as_user("olive").post(url, json=_fact("fact-0001", "birth", "1995"))).status_code == 200
+        # Same year as a year-only birth is not "before" it.
+        assert (await as_user("olive").post(url, json=_fact("fact-0002", "retirement", "1995-06-01"))).status_code == 200
+        later = await as_user("olive").post(url, json=_fact("fact-0003", "return_to_work", "1995-09"))
+        assert later.json()["effective"]["life_status"] == "alive"
+        year_only = await as_user("olive").post(url, json=_fact("fact-0004", "disappearance", "1996"))
+        assert year_only.json()["effective"]["life_status"] == "missing"
+    _run(check, monkeypatch)
+
+
+def test_a_death_cannot_be_dated_before_standing_events(monkeypatch):
+    async def check(as_user, db):
+        url = "/api/horses/h-1/life-facts"
+        assert (await as_user("olive").post(url, json=_fact("fact-0001", "retirement", "2024"))).status_code == 200
+        early = await as_user("olive").post(url, json=_fact("fact-0002", "death", "2020"))
+        assert early.status_code == 409 and "after that date" in early.text
+        same_year = await as_user("olive").post(url, json=_fact("fact-0003", "death", "2024-12"))
+        assert same_year.status_code == 200 and same_year.json()["effective"]["life_status"] == "deceased"
+    _run(check, monkeypatch)
+
+
+def test_a_removed_custodian_cannot_read_or_record(monkeypatch):
+    async def check(as_user, db):
+        await db.horses.update_one({"id": "h-1"}, {"$set": {"removed_custodian_user_ids": ["mgr"]}})
+        assert (await as_user("mgr").get("/api/horses/h-1/life-facts")).status_code == 404
+        assert (await as_user("mgr").post("/api/horses/h-1/life-facts", json=_fact("fact-0001", "death", "2026"))
+                ).status_code == 404
+        assert (await as_user("mgr").get("/api/horses/h-1/identity-capabilities")).status_code == 404
+    _run(check, monkeypatch)
+
+
+def test_concurrent_births_conflict_even_when_status_does_not_change(monkeypatch):
+    async def check(as_user, db):
+        owner, manager = dict(USERS["olive"]), dict(USERS["mgr"])
+        await life.record(db, owner, "h-1", request_id="fact-0001", event="retirement", source="reported",
+                          asserted_date="2024", source_detail="Owner")
+        original = life._facts
+
+        async def slow(db_, horse_id, session=None):  # both transactions read before either writes
+            rows = await original(db_, horse_id, session)
+            if session is not None:
+                await asyncio.sleep(0.3)
+            return rows
+        monkeypatch.setattr(life, "_facts", slow)
+        results = await asyncio.gather(
+            life.record(db, owner, "h-1", request_id="birth-0001", event="birth", source="reported",
+                        asserted_date="1995", source_detail="Registry"),
+            life.record(db, manager, "h-1", request_id="birth-0002", event="birth", source="reported",
+                        asserted_date="1996", source_detail="Old file"),
+            return_exceptions=True)
+        assert sum(not isinstance(r, BaseException) for r in results) == 1, results
+        assert await db.horse_life_facts.count_documents({"event": "birth"}) == 1
+    _run(check, monkeypatch)
+
+
+def test_a_repeated_correction_replays_and_a_note_can_be_cleared(monkeypatch):
+    async def check(as_user, db):
+        owner = dict(USERS["olive"])
+        state = await life.record(db, owner, "h-1", request_id="fact-0001", event="retirement", source="reported",
+                                  asserted_date="2024", source_detail="Owner", note="Lame")
+        fact_id = state["facts"][0]["id"]
+        results = await asyncio.gather(*[life.correct(db, owner, "h-1", fact_id, request_id="corr-0001",
+                                                      reason="No note", note="") for _ in range(2)],
+                                       return_exceptions=True)
+        assert not [r for r in results if isinstance(r, BaseException)], results
+        successor = [f for f in results[0]["facts"] if f["supersedes"] == fact_id]
+        assert len(successor) == 1 and successor[0]["note"] is None
+    _run(check, monkeypatch)

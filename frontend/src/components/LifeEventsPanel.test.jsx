@@ -58,3 +58,17 @@ test("a correction needs a reason and keeps the original visible", async () => {
   expect(screen.getByTestId("life-fact-hlf_1")).toHaveTextContent("Corrected by a later record");
   expect(screen.queryByTestId("life-fact-correct-hlf_1")).not.toBeInTheDocument();
 });
+
+test("another horse starts with a clean form and validation messages are readable", async () => {
+  api.get.mockResolvedValue({ data: state() });
+  api.post.mockRejectedValueOnce({ response: { status: 422, data: { detail: [{ msg: "Value error, too long" }] } } });
+  const { rerender } = render(<LifeEventsPanel horseId="h-1" />);
+  fireEvent.change(await screen.findByTestId("life-event-date"), { target: { value: "2024" } });
+  fireEvent.change(screen.getByTestId("life-event-source"), { target: { value: "Owner" } });
+  fireEvent.click(screen.getByTestId("life-event-save"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Value error, too long");
+  rerender(<LifeEventsPanel horseId="h-2" />);
+  await waitFor(() => expect(api.get).toHaveBeenLastCalledWith("/horses/h-2/life-facts"));
+  expect(await screen.findByTestId("life-event-date")).toHaveValue("");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});

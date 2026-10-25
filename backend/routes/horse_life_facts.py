@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from core import audit, hlc_features
 from core import horse_life_facts as life
+from core.horse_scope import horse_read_filter
 from core.leasee_grants import is_owner_of
 from core.permissions import has_capability
 
@@ -44,6 +45,7 @@ def _row(action: str, route: Optional[str], who: str, available: bool, yours: bo
 
 
 def capability_table(user: Dict[str, Any], horse: Dict[str, Any]) -> list:
+    # Each row uses the same test as the route it describes.
     manage = has_capability(user, "barn:manage") and user.get("barn_id") == horse.get("barn_id")
     owner = is_owner_of(user, horse)
     staged = hlc_features.enabled(hlc_features.STAGED_TRANSFERS)
@@ -56,7 +58,7 @@ def capability_table(user: Dict[str, Any], horse: Dict[str, Any]) -> list:
         _row("ownership_recorded_by_management", "POST /horses/{id}/transfer (completed)", "barn management",
              not staged, manage,
              "Ownership changes only when the new owner accepts a transfer started by the current owner."),
-        _row("life_events", "POST /horses/{id}/life-facts", "owner or barn management", facts, owner or manage,
+        _row("life_events", "POST /horses/{id}/life-facts", "owner or barn management", facts, life.may_record(user, horse),
              "Recording birth, retirement, disappearance, return and death is not switched on in this environment."),
     ]
     rows += [_row(item["action"], None, "nobody yet", False, False, item["reason"]) for item in life.UNAVAILABLE]
@@ -78,7 +80,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/horses/{horse_id}/identity-capabilities")
     async def identity_capabilities(horse_id: str, user=Depends(get_current_user)):
-        horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
+        horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0})
         if not horse or not life.may_read(user, horse):
             raise HTTPException(404, "Horse not found")
         return {"horse_id": horse_id, "actions": capability_table(user, horse)}
