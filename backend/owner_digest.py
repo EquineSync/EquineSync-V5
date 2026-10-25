@@ -17,6 +17,7 @@ from datetime import datetime, timezone, timedelta
 from collections import defaultdict
 from typing import List, Dict, Optional
 
+from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from routes.owner import _friendly_title  # DRY: shared owner-facing title humanizer (added in 7D-2)
 
 logger = logging.getLogger(__name__)
@@ -444,7 +445,9 @@ async def run_daily_digest_pass(db, mailer) -> dict:
     received today's digest yet. Idempotent — safe to call multiple times.
     """
     today_str = _now().date().isoformat()
-    owners = await db.users.find({"role": "horse_owner"}, {"_id": 0, "id": 1}).to_list(500)
+    # FF-04-R009: a recurring send goes only to current principals.
+    owners = [o for o in await db.users.find({"role": "horse_owner"}, PRINCIPAL_STATUS_PROJECTION).to_list(500)
+              if principal_is_current(o)]
     sent = 0
     skipped = 0
     for o in owners:
@@ -701,7 +704,9 @@ async def run_weekly_recap_pass(db, mailer, now: Optional[datetime] = None) -> d
     """
     now = now or _now()
     week_key = _iso_week_key(now)
-    owners = await db.users.find({"role": "horse_owner"}, {"_id": 0, "id": 1}).to_list(500)
+    # FF-04-R009: a recurring send goes only to current principals.
+    owners = [o for o in await db.users.find({"role": "horse_owner"}, PRINCIPAL_STATUS_PROJECTION).to_list(500)
+              if principal_is_current(o)]
     sent = 0
     skipped = 0
     for o in owners:
