@@ -64,6 +64,30 @@ async def admit(db,user,adapter,action,context,base,request_id):
             'message':'This action could not be matched to its saved request. Nothing was changed; check the record before trying again.'}) from error
     frozen={**{k:editor[k] for k in claims._EDITOR_FIELDS if k!='context'},'context':MappingProxyType(dict(editor['context']))}
     return key['_id'],MappingProxyType(frozen)
+_HEX=frozenset('0123456789abcdef')
+_ASSOCIATION_KEYS=(*claims._EDITOR_FIELDS,'claim_id','action_id','canonical_action','resource_type','resource_id','canonical_fingerprint','proof_key')
+def _hash64(v):return type(v) is str and len(v)==64 and set(v)<=_HEX
+def _text(v,maximum):return type(v) is str and 0<len(v)<=maximum and bool(v.strip())
+def _canonical_ok(c,mapped):
+    """R-487-D07-02: the candidate's own canonical fields, by schema (types,
+    bounds, hashes, nullability) and by their exact source relationships."""
+    return (_hash64(c.get('_id')) and _hash64(c.get('fingerprint')) and _hash64(c.get('proof_key'))
+            and _text(c.get('action_id'),256) and _text(c.get('action'),128) and _text(c.get('resource_type'),128)
+            and (c.get('resource_id') is None or _text(c.get('resource_id'),256))
+            and (c.get('action'),c.get('resource_type'))==mapped)
+def _association_ok(a,editor,c):
+    """R-487-D07-02: a present association, validated as the closed schema
+    (exact sixteen keys in order, each field typed and bounded) and against its
+    exact sources (the validated editor half of the stored receipt; the
+    candidate's already validated canonical fields)."""
+    if type(a) is not dict or tuple(a)!=_ASSOCIATION_KEYS:return False
+    if {k:a[k] for k in claims._EDITOR_FIELDS}!=editor or list(a['context'])!=list(editor['context']):return False
+    return (_hash64(a['claim_id']) and a['claim_id']==c['_id'] and _text(a['action_id'],256) and a['action_id']==c['action_id']
+            and _text(a['canonical_action'],128) and a['canonical_action']==c['action']
+            and _text(a['resource_type'],128) and a['resource_type']==c['resource_type']
+            and (a['resource_id'] is None or _text(a['resource_id'],256)) and a['resource_id']==c['resource_id']
+            and _hash64(a['canonical_fingerprint']) and a['canonical_fingerprint']==c['fingerprint']
+            and _hash64(a['proof_key']) and a['proof_key']==c['proof_key']==editor['receipt_id'])
 async def confirmed_not_applied(db_,user,receipt_row):
     """D07: read-only. None only when the authoritative lookup found no matching
     seal; any failure, ambiguity, unrecognised state, inconsistent identity,
@@ -83,12 +107,14 @@ async def confirmed_not_applied(db_,user,receipt_row):
         ok=(c.get('state') in claims.STATES and type(c.get('_id')) is str and len(c['_id'])==64
             and c['_id']==claims._digest({'actor':actor.get('id'),'action':c.get('action'),'type':c.get('resource_type'),'id':c.get('resource_id'),'key':c.get('proof_key')})
             and c.get('proof_key')==receipt_row['_id'] and type(c.get('action_id')) is str and 0<len(c['action_id'].strip())<=256
-            and (c.get('action'),c.get('resource_type'))==mapped and actor.get('id')==receipt_row['actor_id'])
+            and (c.get('action'),c.get('resource_type'))==mapped and actor.get('id')==receipt_row['actor_id']
+            and _canonical_ok(c,mapped))
     except Exception as error:raise CommandEvidenceUnavailable('claim unreadable') from error
     if not ok:raise CommandEvidenceUnavailable('claim identity')
     if 'association' in c:
         expected=claims.association(editor,c)
-        if c['association']!=expected or list(c['association'])!=list(expected):raise CommandEvidenceUnavailable('association')
+        if (not _association_ok(c['association'],editor,c) or c['association']!=expected
+                or list(c['association'])!=list(expected)):raise CommandEvidenceUnavailable('association')
     if c['state']!=claims.SEALED:return None
     if ('association' not in c or c.get('reason')!=claims.NOT_APPLIED_REASON or c.get('effect_started_at') is not None
             or c.get('lease') is not None or c.get('lease_until') is not None
@@ -182,9 +208,12 @@ def install(router,db,get_current_user):
                 # malformed or mismatched proof raises (held), never absence.
                 try:_,_,row=await recovery.target(db,context)
                 except Exception as error:raise CommandEvidenceUnavailable('target unavailable') from error
-                proofs=row.get('_editor_command_proofs')
-                if proofs is None or (isinstance(proofs,dict) and receipt['_id'] not in proofs):return None
+                # R-487-D07-03: an absent container is no proof; a present one that is
+                # not a mapping (an explicit null included) is malformed evidence.
+                if '_editor_command_proofs' not in row:return None
+                proofs=row['_editor_command_proofs']
                 if not isinstance(proofs,dict):raise CommandEvidenceUnavailable('proofs malformed')
+                if receipt['_id'] not in proofs:return None
                 proof=proofs[receipt['_id']]
                 if (not isinstance(proof,dict) or proof.get('id')!=context['subject_id'] or proof.get('ok') is not True
                         or ('audit_action_id' in proof and (type(proof['audit_action_id']) is not str or not proof['audit_action_id'].strip()))):

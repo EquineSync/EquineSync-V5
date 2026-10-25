@@ -562,10 +562,17 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
         except Exception as exc:
             logger.exception("admin action claim insert failed")
             raise _store_unavailable(key) from exc
+    bound = alias_binding.get()
     if not fresh:
         if claim.get("fingerprint") != fingerprint:
             raise _mismatch(key)
-        bound = alias_binding.get()
+        if bound is None and "association" in claim:
+            # R-487-D07-01: a claim created by an editor alias (any association,
+            # even a malformed or null one) belongs to the alias protocol. A request
+            # without an admitted alias binding never takes, releases, settles or
+            # seals it: held before any audit row or effect.
+            raise _unresolved(claim, key, "This key names an editor action. Confirm it through its "
+                                          "editor receipt; nothing was applied by this request.")
         if bound is not None and claim.get("association") != association(bound, claim):
             # An alias claim's association is fixed at creation; anything else is held.
             raise _unresolved(claim, key)
@@ -641,7 +648,8 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
             result = await complete(attempt)
     except Exception as exc:
         started = attempt.handle is not None and attempt.handle.external_started_at
-        if (not started and attempt.handle is None and not prior_started and claim.get("association") is not None
+        if (not started and attempt.handle is None and not prior_started and bound is not None
+                and claim.get("association") is not None and claim["association"] == association(bound, claim)
                 and isinstance(exc, audit.AuditUnavailable) and getattr(exc, "before_effect", False)):
             # R-487-D07: an alias's intent was refused before any effect. Seal under
             # this lease BEFORE any release; only a confirmed seal yields a witness.
@@ -664,7 +672,9 @@ async def _seal(store, claim: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
     Requires the exact non-null lease, ``running``, no effect marker and the
     stored association unchanged; writes only the terminal state, the refusal
-    reason and the seal time, and clears the lease and its expiry. Whatever the
+    reason, the seal time, the cleared lease and its expiry, and ``updated_at``.
+    Only a request carrying the current admitted alias binding reaches it
+    (R-487-D07-01). Whatever the
     write returns or raises, the exact claim is read back; the sealed row is
     returned only when every terminal field and the unchanged association are
     confirmed, else None (held)."""

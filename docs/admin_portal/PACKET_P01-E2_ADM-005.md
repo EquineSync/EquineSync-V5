@@ -28,8 +28,12 @@ Status: BUILT 23 Oct 2026 on claude/admin-portal-p01e2 from main e19b538
   contract amendment accepted as a shared-interface proposal, and the canonical
   ACK approved after two corrections (D07-ACK-01, D07-ACK-02). Care's default-off
   shared change merged to main as 098fe330 (#492); main is merged into this
-  branch and D07 is implemented to that contract (see "D07 integration
-  dispositions"); awaiting Codex review of the integrated head; auto-merge off. Not Founder acceptance, not ADM-005 completion, not APG-01
+  branch and D07 is implemented to that contract as eb46a4a (see "D07
+  integration dispositions"). Codex reviewed eb46a4a on 24 Oct: REWORK
+  (R-487-D07-01 direct/alias collision, R-487-D07-02 association schema before
+  "no seal", R-487-D07-03 null proof container), repaired on the same branch
+  (see "D07 integration rework dispositions"); awaiting Codex review of the
+  repaired head; auto-merge off. Not Founder acceptance, not ADM-005 completion, not APG-01
   closure. Packet row: APG-00_FIXTURES.md §3 (P01-E2, medium / high).
 
 Problem: P01-E (merged d77dac9, accepted D-22) left 77 privileged routes named
@@ -153,12 +157,17 @@ Design:
       fresh alias claim records the closed sixteen-field association (the
       receipt's editor half, frozen from the stored row, and the claim's
       canonical half) once, at creation; a later attempt with a different
-      association is held (409 admin_action_unresolved). Seal: when the intent
-      is refused before any effect, the runner seals the claim under its own
-      lease BEFORE any release: the compare-and-set requires the exact lease,
+      association is held (409 admin_action_unresolved). Protocol fence
+      (R-487-D07-01): an existing claim carrying any association (malformed or
+      null included) belongs to the alias protocol; a request without an
+      admitted alias binding is held (409 admin_action_unresolved) before any
+      takeover, audit row or effect. Seal: when the intent
+      is refused before any effect on a request carrying the current admitted
+      binding (whose association equals the claim's), the runner seals the
+      claim under its own lease BEFORE any release: the compare-and-set requires the exact lease,
       state running, no effect marker and the unchanged association, and writes
-      only state sealed_no_effect, reason intent_refused, sealed_at and the
-      cleared lease and expiry. The claim is read back whatever the write
+      only state sealed_no_effect, reason intent_refused, sealed_at, the
+      cleared lease and expiry, and updated_at. The claim is read back whatever the write
       returned or raised; only a confirmed seal yields the witness (the
       association, the fixed schema admin_action_not_applied/v1 and the exact
       persisted reason and sealed_at), raised as Care's CommandNotApplied; an
@@ -167,9 +176,15 @@ Design:
       admin_action_not_applied). Observer (D07-ACK-01): confirmed_not_applied
       reads at most two claims by proof key and validates the single candidate
       (recognised state, self-consistent id, proof key, action id, alias
-      mapping, actor, and any present association exactly, key order included)
-      before it may answer no seal; a valid seal is the witness; anything else
-      holds. The positive observer reports domain proof only: the audit
+      mapping, actor, the candidate's own canonical fields by schema (64-hex id,
+      fingerprint and proof key; bounded non-blank action id, action and
+      resource type; resource id null or bounded non-blank), and any present
+      association as the closed schema (sixteen keys in order, each field typed
+      and bounded) and against its exact sources, key order included) before it
+      may answer no seal (R-487-D07-02); a valid seal is the witness; anything else
+      holds. The positive observer reports domain proof only (R-487-D07-03: an
+      absent proof container is no proof; a present non-mapping, null included,
+      is malformed and holds): the audit
       identity is carried with its verification unknown and the shared recovery
       re-reads it once by exact id. The interim release (_release_refused) is
       removed. Direct keyed requests carry no association and keep their
@@ -381,6 +396,32 @@ D07 integration dispositions (Codex delta-4 review of 10216db and the D07
   Held by design: an alias retry of a claim created without an association is
     held (no such claim exists outside tests: aliases first ran under the
     runner in this PR).
+
+D07 integration rework dispositions (Codex review of eb46a4a, 24 Oct 2026):
+  Pack: reviews/codex_pr487_d07_integration_rework_eb46a4a_2026-10-24/ (4 files,
+    3 / 3 checksums), byte-for-byte with this substantive records touch.
+  R-487-D07-01 repaired: the protocol fence in claims.run before takeover, and
+    seal eligibility tied to the current admitted binding (a stored association
+    alone never seals). Regressions: an alias precondition refusal leaves an
+    open associated claim; a direct request under the receipt-id key with
+    matching input, audit refusing or healthy, is held with no write, audit row
+    or effect, and the claim is byte-identical; the alias retry then completes
+    once; a malformed or null association fences the same way; a direct
+    refusal on its own claim never seals.
+  R-487-D07-02 repaired: the candidate's canonical fields and any present
+    association are validated by schema and source before "no seal" or a
+    witness. Regressions: nine self-consistent malformed values (fingerprint
+    malformed, uppercase or null; resource id too long, blank or non-string;
+    action id too long; canonical action blank; resource type too long), each
+    unsealed and sealed.
+  R-487-D07-03 repaired: absent versus present non-mapping proof container.
+    Regression through the real router: a valid pending receipt with the
+    target's container null holds on GET and on the repeated POST, with zero
+    handler and runner calls, claims, audit rows and domain change; the absent
+    control stays pending.
+  Wording: the seal's write set lists updated_at.
+  Boundary kept: sibling settlement (D05) still settles a landed alias claim
+    found on the record before a new action; it never seals.
 
 Delta-3 dispositions (Codex review of 37788f2, 24 Oct 2026):
   Packs: reviews/codex_pr487_delta2_rework_e56053a_2026-10-24/ (50 / 50) and

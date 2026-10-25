@@ -444,6 +444,60 @@ def test_an_existing_alias_claim_with_a_different_association_is_held(env):
     assert not env.effects and env.audit.rows == []
 
 
+@pytest.mark.parametrize("audit_refuses", [True, False])
+def test_a_direct_request_never_takes_an_alias_claim_under_the_alias_receipt_key(env, audit_refuses):
+    # R-487-D07-01: an alias precondition refusal leaves its associated claim open;
+    # a direct request under the same (legal) receipt-id key and matching input is
+    # held before any audit row or effect, and the claim is untouched.
+    row = receipt_row()
+
+    async def refuse():
+        raise HTTPException(409, "Facility already disabled.")
+
+    with pytest.raises(HTTPException):
+        go(alias_run(env, row, prepare=refuse))
+    before = json.loads(json.dumps(env.store.only()))
+    assert before["state"] == claims.OPEN and "association" in before
+    writes = len(env.store.writes)
+    env.audit.refuse = audit_refuses
+    with pytest.raises(HTTPException) as held:
+        go(direct_run(env, row["_id"]))
+    assert held.value.status_code == 409 and held.value.detail["code"] == "admin_action_unresolved"
+    assert not isinstance(held.value, claims.NotAppliedWitness)
+    assert env.store.only() == before and len(env.store.writes) == writes
+    assert env.audit.rows == [] and not env.effects
+    # the alias's own retry keeps its normal flow
+    env.audit.refuse = False
+    assert go(alias_run(env, row))["ok"] is True
+    assert len(env.effects) == 1 and env.store.only()["state"] == claims.COMPLETED
+
+
+@pytest.mark.parametrize("association", [None, "x", {}, {"receipt_id": "y"}])
+def test_any_present_association_fences_a_direct_request(env, association):
+    row = receipt_row()
+
+    async def noop():
+        raise claims.NoEffect({"ok": True})
+
+    go(alias_run(env, row, prepare=noop))
+    env.store.only()["association"] = association
+    before = json.loads(json.dumps(env.store.only()))
+    with pytest.raises(HTTPException) as held:
+        go(direct_run(env, row["_id"]))
+    assert held.value.status_code == 409 and held.value.detail["code"] == "admin_action_unresolved"
+    assert env.store.only() == before and env.audit.rows == [] and not env.effects
+
+
+def test_a_direct_refusal_on_its_own_claim_never_seals(env):
+    # seal eligibility is the current admitted binding, not a stored field
+    env.audit.refuse = True
+    with pytest.raises(audit.AuditUnavailable) as refused:
+        go(direct_run(env, "direct-key-0003"))
+    assert not isinstance(refused.value, claims.NotAppliedWitness)
+    claim = env.store.only()
+    assert claim["state"] == claims.OPEN and "sealed_at" not in claim
+
+
 # ---------------------------------------------------------------------------
 # confirmed_not_applied (D07-ACK-01): validate the single candidate
 # ---------------------------------------------------------------------------
@@ -502,6 +556,21 @@ def test_a_valid_unsealed_candidate_is_no_seal_only_after_validation(monkeypatch
     assert observe(monkeypatch, row, [stored_claim(row, state=state, associated=associated)]) is None
 
 
+@pytest.mark.parametrize("field,value", [("fingerprint", "not-a-sha256"), ("fingerprint", None),
+                                         ("action_id", "a" * 257), ("resource_id", "r" * 257)])
+def test_a_legacy_unbound_candidate_with_malformed_canonical_fields_holds(monkeypatch, field, value):
+    # R-487-D07-02: the candidate's native canonical fields are validated even
+    # without an association; only a well-formed legacy claim is the absence control
+    row = receipt_row()
+    claim = stored_claim(row, associated=False)
+    claim[field] = value
+    if field == "resource_id":
+        claim["_id"] = claims._digest({"actor": claim["actor"]["id"], "action": claim["action"],
+                                       "type": claim["resource_type"], "id": value, "key": claim["proof_key"]})
+    with pytest.raises(CommandEvidenceUnavailable):
+        observe(monkeypatch, row, [claim])
+
+
 def test_a_valid_seal_is_the_witness(monkeypatch):
     row = receipt_row()
     claim = stored_claim(row, state=claims.SEALED)
@@ -537,7 +606,27 @@ def _mutations():
             recompute(c)
         return apply
 
+    def both(native, assoc_key, value, *, reid=False):
+        def apply(c, r):
+            c[native] = value
+            c["association"][assoc_key] = value
+            if reid:
+                recompute(c)
+        return apply
+
     return {
+        # R-487-D07-02: malformed values copied consistently into the claim and its
+        # association (self-consistent), which an equality check alone accepts
+        "self_consistent_bad_fingerprint": both("fingerprint", "canonical_fingerprint", "not-a-sha256"),
+        "self_consistent_upper_fingerprint": lambda c, r: both("fingerprint", "canonical_fingerprint",
+                                                               c["fingerprint"].upper())(c, r),
+        "self_consistent_null_fingerprint": both("fingerprint", "canonical_fingerprint", None),
+        "self_consistent_long_resource_id": both("resource_id", "resource_id", "r" * 257, reid=True),
+        "self_consistent_blank_resource_id": both("resource_id", "resource_id", "   ", reid=True),
+        "self_consistent_non_string_resource_id": both("resource_id", "resource_id", 5, reid=True),
+        "self_consistent_long_action_id": both("action_id", "action_id", "b" * 257),
+        "self_consistent_blank_canonical_action": both("action", "canonical_action", "  ", reid=True),
+        "self_consistent_long_resource_type": both("resource_type", "resource_type", "t" * 129, reid=True),
         "unknown_state": state("finished"), "missing_state": state(None), "non_string_state": state(1),
         "id_inconsistent": key("resource_id", "another-ticket"), "id_uppercase": lambda c, r: c.update(_id=c["_id"].upper()),
         "id_short": key("_id", "abc"), "proof_key_wrong": key("proof_key", "f" * 64),

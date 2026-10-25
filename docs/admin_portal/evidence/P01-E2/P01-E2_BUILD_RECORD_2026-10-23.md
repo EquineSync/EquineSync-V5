@@ -1,6 +1,6 @@
 # P01-E2 build record: the 77 Founder-approved audit classes (ADM-005 part 2, D-08a)
 
-Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptance. Built 23 Oct 2026 on branch `claude/admin-portal-p01e2` from `main` `e19b538` (the #483 merge: the permission-matrix records step, P01-E2's entry requirement) under `PACKET_P01-E2_ADM-005.md`, D-08 and its addendum D-08a (18 Oct 2026), third in the Founder's accepted order after P01-D. Reworked the same day after Codex's review of `9589afb` (REWORK: R-487-01, R-487-02, N-487-01, N-487-02); see "Rework" below. Reworked again after Codex's delta review of `945a5ca` (REWORK: R-487-D01 … D07, N-487-D01 / D02); see "Delta rework" below. Reworked a third time after Codex's delta-2 review of `e56053a` (24 Oct: R-487-D08 new, R-487-D02 and D06 narrowed, R-487-D07 open pending a shared editor contract); see "Delta-2 rework" below. Reworked a fourth time after Codex's delta-3 review of `37788f2` (24 Oct: D08 resolved; D02 and D06 repaired; D07 proposal amended); see "Delta-3 rework" below. Integrated D07 after Codex's delta-4 review of `10216db` (24 Oct: only R-487-D07 open) and the approved D07 contract, on `main` `098fe33` (Care's shared change, #492); see "D07 integration" below.
+Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptance. Built 23 Oct 2026 on branch `claude/admin-portal-p01e2` from `main` `e19b538` (the #483 merge: the permission-matrix records step, P01-E2's entry requirement) under `PACKET_P01-E2_ADM-005.md`, D-08 and its addendum D-08a (18 Oct 2026), third in the Founder's accepted order after P01-D. Reworked the same day after Codex's review of `9589afb` (REWORK: R-487-01, R-487-02, N-487-01, N-487-02); see "Rework" below. Reworked again after Codex's delta review of `945a5ca` (REWORK: R-487-D01 … D07, N-487-D01 / D02); see "Delta rework" below. Reworked a third time after Codex's delta-2 review of `e56053a` (24 Oct: R-487-D08 new, R-487-D02 and D06 narrowed, R-487-D07 open pending a shared editor contract); see "Delta-2 rework" below. Reworked a fourth time after Codex's delta-3 review of `37788f2` (24 Oct: D08 resolved; D02 and D06 repaired; D07 proposal amended); see "Delta-3 rework" below. Integrated D07 after Codex's delta-4 review of `10216db` (24 Oct: only R-487-D07 open) and the approved D07 contract, on `main` `098fe33` (Care's shared change, #492); see "D07 integration" below. Reworked after Codex's review of `eb46a4a` (24 Oct: R-487-D07-01 … 03); see "D07 integration rework" below.
 
 ## The gap (ADM-005 part 2)
 
@@ -146,6 +146,27 @@ Packs stored byte-for-byte: `reviews/codex_pr487_delta2_rework_e56053a_2026-10-2
 | 75 related files (the 71 earlier, the two D07 suites and Care's two) | 1,367 passed, 31 skipped; 8 failed, the same 8 that fail on clean `main` `098fe330` (run there: 8 failed, 54 passed) |
 | Collection guardrail | 7,805 collected, no errors; 6,478 selected non-live |
 | Guards | whitespace clean; no new pyflakes warning in a changed module |
+
+## D07 integration rework (Codex review of `eb46a4a`, 24 Oct 2026)
+
+Pack stored byte-for-byte: `reviews/codex_pr487_d07_integration_rework_eb46a4a_2026-10-24/` (4 files, 3 / 3 checksums).
+
+| Finding | Change |
+|---|---|
+| R-487-D07-01 a direct request under an alias receipt-id key could take an open alias claim and seal it | `claims.run`: an existing claim carrying any association (malformed or null included) is held (409 `admin_action_unresolved`) for a request without an admitted alias binding, before any takeover, audit row or effect; the seal requires the current admitted binding and an association equal to it |
+| R-487-D07-02 a self-consistent malformed canonical field passed the equality check | `confirmed_not_applied` validates the candidate's canonical fields by schema (64-hex id, fingerprint, proof key; bounded non-blank action id, action, resource type; resource id null or bounded non-blank) for every candidate, and a present association as the closed schema against its exact sources, before "no seal" or a witness |
+| R-487-D07-03 a present null proof container read as absent | `reconcile`: absent container is no proof; a present non-mapping (null included) raises, so the shared recovery holds |
+| Wording | the seal's write set lists `updated_at` |
+
+Sibling settlement (D05) is unchanged: a landed alias claim found on the record is still settled before a new action; it never seals.
+
+| Evidence (local, 24 Oct 2026, standalone Mongo, real application) | Result |
+|---|---|
+| The two D07 suites (151 collected) | 151 passed |
+| The new regressions on `eb46a4a`'s code | 19 failed; 7 controls that `eb46a4a` already held pass |
+| Mutation checks: fence removed; null container read as absent; canonical schema skipped; canonical and association schema both skipped | 6, 1, 3 and 15 failures |
+| 75 related files | 1,393 passed, 31 skipped; 8 failed, the same 8 that fail on clean `main` `098fe330` |
+| Guards | whitespace clean; no new pyflakes warning |
 
 ## What this is not
 

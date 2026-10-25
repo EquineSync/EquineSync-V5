@@ -532,6 +532,41 @@ def test_the_positive_observer_completes_from_exact_proof_and_holds_on_a_malform
     run_db(check)
 
 
+def test_a_present_null_proof_container_is_held_before_anything_canonical(_require_mongo, sink, calls):
+    # R-487-D07-03: "_editor_command_proofs" absent is no proof; present and not a
+    # mapping (an explicit null) is malformed evidence: held, nothing canonical runs.
+    async def check(db):
+        from core.editor_commands import version
+        subject, record, data, collection, query = await seed(db, "admin_support_editor", "status")
+        async with await client_for(db, user()) as c:
+            base = await source(c, "admin_support_editor", subject)
+            body = envelope(subject, record, data, base, "d07-null-01")
+            key = identity(OPERATOR, "admin_support_editor", "status", "d07-null-01")
+            context = {"adapter": "admin_support_editor", **body["context"]}
+            await db[RECEIPTS].insert_one({**key, "context": context, "base_version": base, "state": "pending",
+                                           "fingerprint": version({"context": context, "data": data,
+                                                                   "base_version": base}),
+                                           "started_at": "2026-10-24T00:00:00+00:00"})
+            await db.support_tickets.update_one(query, {"$set": {"_editor_command_proofs": None}})
+            before = await db[collection].find_one(query)
+            path = "/editor-commands/admin_support_editor/status"
+            got = await c.get(f"{path}/d07-null-01")
+            assert got.status_code == 409 and got.json()["detail"]["code"] == "editor_receipt_pending", got.text
+            again = await c.post(path, json=body)
+            assert again.status_code == 409 and again.json()["detail"]["code"] == "editor_receipt_pending", again.text
+            assert calls["handler"] == 0 and calls["run"] == 0
+            assert await db[claims.COLLECTION].count_documents({}) == 0
+            assert [x for x in sink.rows if x.get("action", "").startswith("admin.")] == []
+            assert await db[collection].find_one(query) == before
+            assert (await db[RECEIPTS].find_one({"_id": key["_id"]}))["state"] == "pending"
+            # control: the absent container is no proof, and the attempt stays pending
+            await db.support_tickets.update_one(query, {"$unset": {"_editor_command_proofs": ""}})
+            absent = await c.get(f"{path}/d07-null-01")
+            assert absent.status_code == 200 and absent.json()["state"] == "pending", absent.text
+            assert calls["handler"] == 0 and calls["run"] == 0
+    run_db(check)
+
+
 # ---------------------------------------------------------------------------
 # Facility disable on the durable identity: its direct contract is unchanged
 # ---------------------------------------------------------------------------
