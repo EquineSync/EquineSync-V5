@@ -41,6 +41,7 @@ def _db(*, managers=1, facility_on=False, trainer_on=False, quiet=False, open_al
         barn.update({"quiet_hours_enabled": True, "quiet_hours_start": "21:00", "quiet_hours_end": "06:30"})
     db.seed("barns", [barn])
     db.seed("barn", [])
+    db.seed("care_help_settings", [])
     return db
 
 
@@ -67,7 +68,7 @@ def test_every_row_names_trigger_recipient_channel_enabled_and_kind():
 
 def test_need_help_is_off_and_no_due_reminder_is_invented():
     rows = _rows(_config(_db()))
-    assert rows["staff_need_help"]["enabled"] is False and rows["staff_need_help"]["channels"] == []
+    assert rows["staff_need_help"]["enabled"] is False and rows["staff_need_help"]["missing_configuration"] == []
     assert rows["staff_need_help"]["kind"] == "help_request"
     assert rows["task_due_reminder"]["enabled"] is False and rows["task_due_reminder"]["channels"] == []
     assert rows["task_due_reminder"]["kind"] == "due_reminder"
@@ -131,9 +132,23 @@ def test_quiet_hours_are_stated_as_they_apply():
     assert _config(db)["quiet_hours"]["enabled"] is False
 
 
-def test_staff_need_help_claims_no_switch():
-    row = _rows(_config(_db()))["staff_need_help"]
-    assert row["controlled_by"].startswith("Not built. No switch exists yet")
+def test_need_help_row_follows_the_barn_setting_and_the_environment():
+    on = {"CARE_NEED_HELP_ENABLED": "true"}
+    db = _db()
+    db.seed("care_help_settings", [{"barn_id": BARN, "need_help_enabled": True,
+                                    "recipient_user_ids": ["manager-0"]}])
+    assert _rows(_config(db, on))["staff_need_help"]["enabled"] is True
+    assert _rows(_config(db, on))["staff_need_help"]["missing_configuration"] == []
+    # Barn says on, environment says off: not live, and the row says why.
+    off = _rows(_config(db))["staff_need_help"]
+    assert off["enabled"] is False
+    assert off["missing_configuration"] == ["Turned on for the barn, but Need help is not enabled in this environment"]
+    # The only named recipient left the barn: on, but it reaches nobody.
+    gone = _db(managers=0)
+    gone.seed("care_help_settings", [{"barn_id": BARN, "need_help_enabled": True,
+                                      "recipient_user_ids": ["manager-0"]}])
+    assert _rows(_config(gone, on))["staff_need_help"]["missing_configuration"][0].startswith(
+        "Need help is on but none of its named recipients")
 
 
 def _client(user, db):

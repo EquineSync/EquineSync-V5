@@ -575,6 +575,17 @@ api_router.include_router(build_community_help_router(
     analytics_track=_track,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-09-R006 staff Need help and direct contacts (routes/care_help.py): off
+# unless CARE_NEED_HELP_ENABLED is true here, and then off per barn until a
+# barn manager turns it on and names its recipients.
+from core import care_help as _care_help  # noqa: E402
+if _care_help.enabled():
+    from routes.care_help import build_router as build_care_help_router  # noqa: E402
+    api_router.include_router(build_care_help_router(
+        db=db,
+        get_current_user=get_current_user,
+    ), dependencies=PRODUCT_FACILITY_DEPS)
+
 # FF-21-R007 one table for care reminders, help requests and escalations
 # (routes/care_notice_configuration.py): read-only, built from today's triggers.
 from routes.care_notice_configuration import build_router as build_care_notice_configuration_router  # noqa: E402

@@ -1,0 +1,338 @@
+"""Staff Need help and care escalation (FF-09-R006).
+
+Need help stays off until a barn manager turns it on and names the
+accountable people who receive it. Whether it is on or off, staff can record
+what they actually did: the exception lives on the task as before, and a
+direct phone or in-person contact with a superior is recorded here.
+
+When it is on, a help request goes to the named people who are still current
+admins, managers or trainers of the barn. The record keeps each state
+separately and never claims more than happened:
+
+* ``pending_send``: saved, and the inbox notice not yet confirmed written.
+* ``sent``: an inbox notice was written for at least one current recipient.
+  That is delivery to the inbox, not a response.
+* ``acknowledged``: a recipient said they have it.
+* ``no_recipient``: nobody current was configured, so nothing was sent and
+  coordinators see it as missing configuration.
+* ``delivery_failed``: writing the notice failed; the request is kept and the
+  person is shown who to contact directly.
+
+No SMS or email is sent, no task is changed and nothing is assumed answered.
+The routes mount only when ``CARE_NEED_HELP_ENABLED`` is true for the
+environment.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Literal, Mapping, Optional
+
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pymongo.errors import DuplicateKeyError
+
+SETTINGS = "care_help_settings"
+REQUESTS = "care_help_requests"
+CONTACTS = "care_direct_contacts"
+RECIPIENT_ROLES = ("admin", "barn_manager", "trainer")
+MAX_RECIPIENTS = 10
+FUTURE_TOLERANCE = timedelta(minutes=5)
+
+
+def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    value = (env if env is not None else os.environ).get("CARE_NEED_HELP_ENABLED") or ""
+    return value.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _instant(value: str) -> str:
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            raise ValueError("must include a time zone offset")
+        return parsed.astimezone(timezone.utc).isoformat()
+    except OverflowError as error:
+        raise ValueError("must be a date and time") from error
+
+
+def _text(value: str, limit: int) -> str:
+    value = (value or "").strip()
+    if not value:
+        raise ValueError("must not be blank")
+    if len(value) > limit:
+        raise ValueError(f"must be at most {limit} characters")
+    return value
+
+
+class _In(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class SettingsIn(_In):
+    need_help_enabled: bool
+    recipient_user_ids: List[str] = Field(default_factory=list, max_length=MAX_RECIPIENTS)
+
+
+class _Subject(_In):
+    operation_id: str = Field(min_length=6, max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")
+    task_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
+    horse_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
+
+    @model_validator(mode="after")
+    def _about_something(self):
+        if self.task_id is None and self.horse_id is None:
+            raise ValueError("name the care task or the horse")
+        return self
+
+
+class HelpRequestIn(_Subject):
+    urgency: Literal["routine", "urgent"]
+    message: str
+
+    @field_validator("message")
+    @classmethod
+    def _message(cls, value: str) -> str:
+        return _text(value, 1000)
+
+
+class DirectContactIn(_Subject):
+    method: Literal["phone", "in_person"]
+    contacted_user_id: Optional[str] = Field(default=None, max_length=128)
+    contacted_name: Optional[str] = Field(default=None, max_length=120)
+    contacted_at: str
+    outcome: str
+
+    @field_validator("contacted_at")
+    @classmethod
+    def _at(cls, value: str) -> str:
+        return _instant(value)
+
+    @field_validator("outcome")
+    @classmethod
+    def _outcome(cls, value: str) -> str:
+        return _text(value, 1000)
+
+    @model_validator(mode="after")
+    def _who(self):
+        if not self.contacted_user_id and not (self.contacted_name or "").strip():
+            raise ValueError("name who was contacted")
+        return self
+
+
+def _fingerprint(body: BaseModel) -> str:
+    payload = body.model_dump(exclude={"operation_id"})
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _stable_id(prefix: str, barn_id: str, actor_id: str, operation_id: str) -> str:
+    key = json.dumps([prefix, barn_id, actor_id, operation_id], separators=(",", ":"))
+    return prefix + "_" + hashlib.sha256(key.encode()).hexdigest()[:32]
+
+
+def _actor(user: Dict[str, Any]) -> Dict[str, Any]:
+    return {"user_id": user["id"], "name": user.get("full_name") or user.get("email"), "role": user.get("role")}
+
+
+def _public(doc: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: v for k, v in doc.items() if k not in ("_id", "fingerprint")}
+
+
+async def settings(db, barn_id: str) -> Dict[str, Any]:
+    row = await db[SETTINGS].find_one({"barn_id": barn_id}, {"_id": 0})
+    return row or {"barn_id": barn_id, "need_help_enabled": False, "recipient_user_ids": [],
+                   "updated_at": None, "updated_by": None}
+
+
+async def current_recipients(db, barn_id: str, user_ids: List[str]) -> List[Dict[str, Any]]:
+    """The configured people who are still current accountable roles in the barn."""
+    if not user_ids:
+        return []
+    rows = await db.users.find({"id": {"$in": list(user_ids)}, "barn_id": barn_id,
+                                "role": {"$in": list(RECIPIENT_ROLES)}},
+                               {"_id": 0, "id": 1, "full_name": 1, "email": 1, "role": 1}).to_list(MAX_RECIPIENTS)
+    order = {uid: i for i, uid in enumerate(user_ids)}
+    rows.sort(key=lambda r: order.get(r["id"], MAX_RECIPIENTS))
+    return [{"user_id": r["id"], "name": r.get("full_name") or r.get("email"), "role": r.get("role")}
+            for r in rows]
+
+
+async def status(db, barn_id: str) -> Dict[str, Any]:
+    """Settings plus what is missing, for coordinators and the notice table."""
+    row = await settings(db, barn_id)
+    recipients = await current_recipients(db, barn_id, row.get("recipient_user_ids") or [])
+    missing = []
+    if row.get("need_help_enabled") and not recipients:
+        missing.append("Need help is on but none of its named recipients is a current admin, manager "
+                       "or trainer; requests reach nobody")
+    elif row.get("need_help_enabled") and len(recipients) < len(row.get("recipient_user_ids") or []):
+        missing.append("Some named recipients are no longer current and will not receive requests")
+    return {**row, "recipients": recipients, "missing_configuration": missing}
+
+
+async def save_settings(db, *, user, barn_id: str, body: SettingsIn, now: Optional[datetime] = None):
+    now = now or datetime.now(timezone.utc)
+    ids = list(dict.fromkeys(body.recipient_user_ids))
+    recipients = await current_recipients(db, barn_id, ids)
+    if body.need_help_enabled and not recipients:
+        raise HTTPException(422, "Name at least one current admin, manager or trainer to receive help requests")
+    unknown = sorted(set(ids) - {r["user_id"] for r in recipients})
+    if unknown:
+        raise HTTPException(422, "Every recipient must be a current admin, manager or trainer of this barn")
+    stamp = now.isoformat()
+    change = {"need_help_enabled": body.need_help_enabled, "recipient_user_ids": ids,
+              "changed_at": stamp, "changed_by": _actor(user)}
+    await db[SETTINGS].update_one(
+        {"barn_id": barn_id},
+        {"$set": {"barn_id": barn_id, "need_help_enabled": body.need_help_enabled, "recipient_user_ids": ids,
+                  "updated_at": stamp, "updated_by": user["id"]},
+         "$push": {"history": change}},
+        upsert=True)
+    return await status(db, barn_id)
+
+
+async def _check_subject(db, barn_id: str, body: _Subject) -> None:
+    if body.task_id is not None:
+        task = await db.tasks.find_one({"id": body.task_id, "barn_id": barn_id}, {"_id": 0, "linked_horse_ids": 1})
+        if task is None or (body.horse_id and body.horse_id not in (task.get("linked_horse_ids") or [])):
+            raise HTTPException(404, "Care task not found")
+    if body.horse_id is not None and not await db.horses.find_one({"id": body.horse_id, "barn_id": barn_id},
+                                                                   {"_id": 0, "id": 1}):
+        raise HTTPException(404, "Horse not found")
+
+
+async def _write_once(db, collection: str, doc: Dict[str, Any], fingerprint: str):
+    """Insert, or return the record this operation already wrote."""
+    existing = await db[collection].find_one({"_id": doc["_id"]})
+    if existing is not None:
+        return _replay(existing, fingerprint)
+    try:
+        await db[collection].insert_one(dict(doc))
+    except DuplicateKeyError:
+        winner = await db[collection].find_one({"_id": doc["_id"]})
+        if winner is None:
+            raise
+        return _replay(winner, fingerprint)
+    return None
+
+
+def _replay(existing: Dict[str, Any], fingerprint: str):
+    if existing.get("fingerprint") != fingerprint:
+        raise HTTPException(409, {"code": "care_help_operation_reused",
+                                  "message": "This operation was already saved with different details."})
+    return {"record": _public(existing), "replayed": True}
+
+
+def _off_response() -> HTTPException:
+    return HTTPException(409, {"code": "need_help_off",
+                               "message": "Need help is off for this barn. Record the exception on the task "
+                                          "and contact your manager directly, then record that contact."})
+
+
+async def request_help(db, *, user, barn_id: str, body: HelpRequestIn, now: Optional[datetime] = None,
+                       notify=None) -> Dict[str, Any]:
+    now = now or datetime.now(timezone.utc)
+    rid = _stable_id("help", barn_id, user["id"], body.operation_id)
+    fingerprint = _fingerprint(body)
+    existing = await db[REQUESTS].find_one({"_id": rid})
+    if existing is not None:
+        return _replay(existing, fingerprint)
+    config = await settings(db, barn_id)
+    if not config.get("need_help_enabled"):
+        raise _off_response()
+    await _check_subject(db, barn_id, body)
+    recipients = [r for r in await current_recipients(db, barn_id, config.get("recipient_user_ids") or [])
+                  if r["user_id"] != user["id"]]
+    stamp = now.isoformat()
+    doc = {"_id": rid, "id": rid, "barn_id": barn_id, "task_id": body.task_id, "horse_id": body.horse_id,
+           "operation_id": body.operation_id, "urgency": body.urgency, "message": body.message,
+           "requested_by": _actor(user), "requested_at": stamp, "recipients": recipients,
+           "state": "no_recipient" if not recipients else "pending_send", "sent_at": None,
+           "acknowledged_at": None, "acknowledged_by": None, "fingerprint": fingerprint}
+    replay = await _write_once(db, REQUESTS, doc, fingerprint)
+    if replay is not None:
+        return replay
+    if recipients:
+        try:
+            await (notify or _notify)(db, doc, now)
+            update = {"state": "sent", "sent_at": stamp}
+        except Exception:  # the request stays; the person is told to call
+            update = {"state": "delivery_failed"}
+        await db[REQUESTS].update_one({"_id": rid}, {"$set": update})
+        doc.update(update)
+    out = {"record": _public(doc), "replayed": False}
+    if doc["state"] != "sent":
+        # Who to reach directly; the request itself reached nobody.
+        out["direct_contact"] = recipients
+    return out
+
+
+async def _notify(db, doc: Dict[str, Any], now: datetime) -> None:
+    ts = now.isoformat()
+    urgent = doc["urgency"] == "urgent"
+    for recipient in doc["recipients"]:
+        await db.notifications.insert_one({
+            "id": uuid.uuid4().hex, "user_id": recipient["user_id"], "event_id": doc["id"],
+            "event_type": "care.help_requested", "category": "care_help",
+            "title": ("Urgent: " if urgent else "") + f"{doc['requested_by']['name']} asked for help",
+            "summary": doc["message"][:200], "task_id": doc["task_id"],
+            "subject_horse_ids": [doc["horse_id"]] if doc["horse_id"] else [],
+            "occurred_at": ts, "read_at": None, "created_at": ts,
+        })
+
+
+async def acknowledge(db, *, user, barn_id: str, request_id: str, now: Optional[datetime] = None):
+    now = now or datetime.now(timezone.utc)
+    row = await db[REQUESTS].find_one({"_id": request_id, "barn_id": barn_id})
+    if row is None:
+        raise HTTPException(404, "Help request not found")
+    if user["id"] not in {r["user_id"] for r in row.get("recipients") or []}:
+        raise HTTPException(403, "Only a recipient of this request can acknowledge it")
+    if row.get("acknowledged_at"):
+        return {"record": _public(row), "replayed": True}
+    stamp = now.isoformat()
+    updated = await db[REQUESTS].find_one_and_update(
+        {"_id": request_id, "acknowledged_at": None},
+        {"$set": {"state": "acknowledged", "acknowledged_at": stamp, "acknowledged_by": _actor(user)}},
+        return_document=True)
+    if updated is None:  # someone else acknowledged first
+        updated = await db[REQUESTS].find_one({"_id": request_id})
+        return {"record": _public(updated), "replayed": True}
+    return {"record": _public(updated), "replayed": False}
+
+
+async def record_contact(db, *, user, barn_id: str, body: DirectContactIn, now: Optional[datetime] = None):
+    """A phone or in-person contact, recorded whether or not Need help is on."""
+    now = now or datetime.now(timezone.utc)
+    if datetime.fromisoformat(body.contacted_at) > now + FUTURE_TOLERANCE:
+        raise HTTPException(422, "A contact cannot be recorded for a future time")
+    cid = _stable_id("contact", barn_id, user["id"], body.operation_id)
+    fingerprint = _fingerprint(body)
+    existing = await db[CONTACTS].find_one({"_id": cid})
+    if existing is not None:
+        return _replay(existing, fingerprint)
+    await _check_subject(db, barn_id, body)
+    contacted = None
+    if body.contacted_user_id:
+        person = await db.users.find_one({"id": body.contacted_user_id, "barn_id": barn_id},
+                                         {"_id": 0, "id": 1, "full_name": 1, "email": 1, "role": 1})
+        if person is None:
+            raise HTTPException(404, "That person is not in this barn")
+        contacted = {"user_id": person["id"], "name": person.get("full_name") or person.get("email"),
+                     "role": person.get("role")}
+    doc = {"_id": cid, "id": cid, "barn_id": barn_id, "task_id": body.task_id, "horse_id": body.horse_id,
+           "operation_id": body.operation_id, "method": body.method, "contacted": contacted,
+           "contacted_name": (body.contacted_name or "").strip() or None, "contacted_at": body.contacted_at,
+           "outcome": body.outcome, "recorded_by": _actor(user), "recorded_at": now.isoformat(),
+           "fingerprint": fingerprint}
+    replay = await _write_once(db, CONTACTS, doc, fingerprint)
+    if replay is not None:
+        return replay
+    return {"record": _public(doc), "replayed": False}
+
+
+async def list_requests(db, *, barn_id: str, limit: int = 100) -> List[Dict[str, Any]]:
+    rows = await db[REQUESTS].find({"barn_id": barn_id}).sort("requested_at", -1).to_list(limit)
+    return [_public(row) for row in rows]

@@ -9,7 +9,7 @@ something that already happened).
 
 The table is built from the notices that exist today. It invents no new
 cadence or channel: there is no due-time reminder for barn tasks, staff
-"Need help" is not built, and SMS is used by none of these. Missing
+"Need help" is off until a barn manager turns it on, and SMS is used by none of these. Missing
 configuration (for example, no barn manager to receive an escalation, or an
 automatic run that is off) is listed on the row instead of being treated as
 delivered.
@@ -58,9 +58,12 @@ TRIGGERS: Tuple[Trigger, ...] = (
             "a schedule. The barn does not control these.",
             "Not held by quiet hours", "Not required", "Provider"),
     Trigger("staff_need_help", HELP_REQUEST, "Staff Need help",
-            "A staff member asks for help with a care task", "Nobody: not built", (),
-            "Not built. No switch exists yet; staff contact their manager directly.",
-            "Not applicable", "Not applicable", "Care"),
+            "A staff member asks for help with a care task or exception",
+            "The current admins, managers or trainers a barn manager names", ("inbox",),
+            "Off until a barn manager turns it on and names recipients (and CARE_NEED_HELP_ENABLED for the "
+            "environment). Direct phone or in-person contact can be recorded either way.",
+            INBOX_QUIET, "Tracked: a request stays unacknowledged until a recipient acknowledges it; "
+            "sending is not a response", "Care"),
     Trigger("community_help_alert", HELP_REQUEST, "Community help alert",
             "A community helper reports an injury, issue or work order",
             "The horse's assigned trainer, or the barn admin and managers when none", ("inbox",),
@@ -104,6 +107,7 @@ def _off(env: Mapping[str, str], flag: str) -> bool:
 async def configuration(db, *, barn_id: str, env: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
     """The table for one barn, with live state and missing configuration."""
     env = os.environ if env is None else env
+    from core import care_help
     from core import community_help as ch
     from core.barn_clock import barn_settings, quiet_hours_state
 
@@ -116,6 +120,11 @@ async def configuration(db, *, barn_id: str, env: Optional[Mapping[str, str]] = 
     materializer_auto = not _off(env, "DISABLE_TASK_MATERIALIZER")
     escalation_auto = not _off(env, "DISABLE_COMMUNITY_HELP_ESCALATION")
     manual_only = "Automatic run is off here; only a manual run notifies"
+    need_help = await care_help.status(db, barn_id)
+    need_help_on = bool(need_help.get("need_help_enabled")) and care_help.enabled(env)
+    need_help_missing = list(need_help["missing_configuration"]) if need_help_on else []
+    if need_help.get("need_help_enabled") and not care_help.enabled(env):
+        need_help_missing = ["Turned on for the barn, but Need help is not enabled in this environment"]
 
     def needs_manager(live: bool) -> List[str]:
         return [NO_MANAGER] if live and not managers else []
@@ -126,7 +135,7 @@ async def configuration(db, *, barn_id: str, env: Optional[Mapping[str, str]] = 
         "task_due_reminder": (False, None, []),
         "provider_care_reminder": (not _off(env, "DISABLE_CARE_REMINDERS"),
                                    not _off(env, "DISABLE_CARE_REMINDERS"), []),
-        "staff_need_help": (False, None, []),
+        "staff_need_help": (need_help_on, None, need_help_missing),
         "community_help_alert": (community_on, None,
                                  ["No barn admin or manager: alerts for a horse without an assigned trainer "
                                   "reach nobody"] if community_on and not managers else []),
