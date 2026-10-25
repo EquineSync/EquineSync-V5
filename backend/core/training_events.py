@@ -78,8 +78,8 @@ CONFIRMATIONS = (NOT_RECORDED, CONFIRMED, DECLINED)
 
 # Structure a template may carry. Anything else (dates, notes, location,
 # entries, approvals, people, and whether names are released) is never copied.
-TEMPLATE_FIELDS = ("discipline", "kind", "sections", "divisions", "capacity")
-EVENT_EDITABLE = ("title", "discipline", "kind", "start_date", "end_date", "location", "notes",
+TEMPLATE_FIELDS = ("discipline", "kind", "sections", "divisions", "capacity", "document_requirements")
+EVENT_EDITABLE = ("title", "discipline", "kind", "start_date", "end_date", "location", "notes", "document_requirements",
                   "sections", "divisions", "capacity", "roster_visibility")
 
 MAX_SECTIONS, MAX_DIVISIONS, MAX_SELECTIONS = 30, 50, 20
@@ -289,7 +289,7 @@ def _template_structure(source: Dict[str, Any]) -> Dict[str, Any]:
 
 def _template_view(row: Dict[str, Any]) -> Dict[str, Any]:
     return {k: deepcopy(row.get(k)) for k in ("id", "name", "version", "discipline", "kind", "sections", "divisions",
-                                               "capacity", "source_event_id", "created_at", "updated_at")}
+                                               "capacity", "document_requirements", "source_event_id", "created_at", "updated_at")}
 
 
 def _clean_template(body: Dict[str, Any]) -> Dict[str, Any]:
@@ -300,6 +300,7 @@ def _clean_template(body: Dict[str, Any]) -> Dict[str, Any]:
         "sections": _sections(body.get("sections")),
         "divisions": [{k: d[k] for k in ("name", "capacity", "waitlist")} for d in _divisions(body.get("divisions"), fresh_ids=True)],
         "capacity": _cap(body.get("capacity"), "capacity", MAX_EVENT_CAP),
+        "document_requirements": _requirements(body.get("document_requirements")),
     }
 
 
@@ -376,8 +377,14 @@ async def _event(db, user, event_id: str, session=None) -> Dict[str, Any]:
     return event
 
 
+def _requirements(value: Any) -> List[Dict[str, Any]]:
+    from core.training_event_documents import clean_requirements
+    return clean_requirements(value)
+
+
 def _clean_event(body: Dict[str, Any], existing: Optional[Dict[str, Any]] = None, *, fresh_ids: bool = False) -> Dict[str, Any]:
     fields = {
+        "document_requirements": _requirements(body.get("document_requirements")),
         "title": _text(body.get("title"), "title", 200, required=True),
         "discipline": _text(body.get("discipline"), "discipline", 100),
         "kind": _choice(body.get("kind"), "kind", KINDS, default="show"),
@@ -542,7 +549,9 @@ def _entry_view(entry: Dict[str, Any], names: Dict[str, Dict[str, str]], *, full
             "horse_name": names["horses"].get(entry.get("horse_id"), "Horse no longer listed") if entry.get("horse_id") else None}
     if full:  # staff, or the participant's own entry
         view.update({k: deepcopy(entry.get(k)) for k in ("id", "event_id", "rider_id", "horse_id", "state", "version",
-                                                          "waitlist_position", "created_at", "updated_at")})
+                                                          "waitlist_position", "ride_time", "created_at", "updated_at")})
+        if not staff and isinstance(view.get("ride_time"), dict):
+            view["ride_time"] = {k: view["ride_time"].get(k) for k in ("at", "ring", "source_version")}
         confirmation = entry.get("confirmation") or {}
         # The show-office note and who recorded it are staff working notes.
         view["confirmation"] = deepcopy(confirmation) if staff else {"state": confirmation.get("state")}
@@ -566,7 +575,8 @@ async def _own_rider_ids(db, user) -> Set[str]:
 async def event_view(db, user, event: Dict[str, Any]) -> Dict[str, Any]:
     staff = is_staff(user)
     base = {k: deepcopy(event.get(k)) for k in ("id", "version", "status", "title", "discipline", "kind", "start_date",
-                                                 "end_date", "location", "sections", "capacity", "roster_visibility")}
+                                                 "end_date", "location", "sections", "capacity", "roster_visibility",
+                                                 "document_requirements")}
     if staff:
         base.update({k: deepcopy(event.get(k)) for k in ("notes", "origin", "created_at", "updated_at")})
     entries = await db[ENTRIES].find({"event_id": event["id"], "barn_id": event["barn_id"], "active": True},
@@ -835,7 +845,7 @@ async def _entry_step(db, user, event_id: str, entry_id: str, body: Dict[str, An
         require_permission(user, "training:write")
     request_id = request_id_of(body.get("request_id"))
     version = _version(body)
-    body_hash = _digest([op.split(":")[0], body])
+    body_hash = _digest([op, body])  # the whole operation, including any key carried in the URL
     current = await _entry(db, user, _id(event_id, "event_id"), _id(entry_id, "entry_id"))
     if authorize is not None:
         await authorize(current)
@@ -1000,6 +1010,39 @@ async def guardian_review(db, user, event_id: str, entry_id: str, body: Dict[str
         return changes
 
     return await _entry_step(db, user, event_id, entry_id, body, f"guardian_review:{decision}", decide, authorize=authorize)
+
+
+async def documents_view(db, user, event_id: str) -> Dict[str, Any]:
+    """FF-17-R008: document readiness. Staff reviewers see every active entry
+    with document details; everyone else sees their own riders' states only."""
+    from core import training_event_documents as tdocs
+    _require_participant_read(user)
+    event = await _event(db, user, _id(event_id, "event_id"))
+    if event["status"] == DRAFT and not is_staff(user):
+        raise HTTPException(404, "Event not found")
+    entries = await db[ENTRIES].find({"event_id": event["id"], "barn_id": event["barn_id"], "active": True}, {"_id": 0}).to_list(5000)
+    reviewer = tdocs.can_see_documents(user)
+    if not reviewer:
+        own = await _own_rider_ids(db, user)
+        entries = [e for e in entries if e["rider_id"] in own]
+    return {"event_id": event["id"], "version": event["version"], "requirements": event.get("document_requirements") or [],
+            "entries": await tdocs.readiness_view(db, event, entries, staff=reviewer), "can_review": reviewer}
+
+
+async def accept_document(db, user, event_id: str, entry_id: str, requirement_key: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    """A reviewer accepts the horse's current, valid document for one requirement."""
+    from core import training_event_documents as tdocs
+
+    async def authorize(entry):
+        tdocs.require_reviewer(user)
+
+    async def decide(event, entry, session):
+        if entry["state"] not in ACTIVE:
+            raise _changed("entry_not_active", "This entry is withdrawn.")
+        return await tdocs.acceptance_change(db, event, entry, requirement_key, body.get("document_id"), user)
+
+    await _entry_step(db, user, event_id, entry_id, body, f"document_accept:{requirement_key}", decide, authorize=authorize)
+    return await documents_view(db, user, event_id)
 
 
 def capabilities(on: bool) -> Dict[str, Any]:
