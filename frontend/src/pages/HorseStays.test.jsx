@@ -1,13 +1,14 @@
 import React from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
-import { HorseStaysList, HorseStayDetail, ArrivalEntryLink, itemChanges } from "./HorseStays";
+import { HorseStaysList, HorseStayDetail, ArrivalEntryLink, itemChanges, openableKinds } from "./HorseStays";
 import { sealRecovery } from "../lib/recoveryLifecycle";
 import { withArrivals, ARRIVALS_ITEM } from "../components/Sidebar";
 import { api } from "../lib/api";
 import { resetArrivalsAvailable } from "../lib/arrivalsCapability";
 
-jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "groom-1", role: "groom", barn_id: "barn-b" } }) }));
+let mockUser = { id: "groom-1", role: "groom", barn_id: "barn-b" };
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (v) => String(v) }));
 
 const item = (key, extra = {}) => ({
@@ -42,6 +43,7 @@ const renderAt = (entry) => render(
 
 beforeEach(() => {
   api.get.mockReset(); api.post.mockReset(); resetArrivalsAvailable();
+  mockUser = { id: "groom-1", role: "groom", barn_id: "barn-b" };
   window.localStorage.clear(); window.sessionStorage.clear();
 });
 
@@ -172,6 +174,7 @@ const departureStay = (extra = {}) => stay({
 });
 
 test("a horse's list offers to open an arrival or plan a departure, and opens the new case", async () => {
+  mockUser = { id: "mgr", role: "barn_manager", barn_id: "barn-b" };
   api.get.mockImplementation((url) => (url === "/horse-stays"
     ? Promise.resolve({ data: { items: [] } }) : Promise.resolve({ data: departureStay({ id: "hst_new" }) })));
   api.post.mockResolvedValue({ data: departureStay({ id: "hst_new" }) });
@@ -246,4 +249,35 @@ test("changing a recorded outcome asks why, and a flagged review can be confirme
   expect(await screen.findByText(/Check this review is still right/)).toBeInTheDocument();
   fireEvent.click(screen.getByTestId("horse-stay-confirm-day_1"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horse-stays/hst_1/items/day_1", expect.objectContaining({ rev: 2, status: "done" })));
+});
+
+
+test("only management opens arrivals; an owner plans departures; others see no open control", async () => {
+  expect(openableKinds("barn_manager")).toEqual(["arrival", "departure"]);
+  expect(openableKinds("horse_owner")).toEqual(["departure"]);
+  expect(openableKinds("groom")).toEqual([]);
+  expect(openableKinds("trainer")).toEqual([]);
+  api.get.mockResolvedValue({ data: { items: [] } });
+  const groom = renderAt("/horse-stays?horse_id=h-1");
+  await screen.findByTestId("horse-stays-empty");
+  expect(screen.queryByTestId("horse-stay-open")).not.toBeInTheDocument();
+  groom.unmount();
+  mockUser = { id: "olive", role: "horse_owner", barn_id: "barn-a" };
+  renderAt("/horse-stays?horse_id=h-1");
+  const kind = await screen.findByTestId("horse-stay-open-kind");
+  expect([...kind.options].map((o) => o.value)).toEqual(["departure"]);
+});
+
+test("a planned date typed before someone else moved it is set aside, not sent over their change", async () => {
+  api.get.mockResolvedValue({ data: departureStay() });
+  const first = renderAt("/horse-stays/hst_1");
+  fireEvent.change(await screen.findByTestId("horse-stay-plan-date"), { target: { value: "2026-11-20" } });
+  fireEvent.change(screen.getByTestId("horse-stay-departure-at"), { target: { value: "2026-11-15T10:00" } });
+  first.unmount();
+  api.get.mockResolvedValue({ data: departureStay({ version: 5, plan: { departure_type: "physical_departure", planned_date: "2026-11-25" } }) });
+  renderAt("/horse-stays/hst_1");
+  expect(await screen.findByText(/planned date changed since your unsaved entry/)).toBeInTheDocument();
+  expect(screen.getByTestId("horse-stay-plan-date")).toHaveValue("2026-11-25");
+  expect(screen.getByTestId("horse-stay-plan-save")).toBeDisabled();
+  expect(screen.getByTestId("horse-stay-departure-at")).toHaveValue("2026-11-15T10:00");  // departure details kept
 });
