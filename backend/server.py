@@ -298,6 +298,13 @@ api_router.include_router(build_horse_stays_router(
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-17-R006: event cost estimates and an optional private adult budget.
+from routes.training_event_costs import build_router as build_training_event_costs_router  # noqa: E402
+api_router.include_router(build_training_event_costs_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
 # FF-17: training events, templates and entries, behind TRAINING_FEATURES=events.
 api_router.include_router(build_training_events_router(
     db=db,
