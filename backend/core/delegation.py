@@ -17,6 +17,7 @@ from core.access_editor_commands import update_one as access_update, final_inser
 
 from fastapi import HTTPException
 
+from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from core.permissions import has_capability
 
 COLLECTION = "delegations"
@@ -52,12 +53,22 @@ async def active_delegated_capabilities(db, user: Dict[str, Any]) -> List[str]:
     try:
         rows = await db[COLLECTION].find(
             {"to_user_id": uid, "barn_id": user.get("barn_id"), "status": "active", "starts_at": {"$lte": now_iso}, "ends_at": {"$gt": now_iso}},
-            {"_id": 0, "capabilities": 1},
+            {"_id": 0, "capabilities": 1, "from_user_id": 1},
         ).to_list(50)
+        # FF-04-R009 (founder decision, 25 Oct 2026): a delegation passes on
+        # the delegator's staff authority, so it works only while the
+        # delegator is a current principal. Suspended pauses it (it works
+        # again on reinstatement, nothing to re-grant); ended stops it.
+        delegators = {r.get("from_user_id") for r in rows if r.get("from_user_id")}
+        current = {d["id"] for d in await db.users.find(
+            {"id": {"$in": sorted(delegators)}}, PRINCIPAL_STATUS_PROJECTION).to_list(len(delegators) or 1)
+            if principal_is_current(d)} if delegators else set()
     except Exception:  # a store that cannot answer grants nothing; the role's own capabilities stand
         return []
     out: List[str] = []
     for r in rows:
+        if r.get("from_user_id") not in current:
+            continue
         for c in r.get("capabilities") or []:
             if c in DELEGABLE_CAPABILITIES and c not in out:
                 out.append(c)
@@ -79,11 +90,13 @@ async def grant(db, user: Dict[str, Any], *, to_user_id: str, capabilities: List
         raise HTTPException(403, f"You do not hold {missing[0]} yourself")
     if to_user_id == user.get("id"):
         raise HTTPException(422, "Delegate to someone else")
-    target = await db.users.find_one({"id": to_user_id}, {"_id": 0, "id": 1, "barn_id": 1, "full_name": 1, "role": 1, "account_status": 1})
+    target = await db.users.find_one({"id": to_user_id}, {**PRINCIPAL_STATUS_PROJECTION, "barn_id": 1, "full_name": 1, "role": 1})
     if not target or target.get("barn_id") != user.get("barn_id"):
         raise HTTPException(404, "That person was not found in this barn")
     if (target.get("account_status") or "").lower() == "suspended":
         raise HTTPException(409, "That account is suspended")
+    if not principal_is_current(target):
+        raise HTTPException(409, "That account is not active")
     if not (reason or "").strip():
         raise HTTPException(422, "A reason is required")
     start = _parse(starts_at) or _now()
@@ -119,6 +132,17 @@ async def revoke(db, user: Dict[str, Any], delegation_id: str, *, reason: str) -
     await access_update(db, COLLECTION, {"id": delegation_id}, {"$set": {"status": "revoked", "revoked_at": now, "revoked_by_user_id": user.get("id"),
                                                                      "revoked_by_name": user.get("full_name"), "revoke_reason": reason.strip()[:1000]}}, final_result={"id":delegation_id,"status":"revoked"})
     return await db[COLLECTION].find_one({"id": delegation_id}, {"_id": 0})
+
+
+async def end_for_account(db, user_id: str, *, now: str) -> int:
+    """FF-04-R009: an ended account's delegations, given or received, are
+    revoked at deletion so the records match. Reads already ignore them."""
+    result = await db[COLLECTION].update_many(
+        {"status": "active", "$or": [{"from_user_id": user_id}, {"to_user_id": user_id}]},
+        {"$set": {"status": "revoked", "revoked_at": now, "revoked_by_user_id": None,
+                  "revoked_by_name": "EquineSync", "revoke_reason": "Account ended"}},
+    )
+    return int(getattr(result, "modified_count", 0) or 0)
 
 
 async def list_for(db, user: Dict[str, Any]) -> Dict[str, Any]:

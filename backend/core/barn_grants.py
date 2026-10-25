@@ -101,9 +101,18 @@ async def cover_grantor_ids(db, user: Dict[str, Any]) -> List[str]:
             {"barn_id": _barn(user), "kind": LESSON_COVER, "grantee_user_id": user["id"], "status": "active"},
             {"_id": 0, "grantor_user_id": 1},
         ).to_list(200)
+        grantors = sorted({r["grantor_user_id"] for r in rows if r.get("grantor_user_id")})
+        # FF-04-R009 (founder decision, 25 Oct 2026): cover exists because the
+        # trainer is unavailable, so a suspension keeps it working; only a
+        # grantor known to have ENDED (deleted or disabled) stops it. Accounts
+        # are tombstoned, never removed, so a missing row is not an end.
+        from core.account_memberships import (MEMBERSHIP_STATUS_ENDED, PRINCIPAL_STATUS_PROJECTION,
+                                              membership_status_for_user)
+        ended = {u["id"] for u in await db.users.find({"id": {"$in": grantors}}, PRINCIPAL_STATUS_PROJECTION)
+                 .to_list(len(grantors) or 1) if membership_status_for_user(u) == MEMBERSHIP_STATUS_ENDED}
     except Exception:  # a store that cannot answer grants nothing
         return []
-    return [r["grantor_user_id"] for r in rows if r.get("grantor_user_id")]
+    return [r["grantor_user_id"] for r in rows if r.get("grantor_user_id") and r["grantor_user_id"] not in ended]
 
 
 async def _create(db, user, *, kind: str, grantor: Dict[str, Any], grantee: Dict[str, Any], status: str) -> Dict[str, Any]:

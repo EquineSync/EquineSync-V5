@@ -99,13 +99,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if grants.is_owner_of(grantee, horse):
                 raise HTTPException(409, "That account already owns this horse.")
             dup = await db[grants.COLLECTION].find_one(
-                {"horse_id": horse_id, "grantee_user_id": grantee["id"], "status": grants.STATUS_ACTIVE},
-                {"_id": 0, "id": 1})
+                {"horse_id": horse_id, "grant_type": grants.GRANT_TYPE, "grantee_user_id": grantee["id"],
+                 "status": grants.STATUS_ACTIVE},
+                {"_id": 0, "id": 1, "status": 1, "ends_at": 1})
             if dup and grants.effective_status(dup) == grants.STATUS_ACTIVE:
                 raise HTTPException(409, "That account already holds an active leasee grant on this horse.")
         else:
             dup = await db[grants.COLLECTION].find_one(
-                {"horse_id": horse_id, "grantee_email": body.email.strip().lower(), "status": grants.STATUS_PENDING},
+                {"horse_id": horse_id, "grant_type": grants.GRANT_TYPE, "grantee_email": body.email.strip().lower(),
+                 "status": grants.STATUS_PENDING},
                 {"_id": 0, "id": 1})
             if dup:
                 raise HTTPException(409, "A pending leasee grant already exists for that email.")
@@ -144,7 +146,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def revoke_leasee_grant(horse_id: str, grant_id: str, body: RevokeIn, request: Request,
                                   user=Depends(get_current_user)):
         horse = await _load_horse(horse_id, user)
-        row = await db[grants.COLLECTION].find_one({"id": grant_id, "horse_id": horse_id}, {"_id": 0})
+        row = await db[grants.COLLECTION].find_one(
+            {"id": grant_id, "horse_id": horse_id, "grant_type": grants.GRANT_TYPE}, {"_id": 0})
         if not row:
             raise HTTPException(404, "Grant not found")
         if not grants.may_revoke(user, horse, row):
@@ -152,7 +155,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                      "or manager may revoke it.")
         if row.get("status") in (grants.STATUS_REVOKED, grants.STATUS_EXPIRED):
             uid=row.get("grantee_user_id")
-            other=await db[grants.COLLECTION].find_one({"horse_id":horse_id,"grantee_user_id":uid,"status":grants.STATUS_ACTIVE}) if uid else None
+            other=await db[grants.COLLECTION].find_one({"horse_id":horse_id,"grant_type":grants.GRANT_TYPE,"grantee_user_id":uid,"status":grants.STATUS_ACTIVE}) if uid else None
             if uid and uid in (horse.get(grants.HORSE_FIELD) or []) and not other:
                 raise HTTPException(409,"A previous revocation has an incomplete horse-access projection; keep the action held for review.")
             await acknowledge_noop(db, grants.COLLECTION, row)
