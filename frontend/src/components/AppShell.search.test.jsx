@@ -3,11 +3,21 @@ import { render, screen, fireEvent } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { api } from "../lib/api";
 import AppShell from "./AppShell";
-jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { role: "trainer", full_name: "Trainer" } }) }));
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ loading: false, user: { id: "synthetic", role: "trainer", full_name: "Trainer" } }) }));
 jest.mock("./Sidebar", () => () => <aside>Sidebar</aside>);
 jest.mock("./ProfileMenu", () => () => <button>Profile menu</button>);
 jest.mock("./NotificationsBell", () => () => <button>Notifications</button>);
-jest.mock("../lib/api", () => ({ api: { get: jest.fn() } }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn() },
+  // Explicit confirmed synthetic authority for this existing role/navigation fixture.
+  sessionIdentity: {
+    get: () => { const user = require("../context/AuthContext").useAuth().user; return user?.id ? { userId: user.id, barnId: user.barn_id || user.primary_barn_id || null } : null; },
+    version: () => 1,
+    credentialsCurrent: () => true,
+  },
+  tokens: { getAccess: () => "synthetic-access" },
+  subscribeAuthorityChanges: () => () => {},
+  activeBarn: { get: () => null },
+}));
 jest.mock("../lib/roleNavigation", () => ({ getRoleNavigation: () => [{ items: [{ label: "AI Assistant", to: "/ai-automation" }] }] }));
 jest.mock("../lib/edgeSwipe", () => ({ attachEdgeSwipe: () => () => {} }));
 jest.mock("../lib/nativeShell", () => ({ isNativeShell: () => false }));

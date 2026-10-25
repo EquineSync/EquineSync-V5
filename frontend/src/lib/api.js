@@ -11,19 +11,42 @@ let confirmedAccessToken = null;
 let confirmedRefreshToken = null;
 let identityValidationRequired = false;
 
+// Observation only: callers re-read the public identity/barn getters. Signals
+// carry no payload, may repeat (including no-op or failed storage attempts),
+// and never request authentication, recovery, navigation or revalidation.
+const authorityListeners = new Set();
+export const subscribeAuthorityChanges = (listener) => {
+  if (typeof listener !== "function") throw new TypeError("An authority listener must be a function.");
+  // Each subscription owns its cleanup, even for the same callback.
+  const subscription = () => listener();
+  authorityListeners.add(subscription);
+  return () => { authorityListeners.delete(subscription); };
+};
+const notifyAuthorityChanges = () => {
+  // New subscriptions wait for the next signal; cleanup takes effect at once.
+  for (const subscription of [...authorityListeners]) {
+    if (!authorityListeners.has(subscription)) continue;
+    try { subscription(); } catch { /* An observer must never interrupt an identity barrier. */ }
+  }
+};
+
 export const tokens = {
   getAccess: () => localStorage.getItem(ACCESS_KEY),
   getRefresh: () => localStorage.getItem(REFRESH_KEY),
   set: ({ token, refresh_token }) => {
-    if (token) { localStorage.setItem(ACCESS_KEY, token); confirmedAccessToken = token; }
-    if (refresh_token) { localStorage.setItem(REFRESH_KEY, refresh_token); confirmedRefreshToken = refresh_token; }
+    try {
+      if (token) { localStorage.setItem(ACCESS_KEY, token); confirmedAccessToken = token; }
+      if (refresh_token) { localStorage.setItem(REFRESH_KEY, refresh_token); confirmedRefreshToken = refresh_token; }
+    } finally { notifyAuthorityChanges(); }
   },
   clear: () => {
-    confirmedAccessToken = null;
-    confirmedRefreshToken = null;
-    localStorage.removeItem(ACCESS_KEY);
-    localStorage.removeItem(REFRESH_KEY);
-    identityValidationRequired = false;
+    try {
+      confirmedAccessToken = null;
+      confirmedRefreshToken = null;
+      localStorage.removeItem(ACCESS_KEY);
+      localStorage.removeItem(REFRESH_KEY);
+      identityValidationRequired = false;
+    } finally { notifyAuthorityChanges(); }
   },
 };
 
@@ -39,22 +62,27 @@ export const sessionIdentity = {
   version: () => identityVersion,
   credentialsCurrent,
   set: (user) => {
-    identityVersion += 1;
-    currentSessionIdentity = user?.id ? { userId: user.id, barnId: user.barn_id || user.primary_barn_id || null } : null;
-    confirmedAccessToken = user?.id ? tokens.getAccess() : null;
-    confirmedRefreshToken = user?.id ? tokens.getRefresh() : null;
-    identityValidationRequired = !user?.id && Boolean(tokens.getAccess());
+    try {
+      identityVersion += 1;
+      currentSessionIdentity = user?.id ? { userId: user.id, barnId: user.barn_id || user.primary_barn_id || null } : null;
+      confirmedAccessToken = user?.id ? tokens.getAccess() : null;
+      confirmedRefreshToken = user?.id ? tokens.getRefresh() : null;
+      identityValidationRequired = !user?.id && Boolean(tokens.getAccess());
+    } finally { notifyAuthorityChanges(); }
   },
   // Binding credentials here does not authorize domain requests. Only a
   // current /auth/me result (or successful sign-in) may release this barrier.
   beginValidation: () => {
-    identityVersion += 1; currentSessionIdentity = null; identityValidationRequired = true;
-    confirmedAccessToken = tokens.getAccess(); confirmedRefreshToken = tokens.getRefresh();
-    return { version: identityVersion, barnId: activeBarn.get() };
+    try {
+      identityVersion += 1; currentSessionIdentity = null; identityValidationRequired = true;
+      confirmedAccessToken = tokens.getAccess(); confirmedRefreshToken = tokens.getRefresh();
+      return { version: identityVersion, barnId: activeBarn.get() };
+    } finally { notifyAuthorityChanges(); }
   },
   validationCurrent: (ticket) => ticket?.version === identityVersion && credentialsCurrent() && ticket.barnId === activeBarn.get(),
   invalidate: (notify = true) => {
     identityVersion += 1; currentSessionIdentity = null; identityValidationRequired = true;
+    notifyAuthorityChanges();
     if (notify && typeof window !== "undefined") window.dispatchEvent(new Event(SESSION_INVALIDATED_EVENT));
   },
 };
@@ -65,8 +93,8 @@ export const sessionIdentity = {
 const ACTIVE_BARN_KEY = "equine_active_barn";
 export const activeBarn = {
   get: () => { try { return localStorage.getItem(ACTIVE_BARN_KEY) || null; } catch { return null; } },
-  set: (barnId) => { try { if (barnId) localStorage.setItem(ACTIVE_BARN_KEY, barnId); else localStorage.removeItem(ACTIVE_BARN_KEY); } catch { /* storage unavailable */ } },
-  clear: () => { try { localStorage.removeItem(ACTIVE_BARN_KEY); } catch { /* storage unavailable */ } },
+  set: (barnId) => { try { if (barnId) localStorage.setItem(ACTIVE_BARN_KEY, barnId); else localStorage.removeItem(ACTIVE_BARN_KEY); } catch { /* storage unavailable */ } finally { notifyAuthorityChanges(); } },
+  clear: () => { try { localStorage.removeItem(ACTIVE_BARN_KEY); } catch { /* storage unavailable */ } finally { notifyAuthorityChanges(); } },
 };
 
 api.interceptors.request.use((config) => {
