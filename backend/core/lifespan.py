@@ -232,6 +232,28 @@ def register_lifecycle(app, *, send_nudges):
             except Exception:
                 logger.exception("Build-Next-3A account_memberships mirror foundation failed")
                 runtime_state.mark_index_block("account_memberships", False)
+            # FW-01: Identity readiness and the Care W1 authority, each behind
+            # its own switch (off by default). Neither activates W1 by itself.
+            # With both unset this block imports and does nothing.
+            fw01_switches = {"IDENTITY_PRINCIPAL_READINESS": os.environ.get("IDENTITY_PRINCIPAL_READINESS"),
+                             "CARE_W1_AUTHORITY": os.environ.get("CARE_W1_AUTHORITY")}
+            if any(value is not None for value in fw01_switches.values()):
+                try:
+                    for switch, value in fw01_switches.items():
+                        if value != "1":
+                            logger.warning("%s is %s, so it stays off.", switch,
+                                           "unset" if value is None else "set but not to 1")
+                    from core.account_memberships import bind_principal_readiness
+                    unbound = await bind_principal_readiness(db)
+                    if unbound not in (None, "switch_off"):
+                        logger.warning("Identity principal readiness stays unbound: %s", unbound)
+                    if fw01_switches["CARE_W1_AUTHORITY"] is not None:
+                        from core.care_authority_policies import bind_care_w1_policies
+                        if bind_care_w1_policies():
+                            logger.info("Care W1 A1/R1 authority registered (principal readiness %s).",
+                                        "bound" if unbound is None else "unbound")
+                except Exception:
+                    logger.exception("FW-01 identity readiness binding failed; it stays unbound")
             # Build-Next-5A: additive parent/minor safeguard indexes only.
             # No routes or product behavior are enabled here; future BN5-B/C
             # phases will write student_profiles / guardian_links after the
