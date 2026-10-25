@@ -18,6 +18,8 @@ ENV_VAR = "AI_FEATURES"
 # FF-38-R004: read and reconcile existing AI invoice preparations while
 # generation is off. Leaving it unset is the full suspension: no lane reads.
 BILLING_RECOVERY = "billing_recovery"
+# FF-38-R001: GET /ai/lanes and the registry-driven AI page.
+LANE_REGISTRY = "lane_registry"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

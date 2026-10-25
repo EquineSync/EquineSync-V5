@@ -1,0 +1,192 @@
+"""Named AI lane registry and truthful availability (FF-38-R001, R007-R011).
+
+Every admitted lane binds its task, source/data classes, tools, output schema,
+reviewer, permitted effect, provider/model, budget and release stage. Role
+and source sets are read from the modules that enforce them, so this registry
+cannot claim more than the server allows.
+
+Lanes that are only retained design (scheduling, anomaly and financial
+explanation, health score, and the historical assistant families) are listed
+in NOT_ADMITTED with the component each one is missing. They have no route,
+no tool and no effect, and the availability read never returns them.
+Switch: ``AI_FEATURES`` must name ``lane_registry`` for ``GET /ai/lanes``.
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, List
+
+from fastapi import HTTPException
+
+# FF-38-R009: decisions no AI lane may make or record. Each admitted lane's
+# effect is checked against this list by tests.
+RESERVED_DECISIONS = (
+    "diagnosis", "treatment_or_dose_change", "safeguarding_adjudication",
+    "identity_or_ownership_resolution", "legal_act", "liability_decision",
+    "payment_or_debt_decision", "message_send", "access_control_change",
+    "schedule_change", "health_score",
+)
+
+PROVIDER = "openai"
+SHARED_DAILY_BUDGET = "ai_usage_daily (per barn): jobs, estimated tokens, source bytes"
+
+
+def _admitted() -> List[Dict[str, Any]]:
+    from routes import ai_assistant as policy
+    from services.ai_draft_extractor import AI_SOURCE_TYPES
+    from core import billing_responsibility as br
+    from core.recovery_care_editors import MANAGERS
+
+    draft_types = sorted(AI_SOURCE_TYPES - {"billing_context", "care_checklist"})
+    return [
+        {"id": "draft_extraction", "label": "Draft extraction",
+         "task": "Read one pasted text or uploaded source and propose draft fields with review questions.",
+         "source_types": draft_types, "tools": [], "output_schema": "draft-only JSON per source type",
+         "reviewer": "the person who created the draft", "roles": sorted(policy.AI_DRAFT_ALLOWED_ROLES),
+         "effect": "private_draft_only", "release_stage": "pilot", "activation": "provider",
+         "manual_path": None, "entry": "/ai-automation"},
+        {"id": "inventory_supply", "label": "Reviewed inventory save",
+         "task": "Save reviewed inventory candidates as new inventory records. Quantity stays unknown unless the reviewer verified it.",
+         "source_types": sorted(policy.AI_OFFICIAL_SAVE_SOURCE_TYPES["inventory_supply"]), "tools": [],
+         "output_schema": "OfficialSaveIn items", "reviewer": "the drafting staff member, item by item",
+         "roles": sorted(policy.AI_OFFICIAL_SAVE_LANE_ROLES["inventory_supply"]),
+         "effect": "create_reviewed_inventory_records", "release_stage": "pilot", "activation": "review_only",
+         "manual_path": "/inventory", "entry": "/ai-automation"},
+        {"id": "work_task_repair", "label": "Reviewed work ticket save",
+         "task": "Save reviewed work, task and repair candidates as open tickets. A ticket never records that work was done.",
+         "source_types": sorted(policy.AI_OFFICIAL_SAVE_SOURCE_TYPES["work_task_repair"]), "tools": [],
+         "output_schema": "OfficialSaveIn items", "reviewer": "the drafting staff member, item by item",
+         "roles": sorted(policy.AI_OFFICIAL_SAVE_LANE_ROLES["work_task_repair"]),
+         "effect": "create_open_work_tickets", "release_stage": "pilot", "activation": "review_only",
+         "manual_path": "/today", "entry": "/ai-automation"},
+        {"id": "billing_invoice_preparation", "label": "AI invoice draft preparation",
+         "task": "Suggest descriptions and questions for selected recorded services; the issuer reviews rates and billability.",
+         "source_types": ["billing_context"], "tools": [], "output_schema": "draft_billing_lines",
+         "reviewer": "an adult facility invoice issuer", "roles": sorted(br.ISSUER_ROLES),
+         "effect": "unsent_invoice_drafts_only", "release_stage": "staging", "activation": "AI_BILLING_DRAFTS_ENABLED",
+         "manual_path": "/billing", "entry": "/billing"},
+        {"id": "care_checklist", "label": "Care checklist proposal",
+         "task": "Propose a private checklist from a horse's recorded care sources and photos.",
+         "source_types": ["care_checklist", "care_evidence"], "tools": [], "output_schema": "care checklist proposal",
+         "reviewer": "a care editor for that horse", "roles": sorted(MANAGERS & policy.AI_DRAFT_ALLOWED_ROLES),
+         "effect": "private_review_only", "release_stage": "pilot", "activation": "provider",
+         "manual_path": "/horses", "entry": "horse Care tab"},
+    ]
+
+
+def _family(id_, label, missing, *, scope="historical_assistant_family"):
+    return {"id": id_, "label": label, "scope": scope, "state": "not_materialized",
+            "missing": missing, "effects": [], "tools": []}
+
+
+_NO_PACKAGE = "named use-case package: task, data, tools, output, reviewer and effect contract"
+
+# FF-38-R007/R008/R009/R011: retained design, not lanes. Nothing here has a
+# route, a tool or an effect; a provider key or a shared chat surface enables
+# none of them.
+NOT_ADMITTED = (
+    _family("scheduling_assistance", "Scheduling assistance",
+            "proposal-to-participant-acceptance and resource-conflict flow", scope="governed_design_g9"),
+    _family("anomaly_signals", "Anomaly signals", "review-signal contract with an owning domain reviewer", scope="governed_design_g9"),
+    _family("financial_explanation", "Financial summary explanation",
+            "estimate/liability/invoice/payment evidence binding from Finance", scope="governed_design_g9"),
+    _family("health_score", "Health score proposal", "separately scoped review-only lane; no clinical save tool", scope="future_review_only"),
+    _family("trainer_assistant", "Trainer Assistant", _NO_PACKAGE),
+    _family("barn_operations_assistant", "Barn Operations Assistant", _NO_PACKAGE),
+    _family("staff_barn_walk_assistant", "Staff Barn Walk Assistant", _NO_PACKAGE + "; native voice capture (FF-48-R002)"),
+    _family("rider_assistant", "Rider Assistant", _NO_PACKAGE),
+    _family("document_intelligence_assistant", "Document Intelligence Assistant", _NO_PACKAGE + "; stored agreement text"),
+    _family("horse_intelligence", "Horse Intelligence", _NO_PACKAGE),
+    _family("owner_assistant", "Owner Assistant", _NO_PACKAGE),
+    _family("provider_assistant", "Provider Assistant", _NO_PACKAGE),
+    _family("guardian_assistant", "Guardian Assistant", _NO_PACKAGE),
+    _family("business_assistant", "Business Assistant", _NO_PACKAGE),
+    _family("marketplace_assistant", "Marketplace Assistant", _NO_PACKAGE),
+    _family("support_assistant", "Support Assistant", _NO_PACKAGE),
+    _family("platform_assistant", "Platform Assistant", _NO_PACKAGE),
+    _family("founder_executive", "Founder Executive", _NO_PACKAGE),
+    _family("search_assistant", "Search Assistant", _NO_PACKAGE),
+    _family("safety_assistant", "Safety Assistant", _NO_PACKAGE),
+)
+
+# FF-38-R010: role labels route only to admitted lanes. Named actions that
+# are not built (briefing, equipment comparison, agreement explanation,
+# lesson prep, schedule proposals) are absent rather than shown as available.
+ROLE_EXPERIENCES = {
+    "trainer": ("draft_extraction", "inventory_supply", "work_task_repair"),
+    "barn": ("draft_extraction", "inventory_supply", "work_task_repair", "billing_invoice_preparation", "care_checklist"),
+    "rider": (),
+    "document": (),
+}
+
+
+def _device(id_, requirement, missing, *, state="not_built"):
+    return {"id": id_, "requirement": requirement, "state": state, "missing": missing}
+
+
+# FF-48-R001: one independent record per device capability, never a single
+# device flag. Approving one capability activates none of the others. Every
+# capture capability is future device work: the app ships no microphone,
+# location, health or watch code, and the native shells request none of
+# those permissions (a test checks the manifests against this list).
+DEVICE_CAPABILITIES = (
+    _device("pasted_transcript_review", "FF-48-R006",
+            "device capture origin; destinations beyond inventory and work tickets",
+            state="available_via_draft_extraction"),
+    _device("foreground_voice_capture", "FF-48-R002",
+            "deliberate-start microphone component with active indicator, stop/cancel, segment identity, "
+            "private interruption draft, and a chosen speech-to-text provider; always-listening stays rejected"),
+    _device("background_capture_continuation", "FF-48-R003",
+            "native capture lifecycle per platform with truthful paused/stopped state; depends on foreground capture"),
+    _device("lock_screen_projection", "FF-48-R003",
+            "non-sensitive notification/widget projection with unlock and current-authority checks"),
+    _device("headset_interaction", "FF-48-R001", "headset control binding; depends on foreground capture"),
+    _device("watch_glance_acknowledgment", "FF-48-R004",
+            "watch app target, urgent-alert/today-task glance and stable acknowledgment ids; "
+            "acknowledgment is never completion, approval, signing, consent or a message"),
+    _device("watch_drafts", "FF-48-R004", "watch app target and private draft capture"),
+    _device("ride_session_capture", "FF-48-R005",
+            "sensor/session producer with start/stop, pauses, missing segments, corrections and units; "
+            "observations are never clinical judgment or proof a ride happened"),
+    _device("gps_location", "FF-48-R005", "location permission and capture plugin; RideGps.jsx is manual entry"),
+    _device("health_connection", "FF-48-R005", "HealthKit/Health Connect integration behind its own consent"),
+)
+
+
+def registry() -> Dict[str, Any]:
+    return {"lanes": _admitted(), "not_admitted": [dict(row) for row in NOT_ADMITTED],
+            "reserved_decisions": list(RESERVED_DECISIONS), "role_experiences": {k: list(v) for k, v in ROLE_EXPERIENCES.items()},
+            "device_capabilities": [dict(row) for row in DEVICE_CAPABILITIES]}
+
+
+async def availability(db, user, *, provider_configured: bool, model: str | None, usage: Dict[str, Any] | None) -> Dict[str, Any]:
+    """Eligible lanes only, each with its actual state for this person now."""
+    from core import ai_invoice_drafts
+
+    role = (user or {}).get("role")
+    spent = bool(usage and usage.get("enforcement_enabled") and usage.get("daily_job_limit")
+                 and usage.get("remaining_jobs") == 0)
+    lanes = []
+    for lane in _admitted():
+        if role not in lane["roles"]:
+            continue  # Ineligible lanes are not shown.
+        state, reason = "available", None
+        if lane["id"] == "billing_invoice_preparation":
+            try:
+                await ai_invoice_drafts.current_actor(db, user, require_activation=False)
+            except HTTPException:
+                continue  # Same answer as the lane's own capabilities read.
+            if not ai_invoice_drafts.enabled():
+                state, reason = "not_activated", "This optional lane is off here. Manual Billing remains available."
+        # Saving an existing reviewed draft calls no provider and uses no budget.
+        generates = lane["activation"] != "review_only"
+        if generates and state == "available" and not provider_configured:
+            state, reason = "not_configured", "AI extraction is not configured here. Enter details manually."
+        if generates and state == "available" and spent:
+            state, reason = "budget_exhausted", "Today's AI draft limit is used. Enter details manually."
+        public = {k: v for k, v in lane.items() if k not in {"roles", "activation"}}
+        public.update(state=state, reason=reason, provider={"name": PROVIDER, "model": model},
+                      budget=SHARED_DAILY_BUDGET, reserved_decisions=list(RESERVED_DECISIONS))
+        if lane["id"] == "billing_invoice_preparation":
+            public["recovery_available"] = ai_invoice_drafts.recovery_enabled()
+        lanes.append(public)
+    return {"lanes": lanes, "usage": usage}
