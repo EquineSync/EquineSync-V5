@@ -108,6 +108,7 @@ OBLIGATION_KINDS = {
     "records": _OWNER_AND_MANAGEMENT, "belongings": _CARE_TEAM, "notes": frozenset({MANAGEMENT, CARE_STAFF, TRAINER}),
     "access": _OWNER_AND_MANAGEMENT, "space": _SPACE, "financial": _OWNER_AND_MANAGEMENT,
 }
+MAX_OBLIGATIONS = 100
 # A last-week item still open at departure becomes a follow-up obligation.
 CARRIED_TO_OBLIGATION = {"records_handoff": "records", "belongings_gathered": "belongings",
                          "care_handoff": "notes", "training_handoff": "notes", "access_review": "access",
@@ -372,8 +373,9 @@ def _departure_projection(case: Dict[str, Any], roles: Set[str]) -> Dict[str, An
                                                          "open_at_departure", "recorded_by_name")})
     obligations = [o for o in case.get("obligations") or [] if roles & set(o["visible_to"])]
     return {
-        "plan": {k: case.get(k) for k in ("departure_type", "planned_date", "destination", "notice_reference",
-                                          "transfer_id", "move_id")},
+        "plan": {k: case.get(k) for k in ("departure_type", "planned_date", "destination",
+                                          *(("notice_reference", "transfer_id", "move_id")
+                                            if roles & _OWNER_AND_MANAGEMENT else ()))},
         "departure": public,
         "care_continues": None if departure else
         "Current care, feeding and turnout continue at this barn until the departure is recorded.",
@@ -447,9 +449,9 @@ async def create(db, user, *, horse_id: str, kind: str, request_id: str, expecte
     if kind != ARRIVAL:
         raise HTTPException(422, "Choose an arrival or a departure.")
     prior = await db[COLLECTION].find_one({"create_request_id": request_id, "created_by_user_id": user.get("id")},
-                                          {"_id": 0, "id": 1, "horse_id": 1})
+                                          {"_id": 0, "id": 1, "horse_id": 1, "kind": 1})
     if prior:
-        if prior["horse_id"] != horse_id:
+        if prior["horse_id"] != horse_id or prior.get("kind") != kind:
             raise HTTPException(409, {"code": "request_id_reused",
                                       "message": "That request id was already used for a different horse."})
         return await _view(db, user, prior["id"])
@@ -498,7 +500,9 @@ async def update_item(db, user, stay_id: str, key: str, *, request_id: str, rev:
     if not item or not roles & set(item["visible_to"]):
         raise HTTPException(404, "Checklist item not found")
     if case["status"] != OPEN:
-        raise HTTPException(409, f"This arrival is {case['status']}.")
+        raise HTTPException(409, f"This {case['kind']} is {case['status']}.")
+    if case["kind"] == DEPARTURE and case.get("departure") and item["stage"] == "last_week":
+        raise HTTPException(409, "Last-week work still open at departure is now follow-up. Update the follow-up instead.")
     today = await local_today(db, case["barn_id"])
     view = _item_view(item, case, roles, today)
     if not view["can_update"]:
@@ -530,9 +534,13 @@ async def update_item(db, user, stay_id: str, key: str, *, request_id: str, rev:
     update = {f"items.$.{k}": v for k, v in changes.items()}
     update.update({"items.$.rev": item["rev"] + 1, "items.$.updated_at": now,
                    "items.$.updated_by_user_id": user.get("id")})
+    # Ordered space steps also require their neighbours unchanged since read.
+    neighbours = [SPACE_ORDER.get(key)] + [k for k, v in SPACE_ORDER.items() if v == key]
+    guards = [{"items": {"$elemMatch": {"key": n, "rev": _item(case, n)["rev"]}}}
+              for n in neighbours if n and any(i["key"] == n for i in case["items"])]
     result = await db[COLLECTION].update_one(
-        {"id": stay_id, "status": OPEN, "items": {"$elemMatch": {"key": key, "rev": item["rev"]}},
-         "request_log.request_id": {"$ne": request_id}},
+        {"$and": [{"id": stay_id, "status": OPEN, "items": {"$elemMatch": {"key": key, "rev": item["rev"]}},
+                   "request_log.request_id": {"$ne": request_id}}, *guards]},
         {"$set": update, "$inc": {"version": 1},
          "$push": {"items.$.history": {"$each": [previous], "$slice": -ITEM_HISTORY},
                    "request_log": _log(request_id, f"item:{key}", user)}})
@@ -671,15 +679,15 @@ async def _create_departure(db, user, *, horse_id: str, request_id: str, departu
     is at. Planning changes nothing about the horse or its care."""
     from core import horse_moves
     prior = await db[COLLECTION].find_one({"create_request_id": request_id, "created_by_user_id": user.get("id")},
-                                          {"_id": 0, "id": 1, "horse_id": 1})
+                                          {"_id": 0, "id": 1, "horse_id": 1, "kind": 1})
     if prior:
-        if prior["horse_id"] != horse_id:
+        if prior["horse_id"] != horse_id or prior.get("kind") != DEPARTURE:
             raise HTTPException(409, {"code": "request_id_reused",
                                       "message": "That request id was already used for a different horse."})
         return await _view(db, user, prior["id"])
     horse = await _horse(db, horse_id)
     barn_id = horse.get("barn_id")
-    roles = roles_for(user, horse, barn_id)
+    roles = roles_for(user, horse, barn_id) if barn_id else set()
     if not roles:
         raise HTTPException(404, "Horse not found")
     if not roles & {MANAGEMENT, OWNER}:
@@ -767,14 +775,17 @@ async def record_departure(db, user, stay_id: str, *, request_id: str, actual_at
         "open_at_departure": [i["key"] for i in open_items],
         "recorded_by_user_id": user.get("id"), "recorded_by_name": _name(user), "recorded_at": _iso(),
     }
+    # Follow-up is built from the items as read, so any change since then
+    # (every item write bumps the version) refuses this write.
     result = await db[COLLECTION].update_one(
-        {"id": stay_id, "status": OPEN, "departure": None, "request_log.request_id": {"$ne": request_id}},
+        {"id": stay_id, "version": case["version"], "status": OPEN, "departure": None,
+         "request_log.request_id": {"$ne": request_id}},
         {"$set": {"departure": departure}, "$push": {"obligations": {"$each": obligations},
                                                      "request_log": _log(request_id, "departure", user)},
          "$inc": {"version": 1}})
     if result.matched_count != 1:
         return await _refused(db, user, stay_id, request_id, "departure", _changed(
-            "stay_changed", "The departure was recorded by someone else. Review it."))
+            "stay_changed", "The checklist changed while you were recording. Review it and record again."))
     return await _view(db, user, stay_id)
 
 
@@ -790,9 +801,13 @@ async def add_obligation(db, user, stay_id: str, *, request_id: str, kind: str, 
     if not (description or "").strip():
         raise HTTPException(422, "Describe what is outstanding.")
     ob = _obligation(kind, description.strip(), responsible_role, by_user_id=user.get("id"))
-    await db[COLLECTION].update_one(
-        {"id": stay_id, "request_log.request_id": {"$ne": request_id}},
+    result = await db[COLLECTION].update_one(
+        {"id": stay_id, "status": {"$ne": CANCELLED}, f"obligations.{MAX_OBLIGATIONS - 1}": {"$exists": False},
+         "request_log.request_id": {"$ne": request_id}},
         {"$push": {"obligations": ob, "request_log": _log(request_id, "obligation:add", user)}, "$inc": {"version": 1}})
+    if result.matched_count != 1:
+        return await _refused(db, user, stay_id, request_id, "obligation:add", HTTPException(
+            409, "This departure was cancelled or has too much open follow-up to add more."))
     return await _view(db, user, stay_id)
 
 

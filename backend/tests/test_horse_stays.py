@@ -390,3 +390,80 @@ def test_temporary_absence_holds_the_space(monkeypatch):
         keys = [i["key"] for i in _items(stay)]
         assert "space_released" not in keys and "care_handoff" in keys and "access_review" not in keys
     _run(check, monkeypatch)
+
+
+def _stale(monkeypatch, snapshot):
+    """Make the next load return what a person read earlier."""
+    original = hs.load
+    calls = {"n": 0}
+
+    async def load(db, user, stay_id):
+        calls["n"] += 1
+        return snapshot if calls["n"] == 1 else await original(db, user, stay_id)
+    monkeypatch.setattr(hs, "load", load)
+
+
+def test_departure_and_space_writes_refuse_a_stale_read(monkeypatch):
+    async def check(as_user, db):
+        stay = (await _plan(as_user, notice_reference="Notice given 1 Oct per board agreement")).json()
+        url = f"/api/horse-stays/{stay['id']}"
+        groom = dict(USERS["groom"])
+        stale = await hs.load(db, groom, stay["id"])
+        await as_user("mgr").post(f"{url}/items/access_review", json={"request_id": "item-00001", "rev": 0, "status": "done"})
+        _stale(monkeypatch, stale)
+        with pytest.raises(hs.HTTPException) as refused:
+            await hs.record_departure(db, groom, stay["id"], request_id="dep-000001", actual_at="2026-10-20T15:00:00Z")
+        assert refused.value.status_code == 409
+        monkeypatch.undo()
+        monkeypatch.setenv(hlc_features.ENV_VAR, stay_routes.FEATURE)
+        left = await as_user("groom").post(f"{url}/departure", json={"request_id": "dep-000002", "actual_at": "2026-10-20T15:00:00Z"})
+        assert "access" not in [o["kind"] for o in (await as_user("mgr").get(url)).json()["obligations"]]
+        await as_user("mgr").post(f"{url}/items/space_released", json={"request_id": "space-0001", "rev": 0, "status": "done"})
+        stale = await hs.load(db, groom, stay["id"])  # released is done here
+        await as_user("mgr").post(f"{url}/items/space_released", json={"request_id": "space-0002", "rev": 1, "status": "open"})
+        _stale(monkeypatch, stale)
+        with pytest.raises(hs.HTTPException) as dirty:
+            await hs.update_item(db, groom, stay["id"], "space_cleaned", request_id="space-0003", rev=0, status="done")
+        assert dirty.value.status_code == 409
+        monkeypatch.undo()
+        current = await db.horse_stays.find_one({"id": stay["id"]})
+        cleaned = next(i for i in current["items"] if i["key"] == "space_cleaned")
+        assert cleaned["status"] == "open" and left.status_code == 200
+    _run(check, monkeypatch)
+
+
+def test_departure_disclosure_and_edges(monkeypatch):
+    async def check(as_user, db):
+        stay = (await _plan(as_user, notice_reference="Notice given 1 Oct per board agreement")).json()
+        url = f"/api/horse-stays/{stay['id']}"
+        assert stay["plan"]["notice_reference"]
+        groom = (await as_user("groom").get(url)).json()
+        assert "notice_reference" not in groom["plan"] and groom["plan"]["planned_date"]
+        # A request id is bound to the kind it opened.
+        reused = await as_user("mgr").post("/api/horse-stays", json={"horse_id": "h-1", "request_id": "plan-00001"})
+        assert reused.status_code == 409
+        await as_user("groom").post(f"{url}/departure", json={"request_id": "dep-000001", "actual_at": "2026-10-20T15:00:00Z"})
+        frozen = await as_user("mgr").post(f"{url}/items/access_review", json={"request_id": "item-00001", "rev": 0, "note": "late"})
+        assert frozen.status_code == 409
+        # A horse with no barn cannot have a departure planned.
+        await db.horses.insert_one({"id": "h-9", "name": "Nowhere", "owner_id": "olive", "primary_owner_id": "olive"})
+        assert (await as_user("olive").post("/api/horse-stays", json={
+            "horse_id": "h-9", "kind": "departure", "request_id": "plan-00009", "departure_type": "service_ending",
+            "planned_date": "2026-11-01"})).status_code == 404
+    _run(check, monkeypatch)
+
+
+def test_follow_up_cannot_be_added_to_a_cancelled_departure(monkeypatch):
+    async def check(as_user, db):
+        stay = (await _plan(as_user)).json()
+        url = f"/api/horse-stays/{stay['id']}"
+        mgr = dict(USERS["mgr"])
+        stale = await hs.load(db, mgr, stay["id"])
+        assert (await as_user("mgr").post(f"{url}/finish", json={
+            "request_id": "fin-000001", "version": stay["version"], "outcome": "cancelled", "reason": "Owner stayed"})).status_code == 200
+        _stale(monkeypatch, stale)
+        with pytest.raises(hs.HTTPException) as refused:
+            await hs.add_obligation(db, mgr, stay["id"], request_id="ob-000001", kind="records",
+                                    description="Send records", responsible_role="management")
+        assert refused.value.status_code == 409
+    _run(check, monkeypatch)
