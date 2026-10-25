@@ -22,6 +22,14 @@ beforeEach(() => {
 });
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
+// An event another tab writes later than anything this module has written:
+// the module's own order counter only ever grows by small steps.
+let otherTabOrder = 4e15;
+const otherTabEvent = (id, change) => {
+  otherTabOrder += 1e6;
+  store[`${wq.__queueStorageKeyForTests()}other-tab-${otherTabOrder}`] = JSON.stringify({ type: "event", id, eventId: `other-tab-${otherTabOrder}`,
+    order: otherTabOrder, change: { ...wq.load().find((x) => x.id === id), ...change } });
+};
 const httpError = (status, detail) => Object.assign(new Error(`HTTP ${status}`), { response: { status, data: { detail } } });
 
 test("a queued write is never silently lost: unsent state shown, retried, surfaced on a permanent failure", async () => {
@@ -423,8 +431,7 @@ test("a refusal another tab recorded stops this tab's stale pass from resending"
   const pass = wq.processQueue(); await flush();                 // snapshot holds both as queued
   expect(api.post).toHaveBeenCalledTimes(3);
   // Meanwhile another tab sends `other` and records the server's refusal.
-  store[`${wq.__queueStorageKeyForTests()}other-tab-event`] = JSON.stringify({ type: "event", id: other, eventId: "other-tab-event",
-    order: Date.now() + 10_000, change: { ...wq.load().find((x) => x.id === other), state: "failed", errorStatus: 403, authorityDenied: true } });
+  otherTabEvent(other, { state: "failed", errorStatus: 403, authorityDenied: true });
   release({ status: 200, data: { id: "inc_slow" } }); await pass;
   expect(api.post).toHaveBeenCalledTimes(3);
   expect(wq.load().find((x) => x.id === other).state).toBe("failed");
@@ -438,4 +445,38 @@ test("Today's task shape names only the refused tasks of a partly refused bulk",
   tasks.enqueueBulkComplete(["feed", "water"]); await flush(); unsub();
   const last = seen[seen.length - 1].find((x) => x.kind === "bulk");
   expect(last.state).toBe("failed"); expect(last.task_ids).toEqual(["water"]);
+});
+
+test("checking the saved outcome of a refused turnout item never reopens a retry", async () => {
+  api.post.mockRejectedValueOnce(httpError(403, "Barn staff only"));
+  const id = wq.enqueue("task_complete", { path: "/tasks/turnout/complete", body: { client_completion_id: "refused-turnout", turnout_source_version: "a".repeat(64) }, meta: { task_id: "turnout" } }); await flush();
+  expect(wq.load().find((x) => x.id === id)).toMatchObject({ state: "failed", authorityDenied: true });
+  api.get.mockRejectedValue(httpError(404, "missing"));
+  expect(await wq.reconcileTurnout(id)).toBe(false);
+  expect(api.get).not.toHaveBeenCalled();
+  expect(wq.isRetryEligible(wq.load().find((x) => x.id === id))).toBe(false);
+});
+
+test("a send in flight when another tab records a refusal cannot put the item back on the ladder", async () => {
+  let fail; api.post.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+  const id = wq.enqueue("incident", { path: "/incidents", body: { title: "in flight" } }); await flush();
+  otherTabEvent(id, { state: "failed", errorStatus: 403, authorityDenied: true });
+  fail(new Error("network")); await flush(); await flush();
+  expect(wq.load().find((x) => x.id === id)).toMatchObject({ state: "failed", authorityDenied: true });
+  wq.__setNextAttemptForTests(id, 0); await wq.processQueue();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("a stale pass continues from the item's latest record, keeping another tab's backoff", async () => {
+  api.post.mockRejectedValueOnce(new Error("offline")).mockRejectedValueOnce(new Error("offline"));
+  const slow = wq.enqueue("incident", { path: "/incidents", body: { title: "first" } }); await flush();
+  const other = wq.enqueue("incident", { path: "/incidents", body: { title: "second" } }); await flush();
+  wq.__setNextAttemptForTests(slow, 0); wq.__setNextAttemptForTests(other, 0);
+  let release; api.post.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+  const pass = wq.processQueue(); await flush();               // snapshot holds `other` as due now
+  // Another tab sends `other`, loses the reply and backs it off.
+  otherTabEvent(other, { state: "queued", attempts: 2, nextAttemptAt: Date.now() + 60_000, unconfirmedAttempt: true, error: "network" });
+  release({ status: 200, data: { id: "inc_slow" } }); await pass;
+  expect(api.post).toHaveBeenCalledTimes(3);                   // `other` was not sent early
+  expect(wq.load().find((x) => x.id === other)).toMatchObject({ state: "queued", attempts: 2 });
 });

@@ -167,11 +167,12 @@ const bulkRefusals = (item, data) => {
   }));
 };
 
-const saveAttempt = (item, context) => {
+const saveAttempt = (item, context, { explicitRetry = false } = {}) => {
   const current = load(context).find((entry) => entry.id === item.id);
   if (!current || current.state === "synced" || (current.state === "held" && item.state !== "synced")) return false;
-  // Another tab's refusal or rejection is final for this send.
-  if (current.state === "failed" && item.state === "syncing") return false;
+  // A recorded refusal or rejection (perhaps from another tab) is final:
+  // only a saved receipt or the person's explicit retry may replace it.
+  if (current.state === "failed" && item.state !== "synced" && !explicitRetry) return false;
   const { body: _body, meta: _meta, commandCopies: _copies, ...change } = item;
   append({ type: "event", id: item.id, change }, context);
   return true;
@@ -181,7 +182,8 @@ const attemptItem = async (item, context) => {
   if (!sameContext(context, currentContext)) return false;
   // The pass's snapshot can be stale: another tab may have settled this item.
   const latest = load(context).find((entry) => entry.id === item.id);
-  if (!latest || ["synced", "failed", "held"].includes(latest.state) || ["synced", "failed", "held"].includes(item.state)) return false;
+  if (!latest || ["synced", "failed", "held"].includes(latest.state)) return false;
+  Object.assign(item, latest);
   if (item.nextAttemptAt && Date.now() < item.nextAttemptAt) return false;
   item.state = "syncing";
   item.attempts = (item.attempts || 0) + 1;
@@ -309,6 +311,9 @@ export const reconcileTurnout = async id => {
   const context = currentContext;
   const item = load(context).find(row => row.id === id);
   if (!context || !isTurnoutCommand(item || {}) || item.commandCopies || !["task_complete", "task_skip"].includes(item.kind)) return false;
+  // Only an unconfirmed outcome is checked. A refusal or rejected input is
+  // final, and a missing receipt for it must not reopen a retry.
+  if (item.state !== "held" && !(item.state === "failed" && item.turnoutReceiptMissing === true && item.errorStatus === 404)) return false;
   try {
     const { data } = await api.get(`/tasks/${encodeURIComponent(item.meta.task_id)}/completion-receipts/${encodeURIComponent(item.body.client_completion_id)}`, { _expectedUser: context.userId, _expectedBarn: context.barnId });
     if (!sameContext(context, currentContext)) return false;
@@ -353,7 +358,7 @@ export const isRetryEligible = (item) => Boolean(item) && !item.commandCopies &&
 const requeue = (item) => {
   if (item.state === "failed") { item.attempts = 0; item.error = null; item.errorStatus = null; }
   item.state = "queued"; item.nextAttemptAt = 0;
-  return saveAttempt(item, currentContext);
+  return saveAttempt(item, currentContext, { explicitRetry: true });
 };
 
 export const retryItem = (id) => {
