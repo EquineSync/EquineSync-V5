@@ -1360,6 +1360,17 @@ def test_refund_plan_retains_the_fee_on_a_partial_refund_of_an_unused_package():
     assert "not refunded in full" in tbp.refund_disclosure(plan, "Ten lessons")
 
 
+def test_partial_refund_capped_by_what_remains_paid_caps_the_reversal_too():
+    # Earlier refunds from another path already returned most of the payment:
+    # the trainer is never reversed more than the payer gets back.
+    plan = tbp.refund_plan(_paid_purchase(lesson_credits_remaining=7, refunded_amount_cents=10000), 7)
+    assert plan["refund_cents"] == 6050                  # 16050 paid - 10000 already refunded
+    assert plan["proceeds_refunded_cents"] == 6050       # not the uncapped 10500
+    assert plan["fee_retained_cents"] == 1050
+    uncapped = tbp.refund_plan(_paid_purchase(lesson_credits_remaining=7), 7)
+    assert uncapped["proceeds_refunded_cents"] == uncapped["refund_cents"] == 10500
+
+
 def test_refund_plan_on_a_bank_transfer_purchase_refunds_what_was_paid():
     plan = tbp.refund_plan(_paid_purchase(amount_cents=15729, discount_cents=321, platform_service_fee_cents=729, payment_rail="bank_transfer"), 10)
     assert plan["refund_cents"] == 15729 and plan["fee_refunded_cents"] == 729
