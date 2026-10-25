@@ -711,7 +711,7 @@ def _domain_public_error(error):
 
 def _register_domain_command(router, *, db, get_current_user, adapter, action,
                              model, authorize, execute, preflight, data_fields,
-                             dependencies, receipt_handler):
+                             dependencies, receipt_handler, initialize_guard_revision=False):
     """Opt-in only; the legacy and Care protected registrations stay separate."""
     async def deliver(locator, user, expected_fingerprint=None, expected_scope=None):
         try:
@@ -781,6 +781,8 @@ def _register_domain_command(router, *, db, get_current_user, adapter, action,
         row = {**locator, "context": scope["context"], "fingerprint": fingerprint,
                "base_version": body.base_version, "state": "pending",
                "started_at": datetime.now(timezone.utc).isoformat()}
+        if initialize_guard_revision:
+            row[_DOMAIN_GUARD_REVISION] = Int64(0)
         acquired = False
         try:
             acknowledgement = await db[COLLECTION].insert_one(dict(row))
@@ -821,7 +823,7 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
                             authorize, execute, preflight=None,
                             project_result=default_projection, reconcile=None,
                             data_fields=None, dependencies=None, protected_receipt_handler=None,
-                            receipt_handler=None, not_applied=None):
+                            receipt_handler=None, not_applied=None, initialize_guard_revision=False):
     """A reconciliation callback may read durable proof, never rerun effects.
 
     authorize(db,user,context); preflight(parsed,user,context,base_version);
@@ -844,7 +846,14 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
     {operation: scope, response: {state, result?}}. Only response is public.
     New execute callbacks obtain the exact scope with command_operation(request).
     Consumer schema, authority and transport admission remain separately owned.
+
+    initialize_guard_revision is a server-registration-only Boolean for the
+    domain protocol. It initializes only a newly inserted claim, atomically
+    with its original scope. It grants no native readiness or permission and
+    never repairs, resets or backfills an existing claim.
     """
+    if type(initialize_guard_revision) is not bool or (initialize_guard_revision and receipt_handler is None):
+        raise ValueError("Guard revision initialization requires a Boolean domain-protocol registration.")
     if not_applied is not None and (not callable(not_applied) or not callable(reconcile)
             or protected_receipt_handler is not None or receipt_handler is not None):
         raise ValueError("No-effect receipts require strict read-only observers and cannot mix receipt protocols.")
@@ -857,7 +866,8 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
         return _register_domain_command(
             router, db=db, get_current_user=get_current_user, adapter=adapter, action=action,
             model=model, authorize=authorize, execute=execute, preflight=preflight,
-            data_fields=data_fields, dependencies=dependencies, receipt_handler=receipt_handler)
+            data_fields=data_fields, dependencies=dependencies, receipt_handler=receipt_handler,
+            initialize_guard_revision=initialize_guard_revision)
     if protected_receipt_handler is not None and (
             not callable(protected_receipt_handler) or not callable(project_result)
             or project_result is default_projection or reconcile is not None):
