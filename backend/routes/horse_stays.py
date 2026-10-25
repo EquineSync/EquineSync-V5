@@ -22,6 +22,45 @@ class StayCreateIn(BaseModel):
     request_id: str
     expected_date: Optional[str] = None
     planned_departure_date: Optional[str] = None
+    # departures
+    departure_type: Optional[str] = None
+    planned_date: Optional[str] = None
+    destination: Optional[str] = Field(default=None, max_length=200)
+    notice_reference: Optional[str] = Field(default=None, max_length=300)
+    transfer_id: Optional[str] = None
+
+
+class PlanIn(BaseModel):
+    request_id: str
+    version: int
+    planned_date: Optional[str] = None
+    departure_type: Optional[str] = None
+    destination: Optional[str] = Field(default=None, max_length=200)
+    notice_reference: Optional[str] = Field(default=None, max_length=300)
+
+
+class DepartureIn(BaseModel):
+    request_id: str
+    actual_at: str
+    location: Optional[str] = Field(default=None, max_length=200)
+    departed_with: Optional[str] = Field(default=None, max_length=200)
+    belongings_sent: Optional[str] = Field(default=None, max_length=2000)
+    records_handed: Optional[str] = None
+
+
+class ObligationIn(BaseModel):
+    request_id: str
+    kind: str
+    description: str = Field(max_length=500)
+    responsible_role: str
+
+
+class ObligationUpdateIn(BaseModel):
+    request_id: str
+    rev: int
+    status: str
+    disposition: Optional[str] = Field(default=None, max_length=1000)
+    reason: Optional[str] = Field(default=None, max_length=500)
 
 
 class ItemUpdateIn(BaseModel):
@@ -69,8 +108,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return {"available": on,
                 "reason": None if on else "Arrival and departure checklists are not switched on in this environment.",
                 "stages": list(hs.ALL_STAGES), "roles": list(hs.ROLES),
-                "unavailable": [{"action": "departures", "reason": "Departure planning is not available yet."},
-                                *hs.UNAVAILABLE]}
+                "departure_types": list(hs.DEPARTURE_TYPES), "obligation_kinds": list(hs.OBLIGATION_KINDS),
+                "unavailable": list(hs.UNAVAILABLE)}
 
     @router.get("/horse-stays")
     async def list_stays(kind: Optional[str] = None, status: str = hs.OPEN, horse_id: Optional[str] = None,
@@ -84,9 +123,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/horse-stays")
     async def create_stay(body: StayCreateIn, request: Request, user=Depends(get_current_user)):
         _on()
+        departure = {"departure_type": body.departure_type, "planned_date": body.planned_date,
+                     "destination": body.destination, "notice_reference": body.notice_reference,
+                     "transfer_id": body.transfer_id} if body.kind == hs.DEPARTURE else None
         stay = await hs.create(db, user, horse_id=body.horse_id, kind=body.kind,
                                request_id=hs.request_id_of(body.request_id), expected_date=body.expected_date,
-                               planned_departure_date=body.planned_departure_date)
+                               planned_departure_date=body.planned_departure_date, departure=departure)
         await _audit("horse_stay.opened", user, request, stay)
         return stay
 
@@ -113,6 +155,45 @@ def build_router(*, db, get_current_user) -> APIRouter:
             actual_at=body.actual_at, location=body.location, observations=body.observations,
             belongings_received=body.belongings_received, received_by_user_id=body.received_by_user_id)
         await _audit("horse_stay.arrival_recorded", user, request, stay)
+        return stay
+
+    @router.post("/horse-stays/{stay_id}/plan")
+    async def change_plan(stay_id: str, body: PlanIn, request: Request, user=Depends(get_current_user)):
+        _on()
+        stay = await hs.change_plan(db, user, stay_id, request_id=hs.request_id_of(body.request_id),
+                                    version=body.version, planned_date=body.planned_date,
+                                    departure_type=body.departure_type, destination=body.destination,
+                                    notice_reference=body.notice_reference)
+        await _audit("horse_stay.plan_changed", user, request, stay)
+        return stay
+
+    @router.post("/horse-stays/{stay_id}/departure")
+    async def record_departure(stay_id: str, body: DepartureIn, request: Request, user=Depends(get_current_user)):
+        _on()
+        stay = await hs.record_departure(
+            db, user, stay_id, request_id=hs.request_id_of(body.request_id), actual_at=body.actual_at,
+            location=body.location, departed_with=body.departed_with, belongings_sent=body.belongings_sent,
+            records_handed=body.records_handed)
+        await _audit("horse_stay.departure_recorded", user, request, stay)
+        return stay
+
+    @router.post("/horse-stays/{stay_id}/obligations")
+    async def add_obligation(stay_id: str, body: ObligationIn, request: Request, user=Depends(get_current_user)):
+        _on()
+        stay = await hs.add_obligation(db, user, stay_id, request_id=hs.request_id_of(body.request_id),
+                                       kind=body.kind, description=body.description,
+                                       responsible_role=body.responsible_role)
+        await _audit("horse_stay.obligation_added", user, request, stay)
+        return stay
+
+    @router.post("/horse-stays/{stay_id}/obligations/{obligation_id}")
+    async def update_obligation(stay_id: str, obligation_id: str, body: ObligationUpdateIn, request: Request,
+                                user=Depends(get_current_user)):
+        _on()
+        stay = await hs.update_obligation(db, user, stay_id, obligation_id,
+                                          request_id=hs.request_id_of(body.request_id), rev=body.rev,
+                                          status=body.status, disposition=body.disposition, reason=body.reason)
+        await _audit("horse_stay.obligation_updated", user, request, stay)
         return stay
 
     @router.post("/horse-stays/{stay_id}/finish")

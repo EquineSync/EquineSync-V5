@@ -277,3 +277,116 @@ def test_closing_keeps_open_items_open(monkeypatch):
         assert (await as_user("mgr").post(finish, json={"request_id": "fin-00005", "version": closed.json()["version"],
                                                         "outcome": "closed"})).status_code == 409
     _run(check, monkeypatch)
+
+
+# ---- departures (FF-12 R005 to R007) -------------------------------------------
+
+async def _plan(as_user, uid="mgr", rid="plan-00001", **extra):
+    body = {"horse_id": "h-1", "kind": "departure", "request_id": rid, "departure_type": "physical_departure",
+            "planned_date": "2026-11-15", "destination": "Cedar Yard", **extra}
+    return await as_user(uid).post("/api/horse-stays", json=body)
+
+
+def test_all_four_roles_see_every_departure_stage(monkeypatch):
+    async def check(as_user, db):
+        made = await _plan(as_user, uid="olive")  # the owner may plan it
+        assert made.status_code == 200, made.text
+        stay = made.json()
+        for uid, role in (("olive", "owner"), ("mgr", "management"), ("groom", "care_staff"), ("tb", "trainer")):
+            view = (await as_user(uid).get(f"/api/horse-stays/{stay['id']}")).json()
+            for stage in hs.STAGES[hs.DEPARTURE]:
+                assert view["role_views"][role][stage], (role, stage)
+        assert (await _plan(as_user, uid="groom", rid="plan-00002")).status_code == 403
+        assert (await _plan(as_user, uid="mgr", rid="plan-00003")).status_code == 409  # one open departure
+        caps = (await as_user("mgr").get("/api/horse-stays/capabilities")).json()
+        assert "physical_departure" in caps["departure_types"]
+        assert not any(u["action"] == "departures" for u in caps["unavailable"])
+    _run(check, monkeypatch)
+
+
+def test_the_last_week_is_a_plan_and_care_continues(monkeypatch):
+    async def check(as_user, db):
+        stay = (await _plan(as_user)).json()
+        assert "continue at this barn until the departure is recorded" in stay["care_continues"]
+        moved = await as_user("olive").post(f"/api/horse-stays/{stay['id']}/plan", json={
+            "request_id": "plan-00010", "version": stay["version"], "planned_date": "2026-11-20"})
+        assert moved.status_code == 200 and moved.json()["plan"]["planned_date"] == "2026-11-20"
+        retyped = await as_user("mgr").post(f"/api/horse-stays/{stay['id']}/plan", json={
+            "request_id": "plan-00011", "version": moved.json()["version"], "departure_type": "service_ending"})
+        keys = [i["key"] for i in _items(retyped.json())]
+        assert "space_released" not in keys and "belongings_gathered" not in keys and "access_review" in keys
+        ticked = await as_user("mgr").post(f"/api/horse-stays/{stay['id']}/items/access_review", json={
+            "request_id": "item-00012", "rev": 0, "status": "done"})
+        back = await as_user("mgr").post(f"/api/horse-stays/{stay['id']}/plan", json={
+            "request_id": "plan-00013", "version": ticked.json()["version"], "departure_type": "physical_departure"})
+        assert back.status_code == 409
+    _run(check, monkeypatch)
+
+
+def test_departure_is_a_fact_and_open_work_becomes_follow_up(monkeypatch):
+    async def check(as_user, db):
+        await db.invoices.insert_one({"id": "inv-1", "horse_id": "h-1", "status": "open", "amount": 500})
+        stay = (await _plan(as_user)).json()
+        url = f"/api/horse-stays/{stay['id']}"
+        await as_user("mgr").post(f"{url}/items/records_handoff", json={"request_id": "item-00001", "rev": 0, "status": "done"})
+        # Space steps wait for the departure.
+        assert _item((await as_user("mgr").get(url)).json(), "space_released")["allowed_statuses"] == []
+        assert (await as_user("olive").post(f"{url}/departure", json={
+            "request_id": "dep-000001", "actual_at": "2026-10-20T15:00:00Z"})).status_code == 403
+        left = await as_user("groom").post(f"{url}/departure", json={
+            "request_id": "dep-000002", "actual_at": "2026-10-20T15:00:00Z", "location": "Trailer, Cedar Yard",
+            "departed_with": "Smith Transport", "records_handed": "partly"})
+        assert left.status_code == 200, left.text
+        view = left.json()
+        assert view["care_continues"] is None and view["departure"]["records_handed"] == "partly"
+        assert sorted(o["kind"] for o in view["obligations"]) == ["belongings", "notes", "notes"]  # the groom's share
+        managed = (await as_user("mgr").get(url)).json()
+        kinds = sorted(o["kind"] for o in managed["obligations"])
+        assert kinds == ["access", "belongings", "financial", "notes", "notes"]  # records_handoff was done
+        assert all(i["allowed_statuses"] == [] for i in _items(view, "last_week"))
+        trainer = (await as_user("tb").get(url)).json()
+        assert "departed_with" not in trainer["departure"]
+        assert {o["kind"] for o in trainer["obligations"]} == {"notes"}
+        groom = (await as_user("groom").get(url)).json()
+        assert "financial" not in {o["kind"] for o in groom["obligations"]}
+
+        # Space: released, then cleaned, then ready; never ready while dirty.
+        item = lambda v, k: _item(v, k)  # noqa: E731
+        assert item(view, "space_cleaned")["allowed_statuses"] == []
+        assert (await as_user("groom").post(f"{url}/items/space_cleaned", json={
+            "request_id": "space-0001", "rev": 0, "status": "done"})).status_code == 422
+        r = await as_user("mgr").post(f"{url}/items/space_released", json={"request_id": "space-0002", "rev": 0, "status": "done"})
+        r = await as_user("groom").post(f"{url}/items/space_cleaned", json={"request_id": "space-0003", "rev": 0, "status": "done"})
+        r = await as_user("mgr").post(f"{url}/items/space_ready", json={"request_id": "space-0004", "rev": 0, "status": "done"})
+        assert r.status_code == 200
+        assert "open" not in item(r.json(), "space_cleaned")["allowed_statuses"]
+
+        # Follow-up: kept with its responsible role; resolving money records it, settles nothing.
+        fin = next(o for o in managed["obligations"] if o["kind"] == "financial")
+        assert (await as_user("mgr").post(f"{url}/obligations/{fin['id']}", json={
+            "request_id": "ob-000001", "rev": 0, "status": "resolved"})).status_code == 422
+        closed = await as_user("mgr").post(f"{url}/finish", json={
+            "request_id": "fin-000001", "version": r.json()["version"], "outcome": "closed"})
+        assert closed.status_code == 200 and closed.json()["status"] == "closed"
+        assert closed.json()["open_obligations"] == 5
+        settled = await as_user("mgr").post(f"{url}/obligations/{fin['id']}", json={
+            "request_id": "ob-000002", "rev": 0, "status": "resolved", "disposition": "Final invoice sent to owner"})
+        assert settled.status_code == 200
+        assert next(o for o in settled.json()["obligations"] if o["id"] == fin["id"])["status"] == "resolved"
+        assert (await db.invoices.find_one({"id": "inv-1"}))["status"] == "open"
+        assert (await db.horses.find_one({"id": "h-1"}))["barn_id"] == "barn-b"  # recording moved nothing
+        added = await as_user("mgr").post(f"{url}/obligations", json={
+            "request_id": "ob-000003", "kind": "belongings", "description": "Spare halter left in tack room",
+            "responsible_role": "owner"})
+        assert added.status_code == 200
+        assert (await as_user("groom").post(f"{url}/obligations", json={
+            "request_id": "ob-000004", "kind": "notes", "description": "x", "responsible_role": "trainer"})).status_code == 403
+    _run(check, monkeypatch)
+
+
+def test_temporary_absence_holds_the_space(monkeypatch):
+    async def check(as_user, db):
+        stay = (await _plan(as_user, departure_type="temporary_absence", destination="Show at Lexington")).json()
+        keys = [i["key"] for i in _items(stay)]
+        assert "space_released" not in keys and "care_handoff" in keys and "access_review" not in keys
+    _run(check, monkeypatch)
