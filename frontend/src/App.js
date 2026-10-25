@@ -134,6 +134,7 @@ import BarnAccess from "./pages/BarnAccess";
 import HorseMoves from "./pages/HorseMoves";
 import { HorseStaysList, HorseStayDetail } from "./pages/HorseStays";
 import { TrainingEventsList, TrainingEventDetail } from "./pages/TrainingEvents";
+import { MaintenanceHome, MaintenanceIssueDetail, MAINTENANCE_ROLES } from "./pages/Maintenance";
 import AddPeople from "./pages/AddPeople";
 
 const Protected = ({ children }) => {
@@ -430,7 +431,9 @@ function App() {
               <Route path="/incidents" element={permit(<Incidents />, BN17D_DIRECT_ROUTE_ROLES.careWorkflow)} />
               <Route path="/shows" element={permit(<Competitions />, ROLE_GROUPS.training)} />
               <Route path="/documents" element={permit(<HealthDocuments />, ROLE_GROUPS.care)} />
-              <Route path="/maintenance" element={permit(<Equipment />, ROLE_GROUPS.operations)} />
+              {/* FF-20: the maintenance home when FACILITY_FEATURES=maintenance, else the Equipment page as before. */}
+              <Route path="/maintenance" element={permit(<MaintenanceHome />, MAINTENANCE_ROLES)} />
+              <Route path="/maintenance/issues/:issueId" element={permit(<MaintenanceIssueDetail />, MAINTENANCE_ROLES)} />
               <Route path="/staff" element={permit(<StaffScheduling />, ROLE_GROUPS.admin)} />
               <Route path="/staff-tasks" element={<Navigate to="/today" replace />} />
               <Route path="/handoff-reports" element={permit(<HandoffReports />, ROLE_GROUPS.admin)} />
