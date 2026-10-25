@@ -14,7 +14,7 @@ export function attentionCount(summary) {
 }
 
 export default function EmptyBarnCard({ summary, summaryFailed = false, refreshing = false }) {
-  if (!summary || Number(summary.total_horses ?? 0) !== 0) return null;
+  if (!summary || summary.total_horses !== 0) return null;
   const offline = typeof navigator !== "undefined" && navigator.onLine === false;
   const state = {
     loaded: !summaryFailed,
