@@ -29,6 +29,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional
 
+from fastapi import HTTPException
+
 from core import audit
 
 SYNC_CONFLICTS = "sync_conflicts"
@@ -85,6 +87,22 @@ async def find_repeat(db, collection: str, barn_id: str, client_write_id: Option
     if not client_write_id:
         return None
     return await db[collection].find_one({"barn_id": barn_id, "client_write_id": client_write_id}, {"_id": 0})
+
+
+REPLAY_AUTHOR_MISMATCH = "client_write_id_in_use"
+
+
+def require_replay_author(record: Dict[str, Any], author_field: str, user: Dict[str, Any]) -> None:
+    """A repeat returns the stored record only to the person who wrote it.
+
+    The idempotency key is barn-scoped, so without this anyone in the barn who
+    presents the same client id would read the original record. A different
+    person learns nothing about it and must start a new submission.
+    """
+    actor = (user or {}).get("id")
+    if not actor or (record or {}).get(author_field) != actor:
+        raise HTTPException(409, {"code": REPLAY_AUTHOR_MISMATCH,
+                                  "message": "This submission id is already in use. Start a new submission."})
 
 
 async def open_sync_conflict(
