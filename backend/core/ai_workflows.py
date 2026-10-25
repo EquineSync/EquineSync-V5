@@ -963,7 +963,9 @@ class Coordinator:
         except HTTPException as exc:
             # Before a job claim, only a concrete admission refusal is known to
             # have no extraction effect. Missing job after arbitrary failure is held.
-            if exc.status_code in {400, 404, 409, 422, 429}:
+            # FF-38-R013: an unconfigured provider refuses before any job claim.
+            known_refusal = isinstance(exc.detail, dict) and exc.detail.get("code") == "ai_provider_not_configured"
+            if exc.status_code in {400, 404, 409, 422, 429} or known_refusal:
 
                 async def reject(session):
                     w = await self.load(wid, user, session=session)

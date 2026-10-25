@@ -1206,7 +1206,10 @@ class OpenAIDraftExtractor:
                     raise ValueError("missing file id")
             except Exception as exc:  # noqa: BLE001 - any unreadable 2xx body
                 # The File may exist remotely without an id to clean it up.
-                # The lifecycle journal already holds that uncertainty.
+                # Route callers' lifecycle journal already holds that uncertainty.
+                call = provider_calls.last()
+                if call is not None and call.get("operation") == "file_upload":
+                    call["outcome"] = "unknown"
                 raise AIProviderOutcomeUnknown("file_upload") from exc
             outcome_unknown = False
             try:

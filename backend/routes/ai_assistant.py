@@ -779,7 +779,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             await _extraction_audit(
                 action="ai.source.upload_intent.budget_refused", user=user, request=request,
                 resource_type="ai_draft_source", resource_id=None, status_code=exc.status_code,
-                metadata={"budget_outcome": "refused", "reason": exc.detail,
+                metadata={"budget_outcome": "refused", "reason": _detail_message(exc.detail),
                           "source_bytes": body.byte_size, "usage_date": usage.get("date")},
             )
             raise

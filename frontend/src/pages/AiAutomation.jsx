@@ -592,7 +592,9 @@ function AiWorkspace({ recoveryUser }) {
 
   // FF-38-R013: an enforced, fully used job allowance is a known refusal.
   // Token and volume limits depend on the request, so the server decides those.
-  const jobBudgetSpent = Boolean(usagePolicy?.enforcement_enabled && usagePolicy?.daily_job_limit && usagePolicy?.remaining_jobs === 0);
+  // A policy read before the daily (UTC) reset is stale; let the server decide.
+  const jobBudgetSpent = Boolean(usagePolicy?.enforcement_enabled && usagePolicy?.daily_job_limit && usagePolicy?.remaining_jobs === 0
+    && usagePolicy?.date === new Date().toISOString().slice(0, 10));
   const createDraft = async () => {
     if (creatingRequest.current) return false;
     if (pendingCreate) return checkExtraction();
@@ -680,7 +682,9 @@ function AiWorkspace({ recoveryUser }) {
       const detail = err?.response?.data?.detail;
       const heldImageAdmission = jobAttempted && [400, 429].includes(err?.response?.status)
         && detail?.code === "image_admission_requires_reconciliation";
-      if (!jobAttempted || ([400, 401, 403, 404, 422, 429].includes(err?.response?.status) && !heldImageAdmission)) setPendingCreate(null);
+      // A server that says it called no provider is a definite refusal at any status.
+      const definiteRefusal = detail?.provider_called === false && !heldImageAdmission;
+      if (!jobAttempted || definiteRefusal || ([400, 401, 403, 404, 422, 429].includes(err?.response?.status) && !heldImageAdmission)) setPendingCreate(null);
       if (heldImageAdmission) setCreateCheckMessage(detail.message);
       toast.error(acknowledged ? "The extraction was created. Refresh the review list; do not create it again." : (typeof detail === "string" ? detail : detail?.message) || err?.message || "Could not create draft extraction.");
       return acknowledged;
