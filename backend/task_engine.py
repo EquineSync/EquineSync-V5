@@ -233,6 +233,41 @@ class TaskEngine:
         self.db = db
         self._track = analytics_track or (lambda *a, **kw: None)
 
+    @staticmethod
+    def build_w1_hay_occurrences(plan, plan_digest, *, staged_at):
+        """Pure bounded W1 postimages. No clock/default/rrule/DB fallbacks."""
+        from core.care_instruction_versions import _id, utc, stamp, MARKER, CareAssignmentHeld
+        instants, keys = plan["occurrences"], plan["occurrence_keys"]
+        if len(instants) != len(keys) or len(instants) > 15 or len(set(keys)) != len(keys):
+            raise CareAssignmentHeld("invalid_frozen_occurrence_inventory")
+        tasks, events = [], []
+        for instant, key in zip(instants, keys):
+            expected = _id("occurrence", [plan["tenant_id"], plan["barn_id"], plan["template_id"], instant])
+            if key != expected or not utc(plan["effective_from"]) <= utc(instant) < utc(plan["effective_until"]):
+                raise CareAssignmentHeld("occurrence_identity_or_version_interval_changed")
+            task = {"_id": key, "id": key, "tenant_id": plan["tenant_id"], "barn_id": plan["barn_id"],
+                    "template_id": plan["template_id"], "category": "feed", "title": "Hay care",
+                    "linked_horse_ids": [plan["horse_id"]], "linked_location_id": None,
+                    "assignee_user_id": None, "assignee_role": None,
+                    "scheduled_at": instant,
+                    "window_start": stamp(utc(instant) - timedelta(minutes=plan["window_minutes_before"])),
+                    "window_end": stamp(utc(instant) + timedelta(minutes=plan["window_minutes_after"])),
+                    "priority": "standard", "status": "scheduled", "notes": None,
+                    "client_completion_id": None, "created_at": staged_at, "updated_at": staged_at,
+                    MARKER: plan["binding_id"], "instruction_version_id": plan["version_id"],
+                    "payload": {**plan["source"]["content"], "instruction_version_id": plan["version_id"],
+                                "instruction_plan_digest": plan_digest}}
+            event_id = _id("event", [key, "task.created"])
+            event = {"_id": event_id, "id": event_id, "tenant_id": plan["tenant_id"], "barn_id": plan["barn_id"],
+                     "event_type": "task.created", "task_id": key, "category": "feed",
+                     "subject_horse_ids": [plan["horse_id"]], "location_id": None,
+                     "actor_user_id": None, "occurred_at": staged_at,
+                     "payload_snapshot": {"title": task["title"], "scheduled_at": instant,
+                                          "payload": dict(task["payload"]), "priority": task["priority"]}}
+            tasks.append(task)
+            events.append(event)
+        return tasks, events
+
     # -- index bootstrap --------------------------------------------------
     async def ensure_indexes(self):
         await self.db.tasks.create_index([("tenant_id", 1), ("scheduled_at", 1), ("status", 1)])
@@ -321,6 +356,8 @@ class TaskEngine:
         """Create future Task occurrences for this template up to the horizon.
         Idempotent: existing tasks at the same scheduled_at are kept untouched.
         """
+        if "care_instruction_binding_id" in template:
+            raise HTTPException(409, "Care rolling materialization requires its protected instruction contract")
         if not template.get("active", True):
             return 0
         horizon = now_utc() + timedelta(days=MATERIALIZE_HORIZON_DAYS)
@@ -356,7 +393,8 @@ class TaskEngine:
 
     async def materialize_all(self, tenant_id: str = DEFAULT_TENANT_ID,
                               barn_id: Optional[str] = None) -> int:
-        q: Dict[str, Any] = {"tenant_id": tenant_id, "active": True}
+        q: Dict[str, Any] = {"tenant_id": tenant_id, "active": True,
+                             "care_instruction_binding_id": {"$exists": False}}
         if barn_id is not None:
             q["barn_id"] = barn_id
         templates = await self.db.task_templates.find(
@@ -365,6 +403,10 @@ class TaskEngine:
         ).to_list(500)
         total = 0
         for tpl in templates:
+            if "care_instruction_binding_id" in tpl:
+                # Its frozen horizon is truthful. Holding continuation must
+                # not starve the ordinary templates in this same batch.
+                continue
             total += await self.materialize_template(tpl)
         return total
 
@@ -884,6 +926,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         existing = await db.task_templates.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Template not found")
+        if "care_instruction_binding_id" in existing:
+            raise HTTPException(409, "Care instruction templates require a participating revision writer")
         updates = body.model_dump()
         updates["updated_at"] = iso(now_utc())
         await db.task_templates.update_one(scope, {"$set": updates})
@@ -907,6 +951,11 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                               _active=Depends(enforce_active_facility)):
         barn_scope.require_barn_lead(user)  # audit batch 3: management or a trainer
         barn_id = resolve_barn_id(user)
+        existing = await db.task_templates.find_one(
+            {"id": tpl_id, "tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id},
+            {"_id": 0, "care_instruction_binding_id": 1})
+        if existing is not None and "care_instruction_binding_id" in existing:
+            raise HTTPException(409, "Care instruction templates require a participating retirement writer")
         # soft-delete: set active=False
         r = await db.task_templates.update_one(
             {"id": tpl_id, "tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id},
