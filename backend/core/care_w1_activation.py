@@ -88,11 +88,14 @@ PARTICIPANT_EVIDENCE: Dict[str, Optional[str]] = {
     "task_template_patch_delete": "task_engine PATCH/DELETE /task-templates hold marked templates (PR #505)",
     "rolling_materializer": "task_engine skips marked templates before the batch cap (PR #505)",
     "wizard_meal_delete": "routes/onboarding holds before deleting a meal a W1 template uses (PR #505)",
-    "horse_move_release": None,  # core/horse_moves._release_schedule: Horse lifecycle, pending
+    "horse_move_release": "core/horse_moves holds a facility move with 409 while a marked template is active "
+                          "(require_schedule_releasable, before any write), and _release_schedule never selects "
+                          "a marked template (PR #531)",
 }
 SOURCE_RETIREMENT_EVIDENCE: Dict[str, Optional[str]] = {
     "meal_retirement": "core/feed_schedule.retire_meal and require_meal_retirable hold (PR #505)",
-    "horse_departure": None,  # Horse lifecycle departures/moves must release through Care: pending
+    "horse_departure": "No Horse lifecycle path other than the held facility move writes task_templates, so "
+                       "nothing retires a W1 template's source underneath it (PR #531)",
 }
 
 

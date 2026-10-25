@@ -255,15 +255,34 @@ def test_held_until_every_contract_is_met(_require_mongo, monkeypatch):
     _run(scenario)
 
 
-def test_the_real_module_evidence_is_still_incomplete():
-    # Guards against flipping W1 on before Horse lifecycle participates. Reads
-    # a private copy of the module so the patched registries are untouched.
+def test_the_real_module_evidence_is_complete_and_cites_its_change():
+    # Reads a private copy of the module so the patched registries are untouched.
     import importlib.util
+    import re
     spec = importlib.util.spec_from_file_location("_w1_evidence_copy", activation.__file__)
     fresh = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fresh)
-    assert fresh.PARTICIPANT_EVIDENCE["horse_move_release"] is None
-    assert fresh.SOURCE_RETIREMENT_EVIDENCE["horse_departure"] is None
+    for evidence in (fresh.PARTICIPANT_EVIDENCE, fresh.SOURCE_RETIREMENT_EVIDENCE):
+        assert evidence and all(text and re.search(r"PR #\d+", text) for text in evidence.values())
+
+
+def test_a_horse_move_leaves_a_real_w1_assignment_alone(_require_mongo):
+    # The Horse lifecycle evidence, checked against records W1 actually wrote.
+    from fastapi import HTTPException
+    from core import horse_moves
+
+    async def scenario(db, call):
+        assert await _activate(db) is None
+        result = (await call(LEAD, "POST", ASSIGN, json=await _body(db))).json()["result"]
+        with pytest.raises(HTTPException) as held:
+            await horse_moves.require_schedule_releasable(db, HORSE, BARN)
+        assert held.value.status_code == 409 and held.value.detail["code"] == "care_assignment_held"
+        before = await db.tasks.count_documents({w1.MARKER: result["binding_id"]})
+        released = await horse_moves._release_schedule(db, HORSE, BARN, datetime.now(timezone.utc).isoformat())
+        assert released.get("templates_held_for_care") == 1 and released["templates_retired"] == 0
+        assert (await db.task_templates.find_one({"_id": result["template_id"]}))["active"] is True
+        assert await db.tasks.count_documents({w1.MARKER: result["binding_id"]}) == before
+    _run(scenario)
 
 
 def test_attempt_ids_differ_per_transaction_and_reject_ended_views(_require_mongo):

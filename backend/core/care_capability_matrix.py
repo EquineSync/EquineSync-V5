@@ -144,8 +144,7 @@ ACTIONS: Tuple[Action, ...] = (
            reason="Not active here. It turns on only when its switch is on and every readiness contract "
                   "holds (GET /api/care/w1/readiness lists each one). Plan changes and the meal schedule keep "
                   "working.",
-           prerequisites=("identity_care_authority", "native_transaction_readiness",
-                          "producer_source_retirement", "horse_move_participation", "environment_switch"),
+           prerequisites=("identity_care_authority", "native_transaction_readiness", "environment_switch"),
            switch="core.care_w1_activation",
            switched_routes=_r("POST /api/editor-commands/care_hay_assignment/assign",
                               "GET /api/editor-commands/care_hay_assignment/assign/{request_id}",
