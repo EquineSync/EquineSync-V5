@@ -20,7 +20,7 @@ from services.ai_draft_extractor import OpenAIDraftExtractor
 from services.ai_file_cleanup import (
     JobFileCleanup, AIFileCleanupConflict, AIFileCleanupStateError, cleanup_projection,
 )
-from test_ai_draft_pipeline import FakeDb, app_for
+from test_ai_draft_pipeline import FakeDb, FakeStorage, app_for
 
 
 USER = {"id": "a7-author", "barn_id": "a7-barn", "role": "barn_manager"}
@@ -223,10 +223,13 @@ async def test_response_transport_enforces_false_even_if_a_caller_requests_stora
 @pytest.mark.anyio
 async def test_actual_job_routes_persist_failed_pdf_cleanup_and_retry_without_new_generation():
     db = FakeDb()
+    storage = FakeStorage()
+    content = b"%PDF synthetic source"
+    storage.objects["synthetic/private.pdf"] = content
     await db["ai_draft_sources"].insert_one({
         "id": "a7-uploaded-source", "barn_id": USER["barn_id"], "user_id": USER["id"],
         "source_type": "invoice", "status": "uploaded", "mime_type": "application/pdf",
-        "storage_key": "synthetic/private.pdf", "byte_size": 21,
+        "storage_key": "synthetic/private.pdf", "byte_size": len(content),
     })
     calls = []; delete_count = 0; real_client = httpx.AsyncClient
     def transport(req):
@@ -239,7 +242,7 @@ async def test_actual_job_routes_persist_failed_pdf_cleanup_and_retry_without_ne
         assert json.loads(req.content)["store"] is False
         return httpx.Response(200, json={"status": "incomplete", "output_text": "{}"})
     extractor = OpenAIDraftExtractor(api_key="synthetic-offline")
-    with patch("services.ai_draft_extractor.httpx.AsyncClient", side_effect=lambda **kw: real_client(transport=httpx.MockTransport(transport), **kw)), TestClient(app_for(db, USER, extractor=extractor)) as client:
+    with patch("services.ai_draft_extractor.httpx.AsyncClient", side_effect=lambda **kw: real_client(transport=httpx.MockTransport(transport), **kw)), TestClient(app_for(db, USER, storage=storage, extractor=extractor)) as client:
         result = client.post("/api/ai/draft-jobs", json={"source_type": "invoice", "source_id": "a7-uploaded-source", "idempotency_key": "a7-create-exact"})
         assert result.status_code == 502
         stored = db["ai_draft_jobs"].rows[0]; job_id = stored["id"]

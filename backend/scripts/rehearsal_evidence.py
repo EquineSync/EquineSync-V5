@@ -2,9 +2,11 @@
 """Staging rehearsal evidence collector (docs/STAGING_REHEARSAL_RUNBOOK.md).
 
 Probes the staging API the way the cutover plan §3 pass criteria describe
-and writes the evidence record. Read-only: two health probes and, when UAT
-credentials are supplied through the environment, one login and one
-/auth/me read. Nothing here writes to the API, the database, or storage.
+and writes a local evidence record. It sends one readiness GET and, when UAT
+credentials are supplied through the environment, one login POST followed by
+an /auth/me GET after successful login. Readiness may perform a server-side
+provider lookup; login may create authentication/session effects. Bind those
+actions to the run's approved effect scope before invoking this collector.
 
 Usage (from the repository root):
 
@@ -62,7 +64,7 @@ def _fetch(url: str, payload: Optional[Dict[str, Any]]) -> Tuple[int, Any]:
 
 
 def main(argv: Optional[list] = None) -> int:
-    parser = argparse.ArgumentParser(description="Collect staging rehearsal evidence (read-only).")
+    parser = argparse.ArgumentParser(description="Collect staging rehearsal evidence (readiness and optional login; server-side effects require admission).")
     parser.add_argument("--api-base", required=True, help="staging API base URL, e.g. https://host")
     parser.add_argument("--release-head", default=None, help="git sha of release/production under test")
     parser.add_argument("--operator", default=None, help="who ran the rehearsal")

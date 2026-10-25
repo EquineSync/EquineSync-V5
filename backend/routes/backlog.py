@@ -1132,11 +1132,16 @@ def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any
 
 
 def _arena_schedule_payload(*, share: Dict[str, Any], records: List[Dict[str, Any]], owner_view: bool = False) -> Dict[str, Any]:
+    owner_titles = {
+        "open": "Open",
+        "requested": "Requested",
+        "reserved": "Reserved",
+        "lesson": "Lesson",
+        "maintenance": "Maintenance",
+    }
     blocks = []
     for record in records:
         data = record.get("data") or {}
-        if owner_view and data.get("visibility", "shared_with_owners") != "shared_with_owners":
-            continue
         row = {
             "id": record.get("id"),
             "arena_name": data.get("arena_name") or "",
@@ -1150,7 +1155,16 @@ def _arena_schedule_payload(*, share: Dict[str, Any], records: List[Dict[str, An
             "horse_name": data.get("horse_name") or "",
             "source_request_id": data.get("source_request_id") or "",
         }
-        if not owner_view:
+        if owner_view:
+            # Keep occupancy without disclosing private titles or associations.
+            # The route still owns current barn/share authorization.
+            status = data.get("status")
+            if (data.get("visibility", "shared_with_owners") != "shared_with_owners"
+                    or type(status) is not str or status not in owner_titles):
+                status = "unavailable"
+            row = {key: row[key] for key in ("id", "arena_name", "date", "start_time", "end_time")}
+            row.update(title=owner_titles.get(status, "Unavailable"), status=status)
+        else:
             row["owner_name"] = data.get("owner_name") or ""
             row["notes"] = data.get("notes") or ""
         blocks.append(row)

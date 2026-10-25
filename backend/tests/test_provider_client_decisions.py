@@ -504,6 +504,235 @@ class ApprovalSpecifications(unittest.TestCase):
                             for label in self.db.writes))
 
 
+class EvaluationGuardSpecifications(unittest.TestCase):
+    # Reuse fixture helpers only; do not collect original methods twice.
+    setUp = ApprovalSpecifications.setUp
+    run_async = ApprovalSpecifications.run_async
+    review = ApprovalSpecifications.review
+    publish = ApprovalSpecifications.publish
+    proof = ApprovalSpecifications.proof
+
+    def instrument(self, *, write=False, fail_at=None, cancel=False, mutate=None):
+        events, core, db, original = [], self.c, self.db, self.adapter
+        class Guard:
+            calls = 0
+            async def prepare(inner, kind, view, actor, request_id, now):
+                db.require_session(view._session)
+                self.assertIs(db, view._db)
+                inner.calls += 1
+                events.append(("guard", kind, view, actor, request_id, now))
+                if write:
+                    result = await db["users"].update_one({"_id": actor},
+                        {"$inc": {"synthetic_guard_revision": 1}}, session=view._session)
+                    if result.matched_count != 1 or result.modified_count != 1:
+                        raise core.ContractError("synthetic guard write not confirmed")
+                if mutate:
+                    mutate(inner.calls, view)
+                if inner.calls == fail_at:
+                    if cancel:
+                        raise asyncio.CancelledError("synthetic guard canceled")
+                    raise core.ContractError("synthetic guard failed acknowledgement or binding")
+            async def before_approval(inner, view, intent, now):
+                await inner.prepare("approval", view, intent.actor_id, intent.request_id, now)
+            async def before_proof_access(inner, view, reader_id, request_id, now):
+                await inner.prepare("proof", view, reader_id, request_id, now)
+        class Adapter:
+            contract_id = original.contract_id
+            async def approval(inner, view, intent, now):
+                events.append(("evaluate", "approval", view, intent.actor_id, intent.request_id, now))
+                return await original.approval(view, intent, now)
+            async def proof_access(inner, view, reader_id, request_id, now):
+                events.append(("evaluate", "proof", view, reader_id, request_id, now))
+                return await original.proof_access(view, reader_id, request_id, now)
+        self.adapter = Adapter()
+        return Guard(), events, original
+
+    def guarded_review(self, guard, *, clock=lambda: NOW):
+        return self.run_async(self.c.read_approval_source(self.db, adapter=self.adapter,
+            intent=self.intent, clock=clock, guard=guard))
+
+    def guarded_publish(self, reviewed, guard, *, clock=lambda: NOW):
+        return self.run_async(self.c.publish_owner_approval(self.db, adapter=self.adapter,
+            reviewed=reviewed, clock=clock, guard=guard))
+
+    def guarded_proof(self, guard, *, reader="owner"):
+        return self.run_async(self.c.read_approval_proof(self.db, adapter=self.adapter,
+            reader_id=reader, intent=self.intent, clock=lambda: NOW, guard=guard))
+
+    def test_explicit_none_matches_legacy_results_and_writes(self):
+        legacy_review = self.review()
+        legacy_result = self.publish(legacy_review)
+        legacy_proof = self.proof()
+        legacy_data, legacy_writes = copy.deepcopy(self.db.data), list(self.db.writes)
+        self.setUp()
+        reviewed = self.guarded_review(None)
+        self.assertEqual(legacy_review.structured_basis_json, reviewed.structured_basis_json)
+        self.assertEqual(legacy_result, self.guarded_publish(reviewed, None))
+        self.assertEqual(legacy_proof, self.guarded_proof(None))
+        self.assertEqual(legacy_data, self.db.data)
+        self.assertEqual(legacy_writes, self.db.writes)
+
+    def test_hook_order_exact_clock_and_fresh_final_and_projection_views(self):
+        guard, events, _ = self.instrument(write=True)
+        times = [NOW + timedelta(seconds=i) for i in range(4)]
+        reviewed = self.guarded_review(guard, clock=lambda: times[0])
+        clock = iter(times[1:])
+        outcome = self.guarded_publish(reviewed, guard, clock=lambda: next(clock))
+        self.assertEqual("committed", outcome["outcome"])
+        self.assertEqual([("guard", "approval"), ("evaluate", "approval"),
+                          ("guard", "approval"), ("evaluate", "approval"),
+                          ("guard", "approval"), ("evaluate", "approval"),
+                          ("guard", "proof"), ("evaluate", "proof")], [e[:2] for e in events])
+        for index in range(0, len(events), 2):
+            self.assertEqual(events[index][1:], events[index + 1][1:])
+        views = [e[2] for e in events[::2]]
+        self.assertEqual(4, len({id(view) for view in views}))
+        self.assertIsNot(views[0]._session, views[1]._session)
+        self.assertTrue(all(view._session is views[1]._session for view in views[1:]))
+        self.assertEqual(times, [e[-1] for e in events[::2]])
+        self.assertNotIn("synthetic_guard_revision", reviewed.structured_basis_json)
+        self.assertEqual(reviewed.source_digest, outcome["proof"]["source_digest"])
+
+    def test_source_guard_failure_rolls_back_and_never_evaluates(self):
+        before = copy.deepcopy(self.db.data)
+        guard, events, _ = self.instrument(write=True, fail_at=1)
+        with self.assertRaises(self.c.ContractError):
+            self.guarded_review(guard)
+        self.assertEqual(before, self.db.data)
+        self.assertEqual([("guard", "approval")], [e[:2] for e in events])
+        self.assertIsNone(self.db.active_session)
+
+    def test_every_publication_guard_failure_aborts_including_posteffect_projection(self):
+        for boundary in (1, 2, 3):
+            self.setUp()
+            reviewed = self.review()
+            before = copy.deepcopy(self.db.data)
+            guard, events, _ = self.instrument(write=True, fail_at=boundary)
+            with self.assertRaises(self.c.OutcomeUnknown, msg=f"guard boundary {boundary}"):
+                self.guarded_publish(reviewed, guard)
+            self.assertEqual(before, self.db.data, f"guard boundary {boundary}")
+            self.assertEqual(boundary - 1, sum(e[0] == "evaluate" for e in events))
+            self.assertEqual("guard", events[-1][0])
+            self.assertIsNone(self.db.active_session)
+            if boundary == 3:
+                self.assertIn("insert:horse_access_grants", self.db.writes)
+
+    def test_standalone_replay_and_conflict_use_separate_current_reader(self):
+        reviewed = self.review()
+        self.publish(reviewed)
+        self.db.data["users"].append({"_id": "reader", "id": "reader", "authority_revision": 1,
+                                     "synthetic_proof_read": True})
+        grants = copy.deepcopy(self.db.data[self.c.GRANTS])
+        guard, events, _ = self.instrument(write=True)
+        self.assertEqual("committed", self.guarded_proof(guard, reader="reader")["outcome"])
+        self.assertEqual("committed", self.guarded_publish(reviewed, guard)["outcome"])
+        other = replace(reviewed, intent=replace(self.intent, operation_id="other-operation"))
+        self.assertEqual("conflict", self.guarded_publish(other, guard)["outcome"])
+        self.assertTrue(all(e[1] == "proof" for e in events))
+        self.assertEqual(["reader", "owner", "owner"], [e[3] for e in events[::2]])
+        self.assertEqual(grants, self.db.data[self.c.GRANTS])
+
+    def test_proof_guard_failure_preserves_existing_winner_and_private_result(self):
+        self.publish(self.review())
+        before = copy.deepcopy(self.db.data)
+        guard, events, _ = self.instrument(write=True, fail_at=1)
+        with self.assertRaises(self.c.OutcomeUnknown):
+            self.guarded_proof(guard)
+        self.assertEqual(before, self.db.data)
+        self.assertEqual([("guard", "proof")], [e[:2] for e in events])
+
+    def test_retry_recreates_each_view_and_keeps_original_basis_and_effect_ids(self):
+        guard, events, _ = self.instrument(write=True)
+        reviewed = self.guarded_review(guard)
+        events.clear()
+        self.db.retry_callback = True
+        self.db.attempt_documents.clear()
+        result = self.guarded_publish(reviewed, guard)
+        self.assertEqual("committed", result["outcome"])
+        self.assertEqual(6, sum(e[0] == "guard" for e in events))
+        views = [e[2] for e in events if e[0] == "guard"]
+        self.assertEqual(6, len({id(view) for view in views}))
+        self.assertTrue(all(view._session is views[0]._session for view in views))
+        self.assertEqual(self.db.attempt_documents[0], self.db.attempt_documents[1])
+        self.assertEqual(reviewed.source_digest, result["proof"]["source_digest"])
+        self.assertEqual(3, len(self.db.data[self.c.GRANTS]))
+        self.assertEqual(4, self.db.data["users"][0]["synthetic_guard_revision"])
+
+    def test_successful_guard_never_supplies_missing_action_or_read_permission(self):
+        guard, events, original = self.instrument(write=True)
+        original.invalid_basis = True
+        before = copy.deepcopy(self.db.data)
+        with self.assertRaises(self.c.ContractError):
+            self.guarded_review(guard)
+        self.assertEqual(before, self.db.data)
+        original.invalid_basis = False
+        self.db.data["users"][0]["synthetic_proof_read"] = False
+        before = copy.deepcopy(self.db.data)
+        with self.assertRaises(self.c.OutcomeUnknown):
+            self.guarded_proof(guard)
+        self.assertEqual(before, self.db.data)
+        self.assertEqual([("guard", "approval"), ("evaluate", "approval"),
+                          ("guard", "proof"), ("evaluate", "proof")], [e[:2] for e in events])
+
+    def test_malformed_configured_guard_cannot_fall_back_to_none(self):
+        for guard in (False, True, object()):
+            self.setUp()
+            reviewed = self.review()
+            before = copy.deepcopy(self.db.data)
+            with self.assertRaises(AttributeError, msg=type(guard).__name__):
+                self.guarded_review(guard)
+            with self.assertRaises(self.c.OutcomeUnknown, msg=type(guard).__name__):
+                self.guarded_publish(reviewed, guard)
+            with self.assertRaises(self.c.OutcomeUnknown, msg=type(guard).__name__):
+                self.guarded_proof(guard)
+            self.assertEqual(before, self.db.data)
+            self.assertEqual([], self.db.writes)
+
+    def test_guard_cancellation_propagates_and_rolls_back_each_kind(self):
+        for mode, boundary in (("source", 1), ("publish", 2), ("publish", 3), ("proof", 1)):
+            self.setUp()
+            reviewed = self.review()
+            before = copy.deepcopy(self.db.data)
+            guard, _, _ = self.instrument(write=True, fail_at=boundary, cancel=True)
+            with self.assertRaises(asyncio.CancelledError, msg=f"{mode}:{boundary}"):
+                if mode == "source":
+                    self.guarded_review(guard)
+                elif mode == "publish":
+                    self.guarded_publish(reviewed, guard)
+                else:
+                    self.guarded_proof(guard)
+            self.assertEqual(before, self.db.data)
+            self.assertIsNone(self.db.active_session)
+
+    def test_guarded_unknown_commit_reconciles_original_without_effect_reexecution(self):
+        guard, events, _ = self.instrument(write=True)
+        reviewed = self.guarded_review(guard)
+        self.db.lose_commit_reply = True
+        with self.assertRaises(self.c.OutcomeUnknown):
+            self.guarded_publish(reviewed, guard)
+        grants = copy.deepcopy(self.db.data[self.c.GRANTS])
+        self.assertEqual(3, len(grants))
+        self.db.lose_commit_reply = False
+        events.clear()
+        self.assertEqual("committed", self.guarded_proof(guard)["outcome"])
+        self.assertEqual("committed", self.guarded_publish(reviewed, guard)["outcome"])
+        self.assertTrue(all(e[1] == "proof" for e in events))
+        self.assertEqual(grants, self.db.data[self.c.GRANTS])
+
+    def test_changed_authority_after_guard_cannot_replace_reviewed_source(self):
+        reviewed = self.review()
+        before = copy.deepcopy(self.db.data)
+        def change_final(call, view):
+            if call == 2:
+                view._db.rows["users"][0]["authority_revision"] += 1
+        guard, events, _ = self.instrument(write=True, mutate=change_final)
+        with self.assertRaises(self.c.OutcomeUnknown):
+            self.guarded_publish(reviewed, guard)
+        self.assertEqual(before, self.db.data)
+        self.assertEqual(2, sum(e[0] == "guard" for e in events))
+        self.assertNotIn("insert:horse_access_grants", self.db.writes)
+
+
 if __name__ == "__main__":
     # A single finite admitted run only. No external runner or retry loop.
     def deadline(signum, frame):
