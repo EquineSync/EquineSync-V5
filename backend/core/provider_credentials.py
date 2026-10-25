@@ -1,0 +1,241 @@
+"""Professional credentials: the claim, the manual verification, and what
+others may see (FF-27-R002; FD-2026-09-20-01 D-V3 and D-V10, VET-03 items 2-4).
+
+Behind ``PROVIDER_FEATURES=credentials``; every route is 404 while it is off.
+
+A provider **claims** a credential (kind, licensing authority, jurisdiction,
+number). The claim alone verifies nothing: it is ``pending_review`` until a
+platform reviewer checks it manually against the licensing authority (D-V3)
+and records what they saw: the source, the identity match, the status the
+authority showed, restrictions, the expiry and an evidence note, each with
+the reviewer and time. Self-attestation never sets ``verified``.
+
+The stored ``status`` is the reviewer's decision; what anyone is shown is the
+**effective** status, computed at read time so it cannot go stale:
+
+=====================  =====================================================
+``unknown``            no credential on record (not the same as unverified)
+``pending``            claimed, awaiting review
+``verified``           checked, current, no restrictions
+``verified_restricted`` checked and current, with recorded restrictions
+``expired``            verified, and the expiry has passed: no grace period
+                       (D-V10)
+``suspended``          the authority suspended it; reinstatable on recheck
+``revoked``            the authority revoked it; final
+``rejected``           the review could not verify it
+``withdrawn``          the provider withdrew the claim
+=====================  =====================================================
+
+Others see only the summary projection: one item per credential (kind, label,
+jurisdiction, effective status, verified expiry, whether restricted) and
+whether any is adverse. There is deliberately no single "verified" flag:
+eligibility follows the credential, its jurisdiction and its restrictions
+(AT-12). An adverse state cannot be hidden: only a claim still pending review
+can be withdrawn (a verified credential is ended by a reviewer, never by its
+holder); claims match on the licence key (case and separators ignored) and
+jurisdiction whatever the kind, so a suspended or revoked licence cannot be
+claimed again; an expired one is renewed by a new claim that carries the
+earlier restrictions forward, while the expired row stays visible. Licence numbers, evidence notes,
+sources and reviewer identities stay with the provider and platform reviewers.
+A change of provider role or category never touches a credential (AT-09).
+Nothing here grants clinical or record authority: that remains VET-04's
+eligibility check, which will consume ``effective_status``.
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, Iterable, List, Optional
+
+from core import provider_features
+
+COLLECTION = "provider_credentials"
+FEATURE = "credentials"
+
+KIND_VETERINARY_LICENSE = "veterinary_license"
+KIND_FARRIER_CERTIFICATION = "farrier_certification"
+KIND_PROFESSIONAL_LICENSE = "professional_license"
+KIND_CERTIFICATION = "certification"
+KINDS = (KIND_VETERINARY_LICENSE, KIND_FARRIER_CERTIFICATION, KIND_PROFESSIONAL_LICENSE, KIND_CERTIFICATION)
+
+PENDING_REVIEW = "pending_review"
+VERIFIED = "verified"
+REJECTED = "rejected"
+SUSPENDED = "suspended"
+REVOKED = "revoked"
+WITHDRAWN = "withdrawn"
+STORED_STATUSES = (PENDING_REVIEW, VERIFIED, REJECTED, SUSPENDED, REVOKED, WITHDRAWN)
+
+EFFECTIVE_UNKNOWN = "unknown"
+EFFECTIVE_PENDING = "pending"
+EFFECTIVE_VERIFIED = "verified"
+EFFECTIVE_RESTRICTED = "verified_restricted"
+EFFECTIVE_EXPIRED = "expired"
+
+# Reviewer decisions, as (from stored status, to stored status).
+TRANSITIONS = {
+    "verify": ((PENDING_REVIEW,), VERIFIED),
+    "reject": ((PENDING_REVIEW,), REJECTED),
+    "suspend": ((VERIFIED,), SUSPENDED),
+    "revoke": ((VERIFIED, SUSPENDED), REVOKED),
+    "reinstate": ((SUSPENDED,), VERIFIED),
+    "restrict": ((VERIFIED,), VERIFIED),
+}
+# A provider may withdraw only a claim still pending review: never a verified
+# credential, so no suspension, revocation or expiry can be pre-empted.
+WITHDRAWABLE = (PENDING_REVIEW,)
+# Effective states of an existing row with the same licence key that refuse a
+# new claim. An expired one may be renewed; a rejected or withdrawn claim
+# (never verified) may be claimed again.
+DUPLICATE_BLOCKING = ("pending", "verified", "verified_restricted")
+ADVERSE_BLOCKING = ("suspended", "revoked")
+ADVERSE = ("suspended", "revoked", "expired")
+# Open pending claims one provider may hold at once.
+MAX_PENDING_CLAIMS = 20
+# Rows an owner summary never shows, excluded in the query itself.
+HIDDEN_FROM_SUMMARY = (WITHDRAWN, REJECTED)
+
+
+def license_key(number: str) -> str:
+    """The licence number as a match key: case and separators ignored."""
+    return "".join(ch for ch in (number or "").casefold() if ch.isalnum())
+
+REVIEWER_ROLES = ("super_admin", "platform_admin", "support_admin")
+SUMMARY_FIELDS = ("id", "kind", "credential_label", "jurisdiction")
+
+
+def enabled(env=None) -> bool:
+    return provider_features.enabled(FEATURE, env)
+
+
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def iso(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat()
+
+
+def parse_instant(value: Optional[str]) -> Optional[datetime]:
+    if value in (None, ""):
+        return None
+    if not isinstance(value, str):
+        raise ValueError("must be an ISO 8601 date or time")
+    text = value.strip()
+    try:
+        if len(text) == 10:  # a date: the credential is good through that day, UTC
+            parsed = datetime.fromisoformat(text + "T23:59:59.999999+00:00")
+        else:
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            raise ValueError("a time must carry its offset")
+        return parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError) as error:
+        message = str(error) if str(error) == "a time must carry its offset" else "must be an ISO 8601 date or time"
+        raise ValueError(message) from None
+
+
+def effective_status(row: Optional[Dict[str, Any]], now: Optional[datetime] = None) -> str:
+    """What the credential means right now; expiry has no grace period."""
+    if not row:
+        return EFFECTIVE_UNKNOWN
+    status = row.get("status")
+    if status == PENDING_REVIEW:
+        return EFFECTIVE_PENDING
+    if status != VERIFIED:
+        return status if status in STORED_STATUSES else EFFECTIVE_UNKNOWN
+    try:
+        expires = parse_instant(row.get("expires_at")) if row.get("expires_at") else None
+    except ValueError:
+        return EFFECTIVE_UNKNOWN  # an unreadable stored expiry never reads as verified
+    if expires is not None and (now or now_utc()) >= expires:
+        return EFFECTIVE_EXPIRED
+    return EFFECTIVE_RESTRICTED if row.get("restrictions") else EFFECTIVE_VERIFIED
+
+
+def history_entry(event: str, actor_id: Optional[str], now: datetime, *, before: Optional[str],
+                  after: Optional[str], **extra) -> Dict[str, Any]:
+    return {"at": iso(now), "event": event, "actor_user_id": actor_id, "from": before, "to": after, **extra}
+
+
+def new_credential(*, provider: Dict[str, Any], kind: str, credential_label: str, issuer: str,
+                   jurisdiction: str, license_number: str, claimed_expires_at: Optional[str],
+                   now: datetime) -> Dict[str, Any]:
+    ts = iso(now)
+    return {
+        "id": f"pcred_{uuid.uuid4().hex[:24]}",
+        "provider_user_id": provider.get("id"),
+        "provider_role_at_claim": provider.get("role"),
+        "kind": kind,
+        "credential_label": credential_label,
+        "issuer": issuer,
+        "jurisdiction": jurisdiction,
+        "license_number": license_number,
+        "license_key": license_key(license_number),
+        "claimed_expires_at": claimed_expires_at,
+        "self_reported": True,
+        "status": PENDING_REVIEW,
+        "restrictions": [],
+        "expires_at": None,
+        "verification": None,
+        "revision": 0,
+        "history": [history_entry("claimed", provider.get("id"), now, before=None, after=PENDING_REVIEW)],
+        "created_at": ts,
+        "updated_at": ts,
+    }
+
+
+def owner_view(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
+    """The provider's own view: everything except reviewer identities."""
+    verification = row.get("verification") or None
+    out = {k: v for k, v in row.items() if k != "_id"}
+    out["effective_status"] = effective_status(row, now)
+    out["verification"] = ({k: verification.get(k) for k in (
+        "reviewed_at", "source", "authority_status_seen", "identity_match")} if verification else None)
+    out["verification_history"] = [{k: v.get(k) for k in ("reviewed_at", "source", "authority_status_seen",
+                                                          "identity_match", "expires_at")}
+                                   for v in row.get("verification_history") or []]
+    out["history"] = [{k: h.get(k) for k in ("at", "event", "from", "to", "reason")}
+                      for h in row.get("history") or []]
+    return out
+
+
+def reviewer_view(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
+    out = {k: v for k, v in row.items() if k != "_id"}
+    out["effective_status"] = effective_status(row, now)
+    return out
+
+
+def summary(rows: Iterable[Dict[str, Any]], now: Optional[datetime] = None) -> Dict[str, Any]:
+    """What another party may see about a provider's credentials.
+
+    One item per credential, with no overall "verified" flag (AT-12).
+    Withdrawn and rejected claims are left out; an empty list means unknown,
+    never unverified. Adverse states stay listed. No number, evidence or
+    reviewer.
+    """
+    current = now or now_utc()
+    items: List[Dict[str, Any]] = []
+    for row in rows:
+        state = effective_status(row, current)
+        if state in (WITHDRAWN, REJECTED, EFFECTIVE_UNKNOWN):
+            continue
+        item = {k: row.get(k) for k in SUMMARY_FIELDS}
+        item["status"] = state
+        item["self_reported_only"] = state == EFFECTIVE_PENDING
+        item["restricted"] = bool(row.get("restrictions")) and row.get("status") == VERIFIED
+        item["expires_at"] = row.get("expires_at") if row.get("status") in (VERIFIED, SUSPENDED) else None
+        items.append(item)
+    items.sort(key=lambda i: (i.get("kind") or "", i.get("jurisdiction") or "", i.get("id") or ""))
+    return {"credentials": items, "on_record": bool(items),
+            "adverse": any(i["status"] in ADVERSE for i in items)}
+
+
+async def summary_for(db, provider_user_id: Optional[str], now: Optional[datetime] = None) -> Dict[str, Any]:
+    if not provider_user_id:
+        return summary([], now)
+    rows = await db[COLLECTION].find(
+        {"provider_user_id": provider_user_id, "status": {"$nin": list(HIDDEN_FROM_SUMMARY)}}, {"_id": 0}) \
+        .sort("created_at", 1).to_list(None)
+    return summary(rows, now)
+
