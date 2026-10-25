@@ -1,0 +1,400 @@
+"""W1 activation path: transport, indexes and readiness, on a real replica set.
+
+Drives POST /api/editor-commands/care_hay_assignment/assign end to end with
+Identity's real A1/R1 policies and principal readiness, a real Motor
+transaction, the real unique indexes and the real domain guard. Global
+registries are restored after every test.
+"""
+from __future__ import annotations
+
+import asyncio
+import copy
+import hashlib
+import json
+import os
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from core import account_memberships as memberships
+from core import care_authority_policies as policies
+from core import care_editor_commands as editors
+from core import care_instruction_versions as w1
+from core import care_w1_activation as activation
+from core import editor_commands as commands
+from core import recovery_care_editors as care
+
+BARN, HORSE, MEAL = "barn-w1", "horse-1", "meal-am"
+LEAD = {"id": "lead", "role": "barn_manager", "barn_id": BARN, "home_barn_id": BARN, "home_role": "barn_manager",
+        "full_name": "Lee Lead"}
+GROOM = {"id": "groom", "role": "groom", "barn_id": BARN, "home_barn_id": BARN, "home_role": "groom"}
+PRODUCER_INPUT = {"meal": "morning", "hay_type": "Timothy", "hay_lbs": 2.0}
+ALL_PARTICIPANTS = {k: v or "test: participating" for k, v in activation.PARTICIPANT_EVIDENCE.items()}
+ALL_RETIREMENT = {k: v or "test: participating" for k, v in activation.SOURCE_RETIREMENT_EVIDENCE.items()}
+
+
+def _sha(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
+
+
+@pytest.fixture(autouse=True)
+def _restore_registries(monkeypatch):
+    saved = (care._CARE_POLICIES, memberships._PRINCIPAL_BINDINGS, commands._DOMAIN_GUARD_BINDINGS, w1._W1_BINDINGS)
+    monkeypatch.setattr(activation, "PARTICIPANT_EVIDENCE", dict(ALL_PARTICIPANTS))
+    monkeypatch.setattr(activation, "SOURCE_RETIREMENT_EVIDENCE", dict(ALL_RETIREMENT))
+
+    async def no_audit(**kwargs):
+        return None
+    monkeypatch.setattr("core.audit.record", no_audit)
+    yield
+    care._CARE_POLICIES, memberships._PRINCIPAL_BINDINGS, commands._DOMAIN_GUARD_BINDINGS, w1._W1_BINDINGS = saved
+
+
+async def _seed(db):
+    await db.users.insert_many([{k: v for k, v in LEAD.items() if not k.startswith("home")} | {"account_status": "active"},
+                                {"id": "groom", "role": "groom", "barn_id": BARN}])
+    await db.horses.insert_one({"id": HORSE, "barn_id": BARN, "name": "Juniper"})
+    meal = {"id": MEAL, "barn_id": BARN, **w1._ProducerMeal.model_validate(PRODUCER_INPUT).model_dump()}
+    await db.feed_templates.insert_one(meal)
+    scope = {"actor_id": "lead", "barn_id": BARN, "action": "feed_templates", "request_id": "save-meal-am"}
+    await db.onboarding_command_receipts.insert_one({
+        "_id": _sha(scope), **scope, "state": "completed", "source_version": "new",
+        "fingerprint": _sha({"data": PRODUCER_INPUT, "base_version": "new"}), "result": {"id": MEAL}})
+
+
+async def _activate(db, *, indexes=True):
+    await memberships.ensure_principal_identity_index(db)
+    assert await memberships.bind_principal_readiness(db, environ={memberships.PRINCIPAL_READINESS_ENV: "1"}) is None
+    assert policies.bind_care_w1_policies({policies.ENV: "1"}) is True
+    if indexes:
+        assert await activation.install_indexes(db) == []
+    return await activation.bind(db, {activation.ENV: "1"})
+
+
+async def _body(db, request_id="assign-001", **changes):
+    horse = await db.horses.find_one({"id": HORSE})
+    now = datetime.now(timezone.utc)
+    data = {"on": True, "horse_id": HORSE, "meal_id": MEAL,
+            "horse_source_version": editors.hay_horse_source_version(horse),
+            "producer": {"actor_id": "lead", "request_id": "save-meal-am", "base_version": "new"},
+            "producer_input": dict(PRODUCER_INPUT),
+            "effective_from": (now - timedelta(hours=1)).isoformat(),
+            "effective_until": (now + timedelta(days=3)).isoformat(),
+            "zone": "America/Chicago", "local_time": "07:00",
+            "window_minutes_before": 0, "window_minutes_after": 30,
+            "as_of": now.isoformat(), "horizon": (now + timedelta(days=3)).isoformat()}
+    data.update(changes)
+    return {"request_id": request_id, "base_version": "new", "original_scope": {"actor_id": "lead", "barn_id": BARN},
+            "context": {"subject_id": HORSE, "record_id": MEAL, "source_version": activation.SOURCE_VERSION},
+            "data": data}
+
+
+def _run(scenario):
+    import motor.motor_asyncio
+
+    async def main():
+        client = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
+        if not (await client.admin.command("hello")).get("setName"):
+            pytest.skip("W1 needs a replica set")
+        db = client["es_w1_" + uuid.uuid4().hex[:12]]
+        await _seed(db)
+
+        async def call(user, method, path, **kwargs):
+            async def current_user():
+                return copy.deepcopy(user)
+            app = FastAPI()
+            app.include_router(activation.build_router(db=db, get_current_user=current_user), prefix="/api")
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as http:
+                return await http.request(method, path, **kwargs)
+        try:
+            await scenario(db, call)
+        finally:
+            await client.drop_database(db.name)
+            client.close()
+    asyncio.run(main())
+
+
+ASSIGN = "/api/editor-commands/care_hay_assignment/assign"
+
+
+def test_switch_and_server_mount_are_off_by_default():
+    assert activation.switch_on({}) is False and activation.switch_on({activation.ENV: "true"}) is False
+    import server
+    assert not any("care_hay_assignment" in getattr(r, "path", "") or "/care/w1" in getattr(r, "path", "")
+                   for r in server.app.routes)
+
+
+def test_end_to_end_assignment_commits_once_and_the_receipt_reads_it_back(_require_mongo):
+    async def scenario(db, call):
+        assert await _activate(db) is None and activation.active(db)
+        first = await _body(db)
+        r = await call(LEAD, "POST", ASSIGN, json=first)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["state"] == "completed"
+        result = body["result"]
+        assert result["created"] >= 1
+        proof = await db.care_assignment_proofs.find_one({"_id": result["proof_id"]})
+        assert proof["authorization"]["action"] == "A1" and proof["result"] == result
+        tasks = await db.tasks.find({w1.MARKER: result["binding_id"]}).to_list(100)
+        assert len(tasks) == result["created"] and all(t["status"] == "scheduled" for t in tasks)
+        assert await db.task_templates.count_documents({"_id": result["template_id"], w1.MARKER: result["binding_id"]}) == 1
+        assert await db.audit_log.count_documents({"action": "care.hay_assignment.created"}) == 1
+        claim = await db[commands.COLLECTION].find_one({"adapter": w1.ADAPTER})
+        # Staging fenced the claim once and the receipt read that answered the
+        # command fenced it again: every authorized pass bumps the revision.
+        assert claim["state"] == "pending" and int(claim["_domain_guard_revision"]) == 2
+        # A retry of the same request returns the same result and writes nothing.
+        counts = {c: await db[c].count_documents({}) for c in ("tasks", "task_events", "care_assignment_proofs")}
+        again = await call(LEAD, "POST", ASSIGN, json=first)
+        assert again.status_code == 200 and again.json() == body
+        # The same request id with a changed payload is not a retry.
+        changed = await call(LEAD, "POST", ASSIGN, json={**first, "data": {**first["data"], "window_minutes_after": 45}})
+        assert changed.status_code == 409
+        assert {c: await db[c].count_documents({}) for c in counts} == counts
+        # The receipt route answers under the reader's current authority.
+        receipt = await call(LEAD, "GET", f"{ASSIGN}/assign-001",
+                             params={"original_actor_id": "lead", "original_barn_id": BARN})
+        assert receipt.status_code == 200 and receipt.json() == body
+    _run(scenario)
+
+
+def test_a_second_assignment_for_the_same_horse_and_meal_writes_nothing(_require_mongo):
+    async def scenario(db, call):
+        assert await _activate(db) is None
+        assert (await call(LEAD, "POST", ASSIGN, json=await _body(db))).status_code == 200
+        before = {c: await db[c].count_documents({}) for c in ("tasks", "task_templates", "care_assignment_proofs")}
+        second = await call(LEAD, "POST", ASSIGN, json=await _body(db, request_id="assign-002"))
+        assert second.status_code == 409 and second.json()["detail"]["code"] == "editor_receipt_pending"
+        assert {c: await db[c].count_documents({}) for c in before} == before
+    _run(scenario)
+
+
+def test_a_legacy_template_for_the_meal_holds_the_assignment(_require_mongo):
+    async def scenario(db, call):
+        assert await _activate(db) is None
+        await db.task_templates.insert_one({"id": "legacy", "tenant_id": "default", "barn_id": BARN,
+                                            "category": "feed", "feed_horse_id": HORSE, "feed_template_id": MEAL,
+                                            "active": True})
+        r = await call(LEAD, "POST", ASSIGN, json=await _body(db))
+        assert r.status_code == 409
+        assert await db.tasks.count_documents({}) == 0 and await db.care_assignment_proofs.count_documents({}) == 0
+    _run(scenario)
+
+
+def test_the_unique_index_refuses_a_racing_legacy_template(_require_mongo):
+    async def scenario(db, call):
+        assert await _activate(db) is None
+        assert (await call(LEAD, "POST", ASSIGN, json=await _body(db))).status_code == 200
+        from pymongo.errors import DuplicateKeyError
+        with pytest.raises(DuplicateKeyError):
+            await db.task_templates.insert_one({"id": "legacy", "tenant_id": "default", "barn_id": BARN,
+                                                "category": "feed", "feed_horse_id": HORSE,
+                                                "feed_template_id": MEAL, "active": True})
+    _run(scenario)
+
+
+def test_unauthorized_or_stale_requests_claim_nothing(_require_mongo):
+    async def scenario(db, call):
+        assert await _activate(db) is None
+        as_groom = await _body(db)
+        as_groom["original_scope"]["actor_id"] = "groom"
+        denied = await call(GROOM, "POST", ASSIGN, json=as_groom)
+        assert denied.status_code == 403 and denied.json()["detail"]["code"] == "editor_operation_unavailable"
+        old = await _body(db, as_of=(datetime.now(timezone.utc) - timedelta(hours=1)).isoformat())
+        assert (await call(LEAD, "POST", ASSIGN, json=old)).status_code == 422
+        for bad in ({"as_of": "2026-10-25T07:00:00"}, {"zone": "Mars/Olympus"},
+                    {"horizon": (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()}):
+            r = await call(LEAD, "POST", ASSIGN, json=await _body(db, **bad))
+            assert r.status_code == 422, (bad, r.text)
+        wrong = await _body(db)
+        wrong["context"]["record_id"] = "meal-pm"
+        assert (await call(LEAD, "POST", ASSIGN, json=wrong)).status_code == 422
+        assert await db[commands.COLLECTION].count_documents({}) == 0
+    _run(scenario)
+
+
+def test_a_changed_horse_aborts_the_transaction_with_no_records(_require_mongo):
+    async def scenario(db, call):
+        assert await _activate(db) is None
+        body = await _body(db)
+        await db.horses.update_one({"id": HORSE}, {"$set": {"name": "Renamed"}})
+        r = await call(LEAD, "POST", ASSIGN, json=body)
+        assert r.status_code == 409
+        for collection in ("tasks", "task_templates", "care_assignment_proofs", "care_instruction_bindings"):
+            assert await db[collection].count_documents({}) == 0
+        claim = await db[commands.COLLECTION].find_one({"adapter": w1.ADAPTER})
+        assert claim["state"] == "pending" and int(claim["_domain_guard_revision"]) == 0
+    _run(scenario)
+
+
+def test_held_until_every_contract_is_met(_require_mongo, monkeypatch):
+    async def scenario(db, call):
+        assert await activation.bind(db, {}) == "switch_off"
+        # No Identity bindings and no indexes yet.
+        reason = await activation.bind(db, {activation.ENV: "1"})
+        assert "a1_r1" in reason and "g2_uniqueness" in reason and not activation.active(db)
+        held = await call(LEAD, "POST", ASSIGN, json=await _body(db))
+        assert held.status_code == 404 and held.json()["detail"]["code"] == "editor_operation_unavailable"
+        assert await db[commands.COLLECTION].count_documents({}) == 0
+        # Today's real evidence: horse moves and departures do not yet participate.
+        monkeypatch.setattr(activation, "PARTICIPANT_EVIDENCE",
+                            {**ALL_PARTICIPANTS, "horse_move_release": None})
+        reason = await _activate(db)
+        assert reason.startswith("legacy_participants: Legacy writers not yet participating: horse_move_release")
+        assert (await call(LEAD, "GET", "/api/care/w1/readiness")).status_code == 403  # barn role is not enough
+        operator = {**LEAD, "platform_role": "super_admin"}
+        # The role alone is not enough either: it needs an ok privileged session.
+        assert (await call(operator, "GET", "/api/care/w1/readiness")).status_code == 403
+        from core import privileged_session
+        monkeypatch.setattr(privileged_session, "enforce", lambda user: None)
+        monkeypatch.setattr(privileged_session, "touch_activity", lambda user: None)
+        report = (await call(operator, "GET", "/api/care/w1/readiness")).json()
+        assert report["active"] is False and report["contracts"]["a1_r1"]["satisfied"] is True
+        assert report["limits"] == list(activation.LIMITS)
+        assert report["limits"][0].startswith("Test horses only") and "14 days" in report["limits"][1]
+        assert report["contracts"]["legacy_participants"]["satisfied"] is False
+        assert set(report["contracts"]) == w1.READINESS_CONTRACTS
+        assert (await call(GROOM, "GET", "/api/care/w1/readiness")).status_code == 403
+    _run(scenario)
+
+
+def test_the_real_module_evidence_is_complete_and_cites_its_change():
+    # Reads a private copy of the module so the patched registries are untouched.
+    import importlib.util
+    import re
+    spec = importlib.util.spec_from_file_location("_w1_evidence_copy", activation.__file__)
+    fresh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fresh)
+    for evidence in (fresh.PARTICIPANT_EVIDENCE, fresh.SOURCE_RETIREMENT_EVIDENCE):
+        assert evidence and all(text and re.search(r"PR #\d+", text) for text in evidence.values())
+
+
+def test_a_horse_move_leaves_a_real_w1_assignment_alone(_require_mongo):
+    # The Horse lifecycle evidence, checked against records W1 actually wrote.
+    from fastapi import HTTPException
+    from core import horse_moves
+
+    async def scenario(db, call):
+        assert await _activate(db) is None
+        result = (await call(LEAD, "POST", ASSIGN, json=await _body(db))).json()["result"]
+        with pytest.raises(HTTPException) as held:
+            await horse_moves.require_schedule_releasable(db, HORSE, BARN)
+        assert held.value.status_code == 409 and held.value.detail["code"] == "care_assignment_held"
+        before = await db.tasks.count_documents({w1.MARKER: result["binding_id"]})
+        released = await horse_moves._release_schedule(db, HORSE, BARN, datetime.now(timezone.utc).isoformat())
+        assert released.get("templates_held_for_care") == 1 and released["templates_retired"] == 0
+        assert (await db.task_templates.find_one({"_id": result["template_id"]}))["active"] is True
+        assert await db.tasks.count_documents({w1.MARKER: result["binding_id"]}) == before
+    _run(scenario)
+
+
+def test_attempt_ids_differ_per_transaction_and_reject_ended_views(_require_mongo):
+    async def scenario(db, call):
+        seen = []
+        async with activation.transaction(db) as (session, view):
+            for _ in range(2):
+                async with session.start_transaction():
+                    seen.append(activation.attempt_id(db, session, view))
+        assert len(set(seen)) == 2
+        with pytest.raises(RuntimeError):
+            activation.attempt_id(db, session, view)
+    _run(scenario)
+
+
+def test_index_install_reports_existing_duplicates(_require_mongo):
+    async def scenario(db, call):
+        dup = {"tenant_id": "default", "barn_id": BARN, "category": "feed", "feed_horse_id": HORSE,
+               "feed_template_id": MEAL}
+        await db.task_templates.insert_many([{**dup, "id": "a"}, {**dup, "id": "b"}])
+        assert await activation.install_indexes(db) == ["care_w1_feed_assignment_unique"]
+    _run(scenario)
+
+
+def _script():
+    import importlib
+    return importlib.import_module("scripts.care_w1_duplicate_check")
+
+
+def test_the_duplicate_check_reads_only():
+    import re
+    from pathlib import Path
+    source = (Path(__file__).resolve().parents[1] / "scripts" / "care_w1_duplicate_check.py").read_text()
+    code = "\n".join(line for line in source.splitlines() if not line.lstrip().startswith("#"))
+    code = re.sub(r'"""[\s\S]*?"""', "", code)
+    for write in ("insert_", "update_", "delete_", "replace_", "create_index", "drop", "bulk_write",
+                  "find_one_and", "rename", "$out", "$merge"):
+        assert write not in code, write
+
+
+def test_the_duplicate_check_finds_what_would_break_each_index(_require_mongo):
+    async def scenario(db, call):
+        clean = await _script().run(db)
+        assert clean["all_would_build"] is True and clean["read_only"] is True
+        assert {r["index"] for r in clean["indexes"]} == {
+            "users_id_unique", "care_w1_feed_assignment_unique", "care_w1_occurrence_unique",
+            "care_w1_binding_unique"}
+        await db.users.insert_many([{"id": "lead", "role": "trainer"},  # duplicates the seeded lead
+                                    {"role": "groom"}, {"id": None, "role": "groom"}])  # null ids collide
+        dup = {"tenant_id": "default", "barn_id": BARN, "category": "feed", "feed_horse_id": HORSE,
+               "feed_template_id": MEAL}
+        await db.task_templates.insert_many([{**dup, "id": "a"}, {**dup, "id": "b"},
+                                             {**dup, "id": "c", "category": "turnout"}])  # not covered
+        report = await _script().run(db)
+        by = {r["index"]: r for r in report["indexes"]}
+        assert report["all_would_build"] is False
+        assert by["users_id_unique"]["colliding_keys"] == 2
+        assert {tuple(s["key"].items()) for s in by["users_id_unique"]["sample"]} == {(("id", "lead"),), (("id", None),)}
+        assert by["care_w1_feed_assignment_unique"]["documents_in_collisions"] == 2
+        assert by["care_w1_occurrence_unique"]["would_build"] is True
+        # Nothing was written: no index created, documents unchanged.
+        assert "users_id_unique" not in await db.users.index_information()
+        assert await db.task_templates.count_documents({}) == 3
+    _run(scenario)
+
+
+def test_the_duplicate_check_needs_its_settings_and_hides_the_url(monkeypatch, capsys):
+    monkeypatch.delenv("MONGO_URL", raising=False)
+    assert _script().main() == 2
+    assert "Nothing was read" in capsys.readouterr().err
+
+
+
+class _DriverError(Exception):
+    def __init__(self, *labels):
+        self.labels = set(labels)
+
+    def has_error_label(self, label):
+        return label in self.labels
+
+
+def test_only_a_driver_confirmed_abort_counts_as_aborted():
+    assert activation._commit_outcome(_DriverError("TransientTransactionError")) == "aborted"
+    assert activation._commit_outcome(_DriverError("UnknownTransactionCommitResult")) == "unknown"
+    assert activation._commit_outcome(
+        _DriverError("TransientTransactionError", "UnknownTransactionCommitResult")) == "unknown"
+    assert activation._commit_outcome(asyncio.CancelledError()) == "unknown"
+    assert activation._commit_outcome(TimeoutError()) == "unknown"
+
+
+def test_transactions_use_snapshot_reads_and_majority_writes():
+    assert activation.TRANSACTION_OPTIONS["read_concern"].level == "snapshot"
+    assert activation.TRANSACTION_OPTIONS["write_concern"].document == {"w": "majority"}
+
+
+def test_binding_twice_or_for_another_database_keeps_one_per_database(_require_mongo):
+    async def scenario(db, call):
+        assert await _activate(db) is None
+        assert await activation.bind(db, {activation.ENV: "1"}) is None
+        assert sum(1 for b in w1._W1_BINDINGS if b.database is db) == 1
+        assert sum(1 for b in commands._DOMAIN_GUARD_BINDINGS if b.db is db) == 1
+        other = db.client["es_w1_other_" + uuid.uuid4().hex[:8]]
+        try:
+            reason = await activation.bind(other, {activation.ENV: "1"})
+            assert reason and not activation.active(other) and activation.active(db)
+        finally:
+            await db.client.drop_database(other.name)
+    _run(scenario)

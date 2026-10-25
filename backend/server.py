@@ -602,6 +602,16 @@ api_router.include_router(build_horse_feed_router(
     analytics_track=_track,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# Care W1 versioned hay assignment (core/care_w1_activation.py): mounted only
+# when CARE_W1_ENABLED=1, and then held per request until startup has bound
+# every W1 readiness contract (see GET /api/care/w1/readiness).
+from core import care_w1_activation as _care_w1  # noqa: E402
+if _care_w1.switch_on():
+    api_router.include_router(_care_w1.build_router(
+        db=db,
+        get_current_user=get_current_user,
+    ), dependencies=PRODUCT_FACILITY_DEPS)
+
 # FF-09-R002 care preparation records (routes/care_preparations.py): a
 # preparation is its own record and never counts as feeding. Off unless
 # CARE_PREPARATION_ENABLED is true for this environment.
@@ -872,3 +882,13 @@ app.add_middleware(RequestContextMiddleware)
 
 # ---------------- Lifecycle (startup/shutdown + background loops) ----------------
 register_lifecycle(app, send_nudges=_send_nudges)
+
+if _care_w1.switch_on():
+    # Registered after register_lifecycle, so it runs after Identity's FW-01
+    # readiness binding in on_startup: install W1's indexes, then bind W1.
+    @app.on_event("startup")
+    async def _care_w1_startup():
+        try:
+            await _care_w1.startup(db)
+        except Exception:
+            logging.getLogger(__name__).exception("Care W1 activation failed; it stays held")
