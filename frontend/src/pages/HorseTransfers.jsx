@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { api, fmtDate } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import useRegisteredEditor from "../hooks/useRegisteredEditor";
+import TransferContinuity, { errorText, useAttemptId } from "../components/TransferContinuity";
 
 const boundedOwnershipId = value => typeof value === "string" && value.length <= 256 && value.trim().length > 0;
 // Care Command IDs use only this alphabet and 6..128 characters. Do not
@@ -236,11 +237,42 @@ const STATUS_COPY = {
   canceled: "Canceled",
 };
 
-function TransferCard({ transfer, onAccepted, canBarnApprove }) {
+// What staged acceptance will and will not do, reviewed before accepting.
+function AcceptReview({ review, onConfirm, onClose, working }) {
+  const items = review.critical_items || [];
+  return (
+    <section data-testid="transfer-accept-review"
+      className="mt-4 rounded border border-equine-silver/20 bg-equine-silver/5 p-3 space-y-2 text-[12px] text-equine-platinum/75">
+      <p>Accepting makes you the owner now.</p>
+      <p>
+        {review.physical_movement_required
+          ? "The horse stays at its current barn until a move to your barn is started and the receiving barn accepts it."
+          : "The horse stays at its current barn."}
+      </p>
+      {items.length ? (
+        <p>{items.length} critical care item{items.length === 1 ? "" : "s"} (medication, injury or stall rest) will need to be confirmed as handed over.</p>
+      ) : null}
+      <div className="flex gap-2">
+        <button type="button" onClick={onConfirm} disabled={working} data-testid="transfer-accept-confirm"
+          className="min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 text-equine-silver px-4 py-2 rounded disabled:opacity-40">
+          {working ? "Accepting…" : "Confirm acceptance"}
+        </button>
+        <button type="button" onClick={onClose} disabled={working}
+          className="min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 text-equine-platinum/70 px-4 py-2 rounded">
+          Not now
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function TransferCard({ transfer, onAccepted, canBarnApprove, staged, isRecipient }) {
   const [preview, setPreview] = useState(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState(null);
+  const [review, setReview] = useState(null);
+  const [acceptId, clearAcceptId] = useAttemptId(`transfer-accept-${transfer.id}`);
 
   const loadPreview = async () => {
     setLoadingPreview(true);
@@ -272,10 +304,35 @@ function TransferCard({ transfer, onAccepted, canBarnApprove }) {
     setWorking(true);
     setError(null);
     try {
-      await api.post(`/horse-transfers/${transfer.id}/accept`, {});
+      // Ask the server which acceptance runs here if the page has not heard yet.
+      const isStaged = staged ?? Boolean((await api.get("/horse-transfers/capabilities")).data?.staged_continuity?.available);
+      if (isStaged) {
+        const response = await api.get(`/horse-transfers/${transfer.id}/continuity-preview`);
+        setReview(response.data);
+      } else {
+        await api.post(`/horse-transfers/${transfer.id}/accept`, {});
+        onAccepted();
+      }
+    } catch (e) {
+      setError(errorText(e, "Could not accept transfer."));
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const confirmAccept = async () => {
+    setWorking(true);
+    setError(null);
+    try {
+      await api.post(`/horse-transfers/${transfer.id}/accept`, {
+        request_id: acceptId, review_version: review.review_version,
+      });
+      clearAcceptId();
+      setReview(null);
       onAccepted();
     } catch (e) {
-      setError(e?.response?.data?.detail || "Could not accept transfer.");
+      if (e?.response?.data?.detail?.code === "transfer_review_changed") setReview(null);
+      setError(errorText(e, "Acceptance is not confirmed. Check this transfer again before retrying."));
     } finally {
       setWorking(false);
     }
@@ -317,17 +374,23 @@ function TransferCard({ transfer, onAccepted, canBarnApprove }) {
               {working ? "Approving…" : "Barn Approve"}
             </button>
           ) : null}
-          <button
-            type="button"
-            onClick={accept}
-            disabled={working || transfer.status === "owner_approved"}
-            data-testid={`horse-transfer-accept-${transfer.id}`}
-            className="min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 text-equine-silver px-4 py-2 rounded disabled:opacity-40"
-          >
-            {working ? "Accepting…" : "Accept"}
-          </button>
+          {transfer.status !== "accepted" && isRecipient ? (
+            <button
+              type="button"
+              onClick={accept}
+              disabled={working || transfer.status === "owner_approved"}
+              data-testid={`horse-transfer-accept-${transfer.id}`}
+              className="min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 text-equine-silver px-4 py-2 rounded disabled:opacity-40"
+            >
+              {working ? "Accepting…" : "Accept"}
+            </button>
+          ) : null}
         </div>
       </div>
+      {review ? (
+        <AcceptReview review={review} working={working} onConfirm={confirmAccept} onClose={() => setReview(null)} />
+      ) : null}
+      {transfer.continuity ? <TransferContinuity transfer={transfer} onChanged={onAccepted} /> : null}
       {preview ? (
         <section
           data-testid={`horse-transfer-preview-body-${transfer.id}`}
@@ -359,6 +422,7 @@ export default function HorseTransfers() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const canBarnApprove = ["admin", "barn_manager"].includes((user?.role || "").toLowerCase());
+  const [staged, setStaged] = useState(null);
 
   const refetch = () => {
     setLoading(true);
@@ -376,6 +440,9 @@ export default function HorseTransfers() {
 
   useEffect(() => {
     refetch();
+    api.get("/horse-transfers/capabilities")
+      .then((response) => setStaged(Boolean(response.data?.staged_continuity?.available)))
+      .catch(() => setStaged(null));
   }, []);
 
   if (loading) {
@@ -399,6 +466,8 @@ export default function HorseTransfers() {
               transfer={transfer}
               onAccepted={refetch}
               canBarnApprove={canBarnApprove}
+              staged={staged}
+              isRecipient={transfer.to_owner_user_id === user?.id}
             />
           ))}
         </div>
