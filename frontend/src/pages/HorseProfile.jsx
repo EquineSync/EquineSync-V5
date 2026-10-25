@@ -1,5 +1,6 @@
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
+import { ArrivalEntryLink } from "./HorseStays";
 import React, { useEffect, useState } from "react";
 import { useParams, useSearchParams, Link } from "react-router-dom";
 import { api, fmtDate, money, activeBarn } from "../lib/api";
@@ -15,6 +16,7 @@ import HorseIdentityPanel from "../components/HorseIdentityPanel";
 import CareLedgerTab from "./CareLedgerTab";
 import { useAuth } from "../context/AuthContext";
 import ContextualAssistantAvailability from "../components/ContextualAssistantAvailability";
+import LifeEventsPanel from "../components/LifeEventsPanel";
 
 const BASE_TABS = ["Overview", "Care Ledger", "Timeline", "Feed", "Training", "Health", "Injuries", "Medications", "Wellness", "Billing", "Owner"];
 
@@ -79,6 +81,7 @@ function HorseProfileBody({id,user}) {
               <StatusPill tone="neutral">{horse.stall}</StatusPill>
               {horse.behavior_flags?.map((f) => <StatusPill key={f} tone="warning">{f}</StatusPill>)}
             </div>
+            <div className="mt-3"><ArrivalEntryLink horseId={horse.id || id} /></div>
           </div>
         </Card>
 
@@ -102,6 +105,8 @@ function HorseProfileBody({id,user}) {
       </div>
 
       {horse.id === id && <ContextualAssistantAvailability lane="horse_intelligence" user={user} horseId={id} />}
+
+      {horse.id === id && <div className="mb-6"><LifeEventsPanel horseId={id} /></div>}
 
       {/* Tabs — horizontally scrollable on mobile; ≥44px hit targets */}
       <div className="relative mb-6">

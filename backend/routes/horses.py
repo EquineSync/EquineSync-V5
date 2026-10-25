@@ -23,7 +23,7 @@ from core import limited_trial
 from core.permissions import require, require_capability
 from core.provider_access import grant_horse_filter, is_provider_user, provider_grants, redact_for_grants
 from core.horse_scope import account_horse_read_filter, horse_read_filter
-from core import audit, barn_scope, horse_sharing
+from core import audit, barn_scope, hlc_features, horse_sharing
 from core.leasee_grants import is_owner_of
 from core.tenancy import barn_filter, stamp_barn
 
@@ -445,6 +445,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         status = (body.transfer_status or "pending").strip().lower()
         if status not in {"pending", "approved", "completed"}:
             raise HTTPException(422, "Unsupported transfer status")
+        if status == "completed" and hlc_features.enabled(hlc_features.STAGED_TRANSFERS):
+            # FF-07-R005: with staged transfers on, ownership changes only when
+            # the new owner accepts an owner-started transfer, never by a note.
+            raise HTTPException(409, {"code": "ownership_change_needs_owner_transfer",
+                                      "message": "Ownership changes when the new owner accepts a transfer started by the "
+                                                 "current owner. Record this as pending or approved instead."})
         now = _iso(_now_utc())
         transfer = {
             "id": new_id(),

@@ -530,6 +530,7 @@ def register_lifecycle(app, *, send_nudges):
                         logger.info("Task engine: rolling materialization created %d tasks.", n)
                 except Exception:
                     logger.exception("Materialization loop failed")
+                    runtime_state.mark_job_failure("task_materializer")
                 # G1 WS-E (ES-FEAT-DOCUMENTS-010): expiring and expired horse
                 # documents are announced once each to the owner and the managers.
                 try:
@@ -539,6 +540,7 @@ def register_lifecycle(app, *, send_nudges):
                         logger.info("Document expiry sweep: %s", counts)
                 except Exception:
                     logger.exception("Document expiry sweep failed")
+                    runtime_state.mark_job_failure("task_materializer")
                 # G1 WS-E (ES-FEAT-CARE-017): care that was not done is recorded
                 # and the managers told, once per task.
                 try:
@@ -549,6 +551,7 @@ def register_lifecycle(app, *, send_nudges):
                         logger.info("Missed-care sweep stamped %d tasks.", missed)
                 except Exception:
                     logger.exception("Missed-care sweep failed")
+                    runtime_state.mark_job_failure("task_materializer")
                 await asyncio.sleep(15 * 60)
 
         if os.environ.get("DISABLE_TASK_MATERIALIZER", "").lower() not in ("1", "true", "yes"):
@@ -566,8 +569,10 @@ def register_lifecycle(app, *, send_nudges):
                 try:
                     await start_notification_dispatcher(db, mailer_handle)
                     logger.error("Notification dispatcher exited unexpectedly; restarting.")
+                    runtime_state.mark_job_failure("notifications")
                 except Exception:
                     logger.exception("Notification dispatcher crashed; restarting")
+                    runtime_state.mark_job_failure("notifications")
                 await asyncio.sleep(15)
 
         if os.environ.get("DISABLE_NOTIFICATIONS", "").lower() not in ("1", "true", "yes"):
@@ -598,6 +603,7 @@ def register_lifecycle(app, *, send_nudges):
                                             res["sent"], res["skipped"])
                     except Exception:
                         logger.exception("Owner digest loop iteration failed")
+                        runtime_state.mark_job_failure("owner_digest")
                     # Sleep until top of next hour
                     now = datetime.now(timezone.utc)
                     seconds_to_next_hour = 3600 - (now.minute * 60 + now.second)
@@ -628,6 +634,7 @@ def register_lifecycle(app, *, send_nudges):
                                             res["sent"], res["skipped"], res["for_week"])
                     except Exception:
                         logger.exception("Owner weekly recap loop iteration failed")
+                        runtime_state.mark_job_failure("owner_weekly_recap")
                     # Sleep until top of next hour
                     now = datetime.now(timezone.utc)
                     seconds_to_next_hour = 3600 - (now.minute * 60 + now.second)
@@ -645,6 +652,7 @@ def register_lifecycle(app, *, send_nudges):
                     await _track("admin.nudges_run", {"trigger": "auto_daily", "sent": result.get("sent"), "candidates": result.get("candidates")}, None)
                 except Exception:
                     logger.exception("Auto nudge loop failed")
+                    runtime_state.mark_job_failure("auto_nudges")
                 await asyncio.sleep(24 * 3600)
 
         if os.environ.get("DISABLE_AUTO_NUDGES", "").lower() not in ("1", "true", "yes"):
@@ -662,6 +670,7 @@ def register_lifecycle(app, *, send_nudges):
                     logger.info("Care reminder pass: %s", result)
                 except Exception:
                     logger.exception("Care reminder loop failed")
+                    runtime_state.mark_job_failure("care_reminders")
                 await asyncio.sleep(24 * 3600)
 
         if os.environ.get("DISABLE_CARE_REMINDERS", "").lower() not in ("1", "true", "yes"):
@@ -684,6 +693,7 @@ def register_lifecycle(app, *, send_nudges):
                     logger.info("Provider invoice automation pass: %s", result)
                 except Exception:
                     logger.exception("Provider invoice automation loop failed")
+                    runtime_state.mark_job_failure("provider_invoice_automation")
                 await asyncio.sleep(24 * 3600)
 
         if os.environ.get("DISABLE_PROVIDER_INVOICE_AUTOMATION", "").lower() not in ("1", "true", "yes"):
@@ -699,6 +709,7 @@ def register_lifecycle(app, *, send_nudges):
                     logger.info("Barn monthly invoice automation pass: %s", result)
                 except Exception:
                     logger.exception("Barn monthly invoice automation loop failed")
+                    runtime_state.mark_job_failure("barn_recurring_automation")
                 await asyncio.sleep(24 * 3600)
 
         if os.environ.get("DISABLE_BARN_RECURRING_AUTOMATION", "").lower() not in ("1", "true", "yes"):
@@ -714,6 +725,7 @@ def register_lifecycle(app, *, send_nudges):
                     logger.info("Trainer invoice automation pass: %s", result)
                 except Exception:
                     logger.exception("Trainer invoice automation loop failed")
+                    runtime_state.mark_job_failure("trainer_invoice_automation")
                 await asyncio.sleep(24 * 3600)
 
         if os.environ.get("ENABLE_TRAINER_INVOICE_AUTOMATION", "false").lower() in ("1", "true", "yes"):
@@ -740,6 +752,7 @@ def register_lifecycle(app, *, send_nudges):
                             logger.info("Subscription email pass: %s", stats)
                     except Exception:
                         logger.exception("Subscription email loop iteration failed")
+                        runtime_state.mark_job_failure("subscription_email_dispatcher")
                     await asyncio.sleep(max(60, interval_seconds))
 
             asyncio.create_task(_subscription_email_loop())
@@ -771,6 +784,7 @@ def register_lifecycle(app, *, send_nudges):
                             logger.info("Dunning tick: %s", result["stats"])
                     except Exception:
                         logger.exception("Dunning tick loop iteration failed")
+                        runtime_state.mark_job_failure("dunning_tick")
                     await asyncio.sleep(max(60, interval_seconds))
 
             asyncio.create_task(_dunning_loop())
@@ -795,6 +809,7 @@ def register_lifecycle(app, *, send_nudges):
                             logger.info("Community-help escalation tick: %s", result["stats"])
                     except Exception:
                         logger.exception("Community-help escalation loop iteration failed")
+                        runtime_state.mark_job_failure("community_help_escalation")
                     await asyncio.sleep(max(60, interval_seconds))
 
             asyncio.create_task(_community_help_escalation_loop())
@@ -827,6 +842,7 @@ def register_lifecycle(app, *, send_nudges):
                         logger.info("Retention job (%s): %s", result["mode"], result["totals"])
                     except Exception:
                         logger.exception("Retention job loop iteration failed")
+                        runtime_state.mark_job_failure("retention_job")
                     await asyncio.sleep(max(3600, interval_seconds))
 
             asyncio.create_task(_retention_loop())
@@ -872,6 +888,12 @@ def register_lifecycle(app, *, send_nudges):
             # A7: and for the push switch (FCM project id + service account present).
             fcm_push.fcm_configured(),
         )
+        # FF-44-R002: the line above predates several loops. This one is read
+        # from core/background_jobs.py, which a source test keeps in step with
+        # every create_task here, so no job is missing from the witness.
+        from core.background_jobs import effective_states
+        logger.info("background jobs: %s", " ".join(
+            f"{name}={'on' if on else 'off'}" for name, on in effective_states(os.environ).items()))
 
     @app.on_event("shutdown")
     async def shutdown_db_client():

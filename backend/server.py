@@ -20,6 +20,7 @@ from fastapi import FastAPI, APIRouter
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 import logging
+import os
 from pathlib import Path
 
 # Load .env BEFORE importing any submodule that reads env vars at import time
@@ -103,6 +104,7 @@ from routes.owner import build_router as build_owner_router
 from routes.backlog import build_router as build_backlog_router
 from routes.horse_ledger import build_router as build_horse_ledger_router
 from routes.horse_transfers import build_router as build_horse_transfers_router
+from routes.horse_life_facts import build_router as build_horse_life_facts_router
 from routes.account_context import build_router as build_account_context_router
 from routes.student_guardians import build_router as build_student_guardians_router
 from routes.minor_contact_restrictions import build_router as build_minor_contact_restrictions_router
@@ -124,6 +126,7 @@ from routes.delegations import build_router as build_delegations_router
 from routes.barn_grants import build_router as build_barn_grants_router
 from routes.barn_joining import build_router as build_barn_joining_router
 from routes.horse_moves import build_router as build_horse_moves_router
+from routes.horse_stays import build_router as build_horse_stays_router
 from routes.safeguarding import build_router as build_safeguarding_router
 from routes.service_provider_payments import build_router as build_service_provider_payments_router
 from routes.provider_practices import build_router as build_provider_practices_router
@@ -168,7 +171,13 @@ PRODUCT_FACILITY_DEPS_OPTIONAL_AUTH = [_Depends(require_active_facility_optional
 configure_logging()
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="EquineSync API")
+# FF-40-R005: the generated schema and docs describe the first-party app's
+# internal endpoints; they are not a published developer API. They stay on
+# by default (live tests read /openapi.json); API_SCHEMA_PUBLIC=false removes
+# /openapi.json, /docs and /redoc for an environment.
+_schema_public = os.environ.get("API_SCHEMA_PUBLIC", "true").strip().lower() not in ("0", "false", "no", "off")
+app = FastAPI(title="EquineSync API",
+              **({} if _schema_public else {"openapi_url": None, "docs_url": None, "redoc_url": None}))
 api_router = APIRouter(prefix="/api")
 
 # ---------------- Router assembly ----------------
@@ -279,6 +288,12 @@ api_router.include_router(build_horse_moves_router(
     db=db,
     get_current_user=get_current_user,
 ))
+
+# FF-12: arrival and departure checklists, behind HLC_FEATURES=arrivals.
+api_router.include_router(build_horse_stays_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
 
 # Build-Next-13C — rider first-login profile/intake shell.
 # Authenticated and rider-role scoped, but intentionally not attached to the
@@ -775,6 +790,13 @@ api_router.include_router(
         get_current_user=get_current_user,
         new_id=new_id,
     ),
+    dependencies=PRODUCT_FACILITY_DEPS,
+)
+
+# FF-06: horse life events (behind HLC_FEATURES=lifecycle_facts) and the
+# identity capability table.
+api_router.include_router(
+    build_horse_life_facts_router(db=db, get_current_user=get_current_user),
     dependencies=PRODUCT_FACILITY_DEPS,
 )
 

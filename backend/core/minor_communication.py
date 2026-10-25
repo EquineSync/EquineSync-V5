@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from core import audit
+from core.account_memberships import without_terminated_principals
 from core.minor_safety import (
     DECISION_ALLOW,
     DECISION_BLOCK,
@@ -485,7 +486,11 @@ async def resolve_minor_recipients(db: Any, *, barn_id: str, user_ids: Iterable[
             db, barn_id=student.get("barn_id") or barn_id, student_profile_ids=[student.get("id")],
             workflow=WORKFLOW_MESSAGING,
         )
-        guardians = _active_guardian_ids(links)
+        # FF-04-R009: an active link is not enough; a guardian whose own
+        # account is ended, suspended or otherwise not current does not stand
+        # in or get copied. With none left, the recipient rule holds the
+        # delivery rather than reaching the minor.
+        guardians = await without_terminated_principals(db, _active_guardian_ids(links))
         # G1 WS-E (HLF-115): a guardian who is the subject of an open protected
         # report naming this student is not copied on messages to the student.
         from core.safeguarding import guardian_notice_exceptions

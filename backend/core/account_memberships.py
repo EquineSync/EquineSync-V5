@@ -29,6 +29,12 @@ MEMBERSHIP_STATUS_ACTIVE = "active"
 MEMBERSHIP_STATUS_PENDING_REVIEW = "pending_review"
 MEMBERSHIP_STATUS_SUSPENDED = "suspended"
 MEMBERSHIP_STATUS_REJECTED = "rejected"
+# FF-04-R009: a deleted or disabled account has ended. Its history keeps the
+# attribution; the membership no longer implies any current right.
+MEMBERSHIP_STATUS_ENDED = "ended"
+ENDED_ACCOUNT_STATUSES = frozenset({"deleted", "disabled"})
+# Just the user fields principal_is_current reads; no contact details.
+PRINCIPAL_STATUS_PROJECTION = {"_id": 0, "id": 1, "account_status": 1, "status": 1, "role_status": 1, "disabled": 1}
 
 RELATIONSHIP_BY_ROLE = {
     "admin": "manager",
@@ -84,16 +90,47 @@ def relationship_type_for_role(role: str) -> str:
     return RELATIONSHIP_BY_ROLE.get((role or "").strip().lower(), "member")
 
 
+def _status_text(user: Dict[str, Any], field: str) -> str:
+    return str((user or {}).get(field) or "").strip().lower()
+
+
 def membership_status_for_user(user: Dict[str, Any]) -> str:
-    account_status = ((user or {}).get("account_status") or "").strip().lower()
-    if account_status == "suspended":
+    # The same account and legacy `status` values the access recovery
+    # modules already refuse (deleted/disabled/suspended).
+    statuses = {_status_text(user, "account_status"), _status_text(user, "status")}
+    if (user or {}).get("disabled") or statuses & ENDED_ACCOUNT_STATUSES:
+        return MEMBERSHIP_STATUS_ENDED
+    if "suspended" in statuses:
         return MEMBERSHIP_STATUS_SUSPENDED
-    role_status = ((user or {}).get("role_status") or "").strip().lower()
+    role_status = _status_text(user, "role_status")
     if role_status == "pending_review":
         return MEMBERSHIP_STATUS_PENDING_REVIEW
     if role_status == "rejected":
         return MEMBERSHIP_STATUS_REJECTED
     return MEMBERSHIP_STATUS_ACTIVE
+
+
+def principal_is_current(user: Optional[Dict[str, Any]]) -> bool:
+    """Whether this user row may receive access-dependent effects right now.
+
+    One rule for every consumer: an ended, suspended, pending or rejected
+    principal is not current. A missing status is the legacy active default.
+    """
+    return bool((user or {}).get("id")) and membership_status_for_user(user) == MEMBERSHIP_STATUS_ACTIVE
+
+
+async def without_terminated_principals(db, user_ids: Iterable[Any]) -> list:
+    """The given ids, in order, less any whose user row says not current.
+
+    Only a known terminated, suspended, pending or rejected account is
+    dropped. An id with no user row is left to the caller's existing rules.
+    """
+    wanted = [uid for uid in dict.fromkeys(user_ids or []) if uid]
+    if not wanted:
+        return []
+    rows = await db.users.find({"id": {"$in": wanted}}, PRINCIPAL_STATUS_PROJECTION).to_list(len(wanted))
+    terminated = {row.get("id") for row in rows if not principal_is_current(row)}
+    return [uid for uid in wanted if uid not in terminated]
 
 
 def compatibility_membership_from_user(
