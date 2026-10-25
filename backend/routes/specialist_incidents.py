@@ -1,0 +1,82 @@
+"""Specialist incident reports (FF-41-R005). See core/specialist_incidents.py.
+
+Mounted only when ``CARE_SPECIALIST_INCIDENTS_ENABLED`` is true. Staff with
+incident evidence rights record observations and performed moves; incident
+leads (``incident:resolve``) enter qualified instructions, plan moves and
+record the regulatory handoff.
+"""
+# No ``from __future__ import annotations``: the bound endpoints below take
+# their body model from a closure, which FastAPI must see as a real class.
+from fastapi import APIRouter, Depends, HTTPException, Request
+
+from core import audit
+from core import specialist_incidents as si
+from core.permissions import require as require_capability
+from core.provider_access import is_provider_user
+from core.tenancy import resolve_barn_id
+
+
+def build_router(*, db, get_current_user) -> APIRouter:
+    router = APIRouter(tags=["specialist-incidents"])
+
+    def _allow(user, capability):
+        if is_provider_user(user):
+            raise HTTPException(403, "Specialist incident reports are the barn's")
+        require_capability(user, capability)
+
+    async def _report(user, rid):
+        report = await db[si.COLLECTION].find_one({"_id": rid, "barn_id": resolve_barn_id(user)})
+        if report is None:
+            raise HTTPException(404, "Specialist report not found")
+        return report
+
+    async def _audit(request, user, action, result):
+        if not result["replayed"]:
+            row = result["report"]
+            await audit.record(action=action, user=user, barn_id=row["barn_id"], request=request,
+                               resource_type="specialist_incident_report", resource_id=row["id"],
+                               metadata={"incident_id": row["incident_id"], "kind": row["kind"],
+                                         "version": row["version"]})
+        return result
+
+    @router.post("/specialist-incidents")
+    async def create(body: si.ReportIn, request: Request, user=Depends(get_current_user)):
+        _allow(user, "incident:evidence")
+        barn_id = resolve_barn_id(user)
+        incident = await db.incidents.find_one({"id": body.incident_id, "barn_id": barn_id}, {"_id": 0, "id": 1})
+        if incident is None:
+            raise HTTPException(404, "Incident not found")
+        result = await si.create_report(db, user=user, barn_id=barn_id, incident=incident, body=body)
+        return await _audit(request, user, "incident.specialist_report.created", result)
+
+    @router.get("/specialist-incidents/{report_id}")
+    async def read(report_id: str, user=Depends(get_current_user)):
+        _allow(user, "incident:evidence")
+        return si.project(await _report(user, report_id))
+
+    @router.get("/incidents/{incident_id}/specialist-reports")
+    async def list_for_incident(incident_id: str, user=Depends(get_current_user)):
+        _allow(user, "incident:evidence")
+        rows = await db[si.COLLECTION].find(
+            {"barn_id": resolve_barn_id(user), "incident_id": incident_id}).sort("created_at", 1).to_list(50)
+        return [si.project(row) for row in rows]
+
+    def _bind(path, model, capability, handler, action):
+        async def endpoint(report_id: str, body: model, request: Request, user=Depends(get_current_user)):
+            _allow(user, capability)
+            result = await handler(db, user=user, report=await _report(user, report_id), body=body)
+            return await _audit(request, user, action, result)
+        endpoint.__name__ = "specialist_" + path.replace("-", "_")
+        router.add_api_route("/specialist-incidents/{report_id}/" + path, endpoint, methods=["POST"])
+
+    _bind("observations", si.ObservationIn, "incident:evidence", si.add_observation,
+          "incident.specialist_report.observation")
+    _bind("performed-moves", si.PerformedMoveIn, "incident:evidence", si.record_move,
+          "incident.specialist_report.move_recorded")
+    _bind("instructions", si.InstructionIn, "incident:resolve", si.add_instruction,
+          "incident.specialist_report.instruction")
+    _bind("planned-moves", si.PlannedMoveIn, "incident:resolve", si.plan_move,
+          "incident.specialist_report.move_planned")
+    _bind("handoff", si.HandoffIn, "incident:resolve", si.set_handoff,
+          "incident.specialist_report.handoff")
+    return router
