@@ -28,6 +28,8 @@ _REAL_IMPORT = builtins.__import__
 _ALLOWED_IMPORTS = frozenset({
     "__future__", "asyncio", "collections", "contextlib", "contextvars",
     "datetime", "fastapi", "logging", "re", "typing", "uuid",
+    # Pure job declarations read for the startup witness line (FF-44-R002).
+    "core.background_jobs",
 })
 _OTHER_LOOPS = (
     "DISABLE_TASK_MATERIALIZER", "DISABLE_NOTIFICATIONS", "DISABLE_OWNER_DIGEST",
