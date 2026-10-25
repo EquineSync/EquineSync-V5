@@ -110,7 +110,12 @@ const FLAG_COPY = {
   waits_for_arrival: "Starts when the arrival is recorded",
   date_passed_unrecorded: "Date has passed with no review recorded",
   after_planned_departure: "After the planned departure",
+  waits_for_departure: "Starts when the departure is recorded",
+  waits_for_space_released: "Waits for the space to be released",
+  waits_for_space_cleaned: "Waits for the space to be cleaned",
+  review_after_correction: "The arrival record was corrected. Check this review is still right.",
 };
+const SETTLED = ["done", "not_applicable", "skipped"];
 
 const ROLE_COPY = { owner: "Owner", management: "Management", care_staff: "Care staff", trainer: "Trainer" };
 
@@ -143,6 +148,9 @@ function Unavailable({ message }) {
 }
 
 export function HorseStaysList() {
+  const { user } = useAuth();
+  const userId = user?.id || "anonymous";
+  const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const location = useLocation();
   const kind = params.get("kind") || "arrival";
@@ -185,7 +193,7 @@ export function HorseStaysList() {
       </header>
       <div className="flex flex-wrap gap-2" role="group" aria-label="Filter">
         {[["arrival", "open", "Upcoming arrivals"], ["arrival", "closed", "Past arrivals"],
-          ["departure", "open", "Departures"]].map(([k, s, label]) => (
+          ["departure", "open", "Departures"], ["departure", "closed", "Past departures"]].map(([k, s, label]) => (
           <button key={label} type="button" className={button} aria-pressed={kind === k && status === s}
             data-testid={`horse-stays-filter-${k}-${s}`} onClick={() => setFilter({ kind: k, status: s })}>
             {label}
@@ -197,10 +205,10 @@ export function HorseStaysList() {
       </div>
       {state.loading ? <p className="text-equine-platinum/55">Loading…</p> : null}
       {state.error && !state.loading ? <p role="alert" className="text-equine-platinum/75">{state.error}</p> : null}
+      {horseId ? <OpenStayPanel horseId={horseId} userId={userId}
+        onOpened={(stay) => navigate(`${HOME}/${stay.id}`, { state: { from: `${location.pathname}${location.search}` } })} /> : null}
       {!state.loading && !state.error && !state.items.length ? (
-        <p className="text-equine-platinum/65" data-testid="horse-stays-empty">
-          {kind === "departure" ? "Departure planning is not available yet." : "Nothing here."}
-        </p>
+        <p className="text-equine-platinum/65" data-testid="horse-stays-empty">Nothing here.</p>
       ) : null}
       <ul className="grid gap-3">
         {state.items.map((stay) => (
@@ -210,8 +218,11 @@ export function HorseStaysList() {
               className="block rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 hover:bg-equine-silver/5">
               <div className="text-equine-silver font-serif text-lg">{stay.horse_name || stay.horse_id}</div>
               <div className="text-[12px] text-equine-platinum/60 mt-1">
-                {stay.arrival ? `Arrived ${fmtDate(stay.arrival.actual_at)}`
-                  : stay.expected_date ? `Expected ${stay.expected_date}` : "Arrival date not set"}
+                {stay.kind === "departure"
+                  ? (stay.departure ? `Left ${fmtDate(stay.departure.actual_at)}` : `${TYPE_COPY[stay.plan?.departure_type] || "Departure"} · planned ${stay.plan?.planned_date || "—"}`)
+                  : stay.arrival ? `Arrived ${fmtDate(stay.arrival.actual_at)}`
+                    : stay.expected_date ? `Expected ${stay.expected_date}` : "Arrival date not set"}
+                {stay.open_obligations ? ` · ${stay.open_obligations} follow-up open` : ""}
                 {stay.readiness ? ` · ${stay.readiness.settled} of ${stay.readiness.total} ready` : ""}
               </div>
             </Link>
@@ -227,7 +238,8 @@ export function itemChanges(item, draft) {
   const body = {};
   if (draft.status !== item.status) {
     body.status = draft.status;
-    if (["not_applicable", "skipped"].includes(draft.status)) body.reason = draft.reason.trim();
+    // A reasoned status needs its reason; changing a recorded outcome is a correction and needs one too.
+    if (["not_applicable", "skipped"].includes(draft.status) || SETTLED.includes(item.status)) body.reason = draft.reason.trim();
   }
   if ((draft.note || "") !== (item.note || "")) body.note = draft.note;
   if (item.can_move_date && draft.suggested_date && draft.suggested_date !== item.suggested_date) {
@@ -283,6 +295,23 @@ function ItemRow({ stay, item, userId, onSaved }) {
       {item.flags.map((flag) => (
         <p key={flag} className="text-[12px] text-equine-platinum/70">{FLAG_COPY[flag] || flag}</p>
       ))}
+      {item.can_update && item.flags.includes("review_after_correction") ? (
+        <button type="button" className={button} disabled={working} data-testid={`horse-stay-confirm-${item.key}`}
+          onClick={async () => {
+            setWorking(true);
+            setError(null);
+            const body = { rev: item.rev, status: item.status };
+            try {
+              const response = await api.post(`${HOME}/${stay.id}/items/${item.key}`, { request_id: attemptId(`${key}:confirm`, body), ...body });
+              attemptDone(`${key}:confirm`);
+              onSaved(response.data);
+            } catch (e) {
+              setError(errorText(e, "Not confirmed. Try again."));
+            } finally {
+              setWorking(false);
+            }
+          }}>Still right</button>
+      ) : null}
       {item.can_update ? (
         <div className="grid gap-2 sm:grid-cols-2">
           <select className={input} value={draft.status} aria-label={`Status for ${item.title}`}
@@ -298,7 +327,8 @@ function ItemRow({ stay, item, userId, onSaved }) {
               onChange={(e) => setDraft({ suggested_date: e.target.value })} />
           ) : null}
           {needsReason ? (
-            <input className={input} value={draft.reason} placeholder="Reason" aria-label="Reason" maxLength={500}
+            <input className={input} value={draft.reason} aria-label="Reason" maxLength={500}
+              placeholder={SETTLED.includes(item.status) ? "Why this recorded outcome is changing" : "Reason"}
               data-testid={`horse-stay-reason-${item.key}`} onChange={(e) => setDraft({ reason: e.target.value })} />
           ) : null}
           <input className={input} value={draft.note} placeholder="Note (optional)" aria-label="Note" maxLength={1000}
@@ -453,6 +483,7 @@ export function HorseStayDetail() {
           {stay.arrival.belongings_received ? <p className="mt-1">Belongings: {stay.arrival.belongings_received}</p> : null}
         </section>
       ) : stay.can_record_arrival ? <ArrivalForm stay={stay} userId={userId} onSaved={setStay} onReload={reload} /> : null}
+      {stay.kind === "departure" ? <DeparturePanel stay={stay} userId={userId} onSaved={setStay} onReload={reload} /> : null}
       {stay.stages.map((stage) => (
         <section key={stage.stage} className="space-y-2">
           <h2 className="label-eyebrow">{STAGE_COPY[stage.stage] || stage.stage}</h2>
@@ -461,8 +492,292 @@ export function HorseStayDetail() {
               <ItemRow key={`${item.key}-${item.rev}`} stay={stay} item={item} userId={userId} onSaved={setStay} />
             ))}
           </ul>
+          {stage.stage === "after_departure" ? <FollowUp stay={stay} userId={userId} onSaved={setStay} /> : null}
         </section>
       ))}
+      {stay.can_close || (stay.status === "open" && stay.my_roles.includes("management")) ? (
+        <FinishPanel stay={stay} userId={userId} onSaved={setStay} />
+      ) : null}
+      {stay.notices?.length ? (
+        <section className="space-y-1 text-[12px] text-equine-platinum/65" data-testid="horse-stay-notices">
+          <h2 className="label-eyebrow">Notices sent in the app</h2>
+          {stay.notices.map((n) => (
+            <p key={n.event_key}>{fmtDate(n.at)} · {n.title} · {NOTICE_COPY[n.outcome] || n.outcome}
+              {n.recipients ? ` · read by ${n.read} of ${n.recipients}` : ""}</p>
+          ))}
+        </section>
+      ) : null}
     </div>
+  );
+}
+
+const TYPE_COPY = {
+  physical_departure: "Leaving the barn",
+  temporary_absence: "Away for a while (show, clinic, hospital)",
+  service_ending: "A service ends; the horse stays",
+};
+const KIND_COPY = { records: "Records", belongings: "Belongings", notes: "Notes", access: "Access", space: "Space", financial: "Financial" };
+const OB_STATUS = { open: "Open", resolved: "Settled", waived: "No longer needed" };
+
+// Horse-scoped list: open an arrival or plan a departure. The server decides
+// who may; a refusal is shown as it is.
+export function OpenStayPanel({ horseId, userId, onOpened }) {
+  const key = `${userId}:${horseId}:open`;
+  const [draft, setDraft, discard] = usePrivateDraft(key,
+    { kind: "arrival", expected_date: "", departure_type: "physical_departure", planned_date: "", destination: "", notice_reference: "" }, "new");
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState(null);
+  const submit = async () => {
+    const body = draft.kind === "arrival"
+      ? { horse_id: horseId, kind: "arrival", expected_date: draft.expected_date || null }
+      : { horse_id: horseId, kind: "departure", departure_type: draft.departure_type, planned_date: draft.planned_date,
+        destination: draft.destination || null, notice_reference: draft.notice_reference || null };
+    setWorking(true);
+    setError(null);
+    try {
+      const response = await api.post(HOME, { request_id: attemptId(key, body), ...body });
+      discard();
+      attemptDone(key);
+      onOpened(response.data);
+    } catch (e) {
+      setError(errorText(e, "Not opened. Your entry is kept; try again."));
+    } finally {
+      setWorking(false);
+    }
+  };
+  return (
+    <fieldset className="rounded border border-equine-silver/20 p-3 grid gap-2 sm:grid-cols-2" data-testid="horse-stay-open">
+      <legend className="text-[13px] text-equine-platinum/85">Open an arrival or plan a departure</legend>
+      <select className={input} aria-label="What to open" value={draft.kind} onChange={(e) => setDraft({ kind: e.target.value })}
+        data-testid="horse-stay-open-kind">
+        <option value="arrival">Arrival</option>
+        <option value="departure">Departure</option>
+      </select>
+      {draft.kind === "arrival" ? (
+        <input type="date" className={input} aria-label="Expected arrival date" value={draft.expected_date}
+          onChange={(e) => setDraft({ expected_date: e.target.value })} />
+      ) : (
+        <>
+          <select className={input} aria-label="Kind of departure" value={draft.departure_type}
+            onChange={(e) => setDraft({ departure_type: e.target.value })} data-testid="horse-stay-open-type">
+            {Object.entries(TYPE_COPY).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+          <input type="date" className={input} aria-label="Planned date" value={draft.planned_date}
+            onChange={(e) => setDraft({ planned_date: e.target.value })} data-testid="horse-stay-open-date" />
+          <input className={input} aria-label="Going to" placeholder="Going to (optional)" maxLength={200}
+            value={draft.destination} onChange={(e) => setDraft({ destination: e.target.value })} />
+          <input className={input} aria-label="Notice or terms" placeholder="Existing notice or terms (optional)"
+            maxLength={300} value={draft.notice_reference} onChange={(e) => setDraft({ notice_reference: e.target.value })} />
+        </>
+      )}
+      <button type="button" className={button} onClick={submit} data-testid="horse-stay-open-submit"
+        disabled={working || (draft.kind === "departure" && !draft.planned_date)}>
+        {working ? "Opening…" : draft.kind === "arrival" ? "Open arrival" : "Plan departure"}
+      </button>
+      {error ? <p role="alert" className="text-[12px] text-equine-platinum/85 sm:col-span-2">{error}</p> : null}
+    </fieldset>
+  );
+}
+
+const NOTICE_COPY = { pending: "not confirmed yet", queued: "sent", no_current_recipient: "nobody to tell", failed: "could not be sent" };
+
+function useSubmit(key, onSaved) {
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState(null);
+  const submit = async (url, body, after) => {
+    setWorking(true);
+    setError(null);
+    try {
+      const response = await api.post(url, { request_id: attemptId(key, body), ...body });
+      attemptDone(key);
+      if (after) after();
+      onSaved(response.data);
+    } catch (e) {
+      setError(errorText(e, "Not saved. Your entry is kept; try again."));
+    } finally {
+      setWorking(false);
+    }
+  };
+  return { working, error, submit };
+}
+
+function DeparturePanel({ stay, userId, onSaved, onReload }) {
+  const plan = stay.plan || {};
+  const key = `${userId}:${stay.id}:departure`;
+  const [draft, setDraft, discard] = usePrivateDraft(key,
+    { planned_date: plan.planned_date || "", actual_at: "", location: "", departed_with: "", belongings_sent: "", records_handed: "" },
+    stay.version);
+  const planSubmit = useSubmit(`${key}:plan`, onSaved);
+  const factSubmit = useSubmit(`${key}:fact`, onSaved);
+  const departure = stay.departure;
+  return (
+    <section className="space-y-3" data-testid="horse-stay-departure">
+      <p className="text-[13px] text-equine-platinum/80">
+        {TYPE_COPY[plan.departure_type] || plan.departure_type} · planned {plan.planned_date}
+        {plan.destination ? ` · to ${plan.destination}` : ""}
+        {plan.notice_reference ? ` · notice: ${plan.notice_reference}` : ""}
+      </p>
+      {stay.care_continues ? <p className="text-[12px] text-equine-platinum/65" data-testid="horse-stay-care-continues">{stay.care_continues}</p> : null}
+      {stay.can_change_plan ? (
+        <div className="flex flex-wrap gap-2 items-center">
+          <input type="date" className={`${input} max-w-[12rem]`} aria-label="Planned date" value={draft.planned_date}
+            data-testid="horse-stay-plan-date" onChange={(e) => setDraft({ planned_date: e.target.value })} />
+          <button type="button" className={button} data-testid="horse-stay-plan-save"
+            disabled={planSubmit.working || !draft.planned_date || draft.planned_date === plan.planned_date}
+            onClick={() => planSubmit.submit(`${HOME}/${stay.id}/plan`, { version: stay.version, planned_date: draft.planned_date })}>
+            Move the date
+          </button>
+          {planSubmit.error ? <p role="alert" className="text-[12px] text-equine-platinum/85">{planSubmit.error}</p> : null}
+        </div>
+      ) : null}
+      {departure ? (
+        <div className="rounded border border-equine-silver/10 p-3 text-[13px] text-equine-platinum/80" data-testid="horse-stay-departed">
+          Left {fmtDate(departure.actual_at)} ({departure.local_date}){departure.location ? ` from ${departure.location}` : ""}
+          {departure.departed_with ? ` with ${departure.departed_with}` : ""}.
+          {departure.records_handed ? <p className="mt-1">Records handed over: {departure.records_handed}.</p> : null}
+          {departure.belongings_sent ? <p className="mt-1">Belongings: {departure.belongings_sent}</p> : null}
+        </div>
+      ) : stay.can_record_departure ? (
+        <fieldset className="rounded border border-equine-silver/20 p-3 grid gap-2" data-testid="horse-stay-departure-form">
+          <legend className="text-[13px] text-equine-platinum/85">Record the departure</legend>
+          <p className="text-[12px] text-equine-platinum/60">Record what happened. Work still open becomes follow-up; nothing is settled by recording this.</p>
+          <input type="datetime-local" className={input} aria-label="Left at" value={draft.actual_at}
+            data-testid="horse-stay-departure-at" onChange={(e) => setDraft({ actual_at: e.target.value })} />
+          <input className={input} aria-label="From where" placeholder="From where (optional)" maxLength={200}
+            value={draft.location} onChange={(e) => setDraft({ location: e.target.value })} />
+          <input className={input} aria-label="Who took the horse" placeholder="Who took the horse (optional)" maxLength={200}
+            value={draft.departed_with} onChange={(e) => setDraft({ departed_with: e.target.value })} />
+          <textarea className={input} rows={2} aria-label="Belongings sent" placeholder="Belongings sent (optional)" maxLength={2000}
+            value={draft.belongings_sent} onChange={(e) => setDraft({ belongings_sent: e.target.value })} />
+          <select className={input} aria-label="Records handed over" value={draft.records_handed}
+            onChange={(e) => setDraft({ records_handed: e.target.value })}>
+            <option value="">Records handed over: not said</option>
+            <option value="yes">Records handed over: yes</option>
+            <option value="partly">Records handed over: partly</option>
+            <option value="no">Records handed over: no</option>
+          </select>
+          <button type="button" className={button} data-testid="horse-stay-departure-save"
+            disabled={factSubmit.working || !draft.actual_at}
+            onClick={() => {
+              const at = new Date(draft.actual_at);
+              if (Number.isNaN(at.getTime())) return;
+              factSubmit.submit(`${HOME}/${stay.id}/departure`, {
+                actual_at: at.toISOString(), location: draft.location || null, departed_with: draft.departed_with || null,
+                belongings_sent: draft.belongings_sent || null, records_handed: draft.records_handed || null,
+              }, discard);
+            }}>
+            Record departure
+          </button>
+          {factSubmit.error ? (
+            <p role="alert" className="text-[12px] text-equine-platinum/85">{factSubmit.error}
+              {" "}<button type="button" className="underline" onClick={onReload}>Show the current record</button></p>
+          ) : null}
+        </fieldset>
+      ) : null}
+    </section>
+  );
+}
+
+const ROLE_FOR_KIND = { records: "management", belongings: "care_staff", notes: "care_staff", access: "management", space: "care_staff", financial: "management" };
+
+function FollowUp({ stay, userId, onSaved }) {
+  const [adding, setAdding, discardAdd] = usePrivateDraft(`${userId}:${stay.id}:followup`,
+    { kind: "records", description: "" }, "add");
+  const add = useSubmit(`${userId}:${stay.id}:followup-add`, onSaved);
+  const obligations = stay.obligations || [];
+  return (
+    <div className="space-y-2" data-testid="horse-stay-follow-up">
+      <h3 className="text-[12px] text-equine-platinum/75">Follow-up {stay.open_obligations ? `(${stay.open_obligations} open)` : ""}</h3>
+      {obligations.length ? (
+        <ul className="grid gap-2">
+          {obligations.map((ob) => <FollowUpRow key={`${ob.id}-${ob.rev}`} stay={stay} ob={ob} userId={userId} onSaved={onSaved} />)}
+        </ul>
+      ) : <p className="text-[12px] text-equine-platinum/55">No follow-up recorded.</p>}
+      {stay.can_add_obligation ? (
+        <div className="flex flex-wrap gap-2">
+          <select className={`${input} max-w-[10rem]`} aria-label="Kind of follow-up" value={adding.kind}
+            onChange={(e) => setAdding({ kind: e.target.value })}>
+            {Object.keys(KIND_COPY).map((k) => <option key={k} value={k}>{KIND_COPY[k]}</option>)}
+          </select>
+          <input className={`${input} flex-1 min-w-[12rem]`} aria-label="What is outstanding" placeholder="What is outstanding"
+            maxLength={500} value={adding.description} data-testid="horse-stay-follow-up-text"
+            onChange={(e) => setAdding({ description: e.target.value })} />
+          <button type="button" className={button} disabled={add.working || !adding.description.trim()} data-testid="horse-stay-follow-up-add"
+            onClick={() => add.submit(`${HOME}/${stay.id}/obligations`, {
+              kind: adding.kind, description: adding.description.trim(), responsible_role: ROLE_FOR_KIND[adding.kind],
+            }, discardAdd)}>Add follow-up</button>
+          {add.error ? <p role="alert" className="text-[12px] text-equine-platinum/85">{add.error}</p> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function FollowUpRow({ stay, ob, userId, onSaved }) {
+  const key = `${userId}:${stay.id}:${ob.id}`;
+  const [draft, setDraft, discard] = usePrivateDraft(key, { status: "", text: "" }, ob.rev);
+  const save = useSubmit(key, onSaved);
+  const needsText = draft.status === "resolved" || draft.status === "waived";
+  return (
+    <li className="rounded border border-equine-silver/10 p-2 text-[12px] space-y-1" data-testid={`horse-stay-follow-up-${ob.id}`}>
+      <div className="flex justify-between gap-2">
+        <span className="text-equine-platinum/85">{KIND_COPY[ob.kind] || ob.kind}: {ob.description}</span>
+        <span className="text-equine-platinum/60">{OB_STATUS[ob.status] || ob.status} · {ROLE_COPY[ob.responsible_role]}</span>
+      </div>
+      {ob.disposition ? <p className="text-equine-platinum/60">Settled: {ob.disposition}</p> : null}
+      {ob.reason ? <p className="text-equine-platinum/60">Not needed: {ob.reason}</p> : null}
+      {ob.kind === "financial" ? <p className="text-equine-platinum/55">Recording this settles or refunds nothing.</p> : null}
+      {ob.can_update ? (
+        <div className="flex flex-wrap gap-2">
+          <select className={`${input} max-w-[12rem]`} aria-label="Follow-up status" value={draft.status}
+            data-testid={`horse-stay-follow-up-status-${ob.id}`} onChange={(e) => setDraft({ status: e.target.value })}>
+            <option value="">Keep as it is</option>
+            {ob.allowed_statuses.map((st) => <option key={st} value={st}>{OB_STATUS[st] || st}</option>)}
+          </select>
+          {needsText ? (
+            <input className={`${input} flex-1 min-w-[12rem]`} maxLength={draft.status === "resolved" ? 1000 : 500}
+              aria-label={draft.status === "resolved" ? "How it was settled" : "Why it is no longer needed"}
+              placeholder={draft.status === "resolved" ? "How it was settled" : "Why it is no longer needed"}
+              value={draft.text} data-testid={`horse-stay-follow-up-text-${ob.id}`} onChange={(e) => setDraft({ text: e.target.value })} />
+          ) : null}
+          <button type="button" className={button} disabled={save.working || !draft.status || (needsText && !draft.text.trim())}
+            data-testid={`horse-stay-follow-up-save-${ob.id}`}
+            onClick={() => save.submit(`${HOME}/${stay.id}/obligations/${ob.id}`, {
+              rev: ob.rev, status: draft.status,
+              ...(draft.status === "resolved" ? { disposition: draft.text.trim() } : {}),
+              ...(draft.status === "waived" ? { reason: draft.text.trim() } : {}),
+            }, discard)}>Save</button>
+          {save.error ? <p role="alert" className="text-equine-platinum/85">{save.error}</p> : null}
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
+function FinishPanel({ stay, userId, onSaved }) {
+  const key = `${userId}:${stay.id}:finish`;
+  const [draft, setDraft, discard] = usePrivateDraft(key, { reason: "" }, stay.version);
+  const finish = useSubmit(key, onSaved);
+  const noun = stay.kind === "departure" ? "departure" : "arrival";
+  const happened = Boolean(stay[noun]);
+  return (
+    <section className="space-y-2" data-testid="horse-stay-finish">
+      <p className="text-[12px] text-equine-platinum/60">
+        {happened ? "Closing keeps anything still open listed and open; it completes and settles nothing."
+          : `If this ${noun} is not going to happen, cancel it with a reason.`}
+      </p>
+      {!happened ? (
+        <input className={input} aria-label="Reason for cancelling" placeholder="Reason for cancelling" maxLength={500}
+          value={draft.reason} onChange={(e) => setDraft({ reason: e.target.value })} data-testid="horse-stay-cancel-reason" />
+      ) : null}
+      <button type="button" className={button} disabled={finish.working || (!happened && !draft.reason.trim())}
+        data-testid="horse-stay-finish-submit"
+        onClick={() => finish.submit(`${HOME}/${stay.id}/finish`, {
+          version: stay.version, outcome: happened ? "closed" : "cancelled", ...(happened ? {} : { reason: draft.reason.trim() }),
+        }, discard)}>
+        {happened ? `Close this ${noun}` : `Cancel this ${noun}`}
+      </button>
+      {finish.error ? <p role="alert" className="text-[12px] text-equine-platinum/85">{finish.error}</p> : null}
+    </section>
   );
 }
