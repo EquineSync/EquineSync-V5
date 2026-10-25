@@ -349,10 +349,15 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "Accepting a transfer changes the owner and moves the horse in one step here. "
                 "Staged acceptance, physical moves and reconciliation are not switched on in this environment.",
             },
+            # POST /horses/{id}/transfer: management notes a transfer; as
+            # "completed" it rewrites owner_id alone, with no handover stages.
             "management_recorded_ownership": {
-                "available": False,
-                "reason": "Recording an ownership change without the owner's transfer is not available. "
-                          "Start a transfer from the current owner's account.",
+                "available": not staged,
+                "reason": "Ownership changes only when the new owner accepts a transfer started by the current "
+                          "owner. Management can record a transfer as pending or approved."
+                if staged else
+                "Management can record an ownership change as completed. It replaces the recorded owner only: "
+                "nothing about the horse's location, care or access is handed over.",
             },
         }
 

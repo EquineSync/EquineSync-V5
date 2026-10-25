@@ -106,7 +106,7 @@ def test_switch_off_keeps_single_step_acceptance_and_says_why(monkeypatch):
     async def check(as_user, db):
         caps = (await as_user("nina").get("/api/horse-transfers/capabilities")).json()
         assert caps["staged_continuity"]["available"] is False and caps["staged_continuity"]["reason"]
-        assert caps["management_recorded_ownership"]["available"] is False
+        assert caps["management_recorded_ownership"]["available"] is True  # the live note route, said plainly
         tid = await _proposed(as_user)
         assert (await as_user("nina").get(f"/api/horse-transfers/{tid}/continuity-preview")).status_code == 404
         accepted = await as_user("nina").post(f"/api/horse-transfers/{tid}/accept", json={})
@@ -350,3 +350,36 @@ def test_care_added_during_acceptance_is_not_left_out(monkeypatch):
         assert refused.status_code == 409 and "care changed" in refused.text
         assert (await db.horses.find_one({"id": "h-1"}))["owner_id"] == "olive"
     _run(check, monkeypatch)
+
+
+def test_management_cannot_complete_ownership_around_the_stages(monkeypatch):
+    """The live POST /horses/{id}/transfer note may not change the owner while
+    staged transfers are on, and capabilities says which way it is."""
+    from routes import horses as horse_routes
+
+    async def check(as_user, db):
+        caps = (await as_user("mgr-a").get("/api/horse-transfers/capabilities")).json()
+        assert caps["management_recorded_ownership"]["available"] is False
+        app = FastAPI()
+
+        async def current():
+            return dict(USERS["mgr-a"])
+        app.include_router(horse_routes.build_router(db=db, get_current_user=current, list_collection=None,
+                                                     clean=lambda row: {k: v for k, v in row.items() if k != "_id"},
+                                                     new_id=lambda: uuid4().hex), prefix="/api")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+            done = await c.post("/api/horses/h-1/transfer", json={"to_owner_id": "nina", "reason": "Sold",
+                                                                  "transfer_status": "completed"})
+            assert done.status_code == 409, done.text
+            assert done.json()["detail"]["code"] == "ownership_change_needs_owner_transfer"
+            noted = await c.post("/api/horses/h-1/transfer", json={"to_owner_id": "nina", "reason": "Sale agreed"})
+            assert noted.status_code == 200, noted.text
+        assert (await db.horses.find_one({"id": "h-1"}))["owner_id"] == "olive"
+    _run(check, monkeypatch)
+    _run(lambda as_user, db: _caps_off(as_user), monkeypatch, staged=False)
+
+
+async def _caps_off(as_user):
+    caps = (await as_user("mgr-a").get("/api/horse-transfers/capabilities")).json()
+    assert caps["management_recorded_ownership"]["available"] is True
+    assert "replaces the recorded owner only" in caps["management_recorded_ownership"]["reason"]
