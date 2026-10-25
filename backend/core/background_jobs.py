@@ -102,6 +102,19 @@ EFFECT_SWITCHES: Tuple[Tuple[str, str], ...] = (
     ("PROVIDER_KYC_EXTERNAL_NOTIFICATIONS_ENABLED", OUTBOUND_MESSAGE),
 )
 
+# Credentials whose mere presence lets startup or a request reach a provider,
+# whatever the job switches say. Startup itself can call Stripe:
+# lifespan.py's catalog check (billing_provisioning.ensure_stripe_catalog)
+# may create Products and Prices outside production when a key is set.
+PROVIDER_CREDENTIALS: Tuple[Tuple[str, str], ...] = (
+    ("STRIPE_API_KEY", PAYMENT),
+    ("RESEND_API_KEY", OUTBOUND_MESSAGE),
+    ("TWILIO_AUTH_TOKEN", OUTBOUND_MESSAGE),
+    ("TWILIO_API_KEY_SECRET", OUTBOUND_MESSAGE),
+    ("FCM_SERVICE_ACCOUNT_FILE", OUTBOUND_MESSAGE),
+    ("OPENAI_API_KEY", PROVIDER_CALL),
+)
+
 
 # Read so that a job is never reported off when lifespan.py would start it.
 # lifespan.py reads DISABLE_* switches without stripping whitespace (" true"
@@ -125,6 +138,11 @@ def effective_states(env: Mapping[str, str]) -> Dict[str, bool]:
     states = {job.name: job_enabled(job, env) for job in JOBS}
     states.update({name: _loosely_true(env.get(name)) for name, _ in EFFECT_SWITCHES})
     return states
+
+
+def credentials_present(env: Mapping[str, str]) -> Dict[str, bool]:
+    """Credential name -> set to a non-empty value. Presence only."""
+    return {name: bool((env.get(name) or "").strip()) for name, _ in PROVIDER_CREDENTIALS}
 
 
 def disabled_environment() -> Dict[str, str]:
