@@ -249,3 +249,23 @@ def test_creation_with_missing_membership_phase_stays_held(_require_mongo,monkey
         assert repeated.status_code==200 and repeated.json()["state"]=="pending"
         assert await db.barns.count_documents({'created_by':'actor'})==1
  run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_care_held_move_is_rejected_before_any_receipt(_require_mongo):
+ """Care W1: a move held by a versioned care instruction is refused in validation,
+ so no editor receipt is left pending for a move that cannot proceed."""
+ async def check(db):
+    await seed(db)
+    owner=await db.users.find_one({'id':'owner'});row=await hm.start_facility_move(db,owner,horse_id='horse',destination_barn_id='destination',note=None)
+    await db.task_templates.insert_one({'id':'tpl-w1','barn_id':'source','active':True,'linked_horse_ids':['horse'],'care_instruction_binding_id':'cib-1'})
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app(db,'destination_manager')),base_url='http://test') as client:
+        response,_=await command(client,'horse_move_action','approve',row['id'],{'confirmed':True})
+        assert response.status_code==409,response.text and 'care_assignment_held' in response.text
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app(db,'owner')),base_url='http://test') as client:
+        await db[hm.COLLECTION].update_one({'id':row['id']},{'$set':{'status':'cancelled'}})
+        started,_=await command(client,'horse_move','facility','source',{'horse_id':'horse','destination_barn_id':'destination'},key='transition-second')
+        assert started.status_code==409,started.text
+    assert await db.registered_editor_command_receipts.count_documents({})==0
+    assert (await db.horses.find_one({'id':'horse'}))['barn_id']=='source'
+ run_db(check)
