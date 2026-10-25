@@ -141,11 +141,21 @@ ACTIONS: Tuple[Action, ...] = (
            ("ai_draft_jobs", "ai_draft_sources")),
     Action("versioned_hay_instruction", "FF-08", ("FF-08-R001", "FF-08-R003", "FF-08-R010"),
            "Assign a versioned hay instruction", HELD,
-           reason="Not active: it waits for positive Care authority and for every writer that can "
-                  "change the same meal to take part in one transaction. Plan changes and the meal schedule "
-                  "keep working.",
+           reason="Not active here. It turns on only when its switch is on and every readiness contract "
+                  "holds (GET /api/care/w1/readiness lists each one). Plan changes and the meal schedule keep "
+                  "working.",
            prerequisites=("identity_care_authority", "native_transaction_readiness",
-                          "producer_source_retirement", "horse_move_participation")),
+                          "producer_source_retirement", "horse_move_participation", "environment_switch"),
+           switch="core.care_w1_activation",
+           switched_routes=_r("POST /api/editor-commands/care_hay_assignment/assign",
+                              "GET /api/editor-commands/care_hay_assignment/assign/{request_id}",
+                              "GET /api/care/w1/readiness"),
+           switched_authority="assign: barn_scope.require_barn_lead before the claim, then Identity's A1 policy "
+                              "in the transaction; receipt: Identity's R1 policy; readiness: barn management",
+           switched_writers=("registered_editor_command_receipts", "care_instruction_bindings",
+                             "care_instruction_versions", "care_instruction_selections", "task_templates", "tasks",
+                             "task_events", "care_assignment_proofs", "audit_log"),
+           on_note="Each assignment is new; revising or retiring one is not available yet."),
     Action("instruction_revision", "FF-08", ("FF-08-R003", "FF-08-R004"),
            "Revise, replace or retire a versioned instruction", HELD,
            reason="Not built yet. A new assignment is the only versioned change planned; revision and "

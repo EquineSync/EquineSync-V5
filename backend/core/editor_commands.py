@@ -778,7 +778,10 @@ def _register_domain_command(router, *, db, get_current_user, adapter, action,
         # mutation may silently change the already reviewed claim association.
         if locator != identity(user, adapter, action, body.request_id):
             raise _held()
-        row = {**locator, "context": scope["context"], "fingerprint": fingerprint,
+        # Store the canonical context in its model order, as the legacy path
+        # does: _operation_scope queries match embedded documents field by
+        # field in order, and the sorted copy in `scope` would never match.
+        row = {**locator, "context": _operation_scope(**scope)["context"], "fingerprint": fingerprint,
                "base_version": body.base_version, "state": "pending",
                "started_at": datetime.now(timezone.utc).isoformat()}
         if initialize_guard_revision:

@@ -163,6 +163,19 @@ def test_the_operator_view_reads_the_live_environment(monkeypatch):
     assert rows["record_preparation"]["state"] == "held"
 
 
+def test_the_w1_row_is_current_only_when_switched_on_and_bound(monkeypatch):
+    from core import care_instruction_versions as w1
+    row = matrix.action("versioned_hay_instruction")
+    router = __import__("core.care_w1_activation", fromlist=["x"]).build_router(db=None, get_current_user=lambda: None)
+    built = {(m, "/api" + r.path) for r in router.routes if isinstance(r, APIRoute) for m in r.methods - {"HEAD"}}
+    assert set(row.switched_routes) == built
+    on = {"CARE_W1_ENABLED": "1"}
+    monkeypatch.setattr(w1, "_W1_BINDINGS", ())
+    assert matrix.state(row, on) == matrix.HELD  # switched on, nothing bound
+    monkeypatch.setattr(w1, "_W1_BINDINGS", (object(),))
+    assert matrix.state(row, on) == matrix.CURRENT and matrix.state(row, {}) == matrix.HELD
+
+
 def test_named_switched_writers_exist_in_source():
     import re
     source = "".join(path.read_text() for path in BACKEND.rglob("*.py")
