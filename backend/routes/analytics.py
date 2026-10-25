@@ -53,4 +53,21 @@ def build_router(db, get_current_user, require_setup_role) -> APIRouter:
         rows = await db.events.aggregate(pipeline).to_list(100)
         return [{"event": r["_id"], "count": r["count"]} for r in rows]
 
+    # FF-37-R012/R013: metrics served only through a registered contract.
+    @router.get("/analytics/metrics")
+    async def metric_contracts(user=Depends(get_current_user)):
+        require_setup_role(user)
+        from core.metric_contracts import REGISTRY, describe
+        return {"metrics": [describe(c) for c in REGISTRY.values()]}
+
+    @router.get("/analytics/metrics/{metric_id}")
+    async def metric(metric_id: str, user=Depends(get_current_user)):
+        require_setup_role(user)
+        from fastapi import HTTPException
+        from core.metric_contracts import serve
+        result = await serve(metric_id, db, user)
+        if result is None:
+            raise HTTPException(404, "No contracted metric has this id.")
+        return result
+
     return router
