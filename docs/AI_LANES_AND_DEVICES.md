@@ -14,7 +14,7 @@ Each lane binds a task, source types, tools, output schema, reviewer, permitted 
 | `billing_invoice_preparation` | unsent invoice drafts only | adult facility issuers | `AI_BILLING_DRAFTS_ENABLED`, provider, budget; recovery reported separately (`docs/AI_BILLING_RECOVERY.md`) |
 | `care_checklist` | private proposal only | care editors (admin, barn manager) | provider + budget |
 
-`GET /api/ai/lanes` returns only the lanes the current person is eligible for. Each lane comes with its actual state: `available`, `not_configured`, `not_activated` or `budget_exhausted`, plus a reason and a manual path. No lane gives the model a tool.
+`GET /api/ai/lanes` returns only the lanes the current person is eligible for. Each lane comes with its actual state: `available`, `not_configured`, `not_activated` or `budget_exhausted`, plus a reason and a manual path. `budget_exhausted` means an enforced daily job, token or byte allowance is fully used. One request can still be refused because it is larger than what remains; only the server can judge that. No lane gives the model a tool.
 
 With the registry on, the AI page:
 - lists those lanes;
@@ -24,7 +24,7 @@ With the registry on, the AI page:
 
 ## Reserved decisions (FF-38-R009)
 
-No lane may make or record any of these: diagnosis, treatment or dose change, safeguarding adjudication, identity or ownership resolution, legal act, liability decision, payment or debt decision, message send, access-control change, schedule change, or health score. Tests check that no admitted effect is on this list. They also check that the official-save API accepts exactly the two save lanes and that no chat, assistant, scheduling, anomaly or health-score route exists.
+No lane may make or record any of these: diagnosis, treatment or dose change, safeguarding adjudication, identity or ownership resolution, legal act, liability decision, payment or debt decision, message send, access-control change, schedule change, or health score. Tests check that no admitted effect is on this list. They also check that the official-save API accepts exactly the two save lanes, and that no `/api/ai` path in the running app mentions chat, an assistant, scheduling, anomalies, recommendations or a health score.
 
 ## Retained designs, not lanes (FF-38-R007, R008, R010, R011)
 
@@ -34,11 +34,11 @@ These have no route, no tool and no effect. A provider key or a shared chat surf
 - **Future and review-only:** health score.
 - **Historical assistant families**, each missing a named use-case package (task, data, tools, output, reviewer and effect contract): Trainer, Barn Operations, Staff Barn Walk, Rider, Document Intelligence, Horse Intelligence, Owner, Provider, Guardian, Business, Marketplace, Support, Platform, Founder Executive, Search and Safety.
 
-Role labels route only to admitted lanes (`ROLE_EXPERIENCES`). Trainer gets draft, inventory and work. Barn gets all five. Rider and document get none.
+Role labels route only to admitted lanes. `role_experiences()` derives each label's lanes from the lanes' own role sets, and a test pins the result: trainer gets draft, inventory and work; barn gets all five; rider and document get none.
 
 ## FF-48 device capabilities
 
-The app ships no microphone, location, health or watch code. The iOS `Info.plist` and the Android manifest request none of those permissions, and a test fails if either starts to, so these records cannot go stale silently. Each capability is its own record in `DEVICE_CAPABILITIES`. Approving one activates none of the others.
+The app ships no microphone, location, health or watch code. A test fails if any of these appears: the iOS `Info.plist` or `App.entitlements` requesting microphone, speech, location, HealthKit or Bluetooth; the Android manifest requesting audio, location, sensors, activity, health, Bluetooth or foreground-service permissions; or a watch target in either shell. Adding a device capability therefore forces this record to be updated. Each capability is its own record in `DEVICE_CAPABILITIES`. Approving one activates none of the others.
 
 | Requirement | Status | Reason |
 |---|---|---|

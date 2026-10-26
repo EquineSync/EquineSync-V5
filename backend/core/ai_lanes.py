@@ -108,15 +108,9 @@ NOT_ADMITTED = (
     _family("safety_assistant", "Safety Assistant", _NO_PACKAGE),
 )
 
-# FF-38-R010: role labels route only to admitted lanes. Named actions that
-# are not built (briefing, equipment comparison, agreement explanation,
-# lesson prep, schedule proposals) are absent rather than shown as available.
-ROLE_EXPERIENCES = {
-    "trainer": ("draft_extraction", "inventory_supply", "work_task_repair"),
-    "barn": ("draft_extraction", "inventory_supply", "work_task_repair", "billing_invoice_preparation", "care_checklist"),
-    "rider": (),
-    "document": (),
-}
+# FF-38-R010: role labels route only to admitted lanes (role_experiences()).
+# Named actions that are not built (briefing, equipment comparison, agreement
+# explanation, lesson prep, schedule proposals) are absent, not shown.
 
 
 def _device(id_, requirement, missing, *, state="not_built"):
@@ -152,9 +146,28 @@ DEVICE_CAPABILITIES = (
 )
 
 
+def budget_spent(usage: Dict[str, Any] | None) -> bool:
+    """Any enforced daily limit that is fully used refuses new generation
+    (routes/ai_assistant._check_ai_budget_capacity checks all three)."""
+    if not usage or not usage.get("enforcement_enabled"):
+        return False
+    return any(usage.get(limit) and usage.get(remaining) == 0 for limit, remaining in (
+        ("daily_job_limit", "remaining_jobs"),
+        ("daily_estimated_token_limit", "remaining_estimated_tokens"),
+        ("daily_source_byte_limit", "remaining_source_bytes"),
+    ))
+
+
+def role_experiences() -> Dict[str, List[str]]:
+    """FF-38-R010: each role label maps to exactly the lanes its roles get."""
+    lanes = _admitted()
+    groups = {"trainer": {"trainer"}, "barn": {"barn_owner", "barn_manager"}, "rider": {"rider"}, "document": set()}
+    return {label: [lane["id"] for lane in lanes if roles & set(lane["roles"])] for label, roles in groups.items()}
+
+
 def registry() -> Dict[str, Any]:
     return {"lanes": _admitted(), "not_admitted": [dict(row) for row in NOT_ADMITTED],
-            "reserved_decisions": list(RESERVED_DECISIONS), "role_experiences": {k: list(v) for k, v in ROLE_EXPERIENCES.items()},
+            "reserved_decisions": list(RESERVED_DECISIONS), "role_experiences": role_experiences(),
             "device_capabilities": [dict(row) for row in DEVICE_CAPABILITIES]}
 
 
@@ -163,8 +176,7 @@ async def availability(db, user, *, provider_configured: bool, model: str | None
     from core import ai_invoice_drafts
 
     role = (user or {}).get("role")
-    spent = bool(usage and usage.get("enforcement_enabled") and usage.get("daily_job_limit")
-                 and usage.get("remaining_jobs") == 0)
+    spent = budget_spent(usage)
     lanes = []
     for lane in _admitted():
         if role not in lane["roles"]:

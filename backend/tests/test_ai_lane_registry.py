@@ -73,13 +73,18 @@ def test_no_admitted_effect_is_a_reserved_decision_and_retained_designs_have_no_
                    "guardian_assistant", "business_assistant", "marketplace_assistant", "support_assistant",
                    "platform_assistant", "founder_executive", "search_assistant", "safety_assistant"):
         assert family in names
-    for lanes in registry["role_experiences"].values():
-        assert set(lanes) <= admitted
+    assert registry["role_experiences"] == {
+        "trainer": ["draft_extraction", "inventory_supply", "work_task_repair"],
+        "barn": ["draft_extraction", "inventory_supply", "work_task_repair", "billing_invoice_preparation", "care_checklist"],
+        "rider": [], "document": [],
+    }
 
 
 def test_no_route_exists_for_a_retained_design_or_assistant_chat():
-    router = policy.build_router(db=FakeDb(), get_current_user=lambda: None)
-    paths = " ".join(getattr(route, "path", "") for route in router.routes).lower()
+    from server import app
+    ai_paths = [getattr(route, "path", "") for route in app.routes if getattr(route, "path", "").startswith("/api/ai")]
+    assert any(p.startswith("/api/ai/draft-jobs") for p in ai_paths)
+    paths = " ".join(ai_paths).lower()
     for word in ("chat", "assistant", "schedul", "anomal", "health-score", "health_score", "recommend"):
         assert word not in paths, word
 
@@ -154,10 +159,34 @@ def test_device_capabilities_are_independent_records_and_match_the_native_shells
     # If a shell starts requesting one of these permissions, this record is stale.
     root = Path(__file__).resolve().parents[2] / "frontend"
     plist = (root / "ios/App/App/Info.plist").read_text()
+    entitlements = (root / "ios/App/App/App.entitlements").read_text()
     manifest = (root / "android/app/src/main/AndroidManifest.xml").read_text()
+    for key in ("healthkit", "NSBluetooth"):
+        assert key.lower() not in (plist + entitlements).lower(), key
+    assert not list((root / "ios").glob("**/*Watch*")) and not list((root / "android").glob("**/wear*"))
     for key in ("NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription", "NSLocationWhenInUseUsageDescription",
                 "NSLocationAlwaysAndWhenInUseUsageDescription", "NSHealthShareUsageDescription", "NSHealthUpdateUsageDescription"):
         assert key not in plist, key
     for permission in ("RECORD_AUDIO", "ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION", "ACCESS_BACKGROUND_LOCATION",
-                       "BODY_SENSORS", "ACTIVITY_RECOGNITION", "health."):
+                       "BODY_SENSORS", "ACTIVITY_RECOGNITION", "health.", "BLUETOOTH", "FOREGROUND_SERVICE"):
         assert permission not in manifest, permission
+
+
+def test_exhausted_token_or_byte_allowance_is_reported_like_the_server_refuses():
+    base = {"enforcement_enabled": True, "daily_job_limit": 50, "remaining_jobs": 10,
+            "daily_estimated_token_limit": 1000, "remaining_estimated_tokens": 500,
+            "daily_source_byte_limit": 100, "remaining_source_bytes": 50}
+    assert not ai_lanes.budget_spent(base)
+    for remaining in ("remaining_jobs", "remaining_estimated_tokens", "remaining_source_bytes"):
+        assert ai_lanes.budget_spent({**base, remaining: 0}), remaining
+    assert not ai_lanes.budget_spent({**base, "remaining_estimated_tokens": 0, "enforcement_enabled": False})
+    assert not ai_lanes.budget_spent({**base, "daily_estimated_token_limit": 0, "remaining_estimated_tokens": None})
+    db = FakeDb()
+    with patch.dict("os.environ", {**ON, "AI_BUDGET_ENFORCEMENT_ENABLED": "true", "AI_DAILY_ESTIMATED_TOKEN_LIMIT": "1"}), \
+         patch("core.ai_invoice_drafts.current_actor", eligible_issuer), \
+         TestClient(app_for(db, user("barn_manager"))) as client:
+        blocked = client.post("/api/ai/draft-jobs", json={"source_type": "invoice", "source_text": "Hay"})
+        assert blocked.status_code == 429
+        lanes = {l["id"]: l["state"] for l in client.get("/api/ai/lanes").json()["lanes"]}
+    # Nothing was used, so the token allowance is not "spent"; it is simply too small.
+    assert lanes["draft_extraction"] == "available"
