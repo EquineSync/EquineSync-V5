@@ -94,9 +94,10 @@ def test_install_fails_closed_when_an_expected_route_is_not_guarded(monkeypatch)
 
 
 def test_wrapped_routes_equal_the_registry(app_client,monkeypatch):
-    # The expected set comes from the registry, never from app.routes. Each
-    # registry path is posted to the served app, and a recorder in place of
-    # CURRENT_REQUEST shows which served routes ran the Quick Add guard.
+    # The expected set comes from the registry, never from app.routes.
+    # DECLARED==GUARDED_PATHS: exactly the registry paths were built guarded.
+    # Then each registry path is posted to the served app, and a recorder in
+    # place of CURRENT_REQUEST shows that the served route ran the guard.
     from core import input_recovery
     assert quick_add.GUARDED_PATHS==set(quick_add.DIRECT)|{quick_add.FEATURE_RECORDS}
     assert quick_add.DECLARED==quick_add.GUARDED_PATHS
