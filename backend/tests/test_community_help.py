@@ -1032,3 +1032,17 @@ def test_an_appeal_waits_while_another_report_holds_the_task(monkeypatch):
     assert appeal.status_code == 409 and appeal.json()["detail"]["report_id"] == second.json()["report"]["id"]
     pending = [r for r in db[ch.REPORTS_COLLECTION].rows if r["status"] == ch.REPORT_PENDING]
     assert len(pending) == 1
+
+
+def test_an_appeal_waits_for_a_pending_report_filed_before_slots_existed(monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, OWNER)
+    first = _report(db, OWNER, "task-water").json()["report"]
+    assert _client(MANAGER, db).post(f"/api/community-help/reports/{first['id']}/reject", json={"note": "Still empty"}).status_code == 200
+    db[ch.REPORTS_COLLECTION].rows.append({"id": "rep-legacy", "barn_id": first["barn_id"], "task_id": "task-water",
+                                           "status": ch.REPORT_PENDING, "reported_by_user_id": "rider-1"})
+    db[ch.SLOTS_COLLECTION].rows.clear()
+    appeal = _client(OWNER, db).post(f"/api/community-help/reports/{first['id']}/appeal", json={"note": "I filled it"})
+    assert appeal.status_code == 409 and appeal.json()["detail"]["report_id"] == "rep-legacy"

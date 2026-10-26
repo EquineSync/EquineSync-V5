@@ -473,8 +473,13 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         task = await db.tasks.find_one({"id": report.get("task_id"), "barn_id": barn_id}, {"_id": 0, "status": 1})
         if task and task.get("status") in ch.TERMINAL_TASK_STATUSES:
             raise HTTPException(409, "This task is already closed, so the report cannot go back for review")
-        # FF-23-R003: an appeal re-enters review only if no other report is waiting on the task.
-        holder = await ch.claim_report_slot(db, barn_id=barn_id, task_id=report.get("task_id"), report_id=report_id)
+        # FF-23-R003: an appeal re-enters review only if no other report is waiting on the task
+        # (including one filed before the task had a review slot).
+        other = await db[ch.REPORTS_COLLECTION].find_one(
+            {"barn_id": barn_id, "task_id": report.get("task_id"), "status": ch.REPORT_PENDING, "id": {"$ne": report_id}},
+            {"_id": 0, "id": 1})
+        holder = other["id"] if other else await ch.claim_report_slot(
+            db, barn_id=barn_id, task_id=report.get("task_id"), report_id=report_id)
         if holder:
             raise HTTPException(409, {"code": "community_review_pending", "report_id": None if holder == "in_progress" else holder,
                                       "message": "Another report on this task is waiting for review; appeal after it is decided"})
