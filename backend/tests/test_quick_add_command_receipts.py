@@ -93,7 +93,7 @@ def test_install_fails_closed_when_an_expected_route_is_not_guarded(monkeypatch)
     with pytest.raises(RuntimeError,match='/horses'):install(FastAPI(),db=None,get_current_user=lambda:None)
 
 
-def test_wrapped_routes_equal_the_registry(app_client,monkeypatch):
+def test_wrapped_routes_equal_the_registry(client,monkeypatch):
     # The expected set comes from the registry, never from app.routes.
     # DECLARED==GUARDED_PATHS: exactly the registry paths were built guarded.
     # Then each registry path is posted to the served app, and a recorder in
@@ -110,7 +110,7 @@ def test_wrapped_routes_equal_the_registry(app_client,monkeypatch):
     module=sorted(input_recovery.QUICK_MODULES)[0]
     expected={'/api'+path.replace('{module_key}',module) for path in quick_add.GUARDED_PATHS}
     for path in sorted(expected):
-        r=app_client.post(path,json={},headers={'X-Editor-Request-ID':'served-guard-proof'})
+        r=client.post(path,json={},headers={'X-Editor-Request-ID':'served-guard-proof'})
         assert r.status_code in (401,403),(path,r.status_code,r.text)
     assert recorder.paths==expected
 
