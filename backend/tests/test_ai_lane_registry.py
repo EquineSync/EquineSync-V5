@@ -152,7 +152,8 @@ def test_device_capabilities_are_independent_records_and_match_the_native_shells
     ids = [row["id"] for row in rows]
     assert len(ids) == len(set(ids))
     assert {row["requirement"] for row in rows} >= {f"FF-48-R00{i}" for i in range(1, 7)}
-    built = [row["id"] for row in rows if row["state"] != "not_built"]
+    built = [row["id"] for row in rows if row["state"] not in {"not_built", "deferred"}]
+    assert [row["id"] for row in rows if row["state"] == "deferred"] == ["horse_sensor_connection"]
     assert built == ["pasted_transcript_review"]
     for row in rows:
         assert row["missing"]
