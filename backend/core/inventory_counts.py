@@ -92,13 +92,16 @@ async def record_count(db, user, item_id: str, body: Dict[str, Any]) -> Dict[str
     entry = {"request_id": request_id, "previous": confirmed_quantity(current.get("quantity")), "quantity": quantity,
              "unit": current.get("unit"), "reason": reason.strip(), "observed_at": observed_at,
              "by_user_id": user.get("id"), "by_name": user.get("full_name") or "Staff member", "at": _now()}
-    fence = {**query, "count_version": stored} if stored else {**query, "count_version": {"$in": [None, 0]}}
+    fence = {**query, "count_version": stored} if stored else {**query, "$or": [{"count_version": {"$exists": False}}, {"count_version": 0}]}
     updated = await db.inventory.find_one_and_update(
         fence, {"$set": {"quantity": quantity, "quantity_observed_at": observed_at, "updated_at": entry["at"]},
                 "$inc": {"count_version": 1}, "$push": {"count_history": entry}},
         projection={"_id": 0}, return_document=ReturnDocument.AFTER)
     if updated is None:
         latest = await db.inventory.find_one(query, {"_id": 0})
+        # The same request sent twice at once: the second gets the first's result.
+        if latest and any(e.get("request_id") == request_id for e in latest.get("count_history") or []):
+            return {"item": inventory_read_projection(latest), "replayed": True}
         raise HTTPException(409, {"code": "count_changed", "message": "Someone recorded a newer count. Review it first.",
                                   "current": inventory_read_projection(latest) if latest else None})
     return {"item": inventory_read_projection(updated), "replayed": False}

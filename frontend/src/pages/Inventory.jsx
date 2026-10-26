@@ -23,9 +23,15 @@ const ADD_FIELDS = [
 const newRequestId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 
 // FF-24-R006: record what was counted, when and why; the previous figure is kept.
-function CountForm({ item, onSaved, onCancel }) {
+function CountForm({ item, onSaved, onCancel, onStale }) {
   const [form, setForm] = useState({ quantity: "", unknown: false, observed_at: "", reason: "" });
-  const [requestId] = useState(newRequestId);
+  // One id per intended count: the same values resent after a lost answer
+  // reuse it; changed values are a new count with a new id.
+  const attempt = React.useRef({ key: null, id: null });
+  const requestIdFor = (key) => {
+    if (attempt.current.key !== key) attempt.current = { key, id: newRequestId() };
+    return attempt.current.id;
+  };
   const [error, setError] = useState("");
   const submit = async (e) => {
     e.preventDefault();
@@ -36,13 +42,19 @@ function CountForm({ item, onSaved, onCancel }) {
       if (quantity === null) { setError("Enter the counted quantity, or mark it unknown."); return; }
     }
     try {
-      const r = await api.post(`/inventory/${item.id}/count`, { request_id: requestId, count_version: item.count_version || 0,
-        quantity, reason: form.reason, observed_at: new Date(form.observed_at).toISOString() });
+      const fields = { count_version: item.count_version || 0, quantity, reason: form.reason, observed_at: new Date(form.observed_at).toISOString() };
+      const r = await api.post(`/inventory/${item.id}/count`, { request_id: requestIdFor(JSON.stringify(fields)), ...fields });
       toast.success("Count recorded");
       onSaved(r.data.item);
     } catch (err) {
       const detail = err?.response?.data?.detail;
       const lost = !err?.response || err.response.status >= 500;
+      if (err?.response?.status === 409) {
+        // Someone counted first (or this id was used for other values):
+        // reload the item so the next count names its current version.
+        attempt.current = { key: null, id: null };
+        onStale?.();
+      }
       setError(lost ? "Not confirmed. Send the same count again to check; it will not be recorded twice."
         : typeof detail === "string" ? detail : detail?.message || "The count was not recorded.");
     }
@@ -69,8 +81,10 @@ export default function Inventory() {
   const [caps, setCaps] = useState({ counts: false, unavailable: {} });
   const [counting, setCounting] = useState(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  // quiet: refresh rows without the loading state, so an open count form keeps what was typed.
+  const load = useCallback(async (options) => {
+    const quiet = Boolean(options && options.quiet === true);
+    if (!quiet) setLoading(true);
     setLoadError("");
     try {
       const r = await api.get("/inventory");
@@ -78,7 +92,8 @@ export default function Inventory() {
     } catch (err) {
       // A failed read is not an empty barn: never show "No inventory yet".
       setItems([]);
-      setLoadError(err?.response?.data?.detail || "Inventory could not be loaded. Nothing has changed; try again.");
+      const detail = err?.response?.data?.detail;
+      setLoadError(typeof detail === "string" ? detail : detail?.message || "Inventory could not be loaded. Nothing has changed; try again.");
     } finally {
       setLoading(false);
     }
@@ -208,7 +223,7 @@ export default function Inventory() {
                         </div>
                       )}
                       {caps.counts && (counting === it.id
-                        ? <CountForm item={it} onCancel={() => setCounting(null)} onSaved={() => { setCounting(null); load(); }} />
+                        ? <CountForm item={it} onCancel={() => setCounting(null)} onStale={() => load({ quiet: true })} onSaved={() => { setCounting(null); load(); }} />
                         : <button type="button" className="text-[11.5px] underline" onClick={() => setCounting(it.id)} data-testid={`inventory-count-${it.id}`}>Record count</button>)}
                     </div>
                     <div className="text-right">

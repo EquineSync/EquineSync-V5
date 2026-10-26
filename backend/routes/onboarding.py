@@ -126,7 +126,7 @@ class InventoryIn(BaseModel):
 
     reorder_at: Optional[float] = 0
     vendor: Optional[str] = None
-    cost_per_unit: Optional[float] = 0
+    cost_per_unit: Optional[float] = None  # unknown cost is not a zero cost
     notes: Optional[str] = None
 
 
@@ -252,6 +252,8 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
     async def _count_barn_docs(collection_name: str, barn_id: str) -> int:
         collection = getattr(db, collection_name)
         query = {"barn_id": barn_id}
+        if collection_name == "inventory":
+            query["archived_at"] = {"$exists": False}  # archived items are not set up stock
         try:
             return await collection.count_documents(query)
         except AttributeError:

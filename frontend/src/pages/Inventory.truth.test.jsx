@@ -57,3 +57,29 @@ test("without the switch there is no count control", async () => {
   await screen.findByTestId("inventory-row-item-1");
   expect(screen.queryByTestId("inventory-count-item-1")).not.toBeInTheDocument();
 });
+
+test("after someone else counts first, the form keeps its values and the next send names the new version", async () => {
+  let version = 2;
+  api.get.mockImplementation((url) => {
+    if (url === "/inventory/capabilities") return Promise.resolve({ data: { counts: true, unavailable: {} } });
+    if (url === "/inventory") return Promise.resolve({ data: [{ ...ITEM, count_version: version }] });
+    return Promise.reject(new Error(url));
+  });
+  api.post.mockImplementationOnce(() => { version = 3; return Promise.reject({ response: { status: 409, data: { detail: { code: "count_changed", message: "Someone recorded a newer count. Review it first." } } } }); })
+    .mockResolvedValueOnce({ data: { item: ITEM } });
+  render(<MemoryRouter><Inventory /></MemoryRouter>);
+  fireEvent.click(await screen.findByTestId("inventory-count-item-1"));
+  fireEvent.change(screen.getByLabelText(/Counted quantity/), { target: { value: "31" } });
+  fireEvent.change(screen.getByLabelText("Counted at"), { target: { value: "2026-10-25T07:00" } });
+  fireEvent.change(screen.getByLabelText("Why the number changed"), { target: { value: "Weekly" } });
+  fireEvent.click(screen.getByText("Save count"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Someone recorded a newer count");
+  await waitFor(() => expect(api.get.mock.calls.filter(([u]) => u === "/inventory").length).toBe(2));
+  expect(screen.getByLabelText(/Counted quantity/)).toHaveValue(31);
+  fireEvent.click(screen.getByText("Save count"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  const [first, second] = api.post.mock.calls.map((c) => c[1]);
+  expect(first.count_version).toBe(2);
+  expect(second.count_version).toBe(3);
+  expect(second.request_id).not.toBe(first.request_id);
+});

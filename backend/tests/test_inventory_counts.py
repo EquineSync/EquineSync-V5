@@ -97,3 +97,49 @@ def test_counts_refuse_bad_input_and_other_barns(client, db, on):
                              "observed_at": "2026-10-25T07:00:00Z"}).status_code == 404
     client.delete("/api/inventory/inv_new", headers=h())
     assert count(client, item="inv_new").status_code == 404
+
+
+def test_the_same_count_racing_itself_gets_the_recorded_result(db, on):
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import inventory_counts as ic
+
+    user = {"id": "manager_inv", "role": "barn_manager", "barn_id": BARN, "full_name": "Manager"}
+    body = {"request_id": "count-race1", "count_version": 0, "quantity": 30, "reason": "Weekly count",
+            "observed_at": "2026-10-25T07:00:00-05:00"}
+
+    class StaleFirstRead:
+        """The second copy read the item just before the first committed."""
+        def __init__(self, inner, stale):
+            self.inner, self.stale, self.calls = inner, stale, 0
+
+        def __getattr__(self, name):
+            return getattr(self.inner, name)
+
+        async def find_one(self, *args, **kwargs):
+            self.calls += 1
+            return dict(self.stale) if self.calls == 1 else await self.inner.find_one(*args, **kwargs)
+
+    async def run():
+        client = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        adb = client[db.name]
+        stale = await adb.inventory.find_one({"id": "inv_hay"}, {"_id": 0})
+        first = await ic.record_count(adb, user, "inv_hay", dict(body))
+        racer = type("Db", (), {"inventory": StaleFirstRead(adb.inventory, stale)})()
+        second = await ic.record_count(racer, user, "inv_hay", dict(body))
+        client.close()
+        return first, second, racer.inventory.calls
+
+    first, second, calls = asyncio.run(run())
+    assert first["replayed"] is False and second["replayed"] is True and calls == 2
+    assert second["item"]["count_version"] == 1 and len(second["item"]["count_history"]) == 1
+
+
+def test_ai_duplicate_checks_ignore_archived_inventory_source_pin(db):
+    import inspect
+    from routes import ai_assistant
+    from core import ai_workflows
+    for module in (ai_assistant, ai_workflows):
+        source = inspect.getsource(module)
+        assert '"archived_at": {"$exists": False}' in source and "FF-24-R006" in source

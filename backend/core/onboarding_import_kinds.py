@@ -489,7 +489,7 @@ def _build_inventory(row: Dict[str, str], ctx: ImportContext) -> RowResult:
         "quantity": quantity,
         "reorder_at": _maybe_float(row.get("reorder_at")) or 0,
         "vendor": row.get("vendor") or None,
-        "cost_per_unit": _maybe_float(row.get("cost_per_unit")) or 0,
+        "cost_per_unit": _maybe_float(row.get("cost_per_unit")),  # blank is unknown, not free
         "notes": row.get("notes") or None,
         "created_at": _now_iso(),
     }

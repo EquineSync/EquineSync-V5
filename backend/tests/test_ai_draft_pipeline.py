@@ -43,7 +43,8 @@ class FakeCollection:
 
     async def find_one(self, query, projection=None, **kwargs):
         for row in self.rows:
-            if all(row.get(k) == v for k, v in query.items()):
+            # Same {"$exists": bool} rule as find() below.
+            if all((k in row) == v["$exists"] if isinstance(v, dict) and set(v) == {"$exists"} else row.get(k) == v for k, v in query.items()):
                 out = dict(row)
                 if projection:
                     for key, include in projection.items():
