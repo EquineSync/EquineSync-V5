@@ -99,3 +99,36 @@ def test_suspended_staff_are_not_offered_or_given_new_work(client, db):
                           json={"data": {"staff_user_id": "groom2_wf", "shift_start": "2026-11-01T08:00:00+00:00",
                                          "shift_end": "2026-11-01T16:00:00+00:00"}})
     assert refused.status_code in (400, 422), refused.text
+
+
+def test_records_of_staff_who_left_stay_editable_but_cannot_be_given_to_them(client, db):
+    entry(db, 20, "2026-10-01T08:00:00+00:00")
+    db.users.update_one({"id": "groom_wf"}, {"$set": {"account_status": "suspended"}})
+    closed = client.patch("/api/feature-modules/time-clock/records/t20", headers=h(),
+                          json={"data": {"clock_out": "2026-10-01T12:00:00+00:00"}})
+    assert closed.status_code == 200, closed.text
+    assert db.time_clock_entries.find_one({"id": "t20"})["data"]["clock_out"] == "2026-10-01T12:00:00+00:00"
+    entry(db, 21, "2026-10-02T08:00:00+00:00", staff="groom2_wf")
+    moved = client.patch("/api/feature-modules/time-clock/records/t21", headers=h(), json={"data": {"staff_user_id": "groom_wf"}})
+    assert moved.status_code == 422
+    assert db.time_clock_entries.find_one({"id": "t21"})["data"]["staff_user_id"] == "groom2_wf"
+
+
+def test_clock_in_lock_states(client, db):
+    lock = "barn_wf:groom_wf"
+    db.time_clock_locks.insert_one({"_id": lock, "open_entry_id": "being_written", "at": "2999-01-01T00:00:00+00:00"})
+    assert client.post("/api/staff-portal/time-clock/clock-in", headers=h("groom_wf")).status_code == 409
+    assert db.time_clock_entries.count_documents({}) == 0
+    # A lock left behind by a failed clock-in is taken over.
+    db.time_clock_locks.update_one({"_id": lock}, {"$set": {"at": "2026-01-01T00:00:00+00:00"}})
+    first = ok(client.post("/api/staff-portal/time-clock/clock-in", headers=h("groom_wf")))
+    assert db.time_clock_locks.find_one({"_id": lock})["open_entry_id"] == first["id"]
+    assert ok(client.post("/api/staff-portal/time-clock/clock-in", headers=h("groom_wf")))["id"] == first["id"]
+    # Clock-out releases it; a manager closing an entry another way leaves a lock that is taken over at once.
+    ok(client.post(f"/api/staff-portal/time-clock/{first['id']}/clock-out", headers=h("groom_wf")))
+    assert db.time_clock_locks.find_one({"_id": lock})["open_entry_id"] is None
+    second = ok(client.post("/api/staff-portal/time-clock/clock-in", headers=h("groom_wf")))
+    db.time_clock_entries.update_one({"id": second["id"]}, {"$set": {"data.clock_out": "2026-10-25T12:00:00+00:00"}})
+    third = ok(client.post("/api/staff-portal/time-clock/clock-in", headers=h("groom_wf")))
+    assert third["id"] not in (first["id"], second["id"])
+    assert db.time_clock_entries.count_documents({"data.clock_out": {"$in": [None, ""]}}) == 1

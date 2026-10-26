@@ -22,6 +22,12 @@ export const hoursFor = (data) => {
   return { hours: worked, state: "complete" };
 };
 
+// The form shows local wall time; withZone turns it into an instant on save.
+const localNow = () => {
+  const now = new Date();
+  return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+};
+
 // A typed time without a zone is the person's local time; store the instant.
 export const withZone = (value) => {
   if (!value || /(Z|[+-]\d{2}:?\d{2})$/.test(String(value).trim())) return value;
@@ -231,7 +237,7 @@ export default function TimeClock() {
         eyebrow="Staff"
         fields={addFields}
         endpoint="/feature-modules/time-clock/records"
-        initialValues={{ clock_in: new Date().toISOString(), break_minutes: 0 }}
+        initialValues={{ clock_in: localNow(), break_minutes: 0 }}
         transform={(form) => ({ data: { ...form, clock_in: withZone(form.clock_in), clock_out: withZone(form.clock_out),
           staff_name: staffNameById(staff, form.staff_user_id) } })}
         submitLabel="Save entry"

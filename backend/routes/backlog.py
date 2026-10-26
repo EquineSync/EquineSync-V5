@@ -21,6 +21,7 @@ from core import automation_visibility as automation_access
 from core import minor_communication as minor_comms
 from core.permissions import ADMIN_ROLES, STAFF_ROLES, STAFF_ASSIGNMENT_TARGET_ROLES, can, require_capability, require_permission
 from core import launch_migrations
+from pymongo.errors import DuplicateKeyError
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from core import barn_scope, billing_access, invoice_aging
 from core.training_projection import owner_training_summary
@@ -1507,7 +1508,8 @@ def _staff_time_clock_clauses(user_id: Optional[str]) -> List[Dict[str, Any]]:
     ]
 
 
-async def _staff_user_lookup(db, user: Dict[str, Any], staff_user_id: Optional[str]) -> Optional[Dict[str, Any]]:
+async def _staff_user_lookup(db, user: Dict[str, Any], staff_user_id: Optional[str], *,
+                             require_current: bool = True) -> Optional[Dict[str, Any]]:
     if not staff_user_id:
         return None
     row = await db.users.find_one(
@@ -1519,8 +1521,9 @@ async def _staff_user_lookup(db, user: Dict[str, Any], staff_user_id: Optional[s
         {**PRINCIPAL_STATUS_PROJECTION, "full_name": 1, "email": 1, "role": 1},
     )
     # FF-22-R008: a suspended, pending or ended account takes no new shifts,
-    # handoffs or time entries. Its history keeps its stable id.
-    if not row or not principal_is_current(row):
+    # handoffs or time entries. Its existing records keep their stable id and
+    # stay editable (require_current=False), so they can still be closed out.
+    if not row or (require_current and not principal_is_current(row)):
         return None
     return {key: row.get(key) for key in ("id", "full_name", "email", "role")}
 
@@ -1562,6 +1565,7 @@ async def _normalize_staff_identity_data(
     data: Dict[str, Any],
     *,
     creating: bool = False,
+    previous: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     normalized = dict(data or {})
     identity_fields = RF8_STAFF_IDENTITY_FIELDS.get(module_key, [])
@@ -1579,7 +1583,9 @@ async def _normalize_staff_identity_data(
         staff_user_id = normalized.get(id_key)
         if not staff_user_id:
             return
-        staff_user = await _staff_user_lookup(db, user, staff_user_id)
+        # Only a newly named person must be current; an unchanged historical id stays valid.
+        unchanged = previous is not None and (previous or {}).get(id_key) == staff_user_id
+        staff_user = await _staff_user_lookup(db, user, staff_user_id, require_current=not unchanged)
         if not staff_user:
             raise HTTPException(422, f"Unknown staff user for {id_key}")
         normalized[id_key] = staff_user["id"]
@@ -1802,7 +1808,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             raise HTTPException(409, "The record changed while this action was being submitted.")
         financial_automation = module_key == automation_access.MODULE and automation_access.require_write(
             user, {**(existing.get("data") or {}), **body.data}, existing)
-        data = await _normalize_staff_identity_data(db, user, module_key, {**(existing.get("data") or {}), **body.data})
+        data = await _normalize_staff_identity_data(db, user, module_key, {**(existing.get("data") or {}), **body.data},
+                                                    previous=existing.get("data") or {})
         data = await _normalize_training_plan_identity_data(db, user, module_key, data)
         data = _normalize_group_message_data(module_key, data)
         data = await _apply_group_message_minor_rules(db, user, module_key, data)
@@ -2873,12 +2880,13 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         time_clauses = _staff_time_clock_clauses(user.get("id"))
         if not time_clauses:
             raise HTTPException(403, "Permission denied")
-        existing = await db.time_clock_entries.find_one({
+        open_query = {
             "barn_id": barn_id,
             "archived_at": {"$exists": False},
             "$or": time_clauses,
             "data.clock_out": {"$in": [None, ""]},
-        }, {"_id": 0})
+        }
+        existing = await db.time_clock_entries.find_one(open_query, {"_id": 0})
         if existing:
             return existing
         doc = _base_doc(
@@ -2893,19 +2901,47 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "notes": "Staff portal clock-in.",
             },
         )
+        # FF-22-R002: one open portal entry per person. The lock row names the
+        # open entry; a racer that loses the lock returns the winner's entry. A
+        # lock naming an entry that is no longer open (closed by a manager,
+        # archived, or never written) is taken over with a compare-and-set.
+        lock_id = f"{barn_id}:{user.get('id')}"
+        for _ in range(3):
+            lock = await db.time_clock_locks.find_one({"_id": lock_id})
+            held = (lock or {}).get("open_entry_id")
+            if held:
+                current = await db.time_clock_entries.find_one({"barn_id": barn_id, "id": held}, {"_id": 0})
+                if current and not current.get("archived_at") and not (current.get("data") or {}).get("clock_out"):
+                    return current
+                if current is None:
+                    # The holder may not have written its entry yet; only a lock
+                    # left behind by a failed clock-in (older than a minute) is stale.
+                    stamped = _parse_datetime((lock or {}).get("at"))
+                    if stamped and datetime.now(timezone.utc) - stamped < timedelta(minutes=1):
+                        raise HTTPException(409, "Clock-in is already in progress. Refresh in a moment.")
+                taken = await db.time_clock_locks.update_one({"_id": lock_id, "open_entry_id": held},
+                                                             {"$set": {"open_entry_id": doc["id"], "at": _now_iso()}})
+                if taken.modified_count == 1:
+                    break
+                continue
+            try:
+                if lock is None:
+                    await db.time_clock_locks.insert_one({"_id": lock_id, "open_entry_id": doc["id"], "at": _now_iso()})
+                    break
+                taken = await db.time_clock_locks.update_one({"_id": lock_id, "open_entry_id": None},
+                                                             {"$set": {"open_entry_id": doc["id"], "at": _now_iso()}})
+                if taken.modified_count == 1:
+                    break
+            except DuplicateKeyError:
+                continue
+        else:
+            raise HTTPException(409, "Clock-in is already in progress. Refresh and try again.")
+        existing = await db.time_clock_entries.find_one(open_query, {"_id": 0})
+        if existing:  # an entry opened another way (manual add) while we took the lock
+            await db.time_clock_locks.update_one({"_id": lock_id, "open_entry_id": doc["id"]},
+                                                 {"$set": {"open_entry_id": existing["id"]}})
+            return existing
         await db.time_clock_entries.insert_one(doc)
-        # FF-22-R002: two clock-ins racing both insert; every racer then keeps
-        # the same earliest open entry and removes only its own extra one.
-        open_rows = await db.time_clock_entries.find({
-            "barn_id": barn_id,
-            "archived_at": {"$exists": False},
-            "$or": time_clauses,
-            "data.clock_out": {"$in": [None, ""]},
-        }, {"_id": 0}).sort([("created_at", 1), ("id", 1)]).to_list(50)
-        winner = open_rows[0] if open_rows else doc
-        if winner.get("id") != doc["id"]:
-            await db.time_clock_entries.delete_one({"id": doc["id"], "barn_id": barn_id})
-            return _clean_doc(winner)
         clean = _clean_doc(doc)
         await write_audit(
             action="staff_clocked_in",
@@ -2942,6 +2978,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         )
         if result.modified_count != 1:
             raise HTTPException(409, "This entry is already clocked out. A manager can correct it with a reason.")
+        await db.time_clock_locks.update_one({"_id": f"{q['barn_id']}:{user.get('id')}", "open_entry_id": record_id},
+                                             {"$set": {"open_entry_id": None, "at": _now_iso()}})
         updated = await db.time_clock_entries.find_one({"id": record_id}, {"_id": 0})
         await write_audit(
             action="staff_clocked_out",
