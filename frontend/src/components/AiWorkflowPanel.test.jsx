@@ -204,3 +204,13 @@ test("failure classification never turns A4 provider uncertainty into retry guid
   expect(screen.queryByText("The provider declined to prepare this suggestion.")).not.toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
 });
+test("a unit whose source was removed shows no values and cannot be reviewed or selected (FF-38-R014)", async () => {
+  const gone = { ...unit("A"), fields: null, source_removed: true, capabilities: { can_review: false, can_confirm: false, can_cancel: true } };
+  current = workflow({ units: [gone, unit("B")] });
+  await open();
+  expect(screen.getByTestId("ai-workflow-unit-source-removed-A")).toHaveTextContent("values are hidden");
+  expect(screen.getByRole("heading", { name: "Removed source" })).toBeInTheDocument();
+  expect(screen.getByLabelText("Select A for official save")).toBeDisabled();
+  expect(screen.queryByText("Save private review for A")).not.toBeInTheDocument();
+  expect(screen.getByLabelText("Select B for official save")).not.toBeDisabled();
+});

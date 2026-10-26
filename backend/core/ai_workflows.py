@@ -229,6 +229,9 @@ class Coordinator:
         }
         user = await current_actor(self.db, user)
         can_save = user.get("role") in policy().AI_OFFICIAL_SAVE_ALLOWED_ROLES
+        source_jobs = [{"job_id": s.get("job_id")} for s in out["sources"]]
+        source_jobs += [{"job_id": t.get("job_id")} for s in out["sources"] for t in s.get("conversation", [])]
+        removed = await self.removed_outputs(w, list(out["units"]) + source_jobs)
         for s in out["sources"]:
             s["capabilities"] = {
                 "can_generate": s["state"]
@@ -255,14 +258,19 @@ class Coordinator:
                 if s.get("job_id")
                 else None
             )
-            s["job"] = policy()._job_projection(job) if job else None
-            s["capabilities"]["can_clarify"] = bool(s["capabilities"]["can_clarify"] and job
+            # FF-38-R014: an output whose job or source document was removed
+            # is not readable through a recovered workflow; history remains.
+            gone = bool(s.get("job_id") and s["job_id"] in removed)
+            s["job"] = policy()._job_projection(job) if job and not gone else None
+            s["output_removed"] = gone
+            s["capabilities"]["can_clarify"] = bool(s["capabilities"]["can_clarify"] and job and not gone
                 and not _removed(job) and job.get("review_status") != "rejected")
             for turn in s.get("conversation", []):
                 previous = await self.db.ai_draft_jobs.find_one({"id": turn["job_id"],
                     "workflow_id": w["id"], "workflow_source_slot_id": s["id"],
                     "barn_id": w["barn_id"], "user_id": w["user_id"]}, {"_id": 0})
                 available = bool(previous and not _removed(previous) and previous.get("review_status") != "rejected"
+                    and turn["job_id"] not in removed
                     and policy()._output_version(previous) == turn.get("output_version"))
                 turn["job"] = policy()._job_projection(previous) if available else None
                 # The retained excerpt is a copy of the original output, not an
@@ -286,10 +294,16 @@ class Coordinator:
                 else {"status": "not_applicable"}
             )
         for unit in out["units"]:
+            gone = unit.get("job_id") in removed
+            if gone:
+                # Copied extracted values are the removed output; keep the
+                # unit, its state and any receipt, but not the values.
+                unit["fields"] = None
+                unit["source_removed"] = True
             unit["capabilities"] = {
-                "can_review": can_save
+                "can_review": can_save and not gone
                 and unit["state"] not in TERMINAL_UNITS | HELD_UNITS,
-                "can_confirm": can_save and unit["state"] == "reviewed",
+                "can_confirm": can_save and not gone and unit["state"] == "reviewed",
                 "can_cancel": unit["state"] not in TERMINAL_UNITS,
             }
         commands = (
@@ -313,6 +327,25 @@ class Coordinator:
         }
         out["limits"] = LIMITS
         return out
+
+    async def removed_outputs(self, w, units, *, session=None):
+        """Job ids whose output or source document was removed or rejected."""
+        from core.ai_original_sources import _removed
+        job_ids = sorted({u.get("job_id") for u in units if u.get("job_id")})
+        if not job_ids:
+            return set()
+        scope = {"workflow_id": w["id"], "barn_id": w["barn_id"], "user_id": w["user_id"]}
+        jobs = await self.db.ai_draft_jobs.find({"id": {"$in": job_ids}, **scope}, {"_id": 0}, session=session).to_list(len(job_ids))
+        found = {j["id"]: j for j in jobs}
+        source_ids = sorted({j.get("source_id") for j in jobs if j.get("source_id")})
+        sources = await self.db.ai_draft_sources.find(
+            {"id": {"$in": source_ids}, "barn_id": w["barn_id"], "user_id": w["user_id"]}, {"_id": 0}, session=session,
+        ).to_list(len(source_ids)) if source_ids else []
+        live_sources = {src["id"] for src in sources if not _removed(src)}
+        return {jid for jid in job_ids
+                if jid not in found or _removed(found[jid])
+                or found[jid].get("review_status") == "rejected"
+                or (found[jid].get("source_id") and found[jid]["source_id"] not in live_sources)}
 
     async def response(self, workflow_id, user, command=None):
         w = await self.load(workflow_id, user)
@@ -566,6 +599,8 @@ class Coordinator:
                             or u["state"] in TERMINAL_UNITS | HELD_UNITS
                         ):
                             fail("workflow_unit_held", "This unit cannot be changed.")
+                        if u.get("job_id") in await self.removed_outputs(w, [u], session=session):
+                            fail("workflow_output_unavailable", "This unit's source was removed.")
                         fields = (
                             policy()
                             .OfficialSaveItemIn.model_validate(i["fields"])
@@ -670,7 +705,9 @@ class Coordinator:
             },
             session=session,
         )
-        if not job or job["status"] != "draft_ready":
+        from core.ai_original_sources import _removed
+        if (not job or job["status"] != "draft_ready" or _removed(job)
+                or job.get("review_status") in p.TERMINAL_REVIEW_STATES):
             fail("workflow_output_unavailable", "The output is no longer ready.")
         p._require_output_version(job, u["output_version"])
         if job["source_type"] not in p.AI_OFFICIAL_SAVE_SOURCE_TYPES.get(
@@ -685,7 +722,7 @@ class Coordinator:
             {"id": job["source_id"], "user_id": w["user_id"], "barn_id": w["barn_id"]},
             session=session,
         )
-        if not source:
+        if not source or _removed(source):
             fail("workflow_source_unavailable", "Source provenance is unavailable.")
         sha = (
             job.get("source_sha256")
@@ -1245,11 +1282,19 @@ class Coordinator:
     async def finish_plan(self, w, c, session):
         if c["state"] != "running":
             # Only a committed stop can release units positively never begun.
+            # FF-38-R012: each released item gets its own outcome, so the
+            # receipt accounts for every planned item.
+            recorded = {o.get("unit_id") for o in c.get("outcomes") or []}
             for u in w["units"]:
                 if u.get("command_id") == c["request_id"] and u["state"] == "pending":
                     u["state"] = "reviewed"
                     u.pop("command_id", None)
                     bump(u)
+                    if u["id"] not in recorded:
+                        c.setdefault("outcomes", []).append({
+                            "unit_id": u["id"], "state": "not_started", "receipt": None,
+                            "official_records_written": False,
+                        })
         c["updated_at"] = now()
         await self.persist(w, session)
         await self.db[COMMANDS].replace_one({"_id": c["_id"]}, c, session=session)
