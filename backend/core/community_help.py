@@ -615,10 +615,11 @@ async def supersede_pending_reports(db, *, task: Dict[str, Any], completion: Dic
                       "reported_by_user_id": report.get("reported_by_user_id"), "outcome": report.get("outcome")},
         )
         closed.append(report["id"])
-    await db.tasks.update_one(
-        {"id": task.get("id"), "barn_id": barn_id},
-        {"$set": {"updated_at": ts}, "$unset": {"community_review_state": "", "community_report_id": ""}},
-    )
+    if closed:  # an approval that won the race keeps the task's review flag
+        await db.tasks.update_one(
+            {"id": task.get("id"), "barn_id": barn_id},
+            {"$set": {"updated_at": ts}, "$unset": {"community_review_state": "", "community_report_id": ""}},
+        )
     return closed
 
 

@@ -1016,3 +1016,19 @@ def test_a_skipped_task_is_not_described_as_done(monkeypatch):
                                              completion={"id": "c2"}, actor={"id": "staff-1", "full_name": "Sam"}))
     note = db.notifications.rows[0]
     assert "marked this skipped" in note["summary"] and "as done" not in note["summary"]
+
+
+def test_an_appeal_waits_while_another_report_holds_the_task(monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, OWNER)
+    _opt_in(db, RIDER)
+    first = _report(db, OWNER, "task-water").json()["report"]
+    assert _client(MANAGER, db).post(f"/api/community-help/reports/{first['id']}/reject", json={"note": "Trough still empty"}).status_code == 200
+    second = _report(db, RIDER, "task-water", client_report_id="report-rider")
+    assert second.status_code == 200, second.text
+    appeal = _client(OWNER, db).post(f"/api/community-help/reports/{first['id']}/appeal", json={"note": "I filled it at 7"})
+    assert appeal.status_code == 409 and appeal.json()["detail"]["report_id"] == second.json()["report"]["id"]
+    pending = [r for r in db[ch.REPORTS_COLLECTION].rows if r["status"] == ch.REPORT_PENDING]
+    assert len(pending) == 1

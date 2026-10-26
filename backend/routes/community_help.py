@@ -470,6 +470,14 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         reason = ((body.note if body else None) or "").strip()
         if not reason:
             raise HTTPException(422, "Say why the decision should be reviewed again")
+        task = await db.tasks.find_one({"id": report.get("task_id"), "barn_id": barn_id}, {"_id": 0, "status": 1})
+        if task and task.get("status") in ch.TERMINAL_TASK_STATUSES:
+            raise HTTPException(409, "This task is already closed, so the report cannot go back for review")
+        # FF-23-R003: an appeal re-enters review only if no other report is waiting on the task.
+        holder = await ch.claim_report_slot(db, barn_id=barn_id, task_id=report.get("task_id"), report_id=report_id)
+        if holder:
+            raise HTTPException(409, {"code": "community_review_pending", "report_id": None if holder == "in_progress" else holder,
+                                      "message": "Another report on this task is waiting for review; appeal after it is decided"})
         ts = ch.iso(ch.now_utc())
         appeal = {"reason": reason[:1000], "at": ts, "previous_reviewer_user_id": report.get("reviewed_by_user_id"),
                   "previous_decision": report.get("status"), "previous_note": report.get("review_note")}
