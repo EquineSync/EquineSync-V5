@@ -27,7 +27,7 @@ export default function HorseFeedPanel({ horseId, canManage = false, className =
       toast.success(r.data.on_schedule ? `${label(meal.meal)} feed on the schedule` : `${label(meal.meal)} feed taken off`);
       await load();
     } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not change the feed schedule");
+      toast.error(errorText(err, "Could not change the feed schedule"));
     } finally {
       setBusy(null);
     }
@@ -68,13 +68,19 @@ export default function HorseFeedPanel({ horseId, canManage = false, className =
                 <div className="text-equine-ivory text-[14px]">{label(m.meal)} <span className="text-equine-silver/60">· {m.time}</span></div>
                 {m.ration && <div className="text-[13px] text-equine-silver/80">{m.ration}</div>}
                 {m.instructions && <div className="text-[12.5px] text-equine-silver/60">{m.instructions}</div>}
+                {m.care_assignment_held && (
+                  <div id={`horse-feed-held-${m.feed_template_id}`} className="text-[12.5px] text-equine-silver/80" data-testid={`horse-feed-held-${m.feed_template_id}`}>
+                    Held: a versioned care instruction manages this meal, so it cannot be switched here.
+                  </div>
+                )}
               </div>
               {canManage ? (
                 <button
                   type="button"
                   onClick={() => toggle(m)}
-                  disabled={busy === m.feed_template_id}
+                  disabled={busy === m.feed_template_id || Boolean(m.care_assignment_held)}
                   aria-pressed={m.on_schedule}
+                  aria-describedby={m.care_assignment_held ? `horse-feed-held-${m.feed_template_id}` : undefined}
                   data-testid={`horse-feed-toggle-${m.feed_template_id}`}
                   className={`shrink-0 rounded-full px-3 py-1 text-[12.5px] border ${m.on_schedule ? "bg-equine-lilac/20 border-equine-lilac text-equine-ivory" : "border-equine-graphite/60 text-equine-silver/80"}`}
                 >
@@ -94,4 +100,14 @@ export default function HorseFeedPanel({ horseId, canManage = false, className =
 function label(meal) {
   const m = String(meal || "").trim();
   return m ? m.charAt(0).toUpperCase() + m.slice(1) : "Feed";
+}
+
+// A refusal's detail is a string, or {code, message} for a structured hold
+// (care_assignment_held). Never hand an object to the toast: React cannot
+// render one and the whole page goes blank.
+function errorText(err, fallback) {
+  const detail = err?.response?.data?.detail;
+  if (typeof detail === "string" && detail.trim()) return detail;
+  if (detail && typeof detail.message === "string" && detail.message.trim()) return detail.message;
+  return fallback;
 }
