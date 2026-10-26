@@ -39,18 +39,25 @@ def _short(value: Any, limit: int) -> str | None:
     return clean[:limit] if clean else None
 
 
-def candidate_provenance(job: Dict[str, Any], raw: Dict[str, Any]) -> Dict[str, Any]:
+def starts_unknown(source_type: str, lane: str) -> bool:
+    return lane == "inventory_supply" and source_type in OBSERVED_INVENTORY_SOURCES
+
+
+def candidate_provenance(job: Dict[str, Any], raw: Dict[str, Any], lane: str) -> Dict[str, Any]:
+    # draft_generated_at is when the model ran, not when the photo was taken
+    # or the invoice dated; model_reported_date is the model's own claim.
     return {
         "basis": "ai_inferred",
         "source_type": job.get("source_type"),
-        "source_as_of": job.get("completed_at") or job.get("created_at"),
-        "observed_at": _short(raw.get("observed_at") or raw.get("date") or raw.get("as_of"), 40),
-        "source_reference": _short(raw.get("source_reference") or raw.get("evidence"), 300),
+        "draft_generated_at": job.get("completed_at") or job.get("created_at"),
+        "model_reported_date": _short(raw.get("observed_at") or raw.get("date") or raw.get("as_of"), 40),
+        "source_reference": _short(raw.get("source_reference"), 300),
+        "quantity_started_unknown": starts_unknown(job.get("source_type"), lane),
     }
 
 
 def initial_fields(source_type: str, lane: str, fields: Dict[str, Any]) -> Dict[str, Any]:
-    if lane == "inventory_supply" and source_type in OBSERVED_INVENTORY_SOURCES:
+    if starts_unknown(source_type, lane):
         # A photo count or a purchased quantity is not stock on hand.
         return {**fields, "quantity": None, "storage_location": None}
     return fields
@@ -64,11 +71,14 @@ def clarifications(lane: str, fields: Dict[str, Any] | None) -> List[Dict[str, s
             needed.append({"field": "unit", "reason": "A counted quantity needs its unit."})
     elif lane == "work_task_repair":
         due = fields.get("due_date")
-        if due:
-            try:
-                valid = bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", due)) and date.fromisoformat(due).isoformat() == due
-            except ValueError:
-                valid = False
+        if due not in (None, ""):
+            # Model output is untyped: anything but a real date string asks.
+            valid = False
+            if isinstance(due, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", due):
+                try:
+                    valid = date.fromisoformat(due).isoformat() == due
+                except ValueError:
+                    valid = False
             if not valid:
                 needed.append({"field": "due_date", "reason": "Use a real date (YYYY-MM-DD) or leave it blank."})
     return needed
@@ -80,5 +90,16 @@ def record_fields(lane: str, unit: Dict[str, Any], reviewer_id: str, reviewed_at
     if lane == "work_task_repair":
         out.update(work_timing="planned", performance_recorded=False)
     if lane == "inventory_supply":
-        out["quantity_basis"] = "unknown" if (unit.get("fields") or {}).get("quantity") is None else "reviewer_confirmed"
+        # The server cannot tell a typed quantity from an accepted proposal,
+        # so it only says what it knows about where the value started.
+        tracked = unit.get("provenance") or {}
+        if (unit.get("fields") or {}).get("quantity") is None:
+            basis = "unknown"
+        elif "quantity_started_unknown" not in tracked:
+            basis = "not_tracked"  # unit created before provenance was on
+        elif tracked["quantity_started_unknown"]:
+            basis = "entered_in_review"  # it started unknown; only review set it
+        else:
+            basis = "ai_proposed_reviewed"
+        out["quantity_basis"] = basis
     return out

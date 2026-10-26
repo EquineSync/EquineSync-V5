@@ -1190,7 +1190,7 @@ class Coordinator:
                 "source_item_index": index,
             }
             if tracked:
-                u["provenance"] = provenance.candidate_provenance(job, raw)
+                u["provenance"] = provenance.candidate_provenance(job, raw, lane)
             bump(u)
             w["units"].append(u)
 
