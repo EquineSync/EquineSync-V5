@@ -132,3 +132,10 @@ def test_clock_in_lock_states(client, db):
     third = ok(client.post("/api/staff-portal/time-clock/clock-in", headers=h("groom_wf")))
     assert third["id"] not in (first["id"], second["id"])
     assert db.time_clock_entries.count_documents({"data.clock_out": {"$in": [None, ""]}}) == 1
+
+
+def test_an_entry_reassigned_to_someone_else_releases_the_lock(client, db):
+    first = ok(client.post("/api/staff-portal/time-clock/clock-in", headers=h("groom_wf")))
+    db.time_clock_entries.update_one({"id": first["id"]}, {"$set": {"data.staff_user_id": "groom2_wf"}})
+    mine = ok(client.post("/api/staff-portal/time-clock/clock-in", headers=h("groom_wf")))
+    assert mine["id"] != first["id"] and mine["data"]["staff_user_id"] == "groom_wf"

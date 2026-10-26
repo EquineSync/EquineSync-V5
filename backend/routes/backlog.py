@@ -2901,7 +2901,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "notes": "Staff portal clock-in.",
             },
         )
-        # FF-22-R002: one open portal entry per person. The lock row names the
+        # FF-22-R002: portal clock-ins never open a second entry for a person
+        # (a manager's manual add is a separate path). The lock row names the
         # open entry; a racer that loses the lock returns the winner's entry. A
         # lock naming an entry that is no longer open (closed by a manager,
         # archived, or never written) is taken over with a compare-and-set.
@@ -2911,7 +2912,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             held = (lock or {}).get("open_entry_id")
             if held:
                 current = await db.time_clock_entries.find_one({"barn_id": barn_id, "id": held}, {"_id": 0})
-                if current and not current.get("archived_at") and not (current.get("data") or {}).get("clock_out"):
+                # An entry reassigned to someone else no longer holds this person's lock.
+                mine = bool(current) and user.get("id") in (current.get("staff_user_id"),
+                                                            (current.get("data") or {}).get("staff_user_id"))
+                if mine and not current.get("archived_at") and not (current.get("data") or {}).get("clock_out"):
                     return current
                 if current is None:
                     # The holder may not have written its entry yet; only a lock
