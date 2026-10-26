@@ -293,6 +293,8 @@ class Coordinator:
                 if task
                 else {"status": "not_applicable"}
             )
+        from core import ai_review_provenance as provenance
+        tracked = provenance.enabled()
         for unit in out["units"]:
             gone = unit.get("job_id") in removed
             if gone:
@@ -300,10 +302,13 @@ class Coordinator:
                 # unit, its state and any receipt, but not the values.
                 unit["fields"] = None
                 unit["source_removed"] = True
+                unit.pop("provenance", None)  # its source reference is that output too
+            elif tracked and unit["state"] not in TERMINAL_UNITS:
+                unit["clarifications"] = provenance.clarifications(unit["lane"], unit.get("fields"))
             unit["capabilities"] = {
                 "can_review": can_save and not gone
                 and unit["state"] not in TERMINAL_UNITS | HELD_UNITS,
-                "can_confirm": can_save and not gone and unit["state"] == "reviewed",
+                "can_confirm": can_save and not gone and unit["state"] == "reviewed" and not unit.get("clarifications"),
                 "can_cancel": unit["state"] not in TERMINAL_UNITS,
             }
         commands = (
@@ -737,6 +742,12 @@ class Coordinator:
                 "Verified source checksum is unavailable.",
             )
         p._require_save_ready_item(u["fields"], index=0)
+        from core import ai_review_provenance as provenance
+        if provenance.enabled():
+            needed = provenance.clarifications(u["lane"], u["fields"])
+            if needed:
+                raise HTTPException(422, {"code": "workflow_clarification_required",
+                    "message": "Clarify this item before saving.", "clarifications": needed})
         assignment = await self.resolve_assignment(
             u["fields"], user, lane=u["lane"], session=session
         )
@@ -1203,6 +1214,10 @@ class Coordinator:
             fields["review_status"] = "needs_review"
             if "source_confidence" not in fields:
                 fields["source_confidence"] = raw.get("confidence")
+            from core import ai_review_provenance as provenance
+            tracked = provenance.enabled()
+            if tracked:
+                fields = provenance.initial_fields(job["source_type"], lane, fields)
             u = {
                 "id": "ai_unit_" + uuid.uuid4().hex,
                 "source_slot_id": s["id"],
@@ -1214,6 +1229,8 @@ class Coordinator:
                 "receipt": None,
                 "source_item_index": index,
             }
+            if tracked:
+                u["provenance"] = provenance.candidate_provenance(job, raw, lane)
             bump(u)
             w["units"].append(u)
 
@@ -1403,6 +1420,9 @@ class Coordinator:
                 }
             if isinstance(record["notes"], str):
                 record["notes"] = [record["notes"]]
+            from core import ai_review_provenance as provenance
+            if provenance.enabled():
+                record.update(provenance.record_fields(lane, u, user["id"], stamp))
             await self.db[target].insert_one(record, session=session)
             await self.db.ai_draft_jobs.update_one(
                 {"id": job["id"], "workflow_id": w["id"]},
