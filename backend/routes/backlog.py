@@ -827,6 +827,13 @@ def _arena_peak_capacity(data, overlapping_rows, start, end):
 def _classify_arena_conflicts(data: Dict[str, Any], existing_records: List[Dict[str, Any]], *, exclude_record_id=None) -> Dict[str, Any]:
     start = _minutes(data.get("start_time"))
     end = _minutes(data.get("end_time"))
+    # FF-19-R001/R004, behind FACILITY_FEATURES=arena_holds: a booking whose
+    # times cannot be read is not "clear", and "shared" with no capacity is
+    # not unlimited. A hold is a 409 that only a conflict override reason
+    # passes, so legacy untimed blocks must be fixed before the switch is on.
+    from core import facility_features
+    holds = facility_features.enabled("arena_holds")
+    times_unknown = holds and (start is None or end is None or start >= end)
     overlaps = []
     overlapping_rows = []
     for row in existing_records:
@@ -840,7 +847,13 @@ def _classify_arena_conflicts(data: Dict[str, Any], existing_records: List[Dict[
             continue
         if str(row_data.get("arena_name") or "").strip().lower() != str(data.get("arena_name") or "").strip().lower():
             continue
-        if _overlaps(start, end, _minutes(row_data.get("start_time")), _minutes(row_data.get("end_time"))):
+        row_start, row_end = _minutes(row_data.get("start_time")), _minutes(row_data.get("end_time"))
+        row_unknown = holds and (row_start is None or row_end is None or row_start >= row_end)
+        if row_unknown:
+            # Same arena, same day, unreadable times: it may overlap, so it is shown.
+            overlaps.append({"id": row.get("id"), "title": row_data.get("title"), "status": row_data.get("status"),
+                             "times_unknown": True})
+        elif _overlaps(start, end, row_start, row_end):
             overlaps.append({"id": row.get("id"), "title": row_data.get("title"), "status": row_data.get("status")})
             overlapping_rows.append(row)
 
@@ -850,7 +863,11 @@ def _classify_arena_conflicts(data: Dict[str, Any], existing_records: List[Dict[
     capacity_details = {"capacity": capacity} if capacity else {}
     override_reason = str(data.get("conflict_override_reason") or "").strip()
 
-    if not overlaps and not capacity_breached:
+    # FF-19-R001: "shared" with no capacity configured anywhere is not a
+    # licence for unlimited overlap; the limit is unknown, so it is held.
+    mode = str(data.get("booking_mode") or data.get("overlap_policy") or "").strip().lower()
+    capacity_unconfigured = holds and mode == "shared_arena" and bool(overlapping_rows) and capacity is None
+    if not overlaps and not capacity_breached and not times_unknown:
         return {"state": "clear", "overlaps": [], "requires_review": False, **capacity_details}
     if override_reason:
         return {
@@ -860,13 +877,16 @@ def _classify_arena_conflicts(data: Dict[str, Any], existing_records: List[Dict[
             "override_reason": override_reason[:500],
             **capacity_details,
         }
-    if allowed_overlap and not capacity_breached:
+    unknown_overlap = times_unknown or any(o.get("times_unknown") for o in overlaps)
+    if allowed_overlap and not capacity_breached and not capacity_unconfigured and not unknown_overlap:
         return {"state": "allowed_overlap", "overlaps": overlaps, "requires_review": False, **capacity_details}
+    reason = ("times_unknown" if unknown_overlap else "capacity_not_configured" if capacity_unconfigured
+              else "exclusive_or_capacity_conflict")
     return {
         "state": "review_required",
         "overlaps": overlaps,
         "requires_review": True,
-        "reason": "exclusive_or_capacity_conflict",
+        "reason": reason,
         **capacity_details,
     }
 
