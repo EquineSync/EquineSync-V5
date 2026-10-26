@@ -733,7 +733,10 @@ async def _check_handoff_change(db, user: Dict[str, Any], data: Dict[str, Any],
     if was_reviewed:
         # A review vouches for the handoff as it was reviewed. Changing what
         # it says (or who handed off) sends it back for review.
-        compared = [k for k in set(out) | set(previous) if k not in review_keys + ("status", "handoff_state")]
+        # Display names are refreshed from the user record on every edit; the
+        # staff ids already say who handed off, so names alone never reset a review.
+        compared = [k for k in set(out) | set(previous)
+                    if k not in review_keys + ("status", "handoff_state", "outgoing_staff", "incoming_staff")]
         if any(out.get(k) != previous.get(k) for k in compared):
             out["status"] = "submitted"
             out["handoff_state"] = "submitted"

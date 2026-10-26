@@ -85,3 +85,12 @@ def test_replacing_links_leaves_exactly_the_new_set(client, db):
     # An existing link to work that was later removed does not block other edits.
     db.tasks.delete_one({"id": "task_b"})
     assert client.patch(f"{ROOT}/{rid}", headers=h("mgr2_ho"), json={"data": {"area": "Main barn"}}).status_code == 200
+
+
+
+def test_a_renamed_staff_member_does_not_reset_a_review(client, db):
+    rid = client.post(ROOT, headers=h("mgr1_ho"), json=handoff()).json()["id"]
+    assert client.patch(f"{ROOT}/{rid}", headers=h("mgr2_ho"), json={"data": {"status": "reviewed"}}).status_code == 200
+    db.users.update_one({"id": "groom_ho"}, {"$set": {"full_name": "Groom Renamed"}})
+    assert client.patch(f"{ROOT}/{rid}", headers=h("mgr2_ho"), json={"data": {"status": "reviewed"}}).status_code == 200
+    assert db.shift_handoff_reports.find_one({"id": rid})["data"]["status"] == "reviewed"
