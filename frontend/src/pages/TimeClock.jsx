@@ -8,12 +8,25 @@ import QuickAddSheet from "../components/QuickAddSheet";
 
 const fmtDateTime = (value) => fmtDateTimeShared(value, "Open"); // G1 A17: shared, date-only safe
 
-const hoursFor = (data) => {
+// FF-22-R002: an open or unreadable entry has no hours, not zero hours.
+// Mirrors backend/routes/backlog.py _entry_hours.
+export const hoursFor = (data) => {
   const start = new Date(data.clock_in || "").getTime();
+  if (!data.clock_out) return { hours: null, state: Number.isFinite(start) ? "open" : "invalid" };
   const end = new Date(data.clock_out || "").getTime();
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return 0;
-  const breakMinutes = Number(data.break_minutes || 0);
-  return Math.max(0, (end - start) / 3600000 - breakMinutes / 60);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return { hours: null, state: "invalid" };
+  const raw = data.break_minutes;
+  const breakMinutes = raw === null || raw === undefined || raw === "" ? 0 : Number(raw);
+  const worked = (end - start) / 3600000 - breakMinutes / 60;
+  if (!Number.isFinite(breakMinutes) || breakMinutes < 0 || worked < 0) return { hours: null, state: "invalid" };
+  return { hours: worked, state: "complete" };
+};
+
+// A typed time without a zone is the person's local time; store the instant.
+export const withZone = (value) => {
+  if (!value || /(Z|[+-]\d{2}:?\d{2})$/.test(String(value).trim())) return value;
+  const parsed = new Date(value);
+  return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : value;
 };
 
 const csvCell = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
@@ -56,15 +69,19 @@ export default function TimeClock() {
   ], [staff]);
 
   const sorted = useMemo(() => [...records].sort((a, b) => String((b.data || {}).clock_in || "").localeCompare(String((a.data || {}).clock_in || ""))), [records]);
-  const totals = useMemo(() => ({
-    open: records.filter((record) => !(record.data || {}).clock_out).length,
-    hours: records.reduce((sum, record) => sum + hoursFor(record.data || {}), 0),
-  }), [records]);
+  const totals = useMemo(() => {
+    const derived = records.map((record) => hoursFor(record.data || {}));
+    return {
+      open: derived.filter((d) => d.state === "open").length,
+      review: derived.filter((d) => d.state === "invalid").length,
+      hours: derived.reduce((sum, d) => sum + (d.hours ?? 0), 0),
+    };
+  }, [records]);
 
   const clockOut = async (record) => {
     setSavingId(record.id);
     try {
-      await api.patch(`/feature-modules/time-clock/records/${record.id}`, { data: { clock_out: new Date().toISOString().slice(0, 16) } });
+      await api.patch(`/feature-modules/time-clock/records/${record.id}`, { data: { clock_out: new Date().toISOString() } });
       toast.success("Clocked out");
       load();
     } catch (err) {
@@ -135,8 +152,9 @@ export default function TimeClock() {
           <div className="font-display text-4xl text-equine-ink leading-none">{totals.open}</div>
         </div>
         <div className="rounded-lg border border-equine-cloud bg-white/70 p-4">
-          <div className="label-eyebrow-muted mb-2">Payroll hours</div>
-          <div className="font-display text-4xl text-equine-ink leading-none">{totals.hours.toFixed(2)}</div>
+          <div className="label-eyebrow-muted mb-2">Recorded hours (derived, not approved payroll)</div>
+          <div className="font-display text-4xl text-equine-ink leading-none" data-testid="time-clock-hours">{totals.hours.toFixed(2)}</div>
+          {totals.review > 0 && <div className="mt-2 text-[12px] text-equine-clay" data-testid="time-clock-review">{totals.review} {totals.review === 1 ? "entry has times" : "entries have times"} that need review; not counted.</div>}
         </div>
       </div>
 
@@ -188,7 +206,10 @@ export default function TimeClock() {
                       <div className="text-[12.5px] text-equine-inkMuted">{fmtDateTime(data.clock_in)} - {fmtDateTime(data.clock_out)}</div>
                       {data.notes && <div className="mt-2 text-[13px] text-equine-inkMuted">{data.notes}</div>}
                     </div>
-                    <StatusPill tone={open ? "warning" : "success"}>{open ? "clocked in" : `${hoursFor(data).toFixed(2)} hrs`}</StatusPill>
+                    {(() => { const d = hoursFor(data); return (
+                      <StatusPill tone={d.state === "complete" ? "success" : d.state === "open" ? "warning" : "critical"} data-testid={`time-clock-state-${record.id}`}>
+                        {d.state === "open" ? "clocked in" : d.state === "invalid" ? "times need review" : `${d.hours.toFixed(2)} hrs`}
+                      </StatusPill>); })()}
                     {open && (
                       <button type="button" onClick={() => clockOut(record)} className="btn-primary text-[12px] py-2 px-4 inline-flex items-center gap-1">
                         <LogOut className="w-3.5 h-3.5" /> Clock out
@@ -210,8 +231,9 @@ export default function TimeClock() {
         eyebrow="Staff"
         fields={addFields}
         endpoint="/feature-modules/time-clock/records"
-        initialValues={{ clock_in: new Date().toISOString().slice(0, 16), break_minutes: 0 }}
-        transform={(form) => ({ data: { ...form, staff_name: staffNameById(staff, form.staff_user_id) } })}
+        initialValues={{ clock_in: new Date().toISOString(), break_minutes: 0 }}
+        transform={(form) => ({ data: { ...form, clock_in: withZone(form.clock_in), clock_out: withZone(form.clock_out),
+          staff_name: staffNameById(staff, form.staff_user_id) } })}
         submitLabel="Save entry"
         testidPrefix="time-clock-add"
         onCreated={load}

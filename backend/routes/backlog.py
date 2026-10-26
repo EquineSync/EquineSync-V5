@@ -21,6 +21,7 @@ from core import automation_visibility as automation_access
 from core import minor_communication as minor_comms
 from core.permissions import ADMIN_ROLES, STAFF_ROLES, STAFF_ASSIGNMENT_TARGET_ROLES, can, require_capability, require_permission
 from core import launch_migrations
+from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from core import barn_scope, billing_access, invoice_aging
 from core.training_projection import owner_training_summary
 from storage import build_key, get_provider, validate_upload
@@ -911,6 +912,32 @@ def _parse_datetime(value: Optional[str]) -> Optional[datetime]:
     return parsed
 
 
+def _entry_hours(data: Dict[str, Any]) -> Dict[str, Any]:
+    """FF-22-R002: hours derived from one time entry, with why there are none.
+
+    ``open`` has no clock-out yet; ``invalid`` has a time that cannot be read,
+    an end at or before the start, or an unreadable break. Neither is zero
+    hours, and both are counted separately rather than folded into totals.
+    These are derived hours, not approved payroll: no paid-break, rounding,
+    overtime or pay-period rule is applied (none is adopted).
+    """
+    start = _parse_datetime(data.get("clock_in"))
+    if not data.get("clock_out"):
+        return {"hours": None, "state": "open" if start else "invalid"}
+    end = _parse_datetime(data.get("clock_out"))
+    if not start or not end or end <= start:
+        return {"hours": None, "state": "invalid"}
+    raw_break = data.get("break_minutes")
+    try:
+        break_minutes = float(raw_break) if raw_break not in (None, "") else 0.0
+    except (TypeError, ValueError):
+        return {"hours": None, "state": "invalid"}
+    worked = ((end - start).total_seconds() / 3600) - (break_minutes / 60)
+    if break_minutes < 0 or worked < 0:
+        return {"hours": None, "state": "invalid"}
+    return {"hours": round(worked, 2), "state": "complete"}
+
+
 def _payroll_hours(data: Dict[str, Any]) -> float:
     start = _parse_datetime(data.get("clock_in"))
     end = _parse_datetime(data.get("clock_out"))
@@ -1483,14 +1510,19 @@ def _staff_time_clock_clauses(user_id: Optional[str]) -> List[Dict[str, Any]]:
 async def _staff_user_lookup(db, user: Dict[str, Any], staff_user_id: Optional[str]) -> Optional[Dict[str, Any]]:
     if not staff_user_id:
         return None
-    return await db.users.find_one(
+    row = await db.users.find_one(
         {
             "id": staff_user_id,
             "barn_id": user.get("barn_id") or DEFAULT_BARN_ID,
             "role": {"$in": sorted(STAFF_ASSIGNMENT_TARGET_ROLES)},
         },
-        {"_id": 0, "id": 1, "full_name": 1, "email": 1, "role": 1},
+        {**PRINCIPAL_STATUS_PROJECTION, "full_name": 1, "email": 1, "role": 1},
     )
+    # FF-22-R008: a suspended, pending or ended account takes no new shifts,
+    # handoffs or time entries. Its history keeps its stable id.
+    if not row or not principal_is_current(row):
+        return None
+    return {key: row.get(key) for key in ("id", "full_name", "email", "role")}
 
 
 async def _trainer_user_lookup(db, user: Dict[str, Any], trainer_user_id: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -1688,9 +1720,11 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "barn_id": user.get("barn_id") or DEFAULT_BARN_ID,
                 "role": {"$in": sorted(STAFF_ASSIGNMENT_TARGET_ROLES)},
             },
-            {"_id": 0, "id": 1, "full_name": 1, "email": 1, "role": 1},
+            {**PRINCIPAL_STATUS_PROJECTION, "full_name": 1, "email": 1, "role": 1},
         ).sort("full_name", 1).to_list(500)
-        return {"items": rows}
+        # FF-22-R008: only current accounts are offered for new work.
+        return {"items": [{key: row.get(key) for key in ("id", "full_name", "email", "role")}
+                          for row in rows if principal_is_current(row)]}
 
     @router.get("/feature-modules/{module_key}")
     async def get_module(module_key: str, user=Depends(get_current_user)):
@@ -2860,6 +2894,18 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             },
         )
         await db.time_clock_entries.insert_one(doc)
+        # FF-22-R002: two clock-ins racing both insert; every racer then keeps
+        # the same earliest open entry and removes only its own extra one.
+        open_rows = await db.time_clock_entries.find({
+            "barn_id": barn_id,
+            "archived_at": {"$exists": False},
+            "$or": time_clauses,
+            "data.clock_out": {"$in": [None, ""]},
+        }, {"_id": 0}).sort([("created_at", 1), ("id", 1)]).to_list(50)
+        winner = open_rows[0] if open_rows else doc
+        if winner.get("id") != doc["id"]:
+            await db.time_clock_entries.delete_one({"id": doc["id"], "barn_id": barn_id})
+            return _clean_doc(winner)
         clean = _clean_doc(doc)
         await write_audit(
             action="staff_clocked_in",
@@ -2886,11 +2932,16 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         existing = await db.time_clock_entries.find_one(q, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Time entry not found")
+        if (existing.get("data") or {}).get("clock_out"):
+            # FF-22-R002: a second clock-out never replaces the first.
+            raise HTTPException(409, "This entry is already clocked out. A manager can correct it with a reason.")
         data = {**(existing.get("data") or {}), "clock_out": _now_iso()}
-        await db.time_clock_entries.update_one(
-            {"id": record_id},
+        result = await db.time_clock_entries.update_one(
+            {"id": record_id, "barn_id": q["barn_id"], "data.clock_out": {"$in": [None, ""]}},
             {"$set": {"data": data, "updated_at": _now_iso(), "updated_by": user["id"]}},
         )
+        if result.modified_count != 1:
+            raise HTTPException(409, "This entry is already clocked out. A manager can correct it with a reason.")
         updated = await db.time_clock_entries.find_one({"id": record_id}, {"_id": 0})
         await write_audit(
             action="staff_clocked_out",
@@ -2930,22 +2981,41 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
 
         start_at = _parse_datetime(body.start_date)
         end_at = _parse_datetime(body.end_date)
-        records = await db.time_clock_entries.find(q, {"_id": 0}).sort("data.clock_in", -1).to_list(1000)
+        # FF-22-R009: a date-only end date includes that whole day.
+        if end_at and len(str(body.end_date or "").strip()) == 10:
+            end_at = end_at + timedelta(days=1) - timedelta(microseconds=1)
+        # Every matching entry is read: a row cap silently dropped older
+        # entries from a period that asked for them.
+        records = await db.time_clock_entries.find(q, {"_id": 0}).sort("data.clock_in", -1).to_list(None)
+        archived_rows = await db.time_clock_entries.find(
+            {**{k: v for k, v in q.items() if k != "archived_at"}, "archived_at": {"$exists": True}},
+            {"_id": 0, "data.clock_in": 1}).to_list(None)
+
+        def _in_period(clock_in: Optional[datetime]) -> bool:
+            return bool(clock_in) and not (start_at and clock_in < start_at) and not (end_at and clock_in > end_at)
+        archived = sum(1 for row in archived_rows
+                       if not (start_at or end_at) or _in_period(_parse_datetime((row.get("data") or {}).get("clock_in"))))
         rows: List[Dict[str, Any]] = []
+        unreadable_clock_in = 0
         for record in records:
             data = record.get("data") or {}
             clock_in = _parse_datetime(data.get("clock_in"))
-            if start_at and (not clock_in or clock_in < start_at):
+            if (start_at or end_at) and not clock_in:
+                unreadable_clock_in += 1
                 continue
-            if end_at and (not clock_in or clock_in > end_at):
+            if start_at and clock_in < start_at:
                 continue
+            if end_at and clock_in > end_at:
+                continue
+            derived = _entry_hours(data)
             rows.append({
+                "staff_user_id": data.get("staff_user_id") or "",
                 "staff_name": data.get("staff_name") or "",
                 "clock_in": data.get("clock_in") or "",
                 "clock_out": data.get("clock_out") or "",
                 "break_minutes": data.get("break_minutes") or 0,
-                "hours": f"{_payroll_hours(data):.2f}",
-                "notes": data.get("notes") or "",
+                "hours": "" if derived["hours"] is None else f"{derived['hours']:.2f}",
+                "hours_state": derived["state"],
                 "entry_id": record.get("id"),
             })
 
@@ -2962,9 +3032,17 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "staff_name": body.staff_name,
                 "staff_name_filter": "retired" if staff_name_filter_retired else "legacy_until_backfill_verified",
             },
-            "columns": ["staff_name", "clock_in", "clock_out", "break_minutes", "hours", "notes", "entry_id"],
+            # Free-text notes stay out of the export (FF-22-R009 privacy).
+            "columns": ["staff_user_id", "staff_name", "clock_in", "clock_out", "break_minutes", "hours", "hours_state", "entry_id"],
             "row_count": len(rows),
-            "total_hours": round(sum(float(row["hours"]) for row in rows), 2),
+            # Complete entries only; open and unreadable ones are counted, never added as zero.
+            "total_hours": round(sum(float(row["hours"]) for row in rows if row["hours"]), 2),
+            "hours_basis": "derived_not_approved",
+            "hours_basis_note": "Clock-out minus clock-in minus recorded break. No paid-break, rounding, overtime or pay-period rule is applied.",
+            "entries_open": sum(1 for row in rows if row["hours_state"] == "open"),
+            "entries_needing_review": sum(1 for row in rows if row["hours_state"] == "invalid"),
+            "entries_excluded_unreadable_clock_in": unreadable_clock_in,
+            "entries_excluded_archived": archived,
             "rows": rows,
         }
         await write_audit(
