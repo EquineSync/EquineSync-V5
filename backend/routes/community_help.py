@@ -280,6 +280,11 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
                                       "message": "A report on this task is already waiting for staff review"})
         doc = ch.build_report_doc(task=task, member=user, client_report_id=body.client_report_id,
                                   outcome=body.outcome, notes=body.notes, payload_actual=body.payload_actual)
+        holder = await ch.claim_report_slot(db, barn_id=barn_id, task_id=task_id, report_id=doc["id"])
+        if holder:
+            # Two members reporting at once: the first holds the slot.
+            raise HTTPException(409, {"code": "community_review_pending", "report_id": None if holder == "in_progress" else holder,
+                                      "message": "A report on this task is already waiting for staff review"})
         await db[ch.REPORTS_COLLECTION].insert_one(doc)
         await db.tasks.update_one(
             {"id": task_id, "barn_id": barn_id},
@@ -578,6 +583,9 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         if barred:
             raise HTTPException(409, barred)
         note = ((body.note if body else None) or "").strip() or None
+        if not note:
+            # FF-23-R005: the member is told why their report was not approved.
+            raise HTTPException(422, "Say why the report is not approved; the member sees this note.")
         ts = ch.iso(ch.now_utc())
         update = {"status": ch.REPORT_REJECTED, "reviewed_at": ts, "reviewed_by_user_id": user["id"],
                   "reviewed_by_name": ch._name(user), "review_note": note, "updated_at": ts}

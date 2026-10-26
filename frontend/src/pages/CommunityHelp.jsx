@@ -325,15 +325,20 @@ const TaskRow = ({ task, horseName, onChange }) => {
   const editor = useCareEditor({ name: "community_task", subjectId: task.id, form: { notes },
     setForm: saved => setNotes(saved.notes || ""), onSuccess: () => onChange(), label: "Community task report" });
   const pending = task.community_review_state === "pending";
+  // FF-23-R010: the same report sent again after a lost answer keeps its id,
+  // so the server records it once; a changed report gets a new id.
+  const attempt = React.useRef({ key: null, id: null });
 
   const report = async (outcome) => {
     if (editor.disabled) return;
     setBusy(true);
     try {
-      const result = await editor.execute("report", {
-        client_report_id: newClientId(), outcome, notes: notes.trim() || null,
-      });
+      const values = { outcome, notes: notes.trim() || null };
+      const key = JSON.stringify(values);
+      if (attempt.current.key !== key) attempt.current = { key, id: newClientId() };
+      const result = await editor.execute("report", { client_report_id: attempt.current.id, ...values });
       if (!result) return;
+      attempt.current = { key: null, id: null };
       toast.success("Reported. A trainer or barn manager will review it.");
       setNotes("");
       onChange();
@@ -547,11 +552,11 @@ const ReviewQueue = ({ queue, onChange }) => {
                     <div className="mt-3 text-[12.5px] text-equine-inkMuted" data-testid={`community-help-barred-${r.id}`}>Someone else must decide this one: you reported it, recused yourself, or made the first decision.</div>
                   ) : (
                   <div className="mt-3 flex flex-col sm:flex-row gap-2">
-                    <input disabled={editor.busy || editor.pending || editor.locked} className="input-field flex-1" placeholder="Optional reviewer note" value={notes[r.id] || ""} onChange={(e) => setNotes((n) => ({ ...n, [r.id]: e.target.value }))} maxLength={2000} />
+                    <input disabled={editor.busy || editor.pending || editor.locked} className="input-field flex-1" placeholder="Reviewer note (needed to not approve)" value={notes[r.id] || ""} onChange={(e) => setNotes((n) => ({ ...n, [r.id]: e.target.value }))} maxLength={2000} />
                     <button className="btn-primary inline-flex items-center gap-2 disabled:opacity-50" disabled={busyId === r.id || editor.disabled} onClick={() => act(r.id, `/community-help/reports/${r.id}/approve`, "Approved and written to the official record.", { note: notes[r.id] || null })}>
                       <Check className="w-4 h-4" /> Approve
                     </button>
-                    <button className="btn-secondary inline-flex items-center gap-2 disabled:opacity-50" disabled={busyId === r.id || editor.disabled} onClick={() => act(r.id, `/community-help/reports/${r.id}/reject`, "Not approved. The task is back on the board.", { note: notes[r.id] || null })}>
+                    <button className="btn-secondary inline-flex items-center gap-2 disabled:opacity-50" disabled={busyId === r.id || editor.disabled || !(notes[r.id] || "").trim()} title="Say why, so the member knows" onClick={() => act(r.id, `/community-help/reports/${r.id}/reject`, "Not approved. The task is back on the board.", { note: notes[r.id] || null })}>
                       <X className="w-4 h-4" /> Not approved
                     </button>
                     <button className="btn-secondary inline-flex items-center gap-2 disabled:opacity-50" disabled={busyId === r.id || editor.disabled} data-testid={`community-help-recuse-${r.id}`} onClick={() => { const why = window.prompt("Why are you recusing yourself?"); if (why && why.trim()) act(r.id, `/community-help/reports/${r.id}/recuse`, "Recused. Another reviewer will decide.", { note: why.trim() }); }}>

@@ -90,11 +90,14 @@ SETTINGS_COLLECTION = "community_help_settings"
 MEMBERS_COLLECTION = "community_help_members"
 REPORTS_COLLECTION = "community_help_reports"
 ALERTS_COLLECTION = "community_help_alerts"
+# FF-23-R003: one row per task naming the report that holds its review slot.
+SLOTS_COLLECTION = "community_help_task_slots"
+SLOT_WRITE_GRACE = timedelta(minutes=1)
 
 # The only collections community help ever writes. Pinned by tests: a
 # medication, health, or incident collection must never appear here.
 WRITE_COLLECTIONS: Set[str] = {
-    SETTINGS_COLLECTION, MEMBERS_COLLECTION, REPORTS_COLLECTION, ALERTS_COLLECTION,
+    SETTINGS_COLLECTION, MEMBERS_COLLECTION, REPORTS_COLLECTION, ALERTS_COLLECTION, SLOTS_COLLECTION,
     "notifications", "audit_log",
     # Written by the task engine on staff approval only (see approve_report):
     "tasks", "task_completions", "task_events", "task_evidence",
@@ -534,11 +537,15 @@ async def run_community_help_escalation_tick(db, *, barn_id: Optional[str] = Non
         admins = await barn_staff_ids(db, alert["barn_id"], ESCALATION_ROLES)
         ts = iso(current)
         recipients = sorted(set(alert.get("recipient_user_ids") or []) | set(admins))
-        await db[ALERTS_COLLECTION].update_one(
-            {"id": alert["id"]},
+        # Fenced on "not yet escalated": a manual run and the loop racing
+        # each other escalate (and notify) once.
+        changed = await db[ALERTS_COLLECTION].update_one(
+            {"id": alert["id"], "escalated_at": None},
             {"$set": {"escalated_at": ts, "escalation_recipient_user_ids": admins,
                       "recipient_user_ids": recipients, "updated_at": ts}},
         )
+        if not getattr(changed, "modified_count", 1):
+            continue
         await notify_users(
             db, admins, event_type="community_help.alert_escalated",
             title=f"Escalated: {alert.get('kind', 'issue').replace('_', ' ')} on {alert.get('horse_name') or 'a horse'}",
@@ -583,15 +590,22 @@ async def supersede_pending_reports(db, *, task: Dict[str, Any], completion: Dic
         return []
     ts = iso(now or now_utc())
     closed: List[str] = []
+    # Say what staff actually recorded: done, skipped or cancelled.
+    recorded = {"skipped": "marked this skipped", "cancelled": "cancelled this task"}.get(
+        str(task.get("status") or ""), "recorded this as done")
     for report in pending:
         update = {"status": REPORT_SUPERSEDED, "superseded_at": ts,
                   "superseded_by_user_id": actor.get("id"), "superseded_by_name": _name(actor),
                   "completion_id": completion.get("id"), "updated_at": ts}
-        await db[REPORTS_COLLECTION].update_one({"id": report["id"], "barn_id": barn_id}, {"$set": update})
+        # Fenced on "still pending": an approval that got there first stands.
+        changed = await db[REPORTS_COLLECTION].update_one(
+            {"id": report["id"], "barn_id": barn_id, "status": REPORT_PENDING}, {"$set": update})
+        if not getattr(changed, "modified_count", 1):
+            continue
         await notify_users(
             db, [report.get("reported_by_user_id")], event_type="community_help.report_superseded",
             title=f"Recorded by staff: {report.get('task_title')}",
-            summary=f"{_name(actor)} recorded this as done before your report was reviewed; your report is closed",
+            summary=f"{_name(actor)} {recorded} before your report was reviewed; your report is closed",
             resource_id=report["id"], task_id=task.get("id"), horse_ids=report.get("linked_horse_ids"), now=now,
         )
         await audit.record(
@@ -616,7 +630,7 @@ async def reconcile_stale_pending_reports(db, barn_id: str, now: Optional[dateti
     flight and is left alone."""
     pending = await db[REPORTS_COLLECTION].find(
         {"barn_id": barn_id, "status": REPORT_PENDING}, {"_id": 0},
-    ).to_list(200)
+    ).to_list(None)  # every pending report, not the first 200
     if not pending:
         return []
     closed: List[str] = []
@@ -633,3 +647,42 @@ async def reconcile_stale_pending_reports(db, barn_id: str, now: Optional[dateti
             "id": completion.get("completed_by_user_id"), "full_name": "Barn staff", "role": "staff"}
         closed += await supersede_pending_reports(db, task=task, completion=completion, actor=actor, now=now)
     return closed
+
+
+async def claim_report_slot(db, *, barn_id: str, task_id: str, report_id: str,
+                            now: Optional[datetime] = None) -> Optional[str]:
+    """FF-23-R003: one report at a time waits for review on a task.
+
+    Returns None when this report holds the task's review slot, else the id
+    of the report that does (or "in_progress" while another submission is
+    still being written). A slot naming a report that is no longer pending,
+    or one left by a failed submission, is taken over by compare-and-set.
+    """
+    from pymongo.errors import DuplicateKeyError
+    current = now or now_utc()
+    key = f"{barn_id}:{task_id}"
+    for _ in range(3):
+        slot = await db[SLOTS_COLLECTION].find_one({"_id": key})
+        if slot is None:
+            try:
+                await db[SLOTS_COLLECTION].insert_one({"_id": key, "report_id": report_id, "at": iso(current)})
+                return None
+            except DuplicateKeyError:
+                continue
+        holder = slot.get("report_id")
+        if holder:
+            held = await db[REPORTS_COLLECTION].find_one({"id": holder, "barn_id": barn_id}, {"_id": 0, "status": 1})
+            if held and held.get("status") == REPORT_PENDING:
+                return holder
+            if held is None:
+                try:
+                    stamped = datetime.fromisoformat(str(slot.get("at")).replace("Z", "+00:00"))
+                except ValueError:
+                    stamped = None
+                if stamped and current - stamped < SLOT_WRITE_GRACE:
+                    return "in_progress"
+        taken = await db[SLOTS_COLLECTION].update_one({"_id": key, "report_id": holder},
+                                                      {"$set": {"report_id": report_id, "at": iso(current)}})
+        if getattr(taken, "modified_count", 0) == 1:
+            return None
+    return "in_progress"
