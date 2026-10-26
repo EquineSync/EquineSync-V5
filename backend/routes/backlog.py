@@ -1142,7 +1142,7 @@ def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any
             row["notes"] = data.get("notes") or ""
         stall_rows.append(row)
         if row["horse_name"]:
-            horse_locations[row["horse_name"]] = row
+            horse_locations[str(row["horse_name"]).strip().lower()] = row
 
     pasture_rows = []
     for record in pastures:
@@ -1178,11 +1178,13 @@ def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any
             # FF-18-R003: only a turnout marked active says where the horse is
             # now. A planned or weather-held one is a plan, shown beside the
             # stall assignment rather than replacing it.
-            current = horse_locations.get(horse_name)
+            key = str(horse_name).strip().lower()
+            current = horse_locations.get(key)
             if row["status"] == "active" or current is None:
-                horse_locations[horse_name] = {**turnout, "planned": row["status"] != "active"}
+                kept = {"planned_turnout": current["planned_turnout"]} if current and current.get("planned_turnout") else {}
+                horse_locations[key] = {**turnout, "planned": row["status"] != "active", **kept}
             else:
-                horse_locations[horse_name] = {**current, "planned_turnout": turnout}
+                horse_locations[key] = {**current, "planned_turnout": turnout}
 
     return {
         "share": _share_payload(share, owner_view=owner_view),
@@ -1993,8 +1995,14 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             # the board, not every horse in the barn. The board records name
             # horses by name, so the reader's horses are matched by name.
             own_ids = await _owned_horse_ids_for_user(db, user, barn_id)
-            own = await db.horses.find({"barn_id": barn_id, "id": {"$in": own_ids}}, {"_id": 0, "name": 1}).to_list(500) if own_ids else []
-            visible_names = {str(h.get("name") or "").strip().lower() for h in own if h.get("name")}
+            # Same rule as the owner portal: horses linked to the reader as owner,
+            # guardian, rider or lessee. A guardian known only through a
+            # guardian-student link is not resolved here (nor in the portal).
+            own = await db.horses.find({"barn_id": barn_id, "id": {"$in": own_ids}, "archived_at": {"$exists": False}},
+                                       {"_id": 0, "name": 1, "barn_name": 1}).to_list(500) if own_ids else []
+            # Staff often type the barn nickname on stall and turnout records.
+            # Two horses sharing a name share board rows until records carry ids.
+            visible_names = {str(value).strip().lower() for h in own for value in (h.get("name"), h.get("barn_name")) if value}
         return _location_board_payload(share=share, stalls=stalls, pastures=pastures, owner_view=owner_view,
                                        visible_horse_names=visible_names)
 

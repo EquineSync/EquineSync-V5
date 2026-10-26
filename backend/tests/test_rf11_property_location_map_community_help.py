@@ -524,3 +524,12 @@ def test_owner_location_board_shows_only_the_readers_own_horses():
     assert empty["stalls"] == [] and empty["pastures"] == [] and empty["horse_locations"] == []
     staff, _ = _client({"id": "manager-1", "barn_id": "barn-1", "role": "barn_manager"})
     assert {row["horse_name"] for row in staff.get("/api/barn-location-share").json()["horse_locations"]} == {"Juniper", "Willow"}
+
+
+
+def test_owner_board_matches_the_barn_nickname_too():
+    client, db = _client({"id": "owner-1", "barn_id": "barn-1", "role": "horse_owner"})
+    db.horses.rows[0].update({"name": "Juniper Royale", "barn_name": "Juniper"})
+    body = client.get("/api/barn-location-share").json()
+    assert {row["horse_name"] for row in body["horse_locations"]} == {"Juniper"}
+
