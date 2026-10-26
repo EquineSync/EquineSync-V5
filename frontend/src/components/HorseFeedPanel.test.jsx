@@ -50,3 +50,32 @@ test("a reader sees the state without a switch; no meals points management to Se
   render(<MemoryRouter><HorseFeedPanel horseId="h1" canManage /></MemoryRouter>);
   expect(await screen.findByTestId("horse-feed-empty")).toHaveTextContent("Setup → Feed");
 });
+
+test("a meal held by a care instruction says so and its switch is disabled", async () => {
+  const held = { ...view().meals[1], care_assignment_held: true };
+  api.get.mockResolvedValueOnce({ data: view({ meals: [view().meals[0], held] }) });
+  render(<MemoryRouter><HorseFeedPanel horseId="h1" canManage /></MemoryRouter>);
+
+  expect(await screen.findByTestId("horse-feed-held-m-pm")).toHaveTextContent("Held");
+  expect(screen.getByTestId("horse-feed-toggle-m-pm")).toBeDisabled();
+  expect(screen.queryByTestId("horse-feed-held-m-am")).not.toBeInTheDocument();
+  expect(screen.getByTestId("horse-feed-toggle-m-am")).not.toBeDisabled();
+});
+
+test("a structured refusal shows its message text instead of crashing", async () => {
+  const { toast } = require("sonner");
+  toast.error.mockClear();
+  api.get.mockResolvedValue({ data: view() });
+  api.put.mockRejectedValueOnce({ response: { status: 409, data: { detail: {
+    code: "care_assignment_held", message: "A versioned care instruction manages this meal. It cannot be changed from here." } } } });
+  render(<MemoryRouter><HorseFeedPanel horseId="h1" canManage /></MemoryRouter>);
+
+  await userEvent.click(await screen.findByTestId("horse-feed-toggle-m-am"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+    "A versioned care instruction manages this meal. It cannot be changed from here."));
+  expect(screen.getByTestId("horse-feed-panel")).toBeInTheDocument();
+
+  api.put.mockRejectedValueOnce({ response: { status: 500, data: { detail: { code: "x" } } } });
+  await userEvent.click(screen.getByTestId("horse-feed-toggle-m-am"));
+  await waitFor(() => expect(toast.error).toHaveBeenLastCalledWith("Could not change the feed schedule"));
+});
