@@ -8,6 +8,8 @@ import CareEditorStatus from "../components/CareEditorStatus";
 import { api, fmtDate } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
+import { Link } from "react-router-dom";
+import { useMaintenanceCapabilities } from "../lib/maintenanceCapability";
 
 const CATEGORIES = ["all", "tack", "equipment", "blanket", "vehicle", "tool"];
 const CONDITIONS = ["excellent", "good", "repair", "retired"];
@@ -31,6 +33,9 @@ const ADD_FIELDS = [
 export default function Equipment() {
   const { user } = useAuth();
   const canManage = [...ADMIN_ROLES, "trainer", "groom"].includes(user?.role);
+  // FF-20: "Report a problem" on an item, only where maintenance is switched on.
+  const maintenance = useMaintenanceCapabilities();
+  const canReport = Boolean(maintenance?.enabled && maintenance?.can_report);
   const [records, setRecords] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -201,6 +206,12 @@ export default function Equipment() {
                   <Field label="Updated" value={fmtDate(record.updated_at)} />
                 </div>
                 {data.notes && <div className="mt-4 text-[13px] text-equine-inkMuted leading-relaxed">{data.notes}</div>}
+                {canReport && (
+                  <Link to={`/maintenance?kind=equipment_item&target=${encodeURIComponent(record.id)}&label=${encodeURIComponent(data.name || "")}`}
+                    state={{ from: "/equipment" }} className="mt-3 inline-block text-[12.5px] underline" data-testid={`equipment-report-${record.id}`}>
+                    Report a problem
+                  </Link>
+                )}
                 <div className="hairline mt-4 pt-3 flex flex-wrap items-center gap-2">
                   {CONDITIONS.map((next) => (
                     <button
