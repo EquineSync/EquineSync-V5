@@ -153,3 +153,21 @@ def test_quantity_basis_says_only_what_the_server_knows():
 
     asyncio.run(run())
     asyncio.run(voice())
+
+
+def test_removed_source_drops_provenance_and_clarifications_too():
+    from datetime import datetime, timezone
+
+    async def run():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                await h.create(source_type="photo_inventory")
+                await h.generate()
+                await h.review([reviewed(h.w["units"][0], quantity=4, unit=None)])
+                await h.db.ai_draft_jobs.update_one({"id": h.w["units"][0]["job_id"]},
+                    {"$set": {"deleted_at": datetime.now(timezone.utc).isoformat()}})
+                await h.refresh()
+                for unit in h.w["units"]:
+                    assert unit["source_removed"] and "provenance" not in unit and "clarifications" not in unit
+
+    asyncio.run(run())

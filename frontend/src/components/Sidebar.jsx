@@ -5,7 +5,7 @@ import {
   Stethoscope, Receipt, AlertTriangle, MessageSquare, BarChart3,
   Settings, Sparkles, ListChecks, Map, ClipboardList,
   FileText, CalendarDays, UsersRound, PenLine, ShieldCheck,
-  Building2, Heart, LifeBuoy,
+  Building2, Heart, LifeBuoy, Wrench,
 } from "lucide-react";
 import { Logo } from "./Logo";
 import HorseshoeIcon from "./icons/HorseshoeIcon";
@@ -14,9 +14,11 @@ import { api } from "../lib/api";
 import { getRoleNavigation } from "../lib/roleNavigation";
 import { useArrivalsAvailable } from "../lib/arrivalsCapability";
 import { useTrainingEventsAvailable } from "../lib/trainingEventsCapability";
+import { useMaintenanceCapabilities } from "../lib/maintenanceCapability";
 import ProfileMenu from "./ProfileMenu";
 
 const ICONS = {
+  wrench: Wrench,
   alert: AlertTriangle,
   billing: Receipt,
   calendar: CalendarDays,
@@ -66,6 +68,19 @@ export function withTrainingEvents(sections, available) {
   return sections.map((section, i) => (i === at ? { ...section, items: [...section.items, TRAINING_EVENTS_ITEM] } : section));
 }
 
+// FF-20: facility maintenance, shown only where the server says it is switched on.
+const MAINTENANCE_ROLES = ["admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student", "horse_owner", "parent"];
+export const MAINTENANCE_ITEM = { to: "/maintenance", label: "Maintenance", icon: "wrench" };
+const MAINTENANCE_SECTIONS = ["Operations", "Facility", "My Horse", "Guardian"];
+
+export function withMaintenance(sections, available) {
+  if (!available || !sections.length) return sections;
+  if (sections.some((section) => section.items.some((item) => item.to === MAINTENANCE_ITEM.to))) return sections;
+  const found = MAINTENANCE_SECTIONS.map((label) => sections.findIndex((section) => section.label === label)).find((i) => i >= 0);
+  const at = found === undefined ? 0 : found;
+  return sections.map((section, i) => (i === at ? { ...section, items: [...section.items, MAINTENANCE_ITEM] } : section));
+}
+
 export default function Sidebar({ onNavigate }) {
   const { user } = useAuth();
   const canReview = REVIEW_ROLES.includes(user?.role);
@@ -73,7 +88,8 @@ export default function Sidebar({ onNavigate }) {
   const arrivals = useArrivalsAvailable(ARRIVAL_ROLES.includes(user?.role));
   const navSections = getRoleNavigation(user);
   const trainingEvents = useTrainingEventsAvailable(TRAINING_EVENT_ROLES.includes(user?.role));
-  const shownSections = withTrainingEvents(withArrivals(navSections, arrivals), trainingEvents);
+  const maintenance = useMaintenanceCapabilities(MAINTENANCE_ROLES.includes(user?.role));
+  const shownSections = withMaintenance(withTrainingEvents(withArrivals(navSections, arrivals), trainingEvents), Boolean(maintenance?.enabled));
   const { pathname } = useLocation();
   // Prefer the most specific destination; aliases of one destination share
   // its first canonical entry rather than claiming several current pages.

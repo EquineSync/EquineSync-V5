@@ -219,9 +219,9 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
   // The coordinator indexes only object/string proposals, not malformed placeholders.
   const sourceCandidateFor = (unit) => list(sourceFor(unit)?.job?.draft_result?.draft_inventory_candidates)
     .filter((item) => typeof item === "string" || (item !== null && typeof item === "object" && !Array.isArray(item)))[unit.source_item_index]
-    || (unit.state === "needs_review" ? unit.fields : {});
+    || (unit.state === "needs_review" ? unit.fields || {} : {});
   const projectedFields = (unit, privateFields) => unit.lane === "inventory_supply"
-    ? inventoryReviewFields(sourceFor(unit)?.source_type, unit.fields, privateFields, unit.state !== "needs_review")
+    ? inventoryReviewFields(sourceFor(unit)?.source_type, unit.fields || {}, privateFields, unit.state !== "needs_review")
     : (privateFields || unit.fields || {});
   const fieldsFor = (unit) => projectedFields(unit, edits[unit.id]?.fields);
   const quantityKey = (unit) => `${unit.id}:${unit.version}`;
@@ -322,12 +322,13 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
       <h4 className="font-semibold">Review individual items</h4>
       {!units.length && <p>No candidate items are available yet. Source failures remain visible above.</p>}
       {units.map((unit) => { const fields = fieldsFor(unit); const permitted = Boolean(LANES[unit.lane]); const editable = unit.capabilities?.can_review && permitted && !unitPending(unit); const receiptId = unit.receipt?.saved_record?.id || unit.receipt?.existing_record_id; return <section key={unit.id} aria-label={`Item ${unit.fields?.name || unit.id}`} className="border rounded p-3 space-y-2">
-        <h5 className="font-semibold">{unit.fields?.name || "Unnamed candidate"}</h5><p>{LANES[unit.lane] || "Unsupported destination — manual review required"} · {human(unit.state)}</p>
+        <h5 className="font-semibold">{unit.fields?.name || unit.receipt?.saved_record?.name || (unit.source_removed ? "Removed source" : "Unnamed candidate")}</h5><p>{LANES[unit.lane] || "Unsupported destination — manual review required"} · {human(unit.state)}</p>
+        {unit.source_removed && <p data-testid={`ai-workflow-unit-source-removed-${unit.id}`}>Its source or output was removed, so its values are hidden and it cannot be reviewed or saved. Any saved outcome below still stands.</p>}
         {unit.provenance && <p className="text-sm" data-testid={`ai-workflow-unit-provenance-${unit.id}`}>AI inference from a {human(unit.provenance.source_type || "source")}, not a recorded fact.{unit.provenance.draft_generated_at ? ` Draft generated ${String(unit.provenance.draft_generated_at).slice(0, 10)}.` : ""}{unit.provenance.model_reported_date ? ` Date the draft reported: ${unit.provenance.model_reported_date} (unverified).` : ""}{unit.provenance.source_reference ? ` Source reference: ${unit.provenance.source_reference}.` : ""}</p>}
         {!!unit.clarifications?.length && <ul data-testid={`ai-workflow-unit-clarifications-${unit.id}`}>{unit.clarifications.map((need, index) => <li key={index}>Needs clarification: {need.reason}</li>)}</ul>}
         <label className="flex gap-2"><input type="checkbox" checked={selectedUnitIds.includes(unit.id)} disabled={!unit.capabilities?.can_confirm || !permitted || changed(unit) || !assignmentReady(unit) || unitPending(unit) || (!selectedUnitIds.includes(unit.id) && selectedUnitIds.length >= 25)} onChange={(event) => { clearReview(); setSelected((old) => event.target.checked ? [...old.filter((key) => key !== unit.id), unit.id] : old.filter((key) => key !== unit.id)); }} />Select {unit.fields?.name || unit.id} for official save</label>
-        {unit.lane === "inventory_supply" && <InventorySourceObservation sourceType={sourceFor(unit)?.source_type} candidate={sourceCandidateFor(unit)} testId={`workflow-observation-${unit.id}`} />}
-        {permitted && <fieldset disabled={!editable || !recovery.ready}>
+        {unit.lane === "inventory_supply" && !unit.source_removed && <InventorySourceObservation sourceType={sourceFor(unit)?.source_type} candidate={sourceCandidateFor(unit)} testId={`workflow-observation-${unit.id}`} />}
+        {permitted && !unit.source_removed && <fieldset disabled={!editable || !recovery.ready}>
           <label className="block">Name<input className={input} value={fieldValue(fields.name)} onChange={(event) => edit(unit, "name", event.target.value)} /></label>
           <label className="block">Category<input className={input} value={fieldValue(fields.category)} onChange={(event) => edit(unit, "category", event.target.value)} /></label>
           {(unit.lane === "inventory_supply" ? [["quantity", "Current quantity (blank means unknown)"], ["unit", "Unit"], ["storage_location", "Confirmed storage (blank means unknown)"], ["horse_or_barn_assignment", "Horse or barn assignment"]] : [["title", "Title"], ["details", "Details"], ["due_date", "Due date (YYYY-MM-DD)"]]).map(([key, label]) => <label key={key} className="block">{label}<input className={input} value={fieldValue(fields[key])} onChange={(event) => edit(unit, key, event.target.value)} /></label>)}
