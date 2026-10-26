@@ -142,7 +142,13 @@ DEVICE_CAPABILITIES = (
             "sensor/session producer with start/stop, pauses, missing segments, corrections and units; "
             "observations are never clinical judgment or proof a ride happened"),
     _device("gps_location", "FF-48-R005", "location permission and capture plugin; RideGps.jsx is manual entry"),
-    _device("health_connection", "FF-48-R005", "HealthKit/Health Connect integration behind its own consent"),
+    _device("health_connection", "FF-48-R005",
+            "rider health (the person's own data, possibly a minor's): HealthKit/Health Connect behind its own "
+            "consent, guardian consent for minors; in scope per founder decision 26 Oct 2026"),
+    # Founder decision 26 Oct 2026: no horse health data from sensors at this time.
+    _device("horse_sensor_connection", "FF-48-R005",
+            "deferred by founder decision (26 Oct 2026); equine BLE heart-rate or motion sensors are out of scope",
+            state="deferred"),
 )
 
 
