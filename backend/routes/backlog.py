@@ -694,13 +694,56 @@ def _normalize_handoff_report_data(data: Dict[str, Any]) -> Dict[str, Any]:
     return normalized
 
 
+async def _check_handoff_change(db, user: Dict[str, Any], data: Dict[str, Any],
+                                previous: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """FF-22-R004/R005: what a handoff links to must exist in this barn, and
+    the person handing off does not review their own handoff.
+
+    Only newly added links are checked, so an existing record whose task was
+    later removed can still be edited. Returns the data with who reviewed
+    it and when, once it is first marked reviewed.
+    """
+    previous = previous or {}
+    barn_id = user.get("barn_id") or DEFAULT_BARN_ID
+    out = dict(data)
+    new_tasks = [t for t in out.get("linked_task_ids") or [] if t not in (previous.get("linked_task_ids") or [])]
+    for task_id in new_tasks:
+        found = (await db.tasks.find_one({"id": task_id, "barn_id": barn_id}, {"_id": 0, "id": 1})
+                 or await db.staff_task_assignments.find_one({"id": task_id, "barn_id": barn_id}, {"_id": 0, "id": 1}))
+        if not found:
+            raise HTTPException(422, f"Linked task {task_id} is not a task in this barn")
+    new_completions = [c for c in out.get("evidence_completion_ids") or []
+                       if c not in (previous.get("evidence_completion_ids") or [])]
+    for completion_id in new_completions:
+        completion = await db.task_completions.find_one({"id": completion_id}, {"_id": 0, "task_id": 1})
+        task = completion and await db.tasks.find_one({"id": completion.get("task_id"), "barn_id": barn_id}, {"_id": 0, "id": 1})
+        if not task:
+            raise HTTPException(422, f"Evidence {completion_id} is not a completion recorded in this barn")
+    new_signoffs = [u for u in out.get("signoff_user_ids") or [] if u not in (previous.get("signoff_user_ids") or [])]
+    for signoff_user_id in new_signoffs:
+        if not await _staff_user_lookup(db, user, signoff_user_id):
+            raise HTTPException(422, f"Sign-off {signoff_user_id} is not a current staff member of this barn")
+    becoming_reviewed = out.get("status") == "reviewed" and previous.get("status") != "reviewed"
+    if becoming_reviewed:
+        if user.get("id") and user.get("id") == out.get("outgoing_staff_user_id"):
+            raise HTTPException(403, "The person handing off cannot review their own handoff")
+        out["reviewed_by_user_id"] = user.get("id")
+        out["reviewed_by_name"] = user.get("full_name") or user.get("email") or user.get("id")
+        out["reviewed_at"] = _now_iso()
+    elif previous.get("status") == "reviewed":
+        for key in ("reviewed_by_user_id", "reviewed_by_name", "reviewed_at"):
+            if key in previous:
+                out[key] = previous[key]
+    return out
+
+
 async def _sync_handoff_links(db, *, new_id, user: dict, record: Dict[str, Any]) -> None:
     data = record.get("data") or {}
     barn_id = record.get("barn_id") or user.get("barn_id") or DEFAULT_BARN_ID
-    await db.shift_handoff_links.delete_many({
-        "barn_id": barn_id,
-        "handoff_report_id": record["id"],
-    })
+    # The new links are written before the old ones are removed, so a failure
+    # part-way leaves extra links to reconcile, never a handoff with none.
+    old_ids = [row["id"] for row in await db.shift_handoff_links.find(
+        {"barn_id": barn_id, "handoff_report_id": record["id"]}, {"_id": 0, "id": 1}).to_list(None)]
     now = _now_iso()
     rows: List[Dict[str, Any]] = []
     for task_id in data.get("linked_task_ids") or []:
@@ -735,6 +778,8 @@ async def _sync_handoff_links(db, *, new_id, user: dict, record: Dict[str, Any])
         })
     for row in rows:
         await db.shift_handoff_links.insert_one(row)
+    if old_ids:
+        await db.shift_handoff_links.delete_many({"barn_id": barn_id, "handoff_report_id": record["id"], "id": {"$in": old_ids}})
 
 
 def _minutes(value: Any) -> Optional[int]:
@@ -1787,7 +1832,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         data = await _apply_group_message_minor_rules(db, user, module_key, data)
         data = _normalize_digital_form_data(module_key, data)
         if module_key == "handoff-reports":
-            data = _normalize_handoff_report_data(data)
+            data = await _check_handoff_change(db, user, _normalize_handoff_report_data(data))
         _validate_record(mod, data)
         conflict = None
         doc = _base_doc(user=user, new_id=new_id, data=data)
@@ -1835,7 +1880,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         data = await _apply_group_message_minor_rules(db, user, module_key, data)
         data = _normalize_digital_form_data(module_key, data)
         if module_key == "handoff-reports":
-            data = _normalize_handoff_report_data(data)
+            data = await _check_handoff_change(db, user, _normalize_handoff_report_data(data),
+                                               previous=_normalize_handoff_report_data(existing.get("data") or {}))
         _validate_record(mod, data)
         conflict = None
         write_scope = {"id": record_id, "barn_id": existing["barn_id"]}
