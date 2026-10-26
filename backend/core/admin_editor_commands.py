@@ -4,8 +4,8 @@ import inspect,json
 from copy import deepcopy
 from typing import get_type_hints
 from fastapi import Depends,HTTPException,Request,Response
-from fastapi.routing import APIRoute
 from core import audit
+from core.declared_routes import declared_route,endpoint_parameters
 from core import recovery_admin_editors as recovery
 from core.editor_commands import AUDIT_RECEIPT_FIELDS,register_editor_command,version,identity
 _guard=ContextVar('admin_editor_source',default=None)
@@ -36,17 +36,24 @@ class GuardedDB:
     def __getitem__(self,key):return GuardedCollection(self.raw[key],key)
     def __getattr__(self,key):return self[key]
 
-def install(router,db,get_current_user):
+def _specs():
+    # (adapter, action, method, path, target parameter, editable fields). Every
+    # route is declared directly on the admin portal router that install() receives.
     specs=[]
     for action,method,suffix,fields in [('edit','PATCH','',recovery.FORM_FIELDS['admin_facility_editor']),('disable','POST','/disable',{'reason_category','reason_details'}),('reenable','POST','/reenable',set())]:
         specs.append(('admin_facility_editor' if action=='edit' else 'admin_facility_status_editor',action,method,'/admin/portal/facilities/{barn_id}'+suffix,'barn_id',fields))
     for action,fields in [('status',{'status'}),('assign',{'assignee_user_id'}),('notes',{'body'})]:specs.append(('admin_support_editor',action,'POST','/admin/portal/support/{ticket_ref}/'+action,'ticket_ref',fields))
     for action,fields in [('approve',{'barn_id'}),('reject',{'review_note'}),('request-info',{'review_note'}),('suspend',set()),('reactivate',set())]:specs.append(('admin_user_action_editor',action,'POST','/admin/portal/users/{user_id}/'+action,'user_id',fields))
+    return specs
+SPECS=_specs()
+
+def install(router,db,get_current_user):
     sources=set()
-    for adapter,action,method,path,target_param,fields in specs:
-        route=next(r for r in router.routes if isinstance(r,APIRoute) and r.path==path and method in r.methods)
+    for adapter,action,method,path,target_param,fields in SPECS:
+        # Fails closed: a missing or duplicated declaration raises at startup.
+        route=declared_route(router,path,method)
         # No hidden parameter dependency may be bypassed by this explicit binding.
-        if any(d.name not in {None,'user'} for d in route.dependant.dependencies):raise RuntimeError('Administration command requires an explicit dependency binding: '+path)
+        if any(name!='user' for name in endpoint_parameters(route).dependencies):raise RuntimeError('Administration command requires an explicit dependency binding: '+path)
         if adapter not in sources:
             def add_source(adapter):
                 async def source(subject_id:str,response:Response,review:bool=False,user=Depends(get_current_user)):

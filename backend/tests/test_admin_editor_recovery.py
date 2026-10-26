@@ -152,3 +152,11 @@ def test_admin_noop_has_exact_proof_even_if_final_receipt_is_lost(_require_mongo
             from core.helpers import _user_safe
             assert '_editor_command_proofs' not in _user_safe(await db.users.find_one({'id':'target'}))
     run_db(check)
+
+
+def test_install_fails_closed_when_a_declared_route_is_missing():
+    import re
+    from fastapi import APIRouter
+    from core.admin_editor_commands import SPECS,install
+    _,_,method,path,_,_=SPECS[0]
+    with pytest.raises(RuntimeError,match=re.escape(f'{method} {path}')):install(APIRouter(),None,lambda:None)

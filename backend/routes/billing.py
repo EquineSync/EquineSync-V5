@@ -2205,7 +2205,6 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     from core.finance_editor_commands import register as register_finance_editors
     register_finance_editors(router, db, get_current_user, "billing")
 
-    register_finance_editors(router, db, get_current_user, "trainer_grants")
     from routes.trainer_invoice_operations import build_router as trainer_invoice_router
     router.include_router(trainer_invoice_router(db=db, get_current_user=get_current_user, payment_guard=_enforce_payment_guard))
     from routes.trainer_legacy_binding import build_router as trainer_legacy_router

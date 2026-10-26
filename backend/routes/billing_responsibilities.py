@@ -111,7 +111,8 @@ class PayerChangeApplyIn(BaseModel):
 def build_router(*, db, get_current_user):
     router = APIRouter()
     from routes.trainer_billing_authority import build_router as trainer_binding_router
-    router.include_router(trainer_binding_router(db=db, get_current_user=get_current_user))
+    binding_router = trainer_binding_router(db=db, get_current_user=get_current_user)
+    router.include_router(binding_router)
 
     from core import billing_payer_changes as changes
     age_router = APIRouter(route_class=BillingAgeRoute)
@@ -265,5 +266,7 @@ def build_router(*, db, get_current_user):
 
     from core.finance_editor_commands import register as register_finance_editors
     register_finance_editors(router, db, get_current_user, "responsibility")
+    # The grant routes are declared by the binding router; the commands mount here.
+    register_finance_editors(router, db, get_current_user, "trainer_grants", declared_in=binding_router)
 
     return router

@@ -4,11 +4,18 @@ The existing FastAPI dependency graph and route body validation execute before
 this guard calls the original domain handler. No URL/method is accepted from a
 client and no alternate route bypasses endpoint dependencies. Claims contain
 only a fingerprint and safe result identifiers. An unknown effect is held.
+
+A router that declares a Quick Add route is built with
+``route_class=QuickAddRoute``. Both guards travel with the route object, so they
+hold whether FastAPI copies an included route into its parent (0.136 and
+earlier) or includes the router lazily (0.137+). ``install`` raises at startup
+unless every path in ``GUARDED_PATHS`` was declared through ``QuickAddRoute``.
 """
 from contextvars import ContextVar
 from functools import wraps
+import inspect
 import re
-from fastapi import Depends, HTTPException, Request, Response
+from fastapi import Depends, HTTPException, Response
 from fastapi.routing import APIRoute
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -24,6 +31,10 @@ DIRECT={
  '/training':'quick_add_training','/document-signatures/templates':'quick_add_document_template',
  '/document-signatures/requests':'quick_add_document_request',
 }
+FEATURE_RECORDS='/feature-modules/{module_key}/records'
+GUARDED_PATHS=frozenset(DIRECT)|{FEATURE_RECORDS}
+# Paths whose POST route this process declared through QuickAddRoute.
+DECLARED=set()
 
 # These handlers have exactly one official record insert and no subsequent
 # domain effects. The Mongo primary key atomically binds that record to its
@@ -48,75 +59,88 @@ async def recover_record(db,row):
 
 def adapter_for(path,module=None):
     if path in DIRECT:return DIRECT[path]
-    if path=='/feature-modules/{module_key}/records' and module in input_recovery.QUICK_MODULES:
+    if path==FEATURE_RECORDS and module in input_recovery.QUICK_MODULES:
         return 'quick_add_'+module.replace('-','_')
     return None
 
 
-def install(app, *, db, get_current_user, prefix=''):
-    installed=[]
-    for route in list(app.routes):
-        if not isinstance(route,APIRoute) or 'POST' not in route.methods:continue
-        path=route.path[len(prefix):] if route.path.startswith(prefix) else route.path
-        if path not in DIRECT and path!='/feature-modules/{module_key}/records':continue
-        if getattr(route,'quick_add_receipts',False):continue
-        original=route.dependant.call
-        def endpoint_guard(original,path):
-            @wraps(original)
-            async def execute(**kwargs):
-                request=CURRENT_REQUEST.get()
-                request_id=request.headers.get('X-Editor-Request-ID') if request else None
-                adapter=adapter_for(path,kwargs.get('module_key'))
-                if not request_id or not adapter:return await original(**kwargs)
-                if not re.fullmatch(r'[A-Za-z0-9_-]{6,128}',request_id):raise HTTPException(422,'Invalid action reference.')
-                user=kwargs.get('user')
-                if not isinstance(user,dict) or not user.get('id'):raise HTTPException(403,'Current author required.')
-                await input_recovery.authorize(db,user,{'adapter':adapter})
-                key=identity(user,adapter,'create',request_id)
-                fingerprint=version(await request.json())
-                prior=await db[COLLECTION].find_one(key)
-                if prior: request.scope['quick_add_claimed']=True
-                if prior:
-                    prior=await recover_record(db,prior)
-                    if prior['fingerprint']!=fingerprint:raise HTTPException(409,{'code':'quick_add_mismatch','message':'This reference belongs to different input.'})
-                    if prior['state']!='completed':raise HTTPException(409,{'code':'quick_add_pending','message':'Check the original action receipt before trying again.'})
-                    return JSONResponse(prior['result'])
-                row={**key,'fingerprint':fingerprint,'state':'pending'}
-                try:await db[COLLECTION].insert_one(dict(row))
-                except DuplicateKeyError:
-                    request.scope['quick_add_claimed']=True
-                    raise HTTPException(409,{'code':'quick_add_pending','message':'This action is already in progress. Check its receipt.'})
-                request.scope['quick_add_claimed']=True
-                request.scope['quick_add_key']=key
-                result=await original(**kwargs)
-                safe=validate_projection(default_projection(result))
-                written=await db[COLLECTION].update_one({'_id':key['_id'],'state':'pending'},{'$set':{'state':'completed','result':safe}})
-                if written.matched_count!=1:raise HTTPException(409,{'code':'quick_add_pending','message':'The outcome needs a verified receipt.'})
-                return result
-            return execute
-        route.dependant.call=endpoint_guard(original,path)
-        old_app=route.app
-        def request_guard(next_app):
-            async def run(scope,receive,send):
-                token=CURRENT_REQUEST.set(Request(scope,receive))
-                # Share the parsed body's bytes: FastAPI creates another Request
-                # instance, so the wrapper must buffer and replay the body once.
-                body=await CURRENT_REQUEST.get().body()
-                delivered=False
-                async def replay():
-                    nonlocal delivered
-                    if not delivered:delivered=True;return {'type':'http.request','body':body,'more_body':False}
-                    return await receive()
-                try:await next_app(scope,replay,send)
-                except (HTTPException,RequestValidationError) as error:
-                    if CURRENT_REQUEST.get().headers.get('X-Editor-Request-ID') and not scope.get('quick_add_claimed'):
-                        detail=error.detail if isinstance(error,HTTPException) else 'Review the required fields.'
-                        message=detail if isinstance(detail,str) else 'Review the current requirements.'
-                        raise HTTPException(error.status_code if isinstance(error,HTTPException) else 422,{'code':'quick_add_rejected','message':message}) from error
-                    raise
-                finally:CURRENT_REQUEST.reset(token)
-            return run
-        route.app=request_guard(old_app);route.quick_add_receipts=True;installed.append(path)
+def _endpoint_guard(original,path):
+    if not inspect.iscoroutinefunction(original):raise TypeError('Quick Add endpoint must be async: '+path)
+    @wraps(original)
+    async def execute(**kwargs):
+        request=CURRENT_REQUEST.get()
+        if request is None:raise RuntimeError('Quick Add endpoint ran outside its QuickAddRoute: '+path)
+        request_id=request.headers.get('X-Editor-Request-ID')
+        adapter=adapter_for(path,kwargs.get('module_key'))
+        if not request_id or not adapter:return await original(**kwargs)
+        db=getattr(request.app.state,'quick_add_db',None)
+        if db is None:raise RuntimeError('Quick Add receipts are not installed on this app.')
+        if not re.fullmatch(r'[A-Za-z0-9_-]{6,128}',request_id):raise HTTPException(422,'Invalid action reference.')
+        user=kwargs.get('user')
+        if not isinstance(user,dict) or not user.get('id'):raise HTTPException(403,'Current author required.')
+        await input_recovery.authorize(db,user,{'adapter':adapter})
+        key=identity(user,adapter,'create',request_id)
+        fingerprint=version(await request.json())
+        prior=await db[COLLECTION].find_one(key)
+        if prior: request.scope['quick_add_claimed']=True
+        if prior:
+            prior=await recover_record(db,prior)
+            if prior['fingerprint']!=fingerprint:raise HTTPException(409,{'code':'quick_add_mismatch','message':'This reference belongs to different input.'})
+            if prior['state']!='completed':raise HTTPException(409,{'code':'quick_add_pending','message':'Check the original action receipt before trying again.'})
+            return JSONResponse(prior['result'])
+        row={**key,'fingerprint':fingerprint,'state':'pending'}
+        try:await db[COLLECTION].insert_one(dict(row))
+        except DuplicateKeyError:
+            request.scope['quick_add_claimed']=True
+            raise HTTPException(409,{'code':'quick_add_pending','message':'This action is already in progress. Check its receipt.'})
+        request.scope['quick_add_claimed']=True
+        request.scope['quick_add_key']=key
+        result=await original(**kwargs)
+        safe=validate_projection(default_projection(result))
+        written=await db[COLLECTION].update_one({'_id':key['_id'],'state':'pending'},{'$set':{'state':'completed','result':safe}})
+        if written.matched_count!=1:raise HTTPException(409,{'code':'quick_add_pending','message':'The outcome needs a verified receipt.'})
+        return result
+    execute.quick_add_path=path
+    return execute
+
+
+class QuickAddRoute(APIRoute):
+    """Route class for a router that declares a Quick Add domain route.
+
+    The existing dependency graph and body validation run before the endpoint
+    guard, which wraps the declared endpoint. The request guard wraps this
+    route's handler. Other routes on the same router behave like APIRoute.
+    """
+    def __init__(self,path,endpoint,**kwargs):
+        # An included copy (FastAPI 0.136 and earlier) arrives already guarded.
+        if path in GUARDED_PATHS and 'POST' in {m.upper() for m in kwargs.get('methods') or ()} and not hasattr(endpoint,'quick_add_path'):
+            endpoint=_endpoint_guard(endpoint,path);DECLARED.add(path)
+        super().__init__(path,endpoint,**kwargs)
+
+    def get_route_handler(self):
+        handler=super().get_route_handler()
+        if not hasattr(self.endpoint,'quick_add_path'):return handler
+        async def run(request):
+            # FastAPI reads the body through this same Request, so the guard's
+            # request.json() reuses the cached bytes.
+            token=CURRENT_REQUEST.set(request)
+            try:return await handler(request)
+            except (HTTPException,RequestValidationError) as error:
+                if request.headers.get('X-Editor-Request-ID') and not request.scope.get('quick_add_claimed'):
+                    detail=error.detail if isinstance(error,HTTPException) else 'Review the required fields.'
+                    message=detail if isinstance(detail,str) else 'Review the current requirements.'
+                    raise HTTPException(error.status_code if isinstance(error,HTTPException) else 422,{'code':'quick_add_rejected','message':message}) from error
+                raise
+            finally:CURRENT_REQUEST.reset(token)
+        return run
+
+
+def install(app, *, db, get_current_user, prefix='', expected=GUARDED_PATHS):
+    # Fail closed: a Quick Add route declared without QuickAddRoute would run
+    # with no receipt guard, so startup stops instead.
+    missing=sorted(set(expected)-DECLARED)
+    if missing:raise RuntimeError('Quick Add routes not declared through QuickAddRoute: '+', '.join(missing))
+    app.state.quick_add_db=db
 
     async def receipt(adapter:str,request_id:str,response:Response,user=Depends(get_current_user)):
         allowed=set(DIRECT.values())|set(input_recovery.QUICK_MODULE_ADAPTERS)
@@ -127,4 +151,4 @@ def install(app, *, db, get_current_user, prefix=''):
         if not row:raise HTTPException(404,{'code':'quick_add_unknown','message':'No receipt is available. Keep this action held.'})
         return receipt_view(await recover_record(db,row))
     app.add_api_route(prefix+'/quick-add-receipts/{adapter}/{request_id}',receipt,methods=['GET'])
-    return installed
+    return sorted(expected)

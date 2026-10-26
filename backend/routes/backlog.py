@@ -1715,7 +1715,8 @@ async def seed_starter_backlog(db, new_id, actor_id: Optional[str] = None):
 
 
 def build_router(*, db, get_current_user, new_id) -> APIRouter:
-    router = APIRouter(tags=["feature-backlog"])
+    from core.quick_add_commands import QuickAddRoute  # receipts for its Quick Add create route(s)
+    router = APIRouter(tags=["feature-backlog"], route_class=QuickAddRoute)
 
     async def write_audit(
         *,
