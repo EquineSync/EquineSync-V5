@@ -6,6 +6,7 @@ import { normalizeStaffDirectory, staffNameById, staffOptions } from "../lib/sta
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import OperationalProofPanel from "../components/OperationalProofPanel";
 import QuickAddSheet from "../components/QuickAddSheet";
+import { useAuth } from "../context/AuthContext";
 
 const STATUSES = ["draft", "submitted", "reviewed"];
 const STATUS_TONE = { draft: "neutral", submitted: "warning", reviewed: "success" };
@@ -15,6 +16,8 @@ const today = () => new Date().toISOString().slice(0, 10);
 const labelFor = (value) => String(value || "").replace(/_/g, " ");
 
 export default function HandoffReports() {
+  const auth = useAuth();
+  const userId = auth?.user?.id;
   const [reports, setReports] = useState([]);
   const [tasks, setTasks] = useState([]);
   const [shifts, setShifts] = useState([]);
@@ -79,7 +82,7 @@ export default function HandoffReports() {
     setSavingId(record.id);
     const data = { status };
     if (status === "submitted") data.submitted_at = new Date().toISOString();
-    if (status === "reviewed") data.reviewed_at = new Date().toISOString();
+    // The server records who reviewed and when (FF-22-R005).
     try {
       await api.patch(`/feature-modules/handoff-reports/records/${record.id}`, { data });
       toast.success("Handoff report updated");
@@ -232,10 +235,15 @@ export default function HandoffReports() {
                       <Send className="w-3.5 h-3.5" /> Submit
                     </button>
                   )}
-                  {status !== "reviewed" && (
+                  {status !== "reviewed" && (userId && (record.data || {}).outgoing_staff_user_id === userId ? (
+                    <span className="text-[12px] text-equine-inkMuted" data-testid={`handoff-own-${record.id}`}>Someone else reviews your handoff</span>
+                  ) : (
                     <button type="button" onClick={() => updateStatus(record, "reviewed")} className="btn-primary text-[12px] py-2 px-4 inline-flex items-center gap-1">
                       <CheckCircle2 className="w-3.5 h-3.5" /> Review
                     </button>
+                  ))}
+                  {status === "reviewed" && (record.data || {}).reviewed_by_name && (
+                    <span className="text-[12px] text-equine-inkMuted">Reviewed by {(record.data || {}).reviewed_by_name}</span>
                   )}
                   <button type="button" onClick={() => archiveRecord(record)} className="ml-auto text-[12px] text-equine-clay hover:text-equine-ink">
                     Archive
