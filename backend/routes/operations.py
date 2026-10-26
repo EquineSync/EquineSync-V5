@@ -11,6 +11,8 @@ Note: invoice/billing routes were extracted to `routes/billing.py` in Phase 3F.
 """
 from __future__ import annotations
 
+import re
+
 from core import care_editor_commands
 
 from datetime import datetime, time, timedelta, timezone
@@ -1440,6 +1442,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # against other bookings, so every duration needs one.
         if not body.requested_time:
             raise HTTPException(422, "Start time is required for arena bookings")
+        try:
+            start = time.fromisoformat(body.requested_time) if re.fullmatch(r"\d{2}:\d{2}", body.requested_time) else None
+        except ValueError:
+            start = None
+        if start is None:
+            raise HTTPException(422, "Start time must be HH:MM")
+        hours = {"30_min": 0.5, "1_hour": 1, "half_day": 4, "full_day": 8}[body.rental_duration]
+        if start.hour * 60 + start.minute + hours * 60 >= 24 * 60:
+            raise HTTPException(422, "An arena booking must end the same day; choose an earlier start or a shorter booking")
 
     @router.get("/service-requests")
     async def list_sr(user=Depends(get_current_user)):

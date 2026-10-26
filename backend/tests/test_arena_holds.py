@@ -25,13 +25,25 @@ def proposed(start="09:00", end="10:00", **data):
     return {"arena_name": "Indoor", "date": "2026-11-01", "start_time": start, "end_time": end, **data}
 
 
-def test_unreadable_proposed_times_are_held_not_clear():
+@pytest.fixture
+def holds(monkeypatch):
+    monkeypatch.setenv("FACILITY_FEATURES", "arena_holds")
+
+
+def test_without_the_switch_classification_is_unchanged():
+    assert _classify_arena_conflicts(proposed(start="", end=""), [])["state"] == "clear"
+    assert _classify_arena_conflicts(proposed(), [block("b1", "", "")])["state"] == "clear"
+    rows = [block("b1", "09:00", "10:00", booking_mode="shared_arena")]
+    assert _classify_arena_conflicts(proposed(booking_mode="shared_arena"), rows)["state"] == "allowed_overlap"
+
+
+def test_unreadable_proposed_times_are_held_not_clear(holds):
     result = _classify_arena_conflicts(proposed(start="", end=""), [])
     assert result["state"] == "review_required" and result["reason"] == "times_unknown"
     assert _classify_arena_conflicts(proposed(start="10:00", end="09:00"), [])["reason"] == "times_unknown"
 
 
-def test_a_same_day_booking_with_unreadable_times_is_shown_and_held():
+def test_a_same_day_booking_with_unreadable_times_is_shown_and_held(holds):
     result = _classify_arena_conflicts(proposed(), [block("b1", "", "")])
     assert result["requires_review"] is True and result["reason"] == "times_unknown"
     assert result["overlaps"][0]["times_unknown"] is True
@@ -39,7 +51,7 @@ def test_a_same_day_booking_with_unreadable_times_is_shown_and_held():
     assert _classify_arena_conflicts(proposed(), [{"id": "b2", "data": {"arena_name": "Outdoor", "date": "2026-11-01"}}])["state"] == "clear"
 
 
-def test_shared_arena_without_any_capacity_is_held():
+def test_shared_arena_without_any_capacity_is_held(holds):
     rows = [block("b1", "09:00", "10:00", booking_mode="shared_arena")]
     result = _classify_arena_conflicts(proposed(booking_mode="shared_arena"), rows)
     assert result["state"] == "review_required" and result["reason"] == "capacity_not_configured"
@@ -51,7 +63,7 @@ def test_shared_arena_without_any_capacity_is_held():
     assert _classify_arena_conflicts(proposed(booking_mode="shared_arena"), [])["state"] == "clear"
 
 
-def test_an_override_reason_still_admits_a_held_booking():
+def test_an_override_reason_still_admits_a_held_booking(holds):
     result = _classify_arena_conflicts(proposed(start="", end="", conflict_override_reason="All-day clinic, arena closed"), [])
     assert result["state"] == "override_accepted"
 
@@ -77,6 +89,13 @@ def test_every_arena_request_names_a_start_time(client, seeded):
         r = client.post("/api/service-requests", headers=owner, json={**REQUEST, "rental_duration": duration, "requested_time": None})
         assert r.status_code == 422 and "Start time" in r.text
     assert client.post("/api/service-requests", headers=owner, json=REQUEST).status_code == 200
+    for bad in ("9am", "09:00:00", "25:00"):
+        assert client.post("/api/service-requests", headers=owner, json={**REQUEST, "requested_time": bad}).status_code == 422
+    # A booking may not run past midnight, where its end time would wrap.
+    late = client.post("/api/service-requests", headers=owner, json={**REQUEST, "rental_duration": "full_day", "requested_time": "16:00"})
+    assert late.status_code == 422 and "same day" in late.text
+    assert client.post("/api/service-requests", headers=owner,
+                       json={**REQUEST, "rental_duration": "30_min", "requested_time": "23:00"}).status_code == 200
 
 
 def test_a_decline_without_a_note_records_no_reason(client, seeded):
