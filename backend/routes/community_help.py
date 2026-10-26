@@ -280,6 +280,11 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
                                       "message": "A report on this task is already waiting for staff review"})
         doc = ch.build_report_doc(task=task, member=user, client_report_id=body.client_report_id,
                                   outcome=body.outcome, notes=body.notes, payload_actual=body.payload_actual)
+        holder = await ch.claim_report_slot(db, barn_id=barn_id, task_id=task_id, report_id=doc["id"])
+        if holder:
+            # Two members reporting at once: the first holds the slot.
+            raise HTTPException(409, {"code": "community_review_pending", "report_id": None if holder == "in_progress" else holder,
+                                      "message": "A report on this task is already waiting for staff review"})
         await db[ch.REPORTS_COLLECTION].insert_one(doc)
         await db.tasks.update_one(
             {"id": task_id, "barn_id": barn_id},
@@ -465,6 +470,19 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         reason = ((body.note if body else None) or "").strip()
         if not reason:
             raise HTTPException(422, "Say why the decision should be reviewed again")
+        task = await db.tasks.find_one({"id": report.get("task_id"), "barn_id": barn_id}, {"_id": 0, "status": 1})
+        if task and task.get("status") in ch.TERMINAL_TASK_STATUSES:
+            raise HTTPException(409, "This task is already closed, so the report cannot go back for review")
+        # FF-23-R003: an appeal re-enters review only if no other report is waiting on the task
+        # (including one filed before the task had a review slot).
+        other = await db[ch.REPORTS_COLLECTION].find_one(
+            {"barn_id": barn_id, "task_id": report.get("task_id"), "status": ch.REPORT_PENDING, "id": {"$ne": report_id}},
+            {"_id": 0, "id": 1})
+        holder = other["id"] if other else await ch.claim_report_slot(
+            db, barn_id=barn_id, task_id=report.get("task_id"), report_id=report_id)
+        if holder:
+            raise HTTPException(409, {"code": "community_review_pending", "report_id": None if holder == "in_progress" else holder,
+                                      "message": "Another report on this task is waiting for review; appeal after it is decided"})
         ts = ch.iso(ch.now_utc())
         appeal = {"reason": reason[:1000], "at": ts, "previous_reviewer_user_id": report.get("reviewed_by_user_id"),
                   "previous_decision": report.get("status"), "previous_note": report.get("review_note")}
@@ -578,6 +596,9 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         if barred:
             raise HTTPException(409, barred)
         note = ((body.note if body else None) or "").strip() or None
+        if not note:
+            # FF-23-R005: the member is told why their report was not approved.
+            raise HTTPException(422, "Say why the report is not approved; the member sees this note.")
         ts = ch.iso(ch.now_utc())
         update = {"status": ch.REPORT_REJECTED, "reviewed_at": ts, "reviewed_by_user_id": user["id"],
                   "reviewed_by_name": ch._name(user), "review_note": note, "updated_at": ts}
