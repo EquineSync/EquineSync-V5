@@ -104,7 +104,9 @@ jobs:
   backend-tests:
     name: Backend known-failure non-regression gate
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The full non-live suite takes 20-28 minutes; 30 cancelled slow runners
+    # before the gate could read the JUnit report.
+    timeout-minutes: 45
 
     env:
       MONGO_URL: mongodb://localhost:27017
