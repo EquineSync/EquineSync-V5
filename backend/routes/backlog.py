@@ -1181,7 +1181,9 @@ def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any
             key = str(horse_name).strip().lower()
             current = horse_locations.get(key)
             if row["status"] == "active" or current is None:
-                kept = {"planned_turnout": current["planned_turnout"]} if current and current.get("planned_turnout") else {}
+                kept = ({"planned_turnout": current["planned_turnout"]} if current and current.get("planned_turnout")
+                        else {"planned_turnout": {k: v for k, v in current.items() if k != "planned"}}
+                        if current and current.get("planned") and row["status"] == "active" else {})
                 horse_locations[key] = {**turnout, "planned": row["status"] != "active", **kept}
             else:
                 horse_locations[key] = {**current, "planned_turnout": turnout}
