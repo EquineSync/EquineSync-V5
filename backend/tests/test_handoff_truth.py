@@ -55,9 +55,25 @@ def test_an_author_cannot_review_their_own_handoff_and_the_reviewer_is_recorded(
     assert reviewed.status_code == 200, reviewed.text
     data = db.shift_handoff_reports.find_one({"id": rid})["data"]
     assert data["reviewed_by_user_id"] == "mgr2_ho" and data["reviewed_at"]
-    # A later edit keeps who reviewed it.
-    assert client.patch(f"{ROOT}/{rid}", headers=h("mgr1_ho"), json={"data": {"summary": "Night shift handoff (typo fixed)"}}).status_code == 200
+    # An edit that changes nothing reviewed keeps the review.
+    assert client.patch(f"{ROOT}/{rid}", headers=h("mgr1_ho"), json={"data": {"status": "reviewed"}}).status_code == 200
     assert db.shift_handoff_reports.find_one({"id": rid})["data"]["reviewed_by_user_id"] == "mgr2_ho"
+    # Changing what it says after review sends it back for review.
+    assert client.patch(f"{ROOT}/{rid}", headers=h("mgr1_ho"), json={"data": {"summary": "Different summary"}}).status_code == 200
+    data = db.shift_handoff_reports.find_one({"id": rid})["data"]
+    assert data["status"] == "submitted" and "reviewed_by_user_id" not in data and data["review_reset_by_user_id"] == "mgr1_ho"
+
+
+def test_the_author_cannot_review_by_renaming_the_outgoing_staff(client, db):
+    rid = client.post(ROOT, headers=h("mgr1_ho"), json=handoff()).json()["id"]
+    sneaky = client.patch(f"{ROOT}/{rid}", headers=h("mgr1_ho"),
+                          json={"data": {"status": "reviewed", "outgoing_staff_user_id": "groom_ho"}})
+    assert sneaky.status_code == 403
+    forged = client.patch(f"{ROOT}/{rid}", headers=h("mgr2_ho"),
+                          json={"data": {"status": "reviewed", "reviewed_by_name": "Someone Else", "reviewed_by_user_id": "x"}})
+    assert forged.status_code == 200
+    data = db.shift_handoff_reports.find_one({"id": rid})["data"]
+    assert data["reviewed_by_user_id"] == "mgr2_ho" and data["reviewed_by_name"] == "Mgr2_Ho"
 
 
 def test_replacing_links_leaves_exactly_the_new_set(client, db):

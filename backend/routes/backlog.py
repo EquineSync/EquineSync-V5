@@ -708,14 +708,15 @@ async def _check_handoff_change(db, user: Dict[str, Any], data: Dict[str, Any],
     out = dict(data)
     new_tasks = [t for t in out.get("linked_task_ids") or [] if t not in (previous.get("linked_task_ids") or [])]
     for task_id in new_tasks:
-        found = (await db.tasks.find_one({"id": task_id, "barn_id": barn_id}, {"_id": 0, "id": 1})
-                 or await db.staff_task_assignments.find_one({"id": task_id, "barn_id": barn_id}, {"_id": 0, "id": 1}))
+        live = {"archived_at": {"$exists": False}}
+        found = (await db.tasks.find_one({"id": task_id, "barn_id": barn_id, **live}, {"_id": 0, "id": 1})
+                 or await db.staff_task_assignments.find_one({"id": task_id, "barn_id": barn_id, **live}, {"_id": 0, "id": 1}))
         if not found:
             raise HTTPException(422, f"Linked task {task_id} is not a task in this barn")
     new_completions = [c for c in out.get("evidence_completion_ids") or []
                        if c not in (previous.get("evidence_completion_ids") or [])]
     for completion_id in new_completions:
-        completion = await db.task_completions.find_one({"id": completion_id}, {"_id": 0, "task_id": 1})
+        completion = await db.task_completions.find_one({"id": completion_id, "voided": {"$ne": True}}, {"_id": 0, "task_id": 1})
         task = completion and await db.tasks.find_one({"id": completion.get("task_id"), "barn_id": barn_id}, {"_id": 0, "id": 1})
         if not task:
             raise HTTPException(422, f"Evidence {completion_id} is not a completion recorded in this barn")
@@ -723,15 +724,30 @@ async def _check_handoff_change(db, user: Dict[str, Any], data: Dict[str, Any],
     for signoff_user_id in new_signoffs:
         if not await _staff_user_lookup(db, user, signoff_user_id):
             raise HTTPException(422, f"Sign-off {signoff_user_id} is not a current staff member of this barn")
-    becoming_reviewed = out.get("status") == "reviewed" and previous.get("status") != "reviewed"
-    if becoming_reviewed:
-        if user.get("id") and user.get("id") == out.get("outgoing_staff_user_id"):
+    review_keys = ("reviewed_by_user_id", "reviewed_by_name", "reviewed_at")
+    # Who reviewed is the server's record, never the client's.
+    for key in review_keys:
+        out.pop(key, None)
+    was_reviewed = previous.get("status") == "reviewed"
+    authors = {previous.get("outgoing_staff_user_id"), out.get("outgoing_staff_user_id")} - {None, ""}
+    if was_reviewed:
+        # A review vouches for the handoff as it was reviewed. Changing what
+        # it says (or who handed off) sends it back for review.
+        compared = [k for k in set(out) | set(previous) if k not in review_keys + ("status", "handoff_state")]
+        if any(out.get(k) != previous.get(k) for k in compared):
+            out["status"] = "submitted"
+            out["handoff_state"] = "submitted"
+            out["review_reset_at"] = _now_iso()
+            out["review_reset_by_user_id"] = user.get("id")
+            return out
+    if out.get("status") == "reviewed" and not was_reviewed:
+        if user.get("id") and user.get("id") in authors:
             raise HTTPException(403, "The person handing off cannot review their own handoff")
         out["reviewed_by_user_id"] = user.get("id")
         out["reviewed_by_name"] = user.get("full_name") or user.get("email") or user.get("id")
         out["reviewed_at"] = _now_iso()
-    elif previous.get("status") == "reviewed":
-        for key in ("reviewed_by_user_id", "reviewed_by_name", "reviewed_at"):
+    elif out.get("status") == "reviewed" and was_reviewed:
+        for key in review_keys:
             if key in previous:
                 out[key] = previous[key]
     return out
