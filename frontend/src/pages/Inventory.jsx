@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from "react";
-import { Plus, Trash2, AlertTriangle, Package } from "lucide-react";
+import { Plus, Archive, AlertTriangle, Package } from "lucide-react";
 import { toast } from "sonner";
 import { api, fmtQuantity } from "../lib/api";
 import { Card, PageHeader, StatusPill, Empty } from "../components/Primitives";
@@ -20,29 +20,83 @@ const ADD_FIELDS = [
   { key: "notes", label: "Notes", kind: "textarea", full: true, placeholder: "Storage notes." },
 ];
 
+const newRequestId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+
+// FF-24-R006: record what was counted, when and why; the previous figure is kept.
+function CountForm({ item, onSaved, onCancel }) {
+  const [form, setForm] = useState({ quantity: "", unknown: false, observed_at: "", reason: "" });
+  const [requestId] = useState(newRequestId);
+  const [error, setError] = useState("");
+  const submit = async (e) => {
+    e.preventDefault();
+    setError("");
+    let quantity = null;
+    if (!form.unknown) {
+      try { quantity = parseStockQuantityInput(form.quantity); } catch (err) { setError(err.message); return; }
+      if (quantity === null) { setError("Enter the counted quantity, or mark it unknown."); return; }
+    }
+    try {
+      const r = await api.post(`/inventory/${item.id}/count`, { request_id: requestId, count_version: item.count_version || 0,
+        quantity, reason: form.reason, observed_at: new Date(form.observed_at).toISOString() });
+      toast.success("Count recorded");
+      onSaved(r.data.item);
+    } catch (err) {
+      const detail = err?.response?.data?.detail;
+      const lost = !err?.response || err.response.status >= 500;
+      setError(lost ? "Not confirmed. Send the same count again to check; it will not be recorded twice."
+        : typeof detail === "string" ? detail : detail?.message || "The count was not recorded.");
+    }
+  };
+  return (
+    <form onSubmit={submit} aria-label={`Record count for ${item.name}`} className="mt-2 space-y-1 text-[12.5px]" data-testid={`inventory-count-form-${item.id}`}>
+      <label className="block">Counted quantity ({item.unit || "units"})
+        <input type="number" min="0" step="any" value={form.quantity} disabled={form.unknown} onChange={(e) => setForm((f) => ({ ...f, quantity: e.target.value }))} />
+      </label>
+      <label className="block"><input type="checkbox" checked={form.unknown} onChange={(e) => setForm((f) => ({ ...f, unknown: e.target.checked }))} /> Could not tell; record as unknown</label>
+      <label className="block">Counted at<input type="datetime-local" required value={form.observed_at} onChange={(e) => setForm((f) => ({ ...f, observed_at: e.target.value }))} /></label>
+      <label className="block">Why the number changed<input required maxLength={500} value={form.reason} onChange={(e) => setForm((f) => ({ ...f, reason: e.target.value }))} /></label>
+      {error && <p role="alert">{error}</p>}
+      <button type="submit" className="btn-primary">Save count</button> <button type="button" onClick={onCancel}>Cancel</button>
+    </form>
+  );
+}
+
 export default function Inventory() {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [addOpen, setAddOpen] = useState(false);
+  const [caps, setCaps] = useState({ counts: false, unavailable: {} });
+  const [counting, setCounting] = useState(null);
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError("");
     try {
       const r = await api.get("/inventory");
       setItems(r.data);
+    } catch (err) {
+      // A failed read is not an empty barn: never show "No inventory yet".
+      setItems([]);
+      setLoadError(err?.response?.data?.detail || "Inventory could not be loaded. Nothing has changed; try again.");
     } finally {
       setLoading(false);
     }
   }, []);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    api.get("/inventory/capabilities")
+      .then((r) => setCaps({ counts: Boolean(r?.data?.counts), unavailable: r?.data?.unavailable || {} }))
+      .catch(() => setCaps({ counts: false, unavailable: {} }));
+  }, []);
 
   const remove = async (id) => {
     try {
       await api.delete(`/inventory/${id}`);
-      toast.success("Removed");
+      toast.success("Archived. The item's record is kept.");
       load();
     } catch {
-      toast.error("Could not remove");
+      toast.error("Could not archive");
     }
   };
 
@@ -108,6 +162,15 @@ export default function Inventory() {
 
       {loading ? (
         <div className="text-equine-platinum/60 text-sm">Loading inventory…</div>
+      ) : loadError ? (
+        <Card hover={false}>
+          <div className="py-8 text-center" role="alert" data-testid="inventory-load-error">
+            <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
+            <div className="text-equine-ivory mb-2">Inventory unavailable</div>
+            <div className="text-[13px] text-equine-platinum/60 mb-3">{String(loadError)}</div>
+            <button type="button" onClick={load} className="btn-secondary">Try again</button>
+          </div>
+        </Card>
       ) : items.length === 0 ? (
         <Empty>
           <Package strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
@@ -137,7 +200,16 @@ export default function Inventory() {
                       <div className="text-[11.5px] text-equine-platinum/55 mt-0.5 truncate">
                         {it.vendor ? `${it.vendor} · ` : ""}
                         {it.reorder_at > 0 ? `Reorder at ${fmtQuantity(it.reorder_at, it.unit)}` : "No reorder threshold"}
+                        {(it.location || it.storage_location) ? ` · Stored: ${it.location || it.storage_location}` : ""}
                       </div>
+                      {it.quantity_observed_at && (
+                        <div className="text-[11px] text-equine-platinum/50" data-testid={`inventory-counted-${it.id}`}>
+                          Counted {new Date(it.quantity_observed_at).toLocaleString()}
+                        </div>
+                      )}
+                      {caps.counts && (counting === it.id
+                        ? <CountForm item={it} onCancel={() => setCounting(null)} onSaved={() => { setCounting(null); load(); }} />
+                        : <button type="button" className="text-[11.5px] underline" onClick={() => setCounting(it.id)} data-testid={`inventory-count-${it.id}`}>Record count</button>)}
                     </div>
                     <div className="text-right">
                       <div className="font-display text-xl text-equine-ivory leading-none">
@@ -159,10 +231,11 @@ export default function Inventory() {
                     <button
                       onClick={() => remove(it.id)}
                       data-testid={`inventory-remove-${it.id}`}
-                      aria-label="Remove item"
+                      aria-label="Archive item"
+                      title="Archive: the item leaves this list and its record is kept"
                       className="text-equine-platinum/50 hover:text-equine-clay p-1.5 rounded-md hover:bg-white/[0.04] tap-44"
                     >
-                      <Trash2 className="w-4 h-4" />
+                      <Archive className="w-4 h-4" />
                     </button>
                   </div>
                 ))}
@@ -170,6 +243,13 @@ export default function Inventory() {
             </Card>
           ))}
         </div>
+      )}
+
+      {Object.keys(caps.unavailable).length > 0 && (
+        <section aria-label="Not available yet" className="mt-6 text-[12.5px] text-equine-platinum/60" data-testid="inventory-unavailable">
+          <div className="label-eyebrow mb-1">Not available yet</div>
+          <ul className="list-disc ml-5">{Object.entries(caps.unavailable).map(([k, v]) => <li key={k}>{v}</li>)}</ul>
+        </section>
       )}
 
       <QuickAddSheet

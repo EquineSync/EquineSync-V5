@@ -466,7 +466,7 @@ def _build_feed_template(row: Dict[str, str], ctx: ImportContext) -> RowResult:
 
 async def _inventory_context(db, user, rows, settings) -> ImportContext:
     ctx = ImportContext(user=user, barn_id=resolve_barn_id(user), settings=settings)
-    existing = await _rows(db.inventory.find(barn_filter(user), {"_id": 0, "category": 1, "name": 1}))
+    existing = await _rows(db.inventory.find(barn_filter(user, {"archived_at": {"$exists": False}}), {"_id": 0, "category": 1, "name": 1}))
     ctx.existing = {_key(i.get("category") or "", i.get("name") or "") for i in existing}
     return ctx
 
