@@ -187,7 +187,8 @@ export default function BarnLocations() {
           <div className="grid grid-cols-1 xl:grid-cols-5 gap-6">
             <Card hover={false} className="xl:col-span-2" data-testid="barn-location-horse-list">
               <div className="label-eyebrow mb-2">Horse locations</div>
-              <h2 className="font-display text-3xl text-equine-ink mb-5">Current list</h2>
+              <h2 className="font-display text-3xl text-equine-ink mb-1">Assigned and planned</h2>
+              <p className="text-[12.5px] text-equine-inkMuted mb-5">Stall assignments and turnout plans as recorded. A planned turnout is a plan, not where the horse is now.</p>
               <div className="space-y-3">
                 {(board.horse_locations || []).map((row) => (
                   <div key={`${row.horse_name}-${row.location_type}`} className="rounded-xl border border-equine-hairline bg-equine-soft/55 p-4">
@@ -203,7 +204,14 @@ export default function BarnLocations() {
                       <StatusPill tone={toneFor[row.status] || "info"}>{labelFor(row.status)}</StatusPill>
                     </div>
                     {row.location_type === "pasture" && (
-                      <div className="text-[12px] text-equine-inkSoft mt-2">{row.start_time || "—"} to {row.end_time || "—"}</div>
+                      <div className="text-[12px] text-equine-inkSoft mt-2">
+                        {row.planned ? "Planned: " : ""}{row.start_time || "—"} to {row.end_time || "—"}
+                      </div>
+                    )}
+                    {row.planned_turnout && (
+                      <div className="text-[12px] text-equine-inkSoft mt-2" data-testid={`barn-location-planned-${row.horse_name}`}>
+                        Planned turnout: {row.planned_turnout.pasture || "Pasture"} · {row.planned_turnout.start_time || "—"} to {row.planned_turnout.end_time || "—"} ({labelFor(row.planned_turnout.status)})
+                      </div>
                     )}
                   </div>
                 ))}

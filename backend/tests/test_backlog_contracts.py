@@ -163,3 +163,14 @@ def test_location_board_payload_combines_stalls_and_pastures():
     assert payload["stats"]["horses_located"] == 3
     assert payload["horse_locations"][0]["horse_name"] == "Juniper"
     assert any(row["location_type"] == "pasture" for row in payload["horse_locations"])
+
+
+def test_a_planned_turnout_does_not_replace_the_stall_assignment():
+    payload = _location_board_payload(
+        share={"enabled": True, "title": "Board"},
+        stalls=[{"id": "stall-1", "data": {"horse_name": "Valentino", "stall_id": "A-01", "status": "occupied"}}],
+        pastures=[{"id": "p-1", "data": {"pasture": "North", "horse_names": "Valentino, Mercury", "status": "planned"}}],
+    )
+    rows = {row["horse_name"]: row for row in payload["horse_locations"]}
+    assert rows["Valentino"]["location_type"] == "stall" and rows["Valentino"]["planned_turnout"]["pasture"] == "North"
+    assert rows["Mercury"]["location_type"] == "pasture" and rows["Mercury"]["planned"] is True
