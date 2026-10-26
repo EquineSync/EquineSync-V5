@@ -17,7 +17,6 @@ import inspect
 import re
 from fastapi import Depends, HTTPException, Response
 from fastapi.routing import APIRoute
-from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pymongo.errors import DuplicateKeyError
 from core.editor_commands import version, identity, receipt_view, default_projection, validate_projection
@@ -122,15 +121,10 @@ class QuickAddRoute(APIRoute):
         if not hasattr(self.endpoint,'quick_add_path'):return handler
         async def run(request):
             # FastAPI reads the body through this same Request, so the guard's
-            # request.json() reuses the cached bytes.
+            # request.json() reuses the cached bytes. Errors pass through
+            # unchanged: rejections keep FastAPI's standard responses.
             token=CURRENT_REQUEST.set(request)
             try:return await handler(request)
-            except (HTTPException,RequestValidationError) as error:
-                if request.headers.get('X-Editor-Request-ID') and not request.scope.get('quick_add_claimed'):
-                    detail=error.detail if isinstance(error,HTTPException) else 'Review the required fields.'
-                    message=detail if isinstance(detail,str) else 'Review the current requirements.'
-                    raise HTTPException(error.status_code if isinstance(error,HTTPException) else 422,{'code':'quick_add_rejected','message':message}) from error
-                raise
             finally:CURRENT_REQUEST.reset(token)
         return run
 

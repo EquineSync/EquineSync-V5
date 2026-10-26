@@ -24,11 +24,11 @@ def test_original_dependencies_and_validation_precede_claim_no_replay(_require_m
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://test') as c:
             headers={'X-Editor-Request-ID':'quick-reference'}
             r=await c.post('/owners',json={'full_name':'Private Name'},headers=headers)
-            assert r.status_code==403 and r.json()['detail']=={'code':'quick_add_rejected','message':'inactive'}
+            assert r.status_code==403 and r.json()['detail']=='inactive'
             assert await db[COLLECTION].count_documents({})==0
             allowed[0]=True
             r=await c.post('/owners',json={},headers=headers)
-            assert r.status_code==422 and r.json()['detail']['code']=='quick_add_rejected'
+            assert r.status_code==422 and r.json()['detail'][0]['loc']==['body','full_name']
             assert await db[COLLECTION].count_documents({})==0
             r=await c.post('/owners',json={'full_name':'Private Name'},headers=headers)
             assert r.status_code==200,r.text
@@ -93,21 +93,25 @@ def test_install_fails_closed_when_an_expected_route_is_not_guarded(monkeypatch)
     with pytest.raises(RuntimeError,match='/horses'):install(FastAPI(),db=None,get_current_user=lambda:None)
 
 
-def test_wrapped_routes_equal_the_registry(app):
-    # The assembled app has declared every Quick Add path through QuickAddRoute,
-    # and only those. The expected set comes from the registry, not app.routes.
+def test_wrapped_routes_equal_the_registry(app_client,monkeypatch):
+    # The expected set comes from the registry, never from app.routes. Each
+    # registry path is posted to the served app, and a recorder in place of
+    # CURRENT_REQUEST shows which served routes ran the Quick Add guard.
+    from core import input_recovery
     assert quick_add.GUARDED_PATHS==set(quick_add.DIRECT)|{quick_add.FEATURE_RECORDS}
     assert quick_add.DECLARED==quick_add.GUARDED_PATHS
-
-
-def test_every_registry_path_is_served_with_its_guard(app_client):
-    # Behavioural proof on the served app: an unauthenticated editor submission
-    # is rejected by the request guard, which only a guarded route carries.
-    from core import input_recovery
+    class Recorder:
+        paths=set()
+        def set(self,request):self.paths.add(request.url.path)
+        def reset(self,token):pass
+        def get(self):return None
+    recorder=Recorder();monkeypatch.setattr(quick_add,'CURRENT_REQUEST',recorder)
     module=sorted(input_recovery.QUICK_MODULES)[0]
-    for path in sorted(quick_add.GUARDED_PATHS):
-        r=app_client.post('/api'+path.replace('{module_key}',module),json={},headers={'X-Editor-Request-ID':'served-guard-proof'})
-        assert r.status_code in (401,403) and r.json()['detail']['code']=='quick_add_rejected',(path,r.status_code,r.text)
+    expected={'/api'+path.replace('{module_key}',module) for path in quick_add.GUARDED_PATHS}
+    for path in sorted(expected):
+        r=app_client.post(path,json={},headers={'X-Editor-Request-ID':'served-guard-proof'})
+        assert r.status_code in (401,403),(path,r.status_code,r.text)
+    assert recorder.paths==expected
 
 
 def test_guarded_endpoint_refuses_to_run_outside_its_route():
