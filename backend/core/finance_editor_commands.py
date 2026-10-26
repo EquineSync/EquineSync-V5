@@ -165,7 +165,7 @@ def _register_action(router, db, get_current_user, adapter, action, route):
     if unsupported: raise ValueError(f'Unsupported injected finance dependencies: {unsupported}')
     path_names = [p.name for p in route.dependant.path_params]
     body_params = route.dependant.body_params
-    body_type = body_params[0].type_ if body_params else dict
+    body_type = body_params[0].field_info.annotation if body_params else dict
     model = create_model('Finance_' + adapter + '_' + action, __config__=ConfigDict(extra='forbid'),
                          target_id=(Optional[str], Field(default=None, max_length=128)), payload=(body_type, ...))
     async def authorize(database, user, context):
