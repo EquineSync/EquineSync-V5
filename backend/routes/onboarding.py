@@ -204,7 +204,8 @@ def _parse_csv(text: str) -> List[Dict[str, str]]:
 
 def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
                   list_collection, clean, new_id) -> APIRouter:
-    router = APIRouter(tags=["onboarding"])
+    from core.quick_add_commands import QuickAddRoute  # receipts for its Quick Add create route(s)
+    router = APIRouter(tags=["onboarding"], route_class=QuickAddRoute)
 
     # ---------- Wizard state ----------
 

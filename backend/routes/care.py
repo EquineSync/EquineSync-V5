@@ -164,7 +164,8 @@ class FeedTaskIn(BaseModel):
 
 
 def build_router(*, db, get_current_user, list_collection, clean, new_id) -> APIRouter:
-    router = APIRouter(tags=["care"])
+    from core.quick_add_commands import QuickAddRoute  # receipts for its Quick Add create route(s)
+    router = APIRouter(tags=["care"], route_class=QuickAddRoute)
 
     _DOSAGE_RE = MEDICATION_DOSAGE_RE  # shared with the CSV import (core/onboarding_import_kinds.py)
     _MED_LOG_STATUSES = {"scheduled", "given", "completed", "missed", "skipped", "voided"}

@@ -261,7 +261,8 @@ def _required_signer_ids(
 
 def build_router(*, get_current_user, db=None) -> APIRouter:
     database = db if db is not None else default_db
-    router = APIRouter(tags=["document-signatures"])
+    from core.quick_add_commands import QuickAddRoute  # receipts for its Quick Add create route(s)
+    router = APIRouter(tags=["document-signatures"], route_class=QuickAddRoute)
 
     async def _enforce_document_guard(
         *,

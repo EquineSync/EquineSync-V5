@@ -326,7 +326,8 @@ class IncidentEvidenceIn(BaseModel):
 
 
 def build_router(*, db, get_current_user, list_collection, clean, new_id) -> APIRouter:
-    router = APIRouter(tags=["operations"])
+    from core.quick_add_commands import QuickAddRoute  # receipts for its Quick Add create route(s)
+    router = APIRouter(tags=["operations"], route_class=QuickAddRoute)
 
     async def _trainer_ids_for(user: Dict[str, Any]) -> List[str]:
         """A trainer acts on their own sessions and on those of a trainer who
