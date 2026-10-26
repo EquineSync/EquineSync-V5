@@ -163,3 +163,25 @@ def test_location_board_payload_combines_stalls_and_pastures():
     assert payload["stats"]["horses_located"] == 3
     assert payload["horse_locations"][0]["horse_name"] == "Juniper"
     assert any(row["location_type"] == "pasture" for row in payload["horse_locations"])
+
+
+def test_a_planned_turnout_does_not_replace_the_stall_assignment():
+    payload = _location_board_payload(
+        share={"enabled": True, "title": "Board"},
+        stalls=[{"id": "stall-1", "data": {"horse_name": "Valentino", "stall_id": "A-01", "status": "occupied"}}],
+        pastures=[{"id": "p-1", "data": {"pasture": "North", "horse_names": "Valentino, Mercury", "status": "planned"}}],
+    )
+    rows = {row["horse_name"]: row for row in payload["horse_locations"]}
+    assert rows["Valentino"]["location_type"] == "stall" and rows["Valentino"]["planned_turnout"]["pasture"] == "North"
+    assert rows["Mercury"]["location_type"] == "pasture" and rows["Mercury"]["planned"] is True
+
+
+
+def test_an_active_turnout_keeps_an_earlier_plan_for_a_horse_with_no_stall():
+    payload = _location_board_payload(
+        share={"enabled": True, "title": "Board"}, stalls=[],
+        pastures=[{"id": "p-1", "data": {"pasture": "South", "horse_names": "Mercury", "status": "planned", "start_time": "13:00"}},
+                  {"id": "p-2", "data": {"pasture": "North", "horse_names": "Mercury", "status": "active", "start_time": "08:00"}}],
+    )
+    row = payload["horse_locations"][0]
+    assert row["pasture"] == "North" and row["planned"] is False and row["planned_turnout"]["pasture"] == "South"

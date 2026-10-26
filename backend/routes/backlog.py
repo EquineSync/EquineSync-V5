@@ -12,7 +12,7 @@ import json
 from html import escape
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
@@ -1114,11 +1114,20 @@ def _share_payload(share: Dict[str, Any], *, owner_view: bool) -> Dict[str, Any]
     }
 
 
-def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any]], pastures: List[Dict[str, Any]], owner_view: bool = False) -> Dict[str, Any]:
+def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any]], pastures: List[Dict[str, Any]], owner_view: bool = False,
+                            visible_horse_names: Optional[Set[str]] = None) -> Dict[str, Any]:
+    """visible_horse_names: for an owner view, the normalized names of the
+    reader's own horses (FD-2026-09-09-24: owners see what they are granted,
+    not the whole barn). None leaves every horse visible (staff)."""
+    def visible(name: Any) -> bool:
+        return visible_horse_names is None or str(name or "").strip().lower() in visible_horse_names
+
     stall_rows = []
     horse_locations: Dict[str, Dict[str, Any]] = {}
     for record in stalls:
         data = record.get("data") or {}
+        if not visible(data.get("horse_name")):
+            continue
         row = {
             "id": record.get("id"),
             "horse_name": data.get("horse_name") or "",
@@ -1133,12 +1142,14 @@ def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any
             row["notes"] = data.get("notes") or ""
         stall_rows.append(row)
         if row["horse_name"]:
-            horse_locations[row["horse_name"]] = row
+            horse_locations[str(row["horse_name"]).strip().lower()] = row
 
     pasture_rows = []
     for record in pastures:
         data = record.get("data") or {}
-        horses = _split_horse_names(data.get("horse_names"))
+        horses = [name for name in _split_horse_names(data.get("horse_names")) if visible(name)]
+        if visible_horse_names is not None and not horses:
+            continue
         row = {
             "id": record.get("id"),
             "location_type": "pasture",
@@ -1153,16 +1164,29 @@ def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any
             row["weather_rule"] = data.get("weather_rule") or ""
         pasture_rows.append(row)
         for horse_name in horses:
-            if row["status"] in ("active", "planned", "weather_hold"):
-                horse_locations[horse_name] = {
-                    "horse_name": horse_name,
-                    "location_type": "pasture",
-                    "pasture": row["pasture"],
-                    "group_name": row["group_name"],
-                    "start_time": row["start_time"],
-                    "end_time": row["end_time"],
-                    "status": row["status"],
-                }
+            if row["status"] not in ("active", "planned", "weather_hold"):
+                continue
+            turnout = {
+                "horse_name": horse_name,
+                "location_type": "pasture",
+                "pasture": row["pasture"],
+                "group_name": row["group_name"],
+                "start_time": row["start_time"],
+                "end_time": row["end_time"],
+                "status": row["status"],
+            }
+            # FF-18-R003: only a turnout marked active says where the horse is
+            # now. A planned or weather-held one is a plan, shown beside the
+            # stall assignment rather than replacing it.
+            key = str(horse_name).strip().lower()
+            current = horse_locations.get(key)
+            if row["status"] == "active" or current is None:
+                kept = ({"planned_turnout": current["planned_turnout"]} if current and current.get("planned_turnout")
+                        else {"planned_turnout": {k: v for k, v in current.items() if k != "planned"}}
+                        if current and current.get("planned") and row["status"] == "active" else {})
+                horse_locations[key] = {**turnout, "planned": row["status"] != "active", **kept}
+            else:
+                horse_locations[key] = {**current, "planned_turnout": turnout}
 
     return {
         "share": _share_payload(share, owner_view=owner_view),
@@ -1967,7 +1991,22 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         stalls = await db.stall_assignments.find(q, {"_id": 0}).sort("data.stall_id", 1).to_list(500)
         pastures = await db.pasture_schedules.find(q, {"_id": 0}).sort("data.start_time", 1).to_list(500)
         owner_view = role in ("horse_owner", "parent")
-        return _location_board_payload(share=share, stalls=stalls, pastures=pastures, owner_view=owner_view)
+        visible_names = None
+        if owner_view:
+            # FD-2026-09-09-24: an owner or guardian sees their own horses on
+            # the board, not every horse in the barn. The board records name
+            # horses by name, so the reader's horses are matched by name.
+            own_ids = await _owned_horse_ids_for_user(db, user, barn_id)
+            # Same rule as the owner portal: horses linked to the reader as owner,
+            # guardian, rider or lessee. A guardian known only through a
+            # guardian-student link is not resolved here (nor in the portal).
+            own = await db.horses.find({"barn_id": barn_id, "id": {"$in": own_ids}, "archived_at": {"$exists": False}},
+                                       {"_id": 0, "name": 1, "barn_name": 1}).to_list(500) if own_ids else []
+            # Staff often type the barn nickname on stall and turnout records.
+            # Two horses sharing a name share board rows until records carry ids.
+            visible_names = {str(value).strip().lower() for h in own for value in (h.get("name"), h.get("barn_name")) if value}
+        return _location_board_payload(share=share, stalls=stalls, pastures=pastures, owner_view=owner_view,
+                                       visible_horse_names=visible_names)
 
     @router.post("/arena-schedule-share")
     async def update_arena_schedule_share(body: ArenaScheduleShareIn, user=Depends(get_current_user)):
