@@ -1537,8 +1537,10 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                     _normalized_text(item.get("category")),
                     _normalized_text(item.get("storage_location") or item.get("due_date")),
                 ])
+                # An archived inventory item no longer blocks saving it again (FF-24-R006).
+                live = {"archived_at": {"$exists": False}} if target_collection == "inventory" else {}
                 duplicate = await db[target_collection].find_one(
-                    {"barn_id": barn_id, "ai_duplicate_key": duplicate_key, "deleted_at": None},
+                    {"barn_id": barn_id, "ai_duplicate_key": duplicate_key, "deleted_at": None, **live},
                     {"_id": 0, "id": 1, "name": 1, "title": 1}, session=session,
                 )
                 if duplicate:
@@ -1641,6 +1643,18 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
     combined.include_router(build_invoice_drafts_router(db=db, get_current_user=get_current_user,
         create_job=_create_draft_job, create_invoice=create_invoice,
         provider_configured=extractor.configured() if callable(getattr(extractor, "configured", None)) else not isinstance(extractor, OpenAIDraftExtractor)))
+    from routes.ai_lanes import build_router as build_lanes_router
+
+    async def _lane_usage(lane_user):
+        if (lane_user or {}).get("role") not in AI_DRAFT_ALLOWED_ROLES:
+            return None
+        usage = await _load_ai_usage(db, barn_id=resolve_barn_id(lane_user), date_key=_today_key())
+        return _usage_projection(usage, _ai_budget_config())
+
+    combined.include_router(build_lanes_router(db=db, get_current_user=get_current_user,
+        provider_configured=extractor.configured() if callable(getattr(extractor, "configured", None)) else not isinstance(extractor, OpenAIDraftExtractor),
+        # Instance metadata only: never a provider attribute lookup.
+        model=vars(extractor).get("model") if hasattr(extractor, "__dict__") else None, load_usage=_lane_usage))
     from routes.ai_care_checklists import build_router as build_care_router
     combined.include_router(build_care_router(db=db, get_current_user=get_current_user, create_job=_create_draft_job,
         configured=extractor.configured() if callable(getattr(extractor, "configured", None)) else not isinstance(extractor, OpenAIDraftExtractor)))

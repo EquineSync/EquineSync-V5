@@ -20,6 +20,8 @@ ENV_VAR = "AI_FEATURES"
 BILLING_RECOVERY = "billing_recovery"
 # FF-38-R003/R005/R006: candidate provenance, clarification and stock truth.
 REVIEW_PROVENANCE = "review_provenance"
+# FF-38-R001: GET /ai/lanes and the registry-driven AI page.
+LANE_REGISTRY = "lane_registry"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

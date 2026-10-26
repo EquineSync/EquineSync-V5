@@ -1344,6 +1344,8 @@ class Coordinator:
                 "barn_id": w["barn_id"],
                 "ai_duplicate_key": duplicate_key,
                 "deleted_at": None,
+                # An archived inventory item no longer blocks saving it again (FF-24-R006).
+                **({"archived_at": {"$exists": False}} if target == "inventory" else {}),
             },
             {"_id": 0, "id": 1},
             session=session,

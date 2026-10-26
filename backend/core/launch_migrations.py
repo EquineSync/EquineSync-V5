@@ -203,11 +203,10 @@ def inventory_from_legacy_item(row: Dict[str, Any], now: datetime) -> Dict[str, 
     if data.get("status"):
         notes.append(f"Legacy status: {data['status']}")
 
-    def _num(value: Any, default: float = 0.0) -> float:
-        try:
-            return float(value)
-        except (TypeError, ValueError):
-            return default
+    def _num(value: Any) -> Optional[float]:
+        # FF-24-R001: a missing or unreadable legacy count is unknown, never zero.
+        from core.inventory_stock import confirmed_quantity
+        return confirmed_quantity(value)
 
     return {
         "id": new_id(),
@@ -218,7 +217,7 @@ def inventory_from_legacy_item(row: Dict[str, Any], now: datetime) -> Dict[str, 
         "quantity": _num(data.get("quantity")),
         "reorder_at": _num(data.get("reorder_at")),
         "vendor": data.get("vendor") or None,
-        "cost_per_unit": 0,
+        "cost_per_unit": None,  # the legacy module never recorded a cost
         "notes": "\n".join(notes) or None,
         "legacy_source": "supply_inventory_items",
         "legacy_record_id": row.get("id"),
