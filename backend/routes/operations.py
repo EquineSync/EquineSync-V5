@@ -1436,8 +1436,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(422, "Arena bookings must use 30 minutes, 1 hour, half day, or full day")
         if not body.requested_date:
             raise HTTPException(422, "Requested date is required for arena bookings")
-        if body.rental_duration in {"30_min", "1_hour"} and not body.requested_time:
-            raise HTTPException(422, "Start time is required for 30 minute and 1 hour arena bookings")
+        # FF-19-R004: a booking without a start time could never be checked
+        # against other bookings, so every duration needs one.
+        if not body.requested_time:
+            raise HTTPException(422, "Start time is required for arena bookings")
 
     @router.get("/service-requests")
     async def list_sr(user=Depends(get_current_user)):
@@ -1582,7 +1584,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             resource_type="service_request", resource_id=sr_id,
             metadata={"type": existing.get("type")},
         )
-        return await db.service_requests.find_one(scope, {"_id": 0})
+        approved = await db.service_requests.find_one(scope, {"_id": 0})
+        from core.arena_request_notices import notify_decision
+        await notify_decision(db, approved or existing, "approved")
+        return approved
 
     @router.post(
         "/service-requests/{sr_id}/decline",
@@ -1597,7 +1602,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(404, "Service request not found")
         if existing.get("status") != "pending":
             raise HTTPException(409, f"Request is already {existing.get('status')}")
-        reason = (body.reason if body else None) or "Request declined."
+        # A decline without a note says so; no reason is invented for it.
+        reason = ((body.reason if body else None) or "").strip() or None
         from core.service_editor_commands import active_command
         command=active_command.get()
         changed = await db.service_requests.update_one(
@@ -1606,16 +1612,19 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 **({"recovery_decision":command} if command else {}),"status": "declined",
                 "declined_at": _iso(_now_utc()),
                 "declined_by_user_id": user["id"],
-                "decline_reason": reason[:500],
+                "decline_reason": reason[:500] if reason else None,
             }},
         )
         if not changed.matched_count:raise HTTPException(409,"The request changed before decline")
         await audit.record(
             action="service_request.declined", user=user, request=request,
             resource_type="service_request", resource_id=sr_id,
-            metadata={"reason_provided": bool(body and body.reason)},
+            metadata={"reason_provided": bool(reason)},
         )
-        return await db.service_requests.find_one(scope, {"_id": 0})
+        declined = await db.service_requests.find_one(scope, {"_id": 0})
+        from core.arena_request_notices import notify_decision
+        await notify_decision(db, declined or {}, "declined")
+        return declined
 
     # ---------------- Incidents ----------------
 

@@ -300,7 +300,8 @@ function OwnerPortalWorkspace() {
                     type="time"
                     value={form.requested_time}
                     onChange={(e) => setForm({ ...form, requested_time: e.target.value })}
-                    disabled={["half_day", "full_day"].includes(form.rental_duration)}
+                    required={form.type === "arena_use"}
+                    aria-label="Start time"
                     className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 disabled:opacity-50"
                     data-testid="arena-request-time"
                   />
