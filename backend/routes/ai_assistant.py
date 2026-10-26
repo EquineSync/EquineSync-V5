@@ -1537,8 +1537,10 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                     _normalized_text(item.get("category")),
                     _normalized_text(item.get("storage_location") or item.get("due_date")),
                 ])
+                # An archived inventory item no longer blocks saving it again (FF-24-R006).
+                live = {"archived_at": {"$exists": False}} if target_collection == "inventory" else {}
                 duplicate = await db[target_collection].find_one(
-                    {"barn_id": barn_id, "ai_duplicate_key": duplicate_key, "deleted_at": None},
+                    {"barn_id": barn_id, "ai_duplicate_key": duplicate_key, "deleted_at": None, **live},
                     {"_id": 0, "id": 1, "name": 1, "title": 1}, session=session,
                 )
                 if duplicate:

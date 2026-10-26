@@ -63,7 +63,7 @@ const QUICK_MODULES = [
       { key: "condition", label: "Condition", kind: "select", opts: ["excellent", "good", "repair", "retired"] },
       { key: "location", label: "Location", placeholder: "Tack room A" },
     ],
-    display: (data) => `${data.name || "Equipment"} · ${data.condition || "good"} · ${data.location || "Unassigned"}`,
+    display: (data) => `${data.name || "Equipment"} · ${data.condition || "condition not recorded"} · ${data.location || "Unassigned"}`,
   },
 ];
 

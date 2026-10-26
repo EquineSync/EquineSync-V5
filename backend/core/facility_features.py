@@ -13,6 +13,7 @@ from typing import Mapping, Optional
 
 ENV_VAR = "FACILITY_FEATURES"
 MAINTENANCE = "maintenance"
+INVENTORY_COUNTS = "inventory_counts"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

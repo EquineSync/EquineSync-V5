@@ -20,6 +20,13 @@ const CONDITION_TONE = {
   retired: "critical",
 };
 
+const EQUIPMENT_UNAVAILABLE = [
+  "Tack setups (the pieces a horse goes in for an activity) are not available yet.",
+  "Loans, check-out and returns with a custodian are not available yet. \"Assigned to\" is a note, not custody.",
+  "Sharing a setup with a rider or guardian is not available yet.",
+  "AI comparison of equipment photos is not available yet.",
+];
+
 const ADD_FIELDS = [
   { key: "name", label: "Item", required: true, placeholder: "Saddle or equipment name", full: true },
   { key: "category", label: "Category", kind: "select", opts: CATEGORIES.filter((c) => c !== "all") },
@@ -74,10 +81,12 @@ export default function Equipment() {
     }).sort((a, b) => String((a.data || {}).name || "").localeCompare(String((b.data || {}).name || "")));
   }, [records, category, query]);
 
+  // FF-25-R002: an item with no recorded condition is not "good".
   const stats = useMemo(() => Object.fromEntries(CONDITIONS.map((condition) => [
     condition,
-    records.filter((record) => ((record.data || {}).condition || "good") === condition).length,
+    records.filter((record) => (record.data || {}).condition === condition).length,
   ])), [records]);
+  const unrecorded = records.filter((record) => !CONDITIONS.includes((record.data || {}).condition)).length;
 
   const setCondition = async (record, condition) => {
     try {
@@ -131,6 +140,11 @@ export default function Equipment() {
           </Card>
         ))}
       </div>
+      {unrecorded > 0 && (
+        <p className="-mt-3 mb-6 text-[12.5px] text-equine-inkMuted" data-testid="equipment-condition-unrecorded">
+          {unrecorded} {unrecorded === 1 ? "item has" : "items have"} no condition recorded.
+        </p>
+      )}
 
       <Card hover={false} className="mb-6 p-4">
         <div className="flex flex-col lg:flex-row gap-3 lg:items-center">
@@ -189,7 +203,7 @@ export default function Equipment() {
         <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-5">
           {filtered.map((record) => {
             const data = record.data || {};
-            const condition = data.condition || "good";
+            const condition = CONDITIONS.includes(data.condition) ? data.condition : null;
             return (
               <Card key={record.id} hover={false} className={savingId === record.id ? "opacity-60" : ""} data-testid={`equipment-card-${record.id}`}>
                 <div className="flex items-start justify-between gap-3 mb-4">
@@ -197,7 +211,7 @@ export default function Equipment() {
                     <div className="font-display text-2xl text-equine-ink truncate">{data.name}</div>
                     <div className="text-[12.5px] text-equine-inkMuted capitalize">{data.category || "equipment"}</div>
                   </div>
-                  <StatusPill tone={CONDITION_TONE[condition]}>{condition}</StatusPill>
+                  <StatusPill tone={condition ? CONDITION_TONE[condition] : "neutral"} data-testid={`equipment-condition-${record.id}`}>{condition || "condition not recorded"}</StatusPill>
                 </div>
                 <div className="grid grid-cols-2 gap-3 text-[13px]">
                   <Field label="Assigned" value={data.assigned_to || "Unassigned"} />
@@ -241,12 +255,19 @@ export default function Equipment() {
         eyebrow="Operations"
         fields={ADD_FIELDS}
         endpoint="/feature-modules/equipment/records"
-        initialValues={{ category: "tack", condition: "good" }}
+        initialValues={{ category: "tack" }}
         transform={(form) => ({ data: form })}
         submitLabel="Save item"
         testidPrefix="equipment-add"
         onCreated={load}
       />
+      {/* FF-25-R011: what this page cannot do yet, said rather than hidden. */}
+      <section aria-label="Not available yet" className="mt-8 text-[12.5px] text-equine-inkMuted" data-testid="equipment-unavailable">
+        <div className="label-eyebrow-muted mb-1">Not available yet</div>
+        <ul className="list-disc ml-5">
+          {EQUIPMENT_UNAVAILABLE.map((text) => <li key={text}>{text}</li>)}
+        </ul>
+      </section>
     </div>
   );
 }

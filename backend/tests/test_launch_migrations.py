@@ -267,7 +267,7 @@ def test_supply_inventory_migrates_to_inventory_with_canonical_categories():
     _run(lm.migrate_supply_inventory(db, dry_run=False, now=NOW))
     hay = next(i for i in db.inventory.rows if i.get("legacy_record_id") == "sup-1")
     assert hay["category"] == "hay" and hay["quantity"] == 40.0 and hay["unit"] == "bales"
-    assert hay["reorder_at"] == 10.0 and hay["vendor"] == "Valley Farm" and hay["cost_per_unit"] == 0
+    assert hay["reorder_at"] == 10.0 and hay["vendor"] == "Valley Farm" and hay["cost_per_unit"] is None
     assert hay["notes"] == "Second cutting\nLocation: Loft\nLegacy status: low"
     assert hay["legacy_source"] == "supply_inventory_items" and hay["created_at"] == "2026-08-01T10:00:00+00:00"
     legacy = {r["id"]: r for r in db.supply_inventory_items.rows}
@@ -275,6 +275,14 @@ def test_supply_inventory_migrates_to_inventory_with_canonical_categories():
     assert legacy["sup-2"]["migrated_to"]["id"] == "inv-existing"  # archived against the existing canonical row
     assert "archived_at" not in legacy["sup-3"]
     assert len(db.inventory.rows) == 2
+
+
+def test_supply_inventory_migration_keeps_an_unknown_count_unknown():
+    db = _DB()
+    db.supply_inventory_items.rows += [_legacy("sup", id="sup-u", name="Shavings", category="bedding", quantity="lots", reorder_at=None)]
+    _run(lm.migrate_supply_inventory(db, dry_run=False, now=NOW))
+    row = next(i for i in db.inventory.rows if i.get("legacy_record_id") == "sup-u")
+    assert row["quantity"] is None and row["reorder_at"] is None
 
 
 # ---------------------------------------------------------------------------
