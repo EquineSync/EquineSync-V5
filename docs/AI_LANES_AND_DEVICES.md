@@ -1,0 +1,50 @@
+# AI lanes and device capabilities (FF-38, FF-48)
+
+Code: `backend/core/ai_lanes.py` (registry, retained designs, reserved decisions, device capability records), `backend/routes/ai_lanes.py` (`GET /api/ai/lanes`), `frontend/src/pages/AiAutomation.jsx`. Switch: `AI_FEATURES` must name `lane_registry` (comma list, unset by default; `backend/core/ai_features.py`). With the switch off, `/api/ai/lanes` returns 404 and the AI page keeps its static lane list.
+
+## Admitted lanes (FF-38-R001)
+
+Each lane binds a task, source types, tools, output schema, reviewer, permitted effect, provider and model, budget and release stage. Its role and source sets are read from the modules that enforce them, and tests check the registry against those constants.
+
+| Lane | Effect | Who | Generation |
+|---|---|---|---|
+| `draft_extraction` | private draft only | `AI_DRAFT_ALLOWED_ROLES` | provider + daily budget |
+| `inventory_supply` | new inventory records after item-by-item review | official-save roles | none (saves a reviewed draft) |
+| `work_task_repair` | open work tickets (never proof work was done) | official-save roles | none |
+| `billing_invoice_preparation` | unsent invoice drafts only | adult facility issuers | `AI_BILLING_DRAFTS_ENABLED`, provider, budget; recovery reported separately (`docs/AI_BILLING_RECOVERY.md`) |
+| `care_checklist` | private proposal only | care editors (admin, barn manager) | provider + budget |
+
+`GET /api/ai/lanes` returns only the lanes the current person is eligible for. Each lane comes with its actual state: `available`, `not_configured`, `not_activated` or `budget_exhausted`, plus a reason and a manual path. `budget_exhausted` means an enforced daily job, token or byte allowance is fully used. One request can still be refused because it is larger than what remains; only the server can judge that. No lane gives the model a tool.
+
+With the registry on, the AI page:
+- lists those lanes;
+- offers only the draft lane's source types;
+- disables Create when the draft lane is unavailable;
+- hides official-save buttons for lanes the person is not offered. For example, horse owners no longer see save buttons the server would refuse.
+
+## Reserved decisions (FF-38-R009)
+
+No lane may make or record any of these: diagnosis, treatment or dose change, safeguarding adjudication, identity or ownership resolution, legal act, liability decision, payment or debt decision, message send, access-control change, schedule change, or health score. Tests check that no admitted effect is on this list. They also check that the official-save API accepts exactly the two save lanes, and that no `/api/ai` path in the running app mentions chat, an assistant, scheduling, anomalies, recommendations or a health score.
+
+## Retained designs, not lanes (FF-38-R007, R008, R010, R011)
+
+These have no route, no tool and no effect. A provider key or a shared chat surface enables none of them. Each is listed in `NOT_ADMITTED` with the component it is missing:
+
+- **Governed design, G9:** scheduling assistance, anomaly signals, financial summary explanation.
+- **Future and review-only:** health score.
+- **Historical assistant families**, each missing a named use-case package (task, data, tools, output, reviewer and effect contract): Trainer, Barn Operations, Staff Barn Walk, Rider, Document Intelligence, Horse Intelligence, Owner, Provider, Guardian, Business, Marketplace, Support, Platform, Founder Executive, Search and Safety.
+
+Role labels route only to admitted lanes. `role_experiences()` derives each label's lanes from the lanes' own role sets, and a test pins the result: trainer gets draft, inventory and work; barn gets all five; rider and document get none.
+
+## FF-48 device capabilities
+
+The app ships no microphone, location, health or watch code. A test fails if any of these appears: the iOS `Info.plist` or `App.entitlements` requesting microphone, speech, location, HealthKit or Bluetooth; the Android manifest requesting audio, location, sensors, activity, health, Bluetooth or foreground-service permissions; or a watch target in either shell. Adding a device capability therefore forces this record to be updated. Each capability is its own record in `DEVICE_CAPABILITIES`. Approving one activates none of the others.
+
+| Requirement | Status | Reason |
+|---|---|---|
+| FF-48-R001 Separate phone, watch and health capabilities | **Recorded** (registry); the capabilities themselves are deferred | Independent records exist with their missing components. There is nothing to activate yet. |
+| FF-48-R002 Explicit voice capture and interruption | **Deferred: future device work** | Needs a deliberate-start microphone component (native plugin or web capture) with active indicator, stop/cancel, segment identity and private interruption drafts, plus a speech-to-text provider. Choosing a new vendor and key is a founder decision. Always-listening and wake-word stay rejected. |
+| FF-48-R003 Background and lock-screen boundaries | **Deferred: future device work** | Depends on R002 and on a per-platform native capture lifecycle. Lock-screen projections need a non-sensitive notification contract with unlock and current-authority checks. |
+| FF-48-R004 Watch glance and acknowledgment | **Deferred: future device work** | There is no watch app target (no watchOS or Wear OS project). An acknowledgment must never mean completion, approval, signing, consent or a message. |
+| FF-48-R005 Ride/session drafts and telemetry | **Deferred: future device work** | No sensor or session capture pipeline exists; `RideGps.jsx` is manual entry. A health connection needs HealthKit/Health Connect entitlements behind its own consent. Observations are never clinical judgment or proof that a ride happened. |
+| FF-48-R006 Voice/watch note destination review | **Partial (current)** | Pasted voice transcripts go through `draft_extraction` and, after review, the inventory and work-ticket lanes, with voice-origin context and uncertainty shown. Still missing: device capture origin (waits on R002/R004) and lesson, training, provider, care and invoice destinations, each with its own owner's authority. |
