@@ -69,7 +69,7 @@ export default function HorseFeedPanel({ horseId, canManage = false, className =
                 {m.ration && <div className="text-[13px] text-equine-silver/80">{m.ration}</div>}
                 {m.instructions && <div className="text-[12.5px] text-equine-silver/60">{m.instructions}</div>}
                 {m.care_assignment_held && (
-                  <div className="text-[12.5px] text-equine-silver/80" data-testid={`horse-feed-held-${m.feed_template_id}`}>
+                  <div id={`horse-feed-held-${m.feed_template_id}`} className="text-[12.5px] text-equine-silver/80" data-testid={`horse-feed-held-${m.feed_template_id}`}>
                     Held: a versioned care instruction manages this meal, so it cannot be switched here.
                   </div>
                 )}
@@ -80,6 +80,7 @@ export default function HorseFeedPanel({ horseId, canManage = false, className =
                   onClick={() => toggle(m)}
                   disabled={busy === m.feed_template_id || Boolean(m.care_assignment_held)}
                   aria-pressed={m.on_schedule}
+                  aria-describedby={m.care_assignment_held ? `horse-feed-held-${m.feed_template_id}` : undefined}
                   data-testid={`horse-feed-toggle-${m.feed_template_id}`}
                   className={`shrink-0 rounded-full px-3 py-1 text-[12.5px] border ${m.on_schedule ? "bg-equine-lilac/20 border-equine-lilac text-equine-ivory" : "border-equine-graphite/60 text-equine-silver/80"}`}
                 >

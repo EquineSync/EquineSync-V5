@@ -60,6 +60,14 @@ test("a meal held by a care instruction says so and its switch is disabled", asy
   expect(screen.getByTestId("horse-feed-toggle-m-pm")).toBeDisabled();
   expect(screen.queryByTestId("horse-feed-held-m-am")).not.toBeInTheDocument();
   expect(screen.getByTestId("horse-feed-toggle-m-am")).not.toBeDisabled();
+  expect(screen.getByTestId("horse-feed-toggle-m-pm")).toHaveAttribute("aria-describedby", "horse-feed-held-m-pm");
+});
+
+test("a reader also sees that a meal is held", async () => {
+  api.get.mockResolvedValueOnce({ data: view({ meals: [{ ...view().meals[1], care_assignment_held: true }] }) });
+  render(<MemoryRouter><HorseFeedPanel horseId="h1" /></MemoryRouter>);
+  expect(await screen.findByTestId("horse-feed-held-m-pm")).toHaveTextContent("Held");
+  expect(screen.queryByTestId("horse-feed-toggle-m-pm")).not.toBeInTheDocument();
 });
 
 test("a structured refusal shows its message text instead of crashing", async () => {
