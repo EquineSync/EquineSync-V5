@@ -4,6 +4,8 @@ The existing FastAPI dependency graph and route body validation execute before
 this guard calls the original domain handler. No URL/method is accepted from a
 client and no alternate route bypasses endpoint dependencies. Claims contain
 only a fingerprint and safe result identifiers. An unknown effect is held.
+A refusal before the claim keeps FastAPI's standard body and adds
+``code: quick_add_rejected`` beside ``detail``, so the client can release input.
 
 A router that declares a Quick Add route is built with
 ``route_class=QuickAddRoute``. Both guards travel with the route object, so they
@@ -16,8 +18,11 @@ from functools import wraps
 import inspect
 import re
 from fastapi import Depends, HTTPException, Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from pymongo.errors import DuplicateKeyError
 from core.editor_commands import version, identity, receipt_view, default_projection, validate_projection
 from core import input_recovery
@@ -71,7 +76,9 @@ def _endpoint_guard(original,path):
         if request is None:raise RuntimeError('Quick Add endpoint ran outside its QuickAddRoute: '+path)
         request_id=request.headers.get('X-Editor-Request-ID')
         adapter=adapter_for(path,kwargs.get('module_key'))
-        if not request_id or not adapter:return await original(**kwargs)
+        if not request_id or not adapter:
+            request.scope['quick_add_unguarded']=True
+            return await original(**kwargs)
         db=getattr(request.app.state,'quick_add_db',None)
         if db is None:raise RuntimeError('Quick Add receipts are not installed on this app.')
         if not re.fullmatch(r'[A-Za-z0-9_-]{6,128}',request_id):raise HTTPException(422,'Invalid action reference.')
@@ -121,12 +128,30 @@ class QuickAddRoute(APIRoute):
         if not hasattr(self.endpoint,'quick_add_path'):return handler
         async def run(request):
             # FastAPI reads the body through this same Request, so the guard's
-            # request.json() reuses the cached bytes. Errors pass through
-            # unchanged: rejections keep FastAPI's standard responses.
+            # request.json() reuses the cached bytes. Dependency, body and
+            # guard refusals raise inside this handler, before Starlette turns
+            # them into responses.
             token=CURRENT_REQUEST.set(request)
             try:return await handler(request)
+            except (StarletteHTTPException,RequestValidationError) as error:
+                if not refused_before_claim(request):raise
+                return rejected(error)
             finally:CURRENT_REQUEST.reset(token)
         return run
+
+
+REJECTED='quick_add_rejected'
+def refused_before_claim(request):
+    # True only for a Quick Add attempt that claimed no receipt and never
+    # reached the domain handler, so the client may release its held input.
+    scope=request.scope
+    return bool(request.headers.get('X-Editor-Request-ID')) and not scope.get('quick_add_claimed') and not scope.get('quick_add_unguarded')
+
+def rejected(error):
+    # FastAPI's standard status, headers and detail, plus the marker beside them.
+    if isinstance(error,RequestValidationError):
+        return JSONResponse({'detail':jsonable_encoder(error.errors()),'code':REJECTED},status_code=422)
+    return JSONResponse({'detail':error.detail,'code':REJECTED},status_code=error.status_code,headers=getattr(error,'headers',None))
 
 
 def install(app, *, db, get_current_user, prefix='', expected=GUARDED_PATHS):

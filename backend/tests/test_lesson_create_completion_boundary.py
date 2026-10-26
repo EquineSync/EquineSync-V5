@@ -35,6 +35,8 @@ def test_old_four_completed_create_requests_rejected_before_insert_or_claim(ctx,
     detail=response.json()['detail']
     assert isinstance(detail,list)
     assert any(item.get('loc')==['body','completed'] and 'Mark complete' in item.get('msg','') for item in detail)
+    # A Quick Add attempt also says it was refused before its receipt claim.
+    assert response.json().get('code')==('quick_add_rejected' if mode=='quickadd' else None)
     assert db.lessons.count_documents({'rider_id':c['rider']})==0
     assert db.quick_add_command_receipts.count_documents({'request_id':rid})==0
     assert db.registered_editor_command_receipts.count_documents({})==0

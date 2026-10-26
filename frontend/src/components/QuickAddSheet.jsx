@@ -220,12 +220,19 @@ function QuickAddEditor({
     } catch (err) {
       if(!current())return false;
       if (acknowledged) { setError("The record was accepted. Refresh this list; do not submit the same record again."); return true; }
-      // Post-claim HTTP errors can follow effects. Keep the exact attempt held.
+      // Post-claim HTTP errors can follow effects. Keep the exact attempt held
+      // unless the server marks a refusal before any receipt claim.
+      const detail = err?.response?.data?.detail;
+      const rejected = submitted && err?.response?.data?.code === "quick_add_rejected";
       if (!submitted) setSubmission(null);
-      else if(err?.response?.data?.detail?.code === "quick_add_rejected"){await recovery.preserve({form,submission:null});if(current())setSubmission(null);}
+      else if(rejected && await recovery.preserve({form,submission:null}).then(()=>true,()=>false)){if(current())setSubmission(null);}
+      if(!current())return false;
       // No durability claim is inferred from a failed domain request.
       setError(
-        err?.response?.data?.detail?.message || (typeof err?.response?.data?.detail === "string" ? err.response.data.detail : null) || (!submitted ? err?.message : null)
+        detail?.message || (typeof detail === "string" ? detail : null)
+        || (rejected && Array.isArray(detail) ? detail.map((d) => d?.msg).filter(Boolean).join(" ") : null)
+        || (rejected ? "This action was not accepted. Review the form; your input is retained." : null)
+        || (!submitted ? err?.message : null)
         || "The submission outcome is uncertain. Your input remains here; reconcile the record before trying again.",
       );
       return false;
