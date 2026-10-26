@@ -18,6 +18,8 @@ ENV_VAR = "AI_FEATURES"
 # FF-38-R004: read and reconcile existing AI invoice preparations while
 # generation is off. Leaving it unset is the full suspension: no lane reads.
 BILLING_RECOVERY = "billing_recovery"
+# FF-38-R003/R005/R006: candidate provenance, clarification and stock truth.
+REVIEW_PROVENANCE = "review_provenance"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

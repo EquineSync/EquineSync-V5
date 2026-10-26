@@ -204,3 +204,13 @@ test("failure classification never turns A4 provider uncertainty into retry guid
   expect(screen.queryByText("The provider declined to prepare this suggestion.")).not.toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
 });
+test("a unit shows its provenance as an inference and what it needs clarified (FF-38-R003)", async () => {
+  const tracked = { ...unit("A"), provenance: { basis: "ai_inferred", source_type: "photo_inventory", source_as_of: "2026-10-25T10:00:00Z", source_reference: "left shelf" },
+    clarifications: [{ field: "unit", reason: "A counted quantity needs its unit." }] };
+  current = workflow({ units: [tracked] });
+  await open();
+  expect(screen.getByTestId("ai-workflow-unit-provenance-A")).toHaveTextContent("not a recorded fact");
+  expect(screen.getByTestId("ai-workflow-unit-provenance-A")).toHaveTextContent("as of 2026-10-25");
+  expect(screen.getByTestId("ai-workflow-unit-provenance-A")).toHaveTextContent("left shelf");
+  expect(screen.getByTestId("ai-workflow-unit-clarifications-A")).toHaveTextContent("A counted quantity needs its unit.");
+});
