@@ -265,6 +265,8 @@ async def validate_registered(db, name, action, parsed, user, context):
         if not await db.service_requests.find_one({'id': data['request_id'], 'horse_id': context['subject_id'], 'barn_id': resolve_barn_id(user), 'source': 'owner_care_ledger'}): raise HTTPException(404, 'Owner request unavailable.')
     if name == 'community_review':
         required('record_id')
-        if action == 'recuse': required('note')
+        # A note is checked before the receipt is claimed: recusal and
+        # rejection both tell someone why (FF-23-R005).
+        if action in {'recuse', 'reject'}: required('note')
         collection = 'community_help_alerts' if action == 'acknowledge' else 'community_help_reports'
         if not await db[collection].find_one({'id': data['record_id'], 'barn_id': resolve_barn_id(user)}): raise HTTPException(404, 'Community record unavailable.')

@@ -126,7 +126,7 @@ class InventoryIn(BaseModel):
 
     reorder_at: Optional[float] = 0
     vendor: Optional[str] = None
-    cost_per_unit: Optional[float] = 0
+    cost_per_unit: Optional[float] = None  # unknown cost is not a zero cost
     notes: Optional[str] = None
 
 
@@ -204,7 +204,8 @@ def _parse_csv(text: str) -> List[Dict[str, str]]:
 
 def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
                   list_collection, clean, new_id) -> APIRouter:
-    router = APIRouter(tags=["onboarding"])
+    from core.quick_add_commands import QuickAddRoute  # receipts for its Quick Add create route(s)
+    router = APIRouter(tags=["onboarding"], route_class=QuickAddRoute)
 
     # ---------- Wizard state ----------
 
@@ -252,6 +253,8 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
     async def _count_barn_docs(collection_name: str, barn_id: str) -> int:
         collection = getattr(db, collection_name)
         query = {"barn_id": barn_id}
+        if collection_name == "inventory":
+            query["archived_at"] = {"$exists": False}  # archived items are not set up stock
         try:
             return await collection.count_documents(query)
         except AttributeError:
@@ -544,8 +547,27 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
 
     @router.get("/inventory")
     async def list_inventory(user=Depends(get_current_user)):
-        items = await list_collection("inventory", barn_filter(user))
+        # Archived items keep their record and history but leave the list.
+        items = await list_collection("inventory", barn_filter(user, {"archived_at": {"$exists": False}}))
         return [inventory_read_projection(item) for item in items]
+
+    @router.get("/inventory/capabilities")
+    async def inventory_capabilities(user=Depends(get_current_user)):
+        from core import facility_features, inventory_counts
+        return inventory_counts.capabilities(facility_features.enabled(facility_features.INVENTORY_COUNTS))
+
+    @router.post("/inventory/{iid}/count")
+    async def record_inventory_count(iid: str, request: Request, body: Dict[str, Any], user=Depends(get_current_user)):
+        from core import facility_features, inventory_counts
+        if not facility_features.enabled(facility_features.INVENTORY_COUNTS):
+            raise HTTPException(404, "Not found")
+        require_setup_role(user)
+        result = await inventory_counts.record_count(db, user, iid, body)
+        if not result["replayed"]:
+            await audit.record(action="inventory.counted", user=user, request=request, resource_type="inventory",
+                               resource_id=iid, outcome="success", status_code=200,
+                               metadata={"count_version": result["item"].get("count_version")}, _db=db)
+        return result
 
     @router.post("/inventory")
     async def create_inventory(body: InventoryIn, user=Depends(get_current_user)):
@@ -557,10 +579,16 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         return clean(doc)
 
     @router.delete("/inventory/{iid}")
-    async def delete_inventory(iid: str, user=Depends(get_current_user)):
+    async def delete_inventory(iid: str, request: Request, user=Depends(get_current_user)):
         require_setup_role(user)  # audit findings 16 and 23: barn setup is management's
-        await db.inventory.delete_one(barn_filter(user, {"id": iid}))
-        return {"ok": True}
+        # FF-24-R006: removal archives the item, so its record and history stay.
+        now = _iso(_now_utc())
+        result = await db.inventory.update_one(barn_filter(user, {"id": iid, "archived_at": {"$exists": False}}),
+                                               {"$set": {"archived_at": now, "archived_by": user.get("id"), "updated_at": now}})
+        if result.modified_count:
+            await audit.record(action="inventory.archived", user=user, request=request, resource_type="inventory",
+                               resource_id=iid, outcome="success", status_code=200, metadata={}, _db=db)
+        return {"ok": True, "archived": bool(result.modified_count)}
 
     # ---------- Recurring Schedules ----------
 

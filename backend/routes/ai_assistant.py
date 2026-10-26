@@ -36,6 +36,7 @@ from services.ai_draft_extractor import (
 )
 
 from services.ai_usage_estimator import estimate_image_usage, supports_image_estimate
+from services import ai_provider_calls
 from services.ai_file_cleanup import (
     JobFileCleanup, cleanup_projection, PERSISTENCE_POLICY,
     AIFileCleanupStateError, AIFileCleanupConflict,
@@ -330,6 +331,26 @@ def _budget_exceeded_message(limit_name: str) -> str:
     return labels.get(limit_name, "Daily AI budget reached")
 
 
+def _budget_refusal(limit_name: str) -> Dict[str, Any]:
+    """FF-38-R013: an exact, actionable state; the provider was never called."""
+    label = _budget_exceeded_message(limit_name)
+    return {
+        "code": "ai_budget_exhausted", "limit": limit_name,
+        "message": f"{label}. Nothing was sent to the AI provider. Enter the details manually, or try again after the daily reset.",
+        "provider_called": False, "manual_entry_available": True,
+    }
+
+
+def _detail_message(detail: Any) -> str:
+    if isinstance(detail, dict):
+        return str(detail.get("message") or detail.get("code") or "")
+    return str(detail)
+
+
+class AISourceMismatch(ValueError):
+    """Stored bytes do not match the confirmed upload; no provider call."""
+
+
 def _check_ai_budget_capacity(
     *,
     usage: Dict[str, Any],
@@ -352,7 +373,7 @@ def _check_ai_budget_capacity(
     for key, projected_value in checks:
         limit = int(config.get(key) or 0)
         if limit > 0 and projected_value > limit:
-            raise HTTPException(status_code=429, detail=_budget_exceeded_message(key))
+            raise HTTPException(status_code=429, detail=_budget_refusal(key))
 
 
 async def _record_ai_usage(
@@ -478,6 +499,24 @@ def _official_record_projection(doc: Dict[str, Any], lane: str) -> Dict[str, Any
                     "priority": doc.get("priority"), "due_date": doc.get("due_date"),
                     "assigned_role": doc.get("assigned_role"), "assigned_user_id": doc.get("assigned_user_id")})
     return row
+
+
+def _provider_call_fields(calls, job_id: str) -> Dict[str, Any]:
+    """FF-38-R013: redacted provider-call record stored on the job.
+
+    Also one log line per call: identifiers, model, status, latency and token
+    counts only. Never prompts, source text, file names or keys."""
+    if calls is None:
+        return {}
+    records = ai_provider_calls.summary(calls)
+    for record in records:
+        logger.info(
+            "AI provider call job=%s op=%s model=%s status=%s latency_ms=%s usage_total=%s outcome=%s",
+            job_id, record.get("operation"), record.get("model_reported") or record.get("model_requested"),
+            record.get("http_status"), record.get("latency_ms"),
+            (record.get("usage") or {}).get("total_tokens"), record.get("outcome"),
+        )
+    return {"provider_calls": records, "provider_model": ai_provider_calls.reported_model(calls)}
 
 
 def _job_projection(doc: Dict[str, Any]) -> Dict[str, Any]:
@@ -740,7 +779,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             await _extraction_audit(
                 action="ai.source.upload_intent.budget_refused", user=user, request=request,
                 resource_type="ai_draft_source", resource_id=None, status_code=exc.status_code,
-                metadata={"budget_outcome": "refused", "reason": exc.detail,
+                metadata={"budget_outcome": "refused", "reason": _detail_message(exc.detail),
                           "source_bytes": body.byte_size, "usage_date": usage.get("date")},
             )
             raise
@@ -886,6 +925,14 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             previous = await _create_receipt(user, body.idempotency_key)
             if previous:
                 return _create_replay(previous, fingerprint)
+        configured = getattr(extractor, "configured", None)
+        if callable(configured) and not configured():
+            # FF-38-R013: say so before a job, usage or source is recorded.
+            raise HTTPException(503, {
+                "code": "ai_provider_not_configured",
+                "message": "AI extraction is not configured here. Nothing was sent to a provider. Enter the details manually.",
+                "provider_called": False, "manual_entry_available": True,
+            })
         now = _now_iso()
         job_id = f"ai_job_{uuid.uuid4()}"
         source_doc = None
@@ -970,10 +1017,11 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                     return _create_replay(previous, fingerprint)
                 # Absence is not a durable negative receipt: a concurrent winner
                 # may appear after this read. Keep the UI's request identity held.
+                reason = _detail_message(error.detail)
                 raise HTTPException(error.status_code, {
                     "code": "image_admission_requires_reconciliation",
-                    "message": f"{error.detail}. This image attempt stopped before extraction. Check the retained request receipt before retrying.",
-                    "reason": error.detail,
+                    "message": f"{reason.rstrip('.')}. This image attempt stopped before extraction. Check the retained request receipt before retrying.",
+                    "reason": reason,
                     "provider_started_by_this_attempt": False,
                 })
             raise error
@@ -1040,6 +1088,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 raise HTTPException(503, "Extraction receipt is unavailable. Keep this request for reconciliation.")
             return _create_replay(previous, fingerprint)
         result_publication_started = False
+        calls = None
         try:
             if inline_source_doc is not None:
                 await db[AI_SOURCE_COLLECTION].insert_one(inline_source_doc)
@@ -1049,14 +1098,17 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                     validate_ai_source(
                         source_type=body.source_type, mime_type=mime_type, byte_size=declared_size,
                     )
-                    stored = storage_client.read_bytes(
-                        key=source_doc["storage_key"],
-                        mime_type=mime_type,
-                        max_bytes=declared_size,
-                    )
+                    try:
+                        stored = storage_client.read_bytes(
+                            key=source_doc["storage_key"],
+                            mime_type=mime_type,
+                            max_bytes=declared_size,
+                        )
+                    except ValueError as exc:  # stored object exceeds its confirmed size
+                        raise AISourceMismatch("Uploaded source exceeds its confirmed size") from exc
                     file_bytes = stored.bytes_value
                     if len(file_bytes) != declared_size or stored.mime_type != mime_type:
-                        raise ValueError("Uploaded source does not match its confirmed size or type")
+                        raise AISourceMismatch("Uploaded source does not match its confirmed size or type")
                     validate_ai_source(
                         source_type=body.source_type, mime_type=mime_type, byte_size=len(file_bytes),
                     )
@@ -1074,6 +1126,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 source_type=body.source_type,
                 estimate=usage_estimate,
             )
+            calls = ai_provider_calls.start()
             lifecycle_kwargs = {}
             if isinstance(extractor, OpenAIDraftExtractor) and mime_type == "application/pdf" and source_text is None:
                 lifecycle_kwargs["file_lifecycle"] = JobFileCleanup(db, job)
@@ -1100,6 +1153,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 "source_sha256": job.get("source_sha256"),
                 "updated_at": completed,
                 "completed_at": completed,
+                **_provider_call_fields(calls, job_id),
             }
             result_publication_started = True
             if workflow_context:
@@ -1125,6 +1179,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                     "ai_usage_date": usage_after.get("date"),
                     "estimated_total_tokens": usage_estimate["estimated_total_tokens"],
                     "daily_estimated_tokens_used": usage_after.get("estimated_tokens_used"),
+                    "provider_calls": update.get("provider_calls", []),
                     "official_records_written": False,
                 },
             )
@@ -1134,6 +1189,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 "status": "extraction_outcome_unknown",
                 "error_code": "provider_outcome_unknown",
                 "updated_at": _now_iso(),
+                **_provider_call_fields(calls, job_id),
             }
             # Keep the claimed key and consumed allowance. A receipt read or
             # exact command replay may observe this state, never restart work.
@@ -1154,6 +1210,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                     "source_type": body.source_type,
                     "error_type": exc.__class__.__name__,
                     "provider_operation": exc.operation,
+                    "provider_calls": update.get("provider_calls", []),
                     "estimated_total_tokens": usage_estimate["estimated_total_tokens"],
                     "official_records_written": False,
                 },
@@ -1174,7 +1231,8 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 raise HTTPException(503, message) from exc
             failed = _now_iso()
             failure_category = (
-                exc.failure_category if isinstance(exc, AIProviderResultNotReady) else None
+                exc.failure_category if isinstance(exc, AIProviderResultNotReady)
+                else "source_mismatch" if isinstance(exc, AISourceMismatch) else None
             )
             update = {
                 "status": "extraction_failed",
@@ -1182,6 +1240,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 "failure_category": failure_category,
                 "updated_at": failed,
                 "completed_at": failed,
+                **_provider_call_fields(calls, job_id),
             }
             if workflow_context:
                 update = await workflow_context["coordinator"].finish_job(workflow_context, job, update, user)
@@ -1200,11 +1259,16 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                     "source_type": body.source_type,
                     "error_type": exc.__class__.__name__,
                     "failure_category": failure_category,
+                    "provider_calls": update.get("provider_calls", []),
                     "estimated_total_tokens": usage_estimate["estimated_total_tokens"],
                     "official_records_written": False,
                 },
             )
-            raise HTTPException(502, "AI draft extraction failed") from exc
+            raise HTTPException(502, {
+                "code": "extraction_failed", "failure_category": failure_category,
+                "message": "AI draft extraction failed. No usable suggestion is available and nothing is retried automatically. Enter verified details manually.",
+                "manual_entry_available": True,
+            }) from exc
 
     @router.post("", status_code=201)
     async def create_draft_job(body: DraftJobCreateIn, request: Request, user=Depends(get_current_user)):
@@ -1473,8 +1537,10 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                     _normalized_text(item.get("category")),
                     _normalized_text(item.get("storage_location") or item.get("due_date")),
                 ])
+                # An archived inventory item no longer blocks saving it again (FF-24-R006).
+                live = {"archived_at": {"$exists": False}} if target_collection == "inventory" else {}
                 duplicate = await db[target_collection].find_one(
-                    {"barn_id": barn_id, "ai_duplicate_key": duplicate_key, "deleted_at": None},
+                    {"barn_id": barn_id, "ai_duplicate_key": duplicate_key, "deleted_at": None, **live},
                     {"_id": 0, "id": 1, "name": 1, "title": 1}, session=session,
                 )
                 if duplicate:
@@ -1577,6 +1643,18 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
     combined.include_router(build_invoice_drafts_router(db=db, get_current_user=get_current_user,
         create_job=_create_draft_job, create_invoice=create_invoice,
         provider_configured=extractor.configured() if callable(getattr(extractor, "configured", None)) else not isinstance(extractor, OpenAIDraftExtractor)))
+    from routes.ai_lanes import build_router as build_lanes_router
+
+    async def _lane_usage(lane_user):
+        if (lane_user or {}).get("role") not in AI_DRAFT_ALLOWED_ROLES:
+            return None
+        usage = await _load_ai_usage(db, barn_id=resolve_barn_id(lane_user), date_key=_today_key())
+        return _usage_projection(usage, _ai_budget_config())
+
+    combined.include_router(build_lanes_router(db=db, get_current_user=get_current_user,
+        provider_configured=extractor.configured() if callable(getattr(extractor, "configured", None)) else not isinstance(extractor, OpenAIDraftExtractor),
+        # Instance metadata only: never a provider attribute lookup.
+        model=vars(extractor).get("model") if hasattr(extractor, "__dict__") else None, load_usage=_lane_usage))
     from routes.ai_care_checklists import build_router as build_care_router
     combined.include_router(build_care_router(db=db, get_current_user=get_current_user, create_job=_create_draft_job,
         configured=extractor.configured() if callable(getattr(extractor, "configured", None)) else not isinstance(extractor, OpenAIDraftExtractor)))

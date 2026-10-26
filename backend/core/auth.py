@@ -71,6 +71,9 @@ _REVIEWED_ROLES = frozenset({"trainer", "barn_owner", "service_provider"})  # ro
 _PENDING_ALLOWED_PATH_PARTS = (
     "/auth/", "-intake/", "/guardian/", "/rider/", "/account", "/support", "/subscriptions",
     "/billing/subscription", "/notifications",
+    # FF-27-R002: a provider under review must be able to submit the credential
+    # the review checks. A claim verifies nothing until a reviewer decides it.
+    "/service-provider/credentials",
 )
 PENDING_REFUSAL = "Your account is awaiting review. You will be able to use this once it is approved."
 

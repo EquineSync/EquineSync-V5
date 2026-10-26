@@ -5,6 +5,7 @@ import { hasCurrentQuantity, inventoryReviewFields, isObservedInventorySource, i
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, ClipboardCheck, Edit3, FileSearch, FileUp, PackageCheck, RefreshCw, ShieldCheck, Sparkles, XCircle } from "lucide-react";
 import { toast } from "sonner";
+import { Link } from "react-router-dom";
 import { activeBarn, api, fmtDate } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import OfficialRecordsSection from "../components/OfficialRecordsSection";
@@ -82,6 +83,13 @@ const REVIEW_CHECKLIST = [
   "Do not use AI health drafts as diagnosis, treatment, medication, emergency triage, or provider-message instructions.",
   "Use official save only for Founder-approved inventory and work-ticket lanes.",
 ];
+
+const LANE_STATE_LABELS = { available: "Available", not_configured: "Not configured", not_activated: "Off here", budget_exhausted: "Today's limit used" };
+const LANE_EFFECT_LABELS = {
+  private_draft_only: "a private draft only", create_reviewed_inventory_records: "new inventory records after your review",
+  create_open_work_tickets: "open work tickets after your review (not proof the work was done)",
+  unsent_invoice_drafts_only: "unsent invoice drafts only", private_review_only: "a private proposal only",
+};
 
 const OFFICIAL_SAVE_LANES = {
   inventory_supply: {
@@ -507,6 +515,9 @@ function AiWorkspace({ recoveryUser }) {
   const savingRequests = useRef(new Set());
   const [saveErrors, setSaveErrors] = useState({});
   const [usagePolicy, setUsagePolicy] = useState(null);
+  // FF-38-R001: null means the lane registry is off; the page then keeps its
+  // static presentation. An array is the server's list of eligible lanes.
+  const [laneRegistry, setLaneRegistry] = useState(null);
 
   const sourceSnapshot = useMemo(() => ({ sourceType, sourceText, prompt, attachment, pendingCreate }), [sourceType, sourceText, prompt, attachment, pendingCreate]);
   const intakeRecovery = useProtectedDraft({
@@ -532,9 +543,10 @@ function AiWorkspace({ recoveryUser }) {
     setLoading(true);
     setError(null);
     try {
-      const [jobsResponse, usageResponse] = await Promise.all([
+      const [jobsResponse, usageResponse, lanesResponse] = await Promise.all([
         api.get("/ai/draft-jobs?limit=25"),
         api.get("/ai/draft-jobs/usage-policy").catch(() => null),
+        api.get("/ai/lanes").catch(() => null),
       ]);
       if (!current()) return;
       const nextJobs = [...(jobsResponse.data.jobs || [])];
@@ -569,6 +581,7 @@ function AiWorkspace({ recoveryUser }) {
       setJobs(nextJobs);
       setHistoricalDrafts(history);
       setUsagePolicy(usageResponse?.data?.usage || null);
+      setLaneRegistry(Array.isArray(lanesResponse?.data?.lanes) ? lanesResponse.data.lanes : null);
     } catch (err) {
       if (current()) setError(err?.response?.data?.detail || "Could not load AI draft queue.");
     } finally {
@@ -590,6 +603,16 @@ function AiWorkspace({ recoveryUser }) {
     setPrompt(defaultPromptFor(nextType));
   };
 
+  // FF-38-R013: an enforced, fully used job allowance is a known refusal.
+  // Token and volume limits depend on the request, so the server decides those.
+  // A policy read before the daily (UTC) reset is stale; let the server decide.
+  const jobBudgetSpent = Boolean(usagePolicy?.enforcement_enabled && usagePolicy?.daily_job_limit && usagePolicy?.remaining_jobs === 0
+    && usagePolicy?.date === new Date().toISOString().slice(0, 10));
+  const laneById = laneRegistry ? Object.fromEntries(laneRegistry.map((lane) => [lane.id, lane])) : null;
+  const draftLane = laneById?.draft_extraction || null;
+  const draftLaneBlocked = Boolean(laneById && (!draftLane || draftLane.state !== "available"));
+  const offeredSourceTypes = laneById ? SOURCE_TYPES.filter(([key]) => draftLane?.source_types?.includes(key)) : SOURCE_TYPES;
+  const saveLaneOffered = (lane) => !laneById || Boolean(laneById[lane]);
   const createDraft = async () => {
     if (creatingRequest.current) return false;
     if (pendingCreate) return checkExtraction();
@@ -677,7 +700,9 @@ function AiWorkspace({ recoveryUser }) {
       const detail = err?.response?.data?.detail;
       const heldImageAdmission = jobAttempted && [400, 429].includes(err?.response?.status)
         && detail?.code === "image_admission_requires_reconciliation";
-      if (!jobAttempted || ([400, 401, 403, 404, 422, 429].includes(err?.response?.status) && !heldImageAdmission)) setPendingCreate(null);
+      // A server that says it called no provider is a definite refusal at any status.
+      const definiteRefusal = detail?.provider_called === false && !heldImageAdmission;
+      if (!jobAttempted || definiteRefusal || ([400, 401, 403, 404, 422, 429].includes(err?.response?.status) && !heldImageAdmission)) setPendingCreate(null);
       if (heldImageAdmission) setCreateCheckMessage(detail.message);
       toast.error(acknowledged ? "The extraction was created. Refresh the review list; do not create it again." : (typeof detail === "string" ? detail : detail?.message) || err?.message || "Could not create draft extraction.");
       return acknowledged;
@@ -1061,7 +1086,23 @@ function AiWorkspace({ recoveryUser }) {
           <div className="flex items-start gap-3">
             <FileSearch className="w-5 h-5 text-equine-icyLight mt-0.5 flex-shrink-0" />
             <div className="min-w-0">
-              <div className="label-eyebrow-muted mb-3">Pilot Review Lanes</div>
+              <div className="label-eyebrow-muted mb-3">{laneRegistry ? "Your AI Lanes" : "Pilot Review Lanes"}</div>
+              {laneRegistry ? (
+                <ul className="space-y-2" data-testid="ai-lane-registry">
+                  {laneRegistry.map((lane) => (
+                    <li key={lane.id} data-testid={`ai-lane-${lane.id}`} className="text-[13px] text-equine-inkMuted">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-equine-ink font-semibold">{lane.label}</span>
+                        <StatusPill tone={lane.state === "available" ? "success" : "warning"} data-testid={`ai-lane-state-${lane.id}`}>
+                          {LANE_STATE_LABELS[lane.state] || "Unavailable"}
+                        </StatusPill>
+                      </div>
+                      <div>{lane.task} Effect: {LANE_EFFECT_LABELS[lane.effect] || lane.effect}. Reviewer: {lane.reviewer}.</div>
+                      {lane.reason && <div data-testid={`ai-lane-reason-${lane.id}`}>{lane.reason}{lane.manual_path ? <> <Link to={lane.manual_path}>Manual path</Link></> : null}</div>}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
               <div className="flex flex-wrap gap-2">
                 {REVIEW_LANES.map((lane) => (
                   <StatusPill
@@ -1073,6 +1114,7 @@ function AiWorkspace({ recoveryUser }) {
                   </StatusPill>
                 ))}
               </div>
+              )}
             </div>
           </div>
         </Card>
@@ -1132,7 +1174,7 @@ function AiWorkspace({ recoveryUser }) {
               onChange={(event) => onSourceTypeChange(event.target.value)}
               value={sourceType}
             >
-              {SOURCE_TYPES.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+              {offeredSourceTypes.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
             </select>
           </div>
 
@@ -1174,12 +1216,17 @@ function AiWorkspace({ recoveryUser }) {
             <button
               className="btn-primary inline-flex items-center gap-2 disabled:opacity-50"
               data-testid="ai-draft-create"
-              disabled={creating}
+              disabled={creating || (!pendingCreate && (jobBudgetSpent || draftLaneBlocked))}
               onClick={createDraft}
               type="button"
             >
               <FileUp className="w-4 h-4" /> {creating ? (pendingCreate ? "Checking extraction..." : "Creating draft...") : pendingCreate ? "Check extraction" : "Create draft extraction"}
             </button>
+            {!pendingCreate && jobBudgetSpent && (
+              <p className="text-[12px] text-equine-inkMuted mt-2" data-testid="ai-draft-budget-spent">
+                Today's AI draft limit is used. Nothing more is sent to the AI provider today; enter verified details manually in the usual record screen.
+              </p>
+            )}
           </div>
         </div>
       </Card>
@@ -1469,7 +1516,7 @@ function AiWorkspace({ recoveryUser }) {
                         Only Lane 1 inventory/supply and Lane 2 work-ticket records can be saved here. Health, billing, legal, notifications, and calendar changes remain blocked from this action.
                       </div>
                       <div className="flex flex-wrap gap-2">
-                        {inventoryCandidatesFor(job).length > 0 && (
+                        {inventoryCandidatesFor(job).length > 0 && saveLaneOffered("inventory_supply") && (
                           <button
                             className="btn-secondary inline-flex items-center gap-1.5 disabled:opacity-50"
                             data-testid={`ai-draft-official-save-open-inventory-${job.id}`}
@@ -1480,7 +1527,7 @@ function AiWorkspace({ recoveryUser }) {
                             <PackageCheck className="w-3.5 h-3.5" /> {OFFICIAL_SAVE_LANES.inventory_supply.label}
                           </button>
                         )}
-                        {workCandidatesFor(job).length > 0 && (
+                        {workCandidatesFor(job).length > 0 && saveLaneOffered("work_task_repair") && (
                           <button
                             className="btn-secondary inline-flex items-center gap-1.5 disabled:opacity-50"
                             data-testid={`ai-draft-official-save-open-work-${job.id}`}

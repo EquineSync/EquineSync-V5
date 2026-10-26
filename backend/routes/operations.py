@@ -11,6 +11,8 @@ Note: invoice/billing routes were extracted to `routes/billing.py` in Phase 3F.
 """
 from __future__ import annotations
 
+import re
+
 from core import care_editor_commands
 
 from datetime import datetime, time, timedelta, timezone
@@ -324,7 +326,8 @@ class IncidentEvidenceIn(BaseModel):
 
 
 def build_router(*, db, get_current_user, list_collection, clean, new_id) -> APIRouter:
-    router = APIRouter(tags=["operations"])
+    from core.quick_add_commands import QuickAddRoute  # receipts for its Quick Add create route(s)
+    router = APIRouter(tags=["operations"], route_class=QuickAddRoute)
 
     async def _trainer_ids_for(user: Dict[str, Any]) -> List[str]:
         """A trainer acts on their own sessions and on those of a trainer who
@@ -1436,8 +1439,19 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(422, "Arena bookings must use 30 minutes, 1 hour, half day, or full day")
         if not body.requested_date:
             raise HTTPException(422, "Requested date is required for arena bookings")
-        if body.rental_duration in {"30_min", "1_hour"} and not body.requested_time:
-            raise HTTPException(422, "Start time is required for 30 minute and 1 hour arena bookings")
+        # FF-19-R004: a booking without a start time could never be checked
+        # against other bookings, so every duration needs one.
+        if not body.requested_time:
+            raise HTTPException(422, "Start time is required for arena bookings")
+        try:
+            start = time.fromisoformat(body.requested_time) if re.fullmatch(r"\d{2}:\d{2}", body.requested_time) else None
+        except ValueError:
+            start = None
+        if start is None:
+            raise HTTPException(422, "Start time must be HH:MM")
+        hours = {"30_min": 0.5, "1_hour": 1, "half_day": 4, "full_day": 8}[body.rental_duration]
+        if start.hour * 60 + start.minute + hours * 60 >= 24 * 60:
+            raise HTTPException(422, "An arena booking must end the same day; choose an earlier start or a shorter booking")
 
     @router.get("/service-requests")
     async def list_sr(user=Depends(get_current_user)):
@@ -1582,7 +1596,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             resource_type="service_request", resource_id=sr_id,
             metadata={"type": existing.get("type")},
         )
-        return await db.service_requests.find_one(scope, {"_id": 0})
+        approved = await db.service_requests.find_one(scope, {"_id": 0})
+        from core.arena_request_notices import notify_decision
+        await notify_decision(db, approved or existing, "approved")
+        return approved
 
     @router.post(
         "/service-requests/{sr_id}/decline",
@@ -1597,7 +1614,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(404, "Service request not found")
         if existing.get("status") != "pending":
             raise HTTPException(409, f"Request is already {existing.get('status')}")
-        reason = (body.reason if body else None) or "Request declined."
+        # A decline without a note says so; no reason is invented for it.
+        reason = ((body.reason if body else None) or "").strip() or None
         from core.service_editor_commands import active_command
         command=active_command.get()
         changed = await db.service_requests.update_one(
@@ -1606,16 +1624,19 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 **({"recovery_decision":command} if command else {}),"status": "declined",
                 "declined_at": _iso(_now_utc()),
                 "declined_by_user_id": user["id"],
-                "decline_reason": reason[:500],
+                "decline_reason": reason[:500] if reason else None,
             }},
         )
         if not changed.matched_count:raise HTTPException(409,"The request changed before decline")
         await audit.record(
             action="service_request.declined", user=user, request=request,
             resource_type="service_request", resource_id=sr_id,
-            metadata={"reason_provided": bool(body and body.reason)},
+            metadata={"reason_provided": bool(reason)},
         )
-        return await db.service_requests.find_one(scope, {"_id": 0})
+        declined = await db.service_requests.find_one(scope, {"_id": 0})
+        from core.arena_request_notices import notify_decision
+        await notify_decision(db, declined or {}, "declined")
+        return declined
 
     # ---------------- Incidents ----------------
 

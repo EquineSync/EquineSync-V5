@@ -29,7 +29,15 @@ def _value(doc: Dict[str, Any], key: str) -> Any:
 
 def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
     for key, expected in (query or {}).items():
+        if key == "$or":
+            if not any(_matches(doc, clause) for clause in expected):
+                return False
+            continue
         actual = _value(doc, key)
+        if isinstance(actual, list) and not isinstance(expected, (dict, list)):
+            if expected not in actual:
+                return False
+            continue
         if isinstance(expected, dict) and "$exists" in expected:
             exists = actual is not None
             if exists is not bool(expected["$exists"]):
@@ -123,6 +131,12 @@ class _FakeDB:
                 "created_by": "manager-1",
                 "updated_by": "admin-1",
             }
+        ])
+        # The reader's own horses decide what an owner sees (FD-2026-09-09-24).
+        self.owners = _Collection([])
+        self.horses = _Collection([
+            {"id": "horse-juniper", "barn_id": "barn-1", "name": "Juniper", "owner_user_id": "owner-1"},
+            {"id": "horse-willow", "barn_id": "barn-1", "name": "Willow", "owner_user_id": "owner-2"},
         ])
         self.stall_assignments = _Collection([
             {
@@ -496,3 +510,26 @@ def test_stall_card_claim_remains_local_svg_not_true_qr_encoder():
     assert body["provider"] == "qr_horse_id"
     assert "<svg" in body["svg"]
     assert "true QR encoder" in body["message"]
+
+
+
+def test_owner_location_board_shows_only_the_readers_own_horses():
+    client, _db = _client({"id": "owner-1", "barn_id": "barn-1", "role": "horse_owner"})
+    body = client.get("/api/barn-location-share").json()
+    names = {row["horse_name"] for row in body["horse_locations"]}
+    assert names == {"Juniper"}
+    assert body["pastures"][0]["horse_names"] == ["Juniper"]  # Willow, another owner's horse, is left out
+    other, _ = _client({"id": "owner-3", "barn_id": "barn-1", "role": "horse_owner"})
+    empty = other.get("/api/barn-location-share").json()
+    assert empty["stalls"] == [] and empty["pastures"] == [] and empty["horse_locations"] == []
+    staff, _ = _client({"id": "manager-1", "barn_id": "barn-1", "role": "barn_manager"})
+    assert {row["horse_name"] for row in staff.get("/api/barn-location-share").json()["horse_locations"]} == {"Juniper", "Willow"}
+
+
+
+def test_owner_board_matches_the_barn_nickname_too():
+    client, db = _client({"id": "owner-1", "barn_id": "barn-1", "role": "horse_owner"})
+    db.horses.rows[0].update({"name": "Juniper Royale", "barn_name": "Juniper"})
+    body = client.get("/api/barn-location-share").json()
+    assert {row["horse_name"] for row in body["horse_locations"]} == {"Juniper"}
+

@@ -12,7 +12,7 @@ import json
 from html import escape
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
@@ -21,6 +21,8 @@ from core import automation_visibility as automation_access
 from core import minor_communication as minor_comms
 from core.permissions import ADMIN_ROLES, STAFF_ROLES, STAFF_ASSIGNMENT_TARGET_ROLES, can, require_capability, require_permission
 from core import launch_migrations
+from pymongo.errors import DuplicateKeyError
+from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from core import barn_scope, billing_access, invoice_aging
 from core.training_projection import owner_training_summary
 from storage import build_key, get_provider, validate_upload
@@ -692,13 +694,75 @@ def _normalize_handoff_report_data(data: Dict[str, Any]) -> Dict[str, Any]:
     return normalized
 
 
+async def _check_handoff_change(db, user: Dict[str, Any], data: Dict[str, Any],
+                                previous: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """FF-22-R004/R005: what a handoff links to must exist in this barn, and
+    the person handing off does not review their own handoff.
+
+    Only newly added links are checked, so an existing record whose task was
+    later removed can still be edited. Returns the data with who reviewed
+    it and when, once it is first marked reviewed.
+    """
+    previous = previous or {}
+    barn_id = user.get("barn_id") or DEFAULT_BARN_ID
+    out = dict(data)
+    new_tasks = [t for t in out.get("linked_task_ids") or [] if t not in (previous.get("linked_task_ids") or [])]
+    for task_id in new_tasks:
+        live = {"archived_at": {"$exists": False}}
+        found = (await db.tasks.find_one({"id": task_id, "barn_id": barn_id, **live}, {"_id": 0, "id": 1})
+                 or await db.staff_task_assignments.find_one({"id": task_id, "barn_id": barn_id, **live}, {"_id": 0, "id": 1}))
+        if not found:
+            raise HTTPException(422, f"Linked task {task_id} is not a task in this barn")
+    new_completions = [c for c in out.get("evidence_completion_ids") or []
+                       if c not in (previous.get("evidence_completion_ids") or [])]
+    for completion_id in new_completions:
+        completion = await db.task_completions.find_one({"id": completion_id, "voided": {"$ne": True}}, {"_id": 0, "task_id": 1})
+        task = completion and await db.tasks.find_one({"id": completion.get("task_id"), "barn_id": barn_id}, {"_id": 0, "id": 1})
+        if not task:
+            raise HTTPException(422, f"Evidence {completion_id} is not a completion recorded in this barn")
+    new_signoffs = [u for u in out.get("signoff_user_ids") or [] if u not in (previous.get("signoff_user_ids") or [])]
+    for signoff_user_id in new_signoffs:
+        if not await _staff_user_lookup(db, user, signoff_user_id):
+            raise HTTPException(422, f"Sign-off {signoff_user_id} is not a current staff member of this barn")
+    review_keys = ("reviewed_by_user_id", "reviewed_by_name", "reviewed_at")
+    # Who reviewed is the server's record, never the client's.
+    for key in review_keys:
+        out.pop(key, None)
+    was_reviewed = previous.get("status") == "reviewed"
+    authors = {previous.get("outgoing_staff_user_id"), out.get("outgoing_staff_user_id")} - {None, ""}
+    if was_reviewed:
+        # A review vouches for the handoff as it was reviewed. Changing what
+        # it says (or who handed off) sends it back for review.
+        # Display names are refreshed from the user record on every edit; the
+        # staff ids already say who handed off, so names alone never reset a review.
+        compared = [k for k in set(out) | set(previous)
+                    if k not in review_keys + ("status", "handoff_state", "outgoing_staff", "incoming_staff")]
+        if any(out.get(k) != previous.get(k) for k in compared):
+            out["status"] = "submitted"
+            out["handoff_state"] = "submitted"
+            out["review_reset_at"] = _now_iso()
+            out["review_reset_by_user_id"] = user.get("id")
+            return out
+    if out.get("status") == "reviewed" and not was_reviewed:
+        if user.get("id") and user.get("id") in authors:
+            raise HTTPException(403, "The person handing off cannot review their own handoff")
+        out["reviewed_by_user_id"] = user.get("id")
+        out["reviewed_by_name"] = user.get("full_name") or user.get("email") or user.get("id")
+        out["reviewed_at"] = _now_iso()
+    elif out.get("status") == "reviewed" and was_reviewed:
+        for key in review_keys:
+            if key in previous:
+                out[key] = previous[key]
+    return out
+
+
 async def _sync_handoff_links(db, *, new_id, user: dict, record: Dict[str, Any]) -> None:
     data = record.get("data") or {}
     barn_id = record.get("barn_id") or user.get("barn_id") or DEFAULT_BARN_ID
-    await db.shift_handoff_links.delete_many({
-        "barn_id": barn_id,
-        "handoff_report_id": record["id"],
-    })
+    # The new links are written before the old ones are removed, so a failure
+    # part-way leaves extra links to reconcile, never a handoff with none.
+    old_ids = [row["id"] for row in await db.shift_handoff_links.find(
+        {"barn_id": barn_id, "handoff_report_id": record["id"]}, {"_id": 0, "id": 1}).to_list(None)]
     now = _now_iso()
     rows: List[Dict[str, Any]] = []
     for task_id in data.get("linked_task_ids") or []:
@@ -733,6 +797,8 @@ async def _sync_handoff_links(db, *, new_id, user: dict, record: Dict[str, Any])
         })
     for row in rows:
         await db.shift_handoff_links.insert_one(row)
+    if old_ids:
+        await db.shift_handoff_links.delete_many({"barn_id": barn_id, "handoff_report_id": record["id"], "id": {"$in": old_ids}})
 
 
 def _minutes(value: Any) -> Optional[int]:
@@ -825,6 +891,13 @@ def _arena_peak_capacity(data, overlapping_rows, start, end):
 def _classify_arena_conflicts(data: Dict[str, Any], existing_records: List[Dict[str, Any]], *, exclude_record_id=None) -> Dict[str, Any]:
     start = _minutes(data.get("start_time"))
     end = _minutes(data.get("end_time"))
+    # FF-19-R001/R004, behind FACILITY_FEATURES=arena_holds: a booking whose
+    # times cannot be read is not "clear", and "shared" with no capacity is
+    # not unlimited. A hold is a 409 that only a conflict override reason
+    # passes, so legacy untimed blocks must be fixed before the switch is on.
+    from core import facility_features
+    holds = facility_features.enabled("arena_holds")
+    times_unknown = holds and (start is None or end is None or start >= end)
     overlaps = []
     overlapping_rows = []
     for row in existing_records:
@@ -838,7 +911,13 @@ def _classify_arena_conflicts(data: Dict[str, Any], existing_records: List[Dict[
             continue
         if str(row_data.get("arena_name") or "").strip().lower() != str(data.get("arena_name") or "").strip().lower():
             continue
-        if _overlaps(start, end, _minutes(row_data.get("start_time")), _minutes(row_data.get("end_time"))):
+        row_start, row_end = _minutes(row_data.get("start_time")), _minutes(row_data.get("end_time"))
+        row_unknown = holds and (row_start is None or row_end is None or row_start >= row_end)
+        if row_unknown:
+            # Same arena, same day, unreadable times: it may overlap, so it is shown.
+            overlaps.append({"id": row.get("id"), "title": row_data.get("title"), "status": row_data.get("status"),
+                             "times_unknown": True})
+        elif _overlaps(start, end, row_start, row_end):
             overlaps.append({"id": row.get("id"), "title": row_data.get("title"), "status": row_data.get("status")})
             overlapping_rows.append(row)
 
@@ -848,7 +927,11 @@ def _classify_arena_conflicts(data: Dict[str, Any], existing_records: List[Dict[
     capacity_details = {"capacity": capacity} if capacity else {}
     override_reason = str(data.get("conflict_override_reason") or "").strip()
 
-    if not overlaps and not capacity_breached:
+    # FF-19-R001: "shared" with no capacity configured anywhere is not a
+    # licence for unlimited overlap; the limit is unknown, so it is held.
+    mode = str(data.get("booking_mode") or data.get("overlap_policy") or "").strip().lower()
+    capacity_unconfigured = holds and mode == "shared_arena" and bool(overlapping_rows) and capacity is None
+    if not overlaps and not capacity_breached and not times_unknown:
         return {"state": "clear", "overlaps": [], "requires_review": False, **capacity_details}
     if override_reason:
         return {
@@ -858,13 +941,16 @@ def _classify_arena_conflicts(data: Dict[str, Any], existing_records: List[Dict[
             "override_reason": override_reason[:500],
             **capacity_details,
         }
-    if allowed_overlap and not capacity_breached:
+    unknown_overlap = times_unknown or any(o.get("times_unknown") for o in overlaps)
+    if allowed_overlap and not capacity_breached and not capacity_unconfigured and not unknown_overlap:
         return {"state": "allowed_overlap", "overlaps": overlaps, "requires_review": False, **capacity_details}
+    reason = ("times_unknown" if unknown_overlap else "capacity_not_configured" if capacity_unconfigured
+              else "exclusive_or_capacity_conflict")
     return {
         "state": "review_required",
         "overlaps": overlaps,
         "requires_review": True,
-        "reason": "exclusive_or_capacity_conflict",
+        "reason": reason,
         **capacity_details,
     }
 
@@ -909,6 +995,32 @@ def _parse_datetime(value: Optional[str]) -> Optional[datetime]:
     if parsed.tzinfo is None:
         return parsed.replace(tzinfo=timezone.utc)
     return parsed
+
+
+def _entry_hours(data: Dict[str, Any]) -> Dict[str, Any]:
+    """FF-22-R002: hours derived from one time entry, with why there are none.
+
+    ``open`` has no clock-out yet; ``invalid`` has a time that cannot be read,
+    an end at or before the start, or an unreadable break. Neither is zero
+    hours, and both are counted separately rather than folded into totals.
+    These are derived hours, not approved payroll: no paid-break, rounding,
+    overtime or pay-period rule is applied (none is adopted).
+    """
+    start = _parse_datetime(data.get("clock_in"))
+    if not data.get("clock_out"):
+        return {"hours": None, "state": "open" if start else "invalid"}
+    end = _parse_datetime(data.get("clock_out"))
+    if not start or not end or end <= start:
+        return {"hours": None, "state": "invalid"}
+    raw_break = data.get("break_minutes")
+    try:
+        break_minutes = float(raw_break) if raw_break not in (None, "") else 0.0
+    except (TypeError, ValueError):
+        return {"hours": None, "state": "invalid"}
+    worked = ((end - start).total_seconds() / 3600) - (break_minutes / 60)
+    if break_minutes < 0 or worked < 0:
+        return {"hours": None, "state": "invalid"}
+    return {"hours": round(worked, 2), "state": "complete"}
 
 
 def _payroll_hours(data: Dict[str, Any]) -> float:
@@ -1066,11 +1178,20 @@ def _share_payload(share: Dict[str, Any], *, owner_view: bool) -> Dict[str, Any]
     }
 
 
-def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any]], pastures: List[Dict[str, Any]], owner_view: bool = False) -> Dict[str, Any]:
+def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any]], pastures: List[Dict[str, Any]], owner_view: bool = False,
+                            visible_horse_names: Optional[Set[str]] = None) -> Dict[str, Any]:
+    """visible_horse_names: for an owner view, the normalized names of the
+    reader's own horses (FD-2026-09-09-24: owners see what they are granted,
+    not the whole barn). None leaves every horse visible (staff)."""
+    def visible(name: Any) -> bool:
+        return visible_horse_names is None or str(name or "").strip().lower() in visible_horse_names
+
     stall_rows = []
     horse_locations: Dict[str, Dict[str, Any]] = {}
     for record in stalls:
         data = record.get("data") or {}
+        if not visible(data.get("horse_name")):
+            continue
         row = {
             "id": record.get("id"),
             "horse_name": data.get("horse_name") or "",
@@ -1085,12 +1206,14 @@ def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any
             row["notes"] = data.get("notes") or ""
         stall_rows.append(row)
         if row["horse_name"]:
-            horse_locations[row["horse_name"]] = row
+            horse_locations[str(row["horse_name"]).strip().lower()] = row
 
     pasture_rows = []
     for record in pastures:
         data = record.get("data") or {}
-        horses = _split_horse_names(data.get("horse_names"))
+        horses = [name for name in _split_horse_names(data.get("horse_names")) if visible(name)]
+        if visible_horse_names is not None and not horses:
+            continue
         row = {
             "id": record.get("id"),
             "location_type": "pasture",
@@ -1105,16 +1228,29 @@ def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any
             row["weather_rule"] = data.get("weather_rule") or ""
         pasture_rows.append(row)
         for horse_name in horses:
-            if row["status"] in ("active", "planned", "weather_hold"):
-                horse_locations[horse_name] = {
-                    "horse_name": horse_name,
-                    "location_type": "pasture",
-                    "pasture": row["pasture"],
-                    "group_name": row["group_name"],
-                    "start_time": row["start_time"],
-                    "end_time": row["end_time"],
-                    "status": row["status"],
-                }
+            if row["status"] not in ("active", "planned", "weather_hold"):
+                continue
+            turnout = {
+                "horse_name": horse_name,
+                "location_type": "pasture",
+                "pasture": row["pasture"],
+                "group_name": row["group_name"],
+                "start_time": row["start_time"],
+                "end_time": row["end_time"],
+                "status": row["status"],
+            }
+            # FF-18-R003: only a turnout marked active says where the horse is
+            # now. A planned or weather-held one is a plan, shown beside the
+            # stall assignment rather than replacing it.
+            key = str(horse_name).strip().lower()
+            current = horse_locations.get(key)
+            if row["status"] == "active" or current is None:
+                kept = ({"planned_turnout": current["planned_turnout"]} if current and current.get("planned_turnout")
+                        else {"planned_turnout": {k: v for k, v in current.items() if k != "planned"}}
+                        if current and current.get("planned") and row["status"] == "active" else {})
+                horse_locations[key] = {**turnout, "planned": row["status"] != "active", **kept}
+            else:
+                horse_locations[key] = {**current, "planned_turnout": turnout}
 
     return {
         "share": _share_payload(share, owner_view=owner_view),
@@ -1480,17 +1616,24 @@ def _staff_time_clock_clauses(user_id: Optional[str]) -> List[Dict[str, Any]]:
     ]
 
 
-async def _staff_user_lookup(db, user: Dict[str, Any], staff_user_id: Optional[str]) -> Optional[Dict[str, Any]]:
+async def _staff_user_lookup(db, user: Dict[str, Any], staff_user_id: Optional[str], *,
+                             require_current: bool = True) -> Optional[Dict[str, Any]]:
     if not staff_user_id:
         return None
-    return await db.users.find_one(
+    row = await db.users.find_one(
         {
             "id": staff_user_id,
             "barn_id": user.get("barn_id") or DEFAULT_BARN_ID,
             "role": {"$in": sorted(STAFF_ASSIGNMENT_TARGET_ROLES)},
         },
-        {"_id": 0, "id": 1, "full_name": 1, "email": 1, "role": 1},
+        {**PRINCIPAL_STATUS_PROJECTION, "full_name": 1, "email": 1, "role": 1},
     )
+    # FF-22-R008: a suspended, pending or ended account takes no new shifts,
+    # handoffs or time entries. Its existing records keep their stable id and
+    # stay editable (require_current=False), so they can still be closed out.
+    if not row or (require_current and not principal_is_current(row)):
+        return None
+    return {key: row.get(key) for key in ("id", "full_name", "email", "role")}
 
 
 async def _trainer_user_lookup(db, user: Dict[str, Any], trainer_user_id: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -1530,6 +1673,7 @@ async def _normalize_staff_identity_data(
     data: Dict[str, Any],
     *,
     creating: bool = False,
+    previous: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     normalized = dict(data or {})
     identity_fields = RF8_STAFF_IDENTITY_FIELDS.get(module_key, [])
@@ -1547,7 +1691,9 @@ async def _normalize_staff_identity_data(
         staff_user_id = normalized.get(id_key)
         if not staff_user_id:
             return
-        staff_user = await _staff_user_lookup(db, user, staff_user_id)
+        # Only a newly named person must be current; an unchanged historical id stays valid.
+        unchanged = previous is not None and (previous or {}).get(id_key) == staff_user_id
+        staff_user = await _staff_user_lookup(db, user, staff_user_id, require_current=not unchanged)
         if not staff_user:
             raise HTTPException(422, f"Unknown staff user for {id_key}")
         normalized[id_key] = staff_user["id"]
@@ -1633,7 +1779,8 @@ async def seed_starter_backlog(db, new_id, actor_id: Optional[str] = None):
 
 
 def build_router(*, db, get_current_user, new_id) -> APIRouter:
-    router = APIRouter(tags=["feature-backlog"])
+    from core.quick_add_commands import QuickAddRoute  # receipts for its Quick Add create route(s)
+    router = APIRouter(tags=["feature-backlog"], route_class=QuickAddRoute)
 
     async def write_audit(
         *,
@@ -1688,9 +1835,11 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "barn_id": user.get("barn_id") or DEFAULT_BARN_ID,
                 "role": {"$in": sorted(STAFF_ASSIGNMENT_TARGET_ROLES)},
             },
-            {"_id": 0, "id": 1, "full_name": 1, "email": 1, "role": 1},
+            {**PRINCIPAL_STATUS_PROJECTION, "full_name": 1, "email": 1, "role": 1},
         ).sort("full_name", 1).to_list(500)
-        return {"items": rows}
+        # FF-22-R008: only current accounts are offered for new work.
+        return {"items": [{key: row.get(key) for key in ("id", "full_name", "email", "role")}
+                          for row in rows if principal_is_current(row)]}
 
     @router.get("/feature-modules/{module_key}")
     async def get_module(module_key: str, user=Depends(get_current_user)):
@@ -1727,7 +1876,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         data = await _apply_group_message_minor_rules(db, user, module_key, data)
         data = _normalize_digital_form_data(module_key, data)
         if module_key == "handoff-reports":
-            data = _normalize_handoff_report_data(data)
+            data = await _check_handoff_change(db, user, _normalize_handoff_report_data(data))
         _validate_record(mod, data)
         conflict = None
         doc = _base_doc(user=user, new_id=new_id, data=data)
@@ -1768,13 +1917,15 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             raise HTTPException(409, "The record changed while this action was being submitted.")
         financial_automation = module_key == automation_access.MODULE and automation_access.require_write(
             user, {**(existing.get("data") or {}), **body.data}, existing)
-        data = await _normalize_staff_identity_data(db, user, module_key, {**(existing.get("data") or {}), **body.data})
+        data = await _normalize_staff_identity_data(db, user, module_key, {**(existing.get("data") or {}), **body.data},
+                                                    previous=existing.get("data") or {})
         data = await _normalize_training_plan_identity_data(db, user, module_key, data)
         data = _normalize_group_message_data(module_key, data)
         data = await _apply_group_message_minor_rules(db, user, module_key, data)
         data = _normalize_digital_form_data(module_key, data)
         if module_key == "handoff-reports":
-            data = _normalize_handoff_report_data(data)
+            data = await _check_handoff_change(db, user, _normalize_handoff_report_data(data),
+                                               previous=_normalize_handoff_report_data(existing.get("data") or {}))
         _validate_record(mod, data)
         conflict = None
         write_scope = {"id": record_id, "barn_id": existing["barn_id"]}
@@ -1906,7 +2057,22 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         stalls = await db.stall_assignments.find(q, {"_id": 0}).sort("data.stall_id", 1).to_list(500)
         pastures = await db.pasture_schedules.find(q, {"_id": 0}).sort("data.start_time", 1).to_list(500)
         owner_view = role in ("horse_owner", "parent")
-        return _location_board_payload(share=share, stalls=stalls, pastures=pastures, owner_view=owner_view)
+        visible_names = None
+        if owner_view:
+            # FD-2026-09-09-24: an owner or guardian sees their own horses on
+            # the board, not every horse in the barn. The board records name
+            # horses by name, so the reader's horses are matched by name.
+            own_ids = await _owned_horse_ids_for_user(db, user, barn_id)
+            # Same rule as the owner portal: horses linked to the reader as owner,
+            # guardian, rider or lessee. A guardian known only through a
+            # guardian-student link is not resolved here (nor in the portal).
+            own = await db.horses.find({"barn_id": barn_id, "id": {"$in": own_ids}, "archived_at": {"$exists": False}},
+                                       {"_id": 0, "name": 1, "barn_name": 1}).to_list(500) if own_ids else []
+            # Staff often type the barn nickname on stall and turnout records.
+            # Two horses sharing a name share board rows until records carry ids.
+            visible_names = {str(value).strip().lower() for h in own for value in (h.get("name"), h.get("barn_name")) if value}
+        return _location_board_payload(share=share, stalls=stalls, pastures=pastures, owner_view=owner_view,
+                                       visible_horse_names=visible_names)
 
     @router.post("/arena-schedule-share")
     async def update_arena_schedule_share(body: ArenaScheduleShareIn, user=Depends(get_current_user)):
@@ -2839,12 +3005,13 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         time_clauses = _staff_time_clock_clauses(user.get("id"))
         if not time_clauses:
             raise HTTPException(403, "Permission denied")
-        existing = await db.time_clock_entries.find_one({
+        open_query = {
             "barn_id": barn_id,
             "archived_at": {"$exists": False},
             "$or": time_clauses,
             "data.clock_out": {"$in": [None, ""]},
-        }, {"_id": 0})
+        }
+        existing = await db.time_clock_entries.find_one(open_query, {"_id": 0})
         if existing:
             return existing
         doc = _base_doc(
@@ -2859,6 +3026,50 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "notes": "Staff portal clock-in.",
             },
         )
+        # FF-22-R002: portal clock-ins never open a second entry for a person
+        # (a manager's manual add is a separate path). The lock row names the
+        # open entry; a racer that loses the lock returns the winner's entry. A
+        # lock naming an entry that is no longer open (closed by a manager,
+        # archived, or never written) is taken over with a compare-and-set.
+        lock_id = f"{barn_id}:{user.get('id')}"
+        for _ in range(3):
+            lock = await db.time_clock_locks.find_one({"_id": lock_id})
+            held = (lock or {}).get("open_entry_id")
+            if held:
+                current = await db.time_clock_entries.find_one({"barn_id": barn_id, "id": held}, {"_id": 0})
+                # An entry reassigned to someone else no longer holds this person's lock.
+                mine = bool(current) and user.get("id") in (current.get("staff_user_id"),
+                                                            (current.get("data") or {}).get("staff_user_id"))
+                if mine and not current.get("archived_at") and not (current.get("data") or {}).get("clock_out"):
+                    return current
+                if current is None:
+                    # The holder may not have written its entry yet; only a lock
+                    # left behind by a failed clock-in (older than a minute) is stale.
+                    stamped = _parse_datetime((lock or {}).get("at"))
+                    if stamped and datetime.now(timezone.utc) - stamped < timedelta(minutes=1):
+                        raise HTTPException(409, "Clock-in is already in progress. Refresh in a moment.")
+                taken = await db.time_clock_locks.update_one({"_id": lock_id, "open_entry_id": held},
+                                                             {"$set": {"open_entry_id": doc["id"], "at": _now_iso()}})
+                if taken.modified_count == 1:
+                    break
+                continue
+            try:
+                if lock is None:
+                    await db.time_clock_locks.insert_one({"_id": lock_id, "open_entry_id": doc["id"], "at": _now_iso()})
+                    break
+                taken = await db.time_clock_locks.update_one({"_id": lock_id, "open_entry_id": None},
+                                                             {"$set": {"open_entry_id": doc["id"], "at": _now_iso()}})
+                if taken.modified_count == 1:
+                    break
+            except DuplicateKeyError:
+                continue
+        else:
+            raise HTTPException(409, "Clock-in is already in progress. Refresh and try again.")
+        existing = await db.time_clock_entries.find_one(open_query, {"_id": 0})
+        if existing:  # an entry opened another way (manual add) while we took the lock
+            await db.time_clock_locks.update_one({"_id": lock_id, "open_entry_id": doc["id"]},
+                                                 {"$set": {"open_entry_id": existing["id"]}})
+            return existing
         await db.time_clock_entries.insert_one(doc)
         clean = _clean_doc(doc)
         await write_audit(
@@ -2886,11 +3097,18 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         existing = await db.time_clock_entries.find_one(q, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Time entry not found")
+        if (existing.get("data") or {}).get("clock_out"):
+            # FF-22-R002: a second clock-out never replaces the first.
+            raise HTTPException(409, "This entry is already clocked out. A manager can correct it with a reason.")
         data = {**(existing.get("data") or {}), "clock_out": _now_iso()}
-        await db.time_clock_entries.update_one(
-            {"id": record_id},
+        result = await db.time_clock_entries.update_one(
+            {"id": record_id, "barn_id": q["barn_id"], "data.clock_out": {"$in": [None, ""]}},
             {"$set": {"data": data, "updated_at": _now_iso(), "updated_by": user["id"]}},
         )
+        if result.modified_count != 1:
+            raise HTTPException(409, "This entry is already clocked out. A manager can correct it with a reason.")
+        await db.time_clock_locks.update_one({"_id": f"{q['barn_id']}:{user.get('id')}", "open_entry_id": record_id},
+                                             {"$set": {"open_entry_id": None, "at": _now_iso()}})
         updated = await db.time_clock_entries.find_one({"id": record_id}, {"_id": 0})
         await write_audit(
             action="staff_clocked_out",
@@ -2930,22 +3148,41 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
 
         start_at = _parse_datetime(body.start_date)
         end_at = _parse_datetime(body.end_date)
-        records = await db.time_clock_entries.find(q, {"_id": 0}).sort("data.clock_in", -1).to_list(1000)
+        # FF-22-R009: a date-only end date includes that whole day.
+        if end_at and len(str(body.end_date or "").strip()) == 10:
+            end_at = end_at + timedelta(days=1) - timedelta(microseconds=1)
+        # Every matching entry is read: a row cap silently dropped older
+        # entries from a period that asked for them.
+        records = await db.time_clock_entries.find(q, {"_id": 0}).sort("data.clock_in", -1).to_list(None)
+        archived_rows = await db.time_clock_entries.find(
+            {**{k: v for k, v in q.items() if k != "archived_at"}, "archived_at": {"$exists": True}},
+            {"_id": 0, "data.clock_in": 1}).to_list(None)
+
+        def _in_period(clock_in: Optional[datetime]) -> bool:
+            return bool(clock_in) and not (start_at and clock_in < start_at) and not (end_at and clock_in > end_at)
+        archived = sum(1 for row in archived_rows
+                       if not (start_at or end_at) or _in_period(_parse_datetime((row.get("data") or {}).get("clock_in"))))
         rows: List[Dict[str, Any]] = []
+        unreadable_clock_in = 0
         for record in records:
             data = record.get("data") or {}
             clock_in = _parse_datetime(data.get("clock_in"))
-            if start_at and (not clock_in or clock_in < start_at):
+            if (start_at or end_at) and not clock_in:
+                unreadable_clock_in += 1
                 continue
-            if end_at and (not clock_in or clock_in > end_at):
+            if start_at and clock_in < start_at:
                 continue
+            if end_at and clock_in > end_at:
+                continue
+            derived = _entry_hours(data)
             rows.append({
+                "staff_user_id": data.get("staff_user_id") or "",
                 "staff_name": data.get("staff_name") or "",
                 "clock_in": data.get("clock_in") or "",
                 "clock_out": data.get("clock_out") or "",
                 "break_minutes": data.get("break_minutes") or 0,
-                "hours": f"{_payroll_hours(data):.2f}",
-                "notes": data.get("notes") or "",
+                "hours": "" if derived["hours"] is None else f"{derived['hours']:.2f}",
+                "hours_state": derived["state"],
                 "entry_id": record.get("id"),
             })
 
@@ -2962,9 +3199,17 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "staff_name": body.staff_name,
                 "staff_name_filter": "retired" if staff_name_filter_retired else "legacy_until_backfill_verified",
             },
-            "columns": ["staff_name", "clock_in", "clock_out", "break_minutes", "hours", "notes", "entry_id"],
+            # Free-text notes stay out of the export (FF-22-R009 privacy).
+            "columns": ["staff_user_id", "staff_name", "clock_in", "clock_out", "break_minutes", "hours", "hours_state", "entry_id"],
             "row_count": len(rows),
-            "total_hours": round(sum(float(row["hours"]) for row in rows), 2),
+            # Complete entries only; open and unreadable ones are counted, never added as zero.
+            "total_hours": round(sum(float(row["hours"]) for row in rows if row["hours"]), 2),
+            "hours_basis": "derived_not_approved",
+            "hours_basis_note": "Clock-out minus clock-in minus recorded break. No paid-break, rounding, overtime or pay-period rule is applied.",
+            "entries_open": sum(1 for row in rows if row["hours_state"] == "open"),
+            "entries_needing_review": sum(1 for row in rows if row["hours_state"] == "invalid"),
+            "entries_excluded_unreadable_clock_in": unreadable_clock_in,
+            "entries_excluded_archived": archived,
             "rows": rows,
         }
         await write_audit(

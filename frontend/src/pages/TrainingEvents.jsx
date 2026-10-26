@@ -6,6 +6,7 @@ import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import { useAuth } from "../context/AuthContext";
 import { useTrainingEventsAvailable } from "../lib/trainingEventsCapability";
 import { registerRecoveryLifecycle } from "../lib/recoveryLifecycle";
+import { CancelPanel, ReadinessPanel, RideTimesPanel } from "./TrainingEventPanels";
 
 // FF-17 training events: blank or template events, divisions with optional
 // caps and waitlists, and one entry per rider-horse pair per division. The
@@ -19,9 +20,14 @@ const HOME = "/training-events";
 export const STAFF_ROLES = ["admin", "barn_manager", "trainer"];
 const ATTEMPT_PREFIX = "tev-attempt:";
 
-const STATE_LABEL = { interested: "Interested", entered: "Entered", waitlisted: "Waitlisted", withdrawn: "Withdrawn" };
+const STATE_LABEL = { interested: "Interested", entered: "Entered", waitlisted: "Waitlisted", withdrawn: "Withdrawn",
+  requested: "Waiting for guardian", awaiting_trainer: "Waiting for trainer" };
+// FF-17-R005: the server decides who is a guardian; parents are offered the review.
+const GUARDIAN_ROLES = ["parent"];
 const CONFIRMATION_LABEL = { not_recorded: "Show office: not recorded", confirmed: "Show office: confirmed", declined: "Show office: declined" };
 const STATUS_ACTIONS = { draft: [["open", "Open for entries"]], open: [["closed", "Close entries"]], closed: [["open", "Reopen entries"]], cancelled: [] };
+
+const rideText = (ride) => (ride?.at ? ` · rides ${ride.at.replace("T", " ")}${ride.ring ? ` ${ride.ring}` : ""}${ride.source_version ? ` (${ride.source_version})` : ""}` : "");
 
 const errorText = (e, fallback) => {
   const detail = e?.response?.data?.detail;
@@ -56,7 +62,7 @@ export function attemptId(key, body) {
 }
 const attemptDone = (key) => store.remove(ATTEMPT_PREFIX + key);
 
-async function send(key, method, url, body) {
+export async function send(key, method, url, body) {
   const request_id = attemptId(key, body);
   try {
     const response = await api[method](url, { request_id, ...body });
@@ -196,8 +202,12 @@ function EntryRow({ event, entry, onChanged, setError, reload }) {
       <span>{who}</span>{" — "}
       <span>{STATE_LABEL[entry.state] || entry.state}{entry.state === "waitlisted" ? ` #${entry.waitlist_position}` : ""}</span>
       {entry.state === "entered" && <span> · {CONFIRMATION_LABEL[entry.confirmation?.state] || ""}</span>}
+      <span>{rideText(entry.ride_time)}</span>
+      {entry.guardian_authority_current === false && (
+        <p role="status">This rider is a minor whose guardian authority or event consent has been withdrawn. Review this place.</p>
+      )}
       <div className="flex gap-2 flex-wrap">
-        {["interested", "waitlisted"].includes(entry.state) && (
+        {["interested", "waitlisted", "awaiting_trainer"].includes(entry.state) && (
           <button type="button" disabled={busy} aria-label={`Admit ${who}`} onClick={() => act("admit", "admit", {})}>Admit</button>
         )}
         {entry.state === "entered" && ["confirmed", "declined"].map((state) => (
@@ -211,6 +221,77 @@ function EntryRow({ event, entry, onChanged, setError, reload }) {
           </>
         )}
       </div>
+    </li>
+  );
+}
+
+function RequestEntryForm({ event, onChanged, reload, userId }) {
+  const [riders, setRiders] = useState([]);
+  const [horses, setHorses] = useState([]);
+  const [form, setForm] = useState({ rider_id: "", horse_id: "", division_id: event.divisions[0]?.id || "" });
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let live = true;
+    api.get("/riders").then((r) => { if (live) setRiders(Array.isArray(r.data) ? r.data : r.data?.items || []); })
+      .catch(() => { if (live) setError("Your riders could not be loaded."); });
+    // A family may name only a horse it owns (the server enforces this too).
+    api.get("/horses").then((r) => {
+      const rows = Array.isArray(r.data) ? r.data : r.data?.items || [];
+      if (live) setHorses(rows.filter((h) => userId && h.owner_id === userId));
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [userId]);
+  const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
+  const submit = async (e) => {
+    e.preventDefault(); setError(""); setBusy(true);
+    const body = { ...form, horse_id: form.horse_id || null };
+    try { onChanged(await send(`${event.id}:request`, "post", `${HOME}/${event.id}/entry-requests`, body)); }
+    catch (err) { setError(errorText(err, "The request was not sent.")); reload(); }
+    finally { setBusy(false); }
+  };
+  return (
+    <form onSubmit={submit} aria-label="Ask to enter" className="space-y-2 border rounded p-3">
+      <h3 className="font-semibold">Ask to enter</h3>
+      <p className="text-sm">A request holds no place. A rider under 18 needs their guardian's approval, and the trainer decides.</p>
+      <label className="block">Rider<select value={form.rider_id} onChange={set("rider_id")} required>
+        <option value="">Choose a rider</option>{riders.map((r) => <option key={r.id} value={r.id}>{r.full_name || r.name}</option>)}
+      </select></label>
+      <label className="block">Horse<select value={form.horse_id} onChange={set("horse_id")}>
+        <option value="">Trainer will choose</option>{horses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
+      </select></label>
+      <label className="block">Division<select value={form.division_id} onChange={set("division_id")} required>
+        {event.divisions.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+      </select></label>
+      {error && <p role="alert">{error}</p>}
+      <button type="submit" disabled={busy || !form.rider_id || !form.division_id}>Send request</button>
+    </form>
+  );
+}
+
+function MyEntryRow({ event, entry, canReview, onChanged, reload, setError }) {
+  const [division, setDivision] = useState(entry.division_id);
+  const [busy, setBusy] = useState(false);
+  const who = `${entry.rider_name}${entry.horse_name ? ` on ${entry.horse_name}` : ""}`;
+  const decide = async (decision) => {
+    setError(""); setBusy(true);
+    const body = { version: entry.version, decision, ...(decision === "approve" && division !== entry.division_id ? { division_id: division } : {}) };
+    try { onChanged(await send(`${entry.id}:guardian-${decision}`, "post", `${HOME}/${event.id}/entries/${entry.id}/guardian-review`, body)); }
+    catch (err) { setError(errorText(err, "Your review was not saved.")); reload(); }
+    finally { setBusy(false); }
+  };
+  return (
+    <li>
+      {who} — {STATE_LABEL[entry.state] || entry.state}{entry.state === "waitlisted" ? ` #${entry.waitlist_position}` : ""}{rideText(entry.ride_time)}
+      {entry.state === "requested" && canReview && (
+        <div className="flex gap-2 flex-wrap">
+          <label>Division for {who}<select value={division} onChange={(e) => setDivision(e.target.value)}>
+            {event.divisions.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+          </select></label>
+          <button type="button" disabled={busy} aria-label={`Approve request for ${who}`} onClick={() => decide("approve")}>Approve</button>
+          <button type="button" disabled={busy} aria-label={`Decline request for ${who}`} onClick={() => decide("decline")}>Decline</button>
+        </div>
+      )}
     </li>
   );
 }
@@ -277,12 +358,12 @@ function Divisions({ event }) {
 
 export function TrainingEventDetail() {
   const { eventId } = useParams();
+  const { user } = useAuth();
   const available = useTrainingEventsAvailable(true);
   const [event, setEvent] = useState(null);
   const [error, setError] = useState("");
   const [templateName, setTemplateName] = useState("");
   const [note, setNote] = useState("");
-  const [confirmCancel, setConfirmCancel] = useState(false);
 
   const load = useCallback(() => {
     let live = true;
@@ -292,7 +373,7 @@ export function TrainingEventDetail() {
   }, [eventId]);
   useEffect(() => (available ? load() : undefined), [available, load]);
 
-  const changed = (next) => { setEvent(next); setNote(""); setConfirmCancel(false); };
+  const changed = (next) => { setEvent(next); setNote(""); };
   const status = async (target) => {
     setError("");
     try { changed(await send(`${event.id}:status:${target}`, "post", `${HOME}/${event.id}/status`, { version: event.version, status: target })); }
@@ -321,15 +402,9 @@ export function TrainingEventDetail() {
             <>
               <div className="flex gap-2">
                 {(STATUS_ACTIONS[event.status] || []).map(([target, label]) => <button key={target} type="button" onClick={() => status(target)}>{label}</button>)}
-                {event.status !== "cancelled" && !confirmCancel && <button type="button" onClick={() => setConfirmCancel(true)}>Cancel event</button>}
-                {confirmCancel && (
-                  <>
-                    <button type="button" onClick={() => status("cancelled")}>Yes, cancel this event</button>
-                    <button type="button" onClick={() => setConfirmCancel(false)}>Keep the event</button>
-                  </>
-                )}
               </div>
-              <p className="text-sm">Cancelling needs every entry withdrawn first. It never refunds, reallocates or cancels transport by itself.</p>
+              <CancelPanel event={event} onChanged={changed} />
+              <p className="text-sm">Cancelling shows everything it touches first. It never refunds, reallocates or cancels transport by itself.</p>
               <p className="text-sm">Roster: {event.roster_visibility === "names_released" ? "names released to participants" : "participants see counts only"}.</p>
               {event.status === "open" && (event.divisions || []).length > 0 && <AddEntryForm event={event} onChanged={changed} reload={load} />}
               <h3 className="font-semibold">Entries</h3>
@@ -337,18 +412,22 @@ export function TrainingEventDetail() {
                 <ul>{event.entries.map((entry) => <EntryRow key={entry.id} event={event} entry={entry} onChanged={changed} setError={setError} reload={load} />)}</ul>
               )}
               <p className="text-sm">A withdrawal frees a place but admits nobody automatically. Admit the first waitlisted pair yourself.</p>
+              <ReadinessPanel event={event} staff onChanged={load} />
+              {["open", "closed"].includes(event.status) && <RideTimesPanel event={event} onApplied={load} />}
               <label>Template name<input value={templateName} onChange={(e) => setTemplateName(e.target.value)} maxLength={100} /></label>
               <button type="button" disabled={!templateName.trim()} onClick={saveTemplate}>Save structure as a template</button>
             </>
           ) : (
             <>
+              {event.status === "open" && (event.divisions || []).length > 0 && <RequestEntryForm event={event} onChanged={changed} reload={load} userId={user?.id} />}
               <h3 className="font-semibold">Your entries</h3>
               {(event.my_entries || []).length === 0 ? <p>None of your riders are on this event.</p> : (
                 <ul>{event.my_entries.map((entry) => (
-                  <li key={entry.id}>{entry.rider_name}{entry.horse_name ? ` on ${entry.horse_name}` : ""} — {STATE_LABEL[entry.state] || entry.state}
-                    {entry.state === "waitlisted" ? ` #${entry.waitlist_position}` : ""}</li>
+                  <MyEntryRow key={`${entry.id}:${entry.version}`} event={event} entry={entry} canReview={GUARDIAN_ROLES.includes(user?.role)}
+                    onChanged={changed} reload={load} setError={setError} />
                 ))}</ul>
               )}
+              <ReadinessPanel event={event} staff={false} onChanged={load} />
               {event.roster ? (
                 <><h3 className="font-semibold">Entered riders</h3>
                   <ul>{event.roster.map((row, i) => <li key={i}>{row.rider_name}{row.horse_name ? ` on ${row.horse_name}` : ""}</li>)}</ul></>

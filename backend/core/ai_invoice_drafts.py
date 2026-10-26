@@ -48,6 +48,15 @@ def enabled():
     return os.getenv('AI_BILLING_DRAFTS_ENABLED', '').lower() in {'true', '1'}
 
 
+def recovery_enabled():
+    """FF-38-R004: existing preparations stay readable while generation is off.
+
+    Generation off is not a security suspension; leaving this switch unset is.
+    Recovery never enables prepare, review or confirm."""
+    from core import ai_features
+    return enabled() or ai_features.enabled(ai_features.BILLING_RECOVERY)
+
+
 class Strict(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
@@ -152,13 +161,13 @@ def source_key(user, scope, kind, source_id):
     return digest([resolve_barn_id(user), kind, source_id, period])
 
 
-async def current_actor(db, user, *, require_activation=True):
+async def current_actor(db, user, *, require_activation=True, recovery=False):
     from core.ai_workflows import current_actor as fresh_actor
     actor = await fresh_actor(db, user)
     br.require_issuer(actor)
     if not await billing_age.eligible(db, actor):
         fail('ai_invoice_age_eligibility_required', 'Current adult billing eligibility is required.', 403)
-    if require_activation and not enabled():
+    if require_activation and not (recovery_enabled() if recovery else enabled()):
         fail('ai_invoice_lane_unavailable', 'AI invoice preparation is not activated. Manual Billing remains available.', 403)
     return actor
 
@@ -205,8 +214,8 @@ class Bridge:
     def __init__(self, db, create_job=None, create_invoice=None):
         self.db, self.create_job, self.create_invoice = db, create_job, create_invoice
 
-    async def authorize(self, user, scope):
-        actor = await current_actor(self.db, user)
+    async def authorize(self, user, scope, *, recovery=False):
+        actor = await current_actor(self.db, user, recovery=recovery)
         if str(scope.get('billing_agreement_id') or '').startswith('tba_'):
             fail('ai_invoice_program_adapter_unavailable', 'Trainer program drafts require their separate invoice owner.')
         if scope.get('payer_assignment_id'):
@@ -222,8 +231,8 @@ class Bridge:
             assignment = None
         return actor, assignment
 
-    async def evidence(self, user, scope, kind, record_id, *, include_source=False):
-        actor, assignment = await self.authorize(user, scope)
+    async def evidence(self, user, scope, kind, record_id, *, include_source=False, recovery=False):
+        actor, assignment = await self.authorize(user, scope, recovery=recovery)
         row = await self.db[SOURCE_COLLECTIONS[kind]].find_one(barn_filter(actor, {'id': record_id}), {'_id': 0})
         if not row:
             fail('ai_invoice_source_unavailable', 'A selected service is unavailable.', 404)
@@ -316,16 +325,16 @@ class Bridge:
                         raise
         return {'sources': sources, 'issuer_kind': 'facility', 'issuer_id': resolve_barn_id(actor), 'scope': scope}
 
-    async def list_owned(self, user):
+    async def list_owned(self, user, *, recovery=False):
         """Read-only navigation summaries, filtered by current issuer/payer access."""
-        actor = await current_actor(self.db, user)
+        actor = await current_actor(self.db, user, recovery=recovery)
         rows = await self.db[PROPOSALS].find({
             'barn_id': resolve_barn_id(actor), 'user_id': actor['id'],
         }).sort('updated_at', -1).limit(50).to_list(50)
         result = []
         for row in rows:
             try:
-                await self.authorize(actor, row['scope'])
+                await self.authorize(actor, row['scope'], recovery=recovery)
             except HTTPException as exc:
                 if exc.status_code in {403, 404, 409}:
                     continue
@@ -340,12 +349,13 @@ class Bridge:
             })
         return {'preparations': result}
 
-    async def load(self, user, proposal_id):
-        actor = await current_actor(self.db, user)
+    async def load(self, user, proposal_id, *, recovery=False):
+        # Mutators keep the activation-required default; only reads opt in.
+        actor = await current_actor(self.db, user, recovery=recovery)
         row = await self.db[PROPOSALS].find_one({'_id': proposal_id, 'barn_id': resolve_barn_id(actor), 'user_id': actor['id']})
         if not row:
             fail('ai_invoice_preparation_unavailable', 'Private preparation not found.', 404)
-        await self.authorize(actor, row['scope'])
+        await self.authorize(actor, row['scope'], recovery=recovery)
         return actor, row
 
     def project(self, row):
@@ -419,14 +429,16 @@ class Bridge:
         await self.create_job(generation, request, actor, billing_context={'preparation_id': identity})
         return {'preparation': self.project(await self.refresh_generation(row))}
 
-    async def read(self, user, proposal_id):
-        actor, row = await self.load(user, proposal_id)
+    async def read(self, user, proposal_id, *, recovery=False):
+        # refresh_generation only adopts the bound retained job into unreviewed
+        # units; it never calls create_job, so it is allowed in recovery.
+        actor, row = await self.load(user, proposal_id, recovery=recovery)
         public = self.project(await self.refresh_generation(row))
         for unit in public.get('units', []):
             if unit['state'] in {'completed', 'pending', 'outcome_unknown'}:
                 continue
             try:
-                unit['current_evidence'] = await self.evidence(actor, row['scope'], unit['evidence']['kind'], unit['evidence']['id'])
+                unit['current_evidence'] = await self.evidence(actor, row['scope'], unit['evidence']['kind'], unit['evidence']['id'], recovery=recovery)
                 unit['evidence_changed'] = unit['current_evidence']['version'] != unit['evidence']['version']
             except HTTPException as exc:
                 if not source_unavailable(exc):
@@ -520,8 +532,8 @@ class Bridge:
             fail('ai_invoice_version_changed', 'This preparation changed. Refresh before review.')
         return {'preparation': self.project(new), 'command': history[body.request_id]}
 
-    async def command(self, user, proposal_id, request_id, expected_body=None):
-        actor, row = await self.load(user, proposal_id)
+    async def command(self, user, proposal_id, request_id, expected_body=None, *, recovery=False):
+        actor, row = await self.load(user, proposal_id, recovery=recovery)
         receipt = (row.get('review_receipts') or {}).get(request_id)
         if not receipt:
             receipt = await self.db[COMMANDS].find_one({'_id': proposal_id + ':' + request_id})
@@ -557,6 +569,32 @@ class Bridge:
         public.update(state=state, outcomes=values)
         row = await self.db[PROPOSALS].find_one({'_id': proposal_id})
         return {'preparation': self.project(row), 'command': public}
+
+    async def reconcile(self, user, proposal_id):
+        """FF-38-R004: check every held confirm receipt of one preparation.
+
+        Uses the server's retained command receipts, so it works after the
+        browser lost its pending request. It repairs local projections from the
+        invoice owner's receipts only; it creates nothing, releases no claim and
+        keeps an absent receipt held."""
+        actor, _ = await self.load(user, proposal_id, recovery=True)
+        commands = await self.db[COMMANDS].find(
+            {'proposal_id': proposal_id, 'action': 'confirm'}).limit(200).to_list(200)
+        checked = []
+        for receipt in commands:
+            if any(o.get('state') in {'pending', 'outcome_unknown'} for o in (receipt.get('outcomes') or {}).values()):
+                try:
+                    result = await self.command(actor, proposal_id, receipt['request_id'], recovery=True)
+                except HTTPException as exc:
+                    # Authority loss still stops the whole check. A storage or
+                    # owner-lookup failure leaves this receipt held and unchecked.
+                    if exc.status_code < 500:
+                        raise
+                    checked.append({'request_id': receipt['request_id'], 'action': 'confirm', 'state': 'check_failed'})
+                    continue
+                checked.append(result['command'])
+        public = await self.read(actor, proposal_id, recovery=True)
+        return {**public, 'checked_commands': checked}
 
     async def publish_outcome(self, proposal_id, command_id, result):
         unit_id = result['unit_id']

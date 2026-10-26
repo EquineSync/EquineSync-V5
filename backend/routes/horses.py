@@ -110,7 +110,8 @@ _HORSE_MANAGER_FIELDS = frozenset({"trainer_id", "rider_id", "status", "wellness
 
 
 def build_router(*, db, get_current_user, list_collection, clean, new_id, require_active_facility=None) -> APIRouter:
-    router = APIRouter(tags=["horses"])
+    from core.quick_add_commands import QuickAddRoute  # receipts for its Quick Add create route(s)
+    router = APIRouter(tags=["horses"], route_class=QuickAddRoute)
     enforce_active_facility = require_active_facility or get_current_user
 
     async def _managed_horse(horse_id: str, user: Dict[str, Any]) -> Dict[str, Any]:

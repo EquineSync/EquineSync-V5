@@ -24,7 +24,7 @@ def test_read_projection_does_not_turn_unknown_stock_into_low_stock(quantity, ex
     row = response.json()[0]
     assert row["quantity"] == (None if expected is None else quantity)
     assert row["low_stock"] is expected
-    assert observed == [("inventory", {"barn_id": "barn-1"})]
+    assert observed == [("inventory", {"barn_id": "barn-1", "archived_at": {"$exists": False}})]
     assert source["quantity"] == quantity
 
 

@@ -511,7 +511,8 @@ def test_report_lands_as_pending_community_review_and_touches_no_official_record
     assert task["status"] == "scheduled"  # NOT completed
     assert task["community_review_state"] == "pending" and task["community_report_id"] == report["id"]
     assert db.task_completions.rows == [] and db.task_events.rows == [] and db.task_evidence.rows == []
-    assert db.written == {ch.REPORTS_COLLECTION, "tasks", "notifications"}
+    # The task's review slot (FF-23-R003) is bookkeeping, not an official record.
+    assert db.written == {ch.REPORTS_COLLECTION, ch.SLOTS_COLLECTION, "tasks", "notifications"}
     assert db.written.isdisjoint(FORBIDDEN_COLLECTIONS)
 
     # Reviewers notified: admins, barn managers, and Comet's assigned trainer. Not the groom, not the member.
@@ -956,3 +957,92 @@ def test_frontend_has_the_community_help_surface_with_a_visible_pending_state():
     assert 'path="/community-help"' in app and "CommunityHelp" in app
     nav = (ROOT / "frontend" / "src" / "lib" / "roleNavigation.js").read_text(encoding="utf-8")
     assert nav.count('item("/community-help", "Community Help"') >= 6
+
+
+# --- Facilities FF-23 truth fixes (25 Oct 2026) -------------------------------
+
+def test_a_second_report_cannot_take_a_held_review_slot():
+    db = _DB()
+    ch_now = ch.now_utc()
+    _run = asyncio.run
+    db.community_help_reports.rows.append({"id": "rep-held", "barn_id": "barn-1", "status": ch.REPORT_PENDING})
+    assert _run(ch.claim_report_slot(db, barn_id="barn-1", task_id="t1", report_id="rep-held", now=ch_now)) is None
+    assert _run(ch.claim_report_slot(db, barn_id="barn-1", task_id="t1", report_id="rep-new", now=ch_now)) == "rep-held"
+    # Once the holder is no longer pending, the slot is taken over.
+    db.community_help_reports.rows[0]["status"] = ch.REPORT_REJECTED
+    assert _run(ch.claim_report_slot(db, barn_id="barn-1", task_id="t1", report_id="rep-new", now=ch_now)) is None
+    # A slot naming a report that was never written is "in progress" for a minute, then taken over.
+    assert _run(ch.claim_report_slot(db, barn_id="barn-1", task_id="t2", report_id="rep-ghost", now=ch_now)) is None
+    assert _run(ch.claim_report_slot(db, barn_id="barn-1", task_id="t2", report_id="rep-x", now=ch_now)) == "in_progress"
+    later = ch_now + timedelta(minutes=2)
+    assert _run(ch.claim_report_slot(db, barn_id="barn-1", task_id="t2", report_id="rep-x", now=later)) is None
+
+
+def test_a_rejection_must_say_why(monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, OWNER)
+    report = _report(db, OWNER, "task-water").json()["report"]
+    for body in (None, {"note": "  "}):
+        r = _client(MANAGER, db).post(f"/api/community-help/reports/{report['id']}/reject", json=body)
+        assert r.status_code == 422
+    assert next(r for r in db[ch.REPORTS_COLLECTION].rows)["status"] == ch.REPORT_PENDING
+
+
+def test_supersession_never_overwrites_a_report_decided_first(monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _DB()
+    db[ch.REPORTS_COLLECTION].rows.append({"id": "rep-1", "barn_id": "barn-1", "task_id": "t1", "status": ch.REPORT_PENDING,
+                                           "reported_by_user_id": "owner-1", "task_title": "Water"})
+    original = db[ch.REPORTS_COLLECTION].update_one
+
+    async def approved_first(query, update, upsert=False):
+        db[ch.REPORTS_COLLECTION].rows[0]["status"] = ch.REPORT_APPROVED  # an approval landed between read and write
+        return await original(query, update, upsert)
+    db[ch.REPORTS_COLLECTION].update_one = approved_first
+    closed = asyncio.run(ch.supersede_pending_reports(db, task={"id": "t1", "barn_id": "barn-1", "status": "completed"},
+                                                      completion={"id": "c1"}, actor={"id": "staff-1", "full_name": "Sam"}))
+    assert closed == [] and db[ch.REPORTS_COLLECTION].rows[0]["status"] == ch.REPORT_APPROVED
+    assert db.notifications.rows == []
+
+
+def test_a_skipped_task_is_not_described_as_done(monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _DB()
+    db[ch.REPORTS_COLLECTION].rows.append({"id": "rep-2", "barn_id": "barn-1", "task_id": "t2", "status": ch.REPORT_PENDING,
+                                           "reported_by_user_id": "owner-1", "task_title": "Water"})
+    asyncio.run(ch.supersede_pending_reports(db, task={"id": "t2", "barn_id": "barn-1", "status": "skipped"},
+                                             completion={"id": "c2"}, actor={"id": "staff-1", "full_name": "Sam"}))
+    note = db.notifications.rows[0]
+    assert "marked this skipped" in note["summary"] and "as done" not in note["summary"]
+
+
+def test_an_appeal_waits_while_another_report_holds_the_task(monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, OWNER)
+    _opt_in(db, RIDER)
+    first = _report(db, OWNER, "task-water").json()["report"]
+    assert _client(MANAGER, db).post(f"/api/community-help/reports/{first['id']}/reject", json={"note": "Trough still empty"}).status_code == 200
+    second = _report(db, RIDER, "task-water", client_report_id="report-rider")
+    assert second.status_code == 200, second.text
+    appeal = _client(OWNER, db).post(f"/api/community-help/reports/{first['id']}/appeal", json={"note": "I filled it at 7"})
+    assert appeal.status_code == 409 and appeal.json()["detail"]["report_id"] == second.json()["report"]["id"]
+    pending = [r for r in db[ch.REPORTS_COLLECTION].rows if r["status"] == ch.REPORT_PENDING]
+    assert len(pending) == 1
+
+
+def test_an_appeal_waits_for_a_pending_report_filed_before_slots_existed(monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, OWNER)
+    first = _report(db, OWNER, "task-water").json()["report"]
+    assert _client(MANAGER, db).post(f"/api/community-help/reports/{first['id']}/reject", json={"note": "Still empty"}).status_code == 200
+    db[ch.REPORTS_COLLECTION].rows.append({"id": "rep-legacy", "barn_id": first["barn_id"], "task_id": "task-water",
+                                           "status": ch.REPORT_PENDING, "reported_by_user_id": "rider-1"})
+    db[ch.SLOTS_COLLECTION].rows.clear()
+    appeal = _client(OWNER, db).post(f"/api/community-help/reports/{first['id']}/appeal", json={"note": "I filled it"})
+    assert appeal.status_code == 409 and appeal.json()["detail"]["report_id"] == "rep-legacy"

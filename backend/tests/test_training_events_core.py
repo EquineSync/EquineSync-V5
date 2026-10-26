@@ -561,14 +561,14 @@ def minor(db):
 
 
 @pytest.mark.parametrize("rider", ["r_minor", "r_unknown"])
-def test_minors_are_interest_only_until_guardian_routing_exists(client, db, on, minor, rider):
+def test_minors_without_guardian_consent_cannot_hold_a_place(client, db, on, minor, rider):
     event = make_open(client)
     refused = enter(client, event, f"mn-{rider}", rider=rider)
-    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "guardian_routing_required"
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "guardian_consent_required"
     interest = entry_of(ok(enter(client, event, f"mi-{rider}", rider=rider, intent="interest")), rider)
     admit = client.post(f"{ROOT}/{event['id']}/entries/{interest['id']}/admit", headers=h(),
                         json={"request_id": f"ma-{rider}", "version": interest["version"]})
-    assert admit.status_code == 409 and admit.json()["detail"]["code"] == "guardian_routing_required"
+    assert admit.status_code == 409 and admit.json()["detail"]["code"] == "guardian_consent_required"
     assert db[te.ENTRIES].find_one({"id": interest["id"]})["state"] == "interested"
 
 

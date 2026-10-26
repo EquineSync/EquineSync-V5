@@ -71,6 +71,29 @@ def test_unsupported_dependency_arguments_fail_registration_instead_of_bypass():
         commands._register_action(router,None,lambda:None,'finance_catalog','test',router.routes[0])
 
 
+def test_missing_declared_route_fails_registration():
+    # Fails closed at startup: a registry action with no declared route raises.
+    router=APIRouter()
+    @router.post('/billing/catalog')
+    async def create(body:BaseModel):return {}
+    with pytest.raises(ValueError,match=r'Missing registered financial action: PATCH /billing/catalog/\{item_id\}'):
+        commands.register(router,None,lambda:None,'billing')
+
+
+def test_routes_are_found_on_the_declaring_router_and_commands_mount_on_the_parent():
+    child=APIRouter(prefix='/billing')
+    class Item(BaseModel):name:str
+    @child.post('/catalog')
+    async def create(body:Item,user=Depends(lambda:None)):return {}
+    @child.patch('/catalog/{item_id}')
+    async def update(item_id:str,body:Item,user=Depends(lambda:None)):return {}
+    parent=APIRouter();parent.include_router(child)
+    commands.register(parent,None,lambda:None,'billing',declared_in=child)
+    mounted={r.path for r in parent.routes if r.path.startswith('/editor-')}
+    assert {'/editor-commands/finance_catalog/create','/editor-commands/finance_catalog/update','/editor-sources/finance_catalog'}<=mounted
+    assert not any(r.path.startswith('/editor-') for r in child.routes)
+
+
 def test_real_mongo_lesson_consumption_and_reopen_cannot_double_spend_or_bypass_financial_claim(ctx):
     # Normal assembled authentication and real Mongo transaction fixture. The
     # unrelated catalog adapter cases retain their prior focused route harness.

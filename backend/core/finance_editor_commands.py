@@ -33,6 +33,7 @@ from typing import Optional
 from fastapi import Depends, HTTPException
 from pydantic import ConfigDict, Field, create_model
 from core import recovery_finance as recovery
+from core.declared_routes import declared_route, endpoint_parameters
 from core.editor_commands import register_editor_command, version
 from core.tenancy import barn_filter
 
@@ -126,11 +127,14 @@ async def source(db, user, context):
     return version(await source_records(db, user, context))
 
 
-def register(router, db, get_current_user, module):
+def register(router, db, get_current_user, module, declared_in=None):
+    # Routes are found on the router that declares them (``declared_in`` when a
+    # child router declares them), never on a parent that merely includes it:
+    # FastAPI 0.137+ does not copy included routes into the parent.
     adapters = set()
     for adapter, action, path, method in REGISTRY[module]:
-        route = next((r for r in router.routes if r.path == path and method in r.methods), None)
-        if route is None: raise ValueError(f'Missing registered financial action: {method} {path}')
+        try: route = declared_route(declared_in or router, path, method)
+        except RuntimeError as error: raise ValueError(f'Missing registered financial action: {method} {path}') from error
         adapters.add(adapter)
         _register_action(router, db, get_current_user, adapter, action, route)
     for adapter in adapters:
@@ -161,11 +165,11 @@ def _register_action(router, db, get_current_user, adapter, action, route):
     # Current registered routes have only the user dependency; fail closed if
     # a future endpoint adds another injected argument. Decorator gates remain
     # dependencies of the registered POST and receipt GET.
-    unsupported = [dep.name for dep in route.dependant.dependencies if dep.name and dep.name != 'user']
+    shape = endpoint_parameters(route)
+    unsupported = [name for name in shape.dependencies if name != 'user']
     if unsupported: raise ValueError(f'Unsupported injected finance dependencies: {unsupported}')
-    path_names = [p.name for p in route.dependant.path_params]
-    body_params = route.dependant.body_params
-    body_type = body_params[0].type_ if body_params else dict
+    path_names = shape.path
+    body_name, body_type = shape.body or (None, dict)
     model = create_model('Finance_' + adapter + '_' + action, __config__=ConfigDict(extra='forbid'),
                          target_id=(Optional[str], Field(default=None, max_length=128)), payload=(body_type, ...))
     async def authorize(database, user, context):
@@ -212,10 +216,10 @@ def _register_action(router, db, get_current_user, adapter, action, route):
         object.__setattr__(parsed, '_source_records', expected)
     async def execute(parsed, request, user, context, base_version, request_id):
         kwargs = {name: parsed.target_id for name in path_names}
-        if body_params:
+        if body_name:
             body = parsed.payload
             if hasattr(body, 'request_id'): body.request_id = request_id
-            kwargs[body_params[0].name] = body
+            kwargs[body_name] = body
         if 'request' in params: kwargs['request'] = request
         if 'user' in params: kwargs['user'] = user
         request.state.editor_request_id = request_id
