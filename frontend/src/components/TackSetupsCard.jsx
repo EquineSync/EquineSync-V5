@@ -29,7 +29,7 @@ export function TackSetupsCard({ horseId }) {
       load();
       api.get("/tack-setups/riders", { params: { horse_id: horseId } }).then((x) => setRiders(x.data || [])).catch(() => setRiders([]));
     }).catch(() => setOn(false));
-  }, [load]);
+  }, [load, horseId]);
   if (!on || rows === null) return null;
 
   const setItem = (i, key, value) => setForm((f) => ({ ...f, items: f.items.map((it, j) => (j === i ? { ...it, [key]: value } : it)) }));
