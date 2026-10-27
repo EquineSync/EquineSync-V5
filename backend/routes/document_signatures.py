@@ -651,7 +651,7 @@ def build_router(*, get_current_user, db=None) -> APIRouter:
             # When the reply happened is the event's generation time; the
             # envelope's status time is its last status change, not this event.
             update = {"delivery_state": "autoresponded",
-                      "delivery_autoresponded_at": str(payload.get("generatedDateTime") or "").strip() or now,
+                      "delivery_autoresponded_at": webhook_gate.event_time(payload) or now,
                       "updated_at": now}
         if update:
             # Compare-and-set on the status and delivery state this decision was made from.

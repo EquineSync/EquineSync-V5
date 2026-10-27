@@ -333,3 +333,13 @@ def test_paperwork_review_ignores_attention_on_a_request_that_has_ended():
     old = request_row("voided", provider_attention=True, template_id="t-1", id="req-old")
     out = paperwork_review.match([template], [old], {"t-1": 1}, "adult", datetime.now(timezone.utc))
     assert "request_status_needs_attention" not in out["uncertain"]
+
+
+def test_an_unusable_event_time_falls_back_to_the_receipt_time(on_mongo):
+    async def scenario(db, send, audits):
+        payload = event("sent", "2026-10-27T10:00:00Z", name="recipient-autoresponded")
+        payload["generatedDateTime"] = {"not": "a time"}
+        await send(payload)
+        value = (await stored(db))["delivery_autoresponded_at"]
+        assert value.startswith("20") and "not" not in value
+    on_mongo(scenario, rows=[request_row()])

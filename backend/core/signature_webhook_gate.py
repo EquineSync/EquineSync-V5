@@ -84,6 +84,12 @@ def status_changed_at(payload: Dict[str, Any]) -> Optional[str]:
     return str(value).strip() if value else None
 
 
+def event_time(payload: Dict[str, Any]) -> Optional[str]:
+    """When this Connect event was generated, if it is a valid timezone-aware time."""
+    value = (payload or {}).get("generatedDateTime")
+    return str(value).strip() if isinstance(value, str) and _instant(value) else None
+
+
 def decide(doc: Dict[str, Any], *, local_status: str, changed_at: Optional[str], event: str = "") -> str:
     """The outcome for one verified event on one local request.
 
