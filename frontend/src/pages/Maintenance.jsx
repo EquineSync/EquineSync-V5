@@ -139,6 +139,7 @@ function MaintenanceWork({ caps }) {
       </section>
       {caps.can_work && <Visits openIssues={(list?.items || []).filter((i) => i.open)} />}
       {caps.can_manage && <Teams />}
+      {caps.can_manage && (caps.utility_kinds || []).length > 0 && <FacilityContacts />}
       <Unavailable caps={caps} />
     </div>
   );
@@ -181,7 +182,8 @@ function Unavailable({ caps }) {
 // ------------------------------------------------------------------ report
 
 const emptyReport = (preset) => ({ kind: preset?.kind || "place", target_id: preset?.id || "", label: preset?.label || "",
-  description: "", observed_at: "", observed_unknown: false, potential_hazard: false, utility_kind: "", action_taken: "" });
+  description: "", observed_at: "", observed_unknown: false, potential_hazard: false, utility_kind: "", action_taken: "",
+  affected_horse_ids: [], affected_services: "" });
 
 export function ReportForm({ caps, preset, onReported }) {
   const { user } = useAuth();
@@ -195,7 +197,14 @@ export function ReportForm({ caps, preset, onReported }) {
   const [targets, setTargets] = useState(null);
   const [outcome, setOutcome] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [horses, setHorses] = useState([]);
   useEffect(() => { store.set(draftKey, form); }, [draftKey, form]);
+  const utilityChosen = Boolean(form.utility_kind);
+  useEffect(() => {
+    if (!utilityChosen) return;
+    api.get("/horses").then((r) => setHorses((r.data || []).filter((h) => !h.archived_at)
+      .map((h) => ({ id: h.id, name: h.name || "Horse" })).sort((a, b) => a.name.localeCompare(b.name)))).catch(() => setHorses([]));
+  }, [utilityChosen]);
   useEffect(() => {
     if (!caps.can_work) return;
     api.get(`${API}/targets`).then((r) => setTargets(r.data)).catch(() => setTargets(null));
@@ -210,10 +219,13 @@ export function ReportForm({ caps, preset, onReported }) {
     let observed = null;
     if (!form.observed_unknown && form.observed_at) observed = new Date(form.observed_at).toISOString();
     const body = { target, description: form.description, observed_at: observed, potential_hazard: form.potential_hazard };
-    // FF-18-R007 (utility_failures): a named utility failure is escalated to the barn's leads at once.
+    // FF-18-R007 (utility_failures): a named utility failure tells the barn's facility contacts at once.
     if ((caps.utility_kinds || []).length && form.utility_kind) {
       body.utility_kind = form.utility_kind;
       if ((form.action_taken || "").trim()) body.action_taken = form.action_taken.trim();
+      if ((form.affected_horse_ids || []).length) body.affected_horse_ids = form.affected_horse_ids;
+      const services = (form.affected_services || "").split(",").map((x) => x.trim()).filter(Boolean);
+      if (services.length) body.affected_services = services;
     }
     try {
       const result = await send("report", "post", `${API}/issues`, body);
@@ -267,8 +279,18 @@ export function ReportForm({ caps, preset, onReported }) {
           </label>
           {form.utility_kind && (
             <>
-              <p className="text-[12px] text-equine-inkMuted">The barn's managers are told at once. If horses or people are at risk, also reach a manager in person or by phone now.</p>
+              <p className="text-[12px] text-equine-inkMuted">The barn's facility contacts are told at once. If horses or people are at risk, also reach a manager in person or by phone now.</p>
               <label className="block">What did you do about it?<textarea value={form.action_taken || ""} onChange={set("action_taken")} maxLength={1000} rows={2} data-testid="report-action-taken" /></label>
+              <label className="block">Services affected (comma-separated)<input value={form.affected_services || ""} onChange={set("affected_services")} maxLength={600} data-testid="report-affected-services" /></label>
+              {horses.length > 0 && (
+                <fieldset data-testid="report-affected-horses"><legend className="text-[13px]">Horses affected</legend>
+                  {horses.map((horse) => (
+                    <label key={horse.id} className="mr-3 text-[13px]"><input type="checkbox" checked={(form.affected_horse_ids || []).includes(horse.id)}
+                      onChange={(e) => setForm((f) => ({ ...f, affected_horse_ids: e.target.checked ? [...(f.affected_horse_ids || []), horse.id]
+                        : (f.affected_horse_ids || []).filter((x) => x !== horse.id) }))} /> {horse.name}</label>
+                  ))}
+                </fieldset>
+              )}
             </>
           )}
         </>
@@ -290,6 +312,56 @@ export function ReportForm({ caps, preset, onReported }) {
 }
 
 // ------------------------------------------------------------------ teams and visits
+
+// FF-18-R007 (founder, 27 Oct): a primary and a backup facility contact; by default the
+// barn owner, then a manager. A utility failure tells both at once, in-app only.
+function FacilityContacts() {
+  const [data, setData] = useState(null);
+  const [people, setPeople] = useState([]);
+  const [pick, setPick] = useState({ primary_user_id: "", backup_user_id: "" });
+  const [error, setError] = useState("");
+  const load = useCallback(() => api.get(`${API}/contacts`).then((r) => {
+    setData(r.data);
+    // Only named people fill the form, so saving never turns a default into a named contact.
+    const named = (c) => (c?.source === "named" ? c.user_id : "");
+    setPick({ primary_user_id: named(r.data.primary) || r.data.primary?.user_id || "", backup_user_id: named(r.data.backup) });
+  }).catch((e) => setError(errorText(e, "Could not load the facility contacts."))), []);
+  useEffect(() => { load(); api.get(`${API}/people`).then((r) => setPeople(r.data.items)).catch(() => setPeople([])); }, [load]);
+  const save = async (e) => {
+    e.preventDefault(); setError("");
+    try {
+      await api.put(`${API}/contacts`, { version: data?.version || 0, primary_user_id: pick.primary_user_id,
+        ...(pick.backup_user_id ? { backup_user_id: pick.backup_user_id } : {}) });
+      load();
+    } catch (err) { setError(errorText(err, "The contacts were not saved.")); load(); }
+  };
+  const who = (c) => (c ? `${c.name}${c.source === "default" ? " (default)" : ""}` : "nobody");
+  return (
+    <section aria-label="Facility contacts" className="space-y-2" data-testid="facility-contacts">
+      <h2 className="font-display text-2xl text-equine-ivory">Facility contacts</h2>
+      {error && <p role="alert">{error}</p>}
+      <p className="text-[13px]">A utility failure tells both at once, in the app: primary {who(data?.primary)}, backup {who(data?.backup)}.
+        {data?.primary_named_not_current ? ` ${data.primary_named_not_current} is no longer here; the default stands in.` : ""}
+        {data?.backup_named_not_current ? ` ${data.backup_named_not_current} is no longer here; the default stands in.` : ""}
+        {" "}No outside calls are made.</p>
+      <form onSubmit={save} className="flex flex-wrap gap-2 items-end" aria-label="Set facility contacts">
+        <label className="block">Primary
+          <select value={pick.primary_user_id} onChange={(e) => setPick({ ...pick, primary_user_id: e.target.value })} required>
+            <option value="">Choose…</option>
+            {people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+        </label>
+        <label className="block">Backup
+          <select value={pick.backup_user_id} onChange={(e) => setPick({ ...pick, backup_user_id: e.target.value })}>
+            <option value="">Default (the next owner or manager)</option>
+            {people.filter((p) => p.id !== pick.primary_user_id).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+        </label>
+        <button type="submit" className="btn-secondary">Save contacts</button>
+      </form>
+    </section>
+  );
+}
 
 function Teams() {
   const [data, setData] = useState(null);
@@ -446,7 +518,9 @@ export function MaintenanceIssueDetail() {
         <span>Seen {issue.observed_at ? fmtDate(issue.observed_at) : "at an unknown time"}</span>
         <span>Entered {fmtDate(issue.entered_at)} by {issue.reporter?.name}</span>
         {issue.potential_hazard && <span>Reported as a possible hazard</span>}
-        {issue.utility_kind && <span data-testid="issue-utility">Utility failure: {issue.utility_kind.replace(/_/g, " ")}{issue.escalation?.notified != null ? ` · ${issue.escalation.notified} lead${issue.escalation.notified === 1 ? "" : "s"} told` : ""}</span>}
+        {issue.utility_kind && <span data-testid="issue-utility">Utility failure: {issue.utility_kind.replace(/_/g, " ")}{issue.escalation?.notified != null ? ` · ${issue.escalation.notified} ${issue.escalation.to === "facility_contacts" ? "contact" : "lead"}${issue.escalation.notified === 1 ? "" : "s"} told` : ""}</span>}
+        {issue.affected?.horses?.length > 0 && <span data-testid="issue-affected-horses">Horses affected: {issue.affected.horses.map((h) => h.name).join(", ")}</span>}
+        {issue.affected?.services?.length > 0 && <span data-testid="issue-affected-services">Services affected: {issue.affected.services.join(", ")}</span>}
         {issue.action_taken && <span data-testid="issue-action-taken">Done on the spot: {issue.action_taken}</span>}
         {issue.service?.restricted && <span data-testid="out-of-service">Out of service{issue.service.restriction?.reason ? `: ${issue.service.restriction.reason}` : ""}</span>}
         {(issue.service?.verification || issue.service?.returned_to_service_at) && <span>Verified safe to use again</span>}
@@ -530,12 +604,17 @@ function AmendResolution({ resolution, act }) {
 function WorkActions({ issue, caps, act }) {
   const [people, setPeople] = useState([]);
   const [incidents, setIncidents] = useState([]);
+  const [tasks, setTasks] = useState([]);
   const [resolve, setResolve] = useState({ work_performed: "", resolution: "", performed_at: "", performer_name: "" });
   const [note, setNote] = useState({ text: "", visibility: "internal" });
   useEffect(() => {
     api.get(`${API}/people`).then((r) => setPeople(r.data.items)).catch(() => setPeople([]));
     if (issue.potential_hazard && !issue.incident_id) api.get("/incidents").then((r) => setIncidents(r.data || [])).catch(() => setIncidents([]));
-  }, [issue.potential_hazard, issue.incident_id]);
+    if (issue.utility_kind) {
+      api.get("/tasks/today").then((r) => setTasks(Object.values(r.data?.groups || {}).flat().map((t) => ({ id: t.id, title: t.title }))))
+        .catch(() => setTasks([]));
+    }
+  }, [issue.potential_hazard, issue.incident_id, issue.utility_kind]);
   const open = issue.open;
   const can = (status) => status.includes(issue.status);
   return (
@@ -591,7 +670,18 @@ function WorkActions({ issue, caps, act }) {
           </select>
         </div>
       )}
-      {issue.incident_id && <p>Linked to an incident.</p>}
+      {issue.incident_id && <p>Linked to an incident. <Link to="/incidents">Open Incidents</Link></p>}
+      {issue.utility_kind && (
+        <div data-testid="care-follow-up">
+          {(issue.care_task_ids || []).length > 0 && <p>Care follow-up: {issue.care_task_ids.length} task{issue.care_task_ids.length === 1 ? "" : "s"} linked.</p>}
+          {tasks.length > 0 && (
+            <select defaultValue="" aria-label="Link care follow-up" onChange={(e) => e.target.value && act("link_care_task", { task_id: e.target.value })}>
+              <option value="">Link a care follow-up task…</option>
+              {tasks.filter((t) => !(issue.care_task_ids || []).includes(t.id)).map((t) => <option key={t.id} value={t.id}>{t.title || t.id}</option>)}
+            </select>
+          )}
+        </div>
+      )}
     </section>
   );
 }

@@ -215,6 +215,18 @@ OUTSIDE_P01E_ROUTERS = frozenset({
     ("POST", "/api/admin/break-glass/grants"),
     ("POST", "/api/admin/break-glass/grants/{grant_id}/close"),
     ("POST", "/api/admin/break-glass/grants/{grant_id}/review"),
+    # routes/provider_directory.py (FF-27-R003/R005/R011), behind PROVIDER_FEATURES=directory
+    # (reviews also need directory_reviews); off through the pilot. The queue names
+    # providers; held-review reads show review text and author ids; the decision,
+    # restrict and lift change a provider's public standing and step up in their
+    # handlers. The D-02 role set (super_admin, platform_admin, support_admin) and a
+    # D-03 step-up inventory entry await a Founder classification. Audit rows are the
+    # plain fail-open audit.record after each write.
+    ("GET", "/api/admin/provider-directory/queue"),
+    ("POST", "/api/admin/provider-directory/versions/{version_id}/decision"),
+    ("POST", "/api/admin/provider-directory/listings/{listing_id}/restrict"),
+    ("POST", "/api/admin/provider-directory/listings/{listing_id}/lift"),
+    ("GET", "/api/admin/provider-directory/listings/{listing_id}/reviews"),
 })
 
 ALL_CLASSIFIED = FAIL_CLOSED_READS | FAIL_CLOSED_ACTIONS | ROUTINE_READS | UNRESOLVED
