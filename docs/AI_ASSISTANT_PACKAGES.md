@@ -21,7 +21,7 @@ Every summary kind runs on the shared cited-summary module (`core/ai_cited_summa
 
 **T1 notes:**
 - Only the trainer who teaches the lesson, or covers for its trainer (the `/lessons` rule), may ask.
-- A rider not known to be an adult (`training_event_guardians.adult_rider_ids`) is "the rider": their name and its parts are replaced in every text field before anything is sent.
+- No name of any rider in the barn who is not known to be an adult (`training_event_guardians.adult_rider_ids`) is sent: whole names and their parts (split on spaces, hyphens, apostrophes and dots, matched case- and accent-insensitively, including letters such as ł and ø) become "the rider" in every text value and label, before any text is shortened. This is founder B21 applied barn-wide, so a name in another rider's note, a stall-rest reason or a task title cannot slip through. A rider called Will or May can turn an ordinary word into "the rider"; the prompt tells the model so.
 - The trainer's earlier lessons with the rider (focus and notes) serve as progress notes.
 - The horse's lessons with other riders show only the date and focus.
 
