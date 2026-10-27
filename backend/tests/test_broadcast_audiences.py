@@ -269,3 +269,74 @@ def test_a_saved_audience_changed_by_another_request_mid_confirm_is_refused(on_m
                            json={"review_token": current["review_token"]})
         assert r.status_code == 409
     on_mongo(scenario)
+
+
+def test_deleted_lessons_archived_horses_and_removed_custodians_grant_a_trainer_no_reach(on_mongo):
+    async def scenario(db, as_):
+        await db.lessons.update_one({"id": "l-1"}, {"$set": {"deleted_at": "2026-10-20T00:00:00Z"}})
+        await db.horses.update_one({"id": "h-1"}, {"$set": {"archived_at": "2026-10-20T00:00:00Z"}})
+        body = (await review(as_("trainer-1"), {"kind": "program_clients"})).json()
+        assert ids(body) == []
+        await db.horses.update_one({"id": "h-1"}, {"$unset": {"archived_at": ""},
+                                                   "$set": {"removed_custodian_user_ids": ["owner-1"]}})
+        assert ids((await review(as_("trainer-1"), {"kind": "program_clients"})).json()) == []
+    on_mongo(scenario)
+
+
+def test_a_teen_with_no_current_guardian_is_held_not_reached_alone(on_mongo):
+    async def scenario(db, as_):
+        await db.guardian_links.update_one({"id": "gl-1"}, {"$set": {"status": "revoked"}})
+        body = (await review(as_("trainer-1"), {"kind": "program_clients"})).json()
+        assert "teen-1" not in ids(body) and ids(body) == ["owner-1"]
+        assert body["minor_rule"]["held"] == 1
+    on_mongo(scenario)
+
+
+def test_a_barn_wide_stop_contact_request_holds_the_minor_but_their_guardian_is_still_a_client(on_mongo):
+    restriction = {"id": "rx-2", "student_profile_id": "sp-teen", "guardian_user_id": "aunt-1", "scope": "organization",
+                   "barn_id": BARN, "status": "active"}
+
+    async def scenario(db, as_):
+        body = (await review(as_("mgr"), {"kind": "facility_clients"})).json()
+        assert "teen-1" not in ids(body) and "aunt-1" in ids(body)
+        assert body["held_by_guardian_restriction"] == 1
+    on_mongo(scenario, extra={"minor_contact_restrictions": [restriction]})
+
+
+def test_management_cannot_use_a_narrower_program_label_for_the_whole_barn(on_mongo):
+    async def scenario(db, as_):
+        assert (await review(as_("mgr"), {"kind": "program_clients"})).status_code == 422
+    on_mongo(scenario)
+
+
+def test_an_audience_past_its_bounds_is_refused_not_reviewed_partially(on_mongo, monkeypatch):
+    from core import broadcast_audiences as core
+
+    async def scenario(db, as_):
+        monkeypatch.setattr(core, "MAX_CANDIDATES", 2)
+        r = await review(as_("mgr"), {"kind": "facility_clients"})
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "audience_too_large"
+        monkeypatch.setattr(core, "MAX_CANDIDATES", 1000)
+        monkeypatch.setattr(core, "SOURCE_CAP", 3)
+        r = await review(as_("mgr"), {"kind": "facility_clients"})
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "audience_too_large"
+    on_mongo(scenario)
+
+
+def test_saved_audiences_are_capped_per_sender_and_a_token_for_other_criteria_is_refused(on_mongo, monkeypatch):
+    from core import broadcast_audiences as core
+
+    async def scenario(db, as_):
+        api = as_("mgr")
+        everyone = (await review(api, {"kind": "facility_clients"})).json()
+        one = (await review(api, {"kind": "named", "user_ids": ["owner-1"]})).json()
+        saved = (await api.post("/api/broadcast-audiences", json={"name": "One", "criteria": one["criteria"],
+                                                                  "review_token": one["review_token"]})).json()
+        wrong = await api.post(f"/api/broadcast-audiences/{saved['id']}/confirm-review",
+                               json={"review_token": everyone["review_token"]})
+        assert wrong.status_code == 409
+        monkeypatch.setattr(core, "MAX_SAVED", 1)
+        again = await api.post("/api/broadcast-audiences", json={"name": "All", "criteria": everyone["criteria"],
+                                                                 "review_token": everyone["review_token"]})
+        assert again.status_code == 422
+    on_mongo(scenario)

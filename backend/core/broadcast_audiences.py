@@ -6,16 +6,19 @@ delivers a message: FD-2026-09-09-15 holds Group Messaging as "logged locally
 and held" until a delivery provider is proven, and whether a broadcast may be
 delivered in-app is a founder question (asked 27 Oct 2026).
 
-Who may address clients, and which clients:
+Who may address clients, and which clients (founder, 27 Oct 2026, row B36
+"Managers + own trainers"):
 
 * barn owners, managers and admins: every current client of their barn;
 * trainers: only their own program's clients, i.e. the owners of horses they
-  train and the riders they teach;
-* grooms and working students have no program, so no client audience
-  (fail-closed until the founder says otherwise).
+  currently train and the riders of their live (not cancelled or deleted)
+  lessons;
+* grooms and working students have no client audience (they can still message
+  staff through the ordinary composer).
 
 A client is a current facility member whose role is horse owner, parent or
-rider, whose account is current. Identity search never grants reach: named
+rider, whose account is current. Leasees hold the same roles
+(``leasee_grants.LESSEE_ROLES``), so they are clients of the barn too. Identity search never grants reach: named
 people outside the sender's eligible set are reported as not eligible and left
 out, never added.
 
@@ -27,7 +30,13 @@ Messaging custom audiences (FD-2026-09-09-16): a 13 to 17 client keeps their
 place and their guardians are added, an under-13 or unknown-age client is
 replaced by their guardians, and a minor whose guardian has recorded a
 stop-contact request against this sender or barn (FD-2026-09-20-02) is held out
-of the audience rather than refusing everyone.
+of the audience rather than refusing everyone. A minor who would receive it
+with no current guardian (13 to 17 with every guardian ended or withheld) is
+held too: nothing goes to a minor alone (canon section 27).
+
+An audience is bounded: a barn or program larger than ``MAX_CANDIDATES``
+clients, or a source read that reaches its row cap, is refused rather than
+reviewed on a partial list.
 """
 from __future__ import annotations
 
@@ -45,6 +54,7 @@ from core import minor_contact_restrictions as restrictions
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from core.communication_commands import require_active
 from core.horse_documents import owner_user_ids
+from core.horse_ledger_grants import REMOVED_FIELD
 from core.tenancy import resolve_barn_id
 
 COLLECTION = "broadcast_audiences"
@@ -58,6 +68,12 @@ CHANNELS = ("in_app",)
 HELD_CHANNELS = ("email", "sms")
 MAX_NAMED = 500
 MAX_NAME = 120
+MAX_CANDIDATES = 1000
+MAX_SAVED = 100
+# The fields that link a rider record to an account (as minor_communication reads them).
+RIDER_USER_FIELDS = ("user_id", "rider_user_id", "minor_user_id", "student_user_id")
+SOURCE_CAP = 5000
+LIVE = {"deleted_at": {"$exists": False}, "archived_at": {"$exists": False}}
 UNAVAILABLE = "This audience is unavailable."
 
 
@@ -67,6 +83,18 @@ def _now() -> str:
 
 def _ids(values: Iterable[Any]) -> List[str]:
     return sorted({str(value) for value in values or [] if value})
+
+
+def _too_large() -> HTTPException:
+    return HTTPException(422, {"code": "audience_too_large",
+                               "message": "This audience is too large to review. Narrow it with named people."})
+
+
+async def _bounded(cursor) -> List[Dict[str, Any]]:
+    rows = await cursor.to_list(SOURCE_CAP + 1)
+    if len(rows) > SOURCE_CAP:
+        raise _too_large()
+    return rows
 
 
 def sender_scope(user: Dict[str, Any]) -> str:
@@ -97,27 +125,29 @@ async def require_sender(db, user: Dict[str, Any]) -> str:
 
 
 async def _facility_clients(db, barn_id: str) -> List[str]:
-    rows = await db.account_memberships.find({
+    rows = await _bounded(db.account_memberships.find({
         "account_type": "facility", "$or": [{"barn_id": barn_id}, {"account_id": barn_id}],
         "membership_status": "active", "role": {"$in": sorted(CLIENT_ROLES)},
-    }, {"_id": 0, "user_id": 1, "role_status": 1}).to_list(5000)
+    }, {"_id": 0, "user_id": 1, "role_status": 1}))
     return _ids(r.get("user_id") for r in rows if str(r.get("role_status") or "active").lower() == "active")
 
 
 async def _program_clients(db, user: Dict[str, Any], barn_id: str) -> List[str]:
     trainer = user.get("id")
-    horses = await db.horses.find(
-        {"barn_id": barn_id, "$or": [{"trainer_id": trainer}, {"trainer_user_id": trainer}]},
-        {"_id": 0}).to_list(2000)
-    owners = [uid for horse in horses for uid in owner_user_ids(horse)]
-    lessons = await db.lessons.find(
-        {"barn_id": barn_id, "trainer_id": trainer, "cancelled": {"$ne": True}, "status": {"$ne": "cancelled"}},
-        {"_id": 0, "rider_id": 1}).to_list(5000)
+    horses = await _bounded(db.horses.find(
+        {"barn_id": barn_id, "$or": [{"trainer_id": trainer}, {"trainer_user_id": trainer}], **LIVE}, {"_id": 0}))
+    # A custodian removed from the horse is no longer its owner here.
+    owners = [uid for horse in horses for uid in owner_user_ids(horse)
+              if uid not in set(horse.get(REMOVED_FIELD) or [])]
+    lessons = await _bounded(db.lessons.find(
+        {"barn_id": barn_id, "$or": [{"trainer_id": trainer}, {"trainer_user_id": trainer}],
+         "cancelled": {"$ne": True}, "status": {"$ne": "cancelled"}, **LIVE},
+        {"_id": 0, "rider_id": 1}))
     rider_ids = _ids(lesson.get("rider_id") for lesson in lessons)
     # A lesson names a rider record; the rider's account, where one exists, is
-    # the client. The link fields are the ones minor_communication reads.
-    riders = await db.riders.find({"id": {"$in": rider_ids}}, {"_id": 0}).to_list(5000)
-    rider_users = [*rider_ids, *(r.get(field) for r in riders for field in minors._RIDER_USER_FIELDS)]
+    # the client. A rider record's id may itself be the account id.
+    riders = await _bounded(db.riders.find({"id": {"$in": rider_ids}, "deleted_at": {"$exists": False}}, {"_id": 0}))
+    rider_users = [*(r.get("id") for r in riders), *(r.get(field) for r in riders for field in RIDER_USER_FIELDS)]
     # Only people who are also current clients of this barn are reachable.
     clients = set(await _facility_clients(db, barn_id))
     return _ids(uid for uid in [*owners, *rider_users] if uid in clients)
@@ -130,6 +160,8 @@ async def eligible_clients(db, user: Dict[str, Any], barn_id: str) -> List[str]:
     else:
         candidates = await _program_clients(db, user, barn_id)
     candidates = [uid for uid in candidates if uid != user.get("id")]
+    if len(candidates) > MAX_CANDIDATES:
+        raise _too_large()
     if not candidates:
         return []
     rows = await db.users.find({"id": {"$in": candidates}}, PRINCIPAL_STATUS_PROJECTION).to_list(len(candidates))
@@ -168,6 +200,8 @@ async def compute(db, user: Dict[str, Any], barn_id: str, criteria: Any) -> Dict
     criteria = normalize_criteria(criteria)
     if criteria["kind"] == KIND_FACILITY_CLIENTS and sender_scope(user) != "facility":
         raise HTTPException(403, "Only barn management can address every client of the barn.")
+    if criteria["kind"] == KIND_PROGRAM_CLIENTS and sender_scope(user) != "program":
+        raise HTTPException(422, "Barn management addresses every client of the barn (facility_clients).")
     eligible = await eligible_clients(db, user, barn_id)
     if criteria["kind"] == KIND_NAMED:
         allowed = set(eligible)
@@ -183,7 +217,10 @@ async def compute(db, user: Dict[str, Any], barn_id: str, criteria: Any) -> Dict
     chosen = [uid for uid in chosen if uid not in restricted_ids]
     allowed_resolved = [r for r in resolved if str(r.get("user_id")) not in restricted_ids]
     recipients, policy = minors.apply_recipient_list_rules(chosen, allowed_resolved)
-    recipients = sorted(set(recipients))
+    # Nothing goes to a minor alone: one left with no current guardian is held.
+    alone = {str(r.get("user_id")) for r in allowed_resolved if not r.get("guardian_user_ids")}
+    held_alone = [uid for uid in recipients if uid in alone]
+    recipients = sorted(set(uid for uid in recipients if uid not in alone))
     names = {row["id"]: row.get("full_name") or "" for row in await db.users.find(
         {"id": {"$in": recipients}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(len(recipients) or 1)}
     return {
@@ -191,7 +228,7 @@ async def compute(db, user: Dict[str, Any], barn_id: str, criteria: Any) -> Dict
         "count": len(recipients),
         "recipients": [{"user_id": uid, "name": names.get(uid, "")} for uid in recipients],
         "not_eligible_user_ids": not_eligible,
-        "minor_rule": {"held": len(policy.get("held_from_user_ids") or []),
+        "minor_rule": {"held": len(policy.get("held_from_user_ids") or []) + len(held_alone),
                        "guardian_copies": len(policy.get("guardian_copies_added") or [])},
         "held_by_guardian_restriction": len(restricted_ids),
         "channels": list(CHANNELS),
@@ -233,6 +270,9 @@ async def save(db, user: Dict[str, Any], barn_id: str, *, name: Any, criteria: A
                reviewed_token: str) -> Dict[str, Any]:
     """Save a definition once its current audience has been reviewed."""
     name = _clean_name(name)
+    if await db[COLLECTION].count_documents({"barn_id": barn_id, "owner_user_id": user.get("id"),
+                                             "archived_at": {"$exists": False}}) >= MAX_SAVED:
+        raise HTTPException(422, f"Archive an audience first: at most {MAX_SAVED} are kept.")
     result = await compute(db, user, barn_id, criteria)
     if reviewed_token != result["review_token"]:
         raise _changed(result)
@@ -248,7 +288,7 @@ async def save(db, user: Dict[str, Any], barn_id: str, *, name: Any, criteria: A
 async def list_own(db, user: Dict[str, Any], barn_id: str) -> List[Dict[str, Any]]:
     rows = await db[COLLECTION].find({"barn_id": barn_id, "owner_user_id": user.get("id"),
                                       "archived_at": {"$exists": False}},
-                                     {"_id": 0}).sort("updated_at", -1).to_list(200)
+                                     {"_id": 0}).sort("updated_at", -1).to_list(MAX_SAVED)
     return [_public(row) for row in rows]
 
 
