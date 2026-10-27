@@ -356,7 +356,7 @@ def _replay(earlier: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
     same_lines = asked == held
     if earlier.get("invoice_id") != body.get("invoice_id") or earlier.get("kind") != body.get("kind") \
             or (earlier.get("visit_id") or None) != (body.get("visit_id") or None) \
-            or (body.get("horse_id") and earlier.get("horse_id") != body.get("horse_id")) \
+            or (earlier.get("visit_id") and body.get("horse_id") and earlier.get("horse_id") != body.get("horse_id")) \
             or not same_lines:
         raise HTTPException(409, "This operation_id was used for a different dispute.")
     return {**earlier, "_created": False}
@@ -810,24 +810,28 @@ async def offer_remedy(db, user, case_id: str, body: Dict[str, Any]) -> Dict[str
             raise HTTPException(409, "A financial correction needs an invoice-linked complaint.")
         invoice = await db.provider_invoices.find_one({"id": current["invoice_id"]},
                                                       {"_id": 0, "status": 1, "total": 1}) or {}
-        why = _feasible(method, invoice)
+        why = _feasible(method, invoice) or (
+            "This invoice was voided; nothing on it is owed." if invoice.get("status") == "void" else None)
         if why:
             raise HTTPException(409, why)
-        offered = sum(_money(r.get("amount")) or 0 for r in _list(current, "remedies")
-                      if isinstance(r, dict) and r.get("kind") == "financial_correction"
-                      and r.get("state") not in ("declined", "withdrawn", "released"))
-        if round(offered + amount, 2) > (_money(invoice.get("total")) or 0):
-            raise HTTPException(422, "Financial remedies together would exceed the invoice total.")
-        remedy.update({"method": method, "amount": amount})
+        remedy.update({"method": method, "amount": amount, "_total": _money(invoice.get("total")) or 0})
     elif kind == "rework" and not current.get("horse_id"):
         raise HTTPException(409, "A rework needs the complaint's horse.")
     elif body.get("method") is not None or body.get("amount") is not None:
         raise HTTPException(422, "Only a financial correction carries a method and an amount.")
 
+    total = remedy.pop("_total", None)
+
     def change(row):
         _complaint_only(row)
         remedies = [r for r in _list(row, "remedies") if isinstance(r, dict)]
         _cap(remedies, MAX_REMEDIES, "remedies")
+        if total is not None:   # inside the version fence, so concurrent offers cannot pass the total together
+            offered = sum(_money(r.get("amount")) or 0 for r in remedies
+                          if r.get("kind") == "financial_correction"
+                          and r.get("state") not in ("declined", "withdrawn", "released"))
+            if round(offered + remedy["amount"], 2) > total:
+                raise HTTPException(422, "Financial remedies together would exceed the invoice total.")
         return ({"status": "under_review", "remedies": remedies + [remedy]},
                 _event("remedy_offered", user["id"], remedy=remedy["id"], kind=kind))
     return await _act(db, user, case_id, who="respondent", statuses=("received", "under_review"), change=change)

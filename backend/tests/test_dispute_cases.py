@@ -803,6 +803,22 @@ def test_accepting_a_refund_remedy_rechecks_the_invoice(client, isolated_app_dat
     assert decide_r(client, cid, rid).status_code == 409
 
 
+def test_a_credit_is_not_offered_on_a_voided_invoice(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    cid = open_case(client, kind="service_complaint", lines=[]).json()["id"]
+    step(client, VET, cid, "acknowledge")
+    db.provider_invoices.update_one({"id": "pinv_dc1"}, {"$set": {"status": "void"}})
+    r = remedy(client, cid, kind="financial_correction", detail="Credit", method="credit", amount=5)
+    assert r.status_code == 409
+
+
+def test_a_retried_invoice_complaint_ignores_a_stray_horse(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    first = open_case(client, kind="service_complaint", lines=[], operation_id="op-h", horse_id="dc-other")
+    again = open_case(client, kind="service_complaint", lines=[], operation_id="op-h", horse_id="dc-other")
+    assert first.status_code == 201 and again.status_code == 201 and again.json()["id"] == first.json()["id"]
+
+
 def test_a_complaint_names_a_visit_or_an_invoice_not_both(client, isolated_app_database, enabled):
     db = seed(isolated_app_database)
     visit_seed(db)
