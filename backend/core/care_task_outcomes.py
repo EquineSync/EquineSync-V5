@@ -5,8 +5,10 @@ and an outcome other than done needs no reason. With this lane on:
 
 - A ``partial`` outcome is a progress record. The task stays open
   (``in_progress``), stays on the board, and a later done, skipped or refused
-  outcome still closes it. The partial record is kept; it is never the
-  canonical completion. Its event is ``task.partial_recorded``, so owner
+  outcome still closes it. The partial record is kept, marked
+  ``progress_record``, and is never the canonical completion: every lookup
+  for the completion that closed a task skips it, with the switch on or off,
+  so turning the switch off later cannot strand a task. Its event is ``task.partial_recorded``, so owner
   digests and notifications never read it as completed care.
 - Every outcome other than ``done`` needs a reason, from
   ``payload_actual.reason`` or the completion notes.
@@ -30,6 +32,7 @@ ENV = "CARE_TASK_OUTCOMES_ENABLED"
 OPEN_OUTCOMES = frozenset({"partial"})
 REASON_REQUIRED = frozenset({"partial", "skipped", "refused", "issue"})
 OPEN_STATUS = "in_progress"
+PROGRESS_FIELD = "progress_record"
 PARTIAL_EVENT = "task.partial_recorded"
 
 
@@ -56,5 +59,8 @@ def leaves_open(outcome: str) -> bool:
 
 
 def canonical_filter() -> Dict[str, Any]:
-    """Completions that can close a task. A partial record never does."""
-    return {"outcome": {"$nin": sorted(OPEN_OUTCOMES)}}
+    """Completions that can close a task. A progress record never does.
+
+    Applied whether or not the switch is on: rows written before this lane
+    carry no marker, so the filter changes nothing for them."""
+    return {PROGRESS_FIELD: {"$ne": True}}

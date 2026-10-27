@@ -125,3 +125,48 @@ def test_an_approved_partial_report_leaves_the_task_open(honest, monkeypatch):
     assert r.status_code == 200, r.text
     assert r.json()["task"]["status"] == outcomes.OPEN_STATUS
     assert _complete(db, "task-feed", "groom-done-3", "done")["task"]["status"] == "completed"
+
+
+def test_voiding_after_partial_then_done_voids_the_done(honest):
+    db = _seeded_db()
+    _complete(db, "task-feed", "groom-partial-4", "partial", notes="Half fed")
+    done = _complete(db, "task-feed", "groom-done-4", "done")
+    asyncio.run(TaskEngine(db).void_completion("task-feed", "recorded by mistake", GROOM))
+    rows = {c["id"]: c for c in db.task_completions.rows}
+    assert rows[done["completion"]["id"]].get("voided") is True
+    assert not any(c.get("voided") for c in rows.values() if c["outcome"] == "partial")
+    assert _complete(db, "task-feed", "groom-done-5", "done")["task"]["status"] == "completed"
+
+
+def test_turning_the_switch_off_never_strands_a_partly_done_task(honest, monkeypatch):
+    db = _seeded_db()
+    _complete(db, "task-feed", "groom-partial-5", "partial", notes="Half fed")
+    assert _task(db, "task-feed")["status"] == "in_progress"
+    monkeypatch.delenv(outcomes.ENV)
+    done = _complete(db, "task-feed", "groom-done-6", "done")
+    assert "duplicate_note_appended" not in done and _task(db, "task-feed")["status"] == "completed"
+
+
+def test_a_late_partial_never_reopens_a_closed_task(honest):
+    db = _seeded_db()
+    _task(db, "task-feed")["status"] = "completed"  # closed by an outcome that raced ahead
+    result = _complete(db, "task-feed", "groom-partial-6", "partial", notes="Half fed")
+    assert result["task"]["status"] == "completed" and _task(db, "task-feed")["status"] == "completed"
+
+
+def test_skip_needs_a_reason_when_on(honest):
+    db = _seeded_db()
+    from task_engine import SkipBody
+    with pytest.raises(HTTPException) as err:
+        asyncio.run(TaskEngine(db).skip_task("task-feed", SkipBody(client_completion_id="groom-skip-1"), GROOM))
+    assert err.value.status_code == 422
+    skipped = asyncio.run(TaskEngine(db).skip_task(
+        "task-feed", SkipBody(client_completion_id="groom-skip-2", reason="Horse away at a show"), GROOM))
+    assert skipped["task"]["status"] == "skipped"
+
+
+def test_off_needs_no_reason_for_skipped_or_refused(monkeypatch):
+    monkeypatch.delenv(outcomes.ENV, raising=False)
+    db = _seeded_db()
+    assert _complete(db, "task-feed", "groom-skip-3", "skipped")["task"]["status"] == "skipped"
+    assert _complete(db, "task-water", "groom-refused-3", "refused")["task"]["status"] == "skipped"

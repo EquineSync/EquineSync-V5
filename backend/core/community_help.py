@@ -641,8 +641,7 @@ async def reconcile_stale_pending_reports(db, barn_id: str, now: Optional[dateti
             continue
         from core import care_task_outcomes  # a partial progress record never closed the task
         completion = await db.task_completions.find_one(
-            {"task_id": task["id"], "voided": {"$ne": True},
-             **(care_task_outcomes.canonical_filter() if care_task_outcomes.enabled() else {})}, {"_id": 0},
+            {"task_id": task["id"], "voided": {"$ne": True}, **care_task_outcomes.canonical_filter()}, {"_id": 0},
         )
         if not completion or str(completion.get("client_completion_id") or "").startswith(COMMUNITY_COMPLETION_PREFIX):
             continue
