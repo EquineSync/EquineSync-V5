@@ -593,6 +593,15 @@ class DraftJobCreateIn(BaseModel):
     # FF-48-R002/R006: typed text that came from iOS on-device dictation. Provenance only.
     capture_origin: Optional[Literal["ios_on_device_dictation"]] = None
 
+    def model_dump(self, **kwargs):
+        # Without a dictation origin the body dumps exactly as before the field
+        # existed, so fingerprints and stored bodies (queued creates, the invoice
+        # generation binding) still match.
+        data = super().model_dump(**kwargs)
+        if data.get("capture_origin") is None:
+            data.pop("capture_origin", None)
+        return data
+
     @field_validator("source_type")
     @classmethod
     def valid_source_type(cls, value):  # noqa: N805
@@ -945,10 +954,8 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         if bool(body.source_id) == bool(body.source_text):
             raise HTTPException(400, "Provide exactly one of source_id or source_text")
         barn_id = resolve_barn_id(user)
-        # A create without a dictation origin fingerprints exactly as before it existed,
-        # so a request queued before this field keeps replaying.
         fingerprint = _hash_text(json.dumps(
-            body.model_dump(exclude={"idempotency_key"} | ({"capture_origin"} if body.capture_origin is None else set())), sort_keys=True,
+            body.model_dump(exclude={"idempotency_key"}), sort_keys=True,
             separators=(",", ":"), ensure_ascii=False,
         ))
         if body.idempotency_key:
