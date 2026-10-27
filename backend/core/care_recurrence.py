@@ -81,8 +81,11 @@ def slots_for(template: Dict[str, Any], occurrences: List[datetime], tz) -> List
         if rule is None:
             ordinal, count = 0, 1
         else:
-            ordinal = len(rule.between(day_start, local, inc=False))
-            count = len(rule.between(day_start, day_start + timedelta(days=1), inc=False)) or 1
+            # A day runs from its midnight (included) to the next (excluded).
+            next_day = day_start + timedelta(days=1)
+            day = [o for o in rule.between(day_start, next_day, inc=True) if o < next_day]
+            ordinal = len([o for o in day if o < local])
+            count = len(day) or 1
         out.append((f"{local.date().isoformat()}#{ordinal}", count))
     return out
 

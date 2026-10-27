@@ -270,3 +270,13 @@ def test_a_time_change_keeps_one_task_on_a_day_already_done(on, monkeypatch):
                  json=_template(dtstart=iso(parse_iso(_template()["dtstart"]) + timedelta(hours=1))))
     same = [t for t in _series(db, tpl["id"]) if t.get(recurrence.SLOT_FIELD) == first[recurrence.SLOT_FIELD]]
     assert [t["id"] for t in same] == [first["id"]]
+
+
+def test_a_midnight_occurrence_is_counted_in_its_own_day():
+    """Third review: an occurrence at exactly 00:00 local belongs to that day."""
+    from zoneinfo import ZoneInfo
+    from task_engine import parse_iso
+    tz = ZoneInfo("America/Chicago")
+    tpl = {"rrule": "FREQ=DAILY;BYHOUR=0,12;BYMINUTE=0;BYSECOND=0", "dtstart": "2026-10-29T00:00:00-05:00"}
+    times = [parse_iso(x) for x in ("2026-10-29T05:00:00+00:00", "2026-10-29T17:00:00+00:00")]  # 00:00, 12:00 CDT
+    assert recurrence.slots_for(tpl, times, tz) == [("2026-10-29#0", 2), ("2026-10-29#1", 2)]
