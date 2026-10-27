@@ -293,3 +293,58 @@ def test_a_required_label_hides_a_task_but_never_blocks_an_alert(monkeypatch, on
     assert alert.status_code == 200, alert.text
     labels = _client(MANAGER, db).get(P).json()["starter_labels"]
     assert {"Injections", "Handling stallions"} <= set(labels) and len(labels) == 8
+
+
+# ---- founder, 27 Oct: B31 (any opted-in member may alert) and B32 (the program's operator is copied) ----
+
+def test_an_opted_in_member_not_yet_admitted_can_still_raise_an_alert(monkeypatch, on):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    rules(db, join_mode="request")
+    _opt_in(db, OWNER)
+    board = _client(OWNER, db).get("/api/community-help/board").json()
+    assert board["scope"]["mode"] == "not_admitted" and board["tasks"] == []  # tasks stay closed
+    assert board["can_alert"] is True and "horse-2" in [h["id"] for h in board["alertable_horses"]]  # alerts are offered
+    alert = _client(OWNER, db).post("/api/community-help/alerts", json={"horse_id": "horse-2", "kind": "injury",
+                                                                        "message": "Swollen near hind"})
+    assert alert.status_code == 200, alert.text
+
+
+
+def test_the_page_alert_editor_admits_an_opted_in_member_not_yet_admitted(monkeypatch, on):
+    """The page sends alerts through the care editor; its authorize step must use the alert scope (B31)."""
+    import asyncio
+    from fastapi import HTTPException
+    from core import recovery_care_editors as editors
+    db = _seeded_db()
+    _enable_facility(db)
+    rules(db, join_mode="request")
+    _opt_in(db, OWNER)
+
+    def authorize(name, subject):
+        context = {"adapter": f"care_editor_{name}", "source_version": editors.SOURCE_VERSION,
+                   "subject_id": subject, "record_id": None}
+        try:
+            asyncio.run(editors.authorize(db, OWNER, context))
+            return 200
+        except HTTPException as exc:
+            return exc.status_code
+
+    assert authorize("community_alert", OWNER["barn_id"]) == 200  # alerts need only opting in
+    assert authorize("community_task", "task-water") == 403  # tasks still need admission
+
+def test_an_alert_also_tells_the_program_operator(monkeypatch, on):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    alert = _client(RIDER, db).post("/api/community-help/alerts", json={"horse_id": "horse-1", "kind": "injury",
+                                                                        "message": "Lame on the right fore"})
+    assert alert.status_code == 200, alert.text
+    stored = db["community_help_alerts"].rows[-1]
+    assert stored["route"] == "trainer" and stored["recipient_user_ids"][0] == "trainer-1"  # the built routing stands
+    assert MANAGER["id"] in stored["operator_user_ids"]  # the facility program's operator, told
+    assert stored["recipient_user_ids"] == ["trainer-1"]  # acknowledging and escalation stay with the built routing
+    copies = [n for n in db["notifications"].rows if n["event_type"] == "community_help.alert_copy"]
+    assert {n["user_id"] for n in copies} >= {MANAGER["id"]} and copies[0]["title"].startswith("For your information")

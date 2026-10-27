@@ -126,7 +126,7 @@ async def authorize(db, user, context):
         if name == "visibility_template" and role not in MANAGERS: deny()
         if name == "community_review" and not ch.is_reviewer_role(user): deny()
         if name == "community_alert":
-            if not ch.scope_is_active(await ch.resolve_member_scope(db, barn, user)): deny()
+            if not ch.scope_is_active(await ch.resolve_alert_scope(db, barn, user)): deny()
         if record is not None: deny(status=422)
         return
     if name in {"community_task", "task_evidence"}:

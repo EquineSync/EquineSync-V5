@@ -109,6 +109,8 @@ def verified(row: Dict[str, Any], *, barn_id: Optional[str] = None) -> Dict[str,
 
 def _plain(value):
     """A field as plain JSON; a tampered field of another type is shown as text."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)  # NaN and infinity are not JSON
     return value if value is None or isinstance(value, (str, int, float, bool)) else str(value)
 
 

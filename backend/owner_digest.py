@@ -79,6 +79,37 @@ def _farrier_phrase(events: List[dict], horse_name: str) -> Optional[str]:
     return f"{horse_name} had a farrier visit completed today."
 
 
+def _given_in_full(event: dict) -> bool:
+    # "partial" and "issue" outcomes also close a task as task.completed when
+    # care task outcomes are off; only a "done" (or legacy unset) outcome is a
+    # dose given in full.
+    return (event.get("payload_snapshot") or {}).get("outcome") in (None, "done")
+
+
+def _skipped_doses_phrase(skipped: List[dict], horse_name: str, window_label: str) -> str:
+    """Calm, but only what the events record (FF-29-R005/R008). A skip event
+    carries its outcome (skipped or refused) and staff notes, nothing else: no
+    rescheduled task and no vet note exist to point to, so neither is claimed.
+    Staff notes never reach the owner."""
+    if len(skipped) == 1:
+        snap = skipped[0].get("payload_snapshot") or {}
+        med = snap.get("title")
+        if snap.get("outcome") == "refused":
+            return f"{horse_name} declined {med or 'a dose'} {window_label}. Your team recorded it."
+        if med:
+            return f"{horse_name}'s {med} was not given {window_label}. Your team recorded it as skipped."
+        return f"A dose for {horse_name} was not given {window_label}. Your team recorded it as skipped."
+    refused = sum(1 for e in skipped if (e.get("payload_snapshot") or {}).get("outcome") == "refused")
+    not_given = len(skipped) - refused
+    parts = []
+    if not_given:
+        parts.append(f"{not_given} medication dose{'s' if not_given != 1 else ''} not given")
+    if refused:
+        noun = "" if not_given else f" medication dose{'s' if refused != 1 else ''}"
+        parts.append(f"{refused}{noun} declined")
+    return f"{horse_name} had {' and '.join(parts)} {window_label}. Your team recorded each one."
+
+
 def _medication_phrase(events: List[dict], horse_name: str, window_label: str = "today") -> Optional[str]:
     completed = [e for e in events
                  if e.get("category") == "medication" and e["event_type"] == "task.completed"]
@@ -86,21 +117,15 @@ def _medication_phrase(events: List[dict], horse_name: str, window_label: str = 
                if e.get("category") == "medication" and e["event_type"] == "task.skipped"]
     if not completed and not skipped:
         return None
-    if completed and not skipped:
-        if len(completed) == 1:
-            snap = completed[0].get("payload_snapshot") or {}
-            name = snap.get("title") or "medication"
-            return f"{horse_name} received {name} {window_label}."
-        return f"{horse_name} completed all scheduled medications {window_label}."
     if skipped:
-        # Wellness-oriented framing — never alarm; surface as info, not red.
-        snap = skipped[0].get("payload_snapshot") or {}
-        outcome = snap.get("outcome") or "skipped"
-        med = snap.get("title") or "a dose"
-        if outcome == "refused":
-            return f"{horse_name} declined {med} earlier — your team made a note for the vet."
-        return f"{horse_name}'s {med} was rescheduled {window_label}."
-    return None
+        return _skipped_doses_phrase(skipped, horse_name, window_label)
+    if not all(_given_in_full(e) for e in completed):
+        return f"Your team recorded {horse_name}'s medications {window_label}."
+    if len(completed) == 1:
+        snap = completed[0].get("payload_snapshot") or {}
+        name = snap.get("title") or "medication"
+        return f"{horse_name} received {name} {window_label}."
+    return f"{horse_name} completed all scheduled medications {window_label}."
 
 
 def _rehab_phrase(events: List[dict], horse_name: str) -> Optional[str]:
@@ -500,15 +525,11 @@ def _weekly_compose_section(horse: dict, events_7d: List[dict],
                      if e.get("category") == "medication" and e["event_type"] == "task.completed"]
     med_skipped = [e for e in events_7d
                    if e.get("category") == "medication" and e["event_type"] == "task.skipped"]
-    if med_completed and not med_skipped:
+    if med_completed and not med_skipped and all(_given_in_full(e) for e in med_completed):
         lines.append(f"{horse_name} completed all scheduled medications this week.")
     elif med_skipped:
-        # Frame softly — no operational guilt.
-        n = len(med_skipped)
-        lines.append(
-            f"{horse_name} had {n} medication{'s' if n != 1 else ''} rescheduled — "
-            f"the team has noted it for the vet."
-        )
+        # Only what the events record (FF-29-R005/R008); see _skipped_doses_phrase.
+        lines.append(_skipped_doses_phrase(med_skipped, horse_name, "this week"))
 
     # Farrier — single positive line if any completed visit
     farrier = [e for e in events_7d

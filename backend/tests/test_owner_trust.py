@@ -43,7 +43,8 @@ def test_medication_phrase_refused_softens():
     events = [{"event_type": "task.skipped", "category": "medication",
                "payload_snapshot": {"outcome": "refused", "title": "Bute"}}]
     out = _medication_phrase(events, "Halo")
-    assert out and "declined" in out and "note for the vet" in out
+    # FF-29-R005/R008: no vet note is recorded by a refusal, so none is claimed.
+    assert out == "Halo declined Bute today. Your team recorded it."
 
 
 def test_upcoming_phrase_vet_uses_date():
