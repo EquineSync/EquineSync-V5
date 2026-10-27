@@ -14,15 +14,33 @@ from test_ai_day_plan import DB
 NOW = datetime.now(timezone.utc)
 
 
+def _clock():
+    """The clock as each test builds its data, not as the module was imported:
+    the CI gate reaches a test 20 to 30 minutes after collection."""
+    global NOW
+    NOW = datetime.now(timezone.utc)
+
+
 def at(delta_hours):
     return (NOW + timedelta(hours=delta_hours)).isoformat()
 
 
+def _noon_zone():
+    """A fixed-offset barn zone in which it is about noon now, so the fixture tasks
+    (from four hours before to one hour after now) all fall on the barn's same day,
+    whatever time of day the test runs."""
+    offset = 12 - NOW.hour  # hours to add to UTC to reach local noon, -11 to +12
+    if offset == 0:
+        return "UTC"
+    return f"Etc/GMT{'-' if offset > 0 else '+'}{abs(offset)}"  # Etc/GMT-5 is UTC+5
+
+
 def setup(role="barn_manager", user_id="reader"):
+    _clock()
     db = DB()
     actor = {"id": user_id, "barn_id": "barn", "role": role, "email_verified": True}
     db.users.rows = [deepcopy(actor)]
-    db.barns.rows = [{"id": "barn", "status": "active", "timezone": "UTC"}]
+    db.barns.rows = [{"id": "barn", "status": "active", "timezone": _noon_zone()}]
     base = {"tenant_id": "default", "barn_id": "barn", "status": "scheduled", "notes": "private note"}
     db.tasks.rows = [
         {**base, "id": "late", "title": "Hay row B", "scheduled_at": at(-3), "window_end": at(-2), "assignee_user_id": "reader"},

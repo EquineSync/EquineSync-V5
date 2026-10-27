@@ -21,6 +21,15 @@ OLD = (NOW - timedelta(days=20)).date().isoformat()
 RECENT = (NOW - timedelta(days=1)).isoformat()
 
 
+def _clock():
+    """The clock as each test builds its data, not as the module was imported."""
+    global NOW, TODAY, OLD, RECENT
+    NOW = datetime.now(timezone.utc)
+    TODAY = NOW.date().isoformat()
+    OLD = (NOW - timedelta(days=20)).date().isoformat()
+    RECENT = (NOW - timedelta(days=1)).isoformat()
+
+
 class Extractor:
     def __init__(self):
         self.calls = []
@@ -34,6 +43,7 @@ class Extractor:
 
 
 def setup(*, role="horse_owner", plan="individual_owner", status="active", owner="owner-a"):
+    _clock()
     db = DB()
     actor = {"id": "owner-a", "barn_id": "barn", "role": role, "email_verified": True,
              "subscription_plan_code": plan, "subscription_status": status}
