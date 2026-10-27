@@ -63,9 +63,9 @@ def ask(client, opening, day=None, rider="r_a", user="rider_br", rid="br-ask-1",
         "request_id": rid, "kind": "opening", "opening_id": opening["id"], "date": (day or DAY3).isoformat(), "rider_id": rider, **extra})
 
 
-def extra(client, start, rider="r_a", user="rider_br", rid="br-extra-1", trainer="trainer_br"):
+def extra(client, start, rider="r_a", user="rider_br", rid="br-extra-1", trainer="trainer_br", minutes=30):
     return client.post("/api/my-lessons/booking-requests", headers=h(user), json={
-        "request_id": rid, "kind": "extra", "trainer_user_id": trainer, "start_time": start, "duration_min": 30, "rider_id": rider})
+        "request_id": rid, "kind": "extra", "trainer_user_id": trainer, "start_time": start, "duration_min": minutes, "rider_id": rider})
 
 
 def decide(client, req, user="trainer_br", rid="br-dec-1", **body):
@@ -173,7 +173,7 @@ def test_the_trainer_approves_by_linking_the_lesson_they_booked(client, db, open
 def test_one_lesson_answers_one_request(client, db, opening):
     a = ok(ask(client, opening))
     start = f"{DAY3.isoformat()}T10:00:00+00:00"
-    b = ok(extra(client, start))
+    b = ok(extra(client, start, minutes=45))
     book(db, lid="l_ok")
     ok(decide(client, a, decision="approve", lesson_id="l_ok"))
     assert code(decide(client, b, rid="br-dec-b", decision="approve", lesson_id="l_ok")) == "lesson_already_linked"
@@ -206,3 +206,62 @@ def test_bad_blackout_dates_are_refused_and_the_switch_hides_requests(client, db
     assert bad.status_code == 422
     monkeypatch.delenv("TRAINING_FEATURES")
     assert ask(client, opening).status_code == 404 and client.get("/api/lesson-booking-requests", headers=h("manager_br")).status_code == 404
+
+
+def test_a_minors_own_login_reads_no_requests(client, db, opening):
+    req = ok(ask(client, opening, rider="r_m", user="guardian_br", rid="br-g-2", note="GUARDIAN NOTE"))
+    ok(decide(client, req, decision="decline", reason="TRAINER REASON"))
+    mine = client.get("/api/my-lessons/booking-requests", headers=h("minor_br"))
+    assert ok(mine)["requests"] == [] and "TRAINER REASON" not in mine.text and "GUARDIAN NOTE" not in mine.text
+
+
+def test_an_opening_of_a_departed_trainer_takes_no_requests(client, db, opening):
+    db.users.update_one({"id": "trainer_br"}, {"$set": {"account_status": "disabled"}})
+    assert ask(client, opening).status_code == 404
+
+
+def test_an_archived_opening_takes_no_requests(client, db, opening):
+    ok(client.patch(f"/api/lesson-openings/{opening['id']}", headers=h("trainer_br"),
+                    json={"request_id": "br-arch", "version": opening["version"], "status": "archived"}))
+    assert ask(client, opening).status_code == 404
+
+
+def test_an_extra_request_respects_the_trainers_blackouts_and_reaches_a_year_at_most(client, db, opening):
+    blocked = (DAY3 + timedelta(weeks=1)).isoformat()
+    assert code(extra(client, f"{blocked}T15:00:00+00:00")) == "blackout"
+    far = (datetime.now(timezone.utc) + timedelta(days=400)).isoformat()
+    for n, start in enumerate([far, "9999-12-31T23:00:00-05:00", DAY3.isoformat(), 12]):
+        assert extra(client, start, rid=f"br-x-{n}").status_code == 422
+    assert ask(client, opening, day=DAY3 + timedelta(weeks=58), rid="br-far-1").status_code == 422  # a running date, over a year out
+    assert ask(client, opening, day=DAY3 + timedelta(weeks=50), rid="br-far-2").status_code == 200  # under a year: a request
+
+
+def test_withdrawing_is_only_for_the_family_that_asked(client, db, opening):
+    req = ok(ask(client, opening))
+    for n, user in enumerate(("rider_b", "stranger_br", "trainer_br")):
+        assert client.post(f"/api/my-lessons/booking-requests/{req['id']}/withdraw", headers=h(user),
+                           json={"request_id": f"br-wd-x{n}", "version": req["version"]}).status_code in (403, 404)
+
+
+@pytest.mark.parametrize("lesson", [{"trainer_id": "trainer_2"}, {"cancelled": True}, {"status": "cancelled"},
+                                    {"deleted_at": "2026-10-01"}, {"duration_min": 60}])
+def test_an_approval_needs_the_lesson_that_truly_answers_it(client, db, opening, lesson):
+    req = ok(ask(client, opening))
+    db.lessons.insert_one({"id": "l_x", "barn_id": BARN, "rider_id": "r_a", "trainer_id": "trainer_br", "duration_min": 45,
+                           "start_time": f"{DAY3.isoformat()}T10:00:00+00:00", **lesson})
+    assert code(decide(client, req, decision="approve", lesson_id="l_x")) == "lesson_mismatch"
+
+
+def test_a_racing_second_approval_of_one_lesson_is_refused_by_the_index(client, db, opening, monkeypatch):
+    from core import lesson_booking_requests as lbr
+    db.lesson_booking_requests.drop_indexes()  # a reused local test database keeps indexes; prove this code makes them
+    a = ok(ask(client, opening))
+    b = ok(extra(client, f"{DAY3.isoformat()}T10:00:00+00:00", minutes=45))
+    book(db, lid="l_ok")
+    ok(decide(client, a, decision="approve", lesson_id="l_ok"))
+
+    # The plain "already linked" look misses the winner, as a race would; the index still refuses.
+    async def miss(*args, **kwargs):
+        return None
+    monkeypatch.setattr(lbr, "_linked", miss, raising=False)
+    assert code(decide(client, b, rid="br-dec-r", decision="approve", lesson_id="l_ok")) == "lesson_already_linked"

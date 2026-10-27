@@ -20,7 +20,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(404, "Not found")
 
     async def _audit(action: str, user, request: Request, resource_id: str, metadata: Dict[str, Any]) -> None:
-        await audit.record(action=action, user=user, request=request, resource_type="lesson_opening", resource_id=resource_id,
+        kind = "lesson_request" if action.startswith("lesson_request.") else "lesson_opening"
+        await audit.record(action=action, user=user, request=request, resource_type=kind, resource_id=resource_id,
                            outcome="success", status_code=200, metadata=metadata, _db=db)
 
     @router.get("/lesson-openings")

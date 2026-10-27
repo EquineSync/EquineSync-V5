@@ -14,7 +14,10 @@ route (``POST /lessons``, with its guardian, safety-stop and record checks) and 
 
 Who may ask: the family member who may act for the rider (core/rider_profile's reader):
 an adult rider themself, an adult's account holder, or a minor's verified guardian. A
-minor's own login cannot ask. One pending request per rider and time.
+minor's own login cannot ask, nor read requests, which carry the trainer's reasons. One
+pending request per rider for each opening date, and for each extra time. A blackout
+on any of the trainer's openings blocks that trainer's date for extra requests too.
+Requests reach at most a year ahead.
 """
 from __future__ import annotations
 
@@ -29,6 +32,7 @@ REQUESTS = "lesson_booking_requests"
 PENDING, APPROVED, DECLINED, WITHDRAWN = "pending", "approved", "declined", "withdrawn"
 NOTE_LIMIT = 500
 APPROVE_TOLERANCE = timedelta(minutes=1)
+AHEAD_MAX = timedelta(days=365)
 
 
 def _te():
@@ -57,6 +61,8 @@ async def _indexes(db) -> None:
     await db[REQUESTS].create_index([("barn_id", 1), ("create_request_id", 1)], unique=True, name="lesson_booking_requests_create_once")
     await db[REQUESTS].create_index([("barn_id", 1), ("dedupe_key", 1)], unique=True, name="lesson_booking_requests_one_pending",
                                     partialFilterExpression={"status": PENDING})
+    await db[REQUESTS].create_index([("barn_id", 1), ("lesson_id", 1)], unique=True, name="lesson_booking_requests_one_lesson",
+                                    partialFilterExpression={"status": APPROVED})
 
 
 async def _asker(db, user, rider_id: Any) -> Dict[str, Any]:
@@ -100,9 +106,13 @@ async def ask(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
                            "create_request_id": request_id, "create_body_hash": body_hash, "request_log": []}
     if kind == "opening":
         opening = await lo._opening(db, user, body.get("opening_id"))
-        if opening["status"] != "active" or not lo._includes(opening.get("audience") or {}, rider["id"]):
-            raise HTTPException(404, "Opening not found")
+        trainer = await db.users.find_one({"id": opening["trainer_user_id"], "barn_id": barn_id, "role": "trainer"},
+                                          {"_id": 0, "account_status": 1, "status": 1, "disabled": 1})
+        if opening["status"] != "active" or not lo._includes(opening.get("audience") or {}, rider["id"]) or not lo._active_person(trainer):
+            raise HTTPException(404, "Opening not found")  # as Find a lesson time: a departed trainer's openings are gone
         day = lo._date(body.get("date"), "date")
+        if day > (now + AHEAD_MAX).date().isoformat():
+            raise HTTPException(422, "A request can reach at most a year ahead.")
         at = await lo.occurrence(db, opening, day)
         if not at["runs"]:
             raise HTTPException(422, "The opening does not run on that date.")
@@ -119,16 +129,25 @@ async def ask(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
                     "duration_min": opening["duration_min"], "outside_limits": not earliest <= at["start"] <= latest,
                     "dedupe_key": f"opening:{opening['id']}:{day}:{rider['id']}"})
     elif kind == "extra":
-        trainer = await db.users.find_one({"id": body.get("trainer_user_id"), "barn_id": barn_id, "role": "trainer"},
-                                          {"_id": 0, "id": 1, "full_name": 1, "account_status": 1, "status": 1, "disabled": 1})
-        if not isinstance(body.get("trainer_user_id"), str) or not lo._active_person(trainer):
+        trainer_id = body.get("trainer_user_id")
+        trainer = await db.users.find_one({"id": trainer_id, "barn_id": barn_id, "role": "trainer"},
+                                          {"_id": 0, "id": 1, "full_name": 1, "account_status": 1, "status": 1, "disabled": 1}
+                                          ) if isinstance(trainer_id, str) and trainer_id else None
+        if not lo._active_person(trainer):
             raise HTTPException(422, "trainer_user_id must be a current trainer in this barn.")
         zone = await barn_clock.barn_zone(db, barn_id)
-        start = _instant(body.get("start_time"), zone)
+        raw = body.get("start_time")
+        start = _instant(raw, zone) if isinstance(raw, str) and "T" in raw and "0001" < raw[:4] < "9999" else None
         if not start:
             raise HTTPException(422, "start_time must be a date and time.")
         if start <= now:
             raise HTTPException(422, "That time has passed.")
+        if start > now + AHEAD_MAX:
+            raise HTTPException(422, "A request can reach at most a year ahead.")
+        local_day = start.astimezone(zone).date().isoformat()
+        if await db[lo.OPENINGS].find_one({"barn_id": barn_id, "trainer_user_id": trainer["id"], "status": "active",
+                                          "blackout_dates": local_day}, {"_id": 0, "id": 1}):
+            raise te._changed("blackout", "The trainer has blocked out that date. A request cannot override it.")
         duration = lo._int(body.get("duration_min"), "duration_min", 15, 480)
         row.update({"kind": "extra", "trainer_user_id": trainer["id"], "trainer_name": trainer.get("full_name"),
                     "date": start.astimezone(zone).date().isoformat(), "start_time": start.astimezone(zone).isoformat(),
@@ -157,8 +176,15 @@ async def _request(db, user, request_id_path: str) -> Dict[str, Any]:
 
 
 async def family_list(db, user) -> Dict[str, Any]:
+    from core import rider_profile
+    from core import training_event_guardians as guardians
     from core.own_lessons import visible_riders
-    riders = [r["id"] for r in await visible_riders(db, user)]
+    riders = []
+    for rider in await visible_riders(db, user):
+        # A minor's own login reads no requests: they carry the trainer's reasons and the guardian's notes.
+        if await rider_profile._own_profile(db, user, rider) and guardians.band(await guardians.student_for_rider(db, user, rider)) != "adult":
+            continue
+        riders.append(rider["id"])
     rows = await db[REQUESTS].find(barn_filter(user, {"rider_id": {"$in": riders}}), {"_id": 0}
                                    ).sort([("created_at", -1), ("id", 1)]).to_list(200)
     return {"requests": [_view(r, staff=False) for r in rows],
@@ -215,6 +241,10 @@ async def staff_list(db, user, status: str = PENDING) -> Dict[str, Any]:
     return {"requests": [_view(r, staff=True) for r in rows]}
 
 
+async def _linked(db, barn_id: str, lesson_id: str):
+    return await db[REQUESTS].find_one({"barn_id": barn_id, "lesson_id": lesson_id, "status": APPROVED}, {"_id": 0, "id": 1})
+
+
 async def decide(db, user, booking_request_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
     """Approve by linking the lesson booked for it, or decline with a reason."""
     from core import barn_clock
@@ -241,8 +271,14 @@ async def decide(db, user, booking_request_id: str, body: Dict[str, Any]) -> Dic
     if (not lesson or lesson.get("deleted_at") or lesson.get("cancelled") or lesson.get("status") == "cancelled"
             or (lesson.get("substitute_rider_id") or lesson.get("rider_id")) != row["rider_id"]
             or (lesson.get("substitute_trainer_id") or lesson.get("trainer_id")) != row["trainer_user_id"]
-            or not booked or abs(booked - wanted) > APPROVE_TOLERANCE):
+            or not booked or abs(booked - wanted) > APPROVE_TOLERANCE
+            or (lesson.get("duration_min") if type(lesson.get("duration_min")) is int else 60) != row["duration_min"]):
         raise te._changed("lesson_mismatch", "That lesson is not this rider's, with this trainer, at the requested time.")
-    if await db[REQUESTS].find_one({"barn_id": row["barn_id"], "lesson_id": lesson_id, "status": APPROVED}, {"_id": 0, "id": 1}):
+    if await _linked(db, row["barn_id"], lesson_id):
         raise te._changed("lesson_already_linked", "That lesson already answers another request.")
-    return await _settle(db, user, row, body, request_id, body_hash, {"status": APPROVED, "lesson_id": lesson_id}, staff=True)
+    from pymongo.errors import DuplicateKeyError
+    await _indexes(db)
+    try:
+        return await _settle(db, user, row, body, request_id, body_hash, {"status": APPROVED, "lesson_id": lesson_id}, staff=True)
+    except DuplicateKeyError:  # a racing approval linked the same lesson first
+        raise te._changed("lesson_already_linked", "That lesson already answers another request.") from None

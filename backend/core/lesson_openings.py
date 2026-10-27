@@ -43,7 +43,8 @@ BLACKOUTS_MAX = 100
 DAYS_MAX = 60
 LIMIT = 2000
 LABEL = "Find a lesson time"
-NOT_BOOKING = "These are the trainer's published openings. Booking one is not available here yet; ask your trainer."
+NOT_BOOKING = ("These are the trainer's published openings. Booking one directly is not available yet: "
+               "send a lesson request, and the trainer confirms by booking it.")
 
 
 def _te():
@@ -149,8 +150,7 @@ def _holds(commitment: Dict[str, Any], day: str) -> bool:
 def _view(row: Dict[str, Any], commitments: List[Dict[str, Any]]) -> Dict[str, Any]:
     keys = ("id", "version", "trainer_user_id", "trainer_name", "weekday", "start", "duration_min", "valid_from", "valid_to",
             "audience", "notice_hours", "horizon_days", "status", "updated_at")
-    keys += ("blackout_dates",)
-    return {**{k: row.get(k) for k in keys},
+    return {**{k: row.get(k) for k in keys}, "blackout_dates": row.get("blackout_dates") or [],
             "commitments": [{k: c.get(k) for k in ("id", "version", "rider_id", "starts_on", "ends_on", "status")} for c in commitments]}
 
 
@@ -501,6 +501,8 @@ async def occurrence(db, opening: Dict[str, Any], day: str) -> Dict[str, Any]:
         on = date.fromisoformat(day)
     except (TypeError, ValueError):
         raise HTTPException(422, "date must be a date (YYYY-MM-DD).") from None
+    if not date(1, 1, 3) <= on <= date(9999, 12, 28):
+        raise HTTPException(422, "date is out of range.")
     runs = (on.weekday() == opening["weekday"] and opening["valid_from"] <= day
             and (not opening.get("valid_to") or day <= opening["valid_to"]))
     hh, mm = (int(x) for x in opening["start"].split(":"))
