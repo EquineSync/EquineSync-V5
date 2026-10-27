@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -46,6 +47,8 @@ RECORD_FIELDS = ("id", "template_id", "barn_id", "version", "sha256", "text_leng
                  "provider_template_id", "created_by", "created_at", "supersedes_failed_version_id")
 
 _indexed: set = set()
+# Version numbers above this are tampering, never a number the next version could reach.
+VERSION_CEILING = 10 ** 9
 
 
 class AgreementTextError(Exception):
@@ -104,9 +107,14 @@ def verified(row: Dict[str, Any], *, barn_id: Optional[str] = None) -> Dict[str,
     return row
 
 
+def _plain(value):
+    """A field as plain JSON; a tampered field of another type is shown as text."""
+    return value if value is None or isinstance(value, (str, int, float, bool)) else str(value)
+
+
 def summary(row: Dict[str, Any]) -> Dict[str, Any]:
     """A version without its text, with the hash check result."""
-    return {**{key: row.get(key) for key in SUMMARY_FIELDS}, "hash_verified": intact(row)}
+    return {**{key: _plain(row.get(key)) for key in SUMMARY_FIELDS}, "hash_verified": intact(row)}
 
 
 def reference(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -130,6 +138,23 @@ def _number(value) -> Optional[int]:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def _numeric_floor(value) -> Optional[int]:
+    """Any stored number, rounded up, for keeping the next version clear of it.
+
+    The unique index compares numbers by value (3.0 and Decimal128("3") clash
+    with 3), so every numeric type counts here, while intact() accepts ints only.
+    """
+    if isinstance(value, bool):
+        return None
+    if hasattr(value, "to_decimal"):  # bson Decimal128
+        value = value.to_decimal()
+    try:
+        number = math.ceil(value)
+    except (TypeError, ValueError, OverflowError, ArithmeticError):
+        return None
+    return number if -VERSION_CEILING <= number <= VERSION_CEILING else None
+
+
 async def _chain(db, *, barn_id: str, template_id: str) -> Dict[str, Any]:
     """Every row of a template, read as one history.
 
@@ -144,9 +169,10 @@ async def _chain(db, *, barn_id: str, template_id: str) -> Dict[str, Any]:
     """
     rows = await db[COLLECTION].find({"template_id": template_id}, {"_id": 0}).to_list(None)
     good = [r for r in rows if intact(r, barn_id=barn_id)]
+    good_ids = {id(r) for r in good}
     cleared = {r.get("supersedes_failed_version_id") for r in good} - {None}
-    failed = [r for r in rows if r not in good and r.get("id") not in cleared]
-    numbers = [n for n in (_number(r.get("version")) for r in rows) if n is not None]
+    failed = [r for r in rows if id(r) not in good_ids and r.get("id") not in cleared]
+    numbers = [n for n in (_numeric_floor(r.get("version")) for r in rows) if n is not None]
     top = max([*numbers, len(rows)], default=0)
     newest = max(good, key=lambda r: r["version"]) if good else None
     return {"rows": rows, "newest": newest, "failed": failed, "latest_number": top}

@@ -235,6 +235,23 @@ def test_a_renumbered_row_cannot_make_the_next_number_collide(on_mongo):
     on_mongo(scenario)
 
 
+@pytest.mark.parametrize("value", [3.0, "decimal", 2 ** 62, 2.5])
+def test_other_numeric_versions_cannot_block_or_overflow_the_next_number(on_mongo, value):
+    from bson.decimal128 import Decimal128
+
+    async def scenario(db, api):
+        await add(api, WAIVER, 0)
+        v2 = (await add(api, WAIVER + "more", 1)).json()
+        stored = Decimal128("3") if value == "decimal" else value
+        await db[texts.COLLECTION].update_one({"id": v2["id"]}, {"$set": {"version": stored}})
+        state = await history(api)
+        assert state["failing_version_ids"] == [v2["id"]]
+        replaced = await add(api, "Fresh", state["latest_version"], supersede=v2["id"])
+        assert replaced.status_code == 201, replaced.text
+        assert (await texts.latest(db, barn_id="barn", template_id="t-1"))["id"] == replaced.json()["id"]
+    on_mongo(scenario)
+
+
 def test_an_older_failed_version_blocks_use_until_it_is_superseded(on_mongo):
     async def scenario(db, api):
         v1 = (await add(api, WAIVER, 0)).json()
