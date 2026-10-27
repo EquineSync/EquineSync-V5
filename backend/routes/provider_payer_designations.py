@@ -98,6 +98,9 @@ def build_router(*, db, get_current_user):
                'version': 1, 'status': 'pending', 'actions': sorted(ppd.ACTIONS), 'accepted_version': None,
                'created_at': br.now(), 'created_by': user['id'], 'legal_signature_claim': False}
         await ppd.ensure_indexes(db)
+        # A designation the previous owner left open ends with the sale.
+        await ppd.lapse_if_owner_changed(db, await db[ppd.COLLECTION].find_one(
+            {'open_key': ppd.open_key(barn_id, horse['id'], provider['id'])}, {'_id': 0}), horse)
         try:
             await db[ppd.COLLECTION].insert_one({**row, '_id': request_key, 'create_request_hash': payload_hash,
                                                  'open_key': ppd.open_key(barn_id, horse['id'], provider['id'])})

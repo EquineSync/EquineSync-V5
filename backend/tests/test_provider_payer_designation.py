@@ -175,6 +175,23 @@ def test_a_designation_that_stops_holding_hands_the_invoice_back(monkeypatch, la
     asyncio.run(scenario(check, monkeypatch))
 
 
+def test_a_sale_ends_the_previous_owners_designation_for_good(monkeypatch):
+    async def check(c, db, actors, actor):
+        old = await designate(c, actors, actor)
+        await db.horses.update_one({'id': 'horse'}, {'$set': {'owner_id': 'other'}})
+        actor['value'] = actors['other']
+        made = await c.post(BASE, json=terms(payer_user_id='payer'))
+        assert made.status_code == 200, made.text  # the new owner is not blocked
+        stale = await db[ppd.COLLECTION].find_one({'id': old['id']})
+        assert stale['status'] == 'lapsed' and 'open_key' not in stale
+        actor['value'] = actors['other']
+        assert (await c.post(f"{BASE}/{made.json()['id']}/revoke", json={'version': 1, 'reason': 'Sale reversed'})).status_code == 200
+        await db.horses.update_one({'id': 'horse'}, {'$set': {'owner_id': 'owner'}})
+        payer, _ = await issue(db, actors)
+        assert payer['basis'] == 'default_owner'  # no silent revival after the sale is undone
+    asyncio.run(scenario(check, monkeypatch))
+
+
 def test_barn_pays_only_after_a_manager_agrees(monkeypatch):
     async def check(c, db, actors, actor):
         row = await designate(c, actors, actor, accept_as=None, payer_kind='facility', payer_user_id=None)

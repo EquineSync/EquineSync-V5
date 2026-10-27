@@ -72,6 +72,18 @@ async def _holding(db, row: Optional[Dict[str, Any]], horse: Optional[Dict[str, 
                 and await payer_holds(db, row))
 
 
+async def lapse_if_owner_changed(db, row: Optional[Dict[str, Any]], horse: Optional[Dict[str, Any]]) -> bool:
+    """A designation belongs to the owner who made it. Once the horse has a
+    different owner it ends for good: it frees the open slot for the new owner
+    and cannot revive if ownership later returns."""
+    if not row or not horse or row.get('status') not in ('pending', 'active') or row.get('owner_id') == horse.get('owner_id'):
+        return False
+    await db[COLLECTION].update_one({'id': row['id'], 'version': row['version'], 'status': row['status']},
+        {'$set': {'status': 'lapsed', 'lapsed_at': br.now(), 'lapse_reason': 'horse_owner_changed'},
+         '$unset': {'open_key': ''}, '$inc': {'version': 1}})
+    return True
+
+
 def _owner_basis(owner_id: Optional[str], owner_name: Optional[str] = None) -> Dict[str, Any]:
     return {'basis': 'default_owner', 'payer_kind': 'user', 'payer_id': owner_id, 'payer_name': owner_name,
             'payer_designation_id': None, 'payer_designation_version': None}
@@ -97,8 +109,9 @@ async def provider_payer(db, user, *, horse: Dict[str, Any], provider_user_id: s
     default = _owner_basis(horse.get('owner_id'), owner.get('full_name'))
     if not enabled() or not horse.get('owner_id'):
         return default
-    row = await db[COLLECTION].find_one({'open_key': open_key(horse.get('barn_id'), horse.get('id'), provider_user_id),
-                                         'status': 'active'}, {'_id': 0})
+    row = await db[COLLECTION].find_one({'open_key': open_key(horse.get('barn_id'), horse.get('id'), provider_user_id)}, {'_id': 0})
+    if await lapse_if_owner_changed(db, row, horse):
+        return default
     return _designated_basis(row) if await _holding(db, row, horse, provider_user_id) else default
 
 
@@ -111,6 +124,8 @@ async def current_basis(db, invoice: Dict[str, Any]) -> Dict[str, Any]:
     row = await db[COLLECTION].find_one({'id': invoice['payer_designation_id'], 'barn_id': invoice.get('barn_id')}, {'_id': 0})
     horse = await db.horses.find_one({'id': invoice.get('horse_id'), 'barn_id': invoice.get('barn_id')},
                                      {'_id': 0, 'id': 1, 'barn_id': 1, 'owner_id': 1})
+    if await lapse_if_owner_changed(db, row, horse):
+        return default
     if (not row or row.get('version') != invoice.get('payer_designation_version')
             or row.get('owner_id') != invoice.get('owner_id')
             or row.get('payer_kind') != invoice.get('payer_kind') or row.get('payer_id') != invoice.get('payer_id')
