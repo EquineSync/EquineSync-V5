@@ -445,6 +445,12 @@ def register_lifecycle(app, *, send_nudges):
                 name="hdcl_task_id",
                 sparse=True,
             )
+            # WS-D4 replay of a held write (field_reliability.held_repeat).
+            # Not unique: rows opened before the replay fix may repeat.
+            await db.sync_conflicts.create_index(
+                [("barn_id", 1), ("kind", 1), ("incoming_client_write_id", 1)],
+                name="sc_barn_kind_incoming_cwid",
+            )
 
             await db.horse_ledger_alerts.create_index(
                 [("horse_id", 1), ("opened_at", -1)]
@@ -581,6 +587,25 @@ def register_lifecycle(app, *, send_nudges):
 
         if os.environ.get("DISABLE_ADULTHOOD_TRANSITION", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_adulthood_loop())
+
+        # FF-42-R006: emergency access grants close at 60 minutes, the barn is
+        # told, and overdue reviews are flagged; a no-op unless IDENTITY_FEATURES
+        # names break_glass.
+        async def _break_glass_loop():
+            await asyncio.sleep(2 * 60)
+            while True:
+                try:
+                    from core.break_glass import sweep as break_glass_sweep
+                    glass_counts = await break_glass_sweep(db)
+                    if any(glass_counts.values()):
+                        logger.info("Break-glass sweep: %s", glass_counts)
+                except Exception:
+                    logger.exception("Break-glass sweep failed")
+                    runtime_state.mark_job_failure("break_glass")
+                await asyncio.sleep(5 * 60)
+
+        if os.environ.get("DISABLE_BREAK_GLASS", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_break_glass_loop())
 
         # ---------- Notification dispatcher ----------
         async def _notification_dispatcher_supervisor(mailer_handle):

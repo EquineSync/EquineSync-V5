@@ -14,6 +14,15 @@ and an outcome other than done needs no reason. With this lane on:
   ``payload_actual.reason`` or the completion notes.
 - Category side effects (vet record, farrier history, follow-up scheduling)
   run once, when the task actually closes, not on a partial.
+- Every completion states its outcome (FF-09-R003, FF-21-R005): a single or
+  bulk completion with no explicit outcome is refused instead of defaulting
+  to done, and each bulk row is validated on its own.
+- A recorded outcome is corrected by appending a correction (FF-21-R005,
+  FF-09-R007): the ledger keeps the old and new outcome, the reason, who and
+  when; the completion keeps its original outcome and evidence. A correction
+  never re-runs category side effects and never edits a care plan, so turnout
+  (its own fenced writer) and vet/farrier tasks (whose side effects left
+  their own records) are not corrected here: void and record again.
 
 The turnout recording path keeps its own outcome rules (FF-09-R004) and is not
 changed here. A worker's occurrence outcome never edits a standing care plan:
@@ -24,9 +33,14 @@ Off unless ``CARE_TASK_OUTCOMES_ENABLED`` is true for the environment.
 from __future__ import annotations
 
 import os
-from typing import Any, Dict, Mapping, Optional
+import hashlib
+import json
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Literal, Mapping, Optional
 
 from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pymongo.errors import DuplicateKeyError
 
 ENV = "CARE_TASK_OUTCOMES_ENABLED"
 OPEN_OUTCOMES = frozenset({"partial"})
@@ -34,6 +48,9 @@ REASON_REQUIRED = frozenset({"partial", "skipped", "refused", "issue"})
 OPEN_STATUS = "in_progress"
 PROGRESS_FIELD = "progress_record"
 PARTIAL_EVENT = "task.partial_recorded"
+CORRECTED_EVENT = "task.outcome_corrected"
+CORRECTIONS = "task_outcome_corrections"
+OUTCOMES = ("done", "partial", "skipped", "refused", "issue")
 
 
 def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -64,3 +81,177 @@ def canonical_filter() -> Dict[str, Any]:
     Applied whether or not the switch is on: rows written before this lane
     carry no marker, so the filter changes nothing for them."""
     return {PROGRESS_FIELD: {"$ne": True}}
+
+
+def require_explicit_outcome(fields_set) -> None:
+    if "outcome" not in fields_set:
+        raise HTTPException(422, {"code": "care_outcome_required",
+                                  "message": "Choose what happened: done, partial, skipped, refused or issue."})
+
+
+class CorrectionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    client_correction_id: str = Field(min_length=6, max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")
+    completion_id: str = Field(min_length=1, max_length=128)
+    outcome: Literal["done", "partial", "skipped", "refused", "issue"]
+    reason: str
+
+    @field_validator("reason")
+    @classmethod
+    def _reason(cls, value: str) -> str:
+        value = (value or "").strip()
+        if not value:
+            raise ValueError("must not be blank")
+        if len(value) > 1000:
+            raise ValueError("must be at most 1000 characters")
+        return value
+
+
+def _public(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: v for k, v in row.items() if k != "_id"}
+
+
+# Corrections are refused where another writer owns the record or a side
+# effect already left its own record: void and record again instead.
+TURNOUT_CATEGORIES = frozenset({"turnout_out", "turnout_in"})  # core/turnout_recording.py
+HOOK_CATEGORIES = frozenset({"vet", "farrier"})  # vet_records / farrier_history and follow-ups
+
+
+def correction_key(task_id: str, barn_id: str, user_id: str, client_correction_id: str) -> str:
+    raw = json.dumps([task_id, barn_id, user_id, client_correction_id])
+    return "correction_" + hashlib.sha256(raw.encode()).hexdigest()[:32]
+
+
+async def _settle_status(db, engine, task: Dict[str, Any], barn_id: str, stamp: str) -> str:
+    """The task's status from its live completions, written and then re-checked."""
+    scope = {"id": task["id"], "barn_id": barn_id}
+    for _ in range(2):
+        closing = await db.task_completions.find_one(
+            {"task_id": task["id"], "barn_id": barn_id, "voided": {"$ne": True}, **canonical_filter()},
+            {"_id": 0, "outcome": 1})
+        progress = await db.task_completions.find_one(
+            {"task_id": task["id"], "barn_id": barn_id, "voided": {"$ne": True}, PROGRESS_FIELD: True},
+            {"_id": 0, "id": 1})
+        if closing:
+            status = engine._outcome_to_status(closing["outcome"])
+        elif progress:
+            status = OPEN_STATUS
+        else:
+            status = engine._derive_status({**task, "status": "scheduled"})
+        await db.tasks.update_one(scope, {"$set": {"status": status, "updated_at": stamp}})
+        # A completion that landed meanwhile wins: read again and settle once more.
+        again = await db.task_completions.find_one(
+            {"task_id": task["id"], "barn_id": barn_id, "voided": {"$ne": True}, **canonical_filter()},
+            {"_id": 0, "outcome": 1})
+        if (again or {}).get("outcome") == (closing or {}).get("outcome"):
+            return status
+    return status
+
+
+async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: str, body: CorrectionIn,
+                  is_lead: bool, now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Append a correction to one recorded outcome and settle the task's status.
+
+    The ledger row is written first, under an id derived from the task, barn,
+    author and client id, so a retry after any failure resumes the same
+    correction instead of losing it."""
+    task = await db.tasks.find_one({"id": task_id, "barn_id": barn_id}, {"_id": 0})
+    if not task:
+        raise HTTPException(404, "Task not found")
+    if task.get("category") in TURNOUT_CATEGORIES | HOOK_CATEGORIES:
+        raise HTTPException(409, {"code": "care_correction_not_supported",
+                                  "message": "This kind of task keeps its own record. Void the outcome and "
+                                             "record it again instead."})
+    key = correction_key(task_id, barn_id, user["id"], body.client_correction_id)
+    row = await db[CORRECTIONS].find_one({"_id": key})
+    if row is None:
+        completion = await db.task_completions.find_one(
+            {"id": body.completion_id, "task_id": task_id, "barn_id": barn_id}, {"_id": 0})
+        if not completion or completion.get("voided"):
+            raise HTTPException(404, "Recorded outcome not found")
+        if not is_lead and completion.get("completed_by_user_id") != user["id"]:
+            raise HTTPException(403, "Only the person who recorded it, barn management or a trainer can correct it")
+        before = completion.get("outcome")
+        if body.outcome == before:
+            raise HTTPException(409, {"code": "care_correction_no_change",
+                                      "message": f"It is already recorded as {before}."})
+        was_progress = bool(completion.get(PROGRESS_FIELD))
+        becomes_progress = leaves_open(body.outcome)
+        if was_progress and not becomes_progress and await db.task_completions.find_one(
+                {"task_id": task_id, "barn_id": barn_id, "voided": {"$ne": True}, "id": {"$ne": completion["id"]},
+                 **canonical_filter()}, {"_id": 0, "id": 1}):
+            raise HTTPException(409, {"code": "care_correction_task_closed",
+                                      "message": "Another recorded outcome already closed this task; correct that one."})
+        row = {"_id": key, "id": key, "task_id": task_id, "barn_id": barn_id, "completion_id": completion["id"],
+               "client_correction_id": body.client_correction_id, "state": "applying",
+               "before": {"outcome": before, PROGRESS_FIELD: was_progress},
+               "after": {"outcome": body.outcome, PROGRESS_FIELD: becomes_progress},
+               "reason": body.reason, "corrected_by_user_id": user["id"],
+               "corrected_by_name": user.get("full_name") or user.get("email"),
+               "corrected_at": (now or datetime.now(timezone.utc)).isoformat()}
+        try:
+            await db[CORRECTIONS].insert_one(dict(row))
+            replayed = False
+        except DuplicateKeyError:  # the same correction raced in; continue as its replay
+            row = await db[CORRECTIONS].find_one({"_id": key})
+            replayed = True
+    else:
+        replayed = True
+    if (row["completion_id"], row["after"]["outcome"]) != (body.completion_id, body.outcome):
+        raise HTTPException(409, {"code": "care_correction_operation_reused",
+                                  "message": "That correction id was already used for a different change."})
+    if row["state"] == "applied":
+        return {"correction": _public(row), "replayed": True}
+    if row["state"] == "conflict":
+        raise HTTPException(409, {"code": "care_correction_conflict",
+                                  "message": "This outcome changed while you were correcting it. Reload and try again."})
+
+    stamp = row["corrected_at"]
+    completion = await db.task_completions.find_one({"id": row["completion_id"], "barn_id": barn_id}, {"_id": 0}) or {}
+    if key not in (completion.get("correction_ids") or []):
+        update: Dict[str, Any] = {
+            "outcome": row["after"]["outcome"], PROGRESS_FIELD: row["after"][PROGRESS_FIELD], "corrected_at": stamp,
+            # Guarded on the outcome this correction was made against.
+            "correction_ids": [*(completion.get("correction_ids") or []), key]}
+        if "original_outcome" not in completion:
+            update["original_outcome"] = row["before"]["outcome"]
+        moved = await db.task_completions.update_one(
+            {"id": row["completion_id"], "barn_id": barn_id, "outcome": row["before"]["outcome"],
+             "voided": {"$ne": True}}, {"$set": update})
+        if not moved.matched_count:
+            # A resend of this same correction may have applied it first.
+            current = await db.task_completions.find_one({"id": row["completion_id"], "barn_id": barn_id},
+                                                         {"_id": 0, "correction_ids": 1}) or {}
+            if key not in (current.get("correction_ids") or []):
+                await db[CORRECTIONS].update_one({"_id": key, "state": "applying"}, {"$set": {"state": "conflict"}})
+                raise HTTPException(409, {"code": "care_correction_conflict",
+                                          "message": "This outcome changed while you were correcting it. "
+                                                     "Reload and try again."})
+    status = await _settle_status(db, engine, task, barn_id, stamp)
+    task["status"] = status
+    # The event is written before the row is marked applied, under an id taken
+    # from the correction, so a retry or a resend neither loses nor repeats it.
+    event_id = "evt_" + key
+    if not await db.task_events.find_one({"_id": event_id}, {"_id": 1}):
+        try:
+            await engine.emit_event(tenant_id=task.get("tenant_id") or "default", event_type=CORRECTED_EVENT,
+                                    task=task, actor_user_id=user["id"], event_id=event_id,
+                                    extra={"completion_id": row["completion_id"], "correction_id": key,
+                                           "before": row["before"]["outcome"], "after": row["after"]["outcome"],
+                                           "reason": row["reason"]})
+        except DuplicateKeyError:
+            pass  # a resend of this correction wrote it first
+    await db[CORRECTIONS].update_one({"_id": key, "state": "applying"},
+                                     {"$set": {"state": "applied", "task_status": status}})
+    row = {**row, "state": "applied", "task_status": status}
+    return {"correction": _public(row), "replayed": replayed, "task_status": status}
+
+
+async def mark_audited(db, key: str) -> None:
+    await db[CORRECTIONS].update_one({"_id": key}, {"$set": {"audited": True}})
+
+
+async def history(db, *, barn_id: str, task_id: str) -> List[Dict[str, Any]]:
+    rows = await db[CORRECTIONS].find({"task_id": task_id, "barn_id": barn_id, "state": "applied"}, {"_id": 0}) \
+        .sort("corrected_at", 1).to_list(200)
+    return [_public(r) for r in rows]

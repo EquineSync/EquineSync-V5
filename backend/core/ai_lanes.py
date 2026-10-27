@@ -37,8 +37,9 @@ def _admitted() -> List[Dict[str, Any]]:
     from core.recovery_care_editors import MANAGERS
     from core.permissions import CAPABILITIES
     from core import ai_day_plan
+    from core import agreement_explanations as ae
 
-    draft_types = sorted(AI_SOURCE_TYPES - {"billing_context", "care_checklist", "shift_briefing", "cited_summary"})
+    draft_types = sorted(AI_SOURCE_TYPES - {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation"})
     return [
         {"id": "draft_extraction", "label": "Draft extraction",
          "task": "Read one pasted text or uploaded source and propose draft fields with review questions.",
@@ -85,6 +86,13 @@ def _admitted() -> List[Dict[str, Any]]:
          "reviewer": "the reader, privately", "roles": sorted(ai_day_plan.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
          "effect": "private_review_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_day_plan.FEATURE,
          "manual_path": "/today", "entry": "/today"},
+        {"id": "agreement_explanation", "label": "Agreement explanation (a review aid, not legal advice)",
+         "task": "Explain one stored agreement text version in plain language; every point cites its paragraphs and the version's id and hash.",
+         "source_types": ["agreement_explanation"], "tools": [], "output_schema": "explanation points with paragraph IDs",
+         "reviewer": "the reader who asked, privately; the stored text stays the agreement",
+         "roles": sorted((ae.MANAGERS | ae.PARTY_ROLES) & policy.AI_DRAFT_ALLOWED_ROLES),
+         "effect": "private_review_only", "release_stage": "staging", "activation": "AI_FEATURES=agreement_explanation",
+         "manual_path": "/forms-signatures", "entry": "/forms-signatures"},
     ]
 
 
@@ -114,7 +122,7 @@ NOT_ADMITTED = (
     _family("staff_barn_walk_assistant", "Staff Barn Walk Assistant",
             "replaced by Barn Operations B2 (founder B24, 27 Oct 2026), not yet built; native voice capture (FF-48-R002)"),
     _family("rider_assistant", "Rider Assistant", _NO_PACKAGE),
-    _family("document_intelligence_assistant", "Document Intelligence Assistant", _NO_PACKAGE + "; stored agreement text"),
+    _family("document_intelligence_assistant", "Document Intelligence Assistant", _NO_PACKAGE),
     _family("horse_intelligence", "Horse Intelligence", _NO_PACKAGE),
     _family("owner_assistant", "Owner Assistant", _APPROVED + "O1 and O2; O3 stays out (G9)"),
     _family("provider_assistant", "Provider Assistant", _NO_PACKAGE),
@@ -129,9 +137,10 @@ NOT_ADMITTED = (
 )
 
 # FF-38-R010: role labels route only to admitted lanes (role_experiences()).
-# Named actions that are not built (equipment comparison, agreement
-# explanation, lesson prep, schedule proposals) are absent, not shown. The
-# shift briefing (FF-22-R006) is admitted above, behind its own switch.
+# Named actions that are not built (equipment comparison, lesson prep,
+# schedule proposals) are absent, not shown. The shift briefing (FF-22-R006)
+# and the agreement explanation (FF-30-R012) are admitted above, each behind
+# its own switch.
 
 
 def _device(id_, requirement, missing, *, state="not_built"):
@@ -243,6 +252,10 @@ async def availability(db, user, *, provider_configured: bool, model: str | None
             from core import ai_day_plan, ai_features
             if not ai_features.enabled(ai_day_plan.FEATURE):
                 state, reason = "not_activated", "This optional lane is off here. The Today page remains available."
+        if lane["id"] == "agreement_explanation":
+            from core import agreement_explanations
+            if not agreement_explanations.enabled():
+                state, reason = "not_activated", "This optional lane is off here. The stored agreement text remains the record."
         # Saving an existing reviewed draft calls no provider and uses no budget.
         generates = lane["activation"] != "review_only"
         if generates and state == "available" and not provider_configured:

@@ -40,7 +40,7 @@ def lanes_for(role, *, extractor=None, env=ON, usage_env=None):
 def test_registry_matches_the_constants_that_enforce_each_lane():
     by_id = {lane["id"]: lane for lane in ai_lanes.registry()["lanes"]}
     assert set(by_id) == {"draft_extraction", "inventory_supply", "work_task_repair", "billing_invoice_preparation", "care_checklist",
-                          "shift_briefing", "day_plan_summary"}
+                          "shift_briefing", "day_plan_summary", "agreement_explanation"}
     # FF-38-R011 B1 (founder B23): barn owners and managers, and grooms for their own tasks.
     assert set(by_id["day_plan_summary"]["roles"]) == {"admin", "barn_owner", "barn_manager", "groom"}
     for lane in ("inventory_supply", "work_task_repair"):
@@ -79,7 +79,7 @@ def test_no_admitted_effect_is_a_reserved_decision_and_retained_designs_have_no_
     assert registry["role_experiences"] == {
         "trainer": ["draft_extraction", "inventory_supply", "work_task_repair"],
         "barn": ["draft_extraction", "inventory_supply", "work_task_repair", "billing_invoice_preparation", "care_checklist",
-                 "shift_briefing", "day_plan_summary"],
+                 "shift_briefing", "day_plan_summary", "agreement_explanation"],
         "rider": [], "document": [],
     }
 
@@ -104,13 +104,15 @@ def test_each_role_sees_only_its_eligible_lanes_with_truthful_states():
     states = {lane["id"]: lane["state"] for lane in manager.json()["lanes"]}
     assert states == {"draft_extraction": "available", "inventory_supply": "available", "work_task_repair": "available",
                       "billing_invoice_preparation": "not_activated", "care_checklist": "available",
-                      "shift_briefing": "not_activated", "day_plan_summary": "not_activated"}
+                      "shift_briefing": "not_activated", "day_plan_summary": "not_activated", "agreement_explanation": "not_activated"}
     groom = {lane["id"] for lane in lanes_for("groom").json()["lanes"]}
     assert groom == {"draft_extraction", "inventory_supply", "work_task_repair", "day_plan_summary"}
     on = {lane["id"]: lane["state"] for lane in lanes_for("groom", env={**ON, "AI_FEATURES": "lane_registry,assistant_day_plan"}).json()["lanes"]}
     assert on["day_plan_summary"] == "available"
     owner = {lane["id"] for lane in lanes_for("horse_owner").json()["lanes"]}
-    assert owner == {"draft_extraction"}  # The backend refuses official saves for horse owners.
+    # The backend refuses official saves for horse owners. An owner may ask for an
+    # agreement explanation only of a version a request of theirs carried.
+    assert owner == {"draft_extraction", "agreement_explanation"}
     assert lanes_for("rider").json()["lanes"] == []
     text = manager.text.lower()
     for historical in ("trainer assistant", "horse intelligence", "founder executive", "guardian assistant", "scheduling"):

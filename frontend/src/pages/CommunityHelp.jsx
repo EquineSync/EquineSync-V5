@@ -360,7 +360,8 @@ const MemberBoard = ({ board, settings, onChange, caps = {} }) => {
           </Card>
         </div>
         <div className="space-y-6">
-          <AlertComposer board={board} active={active} onChange={onChange} />
+          {/* B31: an opted-in member may alert before a program admits them (the server says so). */}
+          <AlertComposer board={board} active={board.can_alert ?? active} onChange={onChange} />
           <MyActivity board={board} horseName={horseName} onChange={onChange} />
         </div>
       </div>
