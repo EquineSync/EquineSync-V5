@@ -55,3 +55,11 @@ test("saving needs the date the rules apply from", async () => {
   fireEvent.click(await screen.findByText("Save pay rules"));
   expect(api.put).not.toHaveBeenCalled();
 });
+
+test("the rule fields open only once the date is chosen, so choosing it never undoes an edit", async () => {
+  api.get.mockImplementation(caps());
+  render(<PayrollRulesCard />);
+  expect(await screen.findByLabelText("Breaks")).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("From (start of a workweek)"), { target: { value: "2026-11-02" } });
+  expect(screen.getByLabelText("Breaks")).not.toBeDisabled();
+});

@@ -73,25 +73,7 @@ export default function PayrollRulesCard() {
     <Card hover={false} className="mb-6" data-testid="payroll-rules">
       <div className="label-eyebrow-muted mb-3">Pay rules and overtime</div>
       <div className="flex flex-wrap gap-2 items-end mb-3">
-        <label className="text-[12px] text-equine-inkMuted">Breaks
-          <select className="input block" disabled={!caps.can_set} value={form.breaks} onChange={(e) => setForm({ ...form, breaks: e.target.value })}>
-            <option value="unpaid">Unpaid (subtracted)</option><option value="paid">Paid (not subtracted)</option>
-          </select>
-        </label>
-        <label className="text-[12px] text-equine-inkMuted">Rounding
-          <select className="input block" disabled={!caps.can_set} value={form.rounding_minutes} onChange={(e) => setForm({ ...form, rounding_minutes: e.target.value })}>
-            <option value={0}>None</option><option value={5}>Nearest 5 minutes</option><option value={15}>Nearest 15 minutes</option>
-          </select>
-        </label>
-        <label className="text-[12px] text-equine-inkMuted">Overtime after (hours a week)
-          <input type="number" min={1} max={168} className="input block w-28" disabled={!caps.can_set} placeholder="None"
-            value={form.overtime_weekly_hours} onChange={(e) => setForm({ ...form, overtime_weekly_hours: e.target.value })} />
-        </label>
-        <label className="text-[12px] text-equine-inkMuted">Week starts
-          <select className="input block" disabled={!caps.can_set} value={form.workweek_starts} onChange={(e) => setForm({ ...form, workweek_starts: e.target.value })}>
-            {DAYS.map((d) => <option key={d} value={d}>{d[0].toUpperCase() + d.slice(1)}</option>)}
-          </select>
-        </label>
+        {/* The date first: choosing it shows the rules in force then, which the fields that follow change. */}
         {caps.can_set && <>
           <label className="text-[12px] text-equine-inkMuted">From (start of a workweek)
             <input type="date" className="input block" required value={form.effective_from} onChange={(e) => {
@@ -102,6 +84,27 @@ export default function PayrollRulesCard() {
                 workweek_starts: base.workweek_starts, effective_from: day });
             }} />
           </label>
+        </>}
+        <label className="text-[12px] text-equine-inkMuted">Breaks
+          <select className="input block" disabled={!caps.can_set || !form.effective_from} value={form.breaks} onChange={(e) => setForm({ ...form, breaks: e.target.value })}>
+            <option value="unpaid">Unpaid (subtracted)</option><option value="paid">Paid (not subtracted)</option>
+          </select>
+        </label>
+        <label className="text-[12px] text-equine-inkMuted">Rounding
+          <select className="input block" disabled={!caps.can_set || !form.effective_from} value={form.rounding_minutes} onChange={(e) => setForm({ ...form, rounding_minutes: e.target.value })}>
+            <option value={0}>None</option><option value={5}>Nearest 5 minutes</option><option value={15}>Nearest 15 minutes</option>
+          </select>
+        </label>
+        <label className="text-[12px] text-equine-inkMuted">Overtime after (hours a week)
+          <input type="number" min={1} max={168} className="input block w-28" disabled={!caps.can_set || !form.effective_from} placeholder="None"
+            value={form.overtime_weekly_hours} onChange={(e) => setForm({ ...form, overtime_weekly_hours: e.target.value })} />
+        </label>
+        <label className="text-[12px] text-equine-inkMuted">Week starts
+          <select className="input block" disabled={!caps.can_set || !form.effective_from} value={form.workweek_starts} onChange={(e) => setForm({ ...form, workweek_starts: e.target.value })}>
+            {DAYS.map((d) => <option key={d} value={d}>{d[0].toUpperCase() + d.slice(1)}</option>)}
+          </select>
+        </label>
+        {caps.can_set && <>
           <button type="button" className="btn-secondary" disabled={busy} onClick={save}>Save pay rules</button>
         </>}
       </div>
