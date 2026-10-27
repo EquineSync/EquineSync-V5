@@ -115,3 +115,13 @@ def test_an_unreadable_clock_in_is_counted_not_dropped(client, db, on):
     shift(db, 2, "2026-10-06T08:00:00+00:00", "2026-10-06T16:00:00+00:00")
     body = total(client).json()
     assert body["entries_unreadable_clock_in"] == 1 and body["weeks"][0]["total_hours"] == 8.0
+
+
+def test_a_new_york_barn_counts_hours_worked_across_daylight_saving(client, db, on):
+    db.barns.update_one({"id": BARN}, {"$set": {"timezone": "America/New_York"}})
+    set_rules(client, rounding_minutes=15)
+    shift(db, 1, "2026-11-01T00:00:00-04:00", "2026-11-01T08:00:00-05:00")  # clocks fall back: 9 h worked
+    shift(db, 2, "2026-03-08T00:00:00-05:00", "2026-03-08T08:00:00-04:00")  # clocks spring forward: 7 h worked
+    autumn = total(client, start="2026-11-01", end="2026-11-01").json()["weeks"]
+    spring = total(client, start="2026-03-08", end="2026-03-08").json()["weeks"]
+    assert [w["total_hours"] for w in autumn] == [9.0] and [w["total_hours"] for w in spring] == [7.0]

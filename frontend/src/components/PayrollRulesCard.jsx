@@ -21,7 +21,9 @@ export default function PayrollRulesCard() {
   const [form, setForm] = useState(null);
   const [period, setPeriod] = useState(() => {
     const end = new Date();
-    return { start_date: isoDay(new Date(end.getTime() - 13 * 86400000)), end_date: isoDay(end) };
+    const start = new Date(end);
+    start.setDate(start.getDate() - 13); // calendar days, so a clock change never shifts the range
+    return { start_date: isoDay(start), end_date: isoDay(end) };
   });
   const [summary, setSummary] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -122,7 +124,7 @@ export default function PayrollRulesCard() {
             </table>
           )}
           {summary.entries_unreadable_clock_in > 0 && (
-            <div className="text-[12px] text-equine-clay mt-2">{summary.entries_unreadable_clock_in} entries have a clock-in that cannot be read and are not counted. Review them in the list below.</div>
+            <div className="text-[12px] text-equine-clay mt-2">{summary.entries_unreadable_clock_in} time entries, from any date, have a clock-in that cannot be read, so their week is unknown and they are not counted. Review them in the list below.</div>
           )}
           {summary.entries_unattributed > 0 && (
             <div className="text-[12px] text-equine-clay mt-2">{summary.entries_unattributed} entries name no staff member and are not counted.</div>

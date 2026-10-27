@@ -54,6 +54,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await audit.record(action="payroll_rules.summary_requested", user=user, request=request, resource_type="payroll_rules",
                            resource_id=resolve_barn_id(user), outcome="success", status_code=200,
                            metadata={**result["period"], "rules_version": result["rules"]["version"],
+                                     "staff_user_id": body.get("staff_user_id"),
                                      "weeks": len(result["weeks"])}, _db=db)
         return result
 
