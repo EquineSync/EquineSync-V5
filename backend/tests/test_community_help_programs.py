@@ -278,3 +278,18 @@ def test_nothing_is_written_for_a_refused_request(monkeypatch, on):
     assert qual(db, OWNER, OWNER["id"], "claim_qualification", "Safe around hoses", expires_on="2020-01-01").status_code == 422
     assert qual(db, MANAGER, RIDER["id"], "confirm_qualification", "Safe around hoses").status_code == 409  # not opted in
     assert db["community_help_admissions"].rows == []
+
+
+def test_a_required_label_hides_a_task_but_never_blocks_an_alert(monkeypatch, on):
+    """QR-095 (founder, 27 Oct, final): emergency or immediate-judgment action is never blocked."""
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    rules(db, starter_list=True, task_requirements={"water_refill": ["Handling stallions"]})
+    _opt_in(db, OWNER)
+    assert "task-water" not in board_ids(db, OWNER)
+    alert = _client(OWNER, db).post("/api/community-help/alerts", json={"horse_id": "horse-2", "kind": "injury",
+                                                                        "message": "Cut on the left fore"})
+    assert alert.status_code == 200, alert.text
+    labels = _client(MANAGER, db).get(P).json()["starter_labels"]
+    assert {"Injections", "Handling stallions"} <= set(labels) and len(labels) == 8

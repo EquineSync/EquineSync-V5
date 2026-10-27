@@ -525,6 +525,9 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
 
     @router.post("/alerts")
     async def create_alert(body: AlertIn, request: Request, user=Depends(get_current_user)):
+        """Raising an alert is the emergency path. A required qualification hides a task but never
+        blocks an emergency or immediate-judgment action (QR-095; founder, 27 Oct, final), so no
+        program qualification is checked here."""
         barn_id = resolve_barn_id(user)
         scope = await _require_active_member(user, request, "alert")
         horse = await db.horses.find_one({"id": body.horse_id, "barn_id": barn_id}, {"_id": 0})

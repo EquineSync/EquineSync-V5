@@ -36,9 +36,11 @@ ADMISSIONS = "community_help_admissions"
 JOIN_MODES = ("open", "invitation", "request")
 MAX_LABELS = 20
 _LABEL = re.compile(r"^[^\x00-\x1f]{1,60}$")
-# Founder, 27 Oct (FF-22-R007): "a suggested starter list barns can switch on".
-STARTER_LABELS = ["First aid/CPR", "Medication administration", "Lunging", "Trailer driving",
-                  "SafeSport training current", "Minor supervision"]
+# Founder, 27 Oct, final (FOUNDER_ROW_DECISIONS_2026-10-27 Part C): "Starter list is the union:
+# first aid/CPR, medication administration, injections, lunging, trailer driving, handling
+# stallions, SafeSport training current, minor supervision."
+STARTER_LABELS = ["First aid/CPR", "Medication administration", "Injections", "Lunging", "Trailer driving",
+                  "Handling stallions", "SafeSport training current", "Minor supervision"]
 QUALIFICATION_ACTIONS = ("claim_qualification", "withdraw_claim", "confirm_qualification", "decline_qualification",
                          "remove_qualification")
 UNAVAILABLE = {
