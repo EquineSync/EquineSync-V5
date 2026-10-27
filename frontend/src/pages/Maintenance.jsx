@@ -202,7 +202,8 @@ export function ReportForm({ caps, preset, onReported }) {
   const utilityChosen = Boolean(form.utility_kind);
   useEffect(() => {
     if (!utilityChosen) return;
-    api.get("/horses").then((r) => setHorses((r.data || []).slice(0, 50).map((h) => ({ id: h.id, name: h.name || "Horse" })))).catch(() => setHorses([]));
+    api.get("/horses").then((r) => setHorses((r.data || []).filter((h) => !h.archived_at)
+      .map((h) => ({ id: h.id, name: h.name || "Horse" })).sort((a, b) => a.name.localeCompare(b.name)))).catch(() => setHorses([]));
   }, [utilityChosen]);
   useEffect(() => {
     if (!caps.can_work) return;
@@ -321,7 +322,9 @@ function FacilityContacts() {
   const [error, setError] = useState("");
   const load = useCallback(() => api.get(`${API}/contacts`).then((r) => {
     setData(r.data);
-    setPick({ primary_user_id: r.data.primary?.user_id || "", backup_user_id: r.data.backup?.user_id || "" });
+    // Only named people fill the form, so saving never turns a default into a named contact.
+    const named = (c) => (c?.source === "named" ? c.user_id : "");
+    setPick({ primary_user_id: named(r.data.primary) || r.data.primary?.user_id || "", backup_user_id: named(r.data.backup) });
   }).catch((e) => setError(errorText(e, "Could not load the facility contacts."))), []);
   useEffect(() => { load(); api.get(`${API}/people`).then((r) => setPeople(r.data.items)).catch(() => setPeople([])); }, [load]);
   const save = async (e) => {
@@ -350,7 +353,7 @@ function FacilityContacts() {
         </label>
         <label className="block">Backup
           <select value={pick.backup_user_id} onChange={(e) => setPick({ ...pick, backup_user_id: e.target.value })}>
-            <option value="">None</option>
+            <option value="">Default (the next owner or manager)</option>
             {people.filter((p) => p.id !== pick.primary_user_id).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
         </label>
@@ -515,7 +518,7 @@ export function MaintenanceIssueDetail() {
         <span>Seen {issue.observed_at ? fmtDate(issue.observed_at) : "at an unknown time"}</span>
         <span>Entered {fmtDate(issue.entered_at)} by {issue.reporter?.name}</span>
         {issue.potential_hazard && <span>Reported as a possible hazard</span>}
-        {issue.utility_kind && <span data-testid="issue-utility">Utility failure: {issue.utility_kind.replace(/_/g, " ")}{issue.escalation?.notified != null ? ` · ${issue.escalation.notified} ${issue.escalation.to === "barn_leads" ? "lead" : "contact"}${issue.escalation.notified === 1 ? "" : "s"} told` : ""}</span>}
+        {issue.utility_kind && <span data-testid="issue-utility">Utility failure: {issue.utility_kind.replace(/_/g, " ")}{issue.escalation?.notified != null ? ` · ${issue.escalation.notified} ${issue.escalation.to === "facility_contacts" ? "contact" : "lead"}${issue.escalation.notified === 1 ? "" : "s"} told` : ""}</span>}
         {issue.affected?.horses?.length > 0 && <span data-testid="issue-affected-horses">Horses affected: {issue.affected.horses.map((h) => h.name).join(", ")}</span>}
         {issue.affected?.services?.length > 0 && <span data-testid="issue-affected-services">Services affected: {issue.affected.services.join(", ")}</span>}
         {issue.action_taken && <span data-testid="issue-action-taken">Done on the spot: {issue.action_taken}</span>}

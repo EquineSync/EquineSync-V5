@@ -87,14 +87,14 @@ def test_named_contacts_are_told_and_a_named_contact_who_left_falls_back(client,
     assert after["primary"]["user_id"] == "bo_fm" and after["primary_named_not_current"] == "Groom_Fm"
 
 
-def test_with_no_contact_every_lead_is_told(client, db, monkeypatch):
+def test_with_no_owner_or_manager_another_lead_is_the_default_contact(client, db, monkeypatch):
     monkeypatch.setenv("FACILITY_FEATURES", "maintenance,utility_failures")
     db.users.update_many({"id": {"$in": ["bo_fm", "manager_fm"]}}, {"$set": {"role": "groom"}})
     db.users.insert_one({"id": "admin_fm", "email": "a@example.test", "full_name": "Admin", "role": "admin", "barn_id": "barn_fm",
                          "email_verified": True, "account_status": "active", "role_status": "active"})
     made = ok(report(client, rid="rep-fire", user="owner_fm", utility_kind="fire"))
     stored = db.maintenance_issues.find_one({"id": made["issue"]["id"]})
-    assert stored["escalation"]["to"] == "barn_leads" and stored["escalation"]["told"] == ["admin_fm"]
+    assert stored["escalation"]["to"] == "facility_contacts" and stored["escalation"]["told"] == ["admin_fm"]
 
 
 def test_the_report_lists_affected_horses_and_services_and_links_care_follow_up(client, db, monkeypatch):
@@ -122,3 +122,25 @@ def test_the_report_lists_affected_horses_and_services_and_links_care_follow_up(
 def test_action_taken_needs_a_utility(client, db, monkeypatch):
     monkeypatch.setenv("FACILITY_FEATURES", "maintenance,utility_failures")
     assert report(client, rid="rep-act", action_taken="Did something").status_code == 422
+
+
+def test_a_contact_who_loses_their_staff_role_or_reports_it_themselves_is_covered(client, db, monkeypatch):
+    monkeypatch.setenv("FACILITY_FEATURES", "maintenance,utility_failures")
+    ok(client.put(f"{ROOT}/contacts", headers=h("manager_fm"), json={"version": 0, "primary_user_id": "groom_fm"}))
+    db.users.update_one({"id": "groom_fm"}, {"$set": {"role": "horse_owner"}})
+    after = ok(client.get(f"{ROOT}/contacts", headers=h("manager_fm")))
+    assert after["primary"]["user_id"] == "bo_fm" and after["primary_named_not_current"] == "Groom_Fm"
+    assert after["backup"]["user_id"] == "manager_fm"  # the next distinct default, not dropped
+
+
+def test_the_reporter_as_only_contact_still_tells_another_lead(client, db, monkeypatch):
+    monkeypatch.setenv("FACILITY_FEATURES", "maintenance,utility_failures")
+    db.users.update_one({"id": "manager_fm"}, {"$set": {"role": "groom"}})
+    db.users.insert_one({"id": "admin_fm2", "email": "a2@example.test", "full_name": "Zed Admin", "role": "admin", "barn_id": "barn_fm",
+                         "email_verified": True, "account_status": "active", "role_status": "active"})
+    db.users.update_one({"id": "admin_fm2"}, {"$set": {"role": "admin"}})
+    contacts = ok(client.get(f"{ROOT}/contacts", headers=h("bo_fm")))
+    assert (contacts["primary"]["user_id"], contacts["backup"]["user_id"]) == ("bo_fm", "admin_fm2")
+    made = ok(report(client, rid="rep-own", user="bo_fm", utility_kind="fire"))
+    stored = db.maintenance_issues.find_one({"id": made["issue"]["id"]})
+    assert stored["escalation"]["told"] == ["admin_fm2"]

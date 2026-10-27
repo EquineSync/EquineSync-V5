@@ -581,34 +581,45 @@ async def _barn_leads(db, barn_id: str) -> List[str]:
     return sorted(p["id"] for p in people if principal_is_current(p))
 
 
-async def _first_current(db, barn_id: str, role: str) -> Optional[Dict[str, Any]]:
-    """The first current person (by name) holding ``role`` in this barn, home or by membership."""
+async def _current_with_role(db, barn_id: str, role: str) -> List[Dict[str, Any]]:
+    """Current people holding ``role`` in this barn (home or by membership), by name."""
     ids = {row["id"] for row in await db.users.find({"barn_id": barn_id, "role": role}, {"_id": 0, "id": 1}).to_list(200)}
     ids |= {row["user_id"] for row in await db[MEMBERSHIPS].find(
         {"membership_status": "active", "account_type": "facility", "role": role,
          "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]}, {"_id": 0, "user_id": 1}).to_list(200) if row.get("user_id")}
     people = [p for p in [await barn_principal(db, barn_id, uid) for uid in sorted(ids)] if p and p["role"] == role]
     people.sort(key=lambda p: (p["name"].lower(), p["id"]))
-    return {"user_id": people[0]["id"], "name": people[0]["name"]} if people else None
+    return [{"user_id": p["id"], "name": p["name"]} for p in people]
 
 
 async def facility_contacts(db, barn_id: str) -> Dict[str, Any]:
-    """The barn's primary and backup facility contact. A named contact who is no longer a
-    current member falls back to the default for that place: the barn owner, then a manager."""
+    """The barn's primary and backup facility contact: the named people while they are still staff
+    here, otherwise the next distinct default (the barn owner, then managers, then other leads)."""
     row = await db[CONTACTS].find_one({"barn_id": barn_id}, {"_id": 0}) or {}
     out: Dict[str, Any] = {"version": row.get("version", 0)}
-    for slot, default_role in (("primary", "barn_owner"), ("backup", "barn_manager")):
-        named = row.get(slot)
-        person = await barn_principal(db, barn_id, (named or {}).get("user_id")) if named else None
-        if person:
-            out[slot] = {"user_id": person["id"], "name": person["name"], "source": "named"}
+    named: Dict[str, Optional[Dict[str, Any]]] = {}
+    for slot in ("primary", "backup"):
+        entry = row.get(slot)
+        person = await barn_principal(db, barn_id, (entry or {}).get("user_id")) if entry else None
+        if person and person["role"] in STAFF_ASSIGNMENT_TARGET_ROLES:
+            named[slot] = {"user_id": person["id"], "name": person["name"], "source": "named"}
         else:
-            fallback = await _first_current(db, barn_id, default_role)
-            out[slot] = {**fallback, "source": "default"} if fallback else None
-            if named:
-                out[slot + "_named_not_current"] = named.get("name")
-    if out.get("primary") and out.get("backup") and out["primary"]["user_id"] == out["backup"]["user_id"]:
-        out["backup"] = None
+            named[slot] = None
+            if entry:  # named, but no longer staff here: the default stands in
+                out[slot + "_named_not_current"] = entry.get("name")
+    defaults: List[Dict[str, Any]] = []
+    for role in ("barn_owner", "barn_manager", "admin"):
+        defaults += await _current_with_role(db, barn_id, role)
+    taken = {c["user_id"] for c in named.values() if c}
+    for slot in ("primary", "backup"):
+        if named[slot] and (slot == "primary" or named[slot]["user_id"] != (named["primary"] or {}).get("user_id")):
+            out[slot] = named[slot]
+            continue
+        used = {out[s]["user_id"] for s in ("primary",) if out.get(s)} | taken
+        pick = next((d for d in defaults if d["user_id"] not in used), None)
+        out[slot] = {**pick, "source": "default"} if pick else None
+        if pick:
+            taken.add(pick["user_id"])
     return out
 
 
@@ -652,9 +663,9 @@ async def escalate_utility_failure(db, issue: Dict[str, Any], reporter) -> Dict[
     try:
         contacts = await facility_contacts(db, issue["barn_id"])
         recipients = [c["user_id"] for c in (contacts.get("primary"), contacts.get("backup")) if c]
-        if not recipients:
-            recipients, fallback = await _barn_leads(db, issue["barn_id"]), True
         leads = [uid for uid in dict.fromkeys(recipients) if uid != reporter.get("id")]
+        if not leads:  # nobody but the reporter: every other current lead is told rather than no one
+            leads, fallback = [uid for uid in await _barn_leads(db, issue["barn_id"]) if uid != reporter.get("id")], True
     except Exception:
         logging.getLogger(__name__).exception("utility failure contacts unavailable for %s", issue.get("id"))
         leads, failed = [], ["contacts_unavailable"]
