@@ -61,7 +61,7 @@ test("connect sends the person to Google's sign-in", async () => {
     renderAt(<InboxGmail />);
     fireEvent.click(await screen.findByRole("button", { name: "Connect Gmail" }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith("https://accounts.google.com/o/oauth2/v2/auth?x=1"));
-    expect(api.post).toHaveBeenCalledWith("/inbox/gmail/connect/start");
+    expect(api.post).toHaveBeenCalledWith("/inbox/gmail/connect/start", { client: "web" });
   } finally { window.location = original; }
 });
 

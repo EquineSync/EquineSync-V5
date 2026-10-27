@@ -6,6 +6,7 @@ import {
   FAILED_DRAFT, INBOX_HOME, IMPORT_TYPES, PAUSE_REASONS, draftKey, errorText, formatSize, importRequestId,
   inboxCapabilities, parseSenders, typeLabel,
 } from "../lib/inboxGmail";
+import { gmailSignInClient, openGoogleSignIn } from "../native/gmailSignIn";
 
 const button = "btn-secondary";
 
@@ -155,11 +156,22 @@ export default function InboxGmail() {
   useEffect(() => { load(); }, [load]);
 
   const connect = async () => {
-    setBusy(true); setError("");
+    setError("");
+    // Google refuses sign-in inside an app's embedded web view: the iOS app signs in through the
+    // system browser sheet with its own client; the Android app can't sign in here yet.
+    const client = gmailSignInClient();
+    if (!client) { setError("On Android, connect Gmail from the EquineSync website for now."); return; }
+    if (client === "ios" && !caps?.clients?.ios) { setError("Gmail sign-in from the iOS app isn't set up here yet. Connect from the EquineSync website instead."); return; }
+    setBusy(true);
     try {
-      const { data } = await api.post("/inbox/gmail/connect/start");
+      const { data } = await api.post("/inbox/gmail/connect/start", { client });
       const target = String(data?.authorization_url || "");
       if (!target.startsWith("https://accounts.google.com/")) throw new Error("unexpected sign-in address");
+      if (client === "ios") {
+        if (!(await openGoogleSignIn(target))) throw new Error("system browser unavailable");
+        setBusy(false);
+        return;
+      }
       window.location.assign(target);
     } catch (e) { setError(errorText(e, "Gmail sign-in could not be started.")); setBusy(false); }
   };
