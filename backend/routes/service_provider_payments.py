@@ -56,6 +56,7 @@ from core.permissions import has_platform_role
 from core import connect_webhook_ledger as ledger
 from core import platform_service_fee as psf
 from core import provider_recurring_invoices as prec
+from core import dispute_cases
 from core import provider_branding as branding
 from core.minor_communication import resolve_delivery_recipients
 from core.provider_entitlements import require_provider_capability, capability_granted, resolve_provider_entitlements
@@ -702,7 +703,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         rows = await db.provider_invoices.find({"status": "open"}, {"_id": 0}).to_list(length=10000)
         sent = 0
         granted_cache: Dict[str, bool] = {}
+        # FF-27-R008 (PROVIDER_FEATURES=disputes): an invoice an open dispute holds gets no payment reminders.
+        held = await dispute_cases.held_invoice_ids(db, [r["id"] for r in rows]) if dispute_cases.enabled() else set()
         for inv in rows:
+            if inv["id"] in held:
+                continue
             stages = prec.reminders_due(inv, today)
             if not stages:
                 continue

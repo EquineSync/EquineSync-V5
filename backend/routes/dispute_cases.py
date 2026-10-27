@@ -15,15 +15,17 @@ All routes 404 unless ``PROVIDER_FEATURES`` names ``disputes``.
   POST /disputes/{id}/evidence                    either party, while open
   POST /disputes/{id}/response                    provider's response
   POST /disputes/{id}/outcome                     provider proposes an outcome
-  POST /disputes/{id}/outcome/accept              payer accepts: resolved / partially resolved
+  POST /disputes/{id}/outcome/accept              payer accepts (closes it unless a correction is due)
   POST /disputes/{id}/outcome/appeal              payer appeals: back under review
+  POST /disputes/{id}/correction                  provider records the refund / void / credit / rework done
+  POST /disputes/{id}/correction/confirm          payer confirms a correction that cannot be checked
   POST /disputes/{id}/withdraw                    payer, while open
 """
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from core import audit
@@ -37,10 +39,24 @@ class OpenIn(BaseModel):
     lines: List[Dict[str, Any]] = Field(default_factory=list, max_length=100)
     links: List[Dict[str, Any]] = Field(default_factory=list, max_length=dc.MAX_LINKS)
     draft: bool = False
+    operation_id: Optional[str] = Field(None, max_length=120)
 
 
-class TextIn(BaseModel):
+class QuestionIn(BaseModel):
+    text: str = Field(..., min_length=1, max_length=1000)
+
+
+class AnswerIn(BaseModel):
+    text: str = Field(..., min_length=1, max_length=2000)
+
+
+class ResponseIn(BaseModel):
     text: str = Field(..., min_length=1, max_length=4000)
+
+
+class CorrectionIn(BaseModel):
+    note: Optional[str] = Field(None, max_length=2000)
+    links: List[Dict[str, Any]] = Field(default_factory=list, max_length=dc.MAX_LINKS)
 
 
 class EvidenceIn(BaseModel):
@@ -76,8 +92,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return await _audit("opened", user, request, await dc.open_case(db, user, body.model_dump()))
 
     @router.get("", dependencies=gated)
-    async def mine(user=Depends(get_current_user)):
-        return {"items": await dc.mine(db, user), "kinds": list(dc.KINDS)}
+    async def mine(limit: int = Query(100, ge=1, le=200), before: Optional[str] = Query(None, max_length=40),
+                   user=Depends(get_current_user)):
+        return {"items": await dc.mine(db, user, limit=limit, before=before), "kinds": list(dc.KINDS)}
 
     @router.get("/{case_id}", dependencies=gated)
     async def one(case_id: str, user=Depends(get_current_user)):
@@ -96,12 +113,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return await _audit("review", user, request, await dc.start_review(db, user, case_id))
 
     @router.post("/{case_id}/request-information", dependencies=gated)
-    async def request_information(case_id: str, body: TextIn, request: Request, user=Depends(get_current_user)):
+    async def request_information(case_id: str, body: QuestionIn, request: Request, user=Depends(get_current_user)):
         return await _audit("information_requested", user, request,
                             await dc.request_information(db, user, case_id, body.text))
 
     @router.post("/{case_id}/information", dependencies=gated)
-    async def information(case_id: str, body: TextIn, request: Request, user=Depends(get_current_user)):
+    async def information(case_id: str, body: AnswerIn, request: Request, user=Depends(get_current_user)):
         return await _audit("information_provided", user, request,
                             await dc.provide_information(db, user, case_id, body.text))
 
@@ -110,7 +127,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return await _audit("evidence", user, request, await dc.add_evidence(db, user, case_id, body.note, body.links))
 
     @router.post("/{case_id}/response", dependencies=gated)
-    async def response(case_id: str, body: TextIn, request: Request, user=Depends(get_current_user)):
+    async def response(case_id: str, body: ResponseIn, request: Request, user=Depends(get_current_user)):
         return await _audit("response", user, request, await dc.respond(db, user, case_id, body.text))
 
     @router.post("/{case_id}/outcome", dependencies=gated)
@@ -120,11 +137,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.post("/{case_id}/outcome/accept", dependencies=gated)
     async def accept(case_id: str, request: Request, user=Depends(get_current_user)):
-        return await _audit("closed", user, request, await dc.accept_outcome(db, user, case_id))
+        return await _audit("outcome_accepted", user, request, await dc.accept_outcome(db, user, case_id))
 
     @router.post("/{case_id}/outcome/appeal", dependencies=gated)
-    async def appeal(case_id: str, body: TextIn, request: Request, user=Depends(get_current_user)):
+    async def appeal(case_id: str, body: AnswerIn, request: Request, user=Depends(get_current_user)):
         return await _audit("appealed", user, request, await dc.appeal_outcome(db, user, case_id, body.text))
+
+    @router.post("/{case_id}/correction", dependencies=gated)
+    async def correction(case_id: str, body: CorrectionIn, request: Request, user=Depends(get_current_user)):
+        return await _audit("correction_recorded", user, request,
+                            await dc.record_correction(db, user, case_id, links=body.links, note=body.note))
+
+    @router.post("/{case_id}/correction/confirm", dependencies=gated)
+    async def confirm(case_id: str, request: Request, user=Depends(get_current_user)):
+        return await _audit("correction_confirmed", user, request, await dc.confirm_correction(db, user, case_id))
 
     @router.post("/{case_id}/withdraw", dependencies=gated)
     async def withdraw(case_id: str, request: Request, user=Depends(get_current_user)):
