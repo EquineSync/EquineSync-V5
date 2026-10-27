@@ -303,7 +303,9 @@ def test_an_opted_in_member_not_yet_admitted_can_still_raise_an_alert(monkeypatc
     _enable_facility(db)
     rules(db, join_mode="request")
     _opt_in(db, OWNER)
-    assert _client(OWNER, db).get("/api/community-help/board").json()["scope"]["mode"] == "not_admitted"  # tasks stay closed
+    board = _client(OWNER, db).get("/api/community-help/board").json()
+    assert board["scope"]["mode"] == "not_admitted" and board["tasks"] == []  # tasks stay closed
+    assert board["can_alert"] is True and "horse-2" in [h["id"] for h in board["alertable_horses"]]  # alerts are offered
     alert = _client(OWNER, db).post("/api/community-help/alerts", json={"horse_id": "horse-2", "kind": "injury",
                                                                         "message": "Swollen near hind"})
     assert alert.status_code == 200, alert.text
@@ -319,5 +321,7 @@ def test_an_alert_also_tells_the_program_operator(monkeypatch, on):
     assert alert.status_code == 200, alert.text
     stored = db["community_help_alerts"].rows[-1]
     assert stored["route"] == "trainer" and stored["recipient_user_ids"][0] == "trainer-1"  # the built routing stands
-    assert MANAGER["id"] in stored["operator_user_ids"]  # the facility program's operator, copied
-    assert MANAGER["id"] in stored["recipient_user_ids"]  # so they can acknowledge it too
+    assert MANAGER["id"] in stored["operator_user_ids"]  # the facility program's operator, told
+    assert stored["recipient_user_ids"] == ["trainer-1"]  # acknowledging and escalation stay with the built routing
+    copies = [n for n in db["notifications"].rows if n["event_type"] == "community_help.alert_copy"]
+    assert {n["user_id"] for n in copies} >= {MANAGER["id"]} and copies[0]["title"].startswith("For your information")

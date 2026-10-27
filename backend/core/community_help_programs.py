@@ -495,6 +495,9 @@ async def alert_operators(db, barn_id: str, scope: Dict[str, Any], horse_id: str
         return await ch.barn_staff_ids(db, barn_id, ("admin", "barn_owner", "barn_manager"))
     out = []
     for trainer_id in scope.get("trainer_user_ids") or []:
+        # Only a current trainer of this barn: a trainer who left is never told (as for the horse's trainer).
+        if not await ch.assigned_trainer_id(db, barn_id, {"trainer_user_id": trainer_id}):
+            continue
         if horse_id in await ch.trainer_roster_horse_ids(db, barn_id, trainer_id):
             out.append(trainer_id)
     return out
