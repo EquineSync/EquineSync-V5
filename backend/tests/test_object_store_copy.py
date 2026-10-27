@@ -130,6 +130,8 @@ def test_a_replaced_file_keeps_each_version_7_days_after_it_was_replaced():
         clock.advance(hours=6)
         assert _reconcile(main, copy, clock)["failed"] == 0
         assert b"v2" in _bodies(copy, "live-0"), clock()    # v2 stays 7 days after v3 replaced it
+    clock.advance(minutes=30)                               # 7 days 30 minutes: inside the margin
+    assert _reconcile(main, copy, clock)["replaced_versions_due"] == 0 and b"v2" in _bodies(copy, "live-0")
     clock.advance(hours=6)
     _reconcile(main, copy, clock)
     assert _bodies(copy, "live-0") == [b"v3-bad"]
@@ -187,6 +189,8 @@ def test_a_deleted_file_stays_seven_days_then_leaves_the_copy():
         result = _reconcile(main, copy, clock)
         assert result["failed"] == 0 and _bodies(copy, "live-3")[-1] == b"v2", day
     clock.advance(hours=1)
+    assert _reconcile(main, copy, clock)["files_due"] == 0       # within the hour's margin
+    clock.advance(hours=1)
     assert _reconcile(main, copy, clock)["files_due"] == 1 and _bodies(copy, "live-3") == []
 
 
@@ -205,7 +209,7 @@ def test_a_file_back_and_gone_again_gets_a_fresh_window():
     _reconcile(main, copy, clock)                           # day 35: missing again
     clock.advance(days=6, hours=23)
     assert _reconcile(main, copy, clock)["failed"] == 0 and _bodies(copy, "live-4")[-1:] == [b"x"]
-    clock.advance(hours=2)
+    clock.advance(hours=3)                                  # past the window and its margin
     _reconcile(main, copy, clock)
     assert _bodies(copy, "live-4") == []
 
@@ -225,7 +229,7 @@ def test_a_same_bytes_restore_gone_again_before_reconcile_still_gets_its_window(
         clock.advance(hours=1)
         assert _reconcile(main, copy, clock)["failed"] == 0
         assert _bodies(copy, "live-6"), clock()
-    clock.advance(hours=1, minutes=1)                       # 7 days after the first run that saw it gone
+    clock.advance(hours=2, minutes=1)                       # 7 days and the margin after the first run that saw it gone
     _reconcile(main, copy, clock)
     assert _bodies(copy, "live-6") == []
 
@@ -261,7 +265,7 @@ def test_a_file_recopied_between_runs_restarts_its_window():
     _reconcile(main, copy, clock)
     clock.advance(days=6, hours=23)
     assert _reconcile(main, copy, clock)["failed"] == 0 and _bodies(copy, "live-5")[-1] == b"v2"
-    clock.advance(hours=2)
+    clock.advance(hours=3)                                  # past the window and its margin
     _reconcile(main, copy, clock)
     assert _bodies(copy, "live-5") == []
 
@@ -377,7 +381,7 @@ def test_a_corrupt_latest_manifest_falls_back_to_the_one_before_and_is_reported(
     clock.advance(hours=1)
     copy.put(f"{osc.MANIFESTS}{osc._stamp(clock())}-000.json", b'{"live-3": "not a time"}')
     copy.put(f"{osc.MANIFESTS}20300101T000000Z-000.json", b"{}")          # future-dated: ignored
-    clock.advance(days=7)
+    clock.advance(days=7, hours=1)
     result = _reconcile(main, copy, clock)
     assert result["bad_manifests_skipped"] == 1 and _bodies(copy, "live-3") == []
 
@@ -440,6 +444,7 @@ def test_cli_refuses_a_copy_that_is_the_main_bucket_and_prints_counts_only(capsy
         osc.main(["sync", "--store", "files"], env=env)
     env["COPY_STORAGE_BUCKET"] = "copy"
     clock = Clock()
+    clock.now = datetime.now(timezone.utc)                  # the CLI runs on real time
     main, copy = FakeS3(clock), FakeS3(clock)
     main.put("private/horse-photo.jpg")
     clients = iter([main, copy])
@@ -447,3 +452,31 @@ def test_cli_refuses_a_copy_that_is_the_main_bucket_and_prints_counts_only(capsy
     out = capsys.readouterr().out
     assert json.loads(out)["new"] == 1
     assert "horse-photo" not in out and "secret-value" not in out
+
+
+def test_cli_reports_a_provider_error_by_type_only(capsys):
+    env = {f"{side}STORAGE_{k}": v for side in ("", "COPY_") for k, v in
+           {"ENDPOINT_URL": "https://acct.r2.example", "ACCESS_KEY_ID": "id", "SECRET_ACCESS_KEY": "secret-value",
+            "BUCKET": "main-bucket"}.items()}
+    env["COPY_STORAGE_BUCKET"] = "copy-bucket"
+
+    class Down:
+        def list_objects_v2(self, **_):
+            raise ConnectionError("https://acct.r2.example/copy-bucket/_reliability/manifest/ unreachable")
+
+    assert osc.main(["sync", "--store", "files"], env=env, make_client=lambda cfg: Down()) == 2
+    captured = capsys.readouterr()
+    assert "ConnectionError" in captured.err
+    assert "r2.example" not in captured.err + captured.out and "bucket" not in captured.err + captured.out
+
+
+def test_a_sync_host_running_behind_still_sees_the_latest_manifest():
+    clock, main, copy = _pair()
+    _sync(main, copy, clock)
+    clock.advance(days=30)
+    body = main.objects.pop("live-7")
+    _reconcile(main, copy, clock)                           # recorded gone, by the bucket's clock
+    clock.advance(hours=12)
+    main.objects["live-7"] = body                           # restored with the same bytes
+    slow = osc.sync(main, "m", copy, "c", apply=True, now=clock() - timedelta(days=1))
+    assert slow["clock_skew"] == 1 and slow["returned"] == 1

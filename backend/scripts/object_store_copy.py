@@ -20,9 +20,9 @@ Two jobs, both every 15 minutes or less:
     sync       copies each new or changed main file as a new version. It
                never deletes.
     reconcile  tracks files gone from main and deletes old objects under one
-               rule: a version is kept until 7 days after it stopped being
-               the newest, and a file's newest version is kept until 7 days
-               after the file left main. A file that comes back is forgotten,
+               rule: a version is kept until 7 days (plus an hour's margin)
+               after it stopped being the newest, and a file's newest version
+               until 7 days (plus the margin) after the file left main. A file that comes back is forgotten,
                and a file back and gone again starts a fresh window. Running
                it as often as sync keeps "missing since" accurate to the run.
 
@@ -74,6 +74,9 @@ _STAMP_LEN = 16
 _MAX_KEY_BYTES = 1024 - len(VERSIONS) - 1 - _STAMP_LEN - 1 - 40     # room for "/<stamp>-<etag>"
 ALERT_WINDOW = timedelta(hours=24)
 MAX_SKEW = timedelta(minutes=5)
+# Deletes wait this much past the window, covering the length of a run and
+# overlapping sync/reconcile runs, so nothing leaves even minutes early.
+MARGIN = timedelta(hours=1)
 # Refuse when more than this share of the copy changes at once (and more than
 # the floor), unless the operator names the expected count.
 MAX_FRACTION = 0.2
@@ -138,13 +141,19 @@ def sync(main, main_bucket: str, copy, copy_bucket: str, *, apply: bool,
          now: Optional[datetime] = None, allow_changes: int = 0) -> Dict[str, int]:
     """Copy each new or changed main file as a new version; never delete."""
     now = now or datetime.now(timezone.utc)
+    # The bucket's clock decides which manifests are current, so a sync host
+    # running behind cannot miss a recorded deletion.
+    server = _server_time(copy, copy_bucket)
+    skewed = server is None or abs(server - now) > MAX_SKEW
+    now = server or now
     versions = _versions(copy, copy_bucket)
     # A file recorded as gone that is back in main gets a fresh version even
     # with the same bytes: that restarts its window, so a restore that is
     # deleted again before reconcile sees it still gets its full 7 days.
     returned = set(_latest_manifest(copy, copy_bucket, now)[0]) if versions else set()
     stats = {"main_objects": 0, "already_copied": 0, "new": 0, "changed": 0, "returned": 0,
-             "changed_last_24h": 0, "changes_alert": 0, "too_long": 0, "copied": 0, "failed": 0}
+             "changed_last_24h": 0, "changes_alert": 0, "too_long": 0, "clock_skew": int(skewed),
+             "copied": 0, "failed": 0}
     new: List[Dict] = []
     changed: List[Dict] = []
     for obj in list_objects(main, main_bucket):
@@ -271,7 +280,7 @@ def reconcile(main, main_bucket: str, copy, copy_bucket: str, *, apply: bool,
     for key in sorted(gone):
         since = missing_since.get(key, now.isoformat())
         manifest[key] = since          # due files too: a failed delete is retried next run
-        if now - datetime.fromisoformat(since) > window:
+        if now - datetime.fromisoformat(since) > window + MARGIN:
             stats["files_due"] += 1
             due.extend(v["Key"] for v in versions[key])
     recent = [k for k, since in manifest.items() if now - datetime.fromisoformat(since) <= ALERT_WINDOW]
@@ -279,11 +288,11 @@ def reconcile(main, main_bucket: str, copy, copy_bucket: str, *, apply: bool,
     if _too_many(len(recent), len(in_copy), allow_missing):
         stats["missing_alert"] = len(recent)
     for key, held in versions.items():
-        if key in gone and now - datetime.fromisoformat(manifest[key]) > window:
+        if key in gone and now - datetime.fromisoformat(manifest[key]) > window + MARGIN:
             continue                   # already due in full
         # A version is kept until 7 days after the next one replaced it.
         for older, newer in zip(held, held[1:]):
-            if now - newer["written"] > window:
+            if now - newer["written"] > window + MARGIN:
                 due.append(older["Key"])
                 stats["replaced_versions_due"] += 1
     # Old manifests (and stray keys) go after the window plus a day; the
@@ -342,12 +351,21 @@ def main(argv=None, env: Optional[Mapping[str, str]] = None,
     args = parser.parse_args(argv)
     main_cfg, copy_cfg = _config(args.store, os.environ if env is None else env)
     clients = (make_client(main_cfg), main_cfg["bucket"], make_client(copy_cfg), copy_cfg["bucket"])
-    if args.action == "sync":
-        stats = sync(*clients, apply=args.apply, allow_changes=args.allow_changes)
-    else:
-        stats = reconcile(*clients, apply=args.apply, allow_missing=args.allow_missing)
+    try:
+        if args.action == "sync":
+            stats = sync(*clients, apply=args.apply, allow_changes=args.allow_changes)
+        else:
+            stats = reconcile(*clients, apply=args.apply, allow_missing=args.allow_missing)
+    except SystemExit:
+        raise
+    except Exception as error:
+        # Provider errors can carry endpoints, bucket names or keys: print
+        # only the error type.
+        print(f"error: {type(error).__name__}; nothing further was done", file=sys.stderr)
+        return 2
     print(json.dumps({"action": args.action, "store": args.store, "applied": args.apply, **stats}, sort_keys=True))
-    alerts = [name for name in ("failed", "changes_alert", "missing_alert", "bad_manifests_skipped", "too_long")
+    alerts = [name for name in ("failed", "changes_alert", "missing_alert", "bad_manifests_skipped", "too_long",
+                                "clock_skew")
               if stats.get(name)]
     if alerts:
         print(f"attention: {', '.join(alerts)} (see counts)", file=sys.stderr)
