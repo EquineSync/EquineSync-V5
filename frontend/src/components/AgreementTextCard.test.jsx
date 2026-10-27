@@ -161,3 +161,36 @@ test("a passing failure on refresh keeps the panel; the buttons and text box are
   expect(await screen.findByTestId("agreement-text-message")).toHaveTextContent("could not be refreshed");
   expect(screen.getByTestId("agreement-version-1")).toBeInTheDocument();
 });
+
+test("each version keeps its own lost request id while another version is asked", async () => {
+  let receipts = 0;
+  api.get.mockImplementation((url) => {
+    if (!url.includes("create-receipts")) return Promise.resolve({ data: twoVersions });
+    receipts += 1;
+    return Promise.reject({ response: { status: 503 } });  // every answer lost
+  });
+  api.post.mockResolvedValue({ data: {} });
+  render(<AgreementTextCard template={template} />);
+  await openCard();
+  for (const n of [1, 2, 1]) {
+    await waitFor(() => expect(screen.getByTestId(`agreement-explain-${n}`)).not.toBeDisabled());
+    fireEvent.click(screen.getByTestId(`agreement-explain-${n}`));
+    await waitFor(() => expect(receipts).toBeGreaterThan(0));
+  }
+  await waitFor(() => expect(requestIds()).toHaveLength(3));
+  const [v1First, v2First, v1Again] = requestIds();
+  expect(v1Again).toBe(v1First);
+  expect(v2First).not.toBe(v1First);
+  expect(screen.getByRole("button", { name: /^Explain version 2 of General liability waiver/ })).toBeInTheDocument();
+});
+
+test.each([403, 404])("a refresh answered %s hides the panel", async (status) => {
+  let reads = 0;
+  api.get.mockImplementation(() => (reads++ === 0 ? Promise.resolve({ data: history }) : Promise.reject({ response: { status } })));
+  api.post.mockResolvedValue({ data: {} });
+  const { container } = render(<AgreementTextCard template={template} />);
+  await openCard();
+  fireEvent.change(screen.getByTestId("agreement-text-draft"), { target: { value: "x" } });
+  fireEvent.click(screen.getByTestId("agreement-text-save"));
+  await waitFor(() => expect(container).toBeEmptyDOMElement());
+});
