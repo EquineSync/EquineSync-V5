@@ -71,3 +71,24 @@ test("management can run the escalation check from the page (F-35-11)", async ()
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/community-help/escalations/run", {}));
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Checked 1 open alert; none past 24 hours."));
 });
+
+test("with community_help_v2 a report says when it was done, and the member has views", async () => {
+  useAuth.mockReturnValue({ user: { id: "owner-1", role: "horse_owner", barn_id: "barn-1" } });
+  const mine = [{ id: "r1", task_title: "Evening hay", status: "approved", performed_at: "2026-10-06T22:00:00Z" },
+                { id: "r2", task_title: "Water", status: "pending_community_review" }];
+  api.get.mockImplementation((url) => Promise.resolve({ data:
+    url === "/community-help/settings" ? settings
+    : url === "/community-help/board" ? { ...board, my_reports: mine }
+    : url === "/community-help/capabilities" ? { v2: true, views: ["available", "mine", "helped"], unavailable: { photos: "Photos are not available yet." } }
+    : [] }));
+  render(<MemoryRouter><CommunityHelp /></MemoryRouter>);
+  await screen.findByTestId("community-help-done-at-t-1");
+  await userEvent.click(screen.getByTestId("community-help-report-t-1"));
+  await waitFor(() => expect(mockCareExecute).toHaveBeenCalled());
+  expect(mockCareExecute.mock.calls[0][1].performed_at).toMatch(/Z$/);
+  expect(screen.getByTestId("community-help-unavailable")).toHaveTextContent("Photos are not available yet.");
+  await userEvent.click(screen.getByTestId("community-help-tab-helped"));
+  const helped = await screen.findByTestId("community-help-view-helped");
+  expect(helped).toHaveTextContent("Evening hay");
+  expect(helped).not.toHaveTextContent("Water");
+});

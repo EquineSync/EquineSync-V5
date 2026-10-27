@@ -1,0 +1,87 @@
+"""FF-23 second pass (FACILITY_FEATURES=community_help_v2): when the work was
+done, flat recorded values, a member's trimmed board, roster-scoped trainer
+review, withdrawal flags and the approval recheck."""
+from __future__ import annotations
+
+import pytest
+
+from test_community_help import (  # noqa: F401  (shared in-memory harness)
+    ADMIN, MANAGER, OWNER, RIDER, TRAINER, TRAINER_2, _capture_audit, _client, _enable_facility, _opt_in,
+    _report, _seeded_db, ch,
+)
+
+DONE_AT = "2026-10-25T07:30:00-05:00"
+
+
+@pytest.fixture
+def on(monkeypatch):
+    monkeypatch.setenv("FACILITY_FEATURES", "community_help_v2")
+
+
+def test_capabilities_say_what_is_not_built(monkeypatch):
+    db = _seeded_db()
+    off = _client(OWNER, db).get("/api/community-help/capabilities").json()
+    assert off["v2"] is False and off["unavailable"] == {}
+    monkeypatch.setenv("FACILITY_FEATURES", "community_help_v2")
+    on_caps = _client(OWNER, db).get("/api/community-help/capabilities").json()
+    assert on_caps["v2"] is True and {"photos", "join_modes", "qualifications"} <= set(on_caps["unavailable"])
+    assert on_caps["views"] == ["available", "mine", "helped"]
+
+
+def test_a_report_says_when_the_work_was_done_and_approval_records_that_time(monkeypatch, on):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, OWNER)
+    assert _report(db, OWNER, "task-water").status_code == 422
+    assert _report(db, OWNER, "task-water", performed_at="2099-01-01T00:00:00+00:00").status_code == 422
+    assert _report(db, OWNER, "task-water", performed_at="2026-10-25T07:30:00").status_code == 422
+    nested = _report(db, OWNER, "task-water", performed_at=DONE_AT, payload_actual={"amount": {"$gt": 1}})
+    assert nested.status_code == 422
+    made = _report(db, OWNER, "task-water", performed_at=DONE_AT, payload_actual={"litres": 40, "checked": True})
+    assert made.status_code == 200, made.text
+    report = made.json()["report"]
+    assert report["performed_at"] == "2026-10-25T12:30:00+00:00"
+    approved = _client(MANAGER, db).post(f"/api/community-help/reports/{report['id']}/approve", json={})
+    assert approved.status_code == 200, approved.text
+    completion = db.task_completions.rows[0]
+    assert completion["completed_at"].startswith("2026-10-25T12:30:00")
+
+
+def test_the_member_board_shows_no_staff_notes(monkeypatch, on):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    next(t for t in db.tasks.rows if t["id"] == "task-water")["notes"] = "Staff only: owner disputes the bill"
+    _enable_facility(db)
+    _opt_in(db, OWNER)
+    tasks = _client(OWNER, db).get("/api/community-help/board").json()["tasks"]
+    assert tasks and all("notes" not in t for t in tasks)
+
+
+def test_a_trainer_reviews_only_their_own_roster(monkeypatch, on):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    report = _report(db, RIDER, "task-feed", performed_at=DONE_AT).json()["report"]  # horse-1, trainer-1's roster
+    assert [r["id"] for r in _client(TRAINER_2, db).get("/api/community-help/review-queue").json()["reports"]] == []
+    assert [r["id"] for r in _client(TRAINER, db).get("/api/community-help/review-queue").json()["reports"]] == [report["id"]]
+    assert _client(TRAINER_2, db).post(f"/api/community-help/reports/{report['id']}/approve", json={}).status_code == 403
+    assert _client(TRAINER_2, db).post(f"/api/community-help/reports/{report['id']}/reject", json={"note": "x"}).status_code == 403
+    assert len(_client(MANAGER, db).get("/api/community-help/review-queue").json()["reports"]) == 1
+
+
+def test_leaving_flags_waiting_reports_and_approval_rechecks_the_member(monkeypatch, on):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, OWNER)
+    report = _report(db, OWNER, "task-water", performed_at=DONE_AT).json()["report"]
+    assert _client(OWNER, db).put("/api/community-help/membership", json={"opted_in": False}).status_code == 200
+    stored = next(r for r in db[ch.REPORTS_COLLECTION].rows if r["id"] == report["id"])
+    assert stored["member_withdrawn_at"]
+    refused = _client(MANAGER, db).post(f"/api/community-help/reports/{report['id']}/approve", json={})
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "reporter_not_eligible"
+    assert db.task_completions.rows == []
+    # Rejecting with a reason is still possible.
+    assert _client(MANAGER, db).post(f"/api/community-help/reports/{report['id']}/reject", json={"note": "Member left"}).status_code == 200

@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from core import audit
 from core import community_help as ch
+from core import community_help_v2 as v2
 from core.permissions import require, require_capability
 from core.tenancy import resolve_barn_id
 from task_engine import CompleteBody, TaskEngine
@@ -45,6 +46,8 @@ class ReportIn(BaseModel):
     outcome: str = "done"
     notes: Optional[str] = Field(default=None, max_length=2000)
     payload_actual: Dict[str, Any] = Field(default_factory=dict)
+    # FF-23-R004 (community_help_v2): when the work was actually done.
+    performed_at: Optional[str] = None
 
     @field_validator("outcome")
     @classmethod
@@ -101,7 +104,9 @@ def _safe_report(row: Dict[str, Any]) -> Dict[str, Any]:
             # G1 WS-E (HLF-118): who stepped aside, and the appeal if there was one
             "reviewed_by_name", "recused_reviewer_ids", "recusals", "appeal",
             # FD-2026-10-09-52: staff recorded the task done first
-            "superseded_at", "superseded_by_name")
+            "superseded_at", "superseded_by_name",
+            # FF-23 (community_help_v2): when the work was done; the member left the program
+            "performed_at", "member_withdrawn_at")
     return {k: row.get(k) for k in keys}
 
 
@@ -134,6 +139,15 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
     def _require_reviewer(user: Dict[str, Any], request: Request, what: str) -> None:
         if not ch.is_reviewer_role(user):
             _deny(user, what, "Trainer or Barn Manager access required", request)
+
+    async def _require_covers(user: Dict[str, Any], request: Request, what: str, report: Dict[str, Any]) -> None:
+        # FF-23-R001 (community_help_v2): a trainer decides on their own roster's horses.
+        if v2.enabled() and not await v2.trainer_covers(db, resolve_barn_id(user), user, report.get("linked_horse_ids")):
+            _deny(user, what, "This report is about horses outside your roster", request, report_id=report.get("id"))
+
+    @router.get("/capabilities")
+    async def capabilities(user=Depends(get_current_user)):
+        return v2.capabilities(ch.is_member_role(user), ch.is_reviewer_role(user))
 
     # -- settings ------------------------------------------------------------
 
@@ -210,6 +224,9 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             _deny(user, "membership", "Community help is for rider, owner, and guardian accounts", request)
         doc = await ch.set_membership(db, barn_id=resolve_barn_id(user), user=user, opted_in=body.opted_in,
                                       request=request)
+        if v2.enabled() and not body.opted_in:
+            # FF-23-R002: a member who leaves has their waiting reports flagged for the reviewer.
+            await v2.flag_withdrawn_reports(db, resolve_barn_id(user), user, doc.get("updated_at"))
         scope = await _member_scope(user)
         return {"membership": {"opted_in": bool(doc.get("opted_in")), "opted_in_at": doc.get("opted_in_at")},
                 "scope": {"mode": scope["mode"], "horse_ids": scope.get("horse_ids")}}
@@ -222,6 +239,8 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         scope = await _member_scope(user)
         await ch.reconcile_stale_pending_reports(db, barn_id)
         tasks = await ch.board_tasks(db, barn_id, scope)
+        if v2.enabled():
+            tasks = [v2.trim_board_task(t, scope) for t in tasks]
         horse_ids = sorted({h for t in tasks for h in t.get("linked_horse_ids") or []})
         horses = []
         if horse_ids:
@@ -278,8 +297,15 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         if pending:
             raise HTTPException(409, {"code": "community_review_pending", "report_id": pending["id"],
                                       "message": "A report on this task is already waiting for staff review"})
+        payload = body.payload_actual
+        performed = None
+        if v2.enabled():
+            performed = v2.performed_at(body.performed_at)
+            payload = v2.payload_actual(body.payload_actual)
         doc = ch.build_report_doc(task=task, member=user, client_report_id=body.client_report_id,
-                                  outcome=body.outcome, notes=body.notes, payload_actual=body.payload_actual)
+                                  outcome=body.outcome, notes=body.notes, payload_actual=payload)
+        if performed:
+            doc["performed_at"] = performed
         holder = await ch.claim_report_slot(db, barn_id=barn_id, task_id=task_id, report_id=doc["id"])
         if holder:
             # Two members reporting at once: the first holds the slot.
@@ -394,6 +420,10 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         reports = await db[ch.REPORTS_COLLECTION].find(
             {"barn_id": barn_id, "status": ch.REPORT_PENDING}, {"_id": 0},
         ).sort("created_at", 1).to_list(500)
+        if v2.enabled() and user.get("role") == "trainer":
+            # FF-23-R001: a trainer's queue is their own roster's horses.
+            roster = await ch.trainer_roster_horse_ids(db, barn_id, user.get("id"))
+            reports = [r for r in reports if set(r.get("linked_horse_ids") or []) & roster]
         alerts = await db[ch.ALERTS_COLLECTION].find(
             {"barn_id": barn_id, "status": {"$in": [ch.ALERT_OPEN, ch.ALERT_ACKNOWLEDGED]}}, {"_id": 0},
         ).sort("created_at", -1).to_list(500)
@@ -440,6 +470,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             raise HTTPException(404, "Report not found")
         if report.get("status") != ch.REPORT_PENDING:
             raise HTTPException(409, "Only a pending report takes a recusal")
+        await _require_covers(user, request, "report.recuse", report)
         reason = ((body.note if body else None) or "").strip()
         if not reason:
             raise HTTPException(422, "Say why you are recusing")
@@ -522,6 +553,13 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         barred = _reviewer_barred(report, user)
         if barred:
             raise HTTPException(409, barred)
+        await _require_covers(user, request, "report.approve", report)
+        if v2.enabled() and report.get("status") == ch.REPORT_PENDING:
+            # FF-23-R002: approval rechecks the reporter's current membership and scope.
+            why = await v2.reporter_still_eligible(db, barn_id, report)
+            if why:
+                raise HTTPException(409, {"code": "reporter_not_eligible",
+                                          "message": why + " Do not approve it; say why it is not approved instead."})
         note = ((body.note if body else None) or "").strip() or None
         # The official record is written HERE, by the reviewer, through the
         # ordinary task-engine completion path — not by the member's report.
@@ -536,7 +574,8 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             completion_notes += f" Reviewer note: {note}"
         comp = CompleteBody(
             client_completion_id=f"community-help:{report_id}",
-            completed_at=report.get("reported_at"),
+            # When the member did the work (FF-23-R004), else when they reported it.
+            completed_at=report.get("performed_at") or report.get("reported_at"),
             outcome=report.get("outcome") or "done",
             payload_actual={
                 **(report.get("payload_actual") or {}),
@@ -595,6 +634,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         barred = _reviewer_barred(report, user)
         if barred:
             raise HTTPException(409, barred)
+        await _require_covers(user, request, "report.reject", report)
         note = ((body.note if body else None) or "").strip() or None
         if not note:
             # FF-23-R005: the member is told why their report was not approved.
