@@ -48,7 +48,8 @@ def _redact_mapping(value: Any) -> Any:
 # Frames whose local variables can hold OAuth tokens or client secrets (FF-05-R009
 # inbox import and the HTTP client it calls): their variables are dropped from
 # every event, whatever their names.
-_NO_LOCALS_MODULES = ("core.inbox_gmail", "routes.inbox_gmail", "httpx", "httpcore")
+_NO_LOCALS_MODULES = ("core.inbox_gmail", "routes.inbox_gmail", "core.attio_leads", "routes.public_leads",
+                      "httpx", "httpcore")
 
 
 def _drop_sensitive_frame_vars(event: dict[str, Any]) -> None:
