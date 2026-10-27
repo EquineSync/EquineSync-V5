@@ -233,8 +233,23 @@ def test_cancelled_deleted_archived_and_foreign_rows_never_appear(client, db):
                                            {**result("res_broken", "ev_dressage"), "published": {"at": "x"}}])
     keys = {p["key"] for p in ok(hist(client, user="rider_rh"))["pieces"]}
     assert not keys & {"lesson:l_cancel", "lesson:l_deleted", "event_result:res_arch", "event_result:res_foreign", "event_result:res_broken"}
+    staff = {p["key"]: p for p in ok(hist(client))["pieces"]}  # staff read the broken row's current result without a 500
+    assert staff["event_result:res_broken"]["published_is_current"] is False and "event_result:res_arch" not in staff
 
 
 def test_a_key_from_another_rider_is_not_found(client, db):
     db.training_event_results.insert_one({**result("res_minor", "ev_jump", faults=0), "rider_id": "r_minor", "entry_id": "e_minor"})
     assert compare(client, ["event_result:res_d1", "event_result:res_minor"]).status_code == 404
+
+
+
+def test_a_covering_trainer_sees_ratings_on_lessons_they_cover(client, db, monkeypatch):
+    from core import barn_grants
+    db.lessons.insert_one({"id": "l_t2", "barn_id": BARN, "rider_id": "r_adult", "trainer_id": "trainer_2", "start_time": "2026-10-06T15:00:00+00:00",
+                           "completed": True, "rating": 5})
+
+    async def covers(db_, user):
+        return ["trainer_2"] if user.get("id") == "trainer_rh" else []
+    monkeypatch.setattr(barn_grants, "cover_grantor_ids", covers)
+    mine = {p["key"]: p for p in ok(hist(client))["pieces"]}
+    assert mine["lesson:l_t2"]["values"] == {"trainer_rating": 5}

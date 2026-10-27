@@ -89,7 +89,7 @@ async def _event_results(db, rider, staff: bool, gaps: List[str]) -> List[Dict[s
         if staff:
             published = record.get("published")
             piece["published"] = bool(published)
-            piece["published_is_current"] = bool(published) and published["public"] == ter._public(record)
+            piece["published_is_current"] = bool(published) and (published or {}).get("public") == ter._public(record)
         out.append(piece)
     return out
 
