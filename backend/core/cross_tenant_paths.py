@@ -155,6 +155,9 @@ UNGUARDED_PATHS: Tuple[Dict[str, str], ...] = (
               "id and name and the owner's user id and name, with free-text details and a custom title (the "
               "barn_id is stored but not shown to the provider); the provider's menu, with the provider's full "
               "name, is shown to any signed-in user")},
+    {"id": "dispute_cases", "modules": "core/dispute_cases.py, routes/dispute_cases.py",
+     "note": ("the invoice's payer and its provider (often in another barn) both read the whole case they are "
+              "party to: each other's evidence, ids and barn_id")},
     {"id": "owner_digest", "modules": "owner_digest.py",
      "note": "composed phrases to horses.owner_id, wherever the owner's account lives"},
 )

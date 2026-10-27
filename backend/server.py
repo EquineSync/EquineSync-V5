@@ -111,6 +111,7 @@ from routes.adulthood import build_me_router as build_adulthood_me_router, build
 from routes.minor_contact_restrictions import build_router as build_minor_contact_restrictions_router
 from routes.document_signatures import build_router as build_document_signatures_router
 from routes.paperwork_review import build_router as build_paperwork_review_router
+from routes.agreement_texts import build_router as build_agreement_texts_router
 from routes.rider_profile import build_router as build_rider_profile_router
 from routes.own_lessons import build_router as build_own_lessons_router
 from routes.guardian_intake import build_router as build_guardian_intake_router
@@ -144,6 +145,7 @@ from routes.safeguarding import build_router as build_safeguarding_router
 from routes.service_provider_payments import build_router as build_service_provider_payments_router
 from routes.provider_practices import build_router as build_provider_practices_router
 from routes.provider_service_menu import build_router as build_provider_service_menu_router
+from routes.dispute_cases import build_router as build_dispute_cases_router
 from routes.provider_directory import build_router as build_provider_directory_router
 from routes.provider_visit_prep import build_router as build_provider_visit_prep_router
 from routes.temporary_requests import build_router as build_temporary_requests_router
@@ -848,6 +850,14 @@ api_router.include_router(build_provider_service_menu_router(
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-27-R008 — dispute cases on provider invoices (core/dispute_cases.py;
+# founder adoption 27 Oct 2026 of BPF-FD-016 / BPF-WF-009 / BPF-SM-008),
+# behind PROVIDER_FEATURES=disputes (every route is 404 while it is off).
+api_router.include_router(build_dispute_cases_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
 # FF-27-R001/R003/R004/R005/R011 — the provider directory (core/provider_directory.py;
 # founder decision 27 Oct 2026, "Build dormant now"), behind
 # PROVIDER_FEATURES=directory, off through the pilot (every route is 404 while it is off).
@@ -1043,6 +1053,14 @@ api_router.include_router(
 # aid. It decides and writes nothing.
 api_router.include_router(
     build_paperwork_review_router(db=db, get_current_user=get_current_user),
+    dependencies=PRODUCT_FACILITY_DEPS,
+)
+
+# FF-30-R012 — stored agreement template text as immutable, hashed versions
+# (core/agreement_texts.py, founder row 17, 27 Oct), behind
+# AI_FEATURES=agreement_explanation (every route is 404 while it is off).
+api_router.include_router(
+    build_agreement_texts_router(db=db, get_current_user=get_current_user),
     dependencies=PRODUCT_FACILITY_DEPS,
 )
 

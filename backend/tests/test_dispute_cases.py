@@ -1,0 +1,564 @@
+"""FF-27-R008 dispute cases on provider invoices (core/dispute_cases.py;
+founder adoption 27 Oct 2026 of BPF-FD-016, BPF-WF-009, BPF-SM-008) behind
+PROVIDER_FEATURES=disputes. Real application, normal JWT, test DB."""
+import pytest
+
+from core.auth import create_token
+
+BARN, VET_BARN = "dc-barn", "dc-vet-home"
+OWNER, VET, OTHER_OWNER, OTHER_VET, KID = "dc-owner", "dc-vet", "dc-other-owner", "dc-other-vet", "dc-kid"
+ROLES = {OWNER: ("horse_owner", BARN), VET: ("veterinarian", VET_BARN), OTHER_OWNER: ("horse_owner", BARN),
+         OTHER_VET: ("veterinarian", VET_BARN), KID: ("horse_owner", BARN)}
+
+
+@pytest.fixture
+def enabled(monkeypatch):
+    monkeypatch.setenv("PROVIDER_FEATURES", "disputes")
+
+
+def h(uid):
+    role, barn = ROLES[uid]
+    return {"Authorization": "Bearer " + create_token(uid, role, barn), "X-Active-Barn": barn}
+
+
+def seed(db):
+    db.barns.insert_many([{"id": BARN, "name": "Dispute Barn", "status": "active"},
+                          {"id": VET_BARN, "name": "Vet Practice", "status": "active"}])
+    for uid, (role, barn) in ROLES.items():
+        extra = {"minor_status": "minor_13_to_17"} if uid == KID else {}
+        db.users.insert_one({"id": uid, "barn_id": barn, "role": role, "full_name": uid.title(),
+                             "email": uid + "@example.invalid", "email_verified": True,
+                             "account_status": "active", "role_status": "active", **extra})
+        db.account_memberships.insert_one({"id": f"m-{uid}", "user_id": uid, "account_id": barn, "barn_id": barn,
+                                           "account_type": "facility", "role": role, "role_status": "active",
+                                           "membership_status": "active"})
+    for inv, owner in (("pinv_dc1", OWNER), ("pinv_kid", KID)):
+        db.provider_invoices.insert_one({
+            "id": inv, "barn_id": BARN, "provider_user_id": VET, "provider_name": "Dr Vet", "horse_id": "dc-h1",
+            "owner_id": owner, "status": "paid", "total": 150.0, "created_at": "2030-01-01T00:00:00+00:00",
+            "items": [{"description": "Exam", "amount": 100.0}, {"description": "Vaccine", "amount": 50.0}]})
+    return db
+
+
+def open_case(client, uid=OWNER, **over):
+    body = {"kind": "invoice_dispute", "invoice_id": "pinv_dc1", "summary": "The vaccine was not given",
+            "lines": [{"index": 1, "amount": 30}]}
+    body.update(over)
+    return client.post("/api/disputes", headers=h(uid), json=body)
+
+
+def step(client, uid, cid, path, json=None):
+    return client.post(f"/api/disputes/{cid}/{path}", headers=h(uid), json=json)
+
+
+def to_review(client, cid):
+    assert step(client, VET, cid, "acknowledge").status_code == 200
+    assert step(client, VET, cid, "review").status_code == 200
+    assert step(client, VET, cid, "response", {"text": "The vaccine was given on the day"}).status_code == 200
+
+
+PARTIAL = {"resolution": "partial", "obligation_treatment": "refund", "summary": "Refund half the vaccine line",
+           "amount": 15}
+
+
+def refund_action(db, invoice_id="pinv_dc1", action="refund", aid="pba_dc1", cents=1500, when=None):
+    from datetime import datetime, timezone
+    db.provider_billing_actions.insert_one({"id": aid, "action": action, "tier": "provider", "invoice_id": invoice_id,
+                                            "performed_by": VET, "amount_cents": cents,
+                                            "created_at": when or datetime.now(timezone.utc).isoformat()})
+    return {"type": "billing_action", "id": aid}
+
+
+def test_every_route_is_404_while_the_switch_is_off(client, isolated_app_database, monkeypatch):
+    monkeypatch.delenv("PROVIDER_FEATURES", raising=False)
+    seed(isolated_app_database)
+    assert client.post("/api/disputes", headers=h(OWNER), json={"x": 1}).status_code == 404
+    assert client.get("/api/disputes", headers=h(OWNER)).status_code == 404
+    for path in ("submit", "acknowledge", "review", "withdraw", "outcome/accept"):
+        assert step(client, OWNER, "dsp_x", path).status_code == 404, path
+
+
+def test_the_workflow_runs_intake_to_close_and_keeps_every_step(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    before = db.provider_invoices.find_one({"id": "pinv_dc1"}, {"_id": 0})
+    r = open_case(client)
+    assert r.status_code == 201, r.text
+    case = r.json()
+    cid = case["id"]
+    assert case["status"] == "submitted" and case["protective_hold"] is True and case["disputed_amount"] == 30.0
+    assert case["lines"] == [{"index": 1, "description": "Vaccine", "line_amount": 50.0, "disputed_amount": 30.0}]
+    assert {"type": "invoice", "id": "pinv_dc1", "verified": True, "asserted_by": None} in case["links"]
+    assert step(client, VET, cid, "acknowledge").json()["status"] == "received"
+    assert step(client, VET, cid, "review").json()["status"] == "under_review"
+    asked = step(client, VET, cid, "request-information", {"text": "Which day was the visit?"}).json()
+    assert asked["status"] == "awaiting_information"
+    answered = step(client, OWNER, cid, "information", {"text": "3 March"}).json()
+    assert answered["status"] == "under_review" and answered["information_requests"][0]["answer"] == "3 March"
+    evidence = {"note": "Visit log attached", "links": [{"type": "provider_visit", "id": "pvis_1"}]}
+    assert step(client, VET, cid, "evidence", evidence).status_code == 200
+    assert step(client, VET, cid, "response", {"text": "Only one dose was given"}).status_code == 200
+    proposed = step(client, VET, cid, "outcome", PARTIAL).json()
+    assert proposed["outcome"]["state"] == "proposed" and proposed["status"] == "under_review"
+    accepted = step(client, OWNER, cid, "outcome/accept").json()
+    # Accepting a refund does not close the case: the refund has to exist first, and the hold stays on.
+    assert accepted["status"] == "under_review" and accepted["closed_at"] is None and accepted["protective_hold"]
+    assert accepted["treatment"] == {"state": "awaiting_correction", "kind": "refund"}
+    closed = step(client, VET, cid, "correction", {"links": [refund_action(db)]}).json()
+    assert closed["status"] == "partially_resolved" and closed["closed_at"] and closed["protective_hold"] is False
+    assert closed["treatment"]["state"] == "verified"
+    assert {"type": "billing_action", "id": "pba_dc1", "verified": True, "asserted_by": None} in closed["links"]
+    assert {"type": "provider_visit", "id": "pvis_1", "verified": False, "asserted_by": VET} in closed["links"]
+    assert [e["step"] for e in closed["events"]] == [
+        "intake", "classify", "protective_hold", "received", "review", "information_requested",
+        "information_provided", "evidence", "response", "outcome_proposed", "outcome_accepted",
+        "obligation_treatment", "correction", "close"]
+    # The case never changes the invoice: corrections go through the provider's own refund/void flow.
+    assert db.provider_invoices.find_one({"id": "pinv_dc1"}, {"_id": 0}) == before
+    assert db.audit_log.count_documents({"action": {"$regex": "^dispute_case\\."}}) == 10   # one per request
+
+
+def test_the_disputed_amount_is_held_apart_only_while_the_case_is_open(client, isolated_app_database, enabled):
+    import asyncio
+    import os
+
+    from motor.motor_asyncio import AsyncIOMotorClient
+
+    from core import dispute_cases as dc
+    db = seed(isolated_app_database)
+    cid = open_case(client, lines=[{"index": 0}, {"index": 1, "amount": 20}]).json()["id"]
+
+    async def held():
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await dc.disputed_amounts(motor[db.name], "pinv_dc1")
+        finally:
+            motor.close()
+    assert asyncio.run(held()) == {0: 100.0, 1: 20.0}          # undisputed 30.00 of the vaccine line stays owed
+    step(client, OWNER, cid, "withdraw")
+    assert asyncio.run(held()) == {}
+
+
+def test_a_chargeback_is_not_opened_here(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    r = open_case(client, kind="chargeback")
+    assert r.status_code == 422 and "card network" in r.json()["detail"]
+    assert db.dispute_cases.count_documents({}) == 0
+
+
+@pytest.mark.parametrize("kind", ["service_complaint", "contractual_dispute", "payment_dispute",
+                                  "unauthorized_payment_report"])
+def test_every_other_kind_is_kept_distinct(client, isolated_app_database, enabled, kind):
+    seed(isolated_app_database)
+    r = open_case(client, kind=kind, lines=[])
+    assert r.status_code == 201, r.text
+    assert r.json()["kind"] == kind and r.json()["protective_hold"] is False
+
+
+@pytest.mark.parametrize("over,status", [
+    ({"kind": "complaint"}, 422),
+    ({"lines": []}, 422),                                   # an invoice dispute names its lines
+    ({"lines": [{"index": 5}]}, 422),
+    ({"lines": [{"index": 1}, {"index": 1}]}, 422),
+    ({"lines": [{"index": 1, "amount": 60}]}, 422),         # more than the line
+    ({"lines": [{"index": 1, "amount": 0}]}, 422),
+    ({"lines": [{"index": True}]}, 422),
+    ({"links": [{"type": "bank", "id": "x"}]}, 422),
+    ({"links": [{"type": "invoice", "id": "pinv_kid"}]}, 422),   # one invoice per case, linked by the server
+    ({"lines": [{"index": 1, "amount": True}]}, 422),
+    ({"summary": "   "}, 422),
+    ({"invoice_id": "pinv_nope"}, 404),
+])
+def test_what_opening_refuses(client, isolated_app_database, enabled, over, status):
+    db = seed(isolated_app_database)
+    assert open_case(client, **over).status_code == status
+    assert db.dispute_cases.count_documents({}) == 0
+
+
+def test_only_the_invoices_payer_opens_and_only_the_parties_see(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    assert open_case(client, uid=OTHER_OWNER).status_code == 404
+    assert open_case(client, uid=KID, invoice_id="pinv_kid").status_code == 403    # a guardian raises it (not built)
+    cid = open_case(client).json()["id"]
+    for uid in (OTHER_OWNER, OTHER_VET):
+        assert client.get(f"/api/disputes/{cid}", headers=h(uid)).status_code == 404
+        assert client.get("/api/disputes", headers=h(uid)).json()["items"] == []
+    assert [c["id"] for c in client.get("/api/disputes", headers=h(VET)).json()["items"]] == [cid]
+    assert db.dispute_cases.count_documents({}) == 1
+
+
+def test_neither_side_settles_alone(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    cid = open_case(client).json()["id"]
+    assert step(client, OWNER, cid, "acknowledge").status_code == 403
+    to_review(client, cid)
+    assert step(client, OWNER, cid, "outcome", PARTIAL).status_code == 403     # the payer does not propose
+    assert step(client, VET, cid, "outcome/accept").status_code == 403         # the provider does not accept
+    assert step(client, OWNER, cid, "outcome/accept").status_code == 409       # nothing proposed yet
+    assert step(client, VET, cid, "withdraw").status_code == 403
+
+
+def test_an_outcome_needs_a_response_and_a_consistent_treatment(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    cid = open_case(client).json()["id"]
+    step(client, VET, cid, "acknowledge")
+    step(client, VET, cid, "review")
+    assert step(client, VET, cid, "outcome", PARTIAL).status_code == 409       # no response yet
+    step(client, VET, cid, "response", {"text": "Looking into it"})
+    bad = dict(PARTIAL, obligation_treatment="no_change")
+    assert step(client, VET, cid, "outcome", bad).status_code == 422
+    assert step(client, VET, cid, "outcome", dict(PARTIAL, resolution="maybe")).status_code == 422
+    assert step(client, VET, cid, "outcome", PARTIAL).status_code == 200
+    assert step(client, VET, cid, "outcome", PARTIAL).status_code == 409       # one proposal waits at a time
+
+
+def test_an_appeal_keeps_the_earlier_proposal_and_reopens_review(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    cid = open_case(client).json()["id"]
+    to_review(client, cid)
+    step(client, VET, cid, "outcome", PARTIAL)
+    appealed = step(client, OWNER, cid, "outcome/appeal", {"text": "The whole line should be refunded"}).json()
+    assert appealed["status"] == "under_review" and appealed["outcome"] is None
+    assert appealed["outcome_history"][0]["resolution"] == "partial"
+    assert appealed["outcome_history"][0]["appeal"].startswith("The whole")
+    assert step(client, OWNER, cid, "outcome/accept").status_code == 409
+    full = {"resolution": "full", "obligation_treatment": "no_change", "summary": "x"}
+    assert step(client, VET, cid, "outcome", full).status_code == 422
+    full = {"resolution": "no_change", "obligation_treatment": "no_change", "summary": "The dose was given"}
+    assert step(client, VET, cid, "outcome", full).status_code == 200
+    closed = step(client, OWNER, cid, "outcome/accept").json()
+    assert closed["status"] == "resolved" and closed["closed_at"] and closed["protective_hold"] is False
+    assert closed["events"][-1]["resolution"] == "no_change"
+
+
+def test_a_draft_is_the_payers_own_until_submitted(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    case = open_case(client, draft=True).json()
+    assert case["status"] == "draft" and case["protective_hold"] is False
+    assert client.get(f"/api/disputes/{case['id']}", headers=h(VET)).status_code == 404
+    assert client.get("/api/disputes", headers=h(VET)).json()["items"] == []
+    submitted = step(client, OWNER, case["id"], "submit").json()
+    assert submitted["status"] == "submitted" and submitted["protective_hold"] is True
+    assert [e["step"] for e in submitted["events"]] == ["intake", "classify", "protective_hold"]
+    assert step(client, OWNER, case["id"], "submit").status_code == 409
+
+
+def test_a_withdrawn_case_is_closed_to_every_step(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    cid = open_case(client).json()["id"]
+    out = step(client, OWNER, cid, "withdraw").json()
+    assert out["status"] == "withdrawn" and out["closed_at"] and out["protective_hold"] is False
+    assert step(client, VET, cid, "acknowledge").status_code == 409
+    assert step(client, VET, cid, "evidence", {"note": "late"}).status_code == 409
+    assert step(client, OWNER, cid, "withdraw").status_code == 409
+
+
+def test_a_party_who_is_no_longer_current_or_no_longer_a_provider_cannot_act(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    cid = open_case(client).json()["id"]
+    db.users.update_one({"id": VET}, {"$set": {"role": "horse_owner"}})
+    r = client.post(f"/api/disputes/{cid}/acknowledge",
+                    headers={"Authorization": "Bearer " + create_token(VET, "horse_owner", VET_BARN),
+                             "X-Active-Barn": VET_BARN})
+    assert r.status_code == 403
+    for state in ({"role_status": "pending_review"}, {"role_status": "rejected"}):
+        db.users.update_one({"id": VET}, {"$set": {"role": "veterinarian", **state}})
+        assert step(client, VET, cid, "acknowledge").status_code == 403    # refused at sign-in
+
+
+def test_a_step_on_a_stale_version_is_refused(client, isolated_app_database, enabled, monkeypatch):
+    from core import dispute_cases as dc
+    db = seed(isolated_app_database)
+    cid = open_case(client).json()["id"]
+    real_get = dc.get
+
+    async def stale_get(dbx, user, case_id):
+        row = await real_get(dbx, user, case_id)
+        db.dispute_cases.update_one({"id": case_id}, {"$inc": {"version": 1}})   # someone else moved it
+        return row
+    monkeypatch.setattr(dc, "get", stale_get)
+    r = step(client, VET, cid, "acknowledge")
+    assert r.status_code == 409 and "changed" in r.json()["detail"]
+    assert db.dispute_cases.find_one({"id": cid})["status"] == "submitted"
+
+
+def test_responses_are_appended_and_frozen_while_the_payer_decides(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    cid = open_case(client).json()["id"]
+    to_review(client, cid)
+    assert step(client, VET, cid, "response", {"text": "Correction: one dose only"}).status_code == 200
+    step(client, VET, cid, "outcome", PARTIAL)
+    assert step(client, VET, cid, "response", {"text": "Changed my mind"}).status_code == 409
+    assert step(client, VET, cid, "request-information", {"text": "?"}).status_code == 409
+    row = client.get(f"/api/disputes/{cid}", headers=h(OWNER)).json()
+    assert [r["text"] for r in row["responses"]] == ["The vaccine was given on the day", "Correction: one dose only"]
+
+
+def test_a_held_line_is_not_disputed_twice_and_a_retry_returns_the_same_case(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    first = open_case(client, operation_id="op-1").json()
+    assert open_case(client, operation_id="op-1").json()["id"] == first["id"]
+    assert open_case(client).status_code == 409                                   # line 1 is held already
+    assert open_case(client, lines=[{"index": 0}]).status_code == 201             # line 0 is not
+    draft = open_case(client, draft=True, lines=[{"index": 0, "amount": 5}]).json()
+    assert step(client, OWNER, draft["id"], "submit").status_code == 409          # held by now
+    step(client, OWNER, first["id"], "withdraw")
+    assert open_case(client).status_code == 201                                   # released, so it can be raised again
+    assert db.dispute_cases.count_documents({"protective_hold": True}) == 2
+
+
+def test_a_refund_correction_must_be_the_refund_on_this_invoice(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    cid = open_case(client).json()["id"]
+    to_review(client, cid)
+    step(client, VET, cid, "outcome", PARTIAL)
+    step(client, OWNER, cid, "outcome/accept")
+    other = refund_action(db, invoice_id="pinv_kid", aid="pba_other")
+    void = refund_action(db, action="void", aid="pba_void")
+    for links in ([], [other], [void], [{"type": "refund_receipt", "id": "re_made_up"}]):
+        assert step(client, VET, cid, "correction", {"links": links, "note": "done"}).status_code == 422
+    assert step(client, OWNER, cid, "correction/confirm").status_code == 409     # nothing to confirm
+    assert client.get(f"/api/disputes/{cid}", headers=h(OWNER)).json()["protective_hold"] is True
+
+
+def test_a_credit_correction_closes_when_the_payer_confirms_it(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    cid = open_case(client).json()["id"]
+    to_review(client, cid)
+    assert step(client, VET, cid, "correction", {"note": "too early"}).status_code == 409   # nothing accepted yet
+    step(client, VET, cid, "outcome", dict(PARTIAL, obligation_treatment="credit"))
+    step(client, OWNER, cid, "outcome/accept")
+    assert step(client, VET, cid, "correction", {}).status_code == 422             # say what was done
+    waiting = step(client, VET, cid, "correction", {"note": "Credit of $25 on the next invoice"}).json()
+    assert waiting["treatment"]["state"] == "awaiting_confirmation" and waiting["closed_at"] is None
+    assert step(client, VET, cid, "correction/confirm").status_code == 403         # only the payer confirms
+    closed = step(client, OWNER, cid, "correction/confirm").json()
+    assert closed["status"] == "partially_resolved" and closed["treatment"]["state"] == "confirmed"
+    for path in ("outcome/accept", "withdraw", "correction/confirm"):
+        assert step(client, OWNER, cid, path).status_code == 409, path
+
+
+def test_third_parties_and_wrong_sides_cannot_take_any_step(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    draft = open_case(client, draft=True).json()["id"]
+    assert step(client, VET, draft, "submit").status_code == 404                  # the provider cannot see a draft
+    cid = open_case(client, lines=[{"index": 0}]).json()["id"]
+    for uid in (OTHER_OWNER, OTHER_VET):
+        for path, body in (("acknowledge", None), ("evidence", {"note": "x"}), ("withdraw", None),
+                           ("information", {"text": "x"}), ("response", {"text": "x"})):
+            assert step(client, uid, cid, path, body).status_code == 404, (uid, path)
+    step(client, VET, cid, "acknowledge")
+    step(client, VET, cid, "request-information", {"text": "When?"})
+    assert step(client, VET, cid, "information", {"text": "x"}).status_code == 403
+    assert step(client, VET, cid, "request-information", {"text": "Again?"}).status_code == 409
+    assert step(client, OWNER, cid, "evidence", {"links": [{"type": "bank", "id": "x"}]}).status_code == 422
+
+
+def test_cases_that_cannot_work_are_refused_at_intake(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.provider_invoices.update_one({"id": "pinv_dc1"}, {"$set": {"status": "void"}})
+    assert open_case(client).status_code == 409
+    db.provider_invoices.update_one({"id": "pinv_dc1"}, {"$set": {"status": "paid", "provider_user_id": OWNER}})
+    assert open_case(client).status_code == 422
+    db.provider_invoices.update_one({"id": "pinv_dc1"}, {"$set": {"provider_user_id": VET, "items": ["junk", "x"]}})
+    assert open_case(client, lines=[{"index": 1}]).status_code == 422
+    assert db.dispute_cases.count_documents({}) == 0
+
+
+def test_rows_from_another_writer_are_refused_not_a_500(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.dispute_cases.insert_one({"id": "dsp_cb", "kind": "chargeback", "status": "submitted", "opened_by": OWNER,
+                                 "respondent_user_id": VET, "invoice_id": "pinv_dc1"})
+    assert step(client, VET, "dsp_cb", "acknowledge").json()["status"] == "received"
+    assert step(client, OWNER, "dsp_cb", "evidence", {"note": "x"}).status_code == 200
+    db.dispute_cases.insert_one({"id": "dsp_ai", "kind": "invoice_dispute", "status": "awaiting_information",
+                                 "version": 1, "opened_by": OWNER, "respondent_user_id": VET})
+    assert step(client, OWNER, "dsp_ai", "information", {"text": "x"}).status_code == 409
+    db.dispute_cases.update_one({"id": "dsp_ai"}, {"$set": {"information_requests": [
+        {"question": "q", "answer": "already answered"}]}})
+    assert step(client, OWNER, "dsp_ai", "information", {"text": "x"}).status_code == 409
+    db.dispute_cases.insert_one({"id": "dsp_bad", "kind": "invoice_dispute", "status": "under_review", "version": 1,
+                                 "opened_by": OWNER, "respondent_user_id": VET,
+                                 "outcome": {"state": "proposed", "resolution": "maybe",
+                                             "obligation_treatment": "no_change"}})
+    assert step(client, OWNER, "dsp_bad", "outcome/accept").status_code == 409
+
+
+def test_evidence_is_capped_per_case(client, isolated_app_database, enabled, monkeypatch):
+    from core import dispute_cases as dc
+    monkeypatch.setattr(dc, "MAX_EVIDENCE", 2)
+    seed(isolated_app_database)
+    cid = open_case(client).json()["id"]
+    for _ in range(2):
+        assert step(client, OWNER, cid, "evidence", {"note": "x"}).status_code == 200
+    assert step(client, OWNER, cid, "evidence", {"note": "x"}).status_code == 409
+
+
+def test_payment_reminders_skip_an_invoice_an_open_case_holds(monkeypatch):
+    import asyncio
+    from datetime import date
+
+    from routes.service_provider_payments import build_router
+    from tests.test_provider_payments import _Collection
+    from tests.test_provider_recurring_invoices import _db
+    monkeypatch.setenv("RESEND_API_KEY", "")
+    monkeypatch.setenv("PROVIDER_FEATURES", "disputes")
+    db = _db()
+    db.dispute_cases = _Collection([{"id": "dsp_1", "invoice_id": "pinv-1", "protective_hold": True}])
+    db.provider_invoices.rows.append({"id": "pinv-1", "barn_id": "barn-1", "owner_id": "owner-1",
+                                      "provider_user_id": "vet-1", "provider_name": "Dr. Vet", "horse_id": "horse-1",
+                                      "horse_name": "Bella", "total": 120.0, "status": "open",
+                                      "due_date": "2026-10-20"})
+
+    async def gcu():
+        return None
+    run = build_router(db=db, get_current_user=gcu).run_invoice_automation
+    assert asyncio.run(run(date(2026, 10, 17)))["reminders"]["reminders_sent"] == 0     # held: no reminder
+    db.dispute_cases.rows[0]["protective_hold"] = False                                 # the case closed
+    assert asyncio.run(run(date(2026, 10, 17)))["reminders"]["reminders_sent"] == 1
+
+
+def test_concurrent_opens_on_one_line_hold_it_once(client, isolated_app_database, enabled):
+    from concurrent.futures import ThreadPoolExecutor
+    db = seed(isolated_app_database)
+    open_case(client, kind="service_complaint", lines=[])          # creates the indexes first
+    with ThreadPoolExecutor(5) as pool:
+        codes = sorted(pool.map(lambda _: open_case(client).status_code, range(5)))
+    assert codes.count(201) == 1 and set(codes) <= {201, 409}, codes
+    assert db.dispute_cases.count_documents({"protective_hold": True}) == 1
+
+
+def test_a_refund_correction_is_the_right_size_made_after_acceptance_and_used_once(
+        client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    early = refund_action(db, aid="pba_early", when="2020-01-01T00:00:00+00:00")
+    cid = open_case(client).json()["id"]
+    second = open_case(client, lines=[{"index": 0, "amount": 10}]).json()["id"]
+    for case, amount in ((cid, 15), (second, 10)):
+        to_review(client, case)
+        step(client, VET, case, "outcome", dict(PARTIAL, amount=amount))
+        step(client, OWNER, case, "outcome/accept")
+    small = refund_action(db, aid="pba_small", cents=1)
+    for link in (early, small):
+        assert step(client, VET, cid, "correction", {"links": [link]}).status_code == 422
+    good = refund_action(db, aid="pba_good", cents=1500)       # made after both cases were accepted
+    assert step(client, VET, cid, "correction", {"links": [good]}).json()["status"] == "partially_resolved"
+    assert step(client, VET, second, "correction", {"links": [good]}).status_code == 422     # already used
+
+
+def test_a_treatment_the_invoice_cannot_take_is_refused_when_proposed(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    cid = open_case(client).json()["id"]
+    to_review(client, cid)
+    void = {"resolution": "full", "obligation_treatment": "void", "summary": "Void it"}
+    assert step(client, VET, cid, "outcome", void).status_code == 409                        # paid: refund instead
+    assert step(client, VET, cid, "outcome", dict(PARTIAL, amount=None)).status_code == 422  # a refund names its amount
+    assert step(client, VET, cid, "outcome", dict(PARTIAL, amount=999)).status_code == 422   # more than the total
+    db.provider_invoices.update_one({"id": "pinv_dc1"}, {"$set": {"status": "open"}})
+    assert step(client, VET, cid, "outcome", PARTIAL).status_code == 409                     # unpaid: no refund
+    assert step(client, VET, cid, "outcome", dict(void, amount=5)).status_code == 422
+    assert step(client, VET, cid, "outcome", void).status_code == 200
+
+
+def test_the_payer_can_say_a_correction_was_not_done(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    cid = open_case(client).json()["id"]
+    to_review(client, cid)
+    step(client, VET, cid, "outcome", dict(PARTIAL, obligation_treatment="credit"))
+    step(client, OWNER, cid, "outcome/accept")
+    assert step(client, OWNER, cid, "correction/reject", {"text": "early"}).status_code == 409   # nothing recorded yet
+    step(client, VET, cid, "correction", {"note": "Credit of $15 on the next invoice"})
+    assert step(client, VET, cid, "correction/reject", {"text": "x"}).status_code == 403
+    back = step(client, OWNER, cid, "correction/reject", {"text": "No credit on my next invoice"}).json()
+    assert back["treatment"]["state"] == "awaiting_correction" and back["closed_at"] is None
+    assert back["treatment"]["history"][0]["note"].startswith("Credit of $15")
+    assert back["protective_hold"] is True
+    again = step(client, VET, cid, "correction", {"note": "Credit applied on invoice 42"}).json()
+    assert again["treatment"]["state"] == "awaiting_confirmation"
+    assert again["treatment"]["history"][0]["reason"] == "No credit on my next invoice"
+
+
+def test_a_replayed_open_writes_one_audit_row_and_a_reused_id_for_another_case_is_refused(
+        client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    first = open_case(client, operation_id="op-9")
+    again = open_case(client, operation_id="op-9")
+    assert again.status_code == 201 and again.json()["id"] == first.json()["id"]
+    assert db.audit_log.count_documents({"action": "dispute_case.opened"}) == 1
+    assert open_case(client, operation_id="op-9", kind="service_complaint", lines=[]).status_code == 409
+    assert open_case(client, operation_id="op-9", lines=[{"index": 0}]).status_code == 409   # same id, other lines
+
+
+def test_a_verified_link_upgrades_a_partys_earlier_copy(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    cid = open_case(client).json()["id"]
+    step(client, OWNER, cid, "evidence", {"links": [{"type": "billing_action", "id": "pba_later"}]})
+    to_review(client, cid)
+    step(client, VET, cid, "outcome", PARTIAL)
+    step(client, OWNER, cid, "outcome/accept")
+    link = refund_action(db, aid="pba_later")
+    closed = step(client, VET, cid, "correction", {"links": [link]}).json()
+    copies = [x for x in closed["links"] if x["id"] == "pba_later"]
+    assert copies == [{"type": "billing_action", "id": "pba_later", "verified": True, "asserted_by": None}]
+
+
+def test_a_withdrawn_case_marks_a_pending_correction_withdrawn(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    cid = open_case(client).json()["id"]
+    to_review(client, cid)
+    step(client, VET, cid, "outcome", PARTIAL)
+    step(client, OWNER, cid, "outcome/accept")
+    out = step(client, OWNER, cid, "withdraw").json()
+    assert out["status"] == "withdrawn" and out["treatment"]["state"] == "withdrawn"
+
+
+def test_concurrent_corrections_cannot_share_one_refund(client, isolated_app_database, enabled):
+    from concurrent.futures import ThreadPoolExecutor
+    db = seed(isolated_app_database)
+    cases = [open_case(client, lines=[{"index": i, "amount": 15}]).json()["id"] for i in (0, 1)]
+    for cid in cases:
+        to_review(client, cid)
+        step(client, VET, cid, "outcome", PARTIAL)
+        step(client, OWNER, cid, "outcome/accept")
+    one = refund_action(db, aid="pba_one", cents=1500)
+    with ThreadPoolExecutor(2) as pool:
+        codes = sorted(pool.map(lambda cid: step(client, VET, cid, "correction", {"links": [one]}).status_code, cases))
+    assert codes == [200, 422], codes
+    assert db.dispute_cases.count_documents({"status": "partially_resolved"}) == 1
+    assert db.dispute_cases.count_documents({"protective_hold": True}) == 1
+
+
+def test_an_outcome_the_invoice_can_no_longer_take_goes_back_to_review(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.provider_invoices.update_one({"id": "pinv_dc1"}, {"$set": {"status": "open"}})
+    cid = open_case(client).json()["id"]
+    to_review(client, cid)
+    void = {"resolution": "full", "obligation_treatment": "void", "summary": "Void it"}
+    step(client, VET, cid, "outcome", void)
+    db.provider_invoices.update_one({"id": "pinv_dc1"}, {"$set": {"status": "paid"}})      # paid before accepting
+    assert step(client, OWNER, cid, "outcome/accept").status_code == 409
+    step(client, OWNER, cid, "outcome/appeal", {"text": "Paid it meanwhile"})
+    db.provider_invoices.update_one({"id": "pinv_dc1"}, {"$set": {"status": "open"}})
+    step(client, VET, cid, "outcome", void)
+    step(client, OWNER, cid, "outcome/accept")
+    db.provider_invoices.update_one({"id": "pinv_dc1"}, {"$set": {"status": "paid"}})      # paid after accepting
+    # The void route refuses a paid invoice, so no void can be linked now; the case would be stuck without reopen.
+    assert step(client, OWNER, cid, "outcome/reopen", {"text": " "}).status_code == 422
+    back = step(client, OWNER, cid, "outcome/reopen", {"text": "I paid before the void was done"}).json()
+    assert back["outcome"] is None and back["treatment"] is None and back["protective_hold"] is True
+    assert back["outcome_history"][-1]["state"] == "reopened"
+    assert step(client, OWNER, cid, "outcome/reopen", {"text": "again"}).status_code == 409
+    assert step(client, VET, cid, "outcome", PARTIAL).status_code == 200                  # a refund now fits
+    step(client, OWNER, cid, "outcome/accept")
+    # Feasible: the provider cannot back out of what the payer accepted; the payer can.
+    assert step(client, VET, cid, "outcome/reopen", {"text": "changed my mind"}).status_code == 409
+    assert step(client, OWNER, cid, "outcome/reopen", {"text": "I would rather a credit"}).status_code == 200
+
+
+def test_line_less_holds_do_not_collide(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    open_case(client, kind="service_complaint", lines=[])       # creates the indexes
+    for n in (1, 2):
+        db.dispute_cases.insert_one({"id": f"dsp_cb{n}", "kind": "chargeback", "status": "submitted",
+                                     "invoice_id": "pinv_dc1", "protective_hold": True, "version": 1})
+    assert db.dispute_cases.count_documents({"kind": "chargeback"}) == 2
+    assert open_case(client).status_code == 201                  # a line hold still works beside them

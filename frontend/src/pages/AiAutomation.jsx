@@ -18,6 +18,7 @@ import AiWorkflowPanel from "../components/AiWorkflowPanel";
 import CareHandoffPanel from "../components/CareHandoffPanel";
 import { FinancialObservationHandoff } from "../components/FinancialImportObservations";
 import AiProviderPersistence, { AiPersistenceDisclosure } from "../components/AiProviderPersistence";
+import InboxGmailEntry from "../components/InboxGmailEntry";
 
 // G1 A15 (V5F-137): where a draft came from, without the filename or the text.
 const provenanceLine = (source) => {
@@ -1028,6 +1029,7 @@ function AiWorkspace({ recoveryUser }) {
           </button>
         }
       />
+      <InboxGmailEntry />
 
       <AiWorkflowPanel enabled={Boolean(recoveryUser?.id)} onRecordsChanged={() => { setWorkflowRecordRevision((value) => value + 1); loadJobs(); }} />
 
