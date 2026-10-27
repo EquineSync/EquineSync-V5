@@ -296,6 +296,13 @@ api_router.include_router(build_horse_moves_router(
     get_current_user=get_current_user,
 ))
 
+# FF-13: training programs and horse enrollment, behind TRAINING_FEATURES=programs.
+from routes.training_programs import build_router as build_training_programs_router  # noqa: E402
+api_router.include_router(build_training_programs_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
 # FF-17-R011: actual results, review and publication, behind TRAINING_FEATURES=events,results.
 from routes.training_event_results import build_router as build_training_event_results_router  # noqa: E402
 api_router.include_router(build_training_event_results_router(
