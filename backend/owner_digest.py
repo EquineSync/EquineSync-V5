@@ -93,13 +93,15 @@ def _medication_phrase(events: List[dict], horse_name: str, window_label: str = 
             return f"{horse_name} received {name} {window_label}."
         return f"{horse_name} completed all scheduled medications {window_label}."
     if skipped:
-        # Wellness-oriented framing — never alarm; surface as info, not red.
+        # Calm, but only what the event records (FF-29-R005/R008). A skip event
+        # carries its outcome and nothing else: no rescheduled task and no vet
+        # note exist to point to, so the digest claims neither.
         snap = skipped[0].get("payload_snapshot") or {}
         outcome = snap.get("outcome") or "skipped"
         med = snap.get("title") or "a dose"
         if outcome == "refused":
-            return f"{horse_name} declined {med} earlier — your team made a note for the vet."
-        return f"{horse_name}'s {med} was rescheduled {window_label}."
+            return f"{horse_name} declined {med} {window_label}. Your team recorded it."
+        return f"{horse_name}'s {med} was not given {window_label}. Your team recorded it as skipped."
     return None
 
 
@@ -503,12 +505,17 @@ def _weekly_compose_section(horse: dict, events_7d: List[dict],
     if med_completed and not med_skipped:
         lines.append(f"{horse_name} completed all scheduled medications this week.")
     elif med_skipped:
-        # Frame softly — no operational guilt.
-        n = len(med_skipped)
-        lines.append(
-            f"{horse_name} had {n} medication{'s' if n != 1 else ''} rescheduled — "
-            f"the team has noted it for the vet."
-        )
+        # Frame softly, but only what the events record (FF-29-R005/R008):
+        # nothing links a skip to a reschedule or a vet note.
+        refused = sum(1 for e in med_skipped if (e.get("payload_snapshot") or {}).get("outcome") == "refused")
+        not_given = len(med_skipped) - refused
+        parts = []
+        if not_given:
+            parts.append(f"{not_given} medication dose{'s' if not_given != 1 else ''} not given")
+        if refused:
+            noun = "" if not_given else f" medication dose{'s' if refused != 1 else ''}"
+            parts.append(f"{refused}{noun} declined")
+        lines.append(f"{horse_name} had {' and '.join(parts)} this week. Your team recorded each one.")
 
     # Farrier — single positive line if any completed visit
     farrier = [e for e in events_7d
