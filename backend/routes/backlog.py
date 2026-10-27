@@ -1914,6 +1914,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         await turnout_plans.check(db, user, user.get("barn_id") or DEFAULT_BARN_ID, module_key, data)
         conflict = None
         doc = _base_doc(user=user, new_id=new_id, data=data)
+        if module_key == "pasture-schedule" and turnout_plans.enabled():
+            doc["move_history"] = [turnout_plans.move_entry(None, data, user)]
         if financial_automation:doc["financial_context"] = True
         if module_key == "arena-schedule":
             from core import arena_admission

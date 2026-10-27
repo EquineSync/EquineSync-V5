@@ -54,19 +54,31 @@ async def _roster(db, barn_id: str, trainer_id: str) -> Set[str]:
     return set(await ch.trainer_roster_horse_ids(db, barn_id, trainer_id))
 
 
+async def _designator_role(db, barn_id: str, user_id: Any) -> Optional[str]:
+    """The role the designator holds here now, if they still may designate."""
+    from core.facility_maintenance import barn_principal
+    person = await barn_principal(db, barn_id, user_id)
+    role = (person or {}).get("role")
+    return role if role in OPERATORS | {"trainer"} else None
+
+
 async def authority(db, barn_id: str, user: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """The plan authority this person holds here: barn-wide, a roster, or none."""
+    """The plan authority this person holds here: barn-wide, a roster, or none.
+    Designations count only while their designator still holds an operator or
+    trainer role here; a barn-wide designation wins, otherwise rosters add up."""
     role = _role(user)
     if role in OPERATORS:
         return {"scope": "barn"}
-    if role == "trainer":
-        return {"scope": "roster", "horse_ids": await _roster(db, barn_id, user.get("id"))}
-    row = await db[DESIGNEES].find_one({"barn_id": barn_id, "user_id": user.get("id"), "revoked_at": None}, {"_id": 0})
-    if not row:
-        return None
-    if row.get("designated_by_role") == "trainer":
-        return {"scope": "roster", "horse_ids": await _roster(db, barn_id, row.get("designated_by"))}
-    return {"scope": "barn"}
+    roster: Set[str] = await _roster(db, barn_id, user.get("id")) if role == "trainer" else set()
+    granted = role == "trainer"
+    for row in await db[DESIGNEES].find({"barn_id": barn_id, "user_id": user.get("id"), "revoked_at": None}, {"_id": 0}).to_list(50):
+        by_role = await _designator_role(db, barn_id, row.get("designated_by"))
+        if by_role in OPERATORS:
+            return {"scope": "barn"}
+        if by_role == "trainer":
+            roster |= await _roster(db, barn_id, row.get("designated_by"))
+            granted = True
+    return {"scope": "roster", "horse_ids": roster} if granted else None
 
 
 def _names(value: Any) -> List[str]:
@@ -94,13 +106,22 @@ async def _horse_ids_for(db, barn_id: str, names: List[str]) -> Optional[Set[str
     return out
 
 
+OCCUPYING = {"occupied", "hold"}
+
+
+def _occupying(data: Dict[str, Any]) -> bool:
+    return str((data or {}).get("status") or "occupied").lower() in OCCUPYING
+
+
 def is_plan_change(module_key: str, data: Dict[str, Any], previous: Optional[Dict[str, Any]], archive: bool) -> bool:
     if previous is None or archive:
         return True  # creating or ending a plan or a living-location assignment
     if module_key == "pasture-schedule":
         return any((data.get(k) or None) != (previous.get(k) or None) for k in PLAN_FIELDS)
     if module_key == "stall-map":
-        return any((data.get(k) or None) != (previous.get(k) or None) for k in ("stall_id", "horse_name", "horse_id"))
+        # Housing a horse in a stall, or ending its stay there, is a living-location decision.
+        return (any((data.get(k) or None) != (previous.get(k) or None) for k in ("stall_id", "horse_name", "horse_id"))
+                or _occupying(data) != _occupying(previous))
     return False
 
 
@@ -119,18 +140,30 @@ async def check(db, user: Dict[str, Any], barn_id: str, module_key: str, data: D
     field = "horse_names" if module_key == "pasture-schedule" else "horse_name"
     names = _names((data or {}).get(field)) + _names((previous or {}).get(field))
     ids = await _horse_ids_for(db, barn_id, names)
-    if ids is None or not ids <= auth["horse_ids"]:
+    if not names or ids is None or not ids <= auth["horse_ids"]:
+        # A plan naming no horse is barn-wide planning, beyond a roster.
         raise HTTPException(403, {"code": "plan_authority_scope",
                                   "message": "A trainer (or their designee) plans turnout only for horses on that trainer's roster."})
 
 
-def move_entry(previous: Dict[str, Any], data: Dict[str, Any], user: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """A carried-out move, kept as history (QR-094: "actual location history")."""
+def move_entry(previous: Optional[Dict[str, Any]], data: Dict[str, Any], user: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """A carried-out move, kept as history (QR-094: "actual location history"),
+    with where the horses were at that moment."""
     before, after = (previous or {}).get("status"), (data or {}).get("status")
-    if before == after:
+    if previous is not None and before == after:
         return None
     return {"from": before, "to": after, "at": _now(), "by_user_id": user.get("id"),
-            "by_name": user.get("full_name") or "Staff"}
+            "by_name": user.get("full_name") or "Staff",
+            "pasture": data.get("pasture"), "group_name": data.get("group_name"), "horse_names": data.get("horse_names")}
+
+
+async def check_horse_record(db, user: Dict[str, Any], barn_id: str, horse: Dict[str, Any], updates: Dict[str, Any]) -> None:
+    """The horse record's own turnout group and stall fields are plan fields too."""
+    if not enabled() or not any(k in updates and updates[k] != horse.get(k) for k in ("turnout_group", "stall")):
+        return
+    auth = await authority(db, barn_id, user)
+    if auth is None or (auth["scope"] == "roster" and horse.get("id") not in auth["horse_ids"]):
+        raise HTTPException(403, {"code": "plan_authority_required", "message": REFUSAL})
 
 
 async def list_designees(db, user, barn_id: str) -> List[Dict[str, Any]]:
@@ -143,19 +176,32 @@ async def list_designees(db, user, barn_id: str) -> List[Dict[str, Any]]:
 
 
 async def designate(db, user, barn_id: str, target_id: Any, revoke: bool = False) -> Dict[str, Any]:
-    """An operator designates (or stops designating) a current staff member of this barn."""
+    """An operator or trainer designates a current staff member of this barn.
+    A designator ends their own designations; an operator may end any."""
     role = _role(user)
     if role not in OPERATORS | {"trainer"}:
         raise HTTPException(403, "Only barn managers, barn owners or trainers designate someone.")
-    from core.facility_maintenance import _staff_member
-    member = await _staff_member(db, barn_id, target_id, "user_id")
-    key = {"barn_id": barn_id, "user_id": member["user_id"], "designated_by": user.get("id")}
     now = _now()
     if revoke:
-        result = await db[DESIGNEES].update_one({**key, "revoked_at": None}, {"$set": {"revoked_at": now, "revoked_by": user.get("id")}})
-        if getattr(result, "matched_count", 1) != 1:
-            raise HTTPException(409, "That person is not your designee.")
-        return {**key, "revoked_at": now}
+        if not isinstance(target_id, str) or not target_id or len(target_id) > 100:
+            raise HTTPException(422, "user_id names the designee.")
+        query = {"barn_id": barn_id, "user_id": target_id, "revoked_at": None}
+        if role not in OPERATORS:
+            query["designated_by"] = user.get("id")
+        result = await db[DESIGNEES].update_many(query, {"$set": {"revoked_at": now, "revoked_by": user.get("id")}})
+        if not getattr(result, "matched_count", 0):
+            raise HTTPException(409, "There is no designation of that person for you to end.")
+        return {"barn_id": barn_id, "user_id": target_id, "designated_by": user.get("id"), "revoked_at": now}
+    from core.facility_maintenance import _staff_member
+    member = await _staff_member(db, barn_id, target_id, "user_id")
+    if hasattr(db[DESIGNEES], "create_index"):
+        await db[DESIGNEES].create_index([("barn_id", 1), ("user_id", 1), ("designated_by", 1)], unique=True,
+                                         partialFilterExpression={"revoked_at": None}, name="turnout_designee_active")
+    key = {"barn_id": barn_id, "user_id": member["user_id"], "designated_by": user.get("id")}
     doc = {**key, "name": member["name"], "designated_by_role": role, "designated_at": now, "revoked_at": None}
-    await db[DESIGNEES].update_one({**key, "revoked_at": None}, {"$setOnInsert": doc}, upsert=True)
-    return doc
+    from pymongo.errors import DuplicateKeyError
+    try:
+        await db[DESIGNEES].update_one({**key, "revoked_at": None}, {"$setOnInsert": doc}, upsert=True)
+    except DuplicateKeyError:
+        pass  # a concurrent identical designation
+    return await db[DESIGNEES].find_one({**key, "revoked_at": None}, {"_id": 0}) or doc
