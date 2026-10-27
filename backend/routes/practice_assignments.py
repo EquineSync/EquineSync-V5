@@ -23,6 +23,19 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await audit.record(action=action, user=user, request=request, resource_type=kind, resource_id=resource_id,
                            outcome="success", status_code=200, metadata=metadata, _db=db)
 
+    # FF-16-R009: the rider's recorded history, and a side-by-side comparison with no score.
+    @router.get("/riders/{rider_id}/history")
+    async def rider_history_view(rider_id: str, user=Depends(get_current_user)):
+        from core import rider_history
+        _on()
+        return await rider_history.history(db, user, rider_id)
+
+    @router.get("/riders/{rider_id}/history/compare")
+    async def rider_history_compare(rider_id: str, select: str = "", user=Depends(get_current_user)):
+        from core import rider_history
+        _on()
+        return await rider_history.compare(db, user, rider_id, select)
+
     @router.get("/riders/{rider_id}/practice")
     async def staff_view(rider_id: str, user=Depends(get_current_user)):
         _on()
