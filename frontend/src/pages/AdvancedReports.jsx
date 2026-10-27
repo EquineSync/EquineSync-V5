@@ -4,13 +4,13 @@ import { toast } from "sonner";
 import { api } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import BusinessReadinessPanel from "../components/BusinessReadinessPanel";
+import { csvCell } from "../lib/csv";
 
 const fmtMoney = (value) => {
   const n = Number(value || 0);
   return n.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
 };
 
-const csvCell = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
 
 const downloadBlob = (content, filename, type) => {
   const blob = new Blob([content], { type });
@@ -153,7 +153,9 @@ export default function AdvancedReports() {
       } else {
         downloadBlob(JSON.stringify(manifest, null, 2), manifest.filename, "application/json;charset=utf-8");
       }
-      toast.success(`${format.toUpperCase()} export manifest prepared`);
+      // A capped source makes the manifest partial; say so instead of claiming success.
+      if (manifest.complete === false) toast.warning(manifest.message || "Partial export: narrow the filters for a complete export.");
+      else toast.success(`${format.toUpperCase()} export manifest prepared`);
     } catch (err) {
       toast.error(err?.response?.data?.detail || "Could not prepare export");
     } finally {

@@ -3368,15 +3368,24 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             _require_module_permission(user, mod)
             selected.append(mod)
 
+        # REP01a / FF-37-R010: filter first, then cap, through the same bounded
+        # selection the native file export uses. The old path read the 250
+        # most recently updated records per source, filtered those, and still
+        # said "ready", so matching older records vanished without notice.
+        from core import report_selection as selection
+        until = selection.deadline()
         rows: List[Dict[str, Any]] = []
+        sources: List[Dict[str, Any]] = []
         for mod in selected:
             query = {"barn_id": barn_id, "archived_at": {"$exists": False}}
             if mod["key"] == automation_access.MODULE:query = automation_access.query(user, query)
-            records = await db[mod["collection"]].find(query, {"_id": 0}).sort("updated_at", -1).to_list(250)
-            if mod["key"] == automation_access.MODULE:records = automation_access.project(user, records)
+            def project(batch, mod=mod):
+                return automation_access.project(user, batch) if mod["key"] == automation_access.MODULE else batch
+            records, covered = await selection.select_records(
+                db[mod["collection"]], query, "updated_at",
+                lambda raw: _matches_report_filters(raw, body.filters), project, until=until)
+            sources.append({"module_key": mod["key"], "coverage": covered})
             for record in records:
-                if not _matches_report_filters(record, body.filters):
-                    continue
                 rows.append({
                     "module_key": mod["key"],
                     "module_label": mod["label"],
@@ -3388,12 +3397,16 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                     "updated_by": record.get("updated_by"),
                     "data": record.get("data") or {},
                 })
+        complete = all(source["coverage"]["exhaustive"] for source in sources)
 
         download_format = "csv" if export_format == "xlsx" else "json"
         filename = f"{_safe_filename(body.name)}-{_now_iso()[:10]}.{download_format}"
         manifest = {
             "name": body.name,
-            "status": "export_manifest_ready",
+            # A capped source makes the manifest partial, never "ready".
+            "status": "export_manifest_ready" if complete else "export_manifest_partial",
+            "complete": complete,
+            "sources": sources,
             "format": export_format,
             "download_format": download_format,
             "filename": filename,
@@ -3404,7 +3417,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             "columns": ["module_key", "module_label", "collection", "id", "created_at", "updated_at", "created_by", "updated_by", "data"],
             "row_count": len(rows),
             "rows": rows,
-            "message": "Use this manifest for spreadsheet/PDF generation; no third-party export service is required to preview the data.",
+            "message": "Use this manifest for spreadsheet/PDF generation; no third-party export service is required to preview the data."
+                       if complete else
+                       f"Partial: a source matched more than {selection.CAP} records, so only the {selection.CAP} most "
+                       "recently updated matches from it are included. Narrow the filters for a complete export.",
         }
         await write_audit(
             action="report_export_requested",
@@ -3414,6 +3430,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "format": export_format,
                 "module_keys": body.module_keys,
                 "row_count": len(rows),
+                "complete": complete,
                 "filename": filename,
             },
         )

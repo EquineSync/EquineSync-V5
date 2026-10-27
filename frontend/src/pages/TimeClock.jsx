@@ -5,6 +5,7 @@ import { api, fmtDateTime as fmtDateTimeShared } from "../lib/api";
 import { normalizeStaffDirectory, staffNameById, staffOptions } from "../lib/staffDirectory";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
+import { csvCell } from "../lib/csv";
 
 const fmtDateTime = (value) => fmtDateTimeShared(value, "Open"); // G1 A17: shared, date-only safe
 
@@ -35,7 +36,6 @@ export const withZone = (value) => {
   return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : value;
 };
 
-const csvCell = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
 
 export default function TimeClock() {
   const [records, setRecords] = useState([]);
