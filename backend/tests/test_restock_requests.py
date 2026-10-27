@@ -98,3 +98,42 @@ def test_duplicates_combine_and_a_decline_needs_a_reason(client, db, on):
     low = db.restock_requests.find_one({"source": "threshold"}, {"_id": 0})
     act(client, low, "decline", reason="Order placed elsewhere")
     assert len(client.post(f"{ROOT}/from-thresholds", headers=h()).json()["raised"]) == 1  # a closed request frees the item
+
+
+def test_an_open_manual_request_or_an_uncounted_receipt_covers_its_item(client, db, on):
+    manual = raise_(client, rid="rst-man-0001", kind="supply", item_label=None, inventory_item_id="inv_low").json()
+    assert client.post(f"{ROOT}/from-thresholds", headers=h()).json()["raised"] == []
+    row = act(client, manual, "approve").json()
+    row = act(client, row, "order").json()
+    act(client, row, "receive")
+    assert client.post(f"{ROOT}/from-thresholds", headers=h()).json()["raised"] == []  # no newer count yet
+    db.inventory.update_one({"id": "inv_low"}, {"$set": {"quantity": 3}, "$inc": {"count_version": 1}})
+    assert len(client.post(f"{ROOT}/from-thresholds", headers=h()).json()["raised"]) == 1
+
+
+def test_bad_levels_and_string_counts_follow_the_stock_rule(client, db, on):
+    db.inventory.insert_many([{"id": "inv_str", "barn_id": BARN, "name": "Bedding", "quantity": "2", "reorder_at": 4},
+                              {"id": "inv_nan", "barn_id": BARN, "name": "Salt", "quantity": 1, "reorder_at": float("nan")}])
+    raised = client.post(f"{ROOT}/from-thresholds", headers=h()).json()["raised"]
+    items = {r["inventory_item_id"] for r in db.restock_requests.find({"id": {"$in": raised}})}
+    assert items == {"inv_low", "inv_str"}
+
+
+def test_other_barns_are_out_of_reach_and_ids_are_checked(client, db, on):
+    db.inventory.insert_one({"id": "inv_far", "barn_id": "barn_far", "name": "Far", "quantity": 1, "reorder_at": 0})
+    db.users.insert_one({"id": "groom_far", "email": "gf@example.test", "full_name": "Far", "role": "groom", "barn_id": "barn_far",
+                         "email_verified": True, "account_status": "active", "role_status": "active"})
+    assert raise_(client, rid="rst-far-0001", inventory_item_id="inv_far").status_code == 422
+    assert raise_(client, rid="rst-bad-0001", inventory_item_id={"$ne": "x"}).status_code == 422
+    row = raise_(client).json()
+    assert act(client, row, "assign", assignee_id="groom_far").status_code == 422
+    assert act(client, row, "combine", into_id={"$ne": row["id"]}).status_code == 422
+    assert client.post(f"{ROOT}/nope/actions", headers=h(*M), json={"action": "approve", "version": 1}).status_code == 404
+
+
+def test_an_approved_or_ordered_request_can_be_cancelled_with_a_reason(client, db, on):
+    row = act(client, raise_(client).json(), "approve").json()
+    assert act(client, row, "cancel").status_code == 422
+    cancelled = act(client, row, "cancel", reason="Supplier backordered")
+    assert cancelled.status_code == 200 and cancelled.json()["status"] == "cancelled"
+    assert cancelled.json()["cancel_reason"] == "Supplier backordered"

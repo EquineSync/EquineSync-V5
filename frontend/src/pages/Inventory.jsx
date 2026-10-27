@@ -261,7 +261,7 @@ export default function Inventory() {
         </div>
       )}
 
-      <RestockRequestsCard />
+      <RestockRequestsCard items={items} />
 
       {Object.keys(caps.unavailable).length > 0 && (
         <section aria-label="Not available yet" className="mt-6 text-[12.5px] text-equine-platinum/60" data-testid="inventory-unavailable">

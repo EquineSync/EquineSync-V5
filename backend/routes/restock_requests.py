@@ -42,6 +42,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             await _audit("restock_request.raised", user, request, row["id"], {"kind": row["kind"], "source": "manual"})
         return row
 
+    @router.get(f"{root}/people")
+    async def people(user=Depends(get_current_user)):
+        _require_on()
+        return await rr.people(db, user)
+
     @router.post(f"{root}/from-thresholds")
     async def from_thresholds(request: Request, user=Depends(get_current_user)):
         _require_on()
