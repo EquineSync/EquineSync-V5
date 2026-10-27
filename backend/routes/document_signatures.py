@@ -567,7 +567,8 @@ def build_router(*, get_current_user, db=None) -> APIRouter:
             raise HTTPException(status_code=422, detail="At least one signer role is required")
         # FF-30-R012: the stored text version this envelope is created against.
         envelope_text = await agreement_text_receipts.envelope_reference(
-            database, barn_id=resolve_barn_id(user), template_id=template["id"], now=_now_iso(),
+            database, barn_id=resolve_barn_id(user), template_id=template["id"],
+            provider_template_id=provider_template_id, now=_now_iso(),
         ) if agreement_text_receipts.enabled() else None
 
         try:
