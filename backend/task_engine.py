@@ -292,6 +292,10 @@ class TaskEngine:
         await self.db.vet_records.create_index([("linked_task_id", 1)])
         await self.db.farrier_history.create_index([("horse_id", 1), ("date", -1)])
         await self.db.farrier_history.create_index([("linked_task_id", 1)])
+        # FF-21-R002: find a moved occurrence by where it began, without a scan.
+        from core import care_recurrence
+        if care_recurrence.enabled():
+            await self.db.tasks.create_index([("tenant_id", 1), ("template_id", 1), ("occurrence_key", 1)])
 
     # -- materialization --------------------------------------------------
     def _expand_rrule(self, template: dict, horizon: datetime, tz=None) -> List[datetime]:
@@ -367,7 +371,8 @@ class TaskEngine:
         from core import care_recurrence
         rows = await self.db.tasks.find(
             care_recurrence.existing_query(tenant_id, barn_id, template["id"], iso(now_utc() - timedelta(days=1))),
-            {"_id": 0, "scheduled_at": 1, care_recurrence.KEY_FIELD: 1, care_recurrence.SLOT_FIELD: 1},
+            {"_id": 0, "scheduled_at": 1, care_recurrence.KEY_FIELD: 1, care_recurrence.SLOT_FIELD: 1,
+             care_recurrence.DAY_COUNT_FIELD: 1},
         ).to_list(2000)
         planned = await care_recurrence.plan(self, self.db, template, tenant_id=tenant_id, barn_id=barn_id,
                                              tz=tz, rows=rows, horizon=horizon)

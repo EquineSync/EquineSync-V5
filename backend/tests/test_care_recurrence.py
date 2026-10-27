@@ -122,8 +122,9 @@ def test_off_keeps_todays_behaviour(monkeypatch):
 
 
 def test_taken_includes_original_and_current_times_and_slots():
-    rows = [{"scheduled_at": "a"}, {"scheduled_at": "c", recurrence.KEY_FIELD: "b", recurrence.SLOT_FIELD: "d#0"}]
-    assert recurrence.taken(rows) == ({"a", "b", "c"}, {"d#0"})
+    rows = [{"scheduled_at": "a"}, {"scheduled_at": "c", recurrence.KEY_FIELD: "b", recurrence.SLOT_FIELD: "d#0",
+                                    recurrence.DAY_COUNT_FIELD: 1}]
+    assert recurrence.taken(rows) == ({"a", "b", "c"}, {"d#0": 1})
 
 
 def _move(client, task_id, when):
@@ -233,4 +234,39 @@ def test_slots_count_each_occurrence_within_its_local_day():
     tpl = {"rrule": "FREQ=DAILY;BYHOUR=7,17;BYMINUTE=0;BYSECOND=0", "dtstart": "2026-11-01T07:00:00-05:00"}
     times = [parse_iso(x) for x in ("2026-11-01T12:00:00+00:00", "2026-11-01T23:00:00+00:00",
                                      "2026-11-02T13:00:00+00:00")]  # 07:00 CDT, 17:00 CST, next day 07:00 CST
-    assert recurrence.slots_for(tpl, times, tz) == ["2026-11-01#0", "2026-11-01#1", "2026-11-02#0"]
+    assert recurrence.slots_for(tpl, times, tz) == [("2026-11-01#0", 2), ("2026-11-01#1", 2), ("2026-11-02#0", 2)]
+
+
+
+def test_dropping_a_time_of_day_never_swallows_the_remaining_dose(on, monkeypatch):
+    """Second review, finding 1: a kept task claims its slot only while the
+    day keeps the same number of occurrences."""
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    client = _app(db, MANAGER)
+    start = (now_utc() + timedelta(days=1)).replace(hour=7, minute=0, second=0, microsecond=0)
+    twice = _template(rrule="FREQ=DAILY;BYHOUR=7,19;BYMINUTE=0;BYSECOND=0", dtstart=iso(start))
+    tpl = client.post("/api/task-templates", json=twice).json()["template"]
+    morning = _series(db, tpl["id"])[0]
+    assert morning[recurrence.DAY_COUNT_FIELD] == 2
+    next(t for t in db.tasks.rows if t["id"] == morning["id"])["status"] = "completed"
+    evening_only = _template(rrule="FREQ=DAILY;BYHOUR=19;BYMINUTE=0;BYSECOND=0", dtstart=iso(start))
+    client.patch(f"/api/task-templates/{tpl['id']}", json=evening_only)
+    day = morning[recurrence.SLOT_FIELD].split("#")[0]
+    that_day = [t for t in _series(db, tpl["id"]) if t.get(recurrence.SLOT_FIELD, "").startswith(day)]
+    assert sorted(t["status"] for t in that_day) == ["completed", "scheduled"]  # the 19:00 dose is there
+
+
+def test_a_time_change_keeps_one_task_on_a_day_already_done(on, monkeypatch):
+    """Same day count: a done task still stands in for its day after a time change."""
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    client = _app(db, MANAGER)
+    tpl = client.post("/api/task-templates", json=_template()).json()["template"]
+    first = _series(db, tpl["id"])[0]
+    next(t for t in db.tasks.rows if t["id"] == first["id"])["status"] = "completed"
+    from task_engine import parse_iso
+    client.patch(f"/api/task-templates/{tpl['id']}",
+                 json=_template(dtstart=iso(parse_iso(_template()["dtstart"]) + timedelta(hours=1))))
+    same = [t for t in _series(db, tpl["id"]) if t.get(recurrence.SLOT_FIELD) == first[recurrence.SLOT_FIELD]]
+    assert [t["id"] for t in same] == [first["id"]]

@@ -24,6 +24,10 @@ With the lane on:
 - A template edit bumps the template's ``revision`` and keeps its stored
   start when none is given, as the preview assumes; occurrences kept from an
   earlier revision say so.
+- A kept task (moved, done or already due) stands in for its slot only
+  while that day keeps the same number of occurrences, recorded as
+  ``occurrence_day_count``; a rule that adds or drops a time of day falls
+  back to exact times, so no slot swallows a different dose.
 - What is already recorded is honoured whether or not the switch is on, so
   turning it off never brings a moved occurrence's slot back.
 
@@ -38,6 +42,7 @@ from typing import Any, Dict, List, Mapping, Optional
 ENV = "CARE_RECURRENCE_ENABLED"
 KEY_FIELD = "occurrence_key"
 SLOT_FIELD = "occurrence_slot"
+DAY_COUNT_FIELD = "occurrence_day_count"
 REVISION_FIELD = "template_revision"
 EXCEPTION_FIELD = "occurrence_exception"
 PREVIEW_LIMIT = 30
@@ -65,35 +70,41 @@ def _rule(template: Dict[str, Any], tz):
         return None
 
 
-def slots_for(template: Dict[str, Any], occurrences: List[datetime], tz) -> List[str]:
-    """Each occurrence's barn-local date and its place among that day's occurrences."""
+def slots_for(template: Dict[str, Any], occurrences: List[datetime], tz) -> List[tuple]:
+    """Each occurrence's (slot, day count): its barn-local date and place among
+    that day's occurrences, and how many occurrences that day has."""
     rule = _rule(template, tz)
     out = []
     for occ in occurrences:
         local = occ.astimezone(tz)
         day_start = local.replace(hour=0, minute=0, second=0, microsecond=0)
-        ordinal = len(rule.between(day_start, local, inc=False)) if rule is not None else 0
-        out.append(f"{local.date().isoformat()}#{ordinal}")
+        if rule is None:
+            ordinal, count = 0, 1
+        else:
+            ordinal = len(rule.between(day_start, local, inc=False))
+            count = len(rule.between(day_start, day_start + timedelta(days=1), inc=False)) or 1
+        out.append((f"{local.date().isoformat()}#{ordinal}", count))
     return out
 
 
-def stamp_occurrence(doc: Dict[str, Any], template: Dict[str, Any], slot: Optional[str]) -> Dict[str, Any]:
+def stamp_occurrence(doc: Dict[str, Any], template: Dict[str, Any], slot) -> Dict[str, Any]:
     doc[KEY_FIELD] = doc["scheduled_at"]
     if slot:
-        doc[SLOT_FIELD] = slot
+        doc[SLOT_FIELD], doc[DAY_COUNT_FIELD] = slot
     doc[REVISION_FIELD] = int(template.get("revision") or 0)
     return doc
 
 
 def taken(rows: List[Dict[str, Any]]):
-    """Times and slots the materializer must not fill again."""
-    times, slots = set(), set()
+    """Times the materializer must not fill again, and recorded slots with the
+    day count they were made under."""
+    times, slots = set(), {}
     for row in rows:
         for field in ("scheduled_at", KEY_FIELD):
             if row.get(field):
                 times.add(row[field])
         if row.get(SLOT_FIELD):
-            slots.add(row[SLOT_FIELD])
+            slots[row[SLOT_FIELD]] = row.get(DAY_COUNT_FIELD)
     return times, slots
 
 
@@ -110,14 +121,23 @@ def replaceable_filter() -> Dict[str, Any]:
 
 async def plan(engine, db, template: Dict[str, Any], *, tenant_id: str, barn_id: str, tz,
                rows: List[Dict[str, Any]], horizon: datetime):
-    """The occurrences a materialization would add, with their slots."""
+    """The occurrences a materialization would add, with their (slot, day count).
+
+    A kept task stands in for its slot only while its day still has the same
+    number of occurrences: a time change keeps one task a day, and a rule that
+    adds or drops a time of day never lets an old slot swallow a different dose."""
+    from task_engine import iso
     occurrences = [o.astimezone(timezone.utc) for o in engine._expand_rrule(template, horizon, tz)]
     times, slots = taken(rows)
     use_slots = enabled() or bool(slots)
     occ_slots = slots_for(template, occurrences, tz) if use_slots else [None] * len(occurrences)
-    from task_engine import iso
-    return [(occ, slot) for occ, slot in zip(occurrences, occ_slots)
-            if iso(occ) not in times and not (slot and slot in slots)]
+
+    def blocked(occ, slot) -> bool:
+        if iso(occ) in times:
+            return True
+        return bool(slot) and slot[0] in slots and slots[slot[0]] == slot[1]
+
+    return [(occ, slot) for occ, slot in zip(occurrences, occ_slots) if not blocked(occ, slot)]
 
 
 async def preview(engine, db, *, barn_id: str, body, existing: Optional[Dict[str, Any]],
@@ -151,7 +171,7 @@ async def preview(engine, db, *, barn_id: str, body, existing: Optional[Dict[str
         "rule": proposed.get("rrule"),
         "horizon_days": MATERIALIZE_HORIZON_DAYS,
         "occurrences": [{"local": o.astimezone(tz).isoformat(), "utc": iso(o),
-                         "weekday": o.astimezone(tz).strftime("%A"), "slot": slot,
+                         "weekday": o.astimezone(tz).strftime("%A"), "slot": slot[0] if slot else None,
                          "already_past": o < now} for o, slot in added[:limit]],
         "more": len(added) > limit,
         "writes": "none",
