@@ -1,0 +1,19 @@
+"""Per-environment switches for Finance features.
+
+Staging runs with ``APP_ENV=production``, so the environment name cannot tell
+staging from production. Each Finance feature is named in
+``FINANCE_FEATURES``, a comma-separated list set per Render service. Unset
+means every Finance feature is off, which is the production default.
+"""
+from __future__ import annotations
+
+import os
+from typing import Mapping, Optional
+
+ENV_VAR = "FINANCE_FEATURES"
+REFERRAL_CREDIT = "referral_credit"
+
+
+def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = (env if env is not None else os.environ).get(ENV_VAR) or ""
+    return feature in {part.strip().lower() for part in raw.split(",") if part.strip()}

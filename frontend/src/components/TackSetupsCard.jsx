@@ -66,7 +66,8 @@ export function TackSetupsCard({ horseId }) {
             <button type="button" className="btn-secondary text-[11px] ml-2" onClick={() => archive(row)}>Remove</button>
           </div>
           <ul className="text-[13px] text-equine-inkMuted ml-4 list-disc">
-            {row.items.map((it) => <li key={it.id}>{it.label}{it.quantity_text ? ` ×${it.quantity_text}` : ""} — {it.storage || "location not recorded"}{it.adjustment_notes ? ` (${it.adjustment_notes})` : ""}</li>)}
+            {row.items.map((it) => <li key={it.id}>{it.label}{it.quantity_text ? ` ×${it.quantity_text}` : ""} — {it.storage || "location not recorded"}{it.adjustment_notes ? ` (${it.adjustment_notes})` : ""}
+              {it.equipment && <span className="text-equine-inkMuted"> · linked to {it.equipment.name}{it.equipment.archived ? " (archived)" : ""}, {it.equipment.owner_label}</span>}</li>)}
           </ul>
         </div>
       ))}
