@@ -66,7 +66,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get(f"{root}/purchasers")
     async def purchasers(user=Depends(get_current_user)):
         _on(ops.PURCHASING)
+        from core.permissions import require_permission
         from core.tenancy import resolve_barn_id
+        require_permission(user, ops.STAFF_CAP)
         doc = await db[ops.PURCHASERS].find_one({"barn_id": resolve_barn_id(user)}, {"_id": 0}) or {"user_ids": [], "version": 0}
         return {"user_ids": doc.get("user_ids") or [], "version": doc.get("version", 0)}
 

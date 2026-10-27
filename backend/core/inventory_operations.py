@@ -58,6 +58,8 @@ PURCHASERS = "inventory_purchasers"
 USAGE_LEDGER = "inventory_usage_entries"
 STAFF_CAP = "operations:write"
 REVIEWERS = {"admin", "barn_owner", "barn_manager"}
+# A designated purchaser is staff who can record operations here (operations:write).
+PURCHASER_STAFF_ROLES = REVIEWERS | {"trainer", "groom"}
 HOLD_KINDS = ("recall", "damage", "other")
 MAX_EVENTS = 500
 MAX_LINES = 50
@@ -181,6 +183,7 @@ async def _ensure_indexes(db) -> None:
     await db[USAGE_LEDGER].create_index([("barn_id", 1), ("used_at", -1)], name="usage_recent")
     await db[VENDORS].create_index([("barn_id", 1), ("name_key", 1)], unique=True, name="vendor_name",
                                    partialFilterExpression={"archived_at": None})
+    await db[PURCHASERS].create_index("barn_id", unique=True, name="inventory_purchasers_barn")
     _indexed.add(id(db))
 
 
@@ -351,23 +354,28 @@ async def hold(db, user: Dict[str, Any], item_id: str, body: Dict[str, Any]) -> 
 
 # ---------------- purchasers and vendors (FF-24-R003) ----------------
 
+async def _role_here(db, barn_id: str, user_id: str) -> Optional[str]:
+    """The role this current person holds in this barn (home barn, or an active membership here)."""
+    from core.facility_maintenance import barn_principal
+    person = await barn_principal(db, barn_id, user_id)
+    return (person or {}).get("role")
+
+
 async def purchaser_ids(db, barn_id: str) -> List[str]:
-    """Current owners and managers of this barn (home or active membership) and designated purchasers."""
+    """Current owners and managers of this barn, and designated purchasers who are still staff here."""
     from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
     roles = sorted(REVIEWERS)
     linked = {r["user_id"] for r in await db.account_memberships.find(
         {"membership_status": "active", "account_type": "facility", "role": {"$in": roles},
          "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]}, {"_id": 0, "user_id": 1}).to_list(500) if r.get("user_id")}
-    designated = set((await db[PURCHASERS].find_one({"barn_id": barn_id}, {"_id": 0}) or {}).get("user_ids") or [])
-    rows = await db.users.find({"$or": [{"barn_id": barn_id, "role": {"$in": roles}}, {"id": {"$in": sorted(linked | designated)}}]},
-                               {**PRINCIPAL_STATUS_PROJECTION, "id": 1, "role": 1, "barn_id": 1}).to_list(500)
-    out = []
-    for row in rows:
-        if not principal_is_current(row):
-            continue
-        if row["id"] in designated or row["id"] in linked or (row.get("barn_id") == barn_id and row.get("role") in roles):
-            out.append(row["id"])
-    return out
+    rows = await db.users.find({"$or": [{"barn_id": barn_id, "role": {"$in": roles}}, {"id": {"$in": sorted(linked)}}]},
+                               {**PRINCIPAL_STATUS_PROJECTION, "id": 1}).to_list(500)
+    out = {r["id"] for r in rows if principal_is_current(r) and await _role_here(db, barn_id, r["id"]) in REVIEWERS}
+    designated = (await db[PURCHASERS].find_one({"barn_id": barn_id}, {"_id": 0}) or {}).get("user_ids") or []
+    for uid in designated:  # re-checked every time: a designation ends with the person's staff role here
+        if await _role_here(db, barn_id, uid) in PURCHASER_STAFF_ROLES:
+            out.add(uid)
+    return sorted(out)
 
 
 async def may_purchase(db, user: Dict[str, Any]) -> bool:
@@ -387,17 +395,11 @@ async def set_purchasers(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict
     raw = body.get("user_ids")
     if not isinstance(raw, list) or len(raw) > 20:
         raise HTTPException(422, "user_ids is a list of at most 20 people.")
-    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
-    from core.permissions import STAFF_ROLES
     ids = sorted({_id(v, "user_ids") for v in raw})
-    rows = await db.users.find({"id": {"$in": ids}}, {**PRINCIPAL_STATUS_PROJECTION, "id": 1, "role": 1, "barn_id": 1}).to_list(50)
-    linked = {r["user_id"] for r in await db.account_memberships.find(
-        {"user_id": {"$in": ids}, "membership_status": "active", "account_type": "facility",
-         "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]}, {"_id": 0, "user_id": 1}).to_list(50)}
-    staff = {r["id"] for r in rows if principal_is_current(r) and r.get("role") in STAFF_ROLES | REVIEWERS
-             and (r.get("barn_id") == barn_id or r["id"] in linked)}
-    if set(ids) - staff:
-        raise HTTPException(422, "Designate current staff of this barn.")
+    for uid in ids:  # the role each person holds in this barn, not their home barn's
+        if await _role_here(db, barn_id, uid) not in PURCHASER_STAFF_ROLES:
+            raise HTTPException(422, "Designate current staff of this barn who record operations.")
+    await _ensure_indexes(db)
     current = await db[PURCHASERS].find_one({"barn_id": barn_id}, {"_id": 0}) or {"version": 0}
     if body.get("version") != current.get("version", 0):
         raise _conflict("purchasers_changed", "The purchaser list changed. Review it first.")
@@ -405,7 +407,10 @@ async def set_purchasers(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict
            "updated_by": _actor(user)}
     fence = {"barn_id": barn_id, "version": current["version"]} if current.get("version") else {
         "barn_id": barn_id, "version": {"$exists": False}}
-    result = await db[PURCHASERS].update_one(fence, {"$set": doc}, upsert=not current.get("version"))
+    try:
+        result = await db[PURCHASERS].update_one(fence, {"$set": doc}, upsert=not current.get("version"))
+    except DuplicateKeyError:
+        raise _conflict("purchasers_changed", "The purchaser list changed. Review it first.")
     if getattr(result, "matched_count", 0) == 0 and not getattr(result, "upserted_id", None):
         raise _conflict("purchasers_changed", "The purchaser list changed. Review it first.")
     return doc
@@ -539,6 +544,9 @@ async def act_on_po(db, user: Dict[str, Any], po_id: str, body: Dict[str, Any]) 
                                        f"{action.replace('_', ' ')}{'' if action.endswith('ed') else 'd'}.")
     if action == "mark_received" and any(d["state"] == "open" for d in po.get("discrepancies") or []):
         raise _conflict("discrepancies_open", "Resolve this order's discrepancies before marking it received.")
+    if action == "mark_received" and _unflagged_shortfalls(po):
+        raise _conflict("short_not_recorded", "Some lines are short: record a delivery saying nothing more is coming, "
+                                              "so the shortfall is opened and resolved, before marking it received.")
     entry = {"action": action, "by": _actor(user), "at": _now()}
     if action == "cancel":
         entry["reason"] = _text(body.get("reason"), "reason", 300, required=True)
@@ -574,17 +582,23 @@ async def resolve_discrepancy(db, user: Dict[str, Any], po_id: str, body: Dict[s
     return _po_view(saved)
 
 
-def _new_discrepancies(lines: List[Dict[str, Any]], entries: List[Dict[str, Any]], receipt_id: str,
-                       final: bool, existing: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Damaged and wrong items in this delivery; extra once more than ordered has arrived in good
-    order; short once the receiver says nothing more is coming. Each opens once per line and kind."""
-    opened = {(d["line_id"], d["kind"]) for d in existing if d["kind"] in ("extra", "short")}
-    out = []
+def _discrepancies_after(lines: List[Dict[str, Any]], entries: List[Dict[str, Any]], receipt_id: str, final: bool,
+                         existing: List[Dict[str, Any]], user: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """The order's discrepancies after this delivery, and the ones newly opened.
+    * damaged and wrong items open per delivery;
+    * extra opens for good stock past the order not already flagged as extra;
+    * short opens on a final delivery for the shortfall not already flagged; an open short that a
+      later delivery filled or changed is resolved as superseded, never left stale."""
+    now = _now()
+    out = [dict(d) for d in existing]
+    fresh: List[Dict[str, Any]] = []
     by_line = {line["id"]: line for line in lines}
 
     def add(line, kind, quantity):
-        out.append({"id": "dsc_" + uuid.uuid4().hex[:12], "line_id": line["id"], "label": line["label"], "kind": kind,
-                    "quantity": round(quantity, 6), "ordered": line["quantity"], "receipt": receipt_id, "state": "open"})
+        row = {"id": "dsc_" + uuid.uuid4().hex[:12], "line_id": line["id"], "label": line["label"], "kind": kind,
+               "quantity": round(quantity, 6), "ordered": line["quantity"], "receipt": receipt_id, "state": "open"}
+        out.append(row)
+        fresh.append(row)
     for entry in entries:
         line = by_line[entry["line_id"]]
         if entry["damaged"] > 0:
@@ -592,10 +606,29 @@ def _new_discrepancies(lines: List[Dict[str, Any]], entries: List[Dict[str, Any]
         if entry["wrong"] > 0:
             add(line, "wrong", entry["wrong"])
     for line in lines:
-        if line["received"] > line["quantity"] and (line["id"], "extra") not in opened:
-            add(line, "extra", line["received"] - line["quantity"])
-        if final and line["received"] < line["quantity"] and (line["id"], "short") not in opened:
-            add(line, "short", line["quantity"] - line["received"])
+        flagged_extra = sum(d["quantity"] for d in out if d["line_id"] == line["id"] and d["kind"] == "extra")
+        extra = round(line["received"] - line["quantity"] - flagged_extra, 6)
+        if extra > 0:
+            add(line, "extra", extra)
+        shortfall = round(line["quantity"] - line["received"], 6)
+        for d in out:
+            if d["line_id"] == line["id"] and d["kind"] == "short" and d["state"] == "open" and d["quantity"] != max(shortfall, 0):
+                d.update(state="resolved", resolution="Superseded: a later delivery changed what is short.",
+                         resolved_by={"id": user.get("id"), "name": "Receiving"}, resolved_at=now)
+        current_short = [d for d in out if d["line_id"] == line["id"] and d["kind"] == "short" and d["quantity"] == shortfall]
+        if final and shortfall > 0 and not current_short:
+            add(line, "short", shortfall)
+    return out, fresh
+
+
+def _unflagged_shortfalls(po: Dict[str, Any]) -> List[str]:
+    """Lines still short with no short discrepancy recorded for that shortfall."""
+    out = []
+    for line in po["lines"]:
+        shortfall = round(line["quantity"] - line["received"], 6)
+        if shortfall > 0 and not any(d["line_id"] == line["id"] and d["kind"] == "short" and d["quantity"] == shortfall
+                                     for d in po.get("discrepancies") or []):
+            out.append(line["label"])
     return out
 
 
@@ -617,7 +650,9 @@ async def receive(db, user: Dict[str, Any], po_id: str, body: Dict[str, Any]) ->
         if body.get("version") != po["version"]:
             raise _conflict("order_changed", "This order changed. Review it first.", current=_po_view(po))
         raw = body.get("lines")
-        if not isinstance(raw, list) or not raw or len(raw) > MAX_LINES:
+        final = body.get("final") is True
+        # A final delivery may bring nothing: "nothing more is coming" alone opens the shortfalls.
+        if not isinstance(raw, list) or (not raw and not final) or len(raw) > MAX_LINES:
             raise HTTPException(422, "lines lists what arrived for each order line.")
         by_id = {line["id"]: line for line in po["lines"]}
         entries: List[Dict[str, Any]] = []
@@ -629,20 +664,19 @@ async def receive(db, user: Dict[str, Any], po_id: str, body: Dict[str, Any]) ->
                             "damaged": _positive(row.get("damaged", 0), "damaged", zero=True),
                             "wrong": _positive(row.get("wrong", 0), "wrong", zero=True),
                             "note": _text(row.get("note"), "note", 300), "stock_posted": False})
-        final = body.get("final") is True
         lines = [dict(line) for line in po["lines"]]
         for entry in entries:
             line = next(x for x in lines if x["id"] == entry["line_id"])
             for key in ("received", "damaged", "wrong"):
                 line[key] = round(line.get(key, 0.0) + entry["quantity" if key == "received" else key], 6)
-        fresh = _new_discrepancies(lines, entries, request_id, final, po.get("discrepancies") or [])
+        discrepancies, fresh = _discrepancies_after(lines, entries, request_id, final, po.get("discrepancies") or [], user)
         now = _now()
         receipt = {"request_id": request_id, "by": _actor(user), "at": now, "lines": entries, "final": final,
                    "fingerprint": fingerprint}
         saved = await db[PO_COLLECTION].find_one_and_update(
             {"id": po["id"], "barn_id": barn_id, "version": po["version"]},
-            {"$set": {"lines": lines, "status": "receiving"}, "$inc": {"version": 1},
-             "$push": {"receipts": receipt, "discrepancies": {"$each": fresh},
+            {"$set": {"lines": lines, "status": "receiving", "discrepancies": discrepancies}, "$inc": {"version": 1},
+             "$push": {"receipts": receipt,
                        "history": {"action": "received", "by": _actor(user), "at": now, "final": final}}},
             projection={"_id": 0}, return_document=ReturnDocument.AFTER)
         if saved is None:
@@ -726,7 +760,7 @@ async def items_overview(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
                     "hold": row.get("hold"),
                     "forecast": forecast(by_item.get(row["id"], []), firsts.get(row["id"]), quantity, now),
                     "recent_changes": [{k: e.get(k) for k in ("kind", "delta", "quantity", "quantity_known", "counted_after",
-                                                              "while_held", "at", "by", "ref")}
+                                                              "at", "by", "ref")}
                                        for e in events[-5:]][::-1]})
     return out
 

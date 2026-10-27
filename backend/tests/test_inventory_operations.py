@@ -161,3 +161,50 @@ def test_owners_cannot_read_purchasing_or_stock_records(client, db, on):
         assert client.get(f"{ROOT}/{path}", headers=h("owner_o")).status_code == 403
     caps = client.get("/api/inventory/capabilities", headers=h("mgr_o")).json()
     assert not {"lots_and_expiry", "purchasing", "receiving", "usage", "forecast"} & set(caps["unavailable"])
+
+
+def _ordered_po(client, rid, lines):
+    vendor = client.post(f"{ROOT}/vendors", headers=h("mgr_o"), json={"name": f"Vendor {rid}"}).json()
+    po = client.post(f"{ROOT}/purchase-orders", headers=h("groom_o"), json={"request_id": rid, "vendor_id": vendor["id"], "lines": lines}).json()
+    for n, action in enumerate(("approve", "order")):
+        po = client.post(f"{ROOT}/purchase-orders/{po['id']}/actions", headers=h("mgr_o"), json={"action": action, "version": n + 1}).json()
+    return po
+
+
+def _deliver(client, po, rid, lines, final=False):
+    return client.post(f"{ROOT}/purchase-orders/{po['id']}/receive", headers=h("groom_o"),
+                       json={"request_id": rid, "version": po["version"], "final": final, "lines": lines}).json()
+
+
+def test_extra_and_short_follow_every_delivery_and_a_short_order_cannot_close_unrecorded(client, db, on):
+    po = _ordered_po(client, "po-0010", [{"item_id": "inv_grain", "quantity": 10}])
+    line = po["lines"][0]["id"]
+    po = _deliver(client, po, "rcv-0010", [{"line_id": line, "quantity": 12}])
+    assert [(d["kind"], d["quantity"]) for d in po["discrepancies"]] == [("extra", 2)]
+    po = _deliver(client, po, "rcv-0011", [{"line_id": line, "quantity": 5}])
+    assert [(d["kind"], d["quantity"]) for d in po["discrepancies"]] == [("extra", 2), ("extra", 5)]  # the new 5 too
+    short = _ordered_po(client, "po-0011", [{"item_id": "inv_grain", "quantity": 10}])
+    sline = short["lines"][0]["id"]
+    short = _deliver(client, short, "rcv-0012", [{"line_id": sline, "quantity": 5}])
+    refused = client.post(f"{ROOT}/purchase-orders/{short['id']}/actions", headers=h("mgr_o"),
+                          json={"action": "mark_received", "version": short["version"]})
+    assert refused.json()["detail"]["code"] == "short_not_recorded"  # never closed short without a record
+    short = _deliver(client, short, "rcv-0013", [], final=True)  # nothing more is coming, nothing arrived
+    assert [(d["kind"], d["quantity"], d["state"]) for d in short["discrepancies"]] == [("short", 5, "open")]
+    short = _deliver(client, short, "rcv-0014", [{"line_id": sline, "quantity": 3}], final=True)  # it came after all
+    states = [(d["kind"], d["quantity"], d["state"]) for d in short["discrepancies"]]
+    assert states == [("short", 5, "resolved"), ("short", 2, "open")]  # superseded, not stale
+
+
+def test_a_purchaser_is_staff_in_this_barn_and_a_designation_ends_with_that(client, db, on):
+    # A groom elsewhere who only boards here is not staff here.
+    db.users.insert_one({"id": "visitor_o", "email": "v@example.test", "full_name": "Visitor", "role": "groom", "barn_id": "barn_far",
+                         "email_verified": True, "account_status": "active", "role_status": "active"})
+    db.account_memberships.insert_one({"id": "mv", "user_id": "visitor_o", "barn_id": BARN, "account_type": "facility",
+                                       "membership_status": "active", "role": "horse_owner"})
+    assert client.put(f"{ROOT}/purchasers", headers=h("mgr_o"), json={"user_ids": ["visitor_o"], "version": 0}).status_code == 422
+    assert client.put(f"{ROOT}/purchasers", headers=h("mgr_o"), json={"user_ids": ["groom2_o"], "version": 0}).status_code == 200
+    assert client.get(f"{ROOT}/capabilities", headers=h("groom2_o")).json()["can_purchase"] is True
+    db.users.update_one({"id": "groom2_o"}, {"$set": {"role": "horse_owner"}})
+    assert client.get(f"{ROOT}/capabilities", headers=h("groom2_o")).json()["can_purchase"] is False  # demoted here
+    assert client.get(f"{ROOT}/purchasers", headers=h("owner_o")).status_code == 403
