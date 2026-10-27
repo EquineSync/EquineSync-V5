@@ -137,6 +137,10 @@ async def set_rules(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any]
     if starts not in WEEKDAYS:
         raise HTTPException(422, "workweek_starts is a day of the week.")
     raw = body.get("effective_from")
+    scheduled = [r["effective_from"] for r in rows if r["effective_from"] > today.isoformat()]
+    if raw is None and scheduled:
+        # With a change already scheduled, a change without a date could land on it and undo it.
+        raise HTTPException(422, f"A change is scheduled from {scheduled[0]}: say which date this change applies from.")
     if raw is None:  # the next start of a workweek under the new rules (today if today is one)
         effective = today + timedelta(days=(WEEKDAYS.index(starts) - today.weekday()) % 7)
     else:

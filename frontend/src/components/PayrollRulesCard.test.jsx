@@ -48,3 +48,10 @@ test("shows regular and overtime hours per person per week", async () => {
   expect(screen.getByTestId("payroll-week-g1-2026-10-05")).toHaveTextContent("2475");
   expect(screen.getByTestId("payroll-estimate-label")).toHaveTextContent("Estimate for your payroll provider");
 });
+
+test("saving needs the date the rules apply from", async () => {
+  api.get.mockImplementation(caps());
+  render(<PayrollRulesCard />);
+  fireEvent.click(await screen.findByText("Save pay rules"));
+  expect(api.put).not.toHaveBeenCalled();
+});

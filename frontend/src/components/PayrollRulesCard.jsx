@@ -51,6 +51,7 @@ export default function PayrollRulesCard() {
 
   const save = async () => {
     if (busy) return;
+    if (!form.effective_from) { toast.error("Choose the date these rules apply from (the start of a workweek)."); return; }
     setBusy(true);
     try {
       await api.put("/payroll-rules", { version: rules.version, breaks: form.breaks, rounding_minutes: Number(form.rounding_minutes),
@@ -93,7 +94,7 @@ export default function PayrollRulesCard() {
         </label>
         {caps.can_set && <>
           <label className="text-[12px] text-equine-inkMuted">From (start of a workweek)
-            <input type="date" className="input block" value={form.effective_from} onChange={(e) => {
+            <input type="date" className="input block" required value={form.effective_from} onChange={(e) => {
               // Show the rules in force on that date (a change already scheduled before it, or today's).
               const day = e.target.value;
               const base = [...(rules.scheduled || [])].filter((r) => day && r.effective_from <= day).pop() || rules;

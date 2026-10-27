@@ -201,3 +201,10 @@ def test_recorded_minutes_are_exact_per_week_even_with_rounding(client, db, on):
     assert weeks["2026-10-05"]["recorded_minutes"] == 7.0 and weeks["2026-10-05"]["total_hours"] == 0.0
     assert weeks["2026-10-12"]["recorded_minutes"] == 480.0 and weeks["2026-10-12"]["total_hours"] == 8.0
     assert weeks["2026-10-12"]["entries_needing_review"] == 1  # as the export marks it
+
+
+def test_with_a_change_scheduled_an_undated_change_is_refused(client, db, on):
+    first = next_weekday("monday")
+    assert set_rules(client, effective_from=first.isoformat(), overtime_weekly_hours=40).status_code == 200
+    undated = set_rules(client, version=1, rounding_minutes=15)
+    assert undated.status_code == 422 and first.isoformat() in undated.json()["detail"]
