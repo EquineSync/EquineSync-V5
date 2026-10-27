@@ -149,7 +149,7 @@ async def _program_clients(db, user: Dict[str, Any], barn_id: str) -> List[str]:
     rider_ids = _ids(lesson.get("rider_id") for lesson in lessons)
     # A lesson names a rider record; the rider's account, where one exists, is
     # the client. A rider record's id may itself be the account id.
-    riders = await _bounded(db.riders.find({"id": {"$in": rider_ids}, "deleted_at": {"$exists": False}}, {"_id": 0}))
+    riders = await _bounded(db.riders.find({"id": {"$in": rider_ids}, "deleted_at": LIVE["deleted_at"]}, {"_id": 0}))
     rider_users = [*(r.get("id") for r in riders), *(r.get(field) for r in riders for field in RIDER_USER_FIELDS)]
     # Only people who are also current clients of this barn are reachable.
     return await _facility_clients(db, barn_id, only=_ids([*owners, *rider_users]))
@@ -164,7 +164,8 @@ async def eligible_clients(db, user: Dict[str, Any], barn_id: str, only: Optiona
     else:
         candidates = await _program_clients(db, user, barn_id)
         if only is not None:
-            candidates = [uid for uid in candidates if uid in set(only)]
+            named = set(only)
+            candidates = [uid for uid in candidates if uid in named]
     candidates = [uid for uid in candidates if uid != user.get("id")]
     if only is None and len(candidates) > MAX_CANDIDATES:
         raise _too_large()
