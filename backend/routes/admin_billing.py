@@ -25,7 +25,9 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from core.account_memberships import backfill_account_memberships_from_users
 from core.audit import record as audit_record
+from core.barn_joining import WORKSPACE_BARN, in_private_workspace
 from core.recurring_revenue import (  # P01-F
     CATALOG_CURRENCY, CONTRACT_VERSION, PROVISIONAL_LABEL,
     classify_subscription, compute_recurring_revenue, headline_cents, load_plans_by_tier, load_subscriptions,
@@ -562,15 +564,20 @@ def build_router(*, db, get_current_user):
             barn_id = body.barn_id  # type: ignore[assignment]
 
         new_role = "barn_manager"
-        await db.users.update_one(
-            {"id": user_id},
-            {"$set": {
-                "role": new_role,
-                "barn_id": barn_id,
-                "facility_access_granted_at": _now_iso(),
-                "facility_access_granted_by": user.get("id"),
-            }},
-        )
+        update: Dict[str, Any] = {
+            "role": new_role,
+            "barn_id": barn_id,
+            "facility_access_granted_at": _now_iso(),
+            "facility_access_granted_by": user.get("id"),
+        }
+        # An account still in its private workspace moves into the barn, as
+        # joining one does (FD-2026-10-05-47).
+        if in_private_workspace(target):
+            update.update({"workspace": WORKSPACE_BARN, "previous_workspace_id": target.get("barn_id")})
+        await db.users.update_one({"id": user_id}, {"$set": update})
+        # Refresh the membership mirror now, not at the next restart, so
+        # membership-based checks and cohorts see the person in the new barn.
+        await backfill_account_memberships_from_users(db, users=[{**target, **update}])
 
         # Audit — minimal metadata per 15.E guardrail. NO email/name values.
         await audit_record(
