@@ -57,6 +57,9 @@ class Collection(care_tests.Collection):
     def find(self, query, projection=None, **kwargs):
         return FakeCursor([deepcopy(r) for r in self.rows if matches(r, query)])
 
+    async def count_documents(self, query, **kwargs):
+        return sum(1 for r in self.rows if matches(r, query))
+
 
 class DB(care_tests.DB):
     def __getitem__(self, name):
@@ -94,7 +97,8 @@ def setup(role="barn_manager", *, empty=False):
                       {"id": "h9", "barn_id": "elsewhere", "name": "Other"}]
     if not empty:
         db.tasks.rows = [
-            task("t-over", YESTERDAY, "18", title="Hay row B", assignee_user_id="reader"),
+            task("t-over", YESTERDAY, "18", title="Hay row B", assignee_user_id="reader",
+                 window_end=f"{YESTERDAY}T19:00:00+00:00"),
             task("t-late", TODAY, "23", title="Night check", assignee_user_id="reader"),
             task("t-early", TODAY, "00", title="Breakfast", assignee_user_id="someone-else"),
             task("t-done", TODAY, "01", status="completed"),
@@ -156,11 +160,48 @@ def test_a_manager_sees_the_whole_barn_from_the_records_its_routes_allow(on):
                                                  "handoff:hand1"]
     assert ctx["scope"]["view"] == "whole_barn" and ctx["scope"]["barn_day"] == TODAY
     first = ctx["sources"][0]["values"]
-    assert first["overdue"] is True and first["horses"] == ["June"]
+    assert first["overdue"] is True and first["status"] == "overdue" and first["earlier_day"] is True and first["horses"] == ["June"]
+    assert ctx["omitted"] == 0
     text = json.dumps(ctx)
     for hidden in ("excluded", "private-ids", "Other", "t-done", "t-tomorrow", "t-other", "m2", "s2", "hand-old"):
         assert hidden not in text, hidden
     assert ctx["effect"] == "private_review_only"
+
+
+def test_status_is_the_today_pages_own_derived_status(on):
+    db, _, client = setup()
+    soon = (NOW + timedelta(hours=2)).isoformat()
+    db.tasks.rows = [task("t-window", TODAY, "00", window_start=(NOW - timedelta(minutes=5)).isoformat(), window_end=soon)]
+    values = client.get(ROOT + "/context").json()["sources"][0]["values"]
+    # Scheduled earlier today but its window is still open: due, not overdue.
+    assert values["status"] == "due" and values["overdue"] is False
+
+
+def test_earlier_open_work_cannot_crowd_out_today_and_every_cut_is_counted(on):
+    db, _, client = setup()
+    db.tasks.rows = [task(f"old{i:02d}", YESTERDAY, "05") for i in range(30)] + [task(f"now{i}", TODAY, "12") for i in range(3)]
+    db.care_misses.rows = [{"id": f"m{i:02d}", "barn_id": "barn", "task_title": "Hay", "horse_ids": ["h1"],
+                            "missed_at": f"{YESTERDAY}T21:{i:02d}:00+00:00", "acknowledged_at": None} for i in range(12)]
+    ctx = client.get(ROOT + "/context").json()
+    ids = [s["id"] for s in ctx["sources"]]
+    assert {"task:now0", "task:now1", "task:now2"} <= set(ids)
+    assert sum(i.startswith("task:old") for i in ids) == 10 and sum(i.startswith("miss:") for i in ids) == 10
+    assert ctx["omitted"] == 20 + 2
+
+
+def test_a_busy_barn_is_trimmed_to_fit_and_can_still_be_prepared(on):
+    db, extractor, client = setup()
+    db.tasks.rows = [task(f"busy{i:02d}", TODAY, "12", title="Long title " * 30) for i in range(40)]
+    db.shift_handoff_reports.rows = [{"id": f"h{i}", "barn_id": "barn", "data": {"shift_date": TODAY, "summary": "x" * 1000}} for i in range(8)]
+    ctx = client.get(ROOT + "/context").json()
+    assert ctx["omitted"] > 15  # 15 tasks beyond the slots, plus trailing sources dropped to fit
+    job, view = prepare(client, "day-plan-busy-1")
+    assert len(extractor.calls[0]["text"]) <= 16000 and view["omitted"] == ctx["omitted"]
+
+
+def test_a_malformed_request_with_the_switch_off_is_still_not_found():
+    _, _, client = setup()
+    assert client.post(ROOT + "/prepare", json={"unexpected": True}).status_code == 404
 
 
 def test_a_barn_owner_gets_no_care_lists_its_care_routes_refuse(on):

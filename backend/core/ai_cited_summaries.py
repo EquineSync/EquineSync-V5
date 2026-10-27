@@ -78,14 +78,24 @@ def text(value, limit=1000):
     return value[:limit] if isinstance(value, str) else value if isinstance(value, (int, float, bool)) or value is None else None
 
 
+def _original(result, version):
+    """Exactly what prepare sends to the provider for this context."""
+    return {"schema": SCHEMA, "kind": result["kind"], "source_version": version, "scope": result["scope"],
+            "sources": result["sources"], "omitted": result["omitted"]}
+
+
 async def context(db, user, kind):
-    """The citable sources for this reader now, and a version that changes with them."""
+    """The citable sources for this reader now, and a version that changes with them.
+
+    A spec lists sources most important first. Trailing ones are left out, and
+    counted in ``omitted``, until what would be sent fits the provider limit."""
     spec, actor = await current_summary_actor(db, user, kind)
     built = await spec.sources(db, actor)
-    sources = built["sources"]
-    for row in sources:
-        row["sha256"] = digest(row)
-    result = {"kind": kind, "scope": built.get("scope") or {}, "sources": sources, "omitted": int(built.get("omitted") or 0)}
+    result = {"kind": kind, "scope": built.get("scope") or {}, "sources": list(built["sources"]),
+              "omitted": int(built.get("omitted") or 0)}
+    while result["sources"] and len(json.dumps(_original(result, "0" * 64), sort_keys=True, ensure_ascii=False)) > MAX_TEXT:
+        result["sources"].pop()
+        result["omitted"] += 1
     return {**result, "source_version": digest(result), "label": spec.label, "notice": spec.notice}
 
 
@@ -124,10 +134,8 @@ class Summaries:
             fail("The records changed. Refresh before preparing.")
         if not current["sources"]:
             fail("There is nothing recorded to summarise.", 422)
-        original = {"schema": SCHEMA, "kind": kind, "source_version": current["source_version"],
-                    "scope": current["scope"], "sources": current["sources"], "omitted": current["omitted"]}
-        source_text = json.dumps(original, sort_keys=True, ensure_ascii=False)
-        if len(source_text) > MAX_TEXT:
+        source_text = json.dumps(_original(current, current["source_version"]), sort_keys=True, ensure_ascii=False)
+        if len(source_text) > MAX_TEXT:  # context() already trimmed to fit; a single huge record still cannot be sent
             fail("There is too much to summarise at once. Use the records directly.", 422)
         metadata = {"kind": kind, "source_version": body.source_version, "request_id": body.request_id, "schema": SCHEMA}
         response = await self.create_job(DraftJobCreateIn(
@@ -168,7 +176,7 @@ class Summaries:
         await current_summary_actor(self.db, user, kind)
         from services.ai_draft_extractor import CITED_SUMMARY_BOUNDARY
         return {"job": _private_projection(_job_projection(job)), "request_id": (job.get(CONTEXT_KEY) or {}).get("request_id"),
-                "kind": kind, "label": spec.label, "notice": spec.notice, "original": original,
+                "kind": kind, "label": spec.label, "notice": spec.notice, "original": original, "omitted": original.get("omitted", 0),
                 "source_current": current["source_version"] == original["source_version"],
                 # Only cited points leave the server; uncited model text stays in the private job record.
                 "summary": {"points": points, "dropped_uncited_points": dropped, **CITED_SUMMARY_BOUNDARY},

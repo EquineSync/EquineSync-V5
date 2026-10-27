@@ -1,13 +1,20 @@
 """Cited summaries for the approved AI packages (FF-38-R011). See core/ai_cited_summaries.py."""
 from fastapi import APIRouter, Depends, Request, Response
 
-from core.ai_cited_summaries import PRIVATE, Prepare, Summaries, context, current_summary_actor, fail
+from core.ai_cited_summaries import PRIVATE, Prepare, Summaries, context, current_summary_actor, fail, spec_for
 
 
 def build_router(*, db, get_current_user, create_job, configured):
     async def private(response: Response):
         response.headers.update(PRIVATE)
-    router = APIRouter(prefix="/ai/summaries", tags=["ai-summaries"], dependencies=[Depends(private)])
+
+    async def switched_on(kind: str):
+        # Before any body is read: with the switch off every route is a 404,
+        # never a validation error that shows the route exists.
+        from core import ai_features
+        if not ai_features.enabled(spec_for(kind).feature):
+            fail("This summary is not available.", 404)
+    router = APIRouter(prefix="/ai/summaries", tags=["ai-summaries"], dependencies=[Depends(private), Depends(switched_on)])
     service = Summaries(db, create_job)
 
     @router.get("/{kind}/context")

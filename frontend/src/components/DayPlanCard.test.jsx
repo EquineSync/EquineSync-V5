@@ -7,7 +7,7 @@ import DayPlanCard from "./DayPlanCard";
 
 const context = (extra = {}) => ({ source_version: "a".repeat(64), configured: true, scope: { view: "whole_barn" },
   sources: [{ id: "task:t1", kind: "open_task", label: "Hay row B" }], ...extra });
-const receipt = { job: { status: "draft_ready" }, source_current: true,
+const receipt = { job: { status: "draft_ready" }, source_current: true, omitted: 3,
   summary: { points: [{ text: "Row B hay is still open.", sources: [{ id: "task:t1", label: "Hay row B" }] }], dropped_uncited_points: 1 } };
 
 beforeEach(() => jest.resetAllMocks());
@@ -28,6 +28,7 @@ test("prepares once and shows each point with the records it came from", async (
   expect(points).toHaveTextContent("Row B hay is still open.");
   expect(points).toHaveTextContent("From: Hay row B");
   expect(points).toHaveTextContent("1 point(s) left out");
+  expect(points).toHaveTextContent("3 more record(s) were not summarised");
   const [url, body] = api.post.mock.calls[0];
   expect(url).toBe("/ai/summaries/day-plan/prepare");
   expect(body).toEqual({ request_id: expect.stringMatching(/^dayplan-/), source_version: "a".repeat(64) });
