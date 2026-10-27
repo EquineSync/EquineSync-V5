@@ -470,6 +470,20 @@ def test_cli_reports_a_provider_error_by_type_only(capsys):
     assert "r2.example" not in captured.err + captured.out and "bucket" not in captured.err + captured.out
 
 
+def test_a_malformed_endpoint_is_reported_by_type_only(capsys):
+    env = {f"{side}STORAGE_{k}": v for side in ("", "COPY_") for k, v in
+           {"ENDPOINT_URL": "acct123private.r2.example", "ACCESS_KEY_ID": "id", "SECRET_ACCESS_KEY": "secret-value",
+            "BUCKET": "main-bucket"}.items()}
+    env["COPY_STORAGE_BUCKET"] = "copy-bucket"
+
+    def build(cfg):
+        raise ValueError(f"Invalid endpoint: {cfg['endpoint_url']}")
+
+    assert osc.main(["sync", "--store", "files"], env=env, make_client=build) == 2
+    captured = capsys.readouterr()
+    assert "ValueError" in captured.err and "acct123private" not in captured.err + captured.out
+
+
 def test_a_sync_host_running_behind_still_sees_the_latest_manifest():
     clock, main, copy = _pair()
     _sync(main, copy, clock)

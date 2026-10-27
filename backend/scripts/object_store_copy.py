@@ -350,8 +350,8 @@ def main(argv=None, env: Optional[Mapping[str, str]] = None,
                         help="sync: no alert for up to this many files changed in the last 24 hours")
     args = parser.parse_args(argv)
     main_cfg, copy_cfg = _config(args.store, os.environ if env is None else env)
-    clients = (make_client(main_cfg), main_cfg["bucket"], make_client(copy_cfg), copy_cfg["bucket"])
     try:
+        clients = (make_client(main_cfg), main_cfg["bucket"], make_client(copy_cfg), copy_cfg["bucket"])
         if args.action == "sync":
             stats = sync(*clients, apply=args.apply, allow_changes=args.allow_changes)
         else:
