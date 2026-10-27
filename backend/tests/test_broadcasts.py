@@ -224,6 +224,7 @@ def test_an_interrupted_send_is_finished_by_its_retry(on_mongo, monkeypatch):
             await send(api, first["criteria"], first["review_token"])
         assert (await db.broadcasts.find_one({}))["delivery_state"] == "delivering"
         monkeypatch.setattr(core, "_notify", real)
+        monkeypatch.setattr(core, "RECOVERY_AFTER_SECONDS", 0)
         again = await send(api, first["criteria"], first["review_token"])
         assert again.status_code == 200
         assert await db.broadcast_receipts.count_documents({}) == 5
@@ -276,9 +277,64 @@ def test_finishing_an_interrupted_send_skips_anyone_who_left_meanwhile_and_recor
         with pytest.raises(RuntimeError):
             await send(api, first["criteria"], first["review_token"])
         monkeypatch.setattr(core, "_notify", real)
+        monkeypatch.setattr(core, "RECOVERY_AFTER_SECONDS", 0)
         await db.account_memberships.update_one({"user_id": "owner-2"}, {"$set": {"membership_status": "ended"}})
         assert (await send(api, first["criteria"], first["review_token"])).status_code == 200
         notified = {n["user_id"] for n in await db.notifications.find({"event_type": "broadcast.received"}).to_list(10)}
         assert "owner-2" not in notified and "owner-1" in notified
         assert audits.count("broadcast.sent") == 1
+        row = await db.broadcasts.find_one({})
+        assert row["delivered_count"] == 4 and row["dropped_count"] == 1
+    on_mongo(scenario)
+
+
+def _dying_send(core, monkeypatch):
+    async def dying(db_, uid, **kw):
+        raise RuntimeError("process died after the broadcast row was written")
+    monkeypatch.setattr(core, "_notify", dying)
+
+
+def test_a_duplicate_request_while_delivery_is_still_running_does_not_deliver_or_audit_again(on_mongo, monkeypatch):
+    from core import broadcasts as core
+
+    async def scenario(db, as_):
+        api = as_("mgr")
+        first = (await review(api, {"kind": "facility_clients"})).json()
+        real = core._notify
+        _dying_send(core, monkeypatch)
+        with pytest.raises(RuntimeError):
+            await send(api, first["criteria"], first["review_token"])
+        monkeypatch.setattr(core, "_notify", real)
+        again = (await send(api, first["criteria"], first["review_token"])).json()
+        assert again["delivery_state"] == "delivering"  # too recent to be called interrupted
+        assert await db.notifications.count_documents({"event_type": "broadcast.received"}) == 0
+    on_mongo(scenario)
+
+
+def test_a_recovery_whose_audience_can_no_longer_be_computed_is_abandoned_on_the_record(on_mongo, monkeypatch):
+    from core import broadcasts as core
+
+    async def scenario(db, as_):
+        api = as_("mgr")
+        first = (await review(api, {"kind": "facility_clients"})).json()
+        real = core._notify
+        audits = []
+
+        async def record(**kwargs):
+            audits.append(kwargs)
+        monkeypatch.setattr("core.audit.record", record)
+        _dying_send(core, monkeypatch)
+        with pytest.raises(RuntimeError):
+            await send(api, first["criteria"], first["review_token"])
+        monkeypatch.setattr(core, "_notify", real)
+        monkeypatch.setattr(core, "RECOVERY_AFTER_SECONDS", 0)
+        # The audience can no longer be computed for this sender (here: it grew past its bound;
+        # a role change raises the same way).
+        from core import broadcast_audiences
+        monkeypatch.setattr(broadcast_audiences, "MAX_CANDIDATES", 1)
+        r = await send(as_("mgr"), first["criteria"], first["review_token"])
+        assert r.status_code == 200 and r.json()["delivery_state"] == "abandoned"
+        assert r.json()["dropped_count"] == 5 - r.json()["delivered_count"]
+        assert [a["action"] for a in audits] == ["broadcast.delivery_abandoned"]
+        assert await db.notifications.count_documents({"event_type": "broadcast.received"}) == 0
     on_mongo(scenario)

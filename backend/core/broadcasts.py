@@ -45,6 +45,8 @@ MAX_SUBJECT = 160
 MAX_BODY = 5000
 CHANNEL_STATE = {"in_app": "delivered", "email": "held_pending_proof", "sms": "held_pending_proof"}
 UNAVAILABLE = "This broadcast is unavailable."
+# A delivery younger than this is still running, not interrupted.
+RECOVERY_AFTER_SECONDS = 60
 
 
 def _now() -> str:
@@ -81,7 +83,8 @@ async def _notify(db, user_id: str, *, key: str, event_type: str, title: str, su
 def _sender_view(row: Dict[str, Any]) -> Dict[str, Any]:
     return {key: row.get(key) for key in ("id", "subject", "body", "criteria", "recipient_count", "minor_rule",
                                           "held_by_guardian_restriction", "channels", "handler_user_ids",
-                                          "handler_history", "sender_user_id", "sender_name", "sent_at")}
+                                          "handler_history", "sender_user_id", "sender_name", "sent_at",
+                                          "delivery_state", "delivered_count", "dropped_count")}
 
 
 def _handler_view(row: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
@@ -102,45 +105,73 @@ def _recipient_view(row: Dict[str, Any], receipt: Dict[str, Any]) -> Dict[str, A
 
 # ---- send -------------------------------------------------------------------
 
-async def _deliver(db, row: Dict[str, Any]) -> None:
+async def _deliver(db, row: Dict[str, Any], recipient_ids: List[str]) -> None:
     """Write every receipt and inbox notice (idempotent keys), then mark the
-    broadcast delivered. A send interrupted part way is finished by the same
-    request id's retry, from the recipient list stored on the row."""
+    broadcast delivered with how many it reached. A send interrupted part way
+    is finished by the same request id's retry (see _existing)."""
     bid, barn_id, now = row["id"], row["barn_id"], row["sent_at"]
-    for uid in row.get("recipient_ids") or []:
+    for uid in recipient_ids:
         await db[RECEIPTS].update_one({"_id": _key("bcr", bid, uid)}, {"$setOnInsert": {
             "broadcast_id": bid, "user_id": uid, "barn_id": barn_id, "delivered_at": now, "read_at": None}},
             upsert=True)
         await _notify(db, uid, key=_key("ntf", bid, uid), event_type="broadcast.received", barn_id=barn_id,
                       title=row["subject"], summary=f"{row['sender_name']}: {row['subject']}",
                       link=f"/broadcasts/received/{bid}")
-    await db[BROADCASTS].update_one({"_id": bid}, {"$set": {"delivery_state": "delivered"}})
+    stored = row.get("recipient_ids") or []
+    await db[BROADCASTS].update_one({"_id": bid}, {"$set": {
+        "delivery_state": "delivered", "delivered_count": len(recipient_ids),
+        "dropped_count": len(stored) - len(recipient_ids)}})
 
 
-async def _audit_sent(db, user: Dict[str, Any], row: Dict[str, Any]) -> None:
-    await audit.record(action="broadcast.sent", user=user, resource_type="broadcast", resource_id=row["id"], _db=db,
+async def _audit_sent(db, user: Dict[str, Any], row: Dict[str, Any], *, action: str = "broadcast.sent") -> None:
+    await audit.record(action=action, user=user, resource_type="broadcast", resource_id=row["id"], _db=db,
                        metadata={"recipient_count": row["recipient_count"], "criteria_kind": row["criteria"]["kind"],
+                                 "delivered_count": row.get("delivered_count"), "dropped_count": row.get("dropped_count"),
                                  "minor_rule": row.get("minor_rule"),
                                  "held_by_guardian_restriction": row.get("held_by_guardian_restriction")})
 
 
 async def _existing(db, user: Dict[str, Any], bid: str, fingerprint: str) -> Optional[Dict[str, Any]]:
+    """The broadcast this request id already made, finishing it if its
+    delivery was interrupted. Recovery is claimed (delivering -> recovering)
+    only once the delivery is older than RECOVERY_AFTER_SECONDS, so a
+    concurrent duplicate request never delivers or audits twice."""
     row = await db[BROADCASTS].find_one({"_id": bid})
     if not row:
         return None
     if row.get("fingerprint") != fingerprint:
         raise HTTPException(409, "This request id was already used for a different broadcast.")
-    if row.get("delivery_state") != "delivered":
-        # Finishing an interrupted send: only to stored recipients who are
-        # still in the audience now (a client who left, or a minor now under
-        # a stop-contact request, is not delivered to late).
-        current = await audiences.compute(db, user, row["barn_id"], row["criteria"])
-        still = {r["user_id"] for r in current["recipients"]}
-        await _deliver(db, {**row, "recipient_ids": [u for u in row.get("recipient_ids") or [] if u in still]})
-        row["delivery_state"] = "delivered"
-        await _audit_sent(db, user, row)
+    stale = (datetime.now(timezone.utc) - datetime.fromisoformat(row["sent_at"])).total_seconds() >= RECOVERY_AFTER_SECONDS
+    if row.get("delivery_state") == "delivering" and stale:
+        claimed = await db[BROADCASTS].update_one({"_id": bid, "delivery_state": "delivering"},
+                                                  {"$set": {"delivery_state": "recovering"}})
+        if getattr(claimed, "matched_count", 0) == 1:
+            row = await _recover(db, user, row)
     row.pop("_id", None)
     return _sender_view(row)
+
+
+async def _recover(db, user: Dict[str, Any], row: Dict[str, Any]) -> Dict[str, Any]:
+    """Finish an interrupted send only to stored recipients who are still in
+    the audience now. If the audience cannot be computed any more (the
+    sender's role changed, or it grew past its bounds) the rest of the send
+    is abandoned, on the record, rather than delivered unchecked."""
+    stored = row.get("recipient_ids") or []
+    try:
+        current = await audiences.compute(db, user, row["barn_id"], row["criteria"])
+    except HTTPException:
+        delivered = await db[RECEIPTS].count_documents({"broadcast_id": row["id"]})
+        update = {"delivery_state": "abandoned", "delivered_count": delivered, "dropped_count": len(stored) - delivered}
+        await db[BROADCASTS].update_one({"_id": row["_id"]}, {"$set": update})
+        row = {**row, **update}
+        await _audit_sent(db, user, row, action="broadcast.delivery_abandoned")
+        return row
+    still = {r["user_id"] for r in current["recipients"]}
+    await _deliver(db, row, [u for u in stored if u in still])
+    row = await db[BROADCASTS].find_one({"_id": row["_id"]})
+    await _audit_sent(db, user, row)
+    return row
+
 
 async def send(db, user: Dict[str, Any], barn_id: str, *, subject: Any, body: Any, criteria: Any,
                reviewed_token: str, request_id: str) -> Dict[str, Any]:
@@ -173,8 +204,8 @@ async def send(db, user: Dict[str, Any], barn_id: str, *, subject: Any, body: An
         await db[BROADCASTS].insert_one(dict(row))
     except DuplicateKeyError:
         return await _existing(db, user, bid, fingerprint)
-    await _deliver(db, row)
-    row["delivery_state"] = "delivered"
+    await _deliver(db, row, recipients)
+    row.update({"delivery_state": "delivered", "delivered_count": len(recipients), "dropped_count": 0})
     await _audit_sent(db, user, row)
     row.pop("_id")
     return _sender_view(row)
