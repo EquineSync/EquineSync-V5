@@ -38,6 +38,8 @@ test("renders nothing on the web, with the switch off, or where the device canno
   const off = render(<DictationButton onText={jest.fn()} />);
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/ai/voice-capture"));
   expect(off.container).toBeEmptyDOMElement();
+  // Even with the switch off, a capture left by an earlier page is cancelled.
+  expect(plugin.cancel).toHaveBeenCalledWith({});
   off.unmount();
   api.get.mockResolvedValue({ data: { enabled: true } });
   plugin.availability.mockResolvedValue({ available: false, reason: "ios_version" });
@@ -67,9 +69,11 @@ test("Cancel keeps nothing", async () => {
   const onText = jest.fn();
   render(<DictationButton onText={onText} />);
   fireEvent.click(await screen.findByTestId("dictation-start"));
-  fireEvent.click(await screen.findByTestId("dictation-cancel"));
+  await screen.findByTestId("dictation-active");
+  const captureId = plugin.start.mock.calls[0][0].captureId;
+  fireEvent.click(screen.getByTestId("dictation-cancel"));
   expect(await screen.findByTestId("dictation-message")).toHaveTextContent("nothing was kept");
-  expect(plugin.cancel).toHaveBeenCalled();
+  expect(plugin.cancel).toHaveBeenLastCalledWith({ captureId });
   expect(onText).not.toHaveBeenCalled();
 });
 
@@ -106,11 +110,12 @@ test("cancel or leaving while the phone is still starting never leaves it listen
   const view = render(<DictationButton onText={jest.fn()} />);
   fireEvent.click(await screen.findByTestId("dictation-start"));
   expect(await screen.findByTestId("dictation-stop")).toBeDisabled(); // nothing to stop until it listens
+  const idCancels = () => plugin.cancel.mock.calls.filter(([args]) => args && args.captureId).length;
   fireEvent.click(screen.getByTestId("dictation-cancel"));
-  await waitFor(() => expect(plugin.cancel).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(idCancels()).toBe(1));
   await act(async () => { finishStart({ listening: true }); });
-  // The late start is cancelled again and its listener removed.
-  await waitFor(() => expect(plugin.cancel).toHaveBeenCalledTimes(2));
+  // The late start is cancelled again, by its own id, and its listener removed.
+  await waitFor(() => expect(idCancels()).toBe(2));
   expect(remove).toHaveBeenCalled();
   expect(await screen.findByTestId("dictation-start")).toBeInTheDocument();
   view.unmount();
@@ -121,9 +126,9 @@ test("cancel or leaving while the phone is still starting never leaves it listen
   fireEvent.click(await screen.findByTestId("dictation-start"));
   await screen.findByTestId("dictation-active");
   second.unmount();
-  expect(plugin.cancel).toHaveBeenCalledTimes(1);
+  expect(idCancels()).toBe(1);
   await act(async () => { finishStart({ listening: true }); });
-  expect(plugin.cancel).toHaveBeenCalledTimes(2);
+  expect(idCancels()).toBe(2);
   expect(remove).toHaveBeenCalled();
 });
 

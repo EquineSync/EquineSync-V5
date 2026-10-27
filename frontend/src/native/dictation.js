@@ -20,6 +20,9 @@ export const newCaptureId = () => `dict-${Date.now().toString(36)}-${Math.random
 /** { available, reason?, maxSeconds? } for this person on this device now. */
 export async function dictationOffer() {
   if (nativePlatform() !== "ios") return { available: false, reason: "not_ios" };
+  // A capture left running by an earlier page (a reload) has no one listening to
+  // it: cancel it first, before anything that could fail.
+  await dictation().cancel({}).catch(() => {});
   try {
     await api.get("/ai/voice-capture");
   } catch {
@@ -53,6 +56,7 @@ export async function stopDictation() {
   return { text: String(result?.text || ""), segments: result?.segments || [], interrupted: Boolean(result?.interrupted) };
 }
 
-export async function cancelDictation() {
-  await dictation().cancel();
+/** Cancels this capture only, so a late cancel never stops a newer one. */
+export async function cancelDictation(captureId) {
+  await dictation().cancel(captureId ? { captureId } : {});
 }

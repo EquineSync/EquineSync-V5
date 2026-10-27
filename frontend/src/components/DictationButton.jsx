@@ -26,7 +26,7 @@ export default function DictationButton({ disabled, onText, onActiveChange }) {
       if (current) {
         current.over = true;
         if (current.handle) current.handle.remove();
-        cancelDictation().catch(() => {});
+        cancelDictation(current.id).catch(() => {});
       }
     };
   }, []);
@@ -70,7 +70,7 @@ export default function DictationButton({ disabled, onText, onActiveChange }) {
       if (current.over) {
         // Cancelled or left while the phone was still starting.
         handle.remove();
-        cancelDictation().catch(() => {});
+        cancelDictation(current.id).catch(() => {});
         return;
       }
       current.handle = handle;
@@ -103,7 +103,7 @@ export default function DictationButton({ disabled, onText, onActiveChange }) {
     const current = capture.current;
     if (current) current.over = true;
     setState("cancelling");
-    await cancelDictation().catch(() => {});
+    await cancelDictation(current?.id).catch(() => {});
     done(current);
     setMessage("Dictation cancelled; nothing was kept.");
   };
@@ -126,7 +126,7 @@ export default function DictationButton({ disabled, onText, onActiveChange }) {
           <div className="mt-2 flex gap-2">
             <button type="button" className="btn-primary min-h-[44px]" disabled={busy || state !== "listening"} onClick={stop}
               data-testid="dictation-stop">Stop</button>
-            <button type="button" className="btn-secondary min-h-[44px]" disabled={busy} onClick={cancel}
+            <button type="button" className="btn-secondary min-h-[44px]" disabled={state === "cancelling"} onClick={cancel}
               data-testid="dictation-cancel">Cancel</button>
           </div>
         </div>

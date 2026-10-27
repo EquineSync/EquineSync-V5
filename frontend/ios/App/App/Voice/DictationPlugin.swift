@@ -102,8 +102,11 @@ public class EquineSyncDictationPlugin: CAPPlugin, CAPBridgedPlugin {
             call.resolve(["cancelled": true])
             return
         }
+        // With an id, only that capture is cancelled, so a late cancel never stops a
+        // newer one; without one (the page cleaning up after a reload), any capture is.
+        let captureId = call.getString("captureId")
         Task { @MainActor in
-            if let capture = self.capture as? DictationCapture {
+            if let capture = self.capture as? DictationCapture, captureId == nil || capture.captureId == captureId {
                 await capture.cancel()
             }
             call.resolve(["cancelled": true])
@@ -145,6 +148,8 @@ final class DictationCapture {
     private var segments: [String] = []
     private var volatile = ""
     private var lastResult: [String: Any]?
+    private var finishing: Task<[String: Any], Never>?
+    private var cancelled = false
 
     init(captureId: String, emit: @escaping ([String: Any]) -> Void) {
         self.captureId = captureId
@@ -221,8 +226,8 @@ final class DictationCapture {
             try await analyzer.start(inputSequence: stream)
             try stillStarting()
         } catch {
-            if phase == .starting { phase = .ended }
             await teardown(cancelAnalyzer: true)
+            endNow()
             throw (error as? DictationError) ?? DictationError(reason: "start_failed")
         }
 
@@ -276,7 +281,7 @@ final class DictationCapture {
     }
 
     private func received(text: String, isFinal: Bool) {
-        guard phase == .listening || phase == .stopping else { return }
+        guard !cancelled, phase == .listening || phase == .stopping else { return }
         if isFinal {
             let phrase = text.trimmingCharacters(in: .whitespacesAndNewlines)
             volatile = ""
@@ -310,12 +315,56 @@ final class DictationCapture {
             sessionActive = false
         }
         if cancelAnalyzer {
-            await analyzer?.cancelAndFinishNow()
             resultsTask?.cancel()
+            if let analyzer {
+                // Never awaited: an analyzer that does not answer must not hold anything up.
+                Task { await analyzer.cancelAndFinishNow() }
+            }
         }
+    }
+
+    /// Frees the plugin's slot; runs once.
+    private func endNow() {
+        phase = .ended
+        analyzer = nil
         let ended = onEnded
         onEnded = {}
         ended()
+    }
+
+    /// Starts the one stop of a listening capture. Every later caller awaits the same task.
+    private func beginFinishing(reason: String?) -> Task<[String: Any], Never> {
+        if let finishing { return finishing }
+        phase = .stopping
+        let task = Task { await self.collect(reason: reason) }
+        finishing = task
+        return task
+    }
+
+    private func collect(reason: String?) async -> [String: Any] {
+        await teardown(cancelAnalyzer: false)  // the microphone is off from here on
+        let analyzer = self.analyzer
+        let results = resultsTask
+        // The last words, but never an endless wait: finalising and reading race one deadline.
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            let once = Once(done)
+            Task { @MainActor in
+                try? await analyzer?.finalizeAndFinishThroughEndOfInput()
+                await results?.value
+                once.resume()
+            }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: Self.finalWaitSeconds * 1_000_000_000)
+                once.resume()
+            }
+        }
+        resultsTask?.cancel()
+        let kept = !cancelled
+        let result: [String: Any] = ["captureId": captureId, "text": kept ? heard : "", "segments": kept ? segments : [String](),
+                                     "interrupted": reason != nil, "reason": cancelled ? "cancelled" : (reason ?? "stopped")]
+        lastResult = result
+        endNow()
+        return result
     }
 
     /// Stop by the person (reason nil) or by the app; the words so far go back as a draft.
@@ -323,56 +372,56 @@ final class DictationCapture {
         switch phase {
         case .starting:
             // Stopped before it listened: nothing was heard.
-            phase = .ended
             await teardown(cancelAnalyzer: true)
+            endNow()
             return ["captureId": captureId, "text": "", "segments": [String](), "interrupted": reason != nil, "reason": reason ?? "stopped"]
-        case .stopping, .ended:
+        case .stopping:
+            return await beginFinishing(reason: reason).value
+        case .ended:
             return lastResult ?? ["captureId": captureId, "text": "", "segments": [String](), "interrupted": true, "reason": "already_stopped"]
         case .listening:
-            break
+            return await beginFinishing(reason: reason).value
         }
-        phase = .stopping
-        await teardown(cancelAnalyzer: false)
-        try? await analyzer?.finalizeAndFinishThroughEndOfInput()
-        // The last words, but never an endless wait.
-        if let results = resultsTask {
-            let deadline = Task {
-                try? await Task.sleep(nanoseconds: Self.finalWaitSeconds * 1_000_000_000)
-                results.cancel()
-            }
-            await results.value
-            deadline.cancel()
-        }
-        let result: [String: Any] = ["captureId": captureId, "text": heard, "segments": segments,
-                                     "interrupted": reason != nil, "reason": reason ?? "stopped"]
-        lastResult = result
-        phase = .ended
-        analyzer = nil
-        return result
     }
 
     private func interrupt(reason: String) {
         guard phase == .listening else { return }
+        // The phase changes now, so a second interruption arriving at once does nothing,
+        // and only this one sends the interrupted event.
+        let task = beginFinishing(reason: reason)
         Task { @MainActor in
-            let result = await self.finish(reason: reason)
-            self.emit(result.merging(["type": "interrupted"]) { current, _ in current })
+            let result = await task.value
+            if !self.cancelled { self.emit(result.merging(["type": "interrupted"]) { current, _ in current }) }
         }
     }
 
     func cancel() async {
         switch phase {
-        case .ended: return
+        case .ended:
+            return
         case .stopping:
-            // A stop is already collecting the words; cancelling now discards them.
+            // A stop is collecting the words: it now keeps none and ends promptly.
+            cancelled = true
             segments = []
             volatile = ""
-            lastResult = nil
-            return
+            resultsTask?.cancel()
         case .starting, .listening:
-            phase = .ended
+            cancelled = true
             segments = []
             volatile = ""
             await teardown(cancelAnalyzer: true)
+            endNow()
         }
+    }
+}
+
+/// Resumes a continuation once, whichever of its racers gets there first.
+@MainActor
+private final class Once {
+    private var continuation: CheckedContinuation<Void, Never>?
+    init(_ continuation: CheckedContinuation<Void, Never>) { self.continuation = continuation }
+    func resume() {
+        continuation?.resume()
+        continuation = nil
     }
 }
