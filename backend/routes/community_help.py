@@ -256,6 +256,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         settings_rows = await db[ch.SETTINGS_COLLECTION].find({"barn_id": barn_id, "scope": "trainer"}, {"_id": 0}).to_list(500)
         trainer_names = {r.get("trainer_user_id"): r.get("trainer_name") for r in settings_rows}
         out = []
+        today = await programs.barn_today(db, barn_id)
         for key in await _program_keys(barn_id):
             rules = await programs.rules_for(db, barn_id, key)
             row = {**key, "join_mode": rules["join_mode"], "qualifications": rules["qualifications"],
@@ -266,13 +267,13 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
                    # While the facility-wide program is on, it governs; trainer programs wait.
                    "governs": key["scope"] == "facility" or not facility_on}
             if row["can_operate"]:
-                row["admissions"] = [{**a, "eligible_labels": programs.held_labels(a)} for a in await db[programs.ADMISSIONS].find(
+                row["admissions"] = [{**a, "eligible_labels": programs.held_labels(a, today)} for a in await db[programs.ADMISSIONS].find(
                     {"barn_id": barn_id, **key}, {"_id": 0, "history": 0}).to_list(500)]
             elif ch.is_member_role(user) and await _covers(barn_id, user, key):
                 mine = await programs.admission_for(db, barn_id, key, user["id"])
                 row["my_admission"] = {**{k: (mine or {}).get(k) for k in ("state", "qualifications", "qualification_records",
                                                                             "qualifications_version")},
-                                       "eligible_labels": programs.held_labels(mine)}
+                                       "eligible_labels": programs.held_labels(mine, today)}
             else:
                 continue
             out.append(row)
@@ -342,24 +343,33 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         if action in programs.QUALIFICATION_ACTIONS:
             # FF-22-R007 (founder, 27 Oct): members claim, the program's operator confirms.
             taking_part = state == "approved" or (open_mode and state is None)
+
+            async def in_open_program(member: Dict[str, Any]) -> bool:
+                # With no admission row yet, an open program's member must be covered by it and
+                # opted in, or a row recorded here would admit them later unasked.
+                scope = await ch._program_scope(db, barn_id, member)
+                return bool(scope.get("opted_in")) and await _covers(barn_id, member, key)
             if action in ("claim_qualification", "withdraw_claim"):
                 if target != user["id"] or not ch.is_member_role(user):
                     _deny(user, "program.qualification", "Only the member can do that", request)
-                if not taking_part or not await _covers(barn_id, user, key):
+                if not taking_part or (state is None and not await in_open_program(user)) or (
+                        state is not None and not await _covers(barn_id, user, key)):
                     raise HTTPException(409, "Claim a qualification in a program you take part in.")
             else:
                 if not programs.may_operate(user, key):
                     _deny(user, "program.qualification", "Only the program's operator can do that", request)
-                if not await _barn_member(barn_id, target):
+                member = await _barn_member(barn_id, target)
+                if not member:
                     raise HTTPException(422, "Choose a rider, owner or guardian of this barn.")
-                if not taking_part:
+                if not taking_part or (state is None and not await in_open_program(member)):
                     raise HTTPException(409, "Give qualifications to a member who is taking part.")
             await programs.ensure_admission_index(db)
             doc = await programs.update_qualification(db, user, barn_id, key, rules, target, action, body)
             await audit.record(action=f"community_help.program.{action}", user=user, request=request, barn_id=barn_id,
                                resource_type="community_help_admission", resource_id=doc["id"],
                                metadata={"scope": key["scope"], "member_user_id": target, "label": body.get("label")})
-            return {**{k: v for k, v in doc.items() if k != "history"}, "eligible_labels": programs.held_labels(doc)}
+            return {**{k: v for k, v in doc.items() if k != "history"},
+                    "eligible_labels": programs.held_labels(doc, await programs.barn_today(db, barn_id))}
         if action in ("request", "accept", "withdraw"):
             if target != user["id"] or not ch.is_member_role(user):
                 _deny(user, "program.admission", "Only the member can do that", request)

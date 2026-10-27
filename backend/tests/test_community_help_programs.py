@@ -165,7 +165,9 @@ def test_a_claimed_label_counts_only_once_confirmed(monkeypatch, on):
     assert qual(db, OWNER, OWNER["id"], "confirm_qualification", "Safe around hoses").status_code == 403
     assert qual(db, OWNER, RIDER["id"], "claim_qualification", "Safe around hoses").status_code == 403  # only for yourself
     assert qual(db, OWNER, OWNER["id"], "claim_qualification", "Gate checks").status_code == 422  # not this program's
-    ok = qual(db, MANAGER, OWNER["id"], "confirm_qualification", "Safe around hoses")
+    # A direct record cannot silently take over the waiting claim.
+    assert qual(db, MANAGER, OWNER["id"], "confirm_qualification", "Safe around hoses").json()["detail"]["code"] == "claim_waiting"
+    ok = qual(db, MANAGER, OWNER["id"], "confirm_qualification", "Safe around hoses", from_claim=True, expires_on=None)
     assert ok.status_code == 200, ok.text
     record = ok.json()["qualification_records"][0]
     assert record["confirmed"]["expires_on"] == "2099-01-01" and record["confirmed"]["evidence"] == "Barn safety course, card 4411"
@@ -191,7 +193,9 @@ def test_an_expired_label_never_makes_someone_eligible(monkeypatch, on):
     assert qual(db, MANAGER, OWNER["id"], "confirm_qualification", "Safe around hoses", expires_on="2020-01-01").status_code == 422
     assert qual(db, MANAGER, OWNER["id"], "confirm_qualification", "Safe around hoses", expires_on="2030-06-30").status_code == 200
     assert "task-water" in board_ids(db, OWNER)
-    monkeypatch.setattr(programs, "_today", lambda: date(2030, 7, 1))
+    async def later(db, barn_id):
+        return date(2030, 7, 1)
+    monkeypatch.setattr(programs, "barn_today", later)
     assert "task-water" not in board_ids(db, OWNER)
     row = _client(OWNER, db).get(P).json()["programs"][0]["my_admission"]
     assert row["eligible_labels"] == [] and row["qualification_records"][0]["confirmed"]["expires_on"] == "2030-06-30"
@@ -212,3 +216,50 @@ def test_the_starter_list_can_be_switched_on(monkeypatch, on):
     _opt_in(db, OWNER)
     assert qual(db, MANAGER, OWNER["id"], "confirm_qualification", "Lunging").status_code == 200
     assert "task-water" in board_ids(db, OWNER)
+
+
+def test_an_old_direct_grant_never_outlives_its_record(monkeypatch, on):
+    from datetime import date
+    from core import community_help_programs as programs
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    rules(db, qualifications=["Safe around hoses"], task_requirements={"water_refill": ["Safe around hoses"]})
+    _opt_in(db, OWNER)
+    assert admit(db, MANAGER, OWNER["id"], "qualify", qualifications=["Safe around hoses"]).status_code == 200
+    assert qual(db, MANAGER, OWNER["id"], "confirm_qualification", "Safe around hoses", expires_on="2030-06-30").status_code == 200
+
+    async def later(db, barn_id):
+        return date(2030, 7, 1)
+    monkeypatch.setattr(programs, "barn_today", later)
+    assert "task-water" not in board_ids(db, OWNER)  # the record's expiry wins over the old grant
+    monkeypatch.undo()
+    monkeypatch.setenv("FACILITY_FEATURES", "help_programs")
+    _capture_audit(monkeypatch)
+    removed = qual(db, MANAGER, OWNER["id"], "remove_qualification", "Safe around hoses")
+    assert removed.json()["eligible_labels"] == [] and removed.json()["qualifications"] == []
+
+
+def test_a_retired_label_is_cleared_and_does_not_return(monkeypatch, on):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    rules(db, starter_list=True)
+    _opt_in(db, OWNER)
+    _opt_in(db, RIDER)
+    assert qual(db, MANAGER, OWNER["id"], "confirm_qualification", "Trailer driving").status_code == 200
+    assert qual(db, RIDER, RIDER["id"], "claim_qualification", "Trailer driving").status_code == 200
+    assert rules(db, starter_list=False).json()["labels_retired_from"] == 2
+    assert rules(db, starter_list=True, task_requirements={"water_refill": ["Trailer driving"]}).status_code == 200
+    assert "task-water" not in board_ids(db, OWNER)  # needs confirming again
+
+
+def test_nothing_is_written_for_a_refused_request(monkeypatch, on):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    rules(db, qualifications=["Safe around hoses"])
+    _opt_in(db, OWNER)
+    assert qual(db, OWNER, OWNER["id"], "claim_qualification", "Safe around hoses", expires_on="2020-01-01").status_code == 422
+    assert qual(db, MANAGER, RIDER["id"], "confirm_qualification", "Safe around hoses").status_code == 409  # not opted in
+    assert db["community_help_admissions"].rows == []

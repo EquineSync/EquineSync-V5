@@ -57,7 +57,7 @@ test("an operator confirms a claimed label and switches the starter list on", as
   expect(screen.getByTestId("qualification-Safe around hoses")).toHaveTextContent("Card 4411");
   fireEvent.click(screen.getByText("Confirm"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/community-help/programs/admissions", expect.objectContaining({
-    user_id: "owner-1", action: "confirm_qualification", label: "Safe around hoses", qualifications_version: 2 })));
+    user_id: "owner-1", action: "confirm_qualification", label: "Safe around hoses", qualifications_version: 2, from_claim: true })));
   fireEvent.click(screen.getByTestId("program-starter-facility"));
   fireEvent.click(screen.getByText("Save program rules"));
   await waitFor(() => expect(api.put).toHaveBeenCalledWith("/community-help/programs/rules", expect.objectContaining({ starter_list: true })));

@@ -37,7 +37,7 @@ function QualificationRecords({ records = [], eligible = [], onAct, operator }) 
           {r.pending && r.confirmed && <span className="text-equine-inkMuted">(renewal)</span>}
           {r.declined && !r.pending && <span className="text-equine-inkMuted">· {r.declined.note}</span>}
           {operator && r.pending && <>
-            <button type="button" className="btn-secondary text-[12px]" onClick={() => onAct("confirm_qualification", r.label)}>Confirm</button>
+            <button type="button" className="btn-secondary text-[12px]" onClick={() => onAct("confirm_qualification", r.label, { from_claim: true })}>Confirm</button>
             <button type="button" className="btn-secondary text-[12px]" onClick={() => {
               const note = (window.prompt("Why is this claim declined?") || "").trim();
               if (note) onAct("decline_qualification", r.label, { note });
@@ -68,7 +68,7 @@ function OperatorProgram({ program, members, starterLabels, onChange }) {
   };
   const admit = async (user_id, action, extra = {}) => {
     try { await api.post("/community-help/programs/admissions", { ...key, user_id, action, ...extra }); onChange(); }
-    catch (err) { toast.error(refusal(err, "That could not be done.")); }
+    catch (err) { toast.error(refusal(err, "That could not be done.")); onChange(); }
   };
   const name = (id) => members.find((m) => m.id === id)?.name || "Member";
   return (
@@ -99,7 +99,7 @@ function OperatorProgram({ program, members, starterLabels, onChange }) {
           <div key={a.id} className="flex items-center gap-2 flex-wrap text-[13px]" data-testid={`admission-${a.user_id}`}>
             <span>{name(a.user_id)}</span><StatusPill tone={a.state === "approved" ? "success" : "neutral"}>{a.state}</StatusPill>
             {a.qualifications?.length > 0 && <span className="text-equine-inkMuted">{a.qualifications.join(", ")}</span>}
-            <QualificationRecords records={a.qualification_records} eligible={a.eligible_labels || []} operator
+            <QualificationRecords records={a.qualification_records} eligible={a.eligible_labels || []} operator={a.state === "approved"}
               onAct={(action, label, extra = {}) => admit(a.user_id, action, { label, qualifications_version: a.qualifications_version || 0, ...extra })} />
             {a.state === "requested" && <><button type="button" className="btn-secondary text-[12px]" onClick={() => admit(a.user_id, "approve")}>Approve</button>
               <button type="button" className="btn-secondary text-[12px]" onClick={() => admit(a.user_id, "decline")}>Decline</button></>}
@@ -114,10 +114,6 @@ function OperatorProgram({ program, members, starterLabels, onChange }) {
             {members.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
           </select>
           {program.join_mode === "invitation" && <button type="button" className="btn-secondary" disabled={!invitee} onClick={() => admit(invitee, "invite")}>Invite</button>}
-          {program.qualifications.length > 0 && (
-            <button type="button" className="btn-secondary" disabled={!invitee}
-              onClick={() => admit(invitee, "qualify", { qualifications: program.qualifications })}>Give all qualifications</button>
-          )}
         </div>
       )}
       {members.length > 0 && (program.labels || []).length > 0 && (
@@ -132,7 +128,11 @@ function OperatorProgram({ program, members, starterLabels, onChange }) {
             <input type="date" className="input block" value={record.expires_on} onChange={(e) => setRecord({ ...record, expires_on: e.target.value })} />
           </label>
           <button type="button" className="btn-secondary" disabled={!invitee || !record.label}
-            onClick={() => admit(invitee, "confirm_qualification", { label: record.label, expires_on: record.expires_on || null })}>Record as confirmed</button>
+            onClick={() => {
+              const target = (program.admissions || []).find((a) => a.user_id === invitee);
+              admit(invitee, "confirm_qualification", { label: record.label, qualifications_version: target?.qualifications_version || 0,
+                ...(record.expires_on ? { expires_on: record.expires_on } : {}) });
+            }}>Record as confirmed</button>
         </div>
       )}
     </div>
@@ -148,7 +148,7 @@ function MemberProgram({ program, userId, onChange }) {
     catch (err) { toast.error(refusal(err, "That could not be done.")); onChange(); }
   };
   const labels = program.labels || [];
-  const takingPart = state === "approved" || (program.join_mode === "open" && !["withdrawn", "revoked"].includes(state));
+  const takingPart = state === "approved" || (program.join_mode === "open" && !state);
   if (program.join_mode === "open" && !state && !labels.length) return null;
   const version = { qualifications_version: program.my_admission?.qualifications_version || 0 };
   return (
