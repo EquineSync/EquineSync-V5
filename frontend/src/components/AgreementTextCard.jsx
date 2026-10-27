@@ -105,7 +105,7 @@ export default function AgreementTextCard({ template }) {
                   <button type="button" className="underline" onClick={() => read(version)}
                     aria-label={`Read version ${version.version} of ${template.display_name || "this template"}`}>Read</button>
                   <button type="button" className="underline" disabled={busy} onClick={() => explain(version)}
-                    aria-label={`Explain version ${version.version}: ${LABEL.toLowerCase()}`}
+                    aria-label={`Explain version ${version.version} of ${template.display_name || "this template"}: ${LABEL.toLowerCase()}`}
                     data-testid={`agreement-explain-${version.version}`}>Explain ({LABEL.toLowerCase()})</button>
                 </>
               )}
