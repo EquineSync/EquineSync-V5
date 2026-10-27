@@ -113,10 +113,18 @@ function NotificationsWorkspace() {
   const [readAnnouncement, setReadAnnouncement] = useState("");
   const [markingShown, setMarkingShown] = useState(false);
   const statusRef = useRef(null);
+  const markShownRef = useRef(null);
+  const markingRef = useRef(false);
+  const refocusMarkShown = useRef(false);
+  // After a failed attempt the re-enabled button gets focus back for a retry.
+  useEffect(() => {
+    if (!markingShown && refocusMarkShown.current) { refocusMarkShown.current = false; markShownRef.current?.focus(); }
+  }, [markingShown]);
   // A repeated message is cleared first so the live region announces it again.
   const announce = (text) => { setReadAnnouncement(""); setTimeout(() => setReadAnnouncement(text), 50); };
   const markShown = async () => {
-    if (markingShown || shownUnreadIds.length === 0) return;
+    if (markingRef.current || shownUnreadIds.length === 0) return;
+    markingRef.current = true;
     setMarkingShown(true);
     // The button disappears once nothing shown is unread; keep keyboard focus in the panel.
     statusRef.current?.focus();
@@ -127,7 +135,9 @@ function NotificationsWorkspace() {
     } catch (err) {
       announce("Could not mark these notifications as read.");
       console.warn("[notifications] mark-shown failed", err);
+      refocusMarkShown.current = true;
     } finally {
+      markingRef.current = false;
       setMarkingShown(false);
     }
   };
@@ -183,6 +193,7 @@ function NotificationsWorkspace() {
               {shownUnreadIds.length > 0 && (
                 <button
                   data-testid="notifications-mark-shown"
+                  ref={markShownRef}
                   onClick={markShown}
                   disabled={markingShown}
                   className="text-[11.5px] text-equine-navy hover:underline inline-flex items-center gap-1"

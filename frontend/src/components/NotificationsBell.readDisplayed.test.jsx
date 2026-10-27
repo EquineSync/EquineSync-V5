@@ -84,4 +84,5 @@ test("a failed mark is announced and nothing claims success", async () => {
   await userEvent.click(screen.getByLabelText("Notifications"));
   await userEvent.click(await screen.findByTestId("notifications-mark-shown"));
   await waitFor(() => expect(screen.getByTestId("notifications-read-status")).toHaveTextContent("Could not mark these notifications as read."));
+  await waitFor(() => expect(screen.getByTestId("notifications-mark-shown")).toHaveFocus());
 });
