@@ -266,3 +266,70 @@ def test_attention_and_callback_only_completion_reach_paperwork_review_and_the_o
     assert projected["status"] == "sent" and projected["provider_attention"] is True
     assert projected["delivery_state"] == "autoresponded"
     assert _owner_document_projection(request_row("sent"))["provider_attention"] is False
+
+
+def test_an_odd_status_after_a_terminal_state_raises_no_flag(on_mongo):
+    async def scenario(db, send, audits):
+        before = await stored(db)
+        r = await send(event("timedout", "2026-10-28T10:00:00Z"))
+        assert r.json()["outcome"] == "terminal_conflict" and r.json()["status"] == "completed"
+        assert await stored(db) == before
+    on_mongo(scenario, rows=[request_row("completed")])
+
+
+def test_an_automatic_reply_after_the_recipient_viewed_is_ignored(on_mongo):
+    async def scenario(db, send, audits):
+        before = await stored(db)
+        r = await send(event("delivered", "2026-10-27T10:00:00Z", name="recipient-autoresponded"))
+        assert r.json()["outcome"] == "autoresponded_after_engagement"
+        assert await stored(db) == before
+    on_mongo(scenario, rows=[request_row("viewed")])
+
+
+def test_the_reply_time_is_the_event_time_not_the_envelope_status_time(on_mongo):
+    async def scenario(db, send, audits):
+        payload = event("sent", "2026-10-27T10:00:00Z", name="recipient-autoresponded")
+        payload["generatedDateTime"] = "2026-10-27T10:07:30Z"
+        await send(payload)
+        assert (await stored(db))["delivery_autoresponded_at"] == "2026-10-27T10:07:30Z"
+    on_mongo(scenario, rows=[request_row()])
+
+
+def test_an_applied_status_without_a_time_keeps_the_last_recorded_time(on_mongo):
+    async def scenario(db, send, audits):
+        payload = event("delivered", "2026-10-27T11:00:00Z")
+        del payload["data"]["envelopeSummary"]["statusChangedDateTime"]
+        assert (await send(payload)).json()["outcome"] == "applied"
+        row = await stored(db)
+        assert row["provider_status_changed_at"] == "2026-10-27T10:00:00Z"
+        assert row["provider_status_changed_basis"] == gate.CHANGED_AT_BASIS
+        # So an older event is still recognised as stale.
+        assert (await send(event("completed", "2026-10-27T09:00:00Z"))).json()["outcome"] == "stale"
+    on_mongo(scenario, rows=[request_row()])
+
+
+def test_a_reply_that_lands_between_a_view_decision_and_its_write_forces_a_retry(on_mongo, monkeypatch, mongo_client):
+    async def scenario(db, send, audits):
+        real = gate.decide
+
+        def racing(doc, **kwargs):
+            outcome = real(doc, **kwargs)
+            mongo_client[db.name][DOCUMENT_REQUESTS_COLLECTION].update_one(
+                {"id": "req-1"}, {"$set": {"delivery_state": "autoresponded"}})
+            return outcome
+        monkeypatch.setattr(gate, "decide", racing)
+        assert (await send(event("delivered", "2026-10-27T11:00:00Z"))).status_code == 409
+        monkeypatch.setattr(gate, "decide", real)
+        await send(event("delivered", "2026-10-27T11:00:00Z"))
+        row = await stored(db)
+        assert row["local_status"] == "viewed" and row["delivery_state"] == "recipient_engaged"
+    on_mongo(scenario, rows=[request_row()])
+
+
+def test_paperwork_review_ignores_attention_on_a_request_that_has_ended():
+    from datetime import datetime, timezone
+    from core import paperwork_review
+    template = {"id": "t-1", "document_type": "general_liability_waiver", "version": 1, "created_at": "2026-10-01"}
+    old = request_row("voided", provider_attention=True, template_id="t-1", id="req-old")
+    out = paperwork_review.match([template], [old], {"t-1": 1}, "adult", datetime.now(timezone.utc))
+    assert "request_status_needs_attention" not in out["uncertain"]

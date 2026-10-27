@@ -76,7 +76,7 @@ def match(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], version
         item["uncertain"].append("age_unknown_guardian_requirement_unsettled")
     statuses = [_status(r) for r in requests]
     if any(s not in PENDING | ENDED | {"completed"} for s in statuses) or any(
-            r.get("provider_attention") is True for r in requests):
+            r.get("provider_attention") is True and _status(r) in PENDING for r in requests):
         item["uncertain"].append("request_status_needs_attention")
     completed = [r for r in requests if _status(r) == "completed"]
     on_current = [r for r in completed if r.get("template_id") in current_ids]

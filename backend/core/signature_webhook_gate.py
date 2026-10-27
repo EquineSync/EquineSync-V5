@@ -14,13 +14,17 @@ what an event may change on the local request:
   two events racing cannot both apply; the loser gets 409 and DocuSign
   retries it later against the new state;
 * an unrecognised provider status never overwrites the local status; it only
-  marks the request for provider attention;
+  marks a request that is still open for provider attention (after a terminal
+  state it is ignored, so a late odd event cannot raise a flag that nothing
+  could clear);
 * DocuSign's ``recipient-autoresponded`` event (the recipient's mail server
   answered automatically: a bounce or an out-of-office reply) is recorded on
   its own as ``delivery_state: autoresponded`` and changes no status: a
   possible delivery problem is not a decline and not a lack of response
   (``expired``). A later viewed or completed status marks it
-  ``recipient_engaged``. After a terminal state it is ignored;
+  ``recipient_engaged``. Once the recipient has viewed the envelope, or after
+  a terminal state, it is ignored (an out-of-office reply to an email that
+  was opened is not a delivery problem);
 * "completed" from a callback is recorded with
   ``provider_completion_evidence: "callback_only"``: no certificate or
   document hash has been checked, so it is not full executed evidence;
@@ -56,6 +60,7 @@ REGRESSION = "regression"
 TERMINAL_CONFLICT = "terminal_conflict"
 UNKNOWN_STATUS = "unknown_provider_status"
 DELIVERY_AUTORESPONDED = "delivery_autoresponded"
+AUTORESPONDED_AFTER_ENGAGEMENT = "autoresponded_after_engagement"
 
 
 def _instant(value: Optional[str]) -> Optional[datetime]:
@@ -85,9 +90,11 @@ def decide(doc: Dict[str, Any], *, local_status: str, changed_at: Optional[str],
     ``changed_at`` must be the envelope status-change time (status_changed_at)."""
     current = current_status(doc)
     if (event or "").strip().lower() in AUTORESPONDED_EVENTS:
-        return TERMINAL_CONFLICT if current in TERMINAL else DELIVERY_AUTORESPONDED
+        if current in TERMINAL:
+            return TERMINAL_CONFLICT
+        return AUTORESPONDED_AFTER_ENGAGEMENT if current == "viewed" else DELIVERY_AUTORESPONDED
     if local_status == ATTENTION or local_status not in RANK:
-        return UNKNOWN_STATUS
+        return TERMINAL_CONFLICT if current in TERMINAL else UNKNOWN_STATUS
     recorded = doc.get("provider_status_changed_at") if doc.get("provider_status_changed_basis") == CHANGED_AT_BASIS else None
     incoming_at, recorded_at = _instant(changed_at), _instant(recorded)
     if current == local_status:

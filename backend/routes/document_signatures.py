@@ -634,11 +634,12 @@ def build_router(*, get_current_user, db=None) -> APIRouter:
         update: Dict[str, Any] = {}
         if outcome == webhook_gate.APPLY:
             update = {"provider_status": provider_status, "status": local_status, "local_status": local_status,
-                      "provider_status_changed_at": changed_at,
-                      "provider_status_changed_basis": webhook_gate.CHANGED_AT_BASIS if changed_at else None,
                       "provider_attention": False, "updated_at": now,
                       # The applied event travels with the state change itself.
                       "webhook_last_applied": {"status": local_status, "changed_at": changed_at, "at": now}}
+            if changed_at:  # with no status time the last recorded one stays the staleness bound
+                update.update({"provider_status_changed_at": changed_at,
+                               "provider_status_changed_basis": webhook_gate.CHANGED_AT_BASIS})
             if local_status == "completed":
                 update["provider_completion_evidence"] = "callback_only"
             if local_status in ("viewed", "completed") and doc.get("delivery_state") == "autoresponded":
@@ -647,13 +648,16 @@ def build_router(*, get_current_user, db=None) -> APIRouter:
             update = {"provider_status": provider_status, "provider_attention": True,
                       "provider_attention_at": now, "updated_at": now}
         elif outcome == webhook_gate.DELIVERY_AUTORESPONDED:
+            # When the reply happened is the event's generation time; the
+            # envelope's status time is its last status change, not this event.
             update = {"delivery_state": "autoresponded",
-                      "delivery_autoresponded_at": changed_at or docusign_webhook_status_changed_at(payload) or now,
+                      "delivery_autoresponded_at": str(payload.get("generatedDateTime") or "").strip() or now,
                       "updated_at": now}
         if update:
-            # Compare-and-set on the status this decision was made from.
+            # Compare-and-set on the status and delivery state this decision was made from.
             result = await database[DOCUMENT_REQUESTS_COLLECTION].update_one(
-                {"id": doc["id"], **match_filter, "local_status": doc.get("local_status")}, {"$set": update})
+                {"id": doc["id"], **match_filter, "local_status": doc.get("local_status"),
+                 "delivery_state": doc.get("delivery_state")}, {"$set": update})
             if getattr(result, "matched_count", 0) != 1:
                 raise HTTPException(status_code=409, detail="Document request changed; retry the event")
             doc.update(update)
@@ -717,7 +721,7 @@ def build_router(*, get_current_user, db=None) -> APIRouter:
             if gated:
                 await webhook_gate.quarantine(
                     database, envelope_id=envelope_id, provider_status=docusign_webhook_status(payload),
-                    changed_at=docusign_webhook_status_changed_at(payload), now=_now_iso())
+                    changed_at=webhook_gate.status_changed_at(payload), now=_now_iso())
                 return {"accepted": True, "matched": False, "quarantined": True}
             return {"accepted": True, "matched": False}
 
