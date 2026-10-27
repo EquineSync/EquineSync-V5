@@ -340,3 +340,27 @@ def test_saved_audiences_are_capped_per_sender_and_a_token_for_other_criteria_is
                                                                  "review_token": everyone["review_token"]})
         assert again.status_code == 422
     on_mongo(scenario)
+
+
+def test_a_small_named_audience_still_works_in_a_barn_past_the_whole_barn_bound(on_mongo, monkeypatch):
+    from core import broadcast_audiences as core
+
+    async def scenario(db, as_):
+        monkeypatch.setattr(core, "MAX_CANDIDATES", 1)
+        assert (await review(as_("mgr"), {"kind": "facility_clients"})).status_code == 422
+        # The bound is for whole-barn and whole-program audiences; naming two people is fine.
+        body = (await review(as_("mgr"), {"kind": "named", "user_ids": ["owner-1", "owner-2"]})).json()
+        assert ids(body) == ["owner-1", "owner-2"]
+        # A trainer's small program is not refused because the barn is large.
+        monkeypatch.setattr(core, "MAX_CANDIDATES", 1000)
+        monkeypatch.setattr(core, "SOURCE_CAP", 3)
+        assert ids((await review(as_("trainer-1"), {"kind": "program_clients"})).json()) == ["aunt-1", "owner-1", "teen-1"]
+    on_mongo(scenario)
+
+
+def test_a_lesson_or_horse_stored_with_explicit_null_deletion_fields_is_still_live(on_mongo):
+    async def scenario(db, as_):
+        await db.lessons.update_one({"id": "l-1"}, {"$set": {"deleted_at": None, "archived_at": None}})
+        await db.horses.update_one({"id": "h-1"}, {"$set": {"deleted_at": None}})
+        assert ids((await review(as_("trainer-1"), {"kind": "program_clients"})).json()) == ["aunt-1", "owner-1", "teen-1"]
+    on_mongo(scenario)

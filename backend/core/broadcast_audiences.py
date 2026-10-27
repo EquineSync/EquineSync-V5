@@ -44,7 +44,7 @@ import hashlib
 import json
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, List
+from typing import Any, Dict, Iterable, List, Optional
 
 from fastapi import HTTPException
 
@@ -73,7 +73,8 @@ MAX_SAVED = 100
 # The fields that link a rider record to an account (as minor_communication reads them).
 RIDER_USER_FIELDS = ("user_id", "rider_user_id", "minor_user_id", "student_user_id")
 SOURCE_CAP = 5000
-LIVE = {"deleted_at": {"$exists": False}, "archived_at": {"$exists": False}}
+# Missing, null or empty: the same "not deleted" form message_recipients uses.
+LIVE = {"deleted_at": {"$in": [None, ""]}, "archived_at": {"$in": [None, ""]}}
 UNAVAILABLE = "This audience is unavailable."
 
 
@@ -124,11 +125,13 @@ async def require_sender(db, user: Dict[str, Any]) -> str:
     return barn_id
 
 
-async def _facility_clients(db, barn_id: str) -> List[str]:
-    rows = await _bounded(db.account_memberships.find({
-        "account_type": "facility", "$or": [{"barn_id": barn_id}, {"account_id": barn_id}],
-        "membership_status": "active", "role": {"$in": sorted(CLIENT_ROLES)},
-    }, {"_id": 0, "user_id": 1, "role_status": 1}))
+async def _facility_clients(db, barn_id: str, only: Optional[List[str]] = None) -> List[str]:
+    """Current clients of the barn; with ``only``, just which of those ids are."""
+    query = {"account_type": "facility", "$or": [{"barn_id": barn_id}, {"account_id": barn_id}],
+             "membership_status": "active", "role": {"$in": sorted(CLIENT_ROLES)}}
+    if only is not None:
+        query["user_id"] = {"$in": list(only)}
+    rows = await _bounded(db.account_memberships.find(query, {"_id": 0, "user_id": 1, "role_status": 1}))
     return _ids(r.get("user_id") for r in rows if str(r.get("role_status") or "active").lower() == "active")
 
 
@@ -149,18 +152,21 @@ async def _program_clients(db, user: Dict[str, Any], barn_id: str) -> List[str]:
     riders = await _bounded(db.riders.find({"id": {"$in": rider_ids}, "deleted_at": {"$exists": False}}, {"_id": 0}))
     rider_users = [*(r.get("id") for r in riders), *(r.get(field) for r in riders for field in RIDER_USER_FIELDS)]
     # Only people who are also current clients of this barn are reachable.
-    clients = set(await _facility_clients(db, barn_id))
-    return _ids(uid for uid in [*owners, *rider_users] if uid in clients)
+    return await _facility_clients(db, barn_id, only=_ids([*owners, *rider_users]))
 
 
-async def eligible_clients(db, user: Dict[str, Any], barn_id: str) -> List[str]:
-    """Every client this sender may currently address, recomputed now."""
+async def eligible_clients(db, user: Dict[str, Any], barn_id: str, only: Optional[List[str]] = None) -> List[str]:
+    """The clients this sender may currently address, recomputed now; with
+    ``only`` (a named audience), just which of those ids are. The size bound
+    applies to whole-barn and whole-program audiences only."""
     if sender_scope(user) == "facility":
-        candidates = await _facility_clients(db, barn_id)
+        candidates = await _facility_clients(db, barn_id, only=only)
     else:
         candidates = await _program_clients(db, user, barn_id)
+        if only is not None:
+            candidates = [uid for uid in candidates if uid in set(only)]
     candidates = [uid for uid in candidates if uid != user.get("id")]
-    if len(candidates) > MAX_CANDIDATES:
+    if only is None and len(candidates) > MAX_CANDIDATES:
         raise _too_large()
     if not candidates:
         return []
@@ -202,7 +208,8 @@ async def compute(db, user: Dict[str, Any], barn_id: str, criteria: Any) -> Dict
         raise HTTPException(403, "Only barn management can address every client of the barn.")
     if criteria["kind"] == KIND_PROGRAM_CLIENTS and sender_scope(user) != "program":
         raise HTTPException(422, "Barn management addresses every client of the barn (facility_clients).")
-    eligible = await eligible_clients(db, user, barn_id)
+    named = criteria["user_ids"] if criteria["kind"] == KIND_NAMED else None
+    eligible = await eligible_clients(db, user, barn_id, only=named)
     if criteria["kind"] == KIND_NAMED:
         allowed = set(eligible)
         chosen = [uid for uid in criteria["user_ids"] if uid in allowed]
