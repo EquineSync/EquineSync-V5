@@ -133,6 +133,7 @@ import AdminMonitoringProof from "./pages/admin/AdminMonitoringProof";
 import BarnAccess from "./pages/BarnAccess";
 import HorseMoves from "./pages/HorseMoves";
 import { HorseStaysList, HorseStayDetail } from "./pages/HorseStays";
+import InboxGmail, { InboxGmailCallback } from "./pages/InboxGmail";
 import { TrainingEventsList, TrainingEventDetail } from "./pages/TrainingEvents";
 import { MaintenanceHome, MaintenanceIssueDetail, MAINTENANCE_ROLES } from "./pages/Maintenance";
 import AddPeople from "./pages/AddPeople";
@@ -462,6 +463,8 @@ function App() {
               <Route path="/account/private-drafts" element={permit(<PrivateDrafts />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings" element={permit(<Settings />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings/import" element={permit(<BulkImport />, BN17D_DIRECT_ROUTE_ROLES.inventoryWorkflow)} />
+              <Route path="/settings/inbox/gmail" element={permit(<InboxGmail />, BN17D_DIRECT_ROUTE_ROLES.aiDraftWorkflow)} />
+              <Route path="/settings/inbox/gmail/callback" element={permit(<InboxGmailCallback />, BN17D_DIRECT_ROUTE_ROLES.aiDraftWorkflow)} />
               <Route path="/support" element={<Support />} />
               <Route path="/barn-access" element={<BarnAccess />} />
               <Route path="/horse-moves" element={permit(<HorseMoves />, ["admin", "barn_owner", "barn_manager", "trainer", "horse_owner"])} />
