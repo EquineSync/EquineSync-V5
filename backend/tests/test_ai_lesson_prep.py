@@ -244,3 +244,45 @@ def test_the_substitute_horse_is_the_one_summarised_and_cancelled_lessons_are_no
     assert ctx["scope"]["horse"] == "Comet"
     assert "stall_rest:sr1" not in ids and "training:t1" not in ids  # June's records, not Comet's
     assert "horse_lesson:h2-old" in ids and "past_lesson:c-old" not in ids and "horse_lesson:c-old" not in ids
+
+
+def test_no_minors_name_anywhere_in_the_barn_reaches_the_provider(on):
+    db, _, client = setup(rider_age=34)  # this lesson's rider is an adult and is named
+    db.riders.rows += [{"id": "r-mia", "barn_id": "barn", "full_name": "Mia Søren", "age": 11},
+                       {"id": "r-luk", "barn_id": "barn", "full_name": "Łukasz Nowak", "age": 9}]
+    db.training.rows[0]["notes"] = "Mia struggled with the grid; Soren cheered; Lukasz watched."
+    db.stall_rest_orders.rows[0]["reason"] = "Kicked by Mia's pony"
+    db.care_misses.rows[0]["task_title"] = "Lukasz's evening hay"
+    text = json.dumps(client.get(ROOT + "/context?subject=l1").json())
+    for leaked in ("Mia", "Søren", "Soren", "Łukasz", "Lukasz", "Nowak"):
+        assert leaked not in text, leaked
+    assert "Sam Rivera" in text  # an adult rider is still named
+
+
+def test_training_follows_the_ridden_horse_and_skips_cancelled_sessions(on):
+    db, _, client = setup()
+    db.horses.rows.append({"id": "h2", "barn_id": "barn", "name": "Comet"})
+    db.lessons.rows[0]["substitute_horse_id"] = "h2"
+    db.training.rows += [
+        {"id": "t-sub", "barn_id": "barn", "horse_id": "h1", "substitute_horse_id": "h2", "trainer_id": "trainer-a", "date": "2026-10-29"},
+        {"id": "t-cancel", "barn_id": "barn", "horse_id": "h2", "trainer_id": "trainer-a", "date": "2026-10-28", "cancelled": True},
+    ]
+    ids = [s["id"] for s in client.get(ROOT + "/context?subject=l1").json()["sources"]]
+    assert "training:t-sub" in ids and "training:t-cancel" not in ids and "training:t1" not in ids
+
+
+def test_free_text_in_date_and_name_fields_is_withheld_too(on):
+    db, _, client = setup(rider_age=34)
+    db.riders.rows.append({"id": "r-mia", "barn_id": "barn", "full_name": "Mia Lowe", "age": 11})
+    db.stall_rest_orders.rows[0]["review_date"] = "after Mia's lesson"
+    db.horses.rows[0]["barn_name"] = "Mia's June"
+    text = json.dumps(client.get(ROOT + "/context?subject=l1").json())
+    assert "Mia" not in text
+
+
+def test_too_many_riders_to_check_fails_closed(on, monkeypatch):
+    from core import ai_lesson_prep
+    db, _, client = setup()
+    monkeypatch.setattr(ai_lesson_prep, "MAX_RIDERS", 1)
+    db.riders.rows.append({"id": "r-x", "barn_id": "barn", "full_name": "Extra Rider", "age": 30})
+    assert client.get(ROOT + "/context?subject=l1").status_code == 422

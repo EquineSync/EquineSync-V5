@@ -25,6 +25,7 @@ from core.barn_scope import role_of
 FEATURE = ASSISTANT_LESSON_PREP
 ROLES = frozenset({"trainer"})
 HISTORY = 5
+MAX_RIDERS = 5000
 THE_RIDER = "the rider"
 
 
@@ -36,9 +37,14 @@ async def actor(db, user):
     return reader
 
 
+# Letters that do not decompose into a base letter plus an accent.
+_FOLD = str.maketrans({"ł": "l", "Ł": "L", "ø": "o", "Ø": "O", "đ": "d", "Đ": "D", "ß": "ss", "æ": "ae", "Æ": "AE",
+                       "œ": "oe", "Œ": "OE", "þ": "th", "Þ": "Th", "ı": "i"})
+
+
 def _plain(value: str) -> str:
-    """Accents removed, so "José" in a note matches a stored "Jose" and the reverse."""
-    return "".join(c for c in unicodedata.normalize("NFKD", value) if not unicodedata.combining(c))
+    """Accents removed, so "José" or "Søren" in a note matches a stored "Jose" or "Soren" and the reverse."""
+    return "".join(c for c in unicodedata.normalize("NFKD", value.translate(_FOLD)) if not unicodedata.combining(c))
 
 
 def _redactor(riders):
@@ -66,15 +72,21 @@ def _redactor(riders):
     return clean
 
 
-async def _non_adults(db, reader, rider_ids):
+async def _barn_minor_names(db, reader):
+    """Every rider in the barn not known to be an adult. Their names are withheld
+    from everything sent, wherever they appear (founder B21, applied barn-wide so a
+    name in any note, reason or title cannot slip through)."""
     from core.tenancy import barn_filter
     from core.training_event_guardians import adult_rider_ids
-    wanted = sorted({r for r in rider_ids if isinstance(r, str) and r})
-    if not wanted:
-        return []
-    adults = await adult_rider_ids(db, reader, wanted)
-    rows = await db.riders.find(barn_filter(reader, {"id": {"$in": wanted}}), {"_id": 0}).to_list(len(wanted))
-    return [row for row in rows if row["id"] not in adults]
+    everyone = barn_filter(reader, {})
+    if await db.riders.count_documents(everyone) > MAX_RIDERS:
+        # Never a partial list: a name the check could not cover must not be sent.
+        fail("This barn has too many riders to check names safely. Use the lesson records directly.", 422)
+    riders = await db.riders.find(everyone, {"_id": 0, "id": 1, "full_name": 1, "preferred_name": 1, "name": 1,
+                                             "barn_id": 1, "student_profile_id": 1, "minor_status": 1,
+                                             "age": 1, "birthdate": 1}).to_list(MAX_RIDERS)
+    adults = await adult_rider_ids(db, reader, [r["id"] for r in riders if r.get("id")])
+    return [r for r in riders if r.get("id") not in adults]
 
 
 NOT_CANCELLED = {"cancelled": {"$ne": True}, "status": {"$ne": "cancelled"}}
@@ -101,9 +113,8 @@ async def sources(db, reader, lesson_id):
     rider_id = lesson.get("substitute_rider_id") or lesson.get("rider_id")
     rider = await db.riders.find_one(barn_filter(reader, {"id": rider_id}), {"_id": 0}) if rider_id else None
     minor = bool(rider_id) and rider_id not in await adult_rider_ids(db, reader, [rider_id])
-    # Every rider named on this lesson who is not known to be an adult: the
-    # rider riding now and, after a substitution, the one replaced.
-    clean = _redactor(await _non_adults(db, reader, [lesson.get("rider_id"), lesson.get("substitute_rider_id")]))
+    # Every free-text value and label below goes through this.
+    clean = _redactor(await _barn_minor_names(db, reader))
     rider_label = THE_RIDER if minor or not rider else (rider.get("full_name") or THE_RIDER)
     # The horse actually being ridden, after any substitution (as the lesson routes read it).
     horse_id = lesson.get("substitute_horse_id") or lesson.get("horse_id")
@@ -115,16 +126,16 @@ async def sources(db, reader, lesson_id):
              "values": {"start_time": lesson.get("start_time"), "duration_min": lesson.get("duration_min"),
                         "focus": clean(lesson.get("focus"), 300), "notes": clean(lesson.get("notes"), 1000),
                         "rider": rider_label, "horse": horse_name, "safety_stop": bool(lesson.get("safety_stop")),
-                        "suitability_status": text(lesson.get("suitability_status"), 100)},
+                        "suitability_status": clean(lesson.get("suitability_status"), 100)},
              "as_of": lesson.get("updated_at") or lesson.get("created_at")}]
     omitted = 0
 
     if horse:
         order = await db.stall_rest_orders.find_one(barn_filter(reader, {"horse_id": horse["id"], "ended_at": None}), {"_id": 0})
         if order:
-            rows.append({"id": "stall_rest:" + order["id"], "kind": "stall_rest", "label": text(f"Stall rest: {horse_name}", 120),
-                         "values": {"reason": text(order.get("reason"), 300), "review_date": order.get("review_date"),
-                                    "turnout": text((order.get("restrictions") or {}).get("turnout"), 100),
+            rows.append({"id": "stall_rest:" + order["id"], "kind": "stall_rest", "label": clean(f"Stall rest: {horse_name}", 120),
+                         "values": {"reason": clean(order.get("reason"), 300), "review_date": order.get("review_date"),
+                                    "turnout": clean((order.get("restrictions") or {}).get("turnout"), 100),
                                     "started_at": order.get("started_at")},
                          "as_of": order.get("created_at")})
         miss_q = barn_filter(reader, {"horse_ids": horse["id"], "acknowledged_at": None})
@@ -132,8 +143,8 @@ async def sources(db, reader, lesson_id):
         omitted += await _left_out(db.care_misses, miss_q, misses)
         for miss in misses:
             rows.append({"id": "miss:" + miss["id"], "kind": "missed_care",
-                         "label": text(f"Missed: {miss.get('task_title') or miss.get('category') or 'care'}", 120),
-                         "values": {"category": text(miss.get("category"), 100), "scheduled_at": miss.get("scheduled_at"),
+                         "label": clean(f"Missed: {miss.get('task_title') or miss.get('category') or 'care'}", 120),
+                         "values": {"category": clean(miss.get("category"), 100), "scheduled_at": miss.get("scheduled_at"),
                                     "missed_at": miss.get("missed_at")},
                          "as_of": miss.get("missed_at")})
 
@@ -149,42 +160,54 @@ async def sources(db, reader, lesson_id):
         omitted += await _left_out(db.lessons, earlier_q, earlier)
         for row in earlier:
             rows.append({"id": "past_lesson:" + row["id"], "kind": "earlier_lesson_with_rider",
-                         "label": text(f"Earlier lesson {str(row.get('start_time') or '')[:10]}", 120),
+                         "label": clean(f"Earlier lesson {str(row.get('start_time') or '')[:10]}", 120),
                          "values": {"start_time": row.get("start_time"), "focus": clean(row.get("focus"), 300),
                                     "notes": clean(row.get("notes"), 800), "completed": bool(row.get("completed"))},
                          "as_of": row.get("updated_at") or row.get("created_at")})
 
     if horse:
         # This trainer's own and covered sessions only, as GET /training gives a trainer.
-        training_q = barn_filter(reader, {"$and": [{"horse_id": horse["id"]}, taught]})
+        training_q = barn_filter(reader, {"$and": [{"$or": [{"horse_id": horse["id"]}, {"substitute_horse_id": horse["id"]}]},
+                                                    taught, NOT_CANCELLED]})
         training = await db.training.find(training_q, {"_id": 0}).sort([("date", -1), ("id", 1)]).limit(HISTORY).to_list(HISTORY)
         omitted += await _left_out(db.training, training_q, training)
         for row in training:
             rows.append({"id": "training:" + row["id"], "kind": "horse_training",
-                         "label": text(f"Training {str(row.get('date') or '')[:10]}", 120),
-                         "values": {"date": row.get("date"), "discipline": text(row.get("discipline"), 100),
+                         "label": clean(f"Training {str(row.get('date') or '')[:10]}", 120),
+                         "values": {"date": row.get("date"), "discipline": clean(row.get("discipline"), 100),
                                     "exercises": clean(row.get("exercises"), 500), "notes": clean(row.get("notes"), 800),
                                     "homework": clean(row.get("homework"), 300), "safety_stop": bool(row.get("safety_stop")),
-                                    "suitability_status": text(row.get("suitability_status"), 100)},
+                                    "suitability_status": clean(row.get("suitability_status"), 100)},
                          "as_of": row.get("created_at")})
         horse_q = barn_filter(reader, {"$and": [
             {"$or": [{"horse_id": horse["id"]}, {"substitute_horse_id": horse["id"]}]},
             {"id": {"$ne": lesson["id"]}}, {"start_time": {"$lt": start}}, NOT_CANCELLED]})
         horse_lessons = await db.lessons.find(horse_q, {"_id": 0}).sort([("start_time", -1), ("id", 1)]).limit(HISTORY).to_list(HISTORY)
         omitted += await _left_out(db.lessons, horse_q, horse_lessons)
-        # Other riders' focus text is cleaned of every non-adult rider's name on those lessons too.
-        others = [r for row in horse_lessons for r in (row.get("rider_id"), row.get("substitute_rider_id"))]
-        clean_other = _redactor(await _non_adults(db, reader, [lesson.get("rider_id"), lesson.get("substitute_rider_id"), *others]))
         for row in horse_lessons:
             # Other riders' lessons: when and what was worked on, never who or their notes.
             rows.append({"id": "horse_lesson:" + row["id"], "kind": "horse_lesson",
-                         "label": text(f"{horse_name}'s lesson {str(row.get('start_time') or '')[:10]}", 120),
-                         "values": {"start_time": row.get("start_time"), "focus": clean_other(row.get("focus"), 300)},
+                         "label": clean(f"{horse_name}'s lesson {str(row.get('start_time') or '')[:10]}", 120),
+                         "values": {"start_time": row.get("start_time"), "focus": clean(row.get("focus"), 300)},
                          "as_of": row.get("updated_at") or row.get("created_at")})
 
     scope = {"lesson_id": lesson["id"], "start_time": lesson.get("start_time"), "horse": horse_name, "rider": rider_label,
              "rider_name_withheld": minor}
-    return {"scope": scope, "sources": rows, "omitted": omitted}
+    # Last pass over everything sent: dates, times and names are stored as free
+    # text, so every string except record ids and kinds goes through clean.
+    return {"scope": _scrub(scope, clean), "sources": [_scrub(row, clean) for row in rows], "omitted": omitted}
+
+
+def _scrub(value, clean, key=None):
+    if key in ("id", "kind", "lesson_id"):
+        return value
+    if isinstance(value, dict):
+        return {k: _scrub(v, clean, k) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_scrub(v, clean) for v in value]
+    if isinstance(value, str):
+        return clean(value, max(len(value), 1))
+    return value
 
 
 SPEC = Spec(
@@ -193,5 +216,6 @@ SPEC = Spec(
     prompt=("Write a short private prep note, 3 to 6 points, for the trainer before this lesson, from the separately "
             "identified records: the lesson, any stall rest or missed care, the rider's goals, earlier lessons with the "
             "rider, and the horse's recent training and lessons. Never judge the horse fit or unfit to work, and say "
-            "nothing about health beyond quoting a record. Call the rider 'the rider' unless a record names them."),
+            "nothing about health beyond quoting a record. Call the rider 'the rider' unless a record names them. Names of "
+            "young riders are replaced with 'the rider' in the records, sometimes in place of an ordinary word; read around it."),
 )
