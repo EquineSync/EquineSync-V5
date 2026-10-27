@@ -75,7 +75,7 @@ def db(isolated_app_database, monkeypatch):
     d.practice_items.insert_one({"id": "pi1", "barn_id": BARN, "rider_id": "r_adult", "create_request_id": "rq1", "status": "active",
                                  "text": "Two-point, 3 x 2 min", "text_version": 2,
                                  "versions": [{"text_version": 1, "text": "Two-point, 3 x 1 min", "replaced_at": "2026-10-05"}]})
-    d.practice_reports.insert_one({"id": "pr1", "barn_id": BARN, "rider_id": "r_adult", "item_id": "pi1", "item_version": 1,
+    d.practice_reports.insert_one({"id": "pr1", "barn_id": BARN, "rider_id": "r_adult", "item_id": "pi1", "item_version": 1, "item_text_at_report": "Two-point, 3 x 1 min",
                                    "practiced_on": "2026-10-04", "note": "Did it", "reported_at": "2026-10-04T10:00:00+00:00"})
     return d
 
@@ -143,6 +143,8 @@ def test_results_join_only_while_the_results_switch_is_on(client, db, monkeypatc
     monkeypatch.setenv("TRAINING_FEATURES", "practice")
     view = ok(hist(client))
     assert not any(p["kind"] == "event_result" for p in view["pieces"]) and view["gaps"] == ["Event results are not switched on here."]
+    monkeypatch.setenv("TRAINING_FEATURES", "practice,results")  # results without events: off, as on the results routes
+    assert not any(p["kind"] == "event_result" for p in ok(hist(client))["pieces"])
     monkeypatch.setenv("TRAINING_FEATURES", "events,results")
     assert hist(client).status_code == 404
 
@@ -177,3 +179,62 @@ def test_another_riders_results_never_appear(client, db):
     other = result("res_other", "ev_jump", faults=8)
     db.training_event_results.insert_one({**other, "rider_id": "r_minor", "entry_id": "e_other"})
     assert "event_result:res_other" not in str(ok(hist(client)))
+
+
+
+def test_a_trainer_sees_only_ratings_from_lessons_they_taught(client, db):
+    db.lessons.insert_one({"id": "l_t2", "barn_id": BARN, "rider_id": "r_adult", "trainer_id": "trainer_2", "start_time": "2026-10-06T15:00:00+00:00",
+                           "completed": True, "rating": 5})
+    mine = {p["key"]: p for p in ok(hist(client))["pieces"]}
+    assert mine["lesson:l_done"]["values"] == {"trainer_rating": 4} and mine["lesson:l_t2"]["values"] == {}
+    managed = {p["key"]: p for p in ok(hist(client, user="manager_rh"))["pieces"]}
+    assert managed["lesson:l_t2"]["values"] == {"trainer_rating": 5}
+
+
+def test_pieces_of_different_kinds_never_share_a_group(client, db):
+    db.training_events.insert_one({"id": "ev_none", "barn_id": BARN, "status": "closed", "title": "Clinic", "start_date": "2026-09-25"})
+    db.training_event_results.insert_one(result("res_none", "ev_none", score=7.0))
+    view = ok(compare(client, ["lesson:l_done", "practice_report:pr1", "event_result:res_none"]))
+    assert [(g["discipline"], g["kind"]) for g in view["groups"]] == [
+        ("Not recorded", "event_result"), ("Not recorded", "lesson_completed_by_trainer"), ("Not recorded", "self_report")]
+    lesson = next(g for g in view["groups"] if g["kind"] == "lesson_completed_by_trainer")
+    assert lesson["fields"] == ["trainer_rating"] and lesson["pieces"][0]["unknown"] == []
+
+
+def test_a_value_the_outcome_rules_out_is_not_applicable_not_unknown(client, db):
+    db.training_event_results.insert_one(result("res_dns", "ev_dressage", outcome="did_not_start"))
+    [group] = ok(compare(client, ["event_result:res_d1", "event_result:res_dns"]))["groups"]
+    dns = next(p for p in group["pieces"] if p["key"] == "event_result:res_dns")
+    assert dns["unknown"] == ["class_size"] and set(dns["not_applicable"]) >= {"placing", "score"}
+
+
+def test_the_title_is_the_text_stored_on_the_report_not_rebuilt_from_item_history(client, db):
+    db.practice_items.update_one({"id": "pi1"}, {"$set": {"versions": [{"text_version": 1, "text": "REWORDED AWAY"}]}})
+    piece = next(p for p in ok(hist(client, user="rider_rh"))["pieces"] if p["key"] == "practice_report:pr1")
+    assert piece["title"] == "Two-point, 3 x 1 min" and "REWORDED AWAY" not in str(ok(hist(client, user="rider_rh")))
+
+
+def test_a_capped_list_says_so(client, db, monkeypatch):
+    from core import rider_history
+    monkeypatch.setattr(rider_history, "LIMIT", 1)
+    gaps = ok(hist(client))["gaps"]
+    assert "Only the 1 most recent event results are listed." in gaps and "Only the 1 most recent completed lessons are listed." in gaps
+
+
+def test_cancelled_deleted_archived_and_foreign_rows_never_appear(client, db):
+    db.lessons.insert_many([
+        {"id": "l_cancel", "barn_id": BARN, "rider_id": "r_adult", "start_time": "2026-10-07T15:00:00+00:00", "completed": True, "cancelled": True},
+        {"id": "l_deleted", "barn_id": BARN, "rider_id": "r_adult", "start_time": "2026-10-08T15:00:00+00:00", "completed": True,
+         "deleted_at": "2026-10-09"}])
+    db.training_events.insert_one({"id": "ev_arch", "barn_id": BARN, "status": "closed", "discipline": "Dressage", "start_date": "2026-09-01",
+                                   "archived_at": "2026-10-01"})
+    db.training_event_results.insert_many([result("res_arch", "ev_arch", score=1.0),
+                                           {**result("res_foreign", "ev_dressage", score=2.0), "barn_id": "barn_rh_other"},
+                                           {**result("res_broken", "ev_dressage"), "published": {"at": "x"}}])
+    keys = {p["key"] for p in ok(hist(client, user="rider_rh"))["pieces"]}
+    assert not keys & {"lesson:l_cancel", "lesson:l_deleted", "event_result:res_arch", "event_result:res_foreign", "event_result:res_broken"}
+
+
+def test_a_key_from_another_rider_is_not_found(client, db):
+    db.training_event_results.insert_one({**result("res_minor", "ev_jump", faults=0), "rider_id": "r_minor", "entry_id": "e_minor"})
+    assert compare(client, ["event_result:res_d1", "event_result:res_minor"]).status_code == 404
