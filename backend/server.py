@@ -811,6 +811,10 @@ api_router.include_router(build_identity_duplicates_router(
 # per-horse results (core/provider_visits.py), behind
 # PROVIDER_FEATURES=provider_visits (every route is 404 while it is off).
 api_router.include_router(build_provider_visits_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
 # FF-46-R005 — guided temporary requests (core/temporary_requests.py, founder
 # decision QR-077), behind PROVIDER_FEATURES=temporary_requests (every route is
 # 404 while it is off).
