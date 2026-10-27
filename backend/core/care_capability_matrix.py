@@ -344,6 +344,16 @@ ACTIONS: Tuple[Action, ...] = (
            _r("POST /api/task-templates", "PATCH /api/task-templates/{tpl_id}",
               "DELETE /api/task-templates/{tpl_id}", "POST /api/tasks/materialize"),
            "barn_scope.require_barn_lead: admin, barn_manager or trainer", ("task_templates", "tasks")),
+    Action("correct_task_outcome", "FF-21", ("FF-21-R005",), "Correct a recorded care task outcome", HELD,
+           reason="Off here. A recorded outcome stands as written; void it and record it again if it was wrong.",
+           prerequisites=("environment_switch",), switch="core.care_task_outcomes",
+           switched_routes=_r("POST /api/tasks/{task_id}/outcome-corrections",
+                              "GET /api/tasks/{task_id}/outcome-corrections"),
+           switched_authority="barn_scope.require_barn_staff to read; to correct, the person who recorded the "
+                              "outcome or barn_scope.is_barn_lead",
+           switched_writers=("task_outcome_corrections", "task_completions", "tasks", "task_events"),
+           on_note="A correction appends to the record: the original outcome and evidence stay, and no side "
+                   "effect runs again."),
     Action("ai_care_handoff", "FF-21", ("FF-21-R010",), "Record a reviewed AI capture into the daily-care log",
            CURRENT,
            _r("POST /api/editor-commands/ai_care_handoff/record"),

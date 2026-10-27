@@ -1,0 +1,43 @@
+"""Task outcome corrections (FF-21-R005, FF-09-R007). See core/care_task_outcomes.py.
+
+Mounted only when ``CARE_TASK_OUTCOMES_ENABLED`` is true for the environment.
+Barn staff read a task's correction history; the person who recorded an
+outcome, barn management or a trainer appends a correction to it.
+"""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, Request
+
+from core import audit
+from core import barn_scope
+from core import care_task_outcomes as outcomes
+from core.tenancy import resolve_barn_id
+
+
+def build_router(*, db, get_current_user, engine=None) -> APIRouter:
+    router = APIRouter(tags=["care-task-corrections"])
+    if engine is None:
+        from task_engine import TaskEngine
+        engine = TaskEngine(db)
+
+    @router.post("/tasks/{task_id}/outcome-corrections")
+    async def correct_outcome(task_id: str, body: outcomes.CorrectionIn, request: Request,
+                              user=Depends(get_current_user)):
+        barn_scope.require_barn_staff(user, "Barn staff correct care outcomes")
+        barn_id = resolve_barn_id(user)
+        result = await outcomes.correct(db, engine, user=user, barn_id=barn_id, task_id=task_id, body=body,
+                                        is_lead=barn_scope.is_barn_lead(user))
+        if not result["replayed"]:
+            row = result["correction"]
+            await audit.record(action="care.task_outcome.corrected", user=user, barn_id=barn_id, request=request,
+                               resource_type="task_completion", resource_id=row["completion_id"],
+                               metadata={"task_id": task_id, "before": row["before"]["outcome"],
+                                         "after": row["after"]["outcome"]})
+        return result
+
+    @router.get("/tasks/{task_id}/outcome-corrections")
+    async def list_corrections(task_id: str, user=Depends(get_current_user)):
+        barn_scope.require_barn_staff(user, "Barn staff read care outcome corrections")
+        return {"items": await outcomes.history(db, barn_id=resolve_barn_id(user), task_id=task_id)}
+
+    return router

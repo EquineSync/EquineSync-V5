@@ -1270,6 +1270,9 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
     async def complete(task_id: str, body: CompleteBody, request: Request, user=Depends(get_current_user),
                        _active=Depends(enforce_active_facility)):
         barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
+        from core import care_task_outcomes
+        if care_task_outcomes.enabled():  # FF-09-R003: never default to done
+            care_task_outcomes.require_explicit_outcome(body.model_fields_set)
         await _voice_feed_review(request, task_id, body.client_completion_id, body.voice_review_binding, user)
         return await engine.complete_task(task_id, body, user)
 
@@ -1277,9 +1280,13 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
     async def bulk_complete(body: BulkCompleteBody, request: Request, user=Depends(get_current_user),
                             _active=Depends(enforce_active_facility)):
         barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
+        from core import care_task_outcomes
+        explicit = care_task_outcomes.enabled()  # FF-21-R005: each row states its own outcome
         results = []
         for item in body.items:
             try:
+                if explicit:
+                    care_task_outcomes.require_explicit_outcome(item.model_fields_set)
                 await _voice_feed_review(request, item.task_id, item.client_completion_id,
                                          item.voice_review_binding, user)
                 comp = CompleteBody(
