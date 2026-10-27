@@ -135,6 +135,7 @@ from routes.training_event_logistics import build_router as build_training_event
 from routes.training_event_duties import build_router as build_training_event_duties_router
 from routes.facility_maintenance import build_router as build_facility_maintenance_router
 from routes.turnout_plans import build_router as build_turnout_plans_router
+from routes.tack_setups import build_router as build_tack_setups_router
 from routes.restock_requests import build_router as build_restock_requests_router
 from routes.arena_resources import build_router as build_arena_resources_router
 from routes.facility_locations import build_router as build_facility_locations_router
@@ -327,6 +328,13 @@ api_router.include_router(build_training_event_results_router(
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# Trainer-chosen visibility of training plan notes to horse owners (founder, 26 Oct 2026).
+from routes.training_plan_notes import build_router as build_training_plan_notes_router  # noqa: E402
+api_router.include_router(build_training_plan_notes_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
 # FF-17-R007: group and personal event itineraries, behind TRAINING_FEATURES=events.
 from routes.training_event_itinerary import build_router as build_training_event_itinerary_router  # noqa: E402
 api_router.include_router(build_training_event_itinerary_router(
@@ -381,6 +389,11 @@ api_router.include_router(build_facility_maintenance_router(
 ), dependencies=PRODUCT_FACILITY_DEPS)
 # FF-18-R004: turnout plan designees, behind FACILITY_FEATURES=turnout_plans.
 api_router.include_router(build_turnout_plans_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# FF-25-R001/R003: horse tack setups and sharing with riders, behind FACILITY_FEATURES=tack_setups.
+api_router.include_router(build_tack_setups_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)

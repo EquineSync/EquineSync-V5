@@ -1975,6 +1975,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             move = turnout_plans.move_entry(existing.get("data") or {}, data, user)
             if move:  # the actual location history of a carried-out plan
                 fields["move_history"] = [*(existing.get("move_history") or []), move][-200:]
+        if module_key == "training-plans":
+            from core.training_plan_notes import reassignment_reset
+            fields.update(reassignment_reset(existing, data, user))
         if module_key == "arena-schedule":
             from core import arena_admission
             updated = await arena_admission.update(db, existing, fields)

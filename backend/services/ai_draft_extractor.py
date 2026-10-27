@@ -30,6 +30,7 @@ AI_SOURCE_TYPES = {
     "billing_context",
     "care_evidence",
     "care_checklist",
+    "shift_briefing",
     "invoice",
     "service_invoice",
     "ride_data",
@@ -275,6 +276,12 @@ def output_schema_hint(source_type: str) -> str:
             "observations": [{"text": "Exact visible text or cautious visual observation", "horse_text": None,
                 "uncertainties": ["Do not identify the horse or choose an instruction"]}],
             "selected_horse": None, "selected_dose": None, "care_performed": False}})
+    if source_type == "shift_briefing":
+        return json.dumps({"draft_only": True, "review_required": True, **COMMON_REVIEW_FIELDS, "blocked_actions": [*AI_BLOCKED_ACTIONS, "task_change", "assignment", "notification", "message_send"], "shift_briefing": {
+            "points": [{"source_ids": ["Copy exact selected source IDs"], "text": "One short briefing point drawn only from those sources",
+                "questions": ["Anything unclear that the reader should check"]}],
+            "missing_information": [], "tasks_changed": False, "assignments_changed": False, "message_sent": False},
+            "instructions": "Each point cites the selected source IDs it summarizes. Keep open items open; never say work was done unless a source says so. Do not assign, change tasks or send anything."})
     if source_type == "care_checklist":
         return json.dumps({"draft_only": True, "review_required": True, **COMMON_REVIEW_FIELDS, "blocked_actions": [*AI_BLOCKED_ACTIONS, "care_plan_change", "administration", "care_completion", "assignment", "notification"], "care_checklist": {
             "items": [{"source_ids": ["Copy exact selected source IDs"], "stage": "preparation",
@@ -557,6 +564,21 @@ def normalize_draft_payload(parsed: Dict[str, Any], *, source_type: str) -> Dict
                 **{key: texts(raw.get(key)) for key in ("conflicts", "ambiguities", "missing_information")}}
         parsed[source_type] = {**shape, **boundary}
         for action in ("care_plan_change", "administration", "care_completion", "assignment", "notification"):
+            if action not in parsed["blocked_actions"]: parsed["blocked_actions"].append(action)
+    if source_type == "shift_briefing":
+        # FF-22-R006: points cite sources; nothing here can become a task change or a message.
+        def texts(value, limit=20, size=1000):
+            return [v[:size] for v in value[:limit] if isinstance(v, str)] if isinstance(value, list) else []
+        raw = parsed.get(source_type)
+        raw = raw if isinstance(raw, dict) else {}
+        points = raw.get("points")
+        points = points if isinstance(points, list) else []
+        parsed[source_type] = {"points": [{"source_ids": texts(row.get("source_ids"), 8, 120), "text": row["text"][:500],
+            "questions": texts(row.get("questions"), 5, 300)} for row in points[:20]
+            if isinstance(row, dict) and isinstance(row.get("text"), str) and row["text"].strip()],
+            "missing_information": texts(raw.get("missing_information"), 10, 300),
+            "tasks_changed": False, "assignments_changed": False, "message_sent": False}
+        for action in ("task_change", "assignment", "notification", "message_send"):
             if action not in parsed["blocked_actions"]: parsed["blocked_actions"].append(action)
     if source_type == "health_observation":
         parsed["not_diagnosis"] = True
