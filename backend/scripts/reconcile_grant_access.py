@@ -2,7 +2,7 @@
 """
 reconcile_grant_access.py — operator check and repair for FF-04-R009 grants.
 
-Reports, and with --apply repairs, two things:
+Reports, and with --apply repairs, three things:
 
 1. Horse lessee ids that no active, unexpired lease supports. Before the
    grant_type fix, a revoked lessee who also held a ledger viewing grant on
@@ -56,7 +56,7 @@ def _default_database(client):
 
 
 def _parse_args(argv=None):
-    p = argparse.ArgumentParser(description="Check and repair grant access projections (FF-04-R009).")
+    p = argparse.ArgumentParser(description="Check and repair grant access projections (FF-04-R009) and finish Gmail revokes of deleted accounts (FF-05-R009).")
     p.add_argument("--apply", action="store_true", help="Write the repairs. Without it nothing is written.")
     p.add_argument("--reason", help="Required with --apply; recorded in the audit entry.")
     p.add_argument("--allow-prod", action="store_true", help="Required with --apply when APP_ENV is production.")
@@ -94,9 +94,11 @@ async def run(db, *, apply: bool, reason: str | None = None, out=print) -> dict:
     await audit.record(action="grant_access.reconciled", user=actor, resource_type="horse_access_grant",
                        resource_id="reconciliation", metadata={"reason": reason, "lessee_entries_removed": repaired,
                                                                "grants_revoked": revoked,
-                                                               "gmail_connections_revoked": gmail["revoked"]})
+                                                               "gmail_connections_revoked": gmail["revoked"],
+                                                               "gmail_connections_failed": gmail["failed"]})
     out(f"APPLIED: {repaired} lessee entr{'y' if repaired == 1 else 'ies'} removed, {revoked} grant(s) revoked, "
-        f"{gmail['revoked']} Gmail connection(s) revoked.")
+        f"{gmail['revoked']} Gmail connection(s) revoked"
+        + (f", {gmail['failed']} Gmail connection(s) failed (see the log)." if gmail["failed"] else "."))
     return {"stale": stale, "ended": sweep, "staff": staff, "gmail": gmail, "repaired": repaired, "revoked": revoked}
 
 

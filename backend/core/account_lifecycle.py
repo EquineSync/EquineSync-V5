@@ -499,25 +499,40 @@ GMAIL_STEP = "gmail_connection"
 
 
 async def revoke_gmail_of_deleted_accounts(db, *, apply: bool = True) -> Dict[str, Any]:
-    """FF-05-R009: finish the Gmail revoke for deleted accounts whose connection
-    still holds a token or was never marked revoked (a failed deletion step).
-    Dry run with ``apply=False``. Only deleted accounts: a suspended or
-    disabled login's connection is left to the inbox job, which pauses it."""
-    from core.inbox_gmail import CONNECTIONS, revoke_for_user
-    rows = await db[CONNECTIONS].find(
-        {"$or": [{"status": {"$ne": "revoked"}}, {"refresh_token_envelope": {"$exists": True, "$ne": None}}]},
-        {"_id": 0, "user_id": 1}).to_list(5000)
-    ids = sorted({r["user_id"] for r in rows if r.get("user_id")})
-    deleted = [u["id"] for u in await db.users.find(
-        {"id": {"$in": ids}, "account_status": "deleted"}, {"_id": 0, "id": 1}).to_list(len(ids) or 1)]
+    """FF-05-R009: finish the Gmail revoke for deleted accounts that still need it.
+
+    Selected: a deleted account whose connection still holds a token or was
+    never marked revoked, or whose deletion recorded the gmail_connection step
+    as incomplete (a revoke that failed after marking the row, before its
+    pending candidates were removed). Dry run with ``apply=False``. Only
+    deleted accounts: a suspended or disabled login is left to the inbox job,
+    which pauses it. Each account is finished on its own; one failure is
+    logged and counted, keeps its flag, and does not stop the rest."""
+    from core.inbox_gmail import CANDIDATES, CONNECTIONS, revoke_for_user
+    unfinished = {"$or": [{"status": {"$ne": "revoked"}},
+                          {"refresh_token_envelope": {"$exists": True, "$nin": [None, "", {}]}}]}
+    due = set()
+    async for user in db.users.find({"account_status": "deleted"},
+                                    {"_id": 0, "id": 1, "deletion_cleanup_incomplete": 1}):
+        if GMAIL_STEP in (user.get("deletion_cleanup_incomplete") or []):
+            due.add(user["id"])
+        elif await db[CONNECTIONS].find_one({"user_id": user["id"], **unfinished}, {"_id": 1}):
+            due.add(user["id"])
     if not apply:
-        return {"open_connections": len(deleted), "revoked": 0}
-    revoked = 0
-    for uid in deleted:
-        await revoke_for_user(db, uid)
-        await db.users.update_one({"id": uid}, {"$pull": {"deletion_cleanup_incomplete": GMAIL_STEP}})
-        revoked += 1
-    return {"open_connections": len(deleted), "revoked": revoked}
+        return {"open_connections": len(due), "revoked": 0, "failed": 0}
+    revoked = failed = 0
+    for uid in sorted(due):
+        try:
+            await revoke_for_user(db, uid)
+            conn = await db[CONNECTIONS].find_one({"user_id": uid}, {"_id": 0, "id": 1})
+            if conn:
+                await db[CANDIDATES].delete_many({"connection_id": conn["id"]})
+            await db.users.update_one({"id": uid}, {"$pull": {"deletion_cleanup_incomplete": GMAIL_STEP}})
+            revoked += 1
+        except Exception:
+            logger.exception("Gmail revoke for deleted account %s not finished", uid)
+            failed += 1
+    return {"open_connections": len(due), "revoked": revoked, "failed": failed}
 
 
 async def anonymize_and_deactivate_user(
