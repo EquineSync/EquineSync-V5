@@ -203,3 +203,38 @@ async def reporter_still_eligible(db, barn_id: str, report: Dict[str, Any]) -> O
     if task is not None and not ch.task_in_scope(scope, task):
         return "This task is no longer in the member's community help scope."
     return None
+
+
+# -- FF-23-R006 / QR-081: when an accepted report satisfies its task -----------
+#
+# Behind its own switch, FACILITY_FEATURES=help_completion_gate. QR-081 (accepted):
+# "An accepted report may satisfy a matching care task only when performer
+# authorization, applicable instructions and completion evidence support the
+# outcome. Otherwise it remains a factual report. Review does not retroactively
+# authorize the work." Care's partial-progress rules (#589) are unchanged.
+
+GATE_FEATURE = "help_completion_gate"
+FACTUAL = "factual_report"
+GATE_REASONS = {
+    "reporter_not_eligible": "The member is not currently allowed to do this work here.",
+    "instruction_bound": "The task follows a versioned care instruction that a member report cannot confirm.",
+    "no_completion_time": "The report does not say when the work was done.",
+    "care_assignment_held": "The care assignment is held, so the task cannot be recorded from this report.",
+}
+
+
+def gate_enabled() -> bool:
+    from core import facility_features
+    return facility_features.enabled(GATE_FEATURE)
+
+
+async def completion_gate(db, barn_id: str, report: Dict[str, Any], task: Optional[Dict[str, Any]]) -> Optional[str]:
+    """None when the accepted report may satisfy its task, else the reason it stays factual."""
+    if await reporter_still_eligible(db, barn_id, report):
+        return "reporter_not_eligible"
+    task = task or {}
+    if task.get("care_instruction_binding_id") or (task.get("payload") or {}).get("instruction_version_id"):
+        return "instruction_bound"
+    if not report.get("performed_at"):
+        return "no_completion_time"
+    return None

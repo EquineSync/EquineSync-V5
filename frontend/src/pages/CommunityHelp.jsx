@@ -319,7 +319,7 @@ const MemberBoard = ({ board, settings, onChange, caps = {} }) => {
             <div className="space-y-2">
               {reports.map((r) => (
                 <div key={r.id} className="flex items-center justify-between gap-3 text-[12.5px]">
-                  <span className="text-equine-ink truncate">{r.task_title}{r.performed_at ? ` · done ${fmtDate(r.performed_at)} ${fmtTime(r.performed_at)}` : ""}</span>
+                  <span className="text-equine-ink truncate">{r.task_title}{r.performed_at ? ` · done ${fmtDate(r.performed_at)} ${fmtTime(r.performed_at)}` : ""}{r.accepted_as === "factual_report" ? " · accepted as a report; staff record the task" : ""}</span>
                   <ReportPill status={r.status} />
                 </div>
               ))}
