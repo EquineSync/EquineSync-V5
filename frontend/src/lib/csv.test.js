@@ -18,3 +18,12 @@ test("ordinary text, quotes, empty values and numbers are unchanged", () => {
   expect(csvCell(0)).toBe('"0"');
   expect(csvCell('{"status":"hold"}')).toBe('"{""status"":""hold""}"');
 });
+
+test("a signed decimal string, such as an amount, stays a number", () => {
+  expect(csvCell("-50.00")).toBe('"-50.00"');
+  expect(csvCell("+15.00")).toBe('"+15.00"');
+  expect(csvCell("-7")).toBe('"-7"');
+  // ...but an expression that merely starts like one is still text.
+  expect(csvCell("-50.00+1")).toBe("\"'-50.00+1\"");
+  expect(csvCell("-1e3")).toBe("\"'-1e3\"");
+});

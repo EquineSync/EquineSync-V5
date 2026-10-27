@@ -69,9 +69,14 @@ def test_older_matches_behind_250_newer_non_matches_are_exported_and_complete(on
     on_mongo(scenario)
 
 
-def test_a_source_past_the_cap_is_partial_and_says_so(on_mongo):
+def ordered(i, **extra):
+    # Strictly increasing updated_at: a higher i is more recent.
+    return stall(i, status="hold", updated_at=f"2026-10-01T00:00:00+00:00".replace("00:00:00", f"{i // 3600:02d}:{i // 60 % 60:02d}:{i % 60:02d}"), **extra)
+
+
+def test_a_source_past_the_cap_is_partial_keeps_the_newest_and_says_so(on_mongo):
     async def scenario(db, api):
-        await db.stall_assignments.insert_many([stall(i, status="hold") for i in range(selection.CAP + 1)])
+        await db.stall_assignments.insert_many([ordered(i) for i in range(selection.CAP + 1)])
         r = await export(api, {"status": "hold"})
         body = r.json()
         assert r.status_code == 200, r.text
@@ -79,6 +84,28 @@ def test_a_source_past_the_cap_is_partial_and_says_so(on_mongo):
         assert body["status"] == "export_manifest_partial" and body["complete"] is False
         assert body["sources"][0]["coverage"]["state"] == "partial_due_to_source_cap"
         assert body["message"].startswith("Partial:")
+        assert body["filename"].endswith("-partial.csv")
+        # The one left out is the oldest match.
+        assert "stall-00000" not in {row["id"] for row in body["rows"]}
+    on_mongo(scenario)
+
+
+def test_exactly_the_cap_is_still_complete(on_mongo):
+    async def scenario(db, api):
+        await db.stall_assignments.insert_many([ordered(i) for i in range(selection.CAP)])
+        body = (await export(api, {"status": "hold"})).json()
+        assert body["row_count"] == selection.CAP and body["complete"] is True
+        assert body["status"] == "export_manifest_ready" and not body["filename"].endswith("-partial.csv")
+    on_mongo(scenario)
+
+
+def test_a_repeated_source_is_read_once(on_mongo):
+    async def scenario(db, api):
+        await db.stall_assignments.insert_many([stall(i, status="hold") for i in range(3)])
+        r = await api.post("/api/reports/export", json={"name": "Holds", "module_keys": ["stall-map"] * 4,
+                                                         "format": "xlsx", "filters": {"status": "hold"}})
+        body = r.json()
+        assert body["row_count"] == 3 and len(body["sources"]) == 1
     on_mongo(scenario)
 
 

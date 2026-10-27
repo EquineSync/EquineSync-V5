@@ -3363,7 +3363,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
 
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
         selected = []
-        for module_key in body.module_keys:
+        # Each source once: a repeated key would scan it again and repeat its rows.
+        for module_key in dict.fromkeys(body.module_keys):
             mod = _module_for(module_key)
             _require_module_permission(user, mod)
             selected.append(mod)
@@ -3400,7 +3401,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         complete = all(source["coverage"]["exhaustive"] for source in sources)
 
         download_format = "csv" if export_format == "xlsx" else "json"
-        filename = f"{_safe_filename(body.name)}-{_now_iso()[:10]}.{download_format}"
+        # A partial file says so in its name, so it stays marked after download.
+        partial_tag = "" if complete else "-partial"
+        filename = f"{_safe_filename(body.name)}-{_now_iso()[:10]}{partial_tag}.{download_format}"
         manifest = {
             "name": body.name,
             # A capped source makes the manifest partial, never "ready".

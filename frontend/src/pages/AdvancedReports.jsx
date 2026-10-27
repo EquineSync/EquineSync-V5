@@ -367,6 +367,11 @@ export default function AdvancedReports() {
                     <div className="font-display text-2xl text-equine-ink">{exportManifest.filename}</div>
                     <StatusPill tone="info">{exportManifest.row_count} rows</StatusPill>
                   </div>
+                  {exportManifest.complete === false && (
+                    <div className="text-[12.5px] text-equine-clay mb-1" role="status" data-testid="custom-report-export-partial">
+                      Partial export. {exportManifest.message}
+                    </div>
+                  )}
                   <div className="text-[12.5px] text-equine-inkMuted">
                     {exportManifest.format.toUpperCase()} manifest generated from {exportManifest.module_keys.length} data source(s).
                   </div>
