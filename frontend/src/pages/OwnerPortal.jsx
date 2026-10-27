@@ -353,6 +353,12 @@ function OwnerPortalWorkspace() {
                     {s.arena_name || "Arena"} · {s.requested_date || "Date TBD"} {s.requested_time || ""} · {DURATION_LABEL[s.rental_duration] || "Duration TBD"}
                   </div>
                 )}
+                {requestType === "arena_use" && s.status === "pending" && (
+                  // FF-19-R003: a request is not a booking until the barn approves it.
+                  <div className="text-[12.5px] text-equine-inkMuted mt-1" data-testid={`arena-request-under-review-${s.id}`}>
+                    Under review: the arena is not booked until the barn approves this request.
+                  </div>
+                )}
                 {s.status === "declined" && s.decline_reason && (
                   <div className="text-[12.5px] text-equine-inkSoft mt-1 italic">
                     Note from the barn: {s.decline_reason}
@@ -362,7 +368,7 @@ function OwnerPortalWorkspace() {
               <StatusPill tone={
                 s.status === "approved" ? "success" :
                 s.status === "declined" ? "neutral" : "warning"
-              }>{s.status}</StatusPill>
+              }>{requestType === "arena_use" ? ({ pending: "under review", approved: "booked" }[s.status] || s.status) : s.status}</StatusPill>
               {s.status === "pending" && canDecide && (
                 <div className="flex items-center gap-2">
                   <button

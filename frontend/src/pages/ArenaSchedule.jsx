@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CalendarDays, CheckCircle2, Copy, Plus, RefreshCw, Share2 } from "lucide-react";
 import { toast } from "sonner";
+import { Link } from "react-router-dom";
 import useOperationalRecovery from "../hooks/useOperationalRecovery";
 import OperationalRecoveryStatus from "../components/onboarding/OperationalRecoveryStatus";
 import useWorkspaceEditor from "../hooks/useWorkspaceEditor";
@@ -280,6 +281,8 @@ export default function ArenaSchedule() {
                             {row.arena_name || "Arena"} · {DURATION_LABEL[row.rental_duration || ""] || labelFor(row.rental_duration)}
                             {row.owner_name ? ` · ${row.owner_name}` : ""}
                             {row.horse_name ? ` · ${row.horse_name}` : ""}
+                            {/* FF-19-R005 (arena_requests): the lesson this booking is for. */}
+                            {row.lesson_id ? <> · <Link to="/lessons" className="text-equine-lilac" data-testid={`arena-row-lesson-${row.id}`}>Lesson</Link></> : null}
                           </div>
                           {row.notes && <div className="text-[13px] text-equine-ink mt-1">{row.notes}</div>}
                         </div>
