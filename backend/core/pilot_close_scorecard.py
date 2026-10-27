@@ -54,7 +54,7 @@ def _ticket(row: Dict[str, Any]) -> Dict[str, Any]:
 
 def _bucket(row: Dict[str, Any]) -> str:
     verdict = rf19.classify_pilot_finding(f"{row.get('subject') or ''} {row.get('description') or ''}")
-    if verdict == "non_blocking" and (row.get("severity") or "").lower() in URGENT:
+    if verdict == "non_blocking" and str(row.get("severity") or "").strip().lower() in URGENT:
         return "review"   # a keyword match never downgrades an urgent report
     return verdict
 

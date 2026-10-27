@@ -111,11 +111,18 @@ def test_the_blocker_row_is_never_met_from_the_app_alone(client, isolated_app_da
                                       "founder_decision"]
 
 
-def test_an_urgent_ticket_is_never_left_non_blocking(client, isolated_app_database, enabled, journeys):
+@pytest.mark.parametrize("severity", ["urgent", "High ", "URGENT"])
+def test_an_urgent_ticket_is_never_left_non_blocking(client, isolated_app_database, enabled, journeys, severity):
     db = seed(isolated_app_database)
-    ticket(db, "t-1", "Barn report shows another barn's horses", "after the filter change", severity="urgent")
+    ticket(db, "t-1", "Barn report shows another barn's horses", "after the filter change", severity=severity)
     f = client.get(URL, headers=h(STAFF)).json()["findings"]
     assert f["counts"]["non_blocking"] == 0 and f["counts"]["review"] + f["counts"]["blocker"] == 1
+
+
+def test_an_odd_stored_severity_does_not_break_the_scorecard(client, isolated_app_database, enabled, journeys):
+    db = seed(isolated_app_database)
+    ticket(db, "t-1", "Wording", "terminology", severity=3)
+    assert client.get(URL, headers=h(STAFF)).status_code == 200
 
 
 def test_truncation_is_said_and_never_hides_a_blocker_row(client, isolated_app_database, enabled, journeys,
