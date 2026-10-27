@@ -106,6 +106,11 @@ def _endpoint_guard(original,path):
         written=await db[COLLECTION].update_one({'_id':key['_id'],'state':'pending'},{'$set':{'state':'completed','result':safe}})
         if written.matched_count!=1:raise HTTPException(409,{'code':'quick_add_pending','message':'The outcome needs a verified receipt.'})
         return result
+    # The endpoint modules use `from __future__ import annotations`. FastAPI 0.136
+    # unwraps @wraps; older versions resolved those strings against this module's
+    # globals and read `body` as a query parameter. Carry the evaluated signature
+    # so the guard does not depend on the framework version.
+    execute.__signature__=inspect.signature(original,eval_str=True)
     execute.quick_add_path=path
     return execute
 
