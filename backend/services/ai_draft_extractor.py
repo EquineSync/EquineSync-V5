@@ -31,6 +31,7 @@ AI_SOURCE_TYPES = {
     "care_evidence",
     "care_checklist",
     "shift_briefing",
+    "cited_summary",
     "invoice",
     "service_invoice",
     "ride_data",
@@ -67,6 +68,12 @@ AI_BLOCKED_ACTIONS = [
     "ai_autonomous_mutation",
 ]
 
+
+# FF-38-R011 cited summaries: what the model may never propose, and the effects
+# every parsed summary reports as not taken (core/ai_cited_summaries.py).
+CITED_SUMMARY_BLOCKED = ("task_change", "assignment", "notification", "message_send", "schedule_change",
+                         "diagnosis", "treatment_or_dose_change", "health_score")
+CITED_SUMMARY_BOUNDARY = {"tasks_changed": False, "assignments_changed": False, "message_sent": False, "record_saved": False}
 
 def openai_api_key_mode(api_key: str | None) -> str:
     """Return only configuration shape, never key material."""
@@ -282,6 +289,12 @@ def output_schema_hint(source_type: str) -> str:
                 "questions": ["Anything unclear that the reader should check"]}],
             "missing_information": [], "tasks_changed": False, "assignments_changed": False, "message_sent": False},
             "instructions": "Each point cites the selected source IDs it summarizes. Keep open items open; never say work was done unless a source says so. Do not assign, change tasks or send anything."})
+    if source_type == "cited_summary":
+        return json.dumps({"draft_only": True, "review_required": True, **COMMON_REVIEW_FIELDS, "blocked_actions": [*AI_BLOCKED_ACTIONS, *CITED_SUMMARY_BLOCKED], "cited_summary": {
+            "points": [{"source_ids": ["Copy exact source IDs"], "text": "One short point drawn only from those sources",
+                "questions": ["Anything unclear that the reader should check"]}],
+            "missing_information": [], **CITED_SUMMARY_BOUNDARY},
+            "instructions": "Each point cites the source IDs it summarizes. Use only the sources. Keep open items open; never say work was done unless a source says so. No diagnosis, treatment, dose, health score, schedule change, assignment or message."})
     if source_type == "care_checklist":
         return json.dumps({"draft_only": True, "review_required": True, **COMMON_REVIEW_FIELDS, "blocked_actions": [*AI_BLOCKED_ACTIONS, "care_plan_change", "administration", "care_completion", "assignment", "notification"], "care_checklist": {
             "items": [{"source_ids": ["Copy exact selected source IDs"], "stage": "preparation",
@@ -579,6 +592,20 @@ def normalize_draft_payload(parsed: Dict[str, Any], *, source_type: str) -> Dict
             "missing_information": texts(raw.get("missing_information"), 10, 300),
             "tasks_changed": False, "assignments_changed": False, "message_sent": False}
         for action in ("task_change", "assignment", "notification", "message_send"):
+            if action not in parsed["blocked_actions"]: parsed["blocked_actions"].append(action)
+    if source_type == "cited_summary":
+        # FF-38-R011 (core/ai_cited_summaries.py): points cite sources; nothing here becomes a record, a change or a message.
+        def texts(value, limit=20, size=1000):
+            return [v[:size] for v in value[:limit] if isinstance(v, str)] if isinstance(value, list) else []
+        raw = parsed.get(source_type)
+        raw = raw if isinstance(raw, dict) else {}
+        points = raw.get("points")
+        points = points if isinstance(points, list) else []
+        parsed[source_type] = {"points": [{"source_ids": texts(row.get("source_ids"), 8, 120), "text": row["text"][:500],
+            "questions": texts(row.get("questions"), 5, 300)} for row in points[:20]
+            if isinstance(row, dict) and isinstance(row.get("text"), str) and row["text"].strip()],
+            "missing_information": texts(raw.get("missing_information"), 10, 300), **CITED_SUMMARY_BOUNDARY}
+        for action in CITED_SUMMARY_BLOCKED:
             if action not in parsed["blocked_actions"]: parsed["blocked_actions"].append(action)
     if source_type == "health_observation":
         parsed["not_diagnosis"] = True
