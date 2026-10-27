@@ -356,6 +356,16 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
         await db.audit_log.find({"actor_user_id": uid}, {"_id": 0}).to_list(2000) if uid else []
     )
     out["subscription_history"] = await subscription_history_for_user(db, uid)
+    if uid:
+        # FF-48-R005: present only when the person has rider-health records.
+        from core.rider_health import export_for_account
+        try:
+            health = await export_for_account(db, uid)
+        except Exception:
+            logger.exception("account export: rider health section unavailable for %s", uid)
+            health = {"unavailable": True}  # said plainly, never silently dropped
+        if health is not None:
+            out["rider_health"] = health
     out["note"] = (
         "This export covers records referencing your account id or email within "
         "your barn. Horses are listed by reference only, not exported in full — "
@@ -581,6 +591,12 @@ async def anonymize_and_deactivate_user(
         from core.delegation import end_for_account
         await end_for_account(db, uid, now=now)
     await _step("delegations", _delegations)
+
+    async def _rider_health():
+        # FF-48-R005: rider health data does not outlive the account.
+        from core.rider_health import purge_for_account
+        await purge_for_account(db, uid, at=now)
+    await _step("rider_health", _rider_health)
     if incomplete:
         try:
             await db.users.update_one({"id": uid}, {"$set": {"deletion_cleanup_incomplete": incomplete,
