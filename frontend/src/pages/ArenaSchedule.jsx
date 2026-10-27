@@ -10,6 +10,7 @@ import { useAuth } from "../context/AuthContext";
 import { ADMIN_ROLES } from "../lib/permissions";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
+import ArenaResourcesCard from "../components/ArenaResourcesCard";
 
 const STATUSES = ["open", "requested", "reserved", "lesson", "maintenance", "private"];
 const STATUS_TONE = {
@@ -233,6 +234,8 @@ export default function ArenaSchedule() {
               <div className="text-[14px] text-equine-inkMuted leading-relaxed">{board.share.note}</div>
             </Card>
           )}
+
+          <ArenaResourcesCard board={board} canManage={canManage} onSaved={load} />
 
           {rows.length === 0 ? (
             <Empty>

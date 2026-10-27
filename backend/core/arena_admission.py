@@ -64,6 +64,13 @@ async def classify(db, barn_id, data, session, *, exclude_record_id=None, source
     rows = await db[BLOCKS].find(query, {'_id': 0}, session=session).to_list(10001)
     if len(rows) > 10000:
         raise HTTPException(409, 'Arena inventory requires a bounded review before admission')
+    from core import arena_resources
+    if arena_resources.enabled():
+        # FF-19-R001/R007: the arena's record sets mode and limit for this
+        # booking and the rows it is compared with; local times must exist.
+        data = await arena_resources.check_local_times(db, barn_id, data)
+        data = await arena_resources.apply_resource(db, barn_id, data, session)
+        rows = arena_resources.with_resource_limit(rows, data)
     conflict = _classify_arena_conflicts(data, rows, exclude_record_id=exclude_record_id)
     if conflict['requires_review']:
         raise HTTPException(409, {'code': 'calendar_conflict_review_required', **conflict})
