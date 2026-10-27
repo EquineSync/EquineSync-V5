@@ -12,7 +12,8 @@ Intake (super_admin, platform_admin, support_admin on a privileged session):
   POST /admin/identity/duplicate-cases/{id}/withdraw      an open case raised in error
 
 Nobody named in a case may read or act on it. The decider may not be the
-opener, an evidence author, or (for uphold/reverse) the challenger.
+opener or an evidence author; uphold and reverse also exclude the reviewer
+who decided and the challenger.
 
 Decision (super_admin, platform_admin; every decision also needs a fresh step-up):
   POST /admin/identity/duplicate-cases/{id}/decision      keep_separate | plan_alias
@@ -88,9 +89,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(403, "A reviewer cannot read or act on a case about their own account.")
         return row
 
-    async def _write(row, changes, entry, *, push=None, unset=None):
-        if len(row.get("history") or []) >= idd.MAX_HISTORY:
-            raise HTTPException(409, "This case has reached its history limit; open a new case.")
+    async def _write(row, changes, entry, *, push=None, unset=None, releasing=False):
+        # Withdrawing releases the accounts, so it is never stopped by the cap.
+        if not releasing and len(row.get("history") or []) >= idd.MAX_HISTORY:
+            raise HTTPException(409, "This case has reached its history limit; reverse and withdraw it to open a new one.")
         update = {"$set": changes, "$inc": {"revision": 1}, "$push": {"history": entry, **(push or {})}}
         if unset:
             update["$unset"] = {field: "" for field in unset}
@@ -174,7 +176,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         row = await _load(case_id, user)
         overlapping = await db[idd.COLLECTION].find(
             {"id": {"$ne": case_id}, "active_key": {"$exists": True},
-             "candidate_user_ids": {"$in": row["candidate_user_ids"]}},
+             "candidate_user_ids": {"$in": row["candidate_user_ids"], "$ne": user.get("id")}},
             {"_id": 0, "id": 1, "status": 1, "candidate_user_ids": 1}).to_list(50)
         await audit.record(action="identity_duplicate.viewed", user=user, request=request,
                            resource_type="identity_duplicate_case", resource_id=case_id, metadata=_who(row))
@@ -218,8 +220,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         privileged_session.enforce_step_up(user)
         row = await _load(case_id, user)
         involved = {row.get("opened_by")} | {e.get("added_by") for e in row.get("evidence") or []}
-        if body.action in ("uphold", "reverse") and row.get("status") == idd.CHALLENGED:
-            involved.add(row.get("challenged_by"))
+        if body.action in ("uphold", "reverse"):
+            # Settling a challenge or reversing a decision is a second look:
+            # not by the reviewer who decided, nor by the challenger.
+            involved.add((row.get("decision") or {}).get("reviewer_user_id"))
+            if row.get("status") == idd.CHALLENGED:
+                involved.add(row.get("challenged_by"))
+        involved.discard(None)
         if user.get("id") in involved:
             raise HTTPException(403, "The reviewer who decides must not have opened, evidenced or challenged this case.")
         _check_revision(row, body.expected_revision)
@@ -313,7 +320,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         now = idd.now_utc()
         result = await _write(row, {"status": idd.WITHDRAWN, "updated_at": idd.iso(now)},
                               idd.history_entry("withdrawn", user["id"], now, before=idd.OPEN,
-                                                after=idd.WITHDRAWN, reason=reason), unset=["active_key"])
+                                                after=idd.WITHDRAWN, reason=reason), unset=["active_key"],
+                              releasing=True)
         await audit.record(action="identity_duplicate.withdrawn", user=user, request=request,
                            resource_type="identity_duplicate_case", resource_id=case_id, metadata=_who(row))
         return result

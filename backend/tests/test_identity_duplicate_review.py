@@ -204,11 +204,11 @@ def test_a_decision_can_be_challenged_upheld_or_reversed_and_history_keeps_it_al
         assert r.status_code == 409
         r = await _call(db, SUP, "POST", f"{BASE}/{cid}/challenge", {"reason": "Pat says same", "expected_revision": 1})
         assert r.json()["status"] == "challenged"
-        r = await _call(db, SA, "POST", f"{BASE}/{cid}/decision",
+        r = await _call(db, PA, "POST", f"{BASE}/{cid}/decision",
                         {"action": "uphold", "reason": "rechecked", "expected_revision": 2})
         assert r.json()["status"] == "kept_separate"
         await _call(db, SUP, "POST", f"{BASE}/{cid}/challenge", {"reason": "new info", "expected_revision": 3})
-        r = await _call(db, SA, "POST", f"{BASE}/{cid}/decision",
+        r = await _call(db, PA, "POST", f"{BASE}/{cid}/decision",
                         {"action": "reverse", "reason": "new info holds", "expected_revision": 4})
         body = r.json()
         assert body["status"] == "open" and body["decision"] is None
@@ -216,7 +216,7 @@ def test_a_decision_can_be_challenged_upheld_or_reversed_and_history_keeps_it_al
         assert body["reversed_decisions"][0]["reversal_reason"] == "new info holds"
         actions = [h["action"] for h in body["history"]]
         assert actions == ["opened", "keep_separate", "challenged", "uphold", "challenged", "reverse"]
-        r = await _call(db, SA, "POST", f"{BASE}/{cid}/decision",
+        r = await _call(db, PA, "POST", f"{BASE}/{cid}/decision",
                         {"action": "uphold", "reason": "x", "expected_revision": 5})
         assert r.status_code == 409
     run_db(check)
@@ -324,8 +324,34 @@ def test_the_decider_is_independent_of_the_opener_evidence_authors_and_challenge
                         {"action": "uphold", "reason": "mine", "expected_revision": 3})
         assert r.status_code == 403, "the challenger cannot settle the challenge"
         r = await _call(db, other, "POST", f"{BASE}/{cid}/decision",
+                        {"action": "uphold", "reason": "my own call", "expected_revision": 3})
+        assert r.status_code == 403, "the reviewer who decided cannot uphold it"
+        third = {**PA, "id": "plat-pa3"}
+        r = await _call(db, third, "POST", f"{BASE}/{cid}/decision",
                         {"action": "uphold", "reason": "rechecked", "expected_revision": 3})
         assert r.json()["status"] == "kept_separate"
+        r = await _call(db, other, "POST", f"{BASE}/{cid}/decision",
+                        {"action": "reverse", "reason": "my own call", "expected_revision": 4})
+        assert r.status_code == 403, "nor reverse it"
+    run_db(check)
+
+
+def test_the_overlap_list_never_shows_a_case_about_the_viewer_and_a_full_case_can_still_be_withdrawn():
+    async def check(db):
+        from core import identity_duplicates as idd
+        await _seed(db)
+        await db.users.insert_one({"id": "plat-pa", "role": "admin", "platform_role": "platform_admin"})
+        about_viewer = await _open(db, ids=("plat-pa", "u-a"))
+        viewed = await _open(db, ids=("u-a", "u-c"))
+        detail = (await _call(db, PA, "GET", f"{BASE}/{viewed['id']}")).json()
+        assert about_viewer["id"] not in [c["id"] for c in detail["overlapping_active_cases"]]
+        full = [{"action": "evidence_added"}] * idd.MAX_HISTORY
+        await db.identity_duplicate_cases.update_one({"id": viewed["id"]}, {"$set": {"history": full}})
+        r = await _call(db, SUP, "POST", f"{BASE}/{viewed['id']}/evidence",
+                        {"kind": "other", "note": "n", "expected_revision": 0})
+        assert r.status_code == 409 and "history limit" in r.text
+        r = await _call(db, SUP, "POST", f"{BASE}/{viewed['id']}/withdraw", {"reason": "full", "expected_revision": 0})
+        assert r.json()["status"] == "withdrawn", r.text
     run_db(check)
 
 
