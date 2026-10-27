@@ -156,7 +156,11 @@ DEVICE_CAPABILITIES = (
             state="deferred"),
     # Founder decision 26 Oct 2026: no horse health data from sensors at this time.
     _device("horse_sensor_connection", "FF-48-R005",
-            "deferred by founder decision (26 Oct 2026): equine and other external health sensors are out of scope",
+            "deferred by founder decision (26 Oct 2026): equine BLE heart-rate or motion sensors are out of scope",
+            state="deferred"),
+    _device("external_health_sensor", "FF-48-R005",
+            "deferred by founder decision (26 Oct 2026): rider chest straps and other external health sensors "
+            "are out of initial launch; Apple Watch is the only health sensor in scope",
             state="deferred"),
 )
 
