@@ -313,3 +313,12 @@ def test_replays_are_audited_once_and_an_operation_id_belongs_to_one_horse(clien
     assert db.audit_log.count_documents({"action": "provider.visit.result_recorded"}) == 1
     other = result(client, a["id"], 1, horse_id="pv-h2", operation_id="op-result-audit")
     assert other.status_code == 409
+
+
+def test_a_custodian_the_owner_removed_cannot_read_the_horses_visits(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    assert plan(client).status_code == 201
+    mgr = headers(MANAGER, "barn_manager")
+    assert client.get("/api/horses/pv-h1/provider-visits", headers=mgr).status_code == 200
+    db.horses.update_one({"id": "pv-h1"}, {"$set": {"removed_custodian_user_ids": [MANAGER]}})
+    assert client.get("/api/horses/pv-h1/provider-visits", headers=mgr).status_code == 404

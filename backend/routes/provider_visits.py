@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 
 from core import audit
 from core import provider_visits as pv
+from core.horse_ledger_grants import is_removed_custodian
 from core.leasee_grants import is_owner_of
 from core.permissions import require_permission
 from core.provider_access import is_provider_user
@@ -132,7 +133,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
         owner = bool(horse and is_owner_of(user, horse))
         if not owner:
-            if not horse or horse.get("barn_id") != resolve_barn_id(user):
+            # FD-27: a custodian the owner removed gets the same 404 as another barn's horse.
+            if not horse or horse.get("barn_id") != resolve_barn_id(user) or is_removed_custodian(user, horse):
                 raise HTTPException(404, "Horse not found")
             require_permission(user, HEALTH_READ)
         return {"items": await pv.for_horse(db, horse, owner=owner)}
