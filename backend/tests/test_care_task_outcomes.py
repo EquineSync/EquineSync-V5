@@ -170,3 +170,17 @@ def test_off_needs_no_reason_for_skipped_or_refused(monkeypatch):
     db = _seeded_db()
     assert _complete(db, "task-feed", "groom-skip-3", "skipped")["task"]["status"] == "skipped"
     assert _complete(db, "task-water", "groom-refused-3", "refused")["task"]["status"] == "skipped"
+
+
+def test_a_partial_recorded_by_mistake_can_be_voided(honest):
+    db = _seeded_db()
+    _complete(db, "task-feed", "groom-partial-7", "partial", notes="Wrong horse")
+    asyncio.run(TaskEngine(db).void_completion("task-feed", "wrong horse", GROOM))
+    assert all(c.get("voided") for c in db.task_completions.rows)
+    assert _task(db, "task-feed")["status"] in ("due", "overdue", "scheduled")
+
+    # With two partials, voiding one leaves the task partly done.
+    _complete(db, "task-feed", "groom-partial-8", "partial", notes="Half fed")
+    _complete(db, "task-feed", "groom-partial-9", "partial", notes="Rest of the hay")
+    asyncio.run(TaskEngine(db).void_completion("task-feed", "duplicate entry", GROOM))
+    assert _task(db, "task-feed")["status"] == "in_progress"

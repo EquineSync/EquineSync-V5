@@ -822,11 +822,15 @@ class TaskEngine:
             from core.turnout_recording import void
             return await void(self, task_id, reason, user, tenant_id, client_void_id=client_void_id, expected_completion_id=expected_completion_id)
         from core import care_task_outcomes  # a partial progress record is not what closed the task
+        live = {"task_id": task_id, "voided": {"$ne": True}, "tenant_id": tenant_id, "barn_id": barn_id}
         canonical = await self.db.task_completions.find_one(
-            {"task_id": task_id, "voided": {"$ne": True},
-             "tenant_id": tenant_id, "barn_id": barn_id, **care_task_outcomes.canonical_filter()},
-            {"_id": 0},
+            {**live, **care_task_outcomes.canonical_filter()}, {"_id": 0},
         )
+        if not canonical:
+            # Nothing closed the task; a partial recorded by mistake can still be voided.
+            canonical = await self.db.task_completions.find_one(
+                {**live, care_task_outcomes.PROGRESS_FIELD: True}, {"_id": 0},
+            )
         if not canonical:
             raise HTTPException(404, "No active completion to void")
         await self.db.task_completions.update_one(
@@ -842,6 +846,9 @@ class TaskEngine:
             {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id}, {"_id": 0})
         if task:
             new_status = self._derive_status({**task, "status": "scheduled"})
+            if await self.db.task_completions.find_one(
+                    {**live, care_task_outcomes.PROGRESS_FIELD: True}, {"_id": 0, "id": 1}):
+                new_status = care_task_outcomes.OPEN_STATUS  # another partial still stands
             await self.db.tasks.update_one(
                 {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id},
                 {"$set": {"status": new_status, "updated_at": iso(now_utc())}},
