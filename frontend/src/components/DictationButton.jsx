@@ -94,9 +94,11 @@ export default function DictationButton({ disabled, onText, onActiveChange }) {
         else setMessage("Nothing was heard.");
       }
     } catch {
-      setMessage("Dictation stopped. Type the note if anything is missing.");
+      if (capture.current === current) setMessage("Dictation stopped. Type the note if anything is missing.");
     }
-    done(current);
+    // A late answer for an old capture must not reset the button for a newer one.
+    if (capture.current === current) done(current);
+    else if (current) current.over = true;
   };
 
   const cancel = async () => {

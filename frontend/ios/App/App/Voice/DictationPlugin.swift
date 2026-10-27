@@ -359,6 +359,10 @@ final class DictationCapture {
             }
         }
         resultsTask?.cancel()
+        if let analyzer {
+            // Finished or timed out, the analyzer is released; never awaited.
+            Task { await analyzer.cancelAndFinishNow() }
+        }
         let kept = !cancelled
         let result: [String: Any] = ["captureId": captureId, "text": kept ? heard : "", "segments": kept ? segments : [String](),
                                      "interrupted": reason != nil, "reason": cancelled ? "cancelled" : (reason ?? "stopped")]
@@ -400,11 +404,13 @@ final class DictationCapture {
         case .ended:
             return
         case .stopping:
-            // A stop is collecting the words: it now keeps none and ends promptly.
+            // A stop is collecting the words: it now keeps none, and the cancel
+            // answers only once that stop has ended and freed the plugin's slot.
             cancelled = true
             segments = []
             volatile = ""
             resultsTask?.cancel()
+            _ = await finishing?.value
         case .starting, .listening:
             cancelled = true
             segments = []
