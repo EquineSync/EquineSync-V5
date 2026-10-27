@@ -56,6 +56,43 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await _audit("lesson_opening.standing_ended", user, request, view["id"], {"commitment_id": commitment_id})
         return view
 
+    # FF-15-R002: requests in approval mode and extra-lesson requests. Nothing here books a lesson.
+    @router.post("/my-lessons/booking-requests")
+    async def ask(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        from core import lesson_booking_requests as lbr
+        _on()
+        view = await lbr.ask(db, user, body)
+        await _audit("lesson_request.made", user, request, view["id"], {"kind": view["kind"], "outside_limits": view["outside_limits"]})
+        return view
+
+    @router.get("/my-lessons/booking-requests")
+    async def my_requests(user=Depends(get_current_user)):
+        from core import lesson_booking_requests as lbr
+        _on()
+        return await lbr.family_list(db, user)
+
+    @router.post("/my-lessons/booking-requests/{booking_request_id}/withdraw")
+    async def withdraw(booking_request_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        from core import lesson_booking_requests as lbr
+        _on()
+        view = await lbr.withdraw(db, user, booking_request_id, body)
+        await _audit("lesson_request.withdrawn", user, request, booking_request_id, {})
+        return view
+
+    @router.get("/lesson-booking-requests")
+    async def staff_requests(status: str = "pending", user=Depends(get_current_user)):
+        from core import lesson_booking_requests as lbr
+        _on()
+        return await lbr.staff_list(db, user, status)
+
+    @router.post("/lesson-booking-requests/{booking_request_id}/decision")
+    async def decide(booking_request_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        from core import lesson_booking_requests as lbr
+        _on()
+        view = await lbr.decide(db, user, booking_request_id, body)
+        await _audit("lesson_request.decided", user, request, booking_request_id, {"status": view["status"], "lesson_id": view.get("lesson_id")})
+        return view
+
     @router.get("/my-lessons/find-a-time")
     async def find(days: int = 14, user=Depends(get_current_user)):
         _on()

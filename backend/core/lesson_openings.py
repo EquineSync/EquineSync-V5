@@ -37,7 +37,9 @@ OPENINGS = "lesson_openings"
 COMMITMENTS = "lesson_standing_commitments"
 MANAGEMENT_ROLES = frozenset({"admin", "barn_manager"})
 FIXED = ("weekday", "start", "duration_min")  # what a held week relies on
-EDITABLE = frozenset({"weekday", "start", "duration_min", "valid_from", "valid_to", "notice_hours", "horizon_days", "audience", "status"})
+EDITABLE = frozenset({"weekday", "start", "duration_min", "valid_from", "valid_to", "notice_hours", "horizon_days", "audience", "status",
+                      "blackout_dates"})
+BLACKOUTS_MAX = 100
 DAYS_MAX = 60
 LIMIT = 2000
 LABEL = "Find a lesson time"
@@ -72,6 +74,13 @@ def _int(value: Any, field: str, low: int, high: int) -> int:
     if type(value) is not int or not low <= value <= high:
         raise HTTPException(422, f"{field} must be a whole number from {low} to {high}.")
     return value
+
+
+def _blackouts(value: Any) -> List[str]:
+    """Days the opening does not run: a hard stop that no request overrides (FF-15-R002)."""
+    if not isinstance(value, list) or len(value) > BLACKOUTS_MAX:
+        raise HTTPException(422, f"blackout_dates must be a list of at most {BLACKOUTS_MAX} dates.")
+    return sorted({_date(v, "blackout_dates") for v in value})
 
 
 def _start(value: Any) -> str:
@@ -140,6 +149,7 @@ def _holds(commitment: Dict[str, Any], day: str) -> bool:
 def _view(row: Dict[str, Any], commitments: List[Dict[str, Any]]) -> Dict[str, Any]:
     keys = ("id", "version", "trainer_user_id", "trainer_name", "weekday", "start", "duration_min", "valid_from", "valid_to",
             "audience", "notice_hours", "horizon_days", "status", "updated_at")
+    keys += ("blackout_dates",)
     return {**{k: row.get(k) for k in keys},
             "commitments": [{k: c.get(k) for k in ("id", "version", "rider_id", "starts_on", "ends_on", "status")} for c in commitments]}
 
@@ -210,6 +220,7 @@ async def create_opening(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
            "audience": await _audience(db, barn_id, body.get("audience")),
            "notice_hours": _int(body.get("notice_hours", 24), "notice_hours", 0, 24 * 30),
            "horizon_days": _int(body.get("horizon_days", 28), "horizon_days", 1, 365),
+           "blackout_dates": _blackouts(body.get("blackout_dates", [])),
            "created_by_user_id": user.get("id"), "created_at": now, "updated_at": now,
            "create_request_id": request_id, "create_body_hash": body_hash, "request_log": []}
     from pymongo.errors import DuplicateKeyError
@@ -250,6 +261,8 @@ async def change_opening(db, user, opening_id: str, body: Dict[str, Any]) -> Dic
         sets["valid_to"] = _date(body["valid_to"], "valid_to", required=False)
     if "notice_hours" in body:
         sets["notice_hours"] = _int(body["notice_hours"], "notice_hours", 0, 24 * 30)
+    if "blackout_dates" in body:
+        sets["blackout_dates"] = _blackouts(body["blackout_dates"])
     if "horizon_days" in body:
         sets["horizon_days"] = _int(body["horizon_days"], "horizon_days", 1, 365)
     if "audience" in body:
@@ -457,7 +470,8 @@ async def find(db, user, days: Any = 14) -> Dict[str, Any]:
         day += timedelta(days=(opening["weekday"] - day.weekday()) % 7)  # the first matching weekday, then weekly
         while day <= window_end.astimezone(zone).date():
             iso = day.isoformat()
-            if opening["valid_from"] <= iso and (not opening.get("valid_to") or iso <= opening["valid_to"]):
+            if opening["valid_from"] <= iso and (not opening.get("valid_to") or iso <= opening["valid_to"]) \
+                    and iso not in (opening.get("blackout_dates") or []):
                 # Barn wall time to UTC, so a DST change moves the instant, not the arithmetic.
                 start = datetime.combine(day, time(hh, mm), tzinfo=zone).astimezone(timezone.utc)
                 end = start + timedelta(minutes=opening["duration_min"])
@@ -477,3 +491,40 @@ async def find(db, user, days: Any = 14) -> Dict[str, Any]:
     times.sort(key=lambda t: (t["start_time"], t["opening_id"]))
     return {"label": LABEL, "times": times, "days": days, "barn_timezone": getattr(zone, "key", None), "booking": "not_available",
             "note": NOT_BOOKING}
+
+
+async def occurrence(db, opening: Dict[str, Any], day: str) -> Dict[str, Any]:
+    """One date of an opening: its instants, whether it runs, who holds it and whether the trainer is busy."""
+    from core import barn_clock
+    zone = await barn_clock.barn_zone(db, opening["barn_id"])
+    try:
+        on = date.fromisoformat(day)
+    except (TypeError, ValueError):
+        raise HTTPException(422, "date must be a date (YYYY-MM-DD).") from None
+    runs = (on.weekday() == opening["weekday"] and opening["valid_from"] <= day
+            and (not opening.get("valid_to") or day <= opening["valid_to"]))
+    hh, mm = (int(x) for x in opening["start"].split(":"))
+    start = datetime.combine(on, time(hh, mm), tzinfo=zone).astimezone(timezone.utc)
+    end = start + timedelta(minutes=opening["duration_min"])
+    holders = [c for c in await db[COMMITMENTS].find({"barn_id": opening["barn_id"], "opening_id": opening["id"],
+                                                      "$or": [{"ends_on": None}, {"ends_on": {"$gte": day}}]}, {"_id": 0}).to_list(100)
+               if _holds(c, day)]
+    first, last = (on - timedelta(days=1)).isoformat(), (on + timedelta(days=2)).isoformat()
+    busy = False
+    async for lesson in db.lessons.find({"barn_id": opening["barn_id"], "deleted_at": {"$exists": False},
+                                         "start_time": {"$gte": first, "$lt": last},
+                                         "$or": [{"trainer_id": opening["trainer_user_id"]}, {"substitute_trainer_id": opening["trainer_user_id"]}]},
+                                        {"_id": 0, "start_time": 1, "duration_min": 1, "trainer_id": 1, "substitute_trainer_id": 1,
+                                         "cancelled": 1, "status": 1}):
+        if lesson.get("cancelled") or lesson.get("status") == "cancelled":
+            continue
+        if (lesson.get("substitute_trainer_id") or lesson.get("trainer_id")) != opening["trainer_user_id"]:
+            continue
+        at = _instant(lesson.get("start_time"), zone)
+        if not at:
+            busy = busy or str(lesson.get("start_time"))[:10] == day
+            continue
+        length = lesson.get("duration_min") if type(lesson.get("duration_min")) is int and lesson["duration_min"] > 0 else 60
+        busy = busy or (at < end and start < at + timedelta(minutes=length))
+    return {"runs": runs, "blackout": day in (opening.get("blackout_dates") or []), "start": start, "end": end,
+            "holders": holders, "trainer_busy": busy, "zone": zone}
