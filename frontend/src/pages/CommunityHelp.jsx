@@ -8,6 +8,7 @@ import {
 import { toast } from "sonner";
 import { api, fmtDate, fmtTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
+import { useLocation, useNavigate } from "react-router-dom";
 import { Card, PageHeader, SectionEyebrow, StatusPill } from "../components/Primitives";
 
 /**
@@ -60,6 +61,8 @@ export default function CommunityHelp() {
   const [queue, setQueue] = useState(null);
   const [error, setError] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
+  // FF-23 (community_help_v2): what the server has switched on, and what is not built.
+  const [caps, setCaps] = useState({ v2: false, unavailable: {} });
 
   const read=useCareRead(()=>{setSettings(null);setBoard(null);setQueue(null);});
   const load = useCallback(async () => {
@@ -68,6 +71,10 @@ export default function CommunityHelp() {
     try {
       const s = await read("/community-help/settings");
       setSettings(s.data);
+      try { setCaps((await read("/community-help/capabilities")).data || { v2: false, unavailable: {} }); }
+      // Unknown is not "off": the time field stays, since a server with the
+      // switch on refuses a report without it (and one without ignores it).
+      catch { setCaps({ v2: false, unknown: true, unavailable: {} }); }
       if (isMember) {
         const b = await read("/community-help/board");
         setBoard(b.data);
@@ -115,8 +122,16 @@ export default function CommunityHelp() {
       {settings && (
         <>
           <ProgramPanel settings={settings} onChange={load} isMember={isMember} />
-          {isMember && board && <MemberBoard board={board} settings={settings} onChange={load} />}
+          {isMember && board && <MemberBoard board={board} settings={settings} onChange={load} caps={caps} />}
           {isReviewer && queue && <ReviewQueue queue={queue} onChange={load} />}
+          {caps.v2 && Object.keys(caps.unavailable || {}).length > 0 && (
+            <Card hover={false} className="mb-6" data-testid="community-help-unavailable">
+              <div className="label-eyebrow-muted mb-2">Not available yet</div>
+              <ul className="list-disc ml-5 text-[12.5px] text-equine-inkMuted">
+                {Object.entries(caps.unavailable).map(([key, text]) => <li key={key}>{text}</li>)}
+              </ul>
+            </Card>
+          )}
           <PolicyFooter settings={settings} />
         </>
       )}
@@ -282,13 +297,42 @@ const ProgramPanel = ({ settings, onChange, isMember }) => {
 // Member board: tasks to report on, alerts to send, my history
 // ---------------------------------------------------------------------------
 
-const MemberBoard = ({ board, settings, onChange }) => {
+const VIEW_LABELS = { available: "Available work", mine: "My reports", helped: "I helped" };
+
+const MemberBoard = ({ board, settings, onChange, caps = {} }) => {
   const scope = board.scope || {};
   const active = scope.mode === "facility" || scope.mode === "trainer";
   const horseName = (id) => board.horses?.[id] || "Horse";
+  const location = useLocation();
+  const navigate = useNavigate();
+  const asked = new URLSearchParams(location.search).get("view");
+  const view = caps.v2 && ["mine", "helped"].includes(asked) ? asked : "available";
+  const setView = (next) => navigate({ search: next === "available" ? "" : `?view=${next}` }, { replace: true });
+
+  if (caps.v2 && view !== "available") {
+    const reports = (board.my_reports || []).filter((r) => view === "mine" || r.status === "approved");
+    return (
+      <>
+        <ViewTabs view={view} setView={setView} />
+        <Card hover={false} className="mb-10" data-testid={`community-help-view-${view}`}>
+          {reports.length === 0 ? <EmptyState>{view === "helped" ? "Nothing approved yet." : "You have not reported anything yet."}</EmptyState> : (
+            <div className="space-y-2">
+              {reports.map((r) => (
+                <div key={r.id} className="flex items-center justify-between gap-3 text-[12.5px]">
+                  <span className="text-equine-ink truncate">{r.task_title}{r.performed_at ? ` · done ${fmtDate(r.performed_at)} ${fmtTime(r.performed_at)}` : ""}</span>
+                  <ReportPill status={r.status} />
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      </>
+    );
+  }
 
   return (
     <>
+      {caps.v2 && <ViewTabs view={view} setView={setView} />}
       <SectionEyebrow>Routine care board</SectionEyebrow>
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 mb-10">
         <div className="xl:col-span-2">
@@ -304,7 +348,7 @@ const MemberBoard = ({ board, settings, onChange }) => {
             ) : (
               <div className="space-y-3">
                 {board.tasks.map((task) => (
-                  <TaskRow key={task.id} task={task} horseName={horseName} onChange={onChange} />
+                  <TaskRow key={task.id} task={task} horseName={horseName} onChange={onChange} askWhen={Boolean(caps.v2 || caps.unknown)} />
                 ))}
               </div>
             )}
@@ -319,8 +363,26 @@ const MemberBoard = ({ board, settings, onChange }) => {
   );
 };
 
-const TaskRow = ({ task, horseName, onChange }) => {
+const ViewTabs = ({ view, setView }) => (
+  <div className="flex gap-2 mb-4" role="tablist" aria-label="Community help views">
+    {Object.entries(VIEW_LABELS).map(([key, label]) => (
+      <button key={key} type="button" role="tab" aria-selected={view === key} onClick={() => setView(key)}
+        className={view === key ? "btn-primary text-[12px] py-1.5 px-3" : "btn-secondary text-[12px] py-1.5 px-3"}
+        data-testid={`community-help-tab-${key}`}>{label}</button>
+    ))}
+  </div>
+);
+
+const localNow = () => {
+  const now = new Date();
+  return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+};
+
+const TaskRow = ({ task, horseName, onChange, askWhen = false }) => {
   const [notes, setNotes] = useState("");
+  // FF-23-R004: when the member actually did the work (their local time).
+  // It starts empty so a page left open never records its load time.
+  const [doneAt, setDoneAt] = useState("");
   const [busy, setBusy] = useState(false);
   const editor = useCareEditor({ name: "community_task", subjectId: task.id, form: { notes },
     setForm: saved => setNotes(saved.notes || ""), onSuccess: () => onChange(), label: "Community task report" });
@@ -334,6 +396,11 @@ const TaskRow = ({ task, horseName, onChange }) => {
     setBusy(true);
     try {
       const values = { outcome, notes: notes.trim() || null };
+      if (askWhen) {
+        const when = new Date(doneAt);
+        if (!doneAt || Number.isNaN(when.getTime())) { toast.error("Say when you did it."); return; }
+        values.performed_at = when.toISOString();
+      }
       const key = JSON.stringify(values);
       if (attempt.current.key !== key) attempt.current = { key, id: newClientId() };
       const result = await editor.execute("report", { client_report_id: attempt.current.id, ...values });
@@ -371,6 +438,16 @@ const TaskRow = ({ task, horseName, onChange }) => {
         </div>
       ) : (
         <div className="mt-3 flex flex-col sm:flex-row gap-2">
+          {askWhen && (
+            <label className="text-[12px] text-equine-inkMuted flex flex-col">When you did it
+              <span className="flex gap-1">
+                <input type="datetime-local" className="input-field" value={doneAt} onChange={(e) => setDoneAt(e.target.value)}
+                  data-testid={`community-help-done-at-${task.id}`} disabled={editor.busy || editor.pending || editor.locked} />
+                <button type="button" className="btn-secondary text-[12px] px-2" onClick={() => setDoneAt(localNow())}
+                  disabled={editor.busy || editor.pending || editor.locked} data-testid={`community-help-done-now-${task.id}`}>Now</button>
+              </span>
+            </label>
+          )}
           <input disabled={editor.busy || editor.pending || editor.locked}
             className="input-field flex-1"
             placeholder="Optional note (what you did, anything staff should know)"
@@ -541,7 +618,7 @@ const ReviewQueue = ({ queue, onChange }) => {
                     <div>
                       <div className="text-equine-ink font-display text-xl leading-tight">{r.task_title}</div>
                       <div className="text-[12.5px] text-equine-inkMuted mt-1">
-                        {r.reported_by_name} ({labelFor(r.reported_by_role)}) · {labelFor(r.outcome)} · {(r.linked_horse_ids || []).map(horseName).join(", ")} · {fmtTime(r.reported_at)} {fmtDate(r.reported_at)}
+                        {r.reported_by_name} ({labelFor(r.reported_by_role)}) · {labelFor(r.outcome)} · {(r.linked_horse_ids || []).map(horseName).join(", ")} · {fmtTime(r.reported_at)} {fmtDate(r.reported_at)}{r.performed_at ? ` · done ${fmtTime(r.performed_at)} ${fmtDate(r.performed_at)}` : ""}{r.member_withdrawn_at ? " · member has left community help" : ""}
                       </div>
                       {r.notes && <div className="text-[12.5px] text-equine-ink mt-2">“{r.notes}”</div>}
                     </div>

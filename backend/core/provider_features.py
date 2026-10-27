@@ -13,6 +13,7 @@ from typing import Mapping, Optional
 
 ENV_VAR = "PROVIDER_FEATURES"
 CLIENT_DECISION_GUARD = "client_decision_guard"
+LOCATION_ROSTER = "location_roster"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

@@ -195,6 +195,18 @@ OUTSIDE_P01E_ROUTERS = frozenset({
     ("GET", "/api/admin/provider-credentials"),
     ("GET", "/api/admin/provider-credentials/{credential_id}"),
     ("POST", "/api/admin/provider-credentials/{credential_id}/decision"),
+    # routes/identity_duplicates.py (FF-02-R008), behind IDENTITY_FEATURES=duplicate_review.
+    # Reads name candidate accounts; the decision records keep-separate or an alias
+    # plan (no account is changed) and steps up in its handler. The D-02 role set
+    # and a D-03 step-up inventory entry await a Founder classification. Audit rows
+    # are the plain fail-open audit.record after each write.
+    ("GET", "/api/admin/identity/duplicate-cases"),
+    ("POST", "/api/admin/identity/duplicate-cases"),
+    ("GET", "/api/admin/identity/duplicate-cases/{case_id}"),
+    ("POST", "/api/admin/identity/duplicate-cases/{case_id}/evidence"),
+    ("POST", "/api/admin/identity/duplicate-cases/{case_id}/decision"),
+    ("POST", "/api/admin/identity/duplicate-cases/{case_id}/challenge"),
+    ("POST", "/api/admin/identity/duplicate-cases/{case_id}/withdraw"),
 })
 
 ALL_CLASSIFIED = FAIL_CLOSED_READS | FAIL_CLOSED_ACTIONS | ROUTINE_READS | UNRESOLVED
