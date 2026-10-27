@@ -15,7 +15,11 @@ placement needs separate founder authorization (none exists, so none here).
 * **Opt-in, granular, revocable.** A provider writes a draft of allowlisted
   fields, each with its own ``public`` flag, and submits it. Only public
   fields of the published version are ever shown. The provider can withdraw
-  the listing at any time; it disappears at once and every version is kept.
+  at any time, whatever the listing's state: it leaves search at once, any
+  draft or waiting version is cancelled (kept, marked withdrawn), and nothing
+  (a later publish, a lifted restriction) puts it back until the provider
+  submits again. A listing whose provider is no longer a current account is
+  not shown (the one account rule, core/account_memberships.py).
 * **Revisions.** Versions are draft, submitted, published, rejected or
   superseded. A submitted version is never edited. A platform reviewer
   publishes or rejects it (never their own); publishing a new version
@@ -24,15 +28,19 @@ placement needs separate founder authorization (none exists, so none here).
   reason.
 * **Neutral, explained search.** Signed-in users only while dormant (anonymous
   access is a switch-on decision). Filters: category and service-area state.
-  One ordering, display name A to Z then listing id, stated in every response
-  with ``paid_placement: false``. Category comes from the provider's role
+  One ordering, the case-folded display name in character-code order, then
+  listing id, stated in every response with ``paid_placement: false``. Category comes from the provider's role
   (vet, farrier, other: the mapping FD-27 provider grants already use).
-* **Reviews are held.** A signed-in user may leave a rating and text; each is
-  stored as ``held`` and never shown in search or to the provider. Review
-  eligibility, moderation and publication are the founder's rules.
+* **Reviews are held**, behind their own switch (``directory_reviews``) so
+  turning listings on does not start collecting reviews. A signed-in user may
+  leave a rating and text; each is stored as ``held`` and never shown in
+  search or to the provider (a reviewer never reads reviews of their own
+  listing). Review eligibility, moderation and publication are the founder's
+  rules.
 * **Restrictions are records.** A platform reviewer may restrict a listing
   with a reason and a notice the provider sees; it is hidden while
-  restricted, and lifting it is recorded too. Appeal rules are the founder's,
+  restricted, and lifting it is recorded too. No reviewer decides, restricts,
+  lifts or reads reviews of their own listing. Appeal rules are the founder's,
   so there is no appeal route.
 * Booking (FF-27-R009) needs Scheduling's appointment model and is not here.
 """
@@ -44,12 +52,14 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError
 
 from core import provider_features
-from core.account_memberships import principal_is_current
+from core.account_memberships import principal_is_current, without_terminated_principals
 from core.provider_access import is_provider_user
 
 FEATURE = "directory"
+REVIEWS_FEATURE = "directory_reviews"
 LISTINGS = "provider_listings"
 VERSIONS = "provider_listing_versions"
 REVIEWS = "provider_listing_reviews"
@@ -59,17 +69,23 @@ CATEGORIES = ("vet", "farrier", "other")
 TEXT_FIELDS = {"display_name": 120, "bio": 1000, "phone": 40, "email": 200, "website": 300}
 LIST_FIELDS = {"services": (10, 80), "service_area_states": (60, 2)}
 FIELDS = tuple(TEXT_FIELDS) + tuple(LIST_FIELDS)
-ORDERING = {"basis": "display name, A to Z, then listing id",
-            "explanation": "Every listing that matches the filters is shown in the same alphabetical order. "
-                           "Nothing is boosted, and there is no paid placement.",
+ORDERING = {"basis": "display name (case-folded, character-code order), then listing id",
+            "explanation": "Every listing that matches the filters is shown in the same alphabetical order "
+                           "of its display name. Nothing is boosted, and there is no paid placement.",
             "paid_placement": False}
 _STATE = re.compile(r"^[A-Z]{2}$")
+_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_WEBSITE = re.compile(r"^https?://[^\s/$.?#][^\s]*$", re.I)
 _PRINCIPAL = {"_id": 0, "id": 1, "role": 1, "barn_id": 1, "account_status": 1, "status": 1,
               "role_status": 1, "disabled": 1}
 
 
 def enabled(env=None) -> bool:
     return provider_features.enabled(FEATURE, env)
+
+
+def reviews_enabled(env=None) -> bool:
+    return enabled(env) and provider_features.enabled(REVIEWS_FEATURE, env)
 
 
 def _now() -> str:
@@ -88,6 +104,11 @@ async def ensure_indexes(db) -> None:
     await db[VERSIONS].create_index("id", unique=True, name="provider_listing_versions_id")
     await db[VERSIONS].create_index([("listing_id", 1), ("number", -1)], name="provider_listing_versions_by_listing")
     await db[VERSIONS].create_index([("status", 1), ("submitted_at", 1)], name="provider_listing_versions_queue")
+    await db[VERSIONS].create_index([("listing_id", 1), ("number", 1)], unique=True,
+                                    name="provider_listing_versions_number")
+    for status in ("draft", "submitted"):   # one draft and one waiting version per listing, even under concurrency
+        await db[VERSIONS].create_index("listing_id", unique=True, partialFilterExpression={"status": status},
+                                        name=f"provider_listing_versions_one_{status}")
     await db[REVIEWS].create_index("id", unique=True, name="provider_listing_reviews_id")
     await db[REVIEWS].create_index([("listing_id", 1), ("created_at", -1)], name="provider_listing_reviews_by_listing")
 
@@ -104,9 +125,16 @@ def _fields(raw: Any) -> Dict[str, Dict[str, Any]]:
         if not isinstance(entry, dict) or not isinstance(entry.get("public"), bool):
             raise HTTPException(422, f"{name} needs a value and public: true or false.")
         if name in TEXT_FIELDS:
-            value = _text(entry.get("value"), TEXT_FIELDS[name])
+            raw_value = entry.get("value")
+            value = _text(raw_value, 10_000)
             if not value:
                 raise HTTPException(422, f"{name} needs a value.")
+            if len(value) > TEXT_FIELDS[name]:
+                raise HTTPException(422, f"{name} is at most {TEXT_FIELDS[name]} characters.")
+            if name == "email" and not _EMAIL.match(value):
+                raise HTTPException(422, "email is an email address.")
+            if name == "website" and not _WEBSITE.match(value):
+                raise HTTPException(422, "website is an http or https address.")
         else:
             most, length = LIST_FIELDS[name]
             items = entry.get("value")
@@ -147,13 +175,11 @@ async def _listing_for(db, user, *, create: bool = False) -> Optional[Dict[str, 
     category = CATEGORY_BY_ROLE.get((user.get("role") or "").strip().lower(), "other")
     row = {"id": f"pls_{uuid.uuid4().hex[:24]}", "provider_user_id": uid, "category": category,
            "state": "unlisted", "published_version_id": None, "public_fields": None, "sort_key": None,
-           "restrictions": [], "revision": 1, "created_at": _now()}
+           "restrictions": [], "withdrawn": False, "revision": 1, "created_at": _now()}
     await ensure_indexes(db)
     try:
         await db[LISTINGS].insert_one(dict(row))
-    except Exception as exc:  # one listing per provider: a concurrent first save already made it
-        if "duplicate key" not in str(exc).lower():
-            raise
+    except DuplicateKeyError:  # one listing per provider: a concurrent first save already made it
         row = await db[LISTINGS].find_one({"provider_user_id": uid}, {"_id": 0})
     return row
 
@@ -170,15 +196,20 @@ async def save_draft(db, user, raw_fields: Any) -> Dict[str, Any]:
     draft = await db[VERSIONS].find_one({"listing_id": listing["id"], "status": "draft"}, {"_id": 0})
     ts = _now()
     if draft:
-        await db[VERSIONS].update_one({"id": draft["id"], "status": "draft"},
-                                      {"$set": {"fields": fields, "updated_at": ts}})
+        result = await db[VERSIONS].update_one({"id": draft["id"], "status": "draft"},
+                                               {"$set": {"fields": fields, "updated_at": ts}})
+        if result.matched_count != 1:
+            raise HTTPException(409, "The draft was submitted meanwhile; reload it.")
         return await db[VERSIONS].find_one({"id": draft["id"]}, {"_id": 0})
     latest = await db[VERSIONS].find({"listing_id": listing["id"]}, {"_id": 0, "number": 1}) \
         .sort("number", -1).limit(1).to_list(1)
     row = {"id": f"plv_{uuid.uuid4().hex[:24]}", "listing_id": listing["id"], "provider_user_id": user.get("id"),
            "number": (latest[0]["number"] if latest else 0) + 1, "fields": fields, "status": "draft",
            "created_at": ts, "updated_at": ts, "submitted_at": None, "decision": None}
-    await db[VERSIONS].insert_one(dict(row))
+    try:
+        await db[VERSIONS].insert_one(dict(row))
+    except DuplicateKeyError:   # a concurrent save made the draft first
+        raise HTTPException(409, "A draft was saved meanwhile; reload it.") from None
     return row
 
 
@@ -190,22 +221,38 @@ async def submit(db, user) -> Dict[str, Any]:
         raise HTTPException(409, "There is no draft to submit.")
     if await db[VERSIONS].find_one({"listing_id": listing["id"], "status": "submitted"}, {"_id": 1}):
         raise HTTPException(409, "A version is already waiting for review.")
-    result = await db[VERSIONS].update_one({"id": draft["id"], "status": "draft"},
-                                           {"$set": {"status": "submitted", "submitted_at": _now()}})
+    try:
+        result = await db[VERSIONS].update_one({"id": draft["id"], "status": "draft"},
+                                               {"$set": {"status": "submitted", "submitted_at": _now()}})
+    except DuplicateKeyError:   # a concurrent submit won
+        raise HTTPException(409, "A version is already waiting for review.") from None
     if result.matched_count != 1:
         raise HTTPException(409, "The draft changed. Reload it and try again.")
+    # Submitting is opting in again: a withdrawal no longer holds the listing back.
+    await db[LISTINGS].update_one({"id": listing["id"]}, {"$set": {"withdrawn": False}, "$inc": {"revision": 1}})
     return await db[VERSIONS].find_one({"id": draft["id"]}, {"_id": 0})
 
 
 async def withdraw(db, user) -> Dict[str, Any]:
-    """Revocable: the listing leaves search at once; every version is kept."""
+    """Revocable in every state: the listing leaves search at once, any draft or
+    waiting version is cancelled (kept, marked withdrawn), and nothing puts it
+    back until the provider submits again. Every version is kept."""
     _require_provider(user)
     listing = await _listing_for(db, user)
-    if not listing or listing.get("state") not in ("listed",):
-        raise HTTPException(409, "The listing is not shown, so there is nothing to withdraw.")
-    await db[LISTINGS].update_one({"id": listing["id"], "state": "listed"},
-                                  {"$set": {"state": "withdrawn", "withdrawn_at": _now()},
-                                   "$inc": {"revision": 1}})
+    if not listing:
+        raise HTTPException(409, "There is no listing to withdraw.")
+    if listing.get("withdrawn"):
+        raise HTTPException(409, "The listing is already withdrawn.")
+    ts = _now()
+    await db[VERSIONS].update_many({"listing_id": listing["id"], "status": {"$in": ["draft", "submitted"]}},
+                                   {"$set": {"status": "withdrawn", "withdrawn_at": ts}})
+    updates: Dict[str, Any] = {"withdrawn": True, "withdrawn_at": ts}
+    if listing.get("state") == "listed":
+        updates["state"] = "withdrawn"
+    result = await db[LISTINGS].update_one({"id": listing["id"], "revision": listing.get("revision")},
+                                           {"$set": updates, "$inc": {"revision": 1}})
+    if result.matched_count != 1:
+        raise HTTPException(409, "The listing changed. Reload it and try again.")
     return await own(db, user)
 
 
@@ -215,9 +262,13 @@ async def own(db, user) -> Dict[str, Any]:
     if not listing:
         return {"listing": None, "versions": []}
     versions = await db[VERSIONS].find({"listing_id": listing["id"]}, {"_id": 0}).sort("number", -1).to_list(50)
+    for version in versions:   # the provider sees the decision and its reason, not which reviewer made it
+        if isinstance(version.get("decision"), dict):
+            version["decision"] = {k: v for k, v in version["decision"].items() if k != "by"}
     restrictions = [{k: r.get(k) for k in ("state", "notice", "at", "lifted_at")}
-                    for r in listing.get("restrictions") or []]
-    shown = {k: listing.get(k) for k in ("id", "category", "state", "published_version_id", "public_fields")}
+                    for r in listing.get("restrictions") or [] if isinstance(r, dict)]
+    shown = {k: listing.get(k) for k in ("id", "category", "state", "published_version_id", "public_fields",
+                                         "withdrawn")}
     return {"listing": {**shown, "restrictions": restrictions}, "versions": versions}
 
 
@@ -246,24 +297,30 @@ async def decide(db, reviewer, version_id: str, *, decision: str, reason: Any) -
     if not principal_is_current(provider) or not is_provider_user(provider):
         raise HTTPException(409, "The provider's account is not a current provider account.")
     from core.provider_client_decisions import _transaction
-    shown = _projection(version.get("fields") or {})
     previous = listing.get("published_version_id")
 
     async def publish(session):
         # One snapshot transaction: the version, the one it supersedes and the listing move together,
-        # fenced on the listing's revision so a restriction or withdrawal in between wins.
+        # fenced on the listing's revision so a restriction or withdrawal in between wins. The
+        # fields are read inside it, from the submitted version itself.
+        current = await db[VERSIONS].find_one({"id": version_id, "status": "submitted"}, {"_id": 0},
+                                              session=session)
+        if not current:
+            raise HTTPException(409, "Only a submitted version is decided.")
+        shown = _projection(current.get("fields") or {})
         claimed = await db[VERSIONS].update_one({"id": version_id, "status": "submitted"},
                                                 {"$set": {"status": "published", "decision": record}},
                                                 session=session)
         moved = await db[LISTINGS].update_one(
-            {"id": listing["id"], "revision": listing.get("revision"), "state": {"$ne": "restricted"}},
+            {"id": listing["id"], "revision": listing.get("revision"), "state": {"$ne": "restricted"},
+             "withdrawn": {"$ne": True}},
             {"$set": {"state": "listed", "published_version_id": version_id, "public_fields": shown,
                       "sort_key": (shown.get("display_name") or "").casefold(), "published_at": record["at"]},
              "$inc": {"revision": 1}}, session=session)
         if claimed.matched_count != 1:
             raise HTTPException(409, "Only a submitted version is decided.")
         if moved.matched_count != 1:
-            raise HTTPException(409, "The listing is restricted, or changed meanwhile; reload it.")
+            raise HTTPException(409, "The listing is restricted, withdrawn, or changed meanwhile; reload it.")
         if previous and previous != version_id:
             await db[VERSIONS].update_one({"id": previous, "status": "published"},
                                           {"$set": {"status": "superseded", "superseded_by": version_id}},
@@ -304,9 +361,11 @@ async def lift(db, reviewer, listing_id: str, *, reason: Any) -> Dict[str, Any]:
     listing = await db[LISTINGS].find_one({"id": listing_id}, {"_id": 0})
     if not listing:
         raise HTTPException(404, "Listing not found")
+    if listing.get("provider_user_id") == reviewer.get("id"):
+        raise HTTPException(403, "A reviewer does not lift a restriction on their own listing.")
     if listing.get("state") != "restricted":
         raise HTTPException(409, "The listing is not restricted.")
-    entries = [dict(r) for r in listing.get("restrictions") or []]
+    entries = [dict(r) for r in listing.get("restrictions") or [] if isinstance(r, dict)]
     active = next((r for r in reversed(entries) if r.get("state") == "active"), None)
     if not active:
         raise HTTPException(409, "The listing's restriction record cannot be read; it needs operator attention.")
@@ -314,6 +373,8 @@ async def lift(db, reviewer, listing_id: str, *, reason: Any) -> Dict[str, Any]:
     # Back to what it was, except that a listing never returns to search without a published version.
     back = active.get("prior_state") if listing.get("published_version_id") else "unlisted"
     back = back if back in ("listed", "withdrawn", "unlisted") else "unlisted"
+    if listing.get("withdrawn") and back == "listed":
+        back = "withdrawn"        # withdrawn while restricted: lifting never puts it back in search
     result = await db[LISTINGS].update_one(
         {"id": listing_id, "revision": listing.get("revision")},
         {"$set": {"state": back, "restrictions": entries}, "$inc": {"revision": 1}})
@@ -335,11 +396,14 @@ async def search(db, *, category: Optional[str] = None, state: Optional[str] = N
             raise HTTPException(422, "state is a two-letter code.")
         query["public_fields.service_area_states"] = code   # only a provider who made their area public
     if after:
-        key, _, lid = after.partition("|")
+        key, _, lid = after.rpartition("|")     # ids never contain "|"; a display name may
         query["$or"] = [{"sort_key": {"$gt": key}}, {"sort_key": key, "id": {"$gt": lid}}]
-    rows = await db[LISTINGS].find(query, {"_id": 0}).sort([("sort_key", 1), ("id", 1)]) \
-        .to_list(max(1, min(limit, 100)))
-    nxt = f"{rows[-1].get('sort_key')}|{rows[-1].get('id')}" if len(rows) == max(1, min(limit, 100)) else None
+    size = max(1, min(limit, 100))
+    rows = await db[LISTINGS].find(query, {"_id": 0}).sort([("sort_key", 1), ("id", 1)]).to_list(size)
+    nxt = f"{rows[-1].get('sort_key')}|{rows[-1].get('id')}" if len(rows) == size else None
+    # A provider who is no longer a current account is not shown (filtered after the page, so a page may be short).
+    current = set(await without_terminated_principals(db, [r.get("provider_user_id") for r in rows]))
+    rows = [r for r in rows if r.get("provider_user_id") in current]
     return {"items": [public_view(r) for r in rows], "ordering": ORDERING,
             "filters": {"category": category, "state": state}, "next": nxt}
 
@@ -370,5 +434,10 @@ async def my_reviews(db, user) -> List[Dict[str, Any]]:
     return await db[REVIEWS].find({"author_user_id": user.get("id")}, {"_id": 0}).sort("created_at", -1).to_list(200)
 
 
-async def reviews_for(db, listing_id: str) -> List[Dict[str, Any]]:
+async def reviews_for(db, reviewer, listing_id: str) -> List[Dict[str, Any]]:
+    listing = await db[LISTINGS].find_one({"id": listing_id}, {"_id": 0, "provider_user_id": 1})
+    if not listing:
+        raise HTTPException(404, "Listing not found")
+    if listing.get("provider_user_id") == reviewer.get("id"):
+        raise HTTPException(403, "A reviewer does not read reviews of their own listing.")
     return await db[REVIEWS].find({"listing_id": listing_id}, {"_id": 0}).sort("created_at", -1).to_list(500)

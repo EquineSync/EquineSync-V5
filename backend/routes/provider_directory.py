@@ -3,7 +3,8 @@ R004, R005, R011; founder decision 27 Oct 2026, "Build dormant now"). See
 core/provider_directory.py.
 
 All routes 404 unless ``PROVIDER_FEATURES`` names ``directory`` (off through
-the pilot).
+the pilot). The review routes also need ``directory_reviews``, so listings can
+be turned on without collecting reviews before the founder sets review rules.
 
 Provider:
   GET  /service-provider/directory/listing            own listing, versions and restriction notices
@@ -67,6 +68,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     gated = [Depends(_enabled)]
 
+    def _reviews_enabled() -> None:
+        if not pd.reviews_enabled():
+            raise HTTPException(404, "Not found")
+
+    reviews_gated = [Depends(_reviews_enabled)]
+
     def _reviewer(user, *, step_up: bool) -> None:
         require_platform_role(user, *pd.REVIEWER_ROLES)
         if step_up:
@@ -105,13 +112,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
                      user=Depends(get_current_user)):
         return await pd.search(db, category=category, state=state, limit=limit, after=after)
 
-    @router.post("/directory/providers/{listing_id}/reviews", status_code=201, dependencies=gated)
+    @router.post("/directory/providers/{listing_id}/reviews", status_code=201, dependencies=reviews_gated)
     async def review(listing_id: str, body: ReviewIn, request: Request, user=Depends(get_current_user)):
         row = await pd.leave_review(db, user, listing_id, rating=body.rating, text=body.text)
         await _audit("review_held", user, request, "provider_listing_review", row["id"], listing_id=listing_id)
         return row
 
-    @router.get("/directory/reviews/mine", dependencies=gated)
+    @router.get("/directory/reviews/mine", dependencies=reviews_gated)
     async def mine(user=Depends(get_current_user)):
         return {"items": await pd.my_reviews(db, user)}
 
@@ -142,9 +149,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await _audit("restriction_lifted", user, request, "provider_listing", listing_id)
         return row
 
-    @router.get("/admin/provider-directory/listings/{listing_id}/reviews", dependencies=gated)
+    @router.get("/admin/provider-directory/listings/{listing_id}/reviews", dependencies=reviews_gated)
     async def held_reviews(listing_id: str, user=Depends(get_current_user)):
         _reviewer(user, step_up=False)
-        return {"items": await pd.reviews_for(db, listing_id)}
+        return {"items": await pd.reviews_for(db, user, listing_id)}
 
     return router

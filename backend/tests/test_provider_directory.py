@@ -99,6 +99,8 @@ def test_only_public_fields_of_the_published_version_are_ever_shown(client, isol
     assert "phone" not in shown and shown["service_area_states"] == ["KY", "TN"]
     assert set(shown) == {"listing_id", "category", "display_name", "bio", "service_area_states"}
     assert step_ups == [ADMIN]
+    versions = client.get("/api/service-provider/directory/listing", headers=h(VET)).json()["versions"]
+    assert "by" not in versions[0]["decision"] and versions[0]["decision"]["reason"]   # which reviewer stays internal
 
 
 def test_ordering_is_one_neutral_explained_order_with_no_paid_placement(client, isolated_app_database, enabled,
@@ -203,8 +205,9 @@ def test_a_restricted_listing_without_its_record_is_refused_not_a_500(client, is
     assert r.status_code == 409 and "operator attention" in r.json()["detail"]
 
 
-def test_reviews_are_held_and_never_shown(client, isolated_app_database, enabled, step_ups):
+def test_reviews_are_held_and_never_shown(client, isolated_app_database, enabled, step_ups, monkeypatch):
     db = seed(isolated_app_database)
+    monkeypatch.setenv("PROVIDER_FEATURES", "directory,directory_reviews")
     publish(client)
     lid = search(client).json()["items"][0]["listing_id"]
     url = f"/api/directory/providers/{lid}/reviews"
@@ -270,3 +273,160 @@ def test_a_publish_that_loses_a_race_changes_nothing(client, isolated_app_databa
     assert decide(client, vid).status_code == 409
     assert db.provider_listing_versions.find_one({"id": vid})["status"] == "submitted"     # rolled back together
     assert db.provider_listings.find_one({"provider_user_id": VET})["state"] == "unlisted"
+
+
+def test_withdrawing_cancels_a_waiting_version_so_nothing_relists_it(client, isolated_app_database, enabled, step_ups):
+    db = seed(isolated_app_database)
+    publish(client)
+    waiting = draft(client, name="Second").json()["id"]
+    submit(client)
+    out = client.post("/api/service-provider/directory/listing/withdraw", headers=h(VET)).json()
+    assert out["listing"]["withdrawn"] is True and search(client).json()["items"] == []
+    assert db.provider_listing_versions.find_one({"id": waiting})["status"] == "withdrawn"
+    assert decide(client, waiting).status_code == 409                     # the reviewer cannot publish it now
+    assert search(client).json()["items"] == []
+
+
+def test_a_first_submission_can_be_withdrawn_before_review(client, isolated_app_database, enabled, step_ups):
+    seed(isolated_app_database)
+    vid = draft(client).json()["id"]
+    submit(client)
+    assert client.post("/api/service-provider/directory/listing/withdraw", headers=h(VET)).status_code == 200
+    assert decide(client, vid).status_code == 409
+    assert client.post("/api/service-provider/directory/listing/withdraw", headers=h(VET)).status_code == 409
+
+
+def test_a_restricted_provider_can_withdraw_and_lifting_does_not_relist(client, isolated_app_database, enabled,
+                                                                        step_ups):
+    seed(isolated_app_database)
+    publish(client)
+    lid = search(client).json()["items"][0]["listing_id"]
+    url = f"/api/admin/provider-directory/listings/{lid}"
+    client.post(url + "/restrict", headers=h(ADMIN), json={"reason": "r", "notice": "n"})
+    assert client.post("/api/service-provider/directory/listing/withdraw", headers=h(VET)).status_code == 200
+    lifted = client.post(url + "/lift", headers=h(ADMIN), json={"reason": "ok"}).json()
+    assert lifted["state"] == "withdrawn" and search(client).json()["items"] == []
+    vid = draft(client).json()["id"]
+    submit(client)                                                         # opting in again
+    assert decide(client, vid).status_code == 200 and len(search(client).json()["items"]) == 1
+
+
+def test_a_reviewer_never_lifts_or_reads_reviews_of_their_own_listing(client, isolated_app_database, enabled,
+                                                                      step_ups, monkeypatch):
+    db = seed(isolated_app_database)
+    monkeypatch.setenv("PROVIDER_FEATURES", "directory,directory_reviews")
+    publish(client)
+    lid = search(client).json()["items"][0]["listing_id"]
+    client.post(f"/api/directory/providers/{lid}/reviews", headers=h(OWNER), json={"rating": 2, "text": "late"})
+    client.post(f"/api/admin/provider-directory/listings/{lid}/restrict", headers=h(ADMIN),
+                json={"reason": "r", "notice": "n"})
+    db.users.update_one({"id": VET}, {"$set": {"platform_role": "support_admin"}})
+    assert client.post(f"/api/admin/provider-directory/listings/{lid}/lift", headers=h(VET),
+                       json={"reason": "mine"}).status_code == 403
+    assert client.get(f"/api/admin/provider-directory/listings/{lid}/reviews", headers=h(VET)).status_code == 403
+
+
+def test_reviews_have_their_own_switch(client, isolated_app_database, enabled, step_ups):
+    seed(isolated_app_database)
+    publish(client)
+    lid = search(client).json()["items"][0]["listing_id"]
+    assert client.post(f"/api/directory/providers/{lid}/reviews", headers=h(OWNER),
+                       json={"rating": 5}).status_code == 404
+    assert client.get("/api/directory/reviews/mine", headers=h(OWNER)).status_code == 404
+    assert client.get(f"/api/admin/provider-directory/listings/{lid}/reviews", headers=h(ADMIN)).status_code == 404
+
+
+def test_paging_survives_a_pipe_and_breaks_ties_by_id(client, isolated_app_database, enabled, step_ups):
+    seed(isolated_app_database)
+    publish(client, VET, name="A|B Vets")
+    publish(client, VET2, name="Same Name")
+    publish(client, FARRIER, name="Same Name")
+    seen, after = [], None
+    for _ in range(5):
+        page = search(client, limit=1, **({"after": after} if after else {})).json()
+        seen += [i["listing_id"] for i in page["items"]]
+        after = page["next"]
+        if not after:
+            break
+    assert len(seen) == 3 and len(set(seen)) == 3
+    names = [i["display_name"] for i in search(client).json()["items"]]
+    assert names == ["A|B Vets", "Same Name", "Same Name"]
+
+
+def test_a_provider_who_is_no_longer_current_is_not_shown(client, isolated_app_database, enabled, step_ups):
+    db = seed(isolated_app_database)
+    publish(client)
+    db.users.update_one({"id": VET}, {"$set": {"account_status": "suspended"}})
+    assert search(client).json()["items"] == []
+    db.users.update_one({"id": VET}, {"$set": {"account_status": "active"}})
+    assert len(search(client).json()["items"]) == 1
+
+
+@pytest.mark.parametrize("bad", [
+    {"website": {"value": "javascript:alert(1)", "public": True}},
+    {"email": {"value": "not an email", "public": True}},
+    {"bio": {"value": "x" * 1001, "public": True}},
+])
+def test_contact_fields_are_checked_not_silently_cut(client, isolated_app_database, enabled, bad):
+    seed(isolated_app_database)
+    body = {"display_name": {"value": "Vet", "public": True}, **bad}
+    r = client.put("/api/service-provider/directory/listing/draft", headers=h(VET), json={"fields": body})
+    assert r.status_code == 422
+
+
+def test_concurrent_first_drafts_make_one(client, isolated_app_database, enabled):
+    from concurrent.futures import ThreadPoolExecutor
+    db = seed(isolated_app_database)
+    draft(client, VET2)                                                      # creates the indexes
+    with ThreadPoolExecutor(4) as pool:
+        codes = sorted(pool.map(lambda _: draft(client).status_code, range(4)))
+    assert set(codes) <= {200, 409} and 200 in codes, codes
+    listing = db.provider_listings.find_one({"provider_user_id": VET})
+    assert db.provider_listing_versions.count_documents({"listing_id": listing["id"], "status": "draft"}) == 1
+
+
+def test_restrict_and_lift_step_up(client, isolated_app_database, enabled, step_ups):
+    seed(isolated_app_database)
+    publish(client)
+    lid = search(client).json()["items"][0]["listing_id"]
+    step_ups.clear()
+    client.post(f"/api/admin/provider-directory/listings/{lid}/restrict", headers=h(ADMIN),
+                json={"reason": "r", "notice": "n"})
+    client.post(f"/api/admin/provider-directory/listings/{lid}/lift", headers=h(ADMIN), json={"reason": "ok"})
+    assert step_ups == [ADMIN, ADMIN]
+
+
+def test_a_stale_step_up_changes_nothing(client, isolated_app_database, enabled, step_ups, monkeypatch):
+    from fastapi import HTTPException
+    db = seed(isolated_app_database)
+    vid = draft(client).json()["id"]
+    submit(client)
+
+    def stale(user, now=None):
+        raise HTTPException(403, "Step-up required")
+    monkeypatch.setattr(privileged_session, "enforce_step_up", stale)
+    assert decide(client, vid).status_code == 403
+    assert db.provider_listing_versions.find_one({"id": vid})["status"] == "submitted"
+
+
+def test_a_withdrawn_listing_is_never_published_even_with_a_version_waiting(client, isolated_app_database, enabled,
+                                                                            step_ups):
+    db = seed(isolated_app_database)
+    vid = draft(client).json()["id"]
+    submit(client)
+    db.provider_listings.update_one({"provider_user_id": VET}, {"$set": {"withdrawn": True}})   # stored state
+    assert decide(client, vid).status_code == 409
+    assert db.provider_listing_versions.find_one({"id": vid})["status"] == "submitted"
+
+
+def test_the_store_allows_one_draft_and_one_waiting_version_per_listing(client, isolated_app_database, enabled):
+    from pymongo.errors import DuplicateKeyError
+    db = seed(isolated_app_database)
+    first = draft(client).json()
+    for status in ("draft", "submitted"):
+        doc = {**first, "_id": None, "id": f"plv_dup_{status}", "number": 90 + len(status), "status": status}
+        doc.pop("_id")
+        if status == "submitted":
+            db.provider_listing_versions.insert_one({**doc, "id": "plv_sub_1", "number": 80})
+        with pytest.raises(DuplicateKeyError):
+            db.provider_listing_versions.insert_one(doc)
