@@ -52,7 +52,7 @@ def test_weekly_compose_skipped_meds_framed_softly():
     assert sec is not None
     text = " ".join(sec["lines"]).lower()
     # FF-29-R005/R008: a skip records no reschedule and no vet note.
-    assert text == "mercury had 1 medication dose not given this week. your team recorded each one."
+    assert text == "a dose for mercury was not given this week. your team recorded it as skipped."
     # No operational guilt language
     assert "missed" not in text
     assert "failed" not in text

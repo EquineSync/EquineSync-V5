@@ -4,6 +4,8 @@ A ``task.skipped`` event carries its outcome (skipped or refused) and staff
 notes. Nothing links it to a rescheduled task or a vet note, so the daily
 digest and the weekly recap must not claim either.
 """
+import pytest
+
 from owner_digest import _medication_phrase, _weekly_compose_section, compose_horse_section
 
 HORSE = {"id": "h1", "name": "Halo"}
@@ -64,7 +66,35 @@ def test_the_weekly_recap_counts_not_given_and_declined_separately():
 
 
 def test_the_weekly_recap_with_only_refusals():
-    sec = _weekly_compose_section(HORSE, [skip("refused")], [])
+    sec = _weekly_compose_section(HORSE, [skip("refused"), skip("refused", title="Banamine")], [])
     text = all_text(*sec["lines"])
-    assert text.startswith("halo had 1 medication dose declined this week.")
-    assert "vet" not in text and "reschedul" not in text
+    assert text == "halo had 2 medication doses declined this week. your team recorded each one."
+
+
+def test_a_skip_with_no_title_still_reads_as_a_sentence():
+    assert _medication_phrase([skip("skipped", title=None)], "Halo") == (
+        "A dose for Halo was not given today. Your team recorded it as skipped.")
+    assert _medication_phrase([skip("refused", title=None)], "Halo") == "Halo declined a dose today. Your team recorded it."
+
+
+def test_several_skips_in_a_day_are_all_counted_not_just_the_newest():
+    out = _medication_phrase([skip("skipped"), skip("refused", title="Banamine"), skip("skipped", title="SmartPak")], "Halo")
+    assert out == "Halo had 2 medication doses not given and 1 declined today. Your team recorded each one."
+
+
+@pytest.mark.parametrize("outcome", ["partial", "issue"])
+def test_a_partial_or_issue_completion_is_never_reported_as_received(outcome):
+    done_partly = {"event_type": "task.completed", "category": "medication",
+                   "payload_snapshot": {"title": "Bute", "outcome": outcome}}
+    assert _medication_phrase([done_partly], "Halo") == "Your team recorded Halo's medications today."
+    assert _medication_phrase([given("Omeprazole"), done_partly], "Halo", "this week") == (
+        "Your team recorded Halo's medications this week.")
+    sec = _weekly_compose_section(HORSE, [given(), done_partly], [])
+    assert sec is None or "completed all" not in all_text(*sec["lines"])
+    daily = compose_horse_section(HORSE, [], [given(), done_partly], [])
+    assert daily is None
+
+
+def test_a_done_outcome_is_still_reported_as_received():
+    assert _medication_phrase([{"event_type": "task.completed", "category": "medication",
+                                "payload_snapshot": {"title": "Bute", "outcome": "done"}}], "Halo") == "Halo received Bute today."
