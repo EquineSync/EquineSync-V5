@@ -205,9 +205,10 @@ ACTIONS: Tuple[Action, ...] = (
               "PUT /api/community-help/programs/rules", "POST /api/community-help/programs/admissions"),
            "community_help: opted-in active member to report or alert; admin, barn_manager or trainer to "
            "review (approval completes the task as the reviewer); require_capability('barn:manage') for "
-           "facility settings and escalation runs; program rules and admissions (FF-23-R001): the "
-           "program's operator, barn management or the roster trainer, and 404 unless "
-           "FACILITY_FEATURES has help_programs",
+           "facility settings and escalation runs; program rules (FF-23-R001): the program's operator "
+           "(admin, barn_owner or barn_manager, or for a trainer program that trainer); admissions: the "
+           "operator to invite, approve, decline, revoke or qualify, the member themselves to request, "
+           "accept or withdraw; both 404 unless FACILITY_FEATURES has help_programs",
            ("community_help_settings", "community_help_members", "community_help_reports",
             "community_help_alerts", "community_help_task_slots", "notifications", "tasks", "task_completions",
             "task_events", "community_help_program_rules", "community_help_admissions")),
