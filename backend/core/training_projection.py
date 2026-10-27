@@ -28,3 +28,22 @@ def owner_training_summary(row, horse=None):
         if isinstance(cancelled_at, str) and cancelled_at.strip():
             summary["cancelled_at"] = cancelled_at
     return summary
+
+
+def owner_plan_summary(row, horse=None):
+    """The owner-facing part of a training plan: the same fields the horse ledger shows.
+
+    The trainer's plan notes and the record's staff metadata stay internal.
+    """
+    horse = horse or {}
+    data = row.get("data") or {}
+    return {
+        "id": row.get("id"),
+        "horse_id": data.get("horse_id") or row.get("horse_id"),
+        "horse_name": data.get("horse_name") or horse.get("name"),
+        "trainer_id": data.get("trainer_user_id") or data.get("trainer_id"),
+        "trainer_name": data.get("trainer_name"),
+        "goal": data.get("goal"),
+        "status": data.get("status") or "planned",
+        "updated_at": row.get("updated_at"),
+    }

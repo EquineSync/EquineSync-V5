@@ -24,7 +24,7 @@ from core import launch_migrations
 from pymongo.errors import DuplicateKeyError
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from core import barn_scope, billing_access, invoice_aging
-from core.training_projection import owner_training_summary
+from core.training_projection import owner_plan_summary, owner_training_summary
 from storage import build_key, get_provider, validate_upload
 
 
@@ -2830,6 +2830,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             # Scalar query equality also matches arrays containing True; only
             # an explicit Boolean publication may cross the response boundary.
             ride_logs = [owner_training_summary(row) for row in ride_logs if row.get("owner_visible") is True]
+            # Plans: the horse ledger's owner fields only; plan notes and staff metadata stay internal.
+            plans = [owner_plan_summary(row) for row in plans]
         return {"plans": plans, "shows": shows, "rides": rides, "ride_logs": ride_logs}
 
     @router.get("/owner-portal/billing")
