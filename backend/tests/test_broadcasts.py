@@ -66,7 +66,7 @@ def test_a_recipient_reads_their_copy_without_seeing_who_else_received_it(on_mon
         sent = await sent_everyone(as_)
         mine = (await as_("owner-1").get("/api/broadcasts/received")).json()["broadcasts"]
         assert [b["id"] for b in mine] == [sent["id"]] and mine[0]["read_at"] is None
-        assert set(mine[0]) == {"id", "subject", "body", "sender_name", "barn_id", "sent_at", "read_at", "can_reply"}
+        assert set(mine[0]) == {"id", "subject", "body", "sender_name", "barn_id", "sent_at", "read_at"}
         one = (await as_("owner-1").get(f"/api/broadcasts/received/{sent['id']}")).json()
         assert one["read_at"]
         assert (await as_("far-owner").get(f"/api/broadcasts/received/{sent['id']}")).status_code == 404
@@ -163,4 +163,95 @@ def test_the_switch_off_hides_every_broadcast_route(on_mongo, monkeypatch):
         api = as_("owner-1")
         for path in ("/api/broadcasts/received", "/api/broadcast-threads", "/api/broadcasts/sent"):
             assert (await api.get(path)).status_code == 404, path
+    on_mongo(scenario)
+
+
+def test_a_retried_reply_is_one_message_and_one_notice(on_mongo):
+    async def scenario(db, as_):
+        sent = await sent_everyone(as_)
+        await reply(as_("owner-1"), sent["id"])
+        await reply(as_("owner-1"), sent["id"])
+        assert await db.broadcast_thread_messages.count_documents({}) == 1
+        assert await db.notifications.count_documents({"event_type": "broadcast.reply", "user_id": "mgr"}) == 1
+    on_mongo(scenario)
+
+
+def test_a_former_guardian_neither_lists_the_thread_nor_is_notified(on_mongo):
+    async def scenario(db, as_):
+        sent = await sent_everyone(as_)
+        thread = (await reply(as_("teen-1"), sent["id"])).json()
+        assert [t["id"] for t in (await as_("aunt-1").get("/api/broadcast-threads")).json()["threads"]] == [thread["id"]]
+        await db.guardian_links.update_one({"id": "gl-1"}, {"$set": {"status": "revoked"}})
+        assert (await as_("aunt-1").get("/api/broadcast-threads")).json()["threads"] == []
+        before = await db.notifications.count_documents({"user_id": "aunt-1", "event_type": "broadcast.reply"})
+        # With no current guardian the handler may not write to the teen at all.
+        r = await as_("mgr").post(f"/api/broadcast-threads/{thread['id']}/messages",
+                                  json={"body": "Noted.", "request_id": "ans-000002"})
+        assert r.status_code == 403
+        assert await db.notifications.count_documents({"user_id": "aunt-1", "event_type": "broadcast.reply"}) == before
+    on_mongo(scenario)
+
+
+def test_an_unrestricted_handler_writes_to_a_teen_with_a_current_guardian_who_is_notified(on_mongo):
+    async def scenario(db, as_):
+        sent = await sent_everyone(as_)
+        thread = (await reply(as_("teen-1"), sent["id"])).json()
+        before = await db.notifications.count_documents({"user_id": "aunt-1", "event_type": "broadcast.reply"})
+        assert before == 1  # the teen's own reply
+        r = await as_("mgr").post(f"/api/broadcast-threads/{thread['id']}/messages",
+                                  json={"body": "See you Saturday.", "request_id": "ans-000003"})
+        assert r.status_code == 200
+        assert await db.notifications.count_documents({"user_id": "aunt-1", "event_type": "broadcast.reply"}) == 2
+    on_mongo(scenario)
+
+
+def test_an_interrupted_send_is_finished_by_its_retry(on_mongo, monkeypatch):
+    from core import broadcasts as core
+
+    async def scenario(db, as_):
+        api = as_("mgr")
+        first = (await review(api, {"kind": "facility_clients"})).json()
+        real = core._notify
+        calls = {"n": 0}
+
+        async def flaky(db_, uid, **kw):
+            calls["n"] += 1
+            if calls["n"] == 3:
+                raise RuntimeError("connection reset mid-send")
+            return await real(db_, uid, **kw)
+        monkeypatch.setattr(core, "_notify", flaky)
+        with pytest.raises(RuntimeError):
+            await send(api, first["criteria"], first["review_token"])
+        assert (await db.broadcasts.find_one({}))["delivery_state"] == "delivering"
+        monkeypatch.setattr(core, "_notify", real)
+        again = await send(api, first["criteria"], first["review_token"])
+        assert again.status_code == 200
+        assert await db.broadcast_receipts.count_documents({}) == 5
+        assert await db.notifications.count_documents({"event_type": "broadcast.received"}) == 5
+        assert (await db.broadcasts.find_one({}))["delivery_state"] == "delivered"
+    on_mongo(scenario)
+
+
+def test_a_guardian_copy_recipient_replies_only_while_their_student_is_a_client_here(on_mongo):
+    async def scenario(db, as_):
+        # aunt-1 is a guardian of teen-1 but not a member of the barn herself.
+        await db.account_memberships.delete_one({"user_id": "aunt-1"})
+        sent = await sent_everyone(as_)
+        assert (await reply(as_("aunt-1"), sent["id"])).status_code == 200
+        await db.account_memberships.update_one({"user_id": "teen-1"}, {"$set": {"membership_status": "ended"}})
+        assert (await reply(as_("aunt-1"), sent["id"], request_id="rep-000002")).status_code == 403
+    on_mongo(scenario)
+
+
+def test_other_handlers_see_a_named_audience_only_as_a_count(on_mongo):
+    async def scenario(db, as_):
+        api = as_("mgr")
+        named = (await review(api, {"kind": "named", "user_ids": ["owner-1", "owner-2"]})).json()
+        sent = (await send(api, named["criteria"], named["review_token"])).json()
+        await api.post(f"/api/broadcasts/{sent['id']}/handlers",
+                       json={"user_id": "trainer-1", "action": "add", "reason": "Helping"})
+        mine = (await as_("mgr").get("/api/broadcasts/sent")).json()["broadcasts"][0]
+        theirs = (await as_("trainer-1").get("/api/broadcasts/sent")).json()["broadcasts"][0]
+        assert mine["criteria"]["user_ids"] == ["owner-1", "owner-2"]
+        assert theirs["criteria"]["user_ids"] is None and theirs["criteria"]["named_count"] == 2
     on_mongo(scenario)

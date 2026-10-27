@@ -63,8 +63,8 @@ def _text(value: Any, limit: int, label: str) -> str:
     return text
 
 
-def _fingerprint(subject: str, body: str, criteria: Dict[str, Any]) -> str:
-    raw = json.dumps({"subject": subject, "body": body, "criteria": criteria}, sort_keys=True)
+def _fingerprint(barn_id: str, subject: str, body: str, criteria: Dict[str, Any]) -> str:
+    raw = json.dumps({"barn": barn_id, "subject": subject, "body": body, "criteria": criteria}, sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -84,25 +84,60 @@ def _sender_view(row: Dict[str, Any]) -> Dict[str, Any]:
                                           "handler_history", "sender_user_id", "sender_name", "sent_at")}
 
 
+def _handler_view(row: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
+    """Only the sender sees who a named audience named; other handlers see a count."""
+    view = _sender_view(row)
+    criteria = dict(view.get("criteria") or {})
+    if str(user.get("id")) != row.get("sender_user_id") and "user_ids" in criteria:
+        criteria["user_ids"] = None
+        criteria["named_count"] = len(row.get("criteria", {}).get("user_ids") or [])
+        view["criteria"] = criteria
+    return view
+
+
 def _recipient_view(row: Dict[str, Any], receipt: Dict[str, Any]) -> Dict[str, Any]:
     return {"id": row["id"], "subject": row["subject"], "body": row["body"], "sender_name": row.get("sender_name"),
-            "barn_id": row["barn_id"], "sent_at": row["sent_at"], "read_at": receipt.get("read_at"),
-            "can_reply": receipt.get("can_reply", True)}
+            "barn_id": row["barn_id"], "sent_at": row["sent_at"], "read_at": receipt.get("read_at")}
 
 
 # ---- send -------------------------------------------------------------------
+
+async def _deliver(db, row: Dict[str, Any]) -> None:
+    """Write every receipt and inbox notice (idempotent keys), then mark the
+    broadcast delivered. A send interrupted part way is finished by the same
+    request id's retry, from the recipient list stored on the row."""
+    bid, barn_id, now = row["id"], row["barn_id"], row["sent_at"]
+    for uid in row.get("recipient_ids") or []:
+        await db[RECEIPTS].update_one({"_id": _key("bcr", bid, uid)}, {"$setOnInsert": {
+            "broadcast_id": bid, "user_id": uid, "barn_id": barn_id, "delivered_at": now, "read_at": None}},
+            upsert=True)
+        await _notify(db, uid, key=_key("ntf", bid, uid), event_type="broadcast.received", barn_id=barn_id,
+                      title=row["subject"], summary=f"{row['sender_name']}: {row['subject']}",
+                      link=f"/broadcasts/received/{bid}")
+    await db[BROADCASTS].update_one({"_id": bid}, {"$set": {"delivery_state": "delivered"}})
+
+
+async def _existing(db, bid: str, fingerprint: str) -> Optional[Dict[str, Any]]:
+    row = await db[BROADCASTS].find_one({"_id": bid})
+    if not row:
+        return None
+    if row.get("fingerprint") != fingerprint:
+        raise HTTPException(409, "This request id was already used for a different broadcast.")
+    if row.get("delivery_state") != "delivered":
+        await _deliver(db, row)
+        row["delivery_state"] = "delivered"
+    row.pop("_id", None)
+    return _sender_view(row)
 
 async def send(db, user: Dict[str, Any], barn_id: str, *, subject: Any, body: Any, criteria: Any,
                reviewed_token: str, request_id: str) -> Dict[str, Any]:
     subject, body = _text(subject, MAX_SUBJECT, "Subject"), _text(body, MAX_BODY, "Message")
     criteria = audiences.normalize_criteria(criteria)
-    bid = _key("bc", user.get("id"), request_id)
-    fingerprint = _fingerprint(subject, body, criteria)
-    existing = await db[BROADCASTS].find_one({"_id": bid}, {"_id": 0})
+    bid = _key("bc", barn_id, user.get("id"), request_id)
+    fingerprint = _fingerprint(barn_id, subject, body, criteria)
+    existing = await _existing(db, bid, fingerprint)
     if existing:
-        if existing.get("fingerprint") != fingerprint:
-            raise HTTPException(409, "This request id was already used for a different broadcast.")
-        return _sender_view(existing)
+        return existing
     review = await audiences.compute(db, user, barn_id, criteria)
     if reviewed_token != review["review_token"]:
         raise HTTPException(409, {"code": "audience_changed", "message": "The audience changed. Review it again.",
@@ -115,6 +150,7 @@ async def send(db, user: Dict[str, Any], barn_id: str, *, subject: Any, body: An
     row = {"_id": bid, "id": bid, "barn_id": barn_id, "sender_user_id": sender,
            "sender_name": user.get("full_name") or "Your barn", "subject": subject, "body": body,
            "criteria": criteria, "request_id": request_id, "fingerprint": fingerprint,
+           "recipient_ids": recipients, "delivery_state": "delivering",
            "recipient_count": len(recipients), "minor_rule": review["minor_rule"],
            "held_by_guardian_restriction": review["held_by_guardian_restriction"],
            "channels": dict(CHANNEL_STATE), "handler_user_ids": [sender],
@@ -123,13 +159,9 @@ async def send(db, user: Dict[str, Any], barn_id: str, *, subject: Any, body: An
     try:
         await db[BROADCASTS].insert_one(dict(row))
     except DuplicateKeyError:
-        return _sender_view(await db[BROADCASTS].find_one({"_id": bid}, {"_id": 0}))
-    for uid in recipients:
-        await db[RECEIPTS].update_one({"_id": _key("bcr", bid, uid)}, {"$setOnInsert": {
-            "broadcast_id": bid, "user_id": uid, "barn_id": barn_id, "delivered_at": now, "read_at": None}},
-            upsert=True)
-        await _notify(db, uid, key=_key("ntf", bid, uid), event_type="broadcast.received", barn_id=barn_id,
-                      title=subject, summary=f"{row['sender_name']}: {subject}", link=f"/broadcasts/received/{bid}")
+        return await _existing(db, bid, fingerprint)
+    await _deliver(db, row)
+    row["delivery_state"] = "delivered"
     await audit.record(action="broadcast.sent", user=user, resource_type="broadcast", resource_id=bid, _db=db,
                        metadata={"recipient_count": len(recipients), "criteria_kind": criteria["kind"],
                                  "minor_rule": review["minor_rule"],
@@ -141,7 +173,7 @@ async def send(db, user: Dict[str, Any], barn_id: str, *, subject: Any, body: An
 # ---- reads ------------------------------------------------------------------
 
 async def received(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
-    receipts = await db[RECEIPTS].find({"user_id": user.get("id")}, {"_id": 0}).to_list(200)
+    receipts = await db[RECEIPTS].find({"user_id": user.get("id")}, {"_id": 0}).sort("delivered_at", -1).to_list(200)
     by_id = {r["broadcast_id"]: r for r in receipts}
     rows = await db[BROADCASTS].find({"id": {"$in": list(by_id)}}, {"_id": 0}).sort("sent_at", -1).to_list(200)
     return [_recipient_view(row, by_id[row["id"]]) for row in rows]
@@ -184,7 +216,7 @@ async def handled(db, user: Dict[str, Any], barn_id: str) -> List[Dict[str, Any]
                                      {"_id": 0}).sort("sent_at", -1).to_list(200)
     out = []
     for row in rows:
-        view = _sender_view(row)
+        view = _handler_view(row, user)
         view["read_count"] = await db[RECEIPTS].count_documents({"broadcast_id": row["id"], "read_at": {"$ne": None}})
         view["thread_count"] = await db[THREADS].count_documents({"broadcast_id": row["id"]})
         out.append(view)
@@ -215,7 +247,7 @@ async def change_handler(db, user: Dict[str, Any], barn_id: str, broadcast_id: s
         except HTTPException:
             raise HTTPException(422, "Choose a current staff member of this barn.") from None
         if target_user_id in handlers:
-            return _sender_view(row)
+            return _handler_view(row, user)
         update = {"$push": {"handler_user_ids": target_user_id}}
     elif action == "remove":
         if target_user_id not in handlers:
@@ -235,7 +267,7 @@ async def change_handler(db, user: Dict[str, Any], barn_id: str, broadcast_id: s
     await audit.record(action=f"broadcast.handler_{'added' if action == 'add' else 'removed'}", user=user,
                        resource_type="broadcast", resource_id=broadcast_id, _db=db,
                        metadata={"target_user_id": target_user_id})
-    return _sender_view(await db[BROADCASTS].find_one({"id": broadcast_id}, {"_id": 0}))
+    return _handler_view(await db[BROADCASTS].find_one({"id": broadcast_id}, {"_id": 0}), user)
 
 
 # ---- private replies (FF-28-R006) ---------------------------------------------
@@ -252,7 +284,9 @@ def _thread_view(thread: Dict[str, Any], messages: List[Dict[str, Any]]) -> Dict
                          for m in messages]}
 
 
-async def _post(db, thread: Dict[str, Any], user: Dict[str, Any], body: str, request_id: str) -> Dict[str, Any]:
+async def _post(db, thread: Dict[str, Any], user: Dict[str, Any], body: str, request_id: str):
+    """Write one message (idempotent per author and request id). Returns
+    (message, created)."""
     mid = _key("bcm", thread["id"], user.get("id"), request_id)
     message = {"_id": mid, "id": mid, "thread_id": thread["id"], "author_user_id": str(user.get("id")),
                "author_name": user.get("full_name") or "", "body": body, "created_at": _now()}
@@ -262,7 +296,16 @@ async def _post(db, thread: Dict[str, Any], user: Dict[str, Any], body: str, req
         message = await db[THREAD_MESSAGES].find_one({"_id": mid})
         if message.get("body") != body:
             raise HTTPException(409, "This request id was already used for a different reply.") from None
-    return message
+        return message, False
+    return message, True
+
+
+async def _notify_reply(db, thread: Dict[str, Any], broadcast: Dict[str, Any], message: Dict[str, Any],
+                        author: str) -> None:
+    for uid in set(await _audience_of(db, thread, broadcast)) - {author}:
+        await _notify(db, uid, key=_key("ntf", message["id"], uid), event_type="broadcast.reply",
+                      barn_id=broadcast["barn_id"], title=broadcast["subject"],
+                      summary=f"A reply to \"{broadcast['subject']}\"", link=f"/broadcast-threads/{thread['id']}")
 
 
 async def _still_reachable(db, user_id: str, barn_id: str) -> bool:
@@ -271,14 +314,21 @@ async def _still_reachable(db, user_id: str, barn_id: str) -> bool:
     student there, still can."""
     if await audiences._facility_clients(db, barn_id, only=[user_id]):
         return True
-    links = await restrictions.active_guardian_links_for(db, user_id)
-    return any((link.get("barn_id") or barn_id) == barn_id for link in links)
+    links = [l for l in await restrictions.active_guardian_links_for(db, user_id) if l.get("barn_id") == barn_id]
+    students = [l.get("student_profile_id") for l in links if l.get("student_profile_id")]
+    if not students:
+        return False
+    profiles = await db.student_profiles.find({"id": {"$in": students}}, {"_id": 0}).to_list(50)
+    student_users = audiences._ids(p.get(f) for p in profiles for f in ("user_id", *audiences.RIDER_USER_FIELDS))
+    # The guardian is reachable through a student who is still a client here.
+    return bool(student_users) and bool(await audiences._facility_clients(db, barn_id, only=student_users))
 
 
 async def _audience_of(db, thread: Dict[str, Any], broadcast: Dict[str, Any]) -> List[str]:
-    """Who may read this thread now: the client, current handlers, required guardians."""
-    return sorted({thread["client_user_id"], *(broadcast.get("handler_user_ids") or []),
-                   *(thread.get("guardian_user_ids") or [])})
+    """Who may read this thread now: the client, current handlers, and the
+    client's guardians as of now (never a stale snapshot)."""
+    guardians = await _guardians_for(db, broadcast["barn_id"], thread["client_user_id"])
+    return sorted({thread["client_user_id"], *(broadcast.get("handler_user_ids") or []), *guardians})
 
 
 async def reply_as_recipient(db, user: Dict[str, Any], broadcast_id: str, *, body: Any,
@@ -300,11 +350,9 @@ async def reply_as_recipient(db, user: Dict[str, Any], broadcast_id: str, *, bod
                          "client_user_id": client, "subject": broadcast["subject"], "created_at": now},
         "$set": {"guardian_user_ids": guardians, "updated_at": now}}, upsert=True)
     thread = await db[THREADS].find_one({"_id": tid}, {"_id": 0})
-    await _post(db, thread, user, body, request_id)
-    for uid in set(await _audience_of(db, thread, broadcast)) - {client}:
-        await _notify(db, uid, key=_key("ntf", tid, uid, "reply", now), event_type="broadcast.reply",
-                      barn_id=broadcast["barn_id"], title=broadcast["subject"],
-                      summary=f"A reply to \"{broadcast['subject']}\"", link=f"/broadcast-threads/{tid}")
+    message, created = await _post(db, thread, user, body, request_id)
+    if created:
+        await _notify_reply(db, thread, broadcast, message, client)
     return await thread_detail(db, user, tid)
 
 
@@ -326,22 +374,31 @@ async def thread_detail(db, user: Dict[str, Any], thread_id: str) -> Dict[str, A
 
 async def threads_for(db, user: Dict[str, Any], broadcast_id: Optional[str] = None) -> List[Dict[str, Any]]:
     uid = str(user.get("id"))
-    query: Dict[str, Any] = {"$or": [{"client_user_id": uid}, {"guardian_user_ids": uid}]}
-    handled_ids: List[str] = []
     handled_rows = await db[BROADCASTS].find({"handler_user_ids": uid}, {"_id": 0, "id": 1, "barn_id": 1}).to_list(500)
-    for row in handled_rows:
+    current_barns = set()
+    for barn in {row["barn_id"] for row in handled_rows}:
         try:
-            await _require_current_staff(db, user, row["barn_id"])
-            handled_ids.append(row["id"])
+            await _require_current_staff(db, user, barn)
+            current_barns.add(barn)
         except HTTPException:
             continue
+    handled_ids = [row["id"] for row in handled_rows if row["barn_id"] in current_barns]
+    clauses: List[Dict[str, Any]] = [{"client_user_id": uid}, {"guardian_user_ids": uid}]
     if handled_ids:
-        query["$or"].append({"broadcast_id": {"$in": handled_ids}})
+        clauses.append({"broadcast_id": {"$in": handled_ids}})
+    query: Dict[str, Any] = {"$or": clauses}
     if broadcast_id:
         query = {"$and": [query, {"broadcast_id": broadcast_id}]}
     rows = await db[THREADS].find(query, {"_id": 0}).sort("updated_at", -1).to_list(200)
-    return [{key: r.get(key) for key in ("id", "broadcast_id", "subject", "client_user_id", "created_at", "updated_at")}
-            for r in rows]
+    out = []
+    for r in rows:
+        if r["client_user_id"] != uid and r["broadcast_id"] not in handled_ids:
+            # Listed as a guardian: only while they are still the client's guardian.
+            if uid not in await _guardians_for(db, r["barn_id"], r["client_user_id"]):
+                continue
+        out.append({key: r.get(key) for key in ("id", "broadcast_id", "subject", "client_user_id", "created_at",
+                                                 "updated_at")})
+    return out
 
 
 async def reply_in_thread(db, user: Dict[str, Any], thread_id: str, *, body: Any, request_id: str) -> Dict[str, Any]:
@@ -358,16 +415,17 @@ async def reply_in_thread(db, user: Dict[str, Any], thread_id: str, *, body: Any
         resolved = await minors.resolve_minor_recipients(db, barn_id=broadcast["barn_id"],
                                                           user_ids=[thread["client_user_id"]])
         await restrictions.enforce_for_sender(db, actor_user=user, resolved=resolved)
+        # The minor rule as at send: never to a minor alone or to a guardian-only minor.
+        for item in resolved:
+            if item.get("rule") == minors.RULE_GUARDIAN_ONLY or not item.get("guardian_user_ids"):
+                raise HTTPException(403, "This client can now be reached only through their guardians.")
     elif uid in (thread.get("guardian_user_ids") or []) and uid != thread["client_user_id"]:
         if uid not in await _guardians_for(db, broadcast["barn_id"], thread["client_user_id"]):
             raise HTTPException(404, UNAVAILABLE)
     elif not await _still_reachable(db, uid, broadcast["barn_id"]):
         raise HTTPException(403, "You can no longer reply to this broadcast.")
-    await _post(db, thread, user, body, request_id)
-    now = _now()
-    await db[THREADS].update_one({"id": thread_id}, {"$set": {"updated_at": now}})
-    for other in set(await _audience_of(db, thread, broadcast)) - {uid}:
-        await _notify(db, other, key=_key("ntf", thread_id, other, "reply", now), event_type="broadcast.reply",
-                      barn_id=broadcast["barn_id"], title=broadcast["subject"],
-                      summary=f"A reply to \"{broadcast['subject']}\"", link=f"/broadcast-threads/{thread_id}")
+    message, created = await _post(db, thread, user, body, request_id)
+    if created:
+        await db[THREADS].update_one({"id": thread_id}, {"$set": {"updated_at": _now()}})
+        await _notify_reply(db, thread, broadcast, message, uid)
     return await thread_detail(db, user, thread_id)
