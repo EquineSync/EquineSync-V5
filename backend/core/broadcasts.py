@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
@@ -45,8 +45,10 @@ MAX_SUBJECT = 160
 MAX_BODY = 5000
 CHANNEL_STATE = {"in_app": "delivered", "email": "held_pending_proof", "sms": "held_pending_proof"}
 UNAVAILABLE = "This broadcast is unavailable."
-# A delivery younger than this is still running, not interrupted.
+# A delivery renews its lease every LEASE_EVERY recipients; a lease that has
+# run out means the delivering request died or stalled and may be taken over.
 RECOVERY_AFTER_SECONDS = 60
+LEASE_EVERY = 25
 
 
 def _now() -> str:
@@ -105,22 +107,36 @@ def _recipient_view(row: Dict[str, Any], receipt: Dict[str, Any]) -> Dict[str, A
 
 # ---- send -------------------------------------------------------------------
 
-async def _deliver(db, row: Dict[str, Any], recipient_ids: List[str]) -> None:
-    """Write every receipt and inbox notice (idempotent keys), then mark the
-    broadcast delivered with how many it reached. A send interrupted part way
-    is finished by the same request id's retry (see _existing)."""
+def _lease(now: Optional[datetime] = None) -> str:
+    return ((now or datetime.now(timezone.utc)) + timedelta(seconds=RECOVERY_AFTER_SECONDS)).isoformat()
+
+
+async def _deliver(db, row: Dict[str, Any], recipient_ids: List[str], token: str) -> bool:
+    """Write every receipt and inbox notice (idempotent keys), renewing this
+    delivery's lease as it goes, then mark the broadcast delivered. Only the
+    holder of the delivery token finishes it; returns whether it did. Counts
+    come from the receipts that exist, so they match what recipients see."""
     bid, barn_id, now = row["id"], row["barn_id"], row["sent_at"]
-    for uid in recipient_ids:
+    for index, uid in enumerate(recipient_ids):
+        if index and index % LEASE_EVERY == 0:
+            await db[BROADCASTS].update_one({"_id": bid, "delivery_token": token},
+                                            {"$set": {"delivery_lease_until": _lease()}})
         await db[RECEIPTS].update_one({"_id": _key("bcr", bid, uid)}, {"$setOnInsert": {
             "broadcast_id": bid, "user_id": uid, "barn_id": barn_id, "delivered_at": now, "read_at": None}},
             upsert=True)
         await _notify(db, uid, key=_key("ntf", bid, uid), event_type="broadcast.received", barn_id=barn_id,
                       title=row["subject"], summary=f"{row['sender_name']}: {row['subject']}",
                       link=f"/broadcasts/received/{bid}")
+    return await _finish(db, row, token, "delivered")
+
+
+async def _finish(db, row: Dict[str, Any], token: str, state: str) -> bool:
+    delivered = await db[RECEIPTS].count_documents({"broadcast_id": row["id"]})
     stored = row.get("recipient_ids") or []
-    await db[BROADCASTS].update_one({"_id": bid}, {"$set": {
-        "delivery_state": "delivered", "delivered_count": len(recipient_ids),
-        "dropped_count": len(stored) - len(recipient_ids)}})
+    done = await db[BROADCASTS].update_one({"_id": row["id"], "delivery_token": token}, {"$set": {
+        "delivery_state": state, "delivered_count": delivered, "dropped_count": max(len(stored) - delivered, 0)},
+        "$unset": {"delivery_token": "", "delivery_lease_until": ""}})
+    return getattr(done, "matched_count", 0) == 1
 
 
 async def _audit_sent(db, user: Dict[str, Any], row: Dict[str, Any], *, action: str = "broadcast.sent") -> None:
@@ -133,44 +149,45 @@ async def _audit_sent(db, user: Dict[str, Any], row: Dict[str, Any], *, action: 
 
 async def _existing(db, user: Dict[str, Any], bid: str, fingerprint: str) -> Optional[Dict[str, Any]]:
     """The broadcast this request id already made, finishing it if its
-    delivery was interrupted. Recovery is claimed (delivering -> recovering)
-    only once the delivery is older than RECOVERY_AFTER_SECONDS, so a
-    concurrent duplicate request never delivers or audits twice."""
+    delivery was interrupted. A delivery holds a token and a lease it renews
+    as it goes; only once that lease has run out (the request died or stalled)
+    may a retry claim the delivery, whether it was delivering or recovering.
+    A duplicate request during a live delivery just returns the broadcast."""
     row = await db[BROADCASTS].find_one({"_id": bid})
     if not row:
         return None
     if row.get("fingerprint") != fingerprint:
         raise HTTPException(409, "This request id was already used for a different broadcast.")
-    stale = (datetime.now(timezone.utc) - datetime.fromisoformat(row["sent_at"])).total_seconds() >= RECOVERY_AFTER_SECONDS
-    if row.get("delivery_state") == "delivering" and stale:
-        claimed = await db[BROADCASTS].update_one({"_id": bid, "delivery_state": "delivering"},
-                                                  {"$set": {"delivery_state": "recovering"}})
+    if row.get("delivery_state") in ("delivering", "recovering"):
+        token = _key("dlv", bid, datetime.now(timezone.utc).isoformat())
+        claimed = await db[BROADCASTS].update_one(
+            {"_id": bid, "delivery_state": {"$in": ["delivering", "recovering"]},
+             "delivery_lease_until": {"$lte": datetime.now(timezone.utc).isoformat()}},
+            {"$set": {"delivery_state": "recovering", "delivery_token": token, "delivery_lease_until": _lease()}})
         if getattr(claimed, "matched_count", 0) == 1:
-            row = await _recover(db, user, row)
+            await _recover(db, user, row, token)
+        row = await db[BROADCASTS].find_one({"_id": bid})
     row.pop("_id", None)
     return _sender_view(row)
 
 
-async def _recover(db, user: Dict[str, Any], row: Dict[str, Any]) -> Dict[str, Any]:
+async def _recover(db, user: Dict[str, Any], row: Dict[str, Any], token: str) -> None:
     """Finish an interrupted send only to stored recipients who are still in
     the audience now. If the audience cannot be computed any more (the
     sender's role changed, or it grew past its bounds) the rest of the send
-    is abandoned, on the record, rather than delivered unchecked."""
+    is abandoned, on the record, rather than delivered unchecked. Any other
+    failure leaves the lease to run out, so a later retry can claim it."""
     stored = row.get("recipient_ids") or []
     try:
         current = await audiences.compute(db, user, row["barn_id"], row["criteria"])
     except HTTPException:
-        delivered = await db[RECEIPTS].count_documents({"broadcast_id": row["id"]})
-        update = {"delivery_state": "abandoned", "delivered_count": delivered, "dropped_count": len(stored) - delivered}
-        await db[BROADCASTS].update_one({"_id": row["_id"]}, {"$set": update})
-        row = {**row, **update}
-        await _audit_sent(db, user, row, action="broadcast.delivery_abandoned")
-        return row
+        if await _finish(db, row, token, "abandoned"):
+            await _audit_sent(db, user, await db[BROADCASTS].find_one({"_id": row["id"]}),
+                              action="broadcast.delivery_abandoned")
+        return
     still = {r["user_id"] for r in current["recipients"]}
-    await _deliver(db, row, [u for u in stored if u in still])
-    row = await db[BROADCASTS].find_one({"_id": row["_id"]})
-    await _audit_sent(db, user, row)
-    return row
+    if await _deliver(db, row, [u for u in stored if u in still], token):
+        await _audit_sent(db, user, await db[BROADCASTS].find_one({"_id": row["id"]}))
 
 
 async def send(db, user: Dict[str, Any], barn_id: str, *, subject: Any, body: Any, criteria: Any,
@@ -195,6 +212,7 @@ async def send(db, user: Dict[str, Any], barn_id: str, *, subject: Any, body: An
            "sender_name": user.get("full_name") or "Your barn", "subject": subject, "body": body,
            "criteria": criteria, "request_id": request_id, "fingerprint": fingerprint,
            "recipient_ids": recipients, "delivery_state": "delivering",
+           "delivery_token": _key("dlv", bid, now), "delivery_lease_until": _lease(),
            "recipient_count": len(recipients), "minor_rule": review["minor_rule"],
            "held_by_guardian_restriction": review["held_by_guardian_restriction"],
            "channels": dict(CHANNEL_STATE), "handler_user_ids": [sender],
@@ -204,9 +222,9 @@ async def send(db, user: Dict[str, Any], barn_id: str, *, subject: Any, body: An
         await db[BROADCASTS].insert_one(dict(row))
     except DuplicateKeyError:
         return await _existing(db, user, bid, fingerprint)
-    await _deliver(db, row, recipients)
-    row.update({"delivery_state": "delivered", "delivered_count": len(recipients), "dropped_count": 0})
-    await _audit_sent(db, user, row)
+    if await _deliver(db, row, recipients, row["delivery_token"]):
+        await _audit_sent(db, user, await db[BROADCASTS].find_one({"_id": bid}))
+    row = await db[BROADCASTS].find_one({"_id": bid})
     row.pop("_id")
     return _sender_view(row)
 
