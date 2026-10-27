@@ -39,12 +39,14 @@ def setup(role="barn_manager"):
     db.barns.rows = [{"id": "barn", "status": "active", "timezone": "UTC"}]
     db.shift_handoff_reports.rows = [
         {"id": "h1", "barn_id": "barn", "data": {"shift_date": TODAY, "summary": "Trough leaking in row B", "open_items": "Call plumber",
-                                                  "linked_task_ids": "t1, t2", "signoff_user_ids": "private-ids"}},
+                                                  "linked_task_ids": "t1, t2, t3, t4", "signoff_user_ids": "private-ids"}},
         {"id": "h-old", "barn_id": "barn", "data": {"shift_date": OLD, "summary": "Old"}},
         {"id": "h-other", "barn_id": "elsewhere", "data": {"shift_date": TODAY, "summary": "Another barn"}},
     ]
     db.tasks.rows = [{"id": "t1", "barn_id": "barn", "title": "Fix trough", "status": "scheduled", "notes": "excluded"},
                      {"id": "t2", "barn_id": "barn", "title": "Done already", "status": "completed"}]
+    db.staff_task_assignments.rows = [{"id": "t3", "barn_id": "barn", "data": {"title": "Order shavings", "status": "open", "handoff_notes": "excluded"}},
+                                      {"id": "t4", "barn_id": "barn", "data": {"title": "Old", "status": "complete"}}]
     extractor = Extractor()
     return db, actor, extractor, TestClient(app_for(db, actor, extractor=extractor))
 
@@ -74,7 +76,7 @@ def test_switch_off_answers_not_found():
 def test_sources_are_recent_handoffs_and_their_open_tasks_only(on):
     _, _, _, client = setup()
     ctx = client.get(ROOT + "/context").json()
-    assert [s["id"] for s in ctx["sources"]] == ["handoff:h1", "task:t1"]
+    assert [s["id"] for s in ctx["sources"]] == ["handoff:h1", "task:t1", "task:t3"]
     assert "private-ids" not in json.dumps(ctx) and "excluded" not in json.dumps(ctx)
     assert ctx["effect"] == "private_review_only"
 
@@ -117,11 +119,24 @@ def test_only_handoff_readers_may_ask_and_the_generic_ai_routes_hide_briefings(o
     generic = "/api/ai/draft-jobs"
     listed = client.get(generic)
     assert listed.status_code == 200 and all(j["id"] != job["id"] for j in listed.json()["jobs"])
-    for path, method in ((f"{generic}/{job['id']}", "get"), (f"{generic}/{job['id']}/review", "post"),
-                         (f"{generic}/{job['id']}/official-save", "post"), (f"{generic}/{job['id']}/provider-file-cleanup", "post")):
-        response = getattr(client, method)(path, json={}) if method == "post" else client.get(path)
-        assert response.status_code in (404, 422), (path, response.status_code)
-        assert "Cedar's water trough" not in response.text
+    version = view["job"]["output_version"]
+    checks = [
+        ("get", f"{generic}/{job['id']}", None),
+        ("get", f"{generic}/create-receipts/brief-request-one", None),
+        ("post", f"{generic}/{job['id']}/review", {"action": "approved_no_save", "expected_output_version": version}),
+        ("post", f"{generic}/{job['id']}/official-save", {"expected_output_version": version, "idempotency_key": "no-briefing-save",
+                                                         "lane": "inventory_supply", "items": [{"name": "Feed", "quantity": 2, "unit": "bag",
+                                                         "category": "Feed", "review_status": "reviewed"}]}),
+        ("post", f"{generic}/{job['id']}/provider-file-cleanup", {"request_id": "cleanup-request-1"}),
+    ]
+    for method, path, body in checks:
+        response = client.post(path, json=body) if method == "post" else client.get(path)
+        assert response.status_code == 404, (path, response.status_code, response.text)
+    assert not db.inventory.rows
+    from core import input_recovery
+    with pytest.raises(Exception):
+        import asyncio
+        asyncio.run(input_recovery.authorize(db, db.users.rows[0], {"adapter": "ai_review", "record_id": job["id"], "source_version": version}))
     direct = client.post(generic, json={"source_type": "shift_briefing", "requested_output": "private_shift_briefing",
                                         "source_text": "{}", "prompt": "x"})
     assert direct.status_code == 403

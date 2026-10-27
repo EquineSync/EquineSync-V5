@@ -1299,7 +1299,9 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         user=Depends(get_current_user),
     ):
         _require_ai_draft_role(user)
-        query = {"barn_id": resolve_barn_id(user), "user_id": user.get("id"), "workflow_id": {"$exists": False}}
+        query = {"barn_id": resolve_barn_id(user), "user_id": user.get("id"), "workflow_id": {"$exists": False},
+                 # Lane-private jobs never take a slot in the generic list's limit.
+                 "source_type": {"$nin": ["billing_context", "care_checklist", "shift_briefing"]}}
         if status:
             query["status"] = status.strip()
         if review_status:

@@ -27,7 +27,8 @@ export default function ShiftBriefingCard() {
     api.get("/ai/shift-briefings/context").then(({ data }) => {
       if (!live) return;
       setContext(data);
-      setChosen((data.sources || []).filter((s) => s.kind === "recorded_handoff").slice(0, 12).map((s) => s.id));
+      // A few recent handoffs by default keeps the first briefing within the size limit.
+      setChosen((data.sources || []).filter((s) => s.kind === "recorded_handoff").slice(0, 6).map((s) => s.id));
     }).catch(() => { if (live) setContext(null); });
     return () => { live = false; };
   }, []);
@@ -35,8 +36,13 @@ export default function ShiftBriefingCard() {
 
   const toggle = (id) => {
     setView(null);
-    setChosen((now) => (now.includes(id) ? now.filter((x) => x !== id) : [...now, id].slice(0, 12)));
+    if (!chosen.includes(id) && chosen.length >= 12) {
+      setMessage("A briefing takes at most 12 sources. Untick one first.");
+      return;
+    }
+    setChosen((now) => (now.includes(id) ? now.filter((x) => x !== id) : [...now, id]));
   };
+  const selectionKey = JSON.stringify([context.source_version, chosen]);
 
   const readReceipt = async (requestId) => {
     const { data } = await api.get(`/ai/shift-briefings/create-receipts/${encodeURIComponent(requestId)}`);
@@ -57,7 +63,7 @@ export default function ShiftBriefingCard() {
 
   const prepare = async () => {
     if (!chosen.length || busy) return;
-    const key = JSON.stringify([context.source_version, chosen]);
+    const key = selectionKey;
     if (attempt.current.key !== key) attempt.current = { key, id: newId() };
     setBusy(true);
     setMessage("");
@@ -66,6 +72,11 @@ export default function ShiftBriefingCard() {
       await readReceipt(attempt.current.id);
     } catch (err) {
       setMessage(refusalText(err, "The briefing is unavailable. The handoff reports below are the record."));
+      if (err?.response?.status >= 500) {
+        // The preparation may have failed after its receipt was written: read it,
+        // so a failed one frees the request id for a real retry.
+        await readReceipt(attempt.current.id).catch(() => {});
+      }
       if (err?.response?.status === 409) {
         // The handoffs changed: reload them and keep only choices that still exist.
         attempt.current = { key: "", id: "" };
@@ -103,7 +114,7 @@ export default function ShiftBriefingCard() {
       <div className="flex gap-2 flex-wrap">
         <button type="button" className="btn-primary" disabled={busy || !chosen.length || context.configured === false} onClick={prepare}
           data-testid="briefing-prepare">{busy ? "Preparing..." : "Prepare briefing"}</button>
-        {attempt.current.id && !view && (
+        {attempt.current.id && attempt.current.key === selectionKey && !view && (
           <button type="button" className="btn-secondary" disabled={busy} onClick={() => readReceipt(attempt.current.id).catch((err) => setMessage(refusalText(err, "Not ready yet.")))}>Check again</button>
         )}
       </div>

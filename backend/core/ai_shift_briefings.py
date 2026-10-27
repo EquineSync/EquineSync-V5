@@ -30,6 +30,9 @@ PRIVATE = {"Cache-Control": "private, no-store", "Vary": "Authorization, X-Activ
 HANDOFF_FIELDS = ("shift_date", "outgoing_staff", "incoming_staff", "area", "summary", "open_items", "priority", "status")
 TASK_FIELDS = ("title", "status", "category", "scheduled_at")
 OPEN_TASK_EXCLUDED = {"completed", "skipped", "cancelled"}
+# Handoffs may link care tasks or staff task assignments (routes/backlog.py _check_handoff_change).
+STAFF_TASK_DONE = {"complete"}
+DEFAULT_SELECTED = 6
 WINDOW_DAYS = 3
 MAX_SOURCES = 12
 BOUNDARY = {"tasks_changed": False, "assignments_changed": False, "message_sent": False}
@@ -91,8 +94,15 @@ async def context(db, user):
                         "values": values, "linked_task_ids": linked, "as_of": row.get("updated_at") or row.get("created_at")})
     if task_ids:
         wanted = sorted(set(task_ids))[:200]
-        tasks = await db.tasks.find({"barn_id": barn_id, "id": {"$in": wanted},
+        tasks = await db.tasks.find({"barn_id": barn_id, "id": {"$in": wanted}, "archived_at": {"$exists": False},
                                      "status": {"$nin": sorted(OPEN_TASK_EXCLUDED)}}, {"_id": 0}).to_list(200)
+        staff = await db.staff_task_assignments.find({"barn_id": barn_id, "id": {"$in": wanted}, "archived_at": {"$exists": False}},
+                                                     {"_id": 0}).to_list(200)
+        for row in staff:
+            data = row.get("data") or {}
+            if str(data.get("status") or "open").lower() not in STAFF_TASK_DONE:
+                tasks.append({"id": row["id"], "title": data.get("title"), "status": data.get("status") or "open",
+                              "category": "staff_task", "scheduled_at": data.get("due_at"), "updated_at": row.get("updated_at")})
         for task in sorted(tasks, key=lambda t: t["id"]):
             sources.append({"id": "task:" + task["id"], "kind": "open_task", "label": task.get("title") or "Open task",
                             "values": {key: _text(task.get(key), 300) for key in TASK_FIELDS if task.get(key) is not None},
@@ -182,8 +192,9 @@ class Briefings:
         await current_briefing_actor(self.db, user)
         return {"job": _private_projection(_job_projection(job)), "request_id": (job.get(CONTEXT_KEY) or {}).get("request_id"),
                 "original": original, "source_current": current["source_version"] == original["source_version"],
-                "briefing": {"points": points, "dropped_uncited_points": dropped,
-                             "missing_information": raw.get("missing_information") or [], **BOUNDARY},
+                # Only cited points leave the server; uncited model text (missing
+                # information lists) stays in the private job record.
+                "briefing": {"points": points, "dropped_uncited_points": dropped, **BOUNDARY},
                 "effect": "private_review_only"}
 
     async def receipt(self, user, request_id):
