@@ -80,6 +80,13 @@ PATHS: Tuple[Dict[str, object], ...] = (
      "fields": "metadata allowlist (SAFE_FIELDS); the file whole",
      "purpose_recorded": "none",
      "standing": APPROVED_MANAGED_SHARING},
+    {"id": "provider_location_roster", "modules": ("core/provider_roster.py",),
+     "recipient": "a provider user in any barn",
+     "authority": "as provider_horse_reads (FF-26-R001; PROVIDER_FEATURES=location_roster)",
+     "fields": ("horse allowlist (HORSE_FIELDS) minus FD-27 redactions; each grant's category and source; "
+                "the barn's id and name"),
+     "purpose_recorded": "assignment category (filters which grants count)",
+     "standing": APPROVED_MANAGED_SHARING},
     {"id": "provider_messaging", "modules": ("core/provider_messaging.py",),
      "recipient": "a provider with a grant",
      "authority": "as provider_horse_reads",
