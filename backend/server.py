@@ -137,6 +137,7 @@ from routes.safeguarding import build_router as build_safeguarding_router
 from routes.service_provider_payments import build_router as build_service_provider_payments_router
 from routes.provider_practices import build_router as build_provider_practices_router
 from routes.provider_credentials import build_router as build_provider_credentials_router
+from routes.identity_duplicates import build_router as build_identity_duplicates_router
 from routes.trainer_billing_packages import build_router as build_trainer_billing_packages_router
 from routes.barn_invoice_payments import build_router as build_barn_invoice_payments_router
 from routes.manager_intake import build_router as build_manager_intake_router
@@ -738,6 +739,15 @@ api_router.include_router(build_provider_credentials_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-02-R008 — controlled duplicate-identity review (core/identity_duplicates.py),
+# behind IDENTITY_FEATURES=duplicate_review (every route is 404 while it is off).
+# Platform reviewers record decisions; nothing merges or rewrites an account.
+# Platform-only routes: no facility subscription gate (PRODUCT_FACILITY_DEPS) applies.
+api_router.include_router(build_identity_duplicates_router(
+    db=db,
+    get_current_user=get_current_user,
+))
 
 # G1 — barn invoice collection: the anonymous Stripe webhook that confirms
 # an owner's Checkout payment of a barn invoice and syncs the barn's Connect
