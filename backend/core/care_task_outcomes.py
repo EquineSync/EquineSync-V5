@@ -125,6 +125,8 @@ def is_claim_conflict(error) -> bool:
     if CLAIM_FIELD in (details.get("keyPattern") or {}):
         return True
     return CLAIM_INDEX in str(error)
+
+
 def require_explicit_outcome(fields_set) -> None:
     if "outcome" not in fields_set:
         raise HTTPException(422, {"code": "care_outcome_required",

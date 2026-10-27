@@ -311,3 +311,37 @@ def test_corrections_move_the_closing_claim(honest, monkeypatch):
     # And the partial cannot be corrected back into a second close.
     r = _correct(db, GROOM, "task-feed", cid, "done", reason="It was all done", ccid="fix-claim-2")
     assert r.status_code == 409 and r.json()["detail"]["code"] == "care_correction_task_closed"
+
+
+def test_a_partial_corrected_to_done_takes_the_claim(honest, monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    pid = _complete(db, "task-feed", "groom-claim-p1", "partial", notes="Half")["completion"]["id"]
+    r = _correct(db, GROOM, "task-feed", pid, "done", reason="The rest was given")
+    assert r.status_code == 200 and _task(db, "task-feed")["status"] == "completed"
+    stored = next(c for c in db.task_completions.rows if c["id"] == pid)
+    assert stored[outcomes.CLAIM_FIELD] == "task-feed" and stored[outcomes.PROGRESS_FIELD] is False
+
+
+def test_a_correction_that_loses_the_claim_race_is_refused(honest, monkeypatch):
+    """The index, not only the pre-check: another closer lands after it."""
+    from pymongo.errors import DuplicateKeyError
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    pid = _complete(db, "task-feed", "groom-claim-p2", "partial", notes="Half")["completion"]["id"]
+    coll = type(db.task_completions)
+    real_update = coll.update_one
+
+    async def claim_enforcing_update(self, query, update, upsert=False):
+        claim = (update.get("$set") or {}).get(outcomes.CLAIM_FIELD)
+        if self.name == "task_completions" and claim is not None:
+            # A competing closing completion claimed the task meanwhile.
+            raise DuplicateKeyError("E11000 duplicate key: " + outcomes.CLAIM_INDEX)
+        return await real_update(self, query, update, upsert)
+
+    monkeypatch.setattr(coll, "update_one", claim_enforcing_update)
+    r = _correct(db, GROOM, "task-feed", pid, "done", reason="All done")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "care_correction_task_closed"
+    assert db.task_outcome_corrections.rows[0]["state"] == "conflict"
+    stored = next(c for c in db.task_completions.rows if c["id"] == pid)
+    assert stored["outcome"] == "partial" and outcomes.CLAIM_FIELD not in stored
