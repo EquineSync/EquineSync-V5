@@ -24,6 +24,9 @@ REVIEW_PROVENANCE = "review_provenance"
 LANE_REGISTRY = "lane_registry"
 # FF-48-R005 (rider half): health consent ledger and observation store.
 RIDER_HEALTH = "rider_health"
+# FF-30-R012 (explanation half): stored agreement text versions, the version
+# each signer saw, and the cited agreement explanation (core/agreement_texts.py).
+AGREEMENT_EXPLANATION = "agreement_explanation"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

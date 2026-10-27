@@ -24,6 +24,7 @@ from core.analytics import _track
 from core import runtime_state
 from core import horse_ledger_grants
 from core import identity_duplicates
+from core import agreement_texts
 from seed_data import run_seed
 from task_engine import TaskEngine, seed_starter_templates
 from auth_security import ensure_refresh_indexes
@@ -396,6 +397,8 @@ def register_lifecycle(app, *, send_nudges):
             await horse_ledger_grants.ensure_horse_ledger_grant_indexes(db)
             # FF-02-R008 — duplicate-identity review cases (core/identity_duplicates.py).
             await identity_duplicates.ensure_indexes(db)
+            # FF-30-R012 — immutable agreement text versions (core/agreement_texts.py).
+            await agreement_texts.ensure_indexes(db)
 
             await db.horse_provider_assignments.create_index("horse_id")
             await db.horse_provider_assignments.create_index(
@@ -895,6 +898,24 @@ def register_lifecycle(app, *, send_nudges):
             # Disabled by configuration: nothing to ensure (same posture as
             # the owner-digest block above).
             runtime_state.mark_index_block_skipped("retention")
+
+        # FF-05-R009: Gmail recurring checks; separate default-off opt-in, and
+        # each pass is a no-op unless HLC_FEATURES names inbox_gmail.
+        async def _inbox_recurrence_loop():
+            await asyncio.sleep(40 * 60)
+            while True:
+                try:
+                    from core.inbox_gmail import run_recurrence_once
+                    from routes.ai_assistant import AI_DRAFT_ALLOWED_ROLES
+                    result = await run_recurrence_once(db, AI_DRAFT_ALLOWED_ROLES)
+                    logger.info("Inbox recurrence pass: %s", result)
+                except Exception:
+                    logger.exception("Inbox recurrence loop failed")
+                    runtime_state.mark_job_failure("inbox_recurrence")
+                await asyncio.sleep(24 * 3600)
+
+        if os.environ.get("ENABLE_INBOX_RECURRENCE", "false").lower() in ("1", "true", "yes"):
+            asyncio.create_task(_inbox_recurrence_loop())
 
         # Phase 10B: structured startup-complete log — booleans/strings only,
         # no secrets/URLs/keys. Mirrors the /api/health/ready posture.

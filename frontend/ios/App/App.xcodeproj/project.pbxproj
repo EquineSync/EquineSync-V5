@@ -16,6 +16,12 @@
 		504EC30F1FED79650016851F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30E1FED79650016851F /* Assets.xcassets */; };
 		504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC3101FED79650016851F /* LaunchScreen.storyboard */; };
 		50B271D11FEDC1A000F3C39B /* public in Resources */ = {isa = PBXBuildFile; fileRef = 50B271D01FEDC1A000F3C39B /* public */; };
+		7B9C15C367CB6A2EAF04E80D /* VoiceSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0749490F14B4C4DE13E53EAA /* VoiceSession.swift */; };
+		9F78F1037D056E50DD918023 /* VoiceAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7074CE990227D51E8F238130 /* VoiceAPI.swift */; };
+		823CA34232F7A3FD2F8A6152 /* VoiceEntities.swift in Sources */ = {isa = PBXBuildFile; fileRef = C266E583AB3814BDD03947E6 /* VoiceEntities.swift */; };
+		BB29ED18AD346F6134C4E66B /* VoiceReadIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41A83C5927F7B894AFF4978D /* VoiceReadIntents.swift */; };
+		E5BA550C9993E169A461230F /* VoiceShortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 044F3D0B48BB8069E1EC71B8 /* VoiceShortcuts.swift */; };
+		A2F9277AEB7AAD76144AC4D5 /* EquineSyncSessionPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92F80A0250D704D824A393DD /* EquineSyncSessionPlugin.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -31,6 +37,12 @@
 		5E1A7C0E2E7A4B1D00A1B2C3 /* App.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = App.entitlements; sourceTree = "<group>"; };
 		50B271D01FEDC1A000F3C39B /* public */ = {isa = PBXFileReference; lastKnownFileType = folder; path = public; sourceTree = "<group>"; };
 		958DCC722DB07C7200EA8C5F /* debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = debug.xcconfig; path = ../debug.xcconfig; sourceTree = SOURCE_ROOT; };
+		0749490F14B4C4DE13E53EAA /* VoiceSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceSession.swift; sourceTree = "<group>"; };
+		7074CE990227D51E8F238130 /* VoiceAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceAPI.swift; sourceTree = "<group>"; };
+		C266E583AB3814BDD03947E6 /* VoiceEntities.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceEntities.swift; sourceTree = "<group>"; };
+		41A83C5927F7B894AFF4978D /* VoiceReadIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceReadIntents.swift; sourceTree = "<group>"; };
+		044F3D0B48BB8069E1EC71B8 /* VoiceShortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceShortcuts.swift; sourceTree = "<group>"; };
+		92F80A0250D704D824A393DD /* EquineSyncSessionPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EquineSyncSessionPlugin.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -67,6 +79,7 @@
 			children = (
 				50379B222058CBB4000EE86E /* capacitor.config.json */,
 				504EC3071FED79650016851F /* AppDelegate.swift */,
+				06E70939BDD4C91C2FAE3032 /* Voice */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
 				504EC30E1FED79650016851F /* Assets.xcassets */,
 				504EC3101FED79650016851F /* LaunchScreen.storyboard */,
@@ -77,6 +90,19 @@
 				50B271D01FEDC1A000F3C39B /* public */,
 			);
 			path = App;
+			sourceTree = "<group>";
+		};
+		06E70939BDD4C91C2FAE3032 /* Voice */ = {
+			isa = PBXGroup;
+			children = (
+				0749490F14B4C4DE13E53EAA /* VoiceSession.swift */,
+				7074CE990227D51E8F238130 /* VoiceAPI.swift */,
+				C266E583AB3814BDD03947E6 /* VoiceEntities.swift */,
+				41A83C5927F7B894AFF4978D /* VoiceReadIntents.swift */,
+				044F3D0B48BB8069E1EC71B8 /* VoiceShortcuts.swift */,
+				92F80A0250D704D824A393DD /* EquineSyncSessionPlugin.swift */,
+			);
+			path = Voice;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -162,6 +188,12 @@
 			buildActionMask = 2147483647;
 			files = (
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
+				7B9C15C367CB6A2EAF04E80D /* VoiceSession.swift in Sources */,
+				9F78F1037D056E50DD918023 /* VoiceAPI.swift in Sources */,
+				823CA34232F7A3FD2F8A6152 /* VoiceEntities.swift in Sources */,
+				BB29ED18AD346F6134C4E66B /* VoiceReadIntents.swift in Sources */,
+				E5BA550C9993E169A461230F /* VoiceShortcuts.swift in Sources */,
+				A2F9277AEB7AAD76144AC4D5 /* EquineSyncSessionPlugin.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

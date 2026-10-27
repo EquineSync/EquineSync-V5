@@ -81,6 +81,27 @@ def build_router(*, db, get_current_user) -> APIRouter:
                          issue_id, {"notice_id": notice_id})
         return result
 
+    @router.get(f"{root}/contacts")
+    async def facility_contacts(user=Depends(get_current_user)):
+        """FF-18-R007: who a utility failure reaches (named, or the default owner, then a manager)."""
+        _require_on()
+        if not fm.utility_enabled() or not fm.is_worker(user):
+            raise HTTPException(404, "Not found")
+        from core.tenancy import resolve_barn_id
+        return await fm.facility_contacts(db, resolve_barn_id(user))
+
+    @router.put(f"{root}/contacts")
+    async def set_facility_contacts(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _require_on()
+        if not fm.utility_enabled():
+            raise HTTPException(404, "Not found")
+        contacts = await fm.set_facility_contacts(db, user, body)
+        from core.tenancy import resolve_barn_id
+        await _audit("facility_maintenance.contacts_set", user, request, "facility_contacts", resolve_barn_id(user),
+                     {"version": contacts["version"], "primary": (contacts.get("primary") or {}).get("user_id"),
+                      "backup": (contacts.get("backup") or {}).get("user_id")})
+        return contacts
+
     @router.get(f"{root}/teams")
     async def list_teams(user=Depends(get_current_user)):
         _require_on()

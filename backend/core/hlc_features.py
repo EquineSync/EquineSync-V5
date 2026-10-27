@@ -12,6 +12,8 @@ from typing import Mapping, Optional
 
 ENV_VAR = "HLC_FEATURES"
 STAGED_TRANSFERS = "staged_transfers"
+# FF-05-R009: optional Gmail inbox import (docs/INBOX_GMAIL_IMPORT.md).
+INBOX_GMAIL = "inbox_gmail"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
