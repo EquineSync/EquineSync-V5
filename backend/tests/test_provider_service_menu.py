@@ -205,9 +205,10 @@ def test_a_price_must_be_a_finite_amount_of_at_least_a_cent(client, isolated_app
     assert add(client, price=0.01).json()["price_cents"] == 1
 
 
-def test_a_huge_whole_number_price_is_refused_not_a_500(client, isolated_app_database, enabled):
+@pytest.mark.parametrize("price", [10 ** 400, -10 ** 400, -int("9" * 308)])
+def test_a_huge_whole_number_price_is_refused_not_a_500(client, isolated_app_database, enabled, price):
     seed(isolated_app_database)
-    assert add(client, price=10 ** 400).status_code == 422
+    assert add(client, price=price).status_code == 422
 
 
 def test_a_stale_form_is_refused_by_its_revision(client, isolated_app_database, enabled):

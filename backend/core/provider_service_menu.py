@@ -77,8 +77,8 @@ def _text(value: Any, limit: int, field: str, *, required: bool = False) -> Opti
 
 
 def _amount_cents(value: Any) -> int:
-    # The range check comes first: math.isfinite overflows on an int too large for a float.
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value > 1_000_000 \
+    # The range checks come first: math.isfinite overflows on an int too large for a float.
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0 or value > 1_000_000 \
             or not math.isfinite(value):
         raise HTTPException(422, "price is an amount above zero.")
     cents = int(round(float(value) * 100))
