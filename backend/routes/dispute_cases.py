@@ -19,6 +19,7 @@ All routes 404 unless ``PROVIDER_FEATURES`` names ``disputes``.
   POST /disputes/{id}/outcome/appeal              payer appeals: back under review
   POST /disputes/{id}/correction                  provider records the refund / void / credit / rework done
   POST /disputes/{id}/correction/confirm          payer confirms a correction that cannot be checked
+  POST /disputes/{id}/correction/reject           payer says it was not done: back to the provider
   POST /disputes/{id}/withdraw                    payer, while open
 """
 from __future__ import annotations
@@ -69,6 +70,7 @@ class OutcomeIn(BaseModel):
     obligation_treatment: str = Field(..., max_length=20)
     summary: str = Field(..., min_length=1, max_length=2000)
     links: List[Dict[str, Any]] = Field(default_factory=list, max_length=dc.MAX_LINKS)
+    amount: Optional[Any] = None    # refund or credit: the accepted amount; checked in core
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
@@ -89,7 +91,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.post("", status_code=201, dependencies=gated)
     async def open_case(body: OpenIn, request: Request, user=Depends(get_current_user)):
-        return await _audit("opened", user, request, await dc.open_case(db, user, body.model_dump()))
+        row = await dc.open_case(db, user, body.model_dump())
+        created = row.pop("_created", True)
+        return await _audit("opened", user, request, row) if created else row     # a replay writes no second row
 
     @router.get("", dependencies=gated)
     async def mine(limit: int = Query(100, ge=1, le=200), before: Optional[str] = Query(None, max_length=40),
@@ -147,6 +151,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def correction(case_id: str, body: CorrectionIn, request: Request, user=Depends(get_current_user)):
         return await _audit("correction_recorded", user, request,
                             await dc.record_correction(db, user, case_id, links=body.links, note=body.note))
+
+    @router.post("/{case_id}/correction/reject", dependencies=gated)
+    async def reject(case_id: str, body: AnswerIn, request: Request, user=Depends(get_current_user)):
+        return await _audit("correction_disputed", user, request,
+                            await dc.reject_correction(db, user, case_id, body.text))
 
     @router.post("/{case_id}/correction/confirm", dependencies=gated)
     async def confirm(case_id: str, request: Request, user=Depends(get_current_user)):
