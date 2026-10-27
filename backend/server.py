@@ -329,6 +329,11 @@ api_router.include_router(build_training_event_itinerary_router(
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# Siri voice actions: read-back helpers (core/voice_features.py).
+from routes.voice import build_router as build_voice_router  # noqa: E402
+api_router.include_router(build_voice_router(db=db, get_current_user=get_current_user),
+                          dependencies=PRODUCT_FACILITY_DEPS)
+
 # FF-12: arrival and departure checklists, behind HLC_FEATURES=arrivals.
 api_router.include_router(build_horse_stays_router(
     db=db,
@@ -992,6 +997,9 @@ app.add_middleware(
     expose_headers=["X-Privileged-Session", "X-Request-ID"],
 )
 app.add_middleware(SecurityHeadersMiddleware)
+# Siri voice actions: refused unless VOICE_FEATURES names siri (core/voice_features.py).
+from core.voice_features import VoiceOriginGate  # noqa: E402
+app.add_middleware(VoiceOriginGate)
 # Phase 10A: outermost — assigns request_id + emits the request-completion log.
 # Pure ASGI (contextvar-safe); additive X-Request-ID header only.
 app.add_middleware(RequestContextMiddleware)
