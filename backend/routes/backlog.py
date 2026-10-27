@@ -1961,6 +1961,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             write_scope = automation_access.query(user, write_scope)
         fields = {"data": data, "updated_at": _now_iso(), "updated_by": user["id"],
                   **({"financial_context": True} if financial_automation else {})}
+        if module_key == "training-plans":
+            from core.training_plan_notes import reassignment_reset
+            fields.update(reassignment_reset(existing, data, user))
         if module_key == "arena-schedule":
             from core import arena_admission
             updated = await arena_admission.update(db, existing, fields)
