@@ -134,6 +134,7 @@ from routes.training_events import build_router as build_training_events_router
 from routes.training_event_logistics import build_router as build_training_event_logistics_router
 from routes.training_event_duties import build_router as build_training_event_duties_router
 from routes.facility_maintenance import build_router as build_facility_maintenance_router
+from routes.tack_setups import build_router as build_tack_setups_router
 from routes.restock_requests import build_router as build_restock_requests_router
 from routes.arena_resources import build_router as build_arena_resources_router
 from routes.facility_locations import build_router as build_facility_locations_router
@@ -382,6 +383,11 @@ api_router.include_router(build_training_event_duties_router(
 ), dependencies=PRODUCT_FACILITY_DEPS)
 # FF-20: facility maintenance reports, work list and visits, behind FACILITY_FEATURES=maintenance.
 api_router.include_router(build_facility_maintenance_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# FF-25-R001/R003: horse tack setups and sharing with riders, behind FACILITY_FEATURES=tack_setups.
+api_router.include_router(build_tack_setups_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
