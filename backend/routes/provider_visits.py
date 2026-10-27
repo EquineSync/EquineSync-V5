@@ -133,9 +133,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(403, "Providers read their visits through /service-provider/visits")
         horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
         owner = bool(horse and is_owner_of(user, horse))
-        if not owner and horse and not is_removed_custodian(user, horse) and await is_active_lessee(db, user, horse):
-            owner = True   # founder decision 27 Oct 2026 ("All three"): an active leasee reads as the owner does
-        if not owner:
+        # Founder decision 27 Oct 2026 ("All three"): an active leasee reads, read-only, the visits made in the
+        # horse's current barn (barn-scoped like the FD-08 lessee reads; the owner sees every barn's).
+        lessee = not owner and bool(horse) and not is_removed_custodian(user, horse) \
+            and await is_active_lessee(db, user, horse)
+        if not owner and not lessee:
             # FD-27: a custodian the owner removed gets the same 404 as another barn's horse.
             if not horse or horse.get("barn_id") != resolve_barn_id(user) or is_removed_custodian(user, horse):
                 raise HTTPException(404, "Horse not found")
