@@ -152,17 +152,18 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             "recent_vet_records": [_safe_vet(row) for row in vet_records[:12]],
             "recent_farrier_records": [_safe_farrier(row) for row in farrier[:12]],
             "visit_notes": [_safe_note(row) for row in notes[:12]],
-            # Provider invoicing and collection shipped with G1 (Stripe
-            # Connect, routes/service_provider_payments.py); it is no longer
-            # deferred to RF12. Documents and messaging still are.
+            # Provider invoicing shipped with G1 (Stripe Connect); documents
+            # and messaging shipped too (core/provider_documents.py and
+            # core/provider_messaging.py, both verified Premium capabilities,
+            # FF-26-R006), so nothing here is deferred any more. Whether this
+            # provider may use each one is in entitlements.capabilities.
             "available": {
                 "provider_invoices": "/service-provider/invoices (Stripe Connect)",
                 "provider_connect_onboarding": "/service-provider/connect/onboarding-link",
+                "provider_documents": "/service-provider/documents (Premium: document_uploads)",
+                "provider_messaging": "/service-provider/messages (Premium: messaging)",
             },
-            "deferred": {
-                "provider_documents": "RF14 legal document/signature/storage truth",
-                "provider_messaging": "RF13 delivery/recipient truth",
-            },
+            "deferred": {},
         }
 
     @router.post("/visit-notes")
