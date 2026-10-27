@@ -92,8 +92,10 @@ async def create_upload_intent(
     horse = await require_provider_horse_access(db, user, horse_id)
     barn_id = horse.get("barn_id") or user.get("barn_id") or "primary"
     key = build_key("default", STORAGE_KIND, f"provider-{user.get('id')}/{horse_id}", filename, barn_id=barn_id)
+    from core import upload_verification
     intent: UploadIntent = get_provider().prepare_upload(
         key=key, mime=mime_type, byte_size=byte_size, ttl_minutes=UPLOAD_TTL_MINUTES,
+        **upload_verification.signed_length_kwargs(byte_size),
     )
     now = _now_iso()
     row = {

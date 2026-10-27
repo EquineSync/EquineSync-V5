@@ -98,7 +98,8 @@ class StorageProvider:
     def name(self) -> str:
         raise NotImplementedError
 
-    def prepare_upload(self, *, key: str, mime: str, byte_size: int, ttl_minutes: int = 15) -> UploadIntent:
+    def prepare_upload(self, *, key: str, mime: str, byte_size: int, ttl_minutes: int = 15,
+                       signed_length: Optional[int] = None) -> UploadIntent:
         raise NotImplementedError
 
     def public_url_for(self, key: str) -> str:
@@ -131,7 +132,8 @@ class LocalDevStorage(StorageProvider):
     def name(self) -> str:
         return "local_dev_stub"
 
-    def prepare_upload(self, *, key: str, mime: str, byte_size: int, ttl_minutes: int = 15) -> UploadIntent:
+    def prepare_upload(self, *, key: str, mime: str, byte_size: int, ttl_minutes: int = 15,
+                       signed_length: Optional[int] = None) -> UploadIntent:
         media_id = secrets.token_urlsafe(12)
         return UploadIntent(
             media_id=media_id,
@@ -185,12 +187,11 @@ class S3CompatibleStorage(StorageProvider):
     def name(self) -> str:
         return "s3_compatible"
 
-    def prepare_upload(self, *, key: str, mime: str, byte_size: int, ttl_minutes: int = 15) -> UploadIntent:
+    def prepare_upload(self, *, key: str, mime: str, byte_size: int, ttl_minutes: int = 15,
+                       signed_length: Optional[int] = None) -> UploadIntent:
         params = {"Bucket": self.bucket, "Key": key, "ContentType": mime}
-        from core import upload_verification
-        length = upload_verification.signed_length(byte_size)
-        if length is not None:
-            params["ContentLength"] = length  # FF-31-R001: the store refuses any other size
+        if signed_length is not None:
+            params["ContentLength"] = int(signed_length)  # FF-31-R001: the store refuses any other size
         url = self._client.generate_presigned_url("put_object", Params=params, ExpiresIn=ttl_minutes * 60)
         return UploadIntent(
             media_id=secrets.token_urlsafe(12),

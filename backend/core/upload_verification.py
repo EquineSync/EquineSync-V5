@@ -54,7 +54,8 @@ async def require_stored_object(provider, key: str, *, byte_size: Any, mime: Any
     return stat
 
 
-def signed_length(byte_size: int) -> Optional[int]:
-    """With the switch on, the upload link signs the exact length, so the store
-    refuses any other size (the type is already signed)."""
-    return int(byte_size) if enabled() else None
+def signed_length_kwargs(byte_size: int) -> Dict[str, Any]:
+    """For the verified document surfaces only: with the switch on, the upload
+    link signs the exact length, so the store refuses any other size (the type
+    is already signed). Other uploads never pass it."""
+    return {"signed_length": int(byte_size)} if enabled() else {}

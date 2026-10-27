@@ -192,8 +192,10 @@ async def create_upload_intent(
     validate_upload(STORAGE_KIND, mime_type, byte_size)
     barn_id = horse.get("barn_id") or resolve_barn_id(user)
     key = build_key("default", STORAGE_KIND, f"horse-documents/{horse['id']}", filename, barn_id=barn_id)
+    from core import upload_verification
     intent: UploadIntent = get_provider().prepare_upload(
         key=key, mime=mime_type, byte_size=byte_size, ttl_minutes=UPLOAD_TTL_MINUTES,
+        **upload_verification.signed_length_kwargs(byte_size),
     )
     now = _now_iso()
     row = {
@@ -249,6 +251,10 @@ async def confirm_upload(db, user: Dict[str, Any], horse: Dict[str, Any], docume
     if row.get("uploaded_by_user_id") != user.get("id"):
         raise HTTPException(403, "Only the uploader can confirm this document.")
     if row.get("status") == STATUS_UPLOADED:
+        if row.get("side_effects_pending"):
+            # An earlier confirmation stopped part way: finish what it left undone.
+            await _after_upload(db, user, horse, row)
+            row = await _document_on_horse(db, horse, document_id)
         return safe_document(row)
     if row.get("status") != STATUS_PENDING:
         raise HTTPException(409, "This upload is no longer pending")
@@ -266,28 +272,43 @@ async def confirm_upload(db, user: Dict[str, Any], horse: Dict[str, Any], docume
     if sha256:
         update["sha256"] = sha256.strip().lower()
     # Claim the row first: of two concurrent confirmations only one moves it
-    # out of pending, and only that one runs the side effects below.
+    # out of pending. The side effects are marked pending with it and are safe
+    # to run again, so a retry (or the loser of a race) finishes any a failure
+    # left undone, and nothing is ever done twice.
+    update["side_effects_pending"] = True
     claimed = await _coll(db).update_one({"id": document_id, "status": STATUS_PENDING}, {"$set": update})
     if getattr(claimed, "matched_count", 0) != 1:
         current = await _document_on_horse(db, horse, document_id)
         if current.get("status") == STATUS_UPLOADED:
+            if current.get("side_effects_pending"):
+                await _after_upload(db, user, horse, current)
+                current = await _document_on_horse(db, horse, document_id)
             return safe_document(current)
         raise HTTPException(409, "This upload is no longer pending")
-    # a correction retires the document it replaces
+    row.update(update)
+    await _after_upload(db, user, horse, row)
+    return safe_document(await _document_on_horse(db, horse, row["id"]))
+
+
+async def _after_upload(db, user: Dict[str, Any], horse: Dict[str, Any], row: Dict[str, Any]) -> None:
+    """What an upload settles: a correction retires the document it replaces,
+    and an open request for its kind is fulfilled (once: the request moves out
+    of "open" by compare-and-set, and only that write notifies the barn)."""
+    document_id, uploaded_at = row["id"], row.get("uploaded_at") or _now_iso()
     if row.get("supersedes_document_id"):
         await _coll(db).update_one({"id": row["supersedes_document_id"], "status": {"$in": [STATUS_UPLOADED, STATUS_DECLINED]}},
-                                   {"$set": {"status": STATUS_SUPERSEDED, "superseded_by_document_id": document_id, "superseded_at": update["uploaded_at"]}})
-    # an open request for this kind is fulfilled by the upload
+                                   {"$set": {"status": STATUS_SUPERSEDED, "superseded_by_document_id": document_id, "superseded_at": uploaded_at}})
     request = await db[REQUESTS_COLLECTION].find_one({"horse_id": horse.get("id"), "kind": row.get("kind"), "status": "open"}, {"_id": 0})
     if request:
-        await db[REQUESTS_COLLECTION].update_one({"id": request["id"]}, {"$set": {"status": "fulfilled", "fulfilled_at": update["uploaded_at"], "fulfilled_by_document_id": document_id}})
-        update["request_id"] = request["id"]
-        await _coll(db).update_one({"id": document_id}, {"$set": {"request_id": request["id"]}})
-        await notify_users(db, await manager_user_ids(db, row.get("barn_id")), event_type="document.request_fulfilled",
-                           title=f"{KIND_LABELS.get(row.get('kind'), 'Document')} received for {horse.get('name')}",
-                           summary=f"{user.get('full_name') or 'The owner'} uploaded the document the barn asked for.", resource_id=document_id, horse_ids=[horse.get("id")])
-    row.update(update)
-    return safe_document(row)
+        fulfilled = await db[REQUESTS_COLLECTION].update_one(
+            {"id": request["id"], "status": "open"},
+            {"$set": {"status": "fulfilled", "fulfilled_at": uploaded_at, "fulfilled_by_document_id": document_id}})
+        if getattr(fulfilled, "matched_count", 0) == 1:
+            await _coll(db).update_one({"id": document_id}, {"$set": {"request_id": request["id"]}})
+            await notify_users(db, await manager_user_ids(db, row.get("barn_id")), event_type="document.request_fulfilled",
+                               title=f"{KIND_LABELS.get(row.get('kind'), 'Document')} received for {horse.get('name')}",
+                               summary=f"{user.get('full_name') or 'The owner'} uploaded the document the barn asked for.", resource_id=document_id, horse_ids=[horse.get("id")])
+    await _coll(db).update_one({"id": document_id}, {"$unset": {"side_effects_pending": ""}})
 
 
 async def decline_document(db, user: Dict[str, Any], horse: Dict[str, Any], viewer: str, document_id: str, *, reason: str) -> Dict[str, Any]:

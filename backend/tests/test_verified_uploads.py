@@ -140,19 +140,19 @@ def test_a_refused_horse_confirmation_changes_nothing_at_all(on_mongo, answer, s
     on_mongo(scenario, Store(answer))
 
 
-def test_a_verified_horse_confirmation_runs_its_side_effects_once_even_when_confirmed_twice_at_once(on_mongo):
+def test_two_confirmations_at_once_fulfil_the_request_and_notify_exactly_once(on_mongo, monkeypatch):
     async def scenario(db):
         await _horse_world(db)
-        reached = []
 
         class Requests:
-            """The request lookup is the first side effect; count who gets there."""
+            """Both confirmations read the request while it is still open."""
             def __init__(self, coll):
                 self.coll = coll
 
             async def find_one(self, *a, **k):
-                reached.append(1)
-                return await self.coll.find_one(*a, **k)
+                found = await self.coll.find_one(*a, **k)
+                await asyncio.sleep(0.05)
+                return found
 
             def __getattr__(self, name):
                 return getattr(self.coll, name)
@@ -166,15 +166,63 @@ def test_a_verified_horse_confirmation_runs_its_side_effects_once_even_when_conf
         spy = Db()
         outs = await asyncio.gather(hdocs.confirm_upload(spy, OWNER, HORSE, "hdoc-1", byte_size=4096),
                                     hdocs.confirm_upload(spy, OWNER, HORSE, "hdoc-1", byte_size=4096))
-        assert len(reached) == 1  # only the confirmation that claimed the row runs the side effects
         assert all(o["status"] == hdocs.STATUS_UPLOADED for o in outs)
         row = await db[hdocs.COLLECTION].find_one({"id": "hdoc-1"})
         assert row["storage_verified_at"] and row["storage_etag"] == '"etag-1"' and row["request_id"] == "req-1"
+        assert "side_effects_pending" not in row
         effects = await _horse_side_effects(db)
-        assert effects["superseded"] == hdocs.STATUS_SUPERSEDED and effects["request"] == "fulfilled"
-        assert effects["notices"] == 1  # once, never twice
+        assert effects == {"superseded": hdocs.STATUS_SUPERSEDED, "request": "fulfilled", "notices": 1}
     on_mongo(scenario, Store({"exists": True, "size": 4096, "content_type": "application/pdf; charset=binary",
                               "etag": '"etag-1"'}))
+
+
+def test_a_side_effect_that_failed_is_finished_by_the_retry_without_doing_anything_twice(on_mongo, monkeypatch):
+    async def scenario(db):
+        await _horse_world(db)
+        real = hdocs.notify_users
+        calls = {"n": 0}
+
+        async def flaky(*a, **k):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("mail queue down")
+            return await real(*a, **k)
+        monkeypatch.setattr(hdocs, "notify_users", flaky)
+        with pytest.raises(RuntimeError):
+            await hdocs.confirm_upload(db, OWNER, HORSE, "hdoc-1", byte_size=4096)
+        row = await db[hdocs.COLLECTION].find_one({"id": "hdoc-1"})
+        assert row["status"] == hdocs.STATUS_UPLOADED and row["side_effects_pending"] is True
+        # The request was fulfilled before the notice failed; the retry must not fulfil or notify again
+        # for a request that is no longer open, and clears the pending mark.
+        out = await hdocs.confirm_upload(db, OWNER, HORSE, "hdoc-1", byte_size=4096)
+        assert out["status"] == hdocs.STATUS_UPLOADED
+        assert "side_effects_pending" not in await db[hdocs.COLLECTION].find_one({"id": "hdoc-1"})
+        effects = await _horse_side_effects(db)
+        assert effects["superseded"] == hdocs.STATUS_SUPERSEDED and effects["request"] == "fulfilled"
+    on_mongo(scenario, Store({"exists": True, "size": 4096, "content_type": "application/pdf"}))
+
+
+def test_a_failure_before_the_request_is_fulfilled_is_finished_by_the_retry(on_mongo, monkeypatch):
+    async def scenario(db):
+        await _horse_world(db)
+        real = hdocs.manager_user_ids
+        calls = {"n": 0}
+        # Fail the supersede step's neighbour: the request lookup happens after it; break it once.
+        original = hdocs._after_upload
+
+        async def dies_first(db_, user, horse, row):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("process died right after the claim")
+            return await original(db_, user, horse, row)
+        monkeypatch.setattr(hdocs, "_after_upload", dies_first)
+        with pytest.raises(RuntimeError):
+            await hdocs.confirm_upload(db, OWNER, HORSE, "hdoc-1", byte_size=4096)
+        assert (await _horse_side_effects(db))["request"] == "open"
+        await hdocs.confirm_upload(db, OWNER, HORSE, "hdoc-1", byte_size=4096)
+        assert await _horse_side_effects(db) == {"superseded": hdocs.STATUS_SUPERSEDED, "request": "fulfilled", "notices": 1}
+        assert real is hdocs.manager_user_ids
+    on_mongo(scenario, Store({"exists": True, "size": 4096, "content_type": "application/pdf"}))
 
 
 def test_an_already_confirmed_provider_document_is_returned_without_asking_the_store(on_mongo):
@@ -239,8 +287,12 @@ def test_with_the_switch_on_the_upload_link_signs_the_exact_length(monkeypatch):
     def signed(url):
         return parse_qs(urlparse(url).query)["X-Amz-SignedHeaders"][0].split(";")
     monkeypatch.setenv("COMMS_FEATURES", "verified_uploads")
-    on = store.prepare_upload(key="k/a.pdf", mime="application/pdf", byte_size=2048).upload_url
+    kwargs = upload_verification.signed_length_kwargs(2048)
+    assert kwargs == {"signed_length": 2048}
+    on = store.prepare_upload(key="k/a.pdf", mime="application/pdf", byte_size=2048, **kwargs).upload_url
     assert "content-length" in signed(on) and "content-type" in signed(on)
+    # Other uploads (attachments, logos) never pass it, switch on or off.
+    other = store.prepare_upload(key="k/logo.png", mime="image/png", byte_size=10).upload_url
+    assert "content-length" not in signed(other)
     monkeypatch.delenv("COMMS_FEATURES")
-    off = store.prepare_upload(key="k/a.pdf", mime="application/pdf", byte_size=2048).upload_url
-    assert "content-length" not in signed(off)
+    assert upload_verification.signed_length_kwargs(2048) == {}
