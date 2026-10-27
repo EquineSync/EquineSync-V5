@@ -78,7 +78,8 @@ function HorseProfileBody({id,user}) {
             <div className="mt-4 flex gap-2 flex-wrap">
               <StatusPill tone={horse.status === "active" ? "success" : horse.status === "stall_rest" ? "critical" : "warning"}>{horse.status.replace('_', ' ')}</StatusPill>
               {horse.lifecycle_state === "merged" && <StatusPill tone="neutral" data-testid="horse-merged-pill">merged into another profile</StatusPill>}
-              <StatusPill tone="neutral">{horse.stall}</StatusPill>
+              {/* FF-18-R009: where the horse is lives on the facility board. */}
+              <Link to="/barn-locations" data-testid="horse-location-link" title="Open the facility board"><StatusPill tone="neutral">{horse.stall || "Location"}</StatusPill></Link>
               {horse.behavior_flags?.map((f) => <StatusPill key={f} tone="warning">{f}</StatusPill>)}
             </div>
             <div className="mt-3"><ArrivalEntryLink horseId={horse.id || id} /></div>

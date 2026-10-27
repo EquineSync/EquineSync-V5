@@ -4,6 +4,10 @@ import { toast } from "sonner";
 import { api } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
+import FacilityLocationsCard from "../components/FacilityLocationsCard";
+import { useAuth } from "../context/AuthContext";
+import { ADMIN_ROLES } from "../lib/permissions";
+import { refusalText, versionConfig } from "../lib/recordWrites";
 
 const GRID_ROWS = 4;
 const GRID_COLS = 6;
@@ -30,6 +34,8 @@ const clamp = (n, min, max) => Math.max(min, Math.min(max, Number(n) || min));
 const slotKey = (row, column) => `${row}:${column}`;
 
 export default function StallMap() {
+  const { user } = useAuth();
+  const [caps, setCaps] = useState({ enabled: false });
   const [module, setModule] = useState(null);
   const [records, setRecords] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -45,6 +51,8 @@ export default function StallMap() {
       const r = await api.get("/feature-modules/stall-map");
       setModule(r.data.module);
       setRecords(r.data.records || []);
+      try { setCaps((await api.get("/facility-locations/capabilities")).data || { enabled: false }); }
+      catch { setCaps({ enabled: false }); }
     } catch (err) {
       setError(err?.response?.data?.detail || "Could not load stall map.");
     } finally {
@@ -90,11 +98,11 @@ export default function StallMap() {
     try {
       await api.patch(`/feature-modules/stall-map/records/${record.id}`, {
         data: { row: nextRow, column: nextColumn },
-      });
+      }, versionConfig(record));
       toast.success("Stall moved");
       load();
     } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not move stall");
+      toast.error(refusalText(err, "Could not move stall"));
       load();
     } finally {
       setSavingId(null);
@@ -102,12 +110,19 @@ export default function StallMap() {
   };
 
   const archiveRecord = async (record) => {
+    // FF-18-R006: with locations on, an assignment ends with a reason and stays as history.
+    let url = `/feature-modules/stall-map/records/${record.id}`;
+    if (caps.enabled) {
+      const reason = (window.prompt("Why is this assignment ending?") || "").trim();
+      if (!reason) return;
+      url += `?reason=${encodeURIComponent(reason)}`;
+    }
     try {
-      await api.delete(`/feature-modules/stall-map/records/${record.id}`);
-      toast.success("Archived");
+      await api.delete(url, versionConfig(record));
+      toast.success(caps.enabled ? "Assignment ended" : "Archived");
       load();
     } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not archive stall");
+      toast.error(refusalText(err, "Could not archive stall"));
     }
   };
 
@@ -154,6 +169,8 @@ export default function StallMap() {
           </Card>
         ))}
       </div>
+
+      <FacilityLocationsCard caps={caps} canManage={ADMIN_ROLES.includes(user?.role)} />
 
       {loading ? (
         <Card hover={false}>
