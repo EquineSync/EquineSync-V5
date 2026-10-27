@@ -9,6 +9,7 @@ from typing import Any, Dict
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
 from core import audit, training_features
+from core import training_program_work as work
 from core import training_programs as tp
 
 
@@ -76,5 +77,45 @@ def build_router(*, db, get_current_user) -> APIRouter:
         view = await tp.end_enrollment(db, user, enrollment_id, body)
         await _audit("training_enrollment.ended", user, request, "training_enrollment", enrollment_id, {"effective_to": view["effective_to"]})
         return view
+
+    # FF-13-R003/R004/R005/R008/R010: dated work, actual work, completion, exceptions, corrections.
+    @router.post("/training-enrollments/{enrollment_id}/work")
+    async def plan_work(enrollment_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        view = await work.plan_work(db, user, enrollment_id, body)
+        if view["created_dates"]:  # a replay, or a day already planned, writes no new audit row
+            await _audit("training_work.planned", user, request, "training_enrollment", enrollment_id, {"dates": view["created_dates"]})
+        return view
+
+    @router.get("/training-work/queue")
+    async def work_queue(date: str, user=Depends(get_current_user)):
+        _on()
+        return await work.queue(db, user, date)
+
+    async def _work_step(action: str, fn, work_id: str, request: Request, body: Dict[str, Any], user):
+        _on()
+        view = await fn(db, user, work_id, body)
+        await _audit(action, user, request, "training_work", work_id, {"state": view["state"], "version": view["version"]})
+        return view
+
+    @router.post("/training-work/{work_id}/complete")
+    async def complete(work_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        return await _work_step("training_work.completed", work.complete, work_id, request, body, user)
+
+    @router.put("/training-work/{work_id}/notes")
+    async def notes(work_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        return await _work_step("training_work.notes_added", work.add_notes, work_id, request, body, user)
+
+    @router.post("/training-work/{work_id}/brief-update")
+    async def brief_update(work_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        return await _work_step("training_work.brief_update_decided", work.brief_update, work_id, request, body, user)
+
+    @router.post("/training-work/{work_id}/exception")
+    async def exception(work_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        return await _work_step("training_work.exception_recorded", work.record_exception, work_id, request, body, user)
+
+    @router.post("/training-work/{work_id}/correction")
+    async def correction(work_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        return await _work_step("training_work.corrected", work.correct, work_id, request, body, user)
 
     return router

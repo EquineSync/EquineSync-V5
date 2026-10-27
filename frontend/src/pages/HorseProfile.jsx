@@ -1,4 +1,5 @@
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
+import { TackSetupsCard } from "../components/TackSetupsCard";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import { ArrivalEntryLink } from "./HorseStays";
 import React, { useEffect, useState } from "react";
@@ -15,6 +16,7 @@ import HorseFeedPanel from "../components/HorseFeedPanel";
 import HorseIdentityPanel from "../components/HorseIdentityPanel";
 import CareLedgerTab from "./CareLedgerTab";
 import { useAuth } from "../context/AuthContext";
+import { ROLE_GROUPS } from "../lib/permissions";
 import ContextualAssistantAvailability from "../components/ContextualAssistantAvailability";
 import LifeEventsPanel from "../components/LifeEventsPanel";
 
@@ -78,7 +80,10 @@ function HorseProfileBody({id,user}) {
             <div className="mt-4 flex gap-2 flex-wrap">
               <StatusPill tone={horse.status === "active" ? "success" : horse.status === "stall_rest" ? "critical" : "warning"}>{horse.status.replace('_', ' ')}</StatusPill>
               {horse.lifecycle_state === "merged" && <StatusPill tone="neutral" data-testid="horse-merged-pill">merged into another profile</StatusPill>}
-              <StatusPill tone="neutral">{horse.stall}</StatusPill>
+              {/* FF-18-R009: where the horse is lives on the facility board. */}
+              {ROLE_GROUPS.locationBoard.includes(user?.role)
+                ? <Link to="/barn-locations" data-testid="horse-location-link" title="Open the facility board"><StatusPill tone="neutral">{horse.stall || "Location"}</StatusPill></Link>
+                : <StatusPill tone="neutral">{horse.stall}</StatusPill>}
               {horse.behavior_flags?.map((f) => <StatusPill key={f} tone="warning">{f}</StatusPill>)}
             </div>
             <div className="mt-3"><ArrivalEntryLink horseId={horse.id || id} /></div>
@@ -127,6 +132,7 @@ function HorseProfileBody({id,user}) {
         <div aria-hidden className="pointer-events-none absolute inset-y-0 left-0 w-6 bg-gradient-to-r from-equine-black to-transparent rounded-l-lg md:hidden" />
       </div>
 
+      {tab === "Overview" && <TackSetupsCard horseId={horse.id || id} />}
       {tab === "Overview" && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           {/* G1 WS-E (ES-FEAT-CARE-007): stall rest with reason, restrictions and review date */}

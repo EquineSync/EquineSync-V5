@@ -1,0 +1,496 @@
+"""Adulthood transition (FF-04-R013).
+
+Founder decisions, 27 Oct 2026:
+- Under the age of majority a person is a minor unless verified authority says
+  otherwise. Reaching it opens a transition case with notices 30, 15 and 3
+  days before; the identity stays the same, and guardian access ends unless a
+  continuing basis exists (IDENTITY-FD-010, adopted with additions).
+- A guardian may opt in before the birthday to stay on for the rider's
+  billing and/or horse care. It takes effect at adulthood and the adult rider
+  can end it at any time.
+- At adulthood the SafeSport communication restrictions lift: a guardian is no
+  longer required for electronic communication between trainer and rider.
+  That follows from the stored status becoming adult (the minor messaging
+  rules read it); this module does not touch the messaging code.
+- Stop-contact requests a guardian made on the minor's behalf end at
+  adulthood; the rider is told which ended and can make their own.
+
+Why a case and not a recompute: `minor_status_for_student` keeps the stricter of
+the stored status and the birthdate, so a status stored at 15 never relaxes on
+its own. Completing the case is the one controlled place where the stored
+status becomes adult, with history.
+
+Completion is resumable: it claims the case ("completing"), every step is
+idempotent, and a claim older than COMPLETION_STALE_MINUTES is retried by the
+next sweep. Until a case exists for a profile, the older lazy release in
+core/minor_safety.py keeps working, so links are never left without a path
+to end.
+
+Thresholds are versioned per jurisdiction and never one global truth; until
+legal input names any jurisdiction, every case uses the default and records
+the version it used.
+
+Behind ``IDENTITY_FEATURES=adulthood_transition``. While it is off nothing here
+runs and the older lazy release is unchanged.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import uuid
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
+
+from pymongo import ReturnDocument
+
+from core.minor_safety import (
+    CONSENT_GRANTED,
+    GUARDIAN_LINK_ACTIVE,
+    GUARDIAN_LINK_COLLECTION,
+    GUARDIAN_LINK_REVOKED,
+    GUARDIAN_WORKFLOW_CONSENT_COLLECTION,
+    MINOR_STATUS_ADULT,
+    STUDENT_PROFILE_COLLECTION,
+)
+
+ENV_VAR = "IDENTITY_FEATURES"
+FEATURE = "adulthood_transition"
+COLLECTION = "adulthood_transitions"
+RESTRICTIONS = "minor_contact_restrictions"
+
+# Versioned, per jurisdiction. Legal input will add entries; none is guessed.
+THRESHOLDS: Dict[str, Any] = {"version": "majority-2026-10-27-v1", "default_age": 18, "by_jurisdiction": {}}
+NOTICE_DAYS: Tuple[int, ...] = (30, 15, 3)
+WINDOW_DAYS = max(NOTICE_DAYS)
+COMPLETION_STALE_MINUTES = 10
+
+# A guardian link that continues past adulthood leaves "active": every existing
+# guardian check (visibility, messaging, consents) reads "active" only, so a
+# continuing link grants none of those. What continues is named on the link and
+# carried by its own records: horse care by horses.guardian_user_ids, billing by
+# the guardian's existing billing_responsibilities rows (Finance-owned; listed
+# for barn management to review, never ended here).
+LINK_CONTINUING = "continuing"
+
+SCHEDULED = "scheduled"
+COMPLETING = "completing"
+COMPLETED = "completed"
+ENDED_AT_ADULTHOOD = "ended_at_adulthood"
+CONTINUATION_ENDED = "continuation_ended_by_rider"
+OWNER_FIELDS = ("owner_id", "primary_owner_id", "secondary_owner_ids", "owner_user_id", "owner_user_ids")
+_indexed = False
+logger = logging.getLogger(__name__)
+
+
+class ContinuationRefused(Exception):
+    """Why a guardian cannot opt in; the message is safe to show them."""
+
+
+def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = (env if env is not None else os.environ).get(ENV_VAR) or ""
+    return FEATURE in {part.strip().lower() for part in raw.split(",") if part.strip()}
+
+
+def today_utc() -> date:
+    return datetime.now(timezone.utc).date()
+
+
+def _iso_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _birthdate(value: Any) -> Optional[date]:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        try:
+            return date.fromisoformat(value[:10])
+        except ValueError:
+            return None
+    return None
+
+
+def majority_age(jurisdiction: Optional[str] = None) -> Tuple[int, str]:
+    by = THRESHOLDS["by_jurisdiction"]
+    key = (jurisdiction or "").strip().upper()
+    return int(by.get(key, THRESHOLDS["default_age"])), THRESHOLDS["version"]
+
+
+def _oldest_majority_age() -> int:
+    return max([int(THRESHOLDS["default_age"]), *[int(v) for v in THRESHOLDS["by_jurisdiction"].values()]])
+
+
+def adult_on(born: date, age: int) -> date:
+    """The first day the person is ``age``; a 29 February birthday counts
+    from 1 March in a common year, as minor_status_from_birthdate does."""
+    try:
+        return born.replace(year=born.year + age)
+    except ValueError:
+        return date(born.year + age, 3, 1)
+
+
+def view_for(case: Optional[Dict[str, Any]], *, audience: str, link_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """An allow-listed view per audience. Barn management sees the case;
+    a guardian sees only their own choice; the rider sees the dates."""
+    if case is None:
+        return None
+    fields = ("id", "student_profile_id", "adult_on", "status", "majority_age", "threshold_version")
+    base = {k: case.get(k) for k in fields}
+    if audience == "management":
+        return {**base, **{k: case.get(k) for k in ("notices", "continuations", "outcome", "history", "completed_at")}}
+    if audience == "guardian":
+        return {**base, "my_continuation": (case.get("continuations") or {}).get(link_id)}
+    return base
+
+
+async def ensure_indexes(db) -> None:
+    await db[COLLECTION].create_index("student_profile_id", unique=True, name="adt_profile_unique")
+    await db[COLLECTION].create_index([("status", 1), ("adult_on", 1)], name="adt_status_due")
+
+
+async def _ensure_indexed(db) -> None:
+    global _indexed
+    if not _indexed:
+        await ensure_indexes(db)
+        _indexed = True
+
+
+async def _profile(db, pid: str) -> Optional[Dict[str, Any]]:
+    return await db[STUDENT_PROFILE_COLLECTION].find_one({"id": pid}, {"_id": 0})
+
+
+async def rider_user_ids(db, profile: Dict[str, Any]) -> List[str]:
+    """Every account that is this rider: the profile's linked user and any
+    user carrying the profile id (an issued login), read fresh each time."""
+    ids = {profile.get("linked_user_id")} if profile.get("linked_user_id") else set()
+    for row in await db.users.find({"student_profile_id": profile["id"]}, {"_id": 0, "id": 1}).to_list(10):
+        ids.add(row["id"])
+    return sorted(i for i in ids if i)
+
+
+async def _active_links(db, profile_id: str) -> List[Dict[str, Any]]:
+    return await db[GUARDIAN_LINK_COLLECTION].find(
+        {"student_profile_id": profile_id, "status": GUARDIAN_LINK_ACTIVE}, {"_id": 0}).to_list(50)
+
+
+async def _notify(db, user_id: Optional[str], *, case_id: str, event_type: str, title: str, summary: str) -> None:
+    """One in-app notice per user, case and event: safe to repeat."""
+    if not user_id:
+        return
+    if await db.notifications.find_one({"user_id": user_id, "event_id": case_id, "event_type": event_type},
+                                       {"_id": 1}):
+        return
+    now = _iso_now()
+    await db.notifications.insert_one({
+        "id": str(uuid.uuid4()), "user_id": user_id, "event_id": case_id, "event_type": event_type,
+        "category": "adulthood_transition", "title": title, "summary": summary, "task_id": None,
+        "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now,
+    })
+
+
+async def case_for(db, profile_id: str) -> Optional[Dict[str, Any]]:
+    return await db[COLLECTION].find_one({"student_profile_id": profile_id}, {"_id": 0})
+
+
+async def open_case(db, profile: Dict[str, Any], *, today: Optional[date] = None) -> Optional[Dict[str, Any]]:
+    """The case for this profile, created if its adulthood falls within the
+    notice window (or has passed) and it is not already adult. None without a
+    usable birthdate."""
+    today = today or today_utc()
+    existing = await case_for(db, profile["id"])
+    if existing:
+        return existing
+    if profile.get("minor_status") == MINOR_STATUS_ADULT:
+        return None
+    born = _birthdate(profile.get("birthdate"))
+    if not born or born > today:
+        return None
+    age, version = majority_age(profile.get("jurisdiction"))
+    on = adult_on(born, age)
+    if (on - today).days > WINDOW_DAYS:
+        return None
+    await _ensure_indexed(db)
+    row = {
+        "id": f"adt_{uuid.uuid4().hex[:16]}", "student_profile_id": profile["id"], "barn_id": profile.get("barn_id"),
+        "majority_age": age, "threshold_version": version, "adult_on": on.isoformat(), "status": SCHEDULED,
+        "notices": {}, "continuations": {}, "created_at": _iso_now(),
+        "history": [{"action": "opened", "at": _iso_now()}],
+    }
+    await db[COLLECTION].update_one({"student_profile_id": profile["id"]}, {"$setOnInsert": row}, upsert=True)
+    return await case_for(db, profile["id"])
+
+
+async def _send_due_notice(db, case: Dict[str, Any], *, today: date) -> Optional[int]:
+    """At most one notice per sweep: the latest stage that is due and unsent.
+    A case opened late skips the stages it missed rather than sending them all."""
+    on = date.fromisoformat(case["adult_on"])
+    left = (on - today).days
+    if left <= 0:
+        return None
+    due = [d for d in NOTICE_DAYS if left <= d]
+    if not due:
+        return None
+    stage = min(due)
+    key = f"d{stage}"
+    claimed = await db[COLLECTION].update_one(
+        {"id": case["id"], "status": SCHEDULED, f"notices.{key}": {"$exists": False}},
+        {"$set": {f"notices.{key}": _iso_now()}})
+    if claimed.modified_count != 1:
+        return None
+    days = f"{left} day" if left == 1 else f"{left} days"
+    summary = (f"This rider reaches adulthood on {case['adult_on']}. Guardian access then ends, except billing "
+               "or horse care a guardian chooses to continue; the rider can end that at any time.")
+    event = f"adulthood_notice_{stage}"
+    for link in await _active_links(db, case["student_profile_id"]):
+        await _notify(db, link.get("guardian_user_id"), case_id=case["id"], event_type=event,
+                      title=f"Adulthood in {days}", summary=summary)
+    profile = await _profile(db, case["student_profile_id"])
+    for uid in await rider_user_ids(db, profile or {"id": case["student_profile_id"]}):
+        await _notify(db, uid, case_id=case["id"], event_type=event,
+                      title=f"Your account becomes an adult account in {days}",
+                      summary=f"On {case['adult_on']} your account becomes an adult account. Your guardian has been told too.")
+    return stage
+
+
+async def continuation_refusal(db, link: Dict[str, Any]) -> Optional[str]:
+    """Why this guardian may not continue past adulthood, or None."""
+    if link.get("disputed") or link.get("restricted_scopes") or link.get("restricted_workflows"):
+        return "This guardian relationship is disputed or restricted, so it cannot continue past adulthood."
+    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
+    guardian = await db.users.find_one({"id": link.get("guardian_user_id")}, PRINCIPAL_STATUS_PROJECTION)
+    if not principal_is_current(guardian):
+        return "This guardian's account is not active, so it cannot continue past adulthood."
+    from core.safeguarding import guardian_notice_exceptions
+    if link.get("guardian_user_id") in await guardian_notice_exceptions(db, link.get("student_profile_id")):
+        return "This guardian relationship cannot continue past adulthood."
+    return None
+
+
+async def set_continuation(db, case: Dict[str, Any], link: Dict[str, Any], *, billing: bool, horse_care: bool,
+                           actor_id: str, today: Optional[date] = None) -> Dict[str, Any]:
+    today = today or today_utc()
+    if case.get("status") != SCHEDULED or date.fromisoformat(case["adult_on"]) <= today:
+        raise ContinuationRefused("This rider has reached adulthood; only the rider can change continued access now.")
+    reason = await continuation_refusal(db, link)
+    if reason:
+        raise ContinuationRefused(reason)
+    choice = {"billing": bool(billing), "horse_care": bool(horse_care), "guardian_user_id": link["guardian_user_id"],
+              "chosen_by": actor_id, "chosen_at": _iso_now()}
+    result = await db[COLLECTION].update_one(
+        {"id": case["id"], "status": SCHEDULED},
+        {"$set": {f"continuations.{link['id']}": choice},
+         "$push": {"history": {"action": "continuation_set", "at": choice["chosen_at"], "link_id": link["id"],
+                               "billing": choice["billing"], "horse_care": choice["horse_care"]}}})
+    if result.matched_count != 1:
+        raise ContinuationRefused("This rider has reached adulthood; only the rider can change continued access now.")
+    return await case_for(db, case["student_profile_id"])
+
+
+def _owned_by(user_ids: Iterable[str]) -> Dict[str, Any]:
+    ids = [u for u in user_ids if u]
+    return {"$or": [{field: {"$in": ids}} for field in OWNER_FIELDS]} if ids else {"id": "__none__"}
+
+
+async def _pull_horse_guardian(db, rider_ids: List[str], guardian_user_id: Optional[str]) -> None:
+    if not rider_ids or not guardian_user_id:
+        return
+    owned = _owned_by(rider_ids)
+    await db.horses.update_many({**owned, "guardian_user_ids": guardian_user_id},
+                                {"$pull": {"guardian_user_ids": guardian_user_id}})
+    await db.horses.update_many({**owned, "guardian_user_id": guardian_user_id}, {"$set": {"guardian_user_id": None}})
+
+
+async def _revoke_consents(db, profile_id: str, guardian_user_id: Optional[str], now: str) -> None:
+    await db[GUARDIAN_WORKFLOW_CONSENT_COLLECTION].update_many(
+        {"student_profile_id": profile_id, "guardian_user_id": guardian_user_id, "status": CONSENT_GRANTED},
+        {"$set": {"status": "revoked", "revoked_at": now, "updated_at": now}, "$inc": {"version": 1}})
+
+
+async def _end_link(db, link: Dict[str, Any], *, reason: str, now: str) -> None:
+    await db[GUARDIAN_LINK_COLLECTION].update_one(
+        {"id": link["id"], "status": {"$in": [GUARDIAN_LINK_ACTIVE, LINK_CONTINUING]}},
+        {"$set": {"status": GUARDIAN_LINK_REVOKED, "revoked_at": now, "revoked_reason": reason, "updated_at": now},
+         "$inc": {"version": 1}})
+    await _revoke_consents(db, link["student_profile_id"], link.get("guardian_user_id"), now)
+
+
+async def _claim(db, case_id: str, *, today: date) -> Optional[Dict[str, Any]]:
+    """Single-winner claim of a due case, or of one whose earlier completion
+    stopped part-way. Returns the claimed document as stored now."""
+    stale = (datetime.now(timezone.utc) - timedelta(minutes=COMPLETION_STALE_MINUTES)).isoformat()
+    return await db[COLLECTION].find_one_and_update(
+        {"id": case_id, "$or": [{"status": SCHEDULED, "adult_on": {"$lte": today.isoformat()}},
+                                {"status": COMPLETING, "completing_at": {"$lt": stale}}]},
+        {"$set": {"status": COMPLETING, "completing_at": _iso_now()}},
+        projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+
+
+async def complete(db, case_id: str, *, today: Optional[date] = None) -> Optional[Dict[str, Any]]:
+    today = today or today_utc()
+    case = await _claim(db, case_id, today=today)
+    if case is None:
+        return None
+    now, pid = _iso_now(), case["student_profile_id"]
+    profile = await _profile(db, pid) or {"id": pid}
+    riders = await rider_user_ids(db, profile)
+    await db[STUDENT_PROFILE_COLLECTION].update_one(
+        {"id": pid}, {"$set": {"minor_status": MINOR_STATUS_ADULT, "minor_status_source": "adulthood_transition",
+                               "adult_since": case["adult_on"], "updated_at": now}})
+    await db[STUDENT_PROFILE_COLLECTION].update_one(
+        {"id": pid, "status_history.case_id": {"$ne": case["id"]}},
+        {"$push": {"status_history": {"minor_status": MINOR_STATUS_ADULT, "at": now,
+                                      "reason": "adulthood_transition", "case_id": case["id"]}}})
+    if riders:
+        await db.users.update_many({"id": {"$in": riders}},
+                                   {"$set": {"minor_status": MINOR_STATUS_ADULT, "adult_since": case["adult_on"]}})
+    await db.riders.update_many({"student_profile_id": pid}, {"$set": {"minor_status": MINOR_STATUS_ADULT}})
+
+    continuations = case.get("continuations") or {}
+    for link in await _active_links(db, pid):
+        choice = continuations.get(link["id"]) or {}
+        wants = bool(choice.get("billing") or choice.get("horse_care"))
+        if wants and await continuation_refusal(db, link) is None:
+            await db[GUARDIAN_LINK_COLLECTION].update_one(
+                {"id": link["id"], "status": GUARDIAN_LINK_ACTIVE},
+                {"$set": {"status": LINK_CONTINUING, "authority_scopes": [],
+                          "continuation": {"billing": bool(choice.get("billing")),
+                                           "horse_care": bool(choice.get("horse_care")),
+                                           "since": case["adult_on"], "case_id": case["id"]},
+                          "updated_at": now},
+                 "$inc": {"version": 1}})
+            await _revoke_consents(db, pid, link.get("guardian_user_id"), now)
+            if not choice.get("horse_care"):
+                await _pull_horse_guardian(db, riders, link.get("guardian_user_id"))
+        else:
+            await _end_link(db, link, reason="minor_reached_18", now=now)
+            await _pull_horse_guardian(db, riders, link.get("guardian_user_id"))
+            if wants:
+                await _notify(db, link.get("guardian_user_id"), case_id=case["id"],
+                              event_type="adulthood_continuation_refused",
+                              title="Your continued access could not start",
+                              summary="Your guardian access ended at the rider's adulthood and could not continue.")
+    links = await db[GUARDIAN_LINK_COLLECTION].find({"student_profile_id": pid}, {"_id": 0}).to_list(50)
+    # A retry after a crash between a link's status change and its follow-up
+    # writes no longer sees that link as active, so finish them here for every
+    # link: both writes are idempotent.
+    for link in links:
+        if link.get("status") == GUARDIAN_LINK_ACTIVE:
+            continue
+        await _revoke_consents(db, pid, link.get("guardian_user_id"), now)
+        if not (link.get("status") == LINK_CONTINUING and (link.get("continuation") or {}).get("horse_care")):
+            await _pull_horse_guardian(db, riders, link.get("guardian_user_id"))
+    kept = [link["id"] for link in links if link.get("status") == LINK_CONTINUING]
+    ended = [link["id"] for link in links if link.get("revoked_reason") == "minor_reached_18"]
+
+    restrictions = await db[RESTRICTIONS].find(
+        {"student_profile_id": pid, "status": {"$in": ["active", ENDED_AT_ADULTHOOD]}},
+        {"_id": 0, "id": 1, "adult_user_id": 1, "status": 1}).to_list(200)
+    await db[RESTRICTIONS].update_many(
+        {"student_profile_id": pid, "status": "active"},
+        {"$set": {"status": ENDED_AT_ADULTHOOD, "ended_at": now, "ended_reason": "rider_reached_adulthood"}})
+    names = []
+    for row in restrictions:
+        person = await db.users.find_one({"id": row["adult_user_id"]}, {"_id": 0, "full_name": 1}) \
+            if row.get("adult_user_id") else None
+        names.append((person or {}).get("full_name") or ("a contact" if row.get("adult_user_id") else "an organization"))
+    for uid in riders:
+        if restrictions:
+            await _notify(db, uid, case_id=case["id"], event_type="adulthood_restrictions_ended",
+                          title="Contact limits your guardian set have ended",
+                          summary=("These ended when you became an adult: " + ", ".join(names)
+                                   + ". You can set your own limit on any of them in your messaging settings."))
+        await _notify(db, uid, case_id=case["id"], event_type="adulthood_completed",
+                      title="Your account is now an adult account",
+                      summary=("Messages no longer copy a guardian. A guardian who chose to continue for billing or "
+                               "horse care stays on for that only, and you can end it at any time."))
+    for link in links:
+        if link["id"] in kept:
+            await _notify(db, link.get("guardian_user_id"), case_id=case["id"], event_type="adulthood_completed",
+                          title="Your continued access has started",
+                          summary="You stay on for the rider's billing and/or horse care until the rider ends it.")
+
+    guardian_ids = [link.get("guardian_user_id") for link in links if link.get("guardian_user_id")]
+    rider_rows = [r["id"] for r in await db.riders.find({"student_profile_id": pid}, {"_id": 0, "id": 1}).to_list(20)]
+    payer_rows = await db.billing_responsibilities.find(
+        {"payer_user_id": {"$in": guardian_ids}, "$or": [{"student_profile_id": pid}, {"rider_id": {"$in": rider_rows}}]},
+        {"_id": 0, "id": 1}).to_list(100) if guardian_ids else []
+    if payer_rows:
+        managers = await db.users.find({"barn_id": case.get("barn_id"), "role": {"$in": ["barn_manager", "admin"]}},
+                                       {"_id": 0, "id": 1}).to_list(20)
+        for manager in managers:
+            await _notify(db, manager["id"], case_id=case["id"], event_type="adulthood_billing_review",
+                          title="Review a rider's billing arrangements",
+                          summary=(f"A rider reached adulthood. {len(payer_rows)} billing arrangement(s) still name a "
+                                   "former guardian as payer; review whether each should continue."))
+    outcome = {"kept_link_ids": kept, "ended_link_ids": ended,
+               "ended_restriction_ids": [r["id"] for r in restrictions],
+               "billing_responsibility_ids_for_review": [r["id"] for r in payer_rows]}
+    await db[COLLECTION].update_one(
+        {"id": case["id"], "status": COMPLETING},
+        {"$set": {"status": COMPLETED, "completed_at": now, "outcome": outcome},
+         "$push": {"history": {"action": "completed", "at": now, **outcome}}})
+    return outcome
+
+
+async def end_continuation(db, link: Dict[str, Any]) -> None:
+    """The adult rider ends a guardian's continued access."""
+    now = _iso_now()
+    profile = await _profile(db, link["student_profile_id"]) or {"id": link["student_profile_id"]}
+    await _pull_horse_guardian(db, await rider_user_ids(db, profile), link.get("guardian_user_id"))
+    await _end_link(db, link, reason=CONTINUATION_ENDED, now=now)
+    case = await case_for(db, link["student_profile_id"])
+    await _notify(db, link.get("guardian_user_id"), case_id=(case or {}).get("id") or link["id"],
+                  event_type="adulthood_continuation_ended", title="Your continued access has ended",
+                  summary="The rider has ended your access for billing and horse care.")
+
+
+async def case_in_progress(db, profile_id: Optional[str]) -> bool:
+    """True when a case owns this profile's links (scheduled or completing)."""
+    if not profile_id:
+        return False
+    return bool(await db[COLLECTION].find_one({"student_profile_id": profile_id,
+                                               "status": {"$in": [SCHEDULED, COMPLETING]}}, {"_id": 1}))
+
+
+async def sweep(db, *, today: Optional[date] = None) -> Dict[str, int]:
+    """Open cases inside the window, send due notices, complete due cases,
+    and retry completions that stopped part-way."""
+    counts = {"opened": 0, "notices": 0, "completed": 0, "failed": 0}
+    if not enabled():
+        return counts
+    await _ensure_indexed(db)
+    today = today or today_utc()
+    latest_birthdate = adult_on(today, -_oldest_majority_age()) + timedelta(days=WINDOW_DAYS)
+    profiles = await db[STUDENT_PROFILE_COLLECTION].find(
+        {"birthdate": {"$exists": True, "$ne": None, "$lte": latest_birthdate.isoformat()},
+         "minor_status": {"$ne": MINOR_STATUS_ADULT}},
+        {"_id": 0}).to_list(2000)
+    case_ids: List[str] = []
+    for profile in profiles:
+        try:
+            had = await case_for(db, profile["id"])
+            case = await open_case(db, profile, today=today)
+            if not case:
+                continue
+            counts["opened"] += 0 if had else 1
+            if case.get("status") == SCHEDULED and await _send_due_notice(db, case, today=today):
+                counts["notices"] += 1
+            case_ids.append(case["id"])
+        except Exception:
+            counts["failed"] += 1
+            logger.exception("Adulthood transition: profile %s failed", profile.get("id"))
+    # Cases due or stuck whatever their profile now says (an edited birthdate or
+    # a status set by hand must not leave a scheduled case holding its links).
+    due = await db[COLLECTION].find(
+        {"$or": [{"status": COMPLETING}, {"status": SCHEDULED, "adult_on": {"$lte": today.isoformat()}}]},
+        {"_id": 0, "id": 1}).to_list(500)
+    for case_id in dict.fromkeys(case_ids + [row["id"] for row in due]):
+        try:
+            if await complete(db, case_id, today=today) is not None:
+                counts["completed"] += 1
+        except Exception:
+            counts["failed"] += 1
+            logger.exception("Adulthood transition: case %s failed to complete", case_id)
+    return counts

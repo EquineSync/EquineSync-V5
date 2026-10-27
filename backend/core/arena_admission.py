@@ -64,14 +64,16 @@ def admission_query(barn_id, day, *, exclude_record_id=None, source_request_id=N
     return query
 
 
-async def classify(db, barn_id, data, session, *, exclude_record_id=None, source_request_id=None):
+async def classify(db, barn_id, data, session, *, exclude_record_id=None, source_request_id=None, previous=None):
     from routes.backlog import _classify_arena_conflicts
     query = admission_query(barn_id, data.get('date'), exclude_record_id=exclude_record_id,
                             source_request_id=source_request_id)
     rows = await db[BLOCKS].find(query, {'_id': 0}, session=session).to_list(10001)
     if len(rows) > 10000:
         raise HTTPException(409, 'Arena inventory requires a bounded review before admission')
-    from core import arena_resources
+    from core import arena_requests, arena_resources
+    if arena_requests.enabled():
+        data = await arena_requests.link_lesson(db, barn_id, data, session, previous=previous)  # FF-19-R005
     if arena_resources.enabled():
         # FF-19-R001/R007: the arena's record sets mode and limit for this
         # booking and the rows it is compared with; local times must exist.
@@ -100,10 +102,18 @@ async def update(db, current, fields):
         key = {'id': current['id'], 'barn_id': barn_id}
         latest = await db[BLOCKS].find_one(key, {'_id': 0}, session=session)
         if not latest or latest.get('archived_at') or version(latest) != version(current):
+            from core import arena_requests
+            if latest and arena_requests.enabled():
+                # FF-19-R010: say what changed, and show the current booking.
+                raise HTTPException(409, {'code': 'reservation_changed',
+                    'message': 'The reservation changed. Review the current record before acting.',
+                    'changed_fields': arena_requests.changed_fields(current, latest),
+                    'current': {**latest, 'record_version': version(latest)}})
             raise HTTPException(409, 'The reservation changed. Review the current record before acting.')
         saved = deepcopy(fields)
         if 'data' in saved:
-            saved['data'] = await classify(db, barn_id, saved['data'], session, exclude_record_id=current['id'])
+            saved['data'] = await classify(db, barn_id, saved['data'], session, exclude_record_id=current['id'],
+                                           previous=latest.get('data') or {})
         expected = {**key, **latest}
         for field in saved:
             if field not in latest:
