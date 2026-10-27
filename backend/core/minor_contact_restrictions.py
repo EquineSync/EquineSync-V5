@@ -10,8 +10,9 @@ platform enforces it on every guarded channel until the guardian withdraws
 it: a message whose sender is the restricted adult (or any adult in a
 restricted barn) and whose recipients include the minor is refused before
 the minor recipient rule runs, so guardian copying can never become a
-workaround. Non-conversational system notices and the guardian's own
-messages are unaffected. Emergency communication (canon §31) is not built
+workaround. Non-conversational system notices are unaffected, and a
+guardian's own messages are exempt from barn-wide restrictions but not from
+one that names them (a co-guardian named by the other guardian). Emergency communication (canon §31) is not built
 in pilot; the refusal text says to reach the guardian or Barn Admin
 off-platform. Rows are never deleted; withdrawal is a state change, and the
 retention job treats the collection as safeguarding evidence.
@@ -158,6 +159,9 @@ async def withdraw_restriction(db, *, guardian_user: Dict[str, Any], restriction
         row = await _find_one(store[COLLECTION], {"id": str(restriction_id), "student_profile_id": student["id"]})
         if not row:
             raise HTTPException(404, "Restriction not found.")
+        if str(row.get("adult_user_id") or "") == gid:
+            # A co-guardian named by a restriction cannot lift it themselves.
+            raise HTTPException(403, "A restriction that names you can only be withdrawn by another guardian.")
         await _fence_current_guardian(store, gid, row["student_profile_id"])
         if row.get("status") == STATUS_WITHDRAWN:
             return await acknowledge_noop(store, COLLECTION, row), False
@@ -201,8 +205,9 @@ async def find_violations(db, *, actor_user: Dict[str, Any], resolved: Iterable[
                           ) -> List[Dict[str, Any]]:
     """The active restrictions this sender would breach by reaching these
     resolved minors: scope ``adult`` naming the sender, or scope
-    ``organization`` for the sender's barn. The guardian's own messages and a
-    minor sender are exempt. Never raises; the callers decide what refusal
+    ``organization`` for the sender's barn. A guardian's own messages are exempt
+    from barn-wide restrictions, but not from one that names them; a minor
+    sender is exempt. Never raises; the callers decide what refusal
     looks like on their path."""
     sender_id = str(actor_user.get("id") or "")
     minors = [r for r in resolved if r.get("student_profile_id") and str(r.get("user_id")) != sender_id]
@@ -217,9 +222,16 @@ async def find_violations(db, *, actor_user: Dict[str, Any], resolved: Iterable[
     sender_barn = actor_user.get("barn_id") or "primary"
     hits: List[Dict[str, Any]] = []
     for rule in restrictions:
+        named = rule.get("scope") == SCOPE_ADULT and str(rule.get("adult_user_id")) == sender_id
+        # A restriction that names this sender binds them even when they are also a
+        # guardian of the student (another guardian recorded it). The family exemption
+        # covers barn-wide restrictions only.
+        if named and str(rule.get("guardian_user_id") or "") != sender_id:
+            hits.append(rule)
+            continue
         if rule["student_profile_id"] in guarded:
             continue
-        if rule.get("scope") == SCOPE_ADULT and str(rule.get("adult_user_id")) == sender_id:
+        if named:
             hits.append(rule)
         elif rule.get("scope") == SCOPE_ORGANIZATION and (rule.get("barn_id") or "primary") == sender_barn:
             hits.append(rule)
