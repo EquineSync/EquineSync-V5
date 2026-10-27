@@ -1,0 +1,396 @@
+"""Training programs and horse enrollment (FF-13-R001), behind ``TRAINING_FEATURES=programs``.
+
+A program is the trainer's offer, written once and reused: its name and
+discipline, the weekly commitment (sessions per week, optionally which days),
+the written-update cadence, and the exception policy (what happens when a
+session is cancelled or missed). Editing a program creates a new terms
+version; the old terms stay readable.
+
+A horse is enrolled by choosing an existing program, never by copying it.
+Enrollment freezes the program's current terms and starts as a proposal. It
+becomes effective only when a current owner of the horse, who is a current
+adult, accepts those exact terms. Enrollment is not ownership, and owning a
+horse does not enroll it. Ending an enrollment keeps its history.
+
+Nothing here charges, invoices or changes a fee: prices stay with Finance.
+"""
+from __future__ import annotations
+
+from datetime import date
+from typing import Any, Dict, List, Optional
+
+from fastapi import HTTPException
+
+PROGRAMS = "training_programs"
+ENROLLMENTS = "training_enrollments"
+CADENCES = ("after_each_session", "weekly", "none")
+DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+PROPOSED, ACCEPTED, DECLINED, ENDED = "proposed", "accepted", "declined", "ended"
+TRAINER_ROLES = frozenset({"trainer", "barn_manager"})
+# Barn-wide program authority. Any other training:write holder (a trainer, or
+# someone training:write was delegated to) acts only on programs they train.
+MANAGEMENT_ROLES = frozenset({"admin", "barn_manager"})  # the roles that hold training:write by role
+
+
+def _manages(user) -> bool:
+    return (user or {}).get("role") in MANAGEMENT_ROLES
+
+
+def _require_program_actor(user, program: Optional[Dict[str, Any]] = None) -> None:
+    """training:write, and either management or the program's own trainer (a current trainer login)."""
+    from core.permissions import require_permission
+    require_permission(user, "training:write")
+    if _manages(user):
+        return
+    if user.get("role") != "trainer":
+        raise HTTPException(403, "Only barn management or the program's trainer manage training programs.")
+    if program is not None and program.get("trainer_user_id") != user.get("id"):
+        raise HTTPException(403, "A trainer acts only on their own programs.")
+
+
+def _te():
+    from core import training_events as te
+    return te
+
+
+def _date(value: Any, field: str, required: bool = False) -> Optional[str]:
+    if value is None or value == "":
+        if required:
+            raise HTTPException(422, f"{field} is required.")
+        return None
+    try:
+        if not isinstance(value, str):
+            raise ValueError(value)
+        return date.fromisoformat(value).isoformat()
+    except ValueError:
+        raise HTTPException(422, f"{field} must be a date (YYYY-MM-DD).") from None
+
+
+def clean_terms(body: Dict[str, Any]) -> Dict[str, Any]:
+    te = _te()
+    commitment = body.get("commitment")
+    if not isinstance(commitment, dict):
+        raise HTTPException(422, "commitment is required: sessions_per_week, and optionally days.")
+    per_week = commitment.get("sessions_per_week")
+    if type(per_week) is not int or not 1 <= per_week <= 14:
+        raise HTTPException(422, "sessions_per_week must be a whole number from 1 to 14.")
+    days = commitment.get("days") or []
+    if not isinstance(days, list) or any(d not in DAYS for d in days) or len(set(days)) != len(days):
+        raise HTTPException(422, "days must be distinct values from mon to sun.")
+    cadence = body.get("update_cadence")
+    if cadence not in CADENCES:
+        raise HTTPException(422, "update_cadence must be after_each_session, weekly or none.")
+    policy = te._text(body.get("exception_policy"), "exception_policy", 2000, required=True)
+    return {"name": te._text(body.get("name"), "name", 120, required=True),
+            "discipline": te._text(body.get("discipline"), "discipline", 80),
+            "commitment": {"sessions_per_week": per_week, "days": [d for d in DAYS if d in days]},
+            "update_cadence": cadence, "exception_policy": policy}
+
+
+async def _trainer(db, user, value: Any) -> str:
+    """The program's trainer: a trainer may only offer their own; management may name a current trainer."""
+    if not _manages(user):
+        if value not in (None, user.get("id")):
+            raise HTTPException(403, "A trainer offers their own programs.")
+        return user["id"]
+    if not isinstance(value, str) or not value:
+        raise HTTPException(422, "Choose the program's trainer.")
+    if not await _trainer_current(db, user, value):
+        raise HTTPException(422, "Choose a current trainer of this barn.")
+    return value
+
+
+async def _trainer_current(db, user, trainer_id: str) -> bool:
+    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
+    from core.tenancy import resolve_barn_id
+    row = await db.users.find_one({"id": trainer_id, "barn_id": resolve_barn_id(user)}, {**PRINCIPAL_STATUS_PROJECTION, "role": 1})
+    return bool(row) and principal_is_current(row) and row.get("role") in TRAINER_ROLES
+
+
+def owner_ids_of(horse: Dict[str, Any]) -> List[str]:
+    from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS
+    ids = [horse.get(k) for k in OWNER_FIELDS]
+    for k in OWNER_LIST_FIELDS:
+        ids.extend(horse.get(k) or [])
+    return sorted({i for i in ids if isinstance(i, str) and i})
+
+
+async def _horse(db, user, horse_id: Any) -> Dict[str, Any]:
+    from core.tenancy import barn_filter
+    te = _te()
+    horse = await db.horses.find_one(barn_filter(user, {"id": te._id(horse_id, "horse_id")}), {"_id": 0})
+    if not horse:
+        raise HTTPException(404, "Horse not found")
+    return horse
+
+
+async def _program(db, user, program_id: str) -> Dict[str, Any]:
+    from core.tenancy import barn_filter
+    te = _te()
+    row = await db[PROGRAMS].find_one(barn_filter(user, {"id": te._id(program_id, "program_id")}), {"_id": 0})
+    if not row:
+        raise HTTPException(404, "Program not found")
+    return row
+
+
+def program_view(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: row.get(k) for k in ("id", "version", "terms_version", "terms", "trainer_user_id", "status", "created_at", "updated_at")} | {
+        "earlier_terms": [{"terms_version": h["terms_version"], "terms": h["terms"], "replaced_at": h["replaced_at"]}
+                          for h in row.get("terms_history") or []]}
+
+
+async def list_programs(db, user) -> Dict[str, Any]:
+    from core.tenancy import barn_filter
+    _require_program_actor(user)
+    scope = {} if _manages(user) else {"trainer_user_id": user.get("id")}
+    rows = await db[PROGRAMS].find(barn_filter(user, scope), {"_id": 0}).sort([("created_at", 1), ("id", 1)]).to_list(500)
+    return {"items": [program_view(r) for r in rows]}
+
+
+async def create_program(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
+    from core.tenancy import resolve_barn_id
+    te = _te()
+    _require_program_actor(user)
+    request_id = te.request_id_of(body.get("request_id"))
+    terms = clean_terms(body)
+    barn_id = resolve_barn_id(user)
+    body_hash = te._digest(["create_program", body])
+    await db[PROGRAMS].create_index([("barn_id", 1), ("create_request_id", 1)], unique=True, name="training_programs_create_once")
+    prior = await db[PROGRAMS].find_one({"barn_id": barn_id, "create_request_id": request_id}, {"_id": 0})
+    if prior:
+        if prior.get("create_body_hash") != body_hash:
+            raise te._changed("request_id_reused", "This request id was already used for a different program.")
+        return program_view(prior)
+    trainer = await _trainer(db, user, body.get("trainer_user_id"))
+    now = te._now()
+    row = {"id": te._new("tpg"), "barn_id": barn_id, "version": 1, "terms_version": 1, "terms": terms, "terms_history": [],
+           "trainer_user_id": trainer, "status": "active", "created_at": now, "updated_at": now,
+           "created_by_user_id": user.get("id"), "create_request_id": request_id, "create_body_hash": body_hash, "request_log": []}
+    from pymongo.errors import DuplicateKeyError
+    try:
+        await db[PROGRAMS].insert_one(dict(row))
+    except DuplicateKeyError:
+        winner = await db[PROGRAMS].find_one({"barn_id": barn_id, "create_request_id": request_id}, {"_id": 0})
+        if not winner or winner.get("create_body_hash") != body_hash:
+            raise te._changed("request_id_reused", "This request id was already used for a different program.") from None
+        return program_view(winner)
+    return program_view(row)
+
+
+async def _versioned(db, collection: str, row: Dict[str, Any], body: Dict[str, Any], op: str, user, changes) -> bool:
+    """Apply ``changes`` once at ``row``'s version; False when this exact request already applied."""
+    te = _te()
+    request_id = te.request_id_of(body.get("request_id"))
+    version = te._version(body)
+    body_hash = te._digest([op, body])
+    if te._logged(row, request_id, body_hash):
+        return False
+    if version != row["version"]:
+        raise te._changed("changed", "This record changed. Review it again.")
+    update = changes() if callable(changes) else changes
+    update.setdefault("$set", {}).update({"updated_at": te._now(), "updated_by_user_id": user.get("id")})
+    update["$inc"] = {**update.get("$inc", {}), "version": 1}
+    update["$push"] = {**update.get("$push", {}), **te._push_log(te._log_entry(request_id, op, user, body_hash))}
+    result = await db[collection].update_one({"id": row["id"], "barn_id": row["barn_id"], "version": row["version"]}, update)
+    if result.modified_count != 1:
+        raise te._changed("changed", "This record changed. Review it again.")
+    return True
+
+
+async def update_terms(db, user, program_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    te = _te()
+    row = await _program(db, user, program_id)
+    _require_program_actor(user, row)
+    terms = clean_terms(body)
+    if te._logged(row, te.request_id_of(body.get("request_id")), te._digest(["terms", body])):
+        return program_view(row)  # an exact replay
+    if row["status"] != "active":
+        raise te._changed("program_archived", "This program is archived.")
+    if terms == row["terms"]:
+        raise te._changed("no_change", "These are already the program's terms.")
+    await _versioned(db, PROGRAMS, row, body, "terms", user, {
+        "$set": {"terms": terms}, "$inc": {"terms_version": 1},
+        "$push": {"terms_history": {"terms_version": row["terms_version"], "terms": row["terms"], "replaced_at": te._now()}}})
+    return program_view(await _program(db, user, program_id))
+
+
+async def archive_program(db, user, program_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    row = await _program(db, user, program_id)
+    _require_program_actor(user, row)
+    if row["status"] != "archived":
+        await _versioned(db, PROGRAMS, row, body, "archive", user, {"$set": {"status": "archived"}})
+    return program_view(await _program(db, user, program_id))
+
+
+# ---------------------------------------------------------------- enrollment
+
+def _is_owner(user, horse) -> bool:
+    return bool(user.get("id")) and user["id"] in owner_ids_of(horse)
+
+
+async def _enrollment(db, user, enrollment_id: str) -> Dict[str, Any]:
+    from core.tenancy import barn_filter
+    te = _te()
+    row = await db[ENROLLMENTS].find_one(barn_filter(user, {"id": te._id(enrollment_id, "enrollment_id")}), {"_id": 0})
+    if not row:
+        raise HTTPException(404, "Enrollment not found")
+    return row
+
+
+def enrollment_view(row: Dict[str, Any], *, staff: bool, trainer_names: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    keys = ["id", "version", "horse_id", "program_id", "terms_version", "terms", "state",
+            "effective_from", "effective_to", "proposed_at", "decided_at", "ended_at", "end_reason"]
+    if staff:
+        keys += ["trainer_user_id", "proposed_by_user_id", "decided_by_user_id", "ended_by_user_id"]
+    view = {k: row.get(k) for k in keys}
+    view["trainer_name"] = (trainer_names or {}).get(row.get("trainer_user_id"))
+    return view
+
+
+async def _trainer_names(db, rows: List[Dict[str, Any]]) -> Dict[str, str]:
+    ids = sorted({r["trainer_user_id"] for r in rows if r.get("trainer_user_id")})
+    users = await db.users.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "full_name": 1, "name": 1}).to_list(len(ids) or 1)
+    return {u["id"]: u.get("full_name") or u.get("name") for u in users}
+
+
+async def _respond(db, user, enrollment_id: str) -> Dict[str, Any]:
+    row = await _enrollment(db, user, enrollment_id)
+    return enrollment_view(row, staff=_te().is_staff(user), trainer_names=await _trainer_names(db, [row]))
+
+
+async def enrollments_view(db, user, horse_id: str) -> Dict[str, Any]:
+    te = _te()
+    horse = await _horse(db, user, horse_id)
+    staff = te.is_staff(user)
+    if not staff and not _is_owner(user, horse):
+        raise HTTPException(404, "Horse not found")
+    rows = await db[ENROLLMENTS].find({"barn_id": horse["barn_id"], "horse_id": horse["id"]}, {"_id": 0}
+                                      ).sort([("proposed_at", 1), ("id", 1)]).to_list(200)
+    names = await _trainer_names(db, rows)
+    return {"horse_id": horse["id"], "items": [enrollment_view(r, staff=staff, trainer_names=names) for r in rows],
+            "note": "Enrollment is not ownership. Nothing here charges or changes a fee."}
+
+
+def _terms_version(body: Dict[str, Any]) -> int:
+    value = body.get("terms_version")
+    if type(value) is not int:
+        raise HTTPException(422, "terms_version must be the whole-number terms version you were shown.")
+    return value
+
+
+async def propose_enrollment(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
+    te = _te()
+    request_id = te.request_id_of(body.get("request_id"))
+    program = await _program(db, user, body.get("program_id"))
+    _require_program_actor(user, program)
+    body_hash = te._digest(["enroll", body])
+    prior = await db[ENROLLMENTS].find_one({"barn_id": program["barn_id"], "create_request_id": request_id}, {"_id": 0})
+    if prior:  # an exact replay returns what the first call created, whatever changed since
+        if prior.get("create_body_hash") != body_hash:
+            raise te._changed("request_id_reused", "This request id was already used for a different enrollment.")
+        return await _respond(db, user, prior["id"])
+    if program["status"] != "active":
+        raise te._changed("program_archived", "This program is archived. Choose an active program.")
+    if not await _trainer_current(db, user, program["trainer_user_id"]):
+        raise te._changed("trainer_not_current", "This program's trainer is no longer a current trainer here.")
+    horse = await _horse(db, user, body.get("horse_id"))
+    if _terms_version(body) != program["terms_version"]:
+        raise te._changed("terms_changed", "The program's terms changed. Review them again.", program_view(program))
+    effective_from = _date(body.get("effective_from"), "effective_from", required=True)
+    effective_to = _date(body.get("effective_to"), "effective_to")
+    if effective_to and effective_to < effective_from:
+        raise HTTPException(422, "effective_to cannot be before effective_from.")
+    # A horse's enrollments in one program never overlap; an ended one still runs to its end date.
+    overlapping = await db[ENROLLMENTS].find_one({
+        "barn_id": horse["barn_id"], "horse_id": horse["id"], "program_id": program["id"],
+        # A proposal withdrawn before acceptance never ran, so it blocks nothing.
+        "$and": [{"$or": [{"state": {"$in": [ACCEPTED, PROPOSED]}}, {"state": ENDED, "ended_from_state": ACCEPTED}]}],
+        "effective_from": {"$lte": effective_to or "9999-12-31"},
+        "$or": [{"effective_to": None}, {"effective_to": {"$gte": effective_from}}]}, {"_id": 0, "id": 1})
+    if overlapping:
+        raise te._changed("already_enrolled", "This horse already has an enrollment in this program for those dates.")
+    # One live enrollment of a horse in a program: the program is chosen, never duplicated.
+    await db[ENROLLMENTS].create_index([("barn_id", 1), ("horse_id", 1), ("program_id", 1), ("live_key", 1)], unique=True,
+                                       name="training_enrollments_one_live", partialFilterExpression={"live_key": "live"})
+    await db[ENROLLMENTS].create_index([("barn_id", 1), ("create_request_id", 1)], unique=True, name="training_enrollments_create_once")
+    now = te._now()
+    row = {"id": te._new("ten"), "barn_id": horse["barn_id"], "version": 1, "horse_id": horse["id"], "program_id": program["id"],
+           "terms_version": program["terms_version"], "terms": program["terms"], "trainer_user_id": program["trainer_user_id"],
+           "state": PROPOSED, "live_key": "live", "effective_from": effective_from, "effective_to": effective_to,
+           "proposed_at": now, "proposed_by_user_id": user.get("id"), "create_request_id": request_id,
+           "create_body_hash": body_hash, "request_log": []}
+    from pymongo.errors import DuplicateKeyError
+    try:
+        await db[ENROLLMENTS].insert_one(dict(row))
+    except DuplicateKeyError:
+        again = await db[ENROLLMENTS].find_one({"barn_id": horse["barn_id"], "create_request_id": request_id}, {"_id": 0})
+        if again and again.get("create_body_hash") == body_hash:
+            return await _respond(db, user, again["id"])
+        if again:
+            raise te._changed("request_id_reused", "This request id was already used for a different enrollment.") from None
+        raise te._changed("already_enrolled", "This horse already has a proposed or accepted enrollment in this program.") from None
+    return await _respond(db, user, row["id"])
+
+
+async def decide_enrollment(db, user, enrollment_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    """A current owner of the horse, who is a current adult, accepts or declines the exact frozen terms."""
+    from core import billing_age
+    te = _te()
+    row = await _enrollment(db, user, enrollment_id)
+    horse = await _horse(db, user, row["horse_id"])
+    if not _is_owner(user, horse):
+        raise HTTPException(403, "Only the horse's owner accepts or declines its training program.")
+    decision = body.get("decision")
+    if decision not in ("accept", "decline"):
+        raise HTTPException(422, "decision must be accept or decline.")
+    if not await billing_age.eligible(db, user):
+        raise HTTPException(403, "Accepting or declining a training commitment needs a current adult account.")
+    if te._logged(row, te.request_id_of(body.get("request_id")), te._digest(["decide", body])):
+        return await _respond(db, user, enrollment_id)
+    if row["state"] != PROPOSED:
+        raise te._changed("not_proposed", "This enrollment was already decided.")
+    if decision == "accept":
+        if _terms_version(body) != row["terms_version"]:
+            raise te._changed("terms_changed", "These are not the terms you were shown. Review them again.")
+        program = await _program(db, user, row["program_id"])
+        if program["status"] != "active":
+            raise te._changed("program_archived", "This program was archived. Ask the trainer for a current one.")
+        if not await _trainer_current(db, user, row["trainer_user_id"]):
+            raise te._changed("trainer_not_current", "This program's trainer is no longer a current trainer here.")
+        if row.get("effective_to") and row["effective_to"] < date.today().isoformat():
+            raise te._changed("period_over", "This enrollment's period has already ended.")
+    state = ACCEPTED if decision == "accept" else DECLINED
+    await _versioned(db, ENROLLMENTS, row, body, "decide", user, {
+        "$set": {"state": state, "decided_at": te._now(), "decided_by_user_id": user.get("id"),
+                 **({"live_key": "closed"} if state == DECLINED else {})}})
+    return await _respond(db, user, enrollment_id)
+
+
+async def end_enrollment(db, user, enrollment_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    """Staff or the horse's owner end an enrollment from a date; its history stays."""
+    from core import billing_age
+    te = _te()
+    row = await _enrollment(db, user, enrollment_id)
+    horse = await _horse(db, user, row["horse_id"])
+    try:
+        _require_program_actor(user, {"trainer_user_id": row["trainer_user_id"]})
+    except HTTPException:
+        # Not management or this program's trainer: the horse's owner, as a current adult, may still end it.
+        if not _is_owner(user, horse):
+            raise
+        if not await billing_age.eligible(db, user):
+            raise HTTPException(403, "Ending a training commitment needs a current adult account.") from None
+    reason = te._text(body.get("reason"), "reason", 500, required=True)
+    ended_on = _date(body.get("effective_to"), "effective_to", required=True)
+    if te._logged(row, te.request_id_of(body.get("request_id")), te._digest(["end", body])):
+        return await _respond(db, user, enrollment_id)
+    if row["state"] not in (PROPOSED, ACCEPTED):
+        raise te._changed("not_live", "This enrollment has already ended or was declined.")
+    if ended_on < row["effective_from"]:
+        raise HTTPException(422, "An enrollment cannot end before it starts.")
+    if row.get("effective_to") and ended_on > row["effective_to"]:
+        raise HTTPException(422, "An enrollment cannot be extended by ending it; propose a new one.")
+    await _versioned(db, ENROLLMENTS, row, body, "end", user, {
+        "$set": {"state": ENDED, "ended_from_state": row["state"], "live_key": "closed", "effective_to": ended_on, "end_reason": reason,
+                 "ended_at": te._now(), "ended_by_user_id": user.get("id")}})
+    return await _respond(db, user, enrollment_id)

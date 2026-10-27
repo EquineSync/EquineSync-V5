@@ -166,6 +166,16 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             "deferred": {},
         }
 
+    @router.get("/roster")
+    async def location_roster(barn_id: Optional[str] = None, user=Depends(get_current_user)):
+        """FF-26-R001: every currently granted horse, by location, complete.
+        404 unless PROVIDER_FEATURES names location_roster."""
+        from core import provider_roster
+        if not provider_roster.enabled():
+            raise HTTPException(404, "Not found")
+        _require_provider(user)
+        return await provider_roster.location_roster(db, user, barn_id=barn_id)
+
     @router.post("/visit-notes")
     async def create_visit_note(body: ProviderVisitNoteIn, request: Request, user=Depends(get_current_user)):
         _require_provider(user)
