@@ -93,7 +93,13 @@ export default function PayrollRulesCard() {
         </label>
         {caps.can_set && <>
           <label className="text-[12px] text-equine-inkMuted">From (start of a workweek)
-            <input type="date" className="input block" value={form.effective_from} onChange={(e) => setForm({ ...form, effective_from: e.target.value })} />
+            <input type="date" className="input block" value={form.effective_from} onChange={(e) => {
+              // Show the rules in force on that date (a change already scheduled before it, or today's).
+              const day = e.target.value;
+              const base = [...(rules.scheduled || [])].filter((r) => day && r.effective_from <= day).pop() || rules;
+              setForm({ breaks: base.breaks, rounding_minutes: base.rounding_minutes, overtime_weekly_hours: base.overtime_weekly_hours ?? "",
+                workweek_starts: base.workweek_starts, effective_from: day });
+            }} />
           </label>
           <button type="button" className="btn-secondary" disabled={busy} onClick={save}>Save pay rules</button>
         </>}

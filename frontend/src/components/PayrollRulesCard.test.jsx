@@ -22,10 +22,11 @@ test("management saves rounding, paid breaks and a weekly overtime threshold", a
   api.get.mockImplementation(caps());
   api.put.mockResolvedValue({ data: {} });
   render(<PayrollRulesCard />);
-  fireEvent.change(await screen.findByLabelText("Breaks"), { target: { value: "paid" } });
+  // The date first: choosing it shows the rules in force then, which the edits below change.
+  fireEvent.change(await screen.findByLabelText("From (start of a workweek)"), { target: { value: "2026-11-02" } });
+  fireEvent.change(screen.getByLabelText("Breaks"), { target: { value: "paid" } });
   fireEvent.change(screen.getByLabelText("Rounding"), { target: { value: "15" } });
   fireEvent.change(screen.getByLabelText("Overtime after (hours a week)"), { target: { value: "40" } });
-  fireEvent.change(screen.getByLabelText("From (start of a workweek)"), { target: { value: "2026-11-02" } });
   fireEvent.click(screen.getByText("Save pay rules"));
   await waitFor(() => expect(api.put).toHaveBeenCalledWith("/payroll-rules", { version: 2, breaks: "paid", rounding_minutes: 15,
     overtime_weekly_hours: 40, workweek_starts: "monday", effective_from: "2026-11-02" }));

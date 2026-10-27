@@ -133,7 +133,22 @@ async def set_rules(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any]
         raise HTTPException(409, {"code": "rules_changed", "message": "These pay rules changed. Review them first.",
                                   "current": view(doc, today)})
     rows = timeline(doc)
-    base = in_force(rows, today)
+    starts = body.get("workweek_starts", in_force(rows, today)["workweek_starts"])
+    if starts not in WEEKDAYS:
+        raise HTTPException(422, "workweek_starts is a day of the week.")
+    raw = body.get("effective_from")
+    if raw is None:  # the next start of a workweek under the new rules (today if today is one)
+        effective = today + timedelta(days=(WEEKDAYS.index(starts) - today.weekday()) % 7)
+    else:
+        try:
+            effective = date.fromisoformat(raw) if isinstance(raw, str) and len(raw) == 10 else None
+        except ValueError:
+            effective = None
+        if effective is None:
+            raise HTTPException(422, "effective_from is a date, YYYY-MM-DD.")
+    # A field left out keeps what is in force on the chosen date, so a later change never
+    # quietly undoes one already scheduled.
+    base = in_force(rows, effective)
     rules = {k: body.get(k, base[k]) for k in RULE_FIELDS}
     if rules["breaks"] not in BREAKS:
         raise HTTPException(422, "breaks must be paid or unpaid.")
@@ -143,18 +158,6 @@ async def set_rules(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any]
     if threshold is not None and (isinstance(threshold, bool) or not isinstance(threshold, (int, float))
                                   or not 1 <= threshold <= 168):
         raise HTTPException(422, "overtime_weekly_hours is a number of hours from 1 to 168, or null for none.")
-    if rules["workweek_starts"] not in WEEKDAYS:
-        raise HTTPException(422, "workweek_starts is a day of the week.")
-    raw = body.get("effective_from")
-    if raw is None:  # the next start of a workweek under the new rules (today if today is one)
-        effective = today + timedelta(days=(WEEKDAYS.index(rules["workweek_starts"]) - today.weekday()) % 7)
-    else:
-        try:
-            effective = date.fromisoformat(raw) if isinstance(raw, str) and len(raw) == 10 else None
-        except ValueError:
-            effective = None
-        if effective is None:
-            raise HTTPException(422, "effective_from is a date, YYYY-MM-DD.")
     if effective < today:
         raise HTTPException(422, "A rule change applies from today or later; a past week keeps the rules it had.")
     if WEEKDAYS[effective.weekday()] != rules["workweek_starts"]:
@@ -181,7 +184,7 @@ async def set_rules(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any]
         saved = False
     if not saved:
         raise HTTPException(409, {"code": "rules_changed", "message": "These pay rules changed. Review them first."})
-    return view(new, today)
+    return {**view(new, today), "saved": {"effective_from": key, **rules}}
 
 
 # ---------------- computing hours ----------------
@@ -246,6 +249,8 @@ def entry_segments(data: Dict[str, Any], rows: List[Dict[str, Any]], zone) -> An
     brk = _break(data)
     if not start or not end or end <= start or brk is None:
         return "invalid"
+    if recorded_minutes(data) is None:
+        return "invalid"  # the recorded break is longer than the time recorded: the export says so too
     rules = in_force(rows, start.astimezone(zone).date())
     rounding = rules.get("rounding_minutes") or 0
     begin, finish = round_instant(start, rounding), round_instant(end, rounding)
@@ -266,6 +271,24 @@ def entry_segments(data: Dict[str, Any], rows: List[Dict[str, Any]], zone) -> An
         parts.append((week, minutes - unpaid * minutes / elapsed, week_rules))
         cursor = upto
     return parts
+
+
+def recorded_segments(data: Dict[str, Any], rows: List[Dict[str, Any]], zone) -> Dict[date, float]:
+    """The raw exact minutes split at the real week boundaries (no rounding), the recorded break
+    shared by time: what the payroll provider recomputes from, week by week."""
+    start, end, brk = _instant(data.get("clock_in")), _instant(data.get("clock_out")), _break(data)
+    out: Dict[date, float] = {}
+    if not start or not end or end <= start or brk is None:
+        return out
+    elapsed = (end - start).total_seconds() / 60
+    cursor = start
+    while cursor < end:
+        week, week_end, _ = week_bounds(rows, cursor.astimezone(zone).date())
+        upto = min(end, datetime.combine(week_end, time.min, tzinfo=zone).astimezone(timezone.utc))
+        minutes = (upto - cursor).total_seconds() / 60
+        out[week] = out.get(week, 0.0) + minutes - brk * minutes / elapsed
+        cursor = upto
+    return out
 
 
 def _date(value: Any, field: str) -> date:
@@ -327,16 +350,17 @@ async def summary(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any]) 
                 target = week_row(person, name, week)
                 target["entries_open" if parts == "open" else "entries_needing_review"] += 1
             continue
-        recorded = recorded_minutes(data) or 0.0
-        total = sum(minutes for _, minutes, _ in parts) or 1.0
+        recorded = recorded_segments(data, rows, zone)
         for week, minutes, week_rules in parts:
             if not first <= week <= last_start:
                 continue  # a part worked in a week outside the requested ones
             target = week_row(person, name, week)
             target["minutes"] += minutes
-            target["recorded_minutes"] += recorded * minutes / total if total else 0.0
             target["entries"] += 1
             target["rules"] = {k: week_rules.get(k) for k in ("effective_from", *RULE_FIELDS)}
+        for week, minutes in recorded.items():
+            if first <= week <= last_start:
+                week_row(person, name, week)["recorded_minutes"] += minutes
     out: List[Dict[str, Any]] = []
     for week in sorted(weeks.values(), key=lambda w: (w["week_start"], w["staff_name"].lower(), w["staff_user_id"])):
         rules = week["rules"] or {k: v for k, v in week_bounds(rows, date.fromisoformat(week["week_start"]))[2].items()}

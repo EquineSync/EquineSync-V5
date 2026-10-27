@@ -179,3 +179,25 @@ def test_the_payroll_export_carries_recorded_minutes_while_on(client, db, on):
     shift(db, 1, "2026-10-06T08:00:30+00:00", "2026-10-06T16:00:00+00:00", break_minutes=30)
     out = client.post("/api/staff-portal/payroll-export", headers=h("mgr_p"), json={}).json()
     assert out["columns"][-1] == "recorded_minutes" and out["rows"][0]["recorded_minutes"] == "449.50"
+
+
+def test_a_later_change_keeps_what_is_scheduled_before_it(client, db, on):
+    first = next_weekday("monday")
+    made = set_rules(client, effective_from=first.isoformat(), overtime_weekly_hours=40).json()
+    assert made["saved"] == {"effective_from": first.isoformat(), "breaks": "unpaid", "rounding_minutes": 0,
+                             "overtime_weekly_hours": 40, "workweek_starts": "monday"}
+    later = set_rules(client, version=1, effective_from=(first + timedelta(days=7)).isoformat(), breaks="paid").json()
+    assert later["saved"]["overtime_weekly_hours"] == 40 and later["saved"]["breaks"] == "paid"  # not today's none
+    # Editing one field of a scheduled change keeps its others.
+    again = set_rules(client, version=2, effective_from=first.isoformat(), rounding_minutes=15).json()
+    assert again["saved"]["overtime_weekly_hours"] == 40 and again["saved"]["rounding_minutes"] == 15
+
+
+def test_recorded_minutes_are_exact_per_week_even_with_rounding(client, db, on):
+    rules_in_force(db, ("0001-01-01", {"rounding_minutes": 15}))
+    shift(db, 1, "2026-10-11T23:53:00+00:00", "2026-10-12T08:00:00+00:00")  # rounds to Monday 00:00
+    shift(db, 2, "2026-10-13T08:07:29+00:00", "2026-10-13T08:22:30+00:00", break_minutes=20)  # break > time
+    weeks = {w["week_start"]: w for w in total(client, start="2026-10-05", end="2026-10-18").json()["weeks"]}
+    assert weeks["2026-10-05"]["recorded_minutes"] == 7.0 and weeks["2026-10-05"]["total_hours"] == 0.0
+    assert weeks["2026-10-12"]["recorded_minutes"] == 480.0 and weeks["2026-10-12"]["total_hours"] == 8.0
+    assert weeks["2026-10-12"]["entries_needing_review"] == 1  # as the export marks it

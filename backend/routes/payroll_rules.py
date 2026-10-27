@@ -42,8 +42,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         rules = await pr.set_rules(db, user, resolve_barn_id(user), body)
         await audit.record(action="payroll_rules.changed", user=user, request=request, resource_type="payroll_rules",
                            resource_id=resolve_barn_id(user), outcome="success", status_code=200,
-                           metadata={"version": rules["version"], "scheduled": rules["scheduled"][-1:] or None,
-                                     **{k: rules[k] for k in pr.RULE_FIELDS}}, _db=db)
+                           metadata={"version": rules["version"], **rules["saved"]}, _db=db)
         return rules
 
     @router.post(f"{root}/summary")
