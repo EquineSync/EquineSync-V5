@@ -9,7 +9,7 @@ TaskEvent. Routes must not write side-effect logic inline.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Depends, Query
+from fastapi import APIRouter, HTTPException, Depends, Query, Request
 from pydantic import BaseModel, Field, field_validator
 from typing import List, Optional, Dict, Any, Literal
 from datetime import datetime, timezone, timedelta
@@ -181,6 +181,8 @@ class CompleteBody(BaseModel):
     media_ids: List[str] = Field(default_factory=list)
     evidence_attachments: List[Dict[str, Any]] = Field(default_factory=list)
     notes: Optional[str] = None
+    # Siri: the instruction binding read back (core/voice_features.py).
+    voice_review_binding: Optional[str] = None
 
     @field_validator("client_completion_id")
     @classmethod
@@ -199,6 +201,8 @@ class BulkCompleteItem(BaseModel):
     media_ids: List[str] = Field(default_factory=list)
     evidence_attachments: List[Dict[str, Any]] = Field(default_factory=list)
     notes: Optional[str] = None
+    # Siri: the instruction binding read back (core/voice_features.py).
+    voice_review_binding: Optional[str] = None
 
 
 class BulkCompleteBody(BaseModel):
@@ -1254,19 +1258,29 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         updated = await db.tasks.find_one(scope, {"_id": 0})
         return {"task": updated}
 
+    async def _voice_feed_review(request, task_id, client_completion_id, binding, user):
+        # Siri carries no review screen, so the server holds the feed rule.
+        from core import voice_features
+        if voice_features.origin_of(request.headers):
+            await voice_features.require_feed_review(engine.db, task_id=task_id, user=user,
+                tenant_id=DEFAULT_TENANT_ID, client_completion_id=client_completion_id, binding=binding)
+
     @router.post("/tasks/{task_id}/complete")
-    async def complete(task_id: str, body: CompleteBody, user=Depends(get_current_user),
+    async def complete(task_id: str, body: CompleteBody, request: Request, user=Depends(get_current_user),
                        _active=Depends(enforce_active_facility)):
         barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
+        await _voice_feed_review(request, task_id, body.client_completion_id, body.voice_review_binding, user)
         return await engine.complete_task(task_id, body, user)
 
     @router.post("/tasks/bulk-complete")
-    async def bulk_complete(body: BulkCompleteBody, user=Depends(get_current_user),
+    async def bulk_complete(body: BulkCompleteBody, request: Request, user=Depends(get_current_user),
                             _active=Depends(enforce_active_facility)):
         barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
         results = []
         for item in body.items:
             try:
+                await _voice_feed_review(request, item.task_id, item.client_completion_id,
+                                         item.voice_review_binding, user)
                 comp = CompleteBody(
                     client_completion_id=item.client_completion_id,
                     completed_at=item.completed_at,
