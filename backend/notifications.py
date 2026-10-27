@@ -405,6 +405,7 @@ EMAIL_FAILED = "failed"
 EMAIL_UNKNOWN = "outcome_unknown"
 EMAIL_HELD = "held"
 EMAIL_NOT_CONFIGURED = "not_configured"
+EMAIL_OUTCOMES = (EMAIL_ACCEPTED, EMAIL_FAILED, EMAIL_NOT_CONFIGURED)
 
 
 def _ledger_on() -> bool:
@@ -436,8 +437,11 @@ async def _deliver_inbox(db, recipient_user_id: str, event: dict) -> bool:
         "created_at": _iso(_now()),
     }
     if _ledger_on():
-        doc["id"] = _delivery_key(event["id"], recipient_user_id, "inbox")
-        result = await db.notifications.update_one({"id": doc["id"]}, {"$setOnInsert": doc}, upsert=True)
+        # Keyed by _id (unique by definition), so concurrent upserts cannot
+        # both insert; readers project _id away and use the same value as id.
+        key = _delivery_key(event["id"], recipient_user_id, "inbox")
+        doc["id"] = key
+        result = await db.notifications.update_one({"_id": key}, {"$setOnInsert": doc}, upsert=True)
         return getattr(result, "upserted_id", None) is not None
     await db.notifications.insert_one(doc)
     return True
@@ -506,10 +510,20 @@ async def _ledgered_email(db, event: dict, delivery: dict, mailer) -> str:
     """One email under the delivery ledger. An email already accepted is not
     sent again; one whose earlier attempt never recorded an outcome (a crash
     or lost lease after handing it to the mailer) is marked outcome_unknown
-    and not sent again either, so a retry never repeats a recipient."""
+    and not sent again either, so a retry never repeats a recipient. That is
+    at-most-once: a crash after taking "sending" and before the mailer call
+    loses that email, and the record says outcome_unknown.
+
+    Each attempt carries its own token and records its outcome against that
+    token, so an attempt that outlived its lease still records what really
+    happened even if another drain marked the record unknown meanwhile."""
     from pymongo.errors import DuplicateKeyError
     key = _delivery_key(event["id"], delivery["user_id"], "email")
     now = _iso(_now())
+    # Read the recipient before taking the delivery: a lookup error here
+    # leaves nothing marked "sending", so the event's retry can send it.
+    if not await db.users.find_one({"id": delivery["user_id"]}, {"_id": 0, "id": 1}):
+        return EMAIL_FAILED
     existing = await db[DELIVERY_COLLECTION].find_one({"_id": key}, {"_id": 0, "state": 1})
     state = (existing or {}).get("state")
     if state in (EMAIL_ACCEPTED, EMAIL_UNKNOWN):
@@ -518,10 +532,11 @@ async def _ledgered_email(db, event: dict, delivery: dict, mailer) -> str:
         await db[DELIVERY_COLLECTION].update_one(
             {"_id": key, "state": EMAIL_SENDING}, {"$set": {"state": EMAIL_UNKNOWN, "updated_at": now}})
         return EMAIL_UNKNOWN
+    token = _new_id()
     try:
         taken = await db[DELIVERY_COLLECTION].update_one(
             {"_id": key, "state": {"$nin": [EMAIL_ACCEPTED, EMAIL_SENDING, EMAIL_UNKNOWN]}},
-            {"$set": {"state": EMAIL_SENDING, "updated_at": now},
+            {"$set": {"state": EMAIL_SENDING, "attempt_token": token, "updated_at": now},
              "$setOnInsert": {"event_id": event["id"], "user_id": delivery["user_id"], "channel": "email",
                               "delivery_kind": delivery.get("kind"), "created_at": now},
              "$inc": {"attempts": 1}},
@@ -530,9 +545,19 @@ async def _ledgered_email(db, event: dict, delivery: dict, mailer) -> str:
         return EMAIL_UNKNOWN  # another writer holds this delivery
     if getattr(taken, "matched_count", 0) == 0 and getattr(taken, "upserted_id", None) is None:
         return EMAIL_UNKNOWN
-    outcome = await _deliver_email(db, delivery["user_id"], event, mailer, to_email=delivery["address"])
+    try:
+        outcome = await _deliver_email(db, delivery["user_id"], event, mailer, to_email=delivery["address"])
+    except Exception:
+        # _deliver_email catches the mailer's own errors, so whatever escapes
+        # came before anything was handed over: record a failure, which the
+        # event's retry may send again.
+        await db[DELIVERY_COLLECTION].update_one(
+            {"_id": key, "attempt_token": token}, {"$set": {"state": EMAIL_FAILED, "updated_at": _iso(_now())}})
+        raise
+    if outcome not in EMAIL_OUTCOMES:
+        outcome = EMAIL_FAILED
     await db[DELIVERY_COLLECTION].update_one(
-        {"_id": key, "state": EMAIL_SENDING}, {"$set": {"state": outcome, "updated_at": _iso(_now())}})
+        {"_id": key, "attempt_token": token}, {"$set": {"state": outcome, "updated_at": _iso(_now())}})
     return outcome
 
 
