@@ -142,6 +142,7 @@ from routes.turnout_plans import build_router as build_turnout_plans_router
 from routes.tack_setups import build_router as build_tack_setups_router
 from routes.tack_loans import build_router as build_tack_loans_router
 from routes.payroll_rules import build_router as build_payroll_rules_router
+from routes.equipment_ownership import build_router as build_equipment_ownership_router
 from routes.inventory_operations import build_router as build_inventory_operations_router
 from routes.restock_requests import build_router as build_restock_requests_router
 from routes.arena_resources import build_router as build_arena_resources_router
@@ -152,6 +153,7 @@ from routes.provider_practices import build_router as build_provider_practices_r
 from routes.provider_service_menu import build_router as build_provider_service_menu_router
 from routes.dispute_cases import build_router as build_dispute_cases_router
 from routes.provider_directory import build_router as build_provider_directory_router
+from routes.testimonial_consents import build_router as build_testimonial_consents_router
 from routes.provider_visit_prep import build_router as build_provider_visit_prep_router
 from routes.temporary_requests import build_router as build_temporary_requests_router
 from routes.provider_credentials import build_router as build_provider_credentials_router
@@ -372,6 +374,10 @@ api_router.include_router(build_rider_health_router(
 from routes.voice import build_router as build_voice_router  # noqa: E402
 api_router.include_router(build_voice_router(db=db, get_current_user=get_current_user),
                           dependencies=PRODUCT_FACILITY_DEPS)
+# FF-48-R004: Apple Watch glance and acknowledgement through the iPhone; 404 unless AI_FEATURES names "watch".
+from routes.watch import build_router as build_watch_router  # noqa: E402
+api_router.include_router(build_watch_router(db=db, get_current_user=get_current_user),
+                          dependencies=PRODUCT_FACILITY_DEPS)
 
 # FF-12: arrival and departure checklists, behind HLC_FEATURES=arrivals.
 api_router.include_router(build_horse_stays_router(
@@ -429,6 +435,11 @@ api_router.include_router(build_tack_loans_router(
 ), dependencies=PRODUCT_FACILITY_DEPS)
 # FF-22-R003: per-barn pay rules and regular/overtime hours, behind FACILITY_FEATURES=payroll_rules.
 api_router.include_router(build_payroll_rules_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# B7: who owns an equipment item, on the item's record, behind FACILITY_FEATURES=equipment_owner.
+api_router.include_router(build_equipment_ownership_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
@@ -906,6 +917,16 @@ api_router.include_router(build_provider_directory_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-45-R005 — testimonial consent records (core/testimonial_consents.py; founder
+# decisions 27 Oct 2026, A11 + B10 "Build consent in-app"), behind
+# PROVIDER_FEATURES=testimonial_consents (every route is 404 while it is off). Not
+# behind the facility gate: a person's consent and its revocation are theirs, not
+# their barn's, so a disabled or restricted barn never blocks revoking it.
+api_router.include_router(build_testimonial_consents_router(
+    db=db,
+    get_current_user=get_current_user,
+))
 
 # FF-02-R008 — controlled duplicate-identity review (core/identity_duplicates.py),
 # behind IDENTITY_FEATURES=duplicate_review (every route is 404 while it is off).

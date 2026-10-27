@@ -34,7 +34,7 @@ SCHEMA = "cited-summary:v1"
 PRIVATE = {"Cache-Control": "private, no-store", "Vary": "Authorization, X-Active-Barn"}
 MAX_TEXT = 16000
 # Each kind's module defines SPEC. Approved but unbuilt kinds are absent.
-KINDS = {"day-plan": "core.ai_day_plan", "lesson-prep": "core.ai_lesson_prep"}
+KINDS = {"day-plan": "core.ai_day_plan", "lesson-prep": "core.ai_lesson_prep", "horse-week": "core.ai_horse_week"}
 SUBJECT = r"^[A-Za-z0-9_.:-]{1,80}$"
 COMMON_PROMPT = (" Every point cites the source IDs it summarizes and says nothing the sources do not say. "
                  "Keep open items open. Do not diagnose, suggest treatment or doses, score health, change a "
@@ -53,6 +53,9 @@ class Spec:
     # A kind about one record (a lesson, a horse) takes its id as the subject;
     # sources is then called as sources(db, actor, subject).
     subject: bool = False
+    # Source kinds that are health, vet or provider records: a point citing one
+    # is marked, so the page can say it is not medical advice (founder B25).
+    sensitive_kinds: frozenset = frozenset()
 
 
 def digest(value) -> str:
@@ -190,7 +193,8 @@ class Summaries:
                 continue
             points.append({"text": point.get("text"), "source_ids": ids,
                            "sources": [{"id": key, "label": allowed[key]["label"], "kind": allowed[key]["kind"]} for key in ids],
-                           "questions": point.get("questions") or []})
+                           "questions": point.get("questions") or [],
+                           "health_record": any(allowed[key]["kind"] in spec.sensitive_kinds for key in ids)})
         # Rechecked for this reader now: losing access to the subject hides the summary.
         current = await context(self.db, actor, kind, original.get("subject"))
         await current_summary_actor(self.db, user, kind)

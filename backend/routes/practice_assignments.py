@@ -23,6 +23,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await audit.record(action=action, user=user, request=request, resource_type=kind, resource_id=resource_id,
                            outcome="success", status_code=200, metadata=metadata, _db=db)
 
+    # FF-16-R001: the rider's profile and context, for staff and the rider's own family.
+    @router.get("/riders/{rider_id}/profile")
+    async def rider_profile_view(rider_id: str, user=Depends(get_current_user)):
+        from core import rider_profile
+        _on()
+        return await rider_profile.profile(db, user, rider_id)
+
     @router.get("/riders/{rider_id}/practice")
     async def staff_view(rider_id: str, user=Depends(get_current_user)):
         _on()
