@@ -11,7 +11,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
 from core import audit
 from core import payroll_rules as pr
-from core.permissions import require_permission
+from core.permissions import require_capability
 from core.tenancy import resolve_barn_id
 
 
@@ -29,10 +29,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return {"enabled": on, "can_set": on and pr._role(user) in pr.MANAGERS,
                 "unavailable": dict(pr.UNAVAILABLE) if on else {}}
 
-    @router.get(root)
+    @router.get(root, dependencies=[Depends(require_capability("staff:read", get_current_user))])
     async def get_rules(user=Depends(get_current_user)):
         _require_on()
-        require_permission(user, "staff:read")
         barn_id = resolve_barn_id(user)
         return pr.view(await pr.rules_for(db, barn_id), await pr.barn_today(db, barn_id))
 
@@ -45,11 +44,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            metadata={"version": rules["version"], **rules["saved"]}, _db=db)
         return rules
 
-    @router.post(f"{root}/summary")
+    @router.post(f"{root}/summary", dependencies=[Depends(require_capability("staff:read", get_current_user))])
     async def summary(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         """Read-only: regular and overtime hours per person per workweek (same audience as the payroll export)."""
         _require_on()
-        require_permission(user, "staff:read")
         result = await pr.summary(db, user, resolve_barn_id(user), body)
         await audit.record(action="payroll_rules.summary_requested", user=user, request=request, resource_type="payroll_rules",
                            resource_id=resolve_barn_id(user), outcome="success", status_code=200,
