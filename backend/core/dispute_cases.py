@@ -105,6 +105,7 @@ from core import provider_features
 from core.leasee_grants import is_owner_of
 from core.minor_communication import resolve_minor_recipients
 from core.provider_access import is_provider_user
+from core.tenancy import resolve_barn_id
 
 FEATURE = "disputes"
 COLLECTION = "dispute_cases"
@@ -284,7 +285,7 @@ async def open_case(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
     if operation_id:
         earlier = await db[COLLECTION].find_one({"opened_by": uid, "operation_id": operation_id}, {"_id": 0})
         if earlier:
-            return _replay(earlier, body)
+            return await _replay_if_party(db, user, earlier, body)
     if body.get("visit_id") and body.get("invoice_id"):
         raise HTTPException(422, "A complaint is about a visit or an invoice, not both.")
     if kind == "service_complaint" and body.get("visit_id"):
@@ -303,7 +304,7 @@ async def open_case(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
         "disputed_amount": round(sum(line["disputed_amount"] for line in lines), 2),
         "protective_hold": False, "links": links, "evidence": [], "responses": [], "information_requests": [],
         "outcome": None, "outcome_history": [], "treatment": None, "remedies": [],
-        "complaint_invoice_id": subject.get("invoice_id") if kind == "service_complaint" else None,
+        "complaint_invoice_id": None,   # claimed at submission (_submitted), so a stranded draft holds nothing
         "events": [_event("intake", uid, kind=kind)], "created_at": _now(), "closed_at": None,
     }
     if not body.get("draft"):
@@ -319,12 +320,20 @@ async def open_case(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
         earlier = await db[COLLECTION].find_one({"opened_by": uid, "operation_id": operation_id},
                                                 {"_id": 0}) if operation_id else None
         if earlier:
-            return _replay(earlier, body)
+            return await _replay_if_party(db, user, earlier, body)
         if "dispute_cases_one_complaint_per_invoice" in str(exc):
             raise HTTPException(409, "A complaint about this invoice is already on record; add to it there.") \
                 from None
         raise HTTPException(409, "An open dispute already covers one of these invoice lines.") from None
     return {**row, "_created": True}
+
+
+async def _replay_if_party(db, user, earlier: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    """A retry returns the earlier case only to someone who is still a party to it (a lapsed
+    designee replaying their own request reads nothing)."""
+    if not await _party_now(db, earlier, user):
+        raise HTTPException(404, "Invoice not found")
+    return _replay(earlier, body)
 
 
 async def _invoice_subject(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -409,7 +418,10 @@ def _submitted(row: Dict[str, Any], uid: Optional[str]) -> Dict[str, Any]:
     hold = bool(row.get("lines"))
     if hold:
         events.append(_event("protective_hold", uid, amount=row.get("disputed_amount")))
-    return {"status": "submitted", "protective_hold": hold, "_new_events": events}
+    out = {"status": "submitted", "protective_hold": hold, "_new_events": events}
+    if row.get("kind") == "service_complaint" and row.get("invoice_id"):
+        out["complaint_invoice_id"] = row["invoice_id"]   # one service complaint per invoice
+    return out
 
 
 def _party(row: Dict[str, Any], uid: Optional[str]) -> Optional[str]:
@@ -434,15 +446,34 @@ async def _party_now(db, row: Dict[str, Any], user) -> Optional[str]:
     person who no longer pays reads nothing; the owner of an invoice someone else
     pays reads the case ("owner"). A draft stays its author's own."""
     from core import provider_payer_designation as ppd
-    base = _party(row, user.get("id"))
-    if row.get("source") != "provider_invoice" or not ppd.enabled() or base == "respondent":
-        return base
+    if row.get("source") != "provider_invoice" or not ppd.enabled() \
+            or _party(row, user.get("id")) == "respondent":
+        return _party_given(row, user.get("id"), None, designation_on=False)
     invoice = await db.provider_invoices.find_one({"id": row.get("invoice_id")}, {"_id": 0})
     access = await ppd.provider_invoice_access(db, user, invoice) if invoice else None
-    kind = (access or {}).get("access")
+    return _party_given(row, user.get("id"), (access or {}).get("access"), designation_on=True)
+
+
+def _party_given(row: Dict[str, Any], uid: Optional[str], access: Optional[str], *,
+                 designation_on: bool) -> Optional[str]:
+    """``_party_now`` once the invoice access (payer / owner_view / None) is known.
+    With the designation switch off, the owner is the payer again: a case a designee
+    opened passes to the invoice owner, and the designee reads nothing. A lapse can
+    leave no one on the payer side able to act (Finance's access rule decides who
+    pays; an owner who fails it cannot pay the invoice either); the provider still can."""
+    base = _party(row, uid)
+    if row.get("source") != "provider_invoice" or base == "respondent":
+        return base
+    if not designation_on:
+        owner = row.get("invoice_owner_id")
+        if not owner:      # the owner opened it: today's rule
+            return base
+        if row.get("status") == "draft":
+            return None
+        return "opener" if uid == owner else None
     if row.get("status") == "draft":
-        return "opener" if base == "opener" and kind == "payer" else None
-    return {"payer": "opener", "owner_view": "owner"}.get(kind)
+        return "opener" if base == "opener" and access == "payer" else None
+    return {"payer": "opener", "owner_view": "owner"}.get(access)
 
 
 async def get(db, user, case_id: str) -> Dict[str, Any]:
@@ -459,16 +490,24 @@ async def mine(db, user, *, limit: int = 100, before: Optional[str] = None) -> L
         return []
     who: List[Dict[str, Any]] = [{"opened_by": uid}, {"respondent_user_id": uid, "status": {"$ne": "draft"}},
                                  {"invoice_owner_id": uid, "status": {"$ne": "draft"}}]
-    if ppd.enabled():   # cases on the invoices this person pays, or as the owner views, now
-        ids = [inv["id"] for inv in await ppd.visible_provider_invoices(db, user)]
-        if ids:
-            who.append({"invoice_id": {"$in": ids}, "source": "provider_invoice"})
+    on = ppd.enabled()
+    access: Dict[str, str] = {}
+    if on:   # cases on the invoices this person pays, or as the owner views, now (only invoices with cases)
+        scope = {"source": "provider_invoice", "barn_id": resolve_barn_id(user)}
+        with_cases = await db[COLLECTION].distinct("invoice_id", scope)
+        if with_cases:
+            for inv in await ppd.visible_provider_invoices(db, user, {"id": {"$in": with_cases}}):
+                access[inv["id"]] = inv["payer_access"]["access"]
+        if access:
+            who.append({"invoice_id": {"$in": sorted(access)}, "source": "provider_invoice"})
     query: Dict[str, Any] = {"$or": who}
     if before:
         query["created_at"] = {"$lt": before}
     size = max(1, min(limit, 200))
-    rows = await db[COLLECTION].find(query, {"_id": 0}).sort("created_at", -1).to_list(size)
-    return [row for row in rows if await _party_now(db, row, user)]
+    rows = await db[COLLECTION].find(query, {"_id": 0}).sort("created_at", -1).to_list(size * 3)
+    visible = [row for row in rows if _party_given(row, uid, access.get(row.get("invoice_id")),
+                                                   designation_on=on and row.get("source") == "provider_invoice")]
+    return visible[:size]
 
 
 async def _act(db, user, case_id: str, *, who: str, statuses: tuple, change) -> Dict[str, Any]:
@@ -522,7 +561,10 @@ async def submit(db, user, case_id: str) -> Dict[str, Any]:
     await ensure_indexes(db)
     try:
         return await _act(db, user, case_id, who="opener", statuses=("draft",), change=change)
-    except DuplicateKeyError:   # another case started holding one of these lines meanwhile
+    except DuplicateKeyError as exc:   # another case started holding one of these lines, or the invoice
+        if "dispute_cases_one_complaint_per_invoice" in str(exc):
+            raise HTTPException(409, "A complaint about this invoice is already on record; add to it there.") \
+                from None
         raise HTTPException(409, "An open dispute already covers one of these invoice lines.") from None
 
 

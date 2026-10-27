@@ -109,7 +109,7 @@ def test_any_of_a_barn_payers_staff_acts_and_a_colleagues_draft_stays_theirs(cli
     monkeypatch.setattr(ppd, "provider_invoice_access", access)
 
     async def visible(db_, user, extra_query=None):
-        return [{"id": "pinv_dc1"}] if user.get("id") in staff else []
+        return [{"id": "pinv_dc1", "payer_access": {"access": "payer"}}] if user.get("id") in staff else []
     monkeypatch.setattr(ppd, "visible_provider_invoices", visible)
     draft = open_case(client, uid=OWNER, draft=True).json()["id"]
     assert client.get(f"/api/disputes/{draft}", headers=h(OTHER_OWNER)).status_code == 404   # a colleague's draft
@@ -117,3 +117,37 @@ def test_any_of_a_barn_payers_staff_acts_and_a_colleagues_draft_stays_theirs(cli
     assert client.get(f"/api/disputes/{cid}", headers=h(OTHER_OWNER)).status_code == 200
     assert step(client, OTHER_OWNER, cid, "evidence", {"note": "Barn ledger attached"}).status_code == 200
     assert cid in [c["id"] for c in client.get("/api/disputes", headers=h(OTHER_OWNER)).json()["items"]]
+
+
+# Review of 1fea47c6, 27 Oct 2026.
+
+def test_a_lapsed_designee_replaying_the_open_reads_nothing(client, isolated_app_database, both):
+    db = seed(isolated_app_database)
+    designate(client, db)
+    cid = open_case(client, uid=OTHER_OWNER, operation_id="op-1").json()["id"]
+    db.provider_payer_designations.update_many({}, {"$set": {"status": "revoked"}})
+    step(client, OWNER, cid, "evidence", {"note": "OWNER SECRET NOTE"})
+    replay = open_case(client, uid=OTHER_OWNER, operation_id="op-1")
+    assert replay.status_code == 404 and "OWNER SECRET NOTE" not in replay.text
+
+
+def test_a_stranded_draft_complaint_does_not_lock_the_invoice(client, isolated_app_database, both):
+    db = seed(isolated_app_database)
+    designate(client, db)
+    draft = open_case(client, uid=OTHER_OWNER, kind="service_complaint", lines=[], draft=True)
+    assert draft.status_code == 201 and draft.json()["complaint_invoice_id"] is None
+    db.provider_payer_designations.update_many({}, {"$set": {"status": "revoked"}})
+    made = open_case(client, uid=OWNER, kind="service_complaint", lines=[], summary="The owner's own")
+    assert made.status_code == 201 and made.json()["complaint_invoice_id"] == "pinv_dc1"
+
+
+def test_switching_the_designation_off_hands_the_case_to_the_owner(client, isolated_app_database, both,
+                                                                   monkeypatch):
+    db = seed(isolated_app_database)
+    designate(client, db)
+    cid = open_case(client, uid=OTHER_OWNER).json()["id"]
+    monkeypatch.setenv("PROVIDER_FEATURES", "disputes")
+    assert client.get(f"/api/disputes/{cid}", headers=h(OTHER_OWNER)).status_code == 404
+    assert step(client, OTHER_OWNER, cid, "evidence", {"note": "x"}).status_code == 404
+    assert step(client, OWNER, cid, "evidence", {"note": "I pay again"}).status_code == 200
+    assert cid in [c["id"] for c in client.get("/api/disputes", headers=h(OWNER)).json()["items"]]
