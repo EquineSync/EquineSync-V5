@@ -32,8 +32,8 @@ async def set_account(db, actor, rider_id, account_id):
         authority = await current_actor(store, actor, barn_id, 'facility')
         principals = {(collection, row['_id']): (collection, row) for collection, row in authority}
         if account_id:
-            if not rider_access.rider_is_adult(rider):
-                raise HTTPException(409, "A minor rider is linked through a verified guardian, not a paying account. Record the rider's age first if they are an adult.")
+            if not await rider_access.adult_on_every_record(store, rider):
+                raise HTTPException(409, "A minor rider is linked through a verified guardian, not a paying account. If the rider is an adult, correct their age or date of birth and their student profile so every record says adult.")
             account = await unique(store, 'users', barn_filter(actor, {'id': account_id}))
             if account.get('id') != account_id or account.get('role') not in billing_access.PAYER_ROLES or billing_access.is_minor_account(account):
                 raise HTTPException(404, 'Choose an owner or parent account in this barn')
