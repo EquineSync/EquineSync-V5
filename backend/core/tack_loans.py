@@ -192,13 +192,26 @@ def _default_profile(barn_id: str, item: Dict[str, Any]) -> Dict[str, Any]:
 
 
 async def _profile(db, barn_id: str, item: Dict[str, Any]) -> Dict[str, Any]:
+    from core import equipment_ownership
     row = await db[PROFILES].find_one({"barn_id": barn_id, "item_id": item["id"]}, {"_id": 0})
-    return row or _default_profile(barn_id, item)
+    return equipment_ownership.apply_to_profile(row or _default_profile(barn_id, item), item)
+
+
+async def _settings(db, barn_id: str, item_id: str) -> Optional[Dict[str, Any]]:
+    """An item's stored loan settings as they apply now (None when it has none). With
+    equipment_owner on, the owner comes from the item's own record (B7)."""
+    from core import equipment_ownership
+    row = await db[PROFILES].find_one({"barn_id": barn_id, "item_id": item_id}, {"_id": 0})
+    if not row or not equipment_ownership.enabled():
+        return row
+    item = await db.equipment_items.find_one({"id": item_id, "barn_id": barn_id},
+                                             {"_id": 0, "id": 1, "data.name": 1, "ownership": 1})
+    return equipment_ownership.apply_to_profile(row, item or {"id": item_id})
 
 
 def may_lend(user: Dict[str, Any], profile: Dict[str, Any]) -> bool:
     """Item-owner or authorized-custodian permission (TE-R05); a role alone is not enough."""
-    if not profile.get("loanable"):
+    if not profile.get("loanable") or profile.get("ownership_unresolved"):
         return False
     uid = user.get("id")
     if uid in {c.get("id") for c in profile.get("custodians") or []}:
@@ -209,6 +222,8 @@ def may_lend(user: Dict[str, Any], profile: Dict[str, Any]) -> bool:
 
 
 def may_edit_profile(user: Dict[str, Any], profile: Dict[str, Any]) -> bool:
+    if profile.get("ownership_unresolved"):
+        return False  # B7: the barn does not take over a client claim the item's record does not carry
     if profile.get("ownership") == "client":
         return user.get("id") == (profile.get("owner") or {}).get("id")
     return _role(user) in MANAGERS
@@ -226,7 +241,7 @@ async def active_loan(db, barn_id: str, item_id: str) -> Optional[Dict[str, Any]
 
 def _profile_view(row: Dict[str, Any]) -> Dict[str, Any]:
     return {k: row.get(k) for k in ("item_id", "item_name", "ownership", "owner", "custodians", "loanable", "version",
-                                    "updated_at")}
+                                    "updated_at", "ownership_unresolved")}
 
 
 def loan_view(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -250,6 +265,13 @@ async def set_profile(db, user: Dict[str, Any], item_id: str, body: Dict[str, An
     barn_id = resolve_barn_id(user)
     item = await _item(db, barn_id, item_id)
     current = await _profile(db, barn_id, item)
+    from core import equipment_ownership
+    if current.get("ownership_unresolved"):
+        raise _conflict("ownership_unresolved", equipment_ownership.UNRESOLVED)
+    if equipment_ownership.enabled() and (body.get("ownership", current["ownership"]) != current["ownership"]
+                                          or "owner_user_id" in body):
+        raise _conflict("ownership_on_record", "Who owns this item is recorded on the item itself, not in its loan "
+                        "settings. " + equipment_ownership.CLIENT_UNDECIDED)
     if not may_edit_profile(user, current):
         raise HTTPException(403, "Only the item's owner side decides whether it is lent: barn management for a "
                                  "barn item, the owner for a client-owned item.")
@@ -312,14 +334,19 @@ async def lendable_items(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     barn_id = resolve_barn_id(user)
     uid = user.get("id")
     profiles = {p["item_id"]: p for p in await db[PROFILES].find({"barn_id": barn_id}, {"_id": 0, "history": 0}).to_list(2000)}
+    from core import equipment_ownership
     if _role(user) in MANAGERS:
         items = await db.equipment_items.find({"barn_id": barn_id, "archived_at": {"$exists": False}},
-                                              {"_id": 0, "id": 1, "data": 1}).to_list(1000)
+                                              {"_id": 0, "id": 1, "data": 1, "ownership": 1}).to_list(1000)
     else:
+        # A client named only in the loan settings still sees the item (read-only once unresolved).
         mine = [i for i, p in profiles.items()
                 if (p.get("owner") or {}).get("id") == uid or uid in {c.get("id") for c in p.get("custodians") or []}]
-        items = await db.equipment_items.find({"barn_id": barn_id, "id": {"$in": mine}, "archived_at": {"$exists": False}},
-                                              {"_id": 0, "id": 1, "data": 1}).to_list(1000)
+        if equipment_ownership.enabled():  # B7: the owner is the one the item's record carries
+            mine += [r["id"] for r in await db.equipment_items.find(
+                {"barn_id": barn_id, "ownership.kind": "client", "ownership.owner.id": uid}, {"_id": 0, "id": 1}).to_list(1000)]
+        items = await db.equipment_items.find({"barn_id": barn_id, "id": {"$in": sorted(set(mine))}, "archived_at": {"$exists": False}},
+                                              {"_id": 0, "id": 1, "data": 1, "ownership": 1}).to_list(1000)
     ids = [i["id"] for i in items]
     active = {r["item_id"]: r for r in await db[LOANS].find(
         {"barn_id": barn_id, "state": "out", "item_id": {"$in": ids}}, {"_id": 0}).to_list(1000)}
@@ -330,9 +357,10 @@ async def lendable_items(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
         {"barn_id": barn_id, "item_id": {"$in": ids}, "review_pending": True}, {"_id": 0, "item_id": 1}).to_list(1000)}
     out = []
     for item in sorted(items, key=lambda i: _item_name(i).lower()):
-        profile = profiles.get(item["id"]) or _default_profile(barn_id, item)
+        profile = equipment_ownership.apply_to_profile(profiles.get(item["id"]) or _default_profile(barn_id, item), item)
         condition = (item.get("data") or {}).get("condition")
-        blocked = ("in repair or retired" if condition in NOT_LENT_CONDITIONS
+        blocked = ("its owner is not recorded on the item" if profile.get("ownership_unresolved")
+                   else "in repair or retired" if condition in NOT_LENT_CONDITIONS
                    else "out of service on a maintenance issue" if item["id"] in restricted
                    else "waiting for a review after its last return" if item["id"] in pending else None)
         out.append({**_profile_view(profile), "item_name": _item_name(item), "condition": condition,
@@ -415,7 +443,7 @@ async def checkout(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, 
 async def _may_record_return(db, user: Dict[str, Any], barn_id: str, loan: Dict[str, Any]) -> bool:
     if (loan.get("lender") or {}).get("id") == user.get("id"):
         return True
-    profile = await db[PROFILES].find_one({"barn_id": barn_id, "item_id": loan["item_id"]}, {"_id": 0})
+    profile = await _settings(db, barn_id, loan["item_id"])
     # Receiving an item back needs lending authority, not loanable: an item taken off
     # the lendable list still comes back.
     return bool(profile) and may_lend(user, {**profile, "loanable": True})
@@ -464,7 +492,7 @@ async def record_review(db, user: Dict[str, Any], loan_id: str, body: Dict[str, 
     pending: put the item in repair or report a problem instead."""
     barn_id = resolve_barn_id(user)
     loan = await db[LOANS].find_one({"id": _id(loan_id, "loan_id"), "barn_id": barn_id}, {"_id": 0})
-    profile = loan and await db[PROFILES].find_one({"barn_id": barn_id, "item_id": loan["item_id"]}, {"_id": 0})
+    profile = loan and await _settings(db, barn_id, loan["item_id"])
     if not loan or not profile or not may_edit_profile(user, profile):
         raise HTTPException(404, "Loan not found")
     if not loan.get("review_pending"):
@@ -490,10 +518,10 @@ async def list_loans(db, user: Dict[str, Any], state: str = "all") -> List[Dict[
     query: Dict[str, Any] = {"barn_id": barn_id}
     if state != "all":
         query["state"] = state
+    from core import equipment_ownership
     if _role(user) not in MANAGERS:
         uid = user.get("id")
-        kept: Set[str] = {p["item_id"] for p in await db[PROFILES].find(
-            {"barn_id": barn_id, "$or": [{"owner.id": uid}, {"custodians.id": uid}]}, {"_id": 0, "item_id": 1}).to_list(2000)}
+        kept = await _kept_item_ids(db, barn_id, uid)
         query["$or"] = [{"lender.id": uid}, {"holder.id": uid}, {"item_id": {"$in": sorted(kept)}}]
     # Every loan still out is listed (its return must stay recordable), then the latest others.
     out_rows = [] if state == "returned" else await db[LOANS].find({**query, "state": "out"}, {"_id": 0}).sort(
@@ -504,16 +532,24 @@ async def list_loans(db, user: Dict[str, Any], state: str = "all") -> List[Dict[
     item_ids = sorted({r["item_id"] for r in rows})
     profiles = {p["item_id"]: p for p in await db[PROFILES].find(
         {"barn_id": barn_id, "item_id": {"$in": item_ids}}, {"_id": 0, "history": 0}).to_list(len(item_ids) or 1)}
+    on = equipment_ownership.enabled()
+    current = await equipment_ownership.current_items(db, barn_id, item_ids) if on else {}
     out = []
     for row in rows:
         profile = profiles.get(row["item_id"])
+        if profile and on:
+            profile = equipment_ownership.apply_to_profile(profile, current.get(row["item_id"]) or {"id": row["item_id"]})
         receive = (row.get("lender") or {}).get("id") == user.get("id") or (
             bool(profile) and may_lend(user, {**profile, "loanable": True}))
         ret = row.get("return") or {}
         own = bool(profile) and (may_edit_profile(user, profile) or user.get("id") in {c.get("id") for c in profile.get("custodians") or []})
         recorder = (ret.get("recorded_by") or {}).get("id") == user.get("id") and bool(ret.get("recorded_at")) and \
             datetime.now(timezone.utc) - datetime.fromisoformat(ret["recorded_at"]) <= RECORDER_CORRECTION_WINDOW
-        out.append({**loan_view(row), "may_record_return": row["state"] == "out" and receive,
+        view = loan_view(row)
+        if on:  # B7: the item's current name and owner; the loan keeps what it recorded at checkout
+            view["item"] = equipment_ownership.linked_view(current.get(row["item_id"]))
+            view["item_name"] = (view["item"] or {}).get("name") or view["item_name"]
+        out.append({**view, "may_record_return": row["state"] == "out" and receive,
                     "may_correct": row["state"] == "returned" and (own or recorder),
                     "may_review": bool(row.get("review_pending") and profile and may_edit_profile(user, profile))})
     return out
@@ -523,10 +559,20 @@ async def may_pick_members(db, user: Dict[str, Any]) -> bool:
     """Only someone who keeps an item's loan settings or may lend one sees the member list."""
     if _role(user) in MANAGERS:
         return True
-    barn_id = resolve_barn_id(user)
-    uid = user.get("id")
-    return bool(await db[PROFILES].find_one({"barn_id": barn_id, "$or": [{"owner.id": uid}, {"custodians.id": uid}]},
-                                            {"_id": 0, "item_id": 1}))
+    return bool(await _kept_item_ids(db, resolve_barn_id(user), user.get("id")))
+
+
+async def _kept_item_ids(db, barn_id: str, uid: Any) -> Set[str]:
+    """Items someone owns or keeps. With equipment_owner on, ownership is the item record's (B7)."""
+    from core import equipment_ownership
+    # A client named only in the loan settings keeps seeing it (read-only once unresolved).
+    kept = {p["item_id"] for p in await db[PROFILES].find(
+        {"barn_id": barn_id, "$or": [{"owner.id": uid}, {"custodians.id": uid}]}, {"_id": 0, "item_id": 1}).to_list(2000)}
+    if not equipment_ownership.enabled():
+        return kept
+    kept |= {r["id"] for r in await db.equipment_items.find(
+        {"barn_id": barn_id, "ownership.kind": "client", "ownership.owner.id": uid}, {"_id": 0, "id": 1}).to_list(2000)}
+    return kept
 
 
 async def undo_archive_if_on_loan(db, existing: Dict[str, Any], fields: Dict[str, Any], module_key: str) -> None:
@@ -566,8 +612,11 @@ NOTICE_MAX_ATTEMPTS = 5
 
 async def _owner_side(db, loan: Dict[str, Any]) -> List[str]:
     """The item's owner (a client) and its custodians; for a barn item with no custodian, the lender."""
-    profile = await db[PROFILES].find_one({"barn_id": loan["barn_id"], "item_id": loan["item_id"]}, {"_id": 0}) or {}
+    raw = await db[PROFILES].find_one({"barn_id": loan["barn_id"], "item_id": loan["item_id"]}, {"_id": 0}) or {}
+    profile = await _settings(db, loan["barn_id"], loan["item_id"]) or {}
     ids = [(profile.get("owner") or {}).get("id") or loan.get("owner_id")] if profile.get("ownership") == "client" else []
+    if profile.get("ownership_unresolved"):  # B7: the client the settings name is still told
+        ids.append((raw.get("owner") or {}).get("id"))
     ids += [c.get("id") for c in profile.get("custodians") or []]
     ids = [i for i in ids if i]
     return ids or [(loan.get("lender") or {}).get("id")]
@@ -726,7 +775,7 @@ async def correct_return(db, user: Dict[str, Any], loan_id: str, body: Dict[str,
     if loan.get("state") != "returned" or not ret:
         raise _conflict("not_returned", "Only a recorded return can be corrected.")
     request_id = _request_id(body.get("request_id"))
-    profile = await db[PROFILES].find_one({"barn_id": barn_id, "item_id": loan["item_id"]}, {"_id": 0}) or {}
+    profile = await _settings(db, barn_id, loan["item_id"]) or {}
     owner = may_edit_profile(user, profile)
     owner_side = owner or user.get("id") in {c.get("id") for c in profile.get("custodians") or []}
     recorded = datetime.fromisoformat(ret["recorded_at"])

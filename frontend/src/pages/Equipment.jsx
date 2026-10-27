@@ -45,6 +45,15 @@ export default function Equipment() {
   const maintenance = useMaintenanceCapabilities();
   const canReport = Boolean(maintenance?.enabled && maintenance?.can_report);
   const [records, setRecords] = useState([]);
+  // B7 (equipment_owner): who owns each item, as its own record says.
+  const [ownerOnRecord, setOwnerOnRecord] = useState(false);
+  useEffect(() => {
+    let live = true;
+    api.get("/equipment-ownership/capabilities")
+      .then((r) => { if (live) setOwnerOnRecord(Boolean(r?.data?.enabled)); })
+      .catch(() => { if (live) setOwnerOnRecord(false); });
+    return () => { live = false; };
+  }, []);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [addOpen, setAddOpen] = useState(false);
@@ -220,6 +229,10 @@ export default function Equipment() {
                   <Field label="Location" value={data.location || "—"} />
                   <Field label="Serial / tag" value={data.serial_number || "—"} />
                   <Field label="Updated" value={fmtDate(record.updated_at)} />
+                  {ownerOnRecord && (
+                    <Field label="Owner" value={record.ownership?.kind === "client"
+                      ? `Owned by ${record.ownership?.owner?.name || "a client"}` : "Barn property"} />
+                  )}
                 </div>
                 {data.notes && <div className="mt-4 text-[13px] text-equine-inkMuted leading-relaxed">{data.notes}</div>}
                 {canReport && (
