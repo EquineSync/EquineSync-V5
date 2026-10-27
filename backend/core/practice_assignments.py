@@ -95,13 +95,28 @@ async def _family_rider(db, user, rider_id: Any) -> Dict[str, Any]:
     rider = next((r for r in await visible_riders(db, user) if r.get("id") == wanted), None)
     if not rider:
         raise HTTPException(404, "Rider not found")
-    if await _is_minor(db, user, rider):
-        own = {str(user["student_profile_id"])} if user.get("student_profile_id") else set()
-        own |= {str(sp["id"]) for sp in await db.student_profiles.find(
-            barn_filter(user, {"linked_user_id": user.get("id")}), {"_id": 0, "id": 1}).to_list(50)}
-        if str(rider.get("student_profile_id") or "") in own:
-            raise HTTPException(403, "A guardian keeps the practice list and reports for a rider who is a minor, or whose age is not recorded.")
+    if await minor_without_guardian(db, user, rider):
+        raise HTTPException(403, "A guardian keeps the practice list and reports for a rider who is a minor, or whose age is not recorded.")
     return rider
+
+
+async def minor_without_guardian(db, user, rider: Dict[str, Any]) -> bool:
+    """True when the rider is a minor and the reader reaches them other than as their guardian.
+
+    That is the minor's own login (their own profile), or an account link, which
+    only ever belongs to an adult payer and never reaches a minor (core/rider_access.py),
+    even when the rider record's own label wrongly says adult. The profile and
+    birthdate decide the age (_is_minor), not the record's label.
+    """
+    from core.tenancy import barn_filter
+    if not await _is_minor(db, user, rider):
+        return False
+    if user.get("id") and rider.get("account_user_id") == user.get("id"):
+        return True
+    own = {str(user["student_profile_id"])} if user.get("student_profile_id") else set()
+    own |= {str(sp["id"]) for sp in await db.student_profiles.find(
+        barn_filter(user, {"linked_user_id": user.get("id")}), {"_id": 0, "id": 1}).to_list(50)}
+    return str(rider.get("student_profile_id") or "") in own
 
 
 async def _guard_minor_contact(db, user, rider: Dict[str, Any]) -> None:
