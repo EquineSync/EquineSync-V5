@@ -113,3 +113,11 @@ test("blank inventory input is omitted, while explicit zero is included in the r
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   expect(api.post.mock.calls[1][1].data.quantity).toBe(0);
 });
+test("deleting a saved equipment item names the version the list showed", async () => {
+  api.get.mockImplementation(path => Promise.resolve({ data: path === "/feature-modules/equipment" ? { records: [{ id: "eq1", record_version: "v-eq1", data: { name: "Saddle" } }] } : path.startsWith("/onboarding/sources/") ? { data: { title: "Location board" }, source_version: "version-1" } : path.startsWith("/feature-modules/") ? { records: [] } : [] }));
+  api.delete.mockResolvedValue({ data: { ok: true } }); jest.spyOn(window, "confirm").mockReturnValue(true);
+  render(<OperationsSetupStep onAnyChange={jest.fn()} />); fireEvent.click(await screen.findByTestId("equipment-remove-eq1"));
+  await waitFor(() => expect(api.delete).toHaveBeenCalled());
+  const [url, config] = api.delete.mock.calls[0]; expect(url).toBe("/feature-modules/equipment/records/eq1"); expect(config.headers["If-Match"]).toBe("v-eq1");
+  window.confirm.mockRestore();
+});

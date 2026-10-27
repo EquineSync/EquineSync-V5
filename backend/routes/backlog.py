@@ -955,6 +955,33 @@ def _classify_arena_conflicts(data: Dict[str, Any], existing_records: List[Dict[
     }
 
 
+def _versions_required(module_key: str) -> bool:
+    """FF-25-R010, behind FACILITY_FEATURES=equipment_versions: an equipment
+    edit or archive must name the version it read, so two people changing
+    the same item cannot silently overwrite each other."""
+    from core import facility_features
+    return module_key == "equipment" and facility_features.enabled("equipment_versions")
+
+
+def _expected_record_version(module_key: str, request: Request, existing: Dict[str, Any]) -> Optional[str]:
+    from core import onboarding_commands as commands
+    expected = getattr(request.state, "editor_record_version", None)
+    if _versions_required(module_key):
+        # Only an equipment write with the switch on reads If-Match: the bare
+        # version, or a quoted / weak ETag form of it.
+        raw = (request.headers.get("if-match") or "").strip()
+        if raw.startswith("W/"):
+            raw = raw[2:]
+        expected = expected or raw.strip('"') or None
+        if not expected:
+            raise HTTPException(428, {"code": "record_version_required",
+                                      "message": "Name the version you read (If-Match) before changing this item."})
+        if commands.version(existing) != expected:
+            raise HTTPException(409, {"code": "record_changed", "message": "This item changed. Review the current record.",
+                                      "current": {**_clean_doc(existing), "record_version": commands.version(existing)}})
+    return expected
+
+
 def _base_doc(*, user: dict, new_id, data: Dict[str, Any], barn_id: str = DEFAULT_BARN_ID) -> Dict[str, Any]:
     now = _now_iso()
     return {
@@ -1857,7 +1884,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             records = automation_access.project(user, records)
         result = {
             "module": {k: v for k, v in mod.items() if k != "collection"},
-            "records": records[:500],
+            "records": ([{**r, "record_version": commands.version(r)} for r in records[:500]]
+                        if _versions_required(module_key) else records[:500]),
         }
         if module_key == "expenses":
             result["expense_report"] = _financial_report_summary([], _expense_report_rows(records[:500]),
@@ -1912,7 +1940,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             existing = None
         if not existing or existing.get("archived_at"):
             raise HTTPException(404, "Current record not found")
-        expected = getattr(request.state, "editor_record_version", None)
+        expected = _expected_record_version(module_key, request, existing)
         if expected and commands.version(existing) != expected:
             raise HTTPException(409, "The record changed while this action was being submitted.")
         financial_automation = module_key == automation_access.MODULE and automation_access.require_write(
@@ -1970,7 +1998,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             existing = None
         if not existing or existing.get("archived_at"):
             raise HTTPException(404, "Current record not found")
-        expected = getattr(request.state, "editor_record_version", None)
+        expected = _expected_record_version(module_key, request, existing)
         if expected and commands.version(existing) != expected:
             raise HTTPException(409, "The record changed while this action was being submitted.")
         write_scope = {"id": record_id, "barn_id": existing["barn_id"]}
