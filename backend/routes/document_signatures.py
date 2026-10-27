@@ -21,6 +21,8 @@ from pydantic import BaseModel, Field
 
 from core import agreement_text_receipts
 from core import audit
+from core import comms_features
+from core import signature_webhook_gate as webhook_gate
 from core.db import db as default_db
 from core.document_signing import (
     create_docusign_sandbox_envelope,
@@ -618,6 +620,53 @@ def build_router(*, get_current_user, db=None) -> APIRouter:
         projected["sandbox_envelope_created"] = True
         return projected
 
+    async def _gated_webhook_update(request: Request, doc: Dict[str, Any], match_filter: Dict[str, Any],
+                                    payload: Dict[str, Any], provider_status: str, local_status: str):
+        """FF-30-R010/R007 (COMMS_FEATURES=signature_webhook_gate): see core/signature_webhook_gate.py."""
+        changed_at = docusign_webhook_status_changed_at(payload)
+        outcome = webhook_gate.decide(doc, local_status=local_status, changed_at=changed_at,
+                                      event=str(payload.get("event") or ""))
+        now = _now_iso()
+        update: Dict[str, Any] = {}
+        if outcome == webhook_gate.APPLY:
+            update = {"provider_status": provider_status, "status": local_status, "local_status": local_status,
+                      "provider_status_changed_at": changed_at, "provider_attention": False, "updated_at": now}
+            if local_status == "completed":
+                update["provider_completion_evidence"] = "callback_only"
+        elif outcome == webhook_gate.UNKNOWN_STATUS:
+            update = {"provider_status": provider_status, "provider_attention": True,
+                      "provider_attention_at": now, "updated_at": now}
+        elif outcome == webhook_gate.DELIVERY_FAILURE:
+            update = {"delivery_state": "failed", "delivery_failed_at": changed_at or now, "updated_at": now}
+        if update:
+            # Compare-and-set on the status this decision was made from.
+            result = await database[DOCUMENT_REQUESTS_COLLECTION].update_one(
+                {"id": doc["id"], **match_filter, "local_status": doc.get("local_status")}, {"$set": update})
+            if getattr(result, "matched_count", 0) != 1:
+                raise HTTPException(status_code=409, detail="Document request changed; retry the event")
+            doc.update(update)
+        if outcome == webhook_gate.APPLY:
+            await agreement_text_receipts.record_receipt(
+                database, DOCUMENT_REQUESTS_COLLECTION, doc, local_status=local_status, now=now,
+            )
+        action = {webhook_gate.APPLY: "document_request.provider_status_updated",
+                  webhook_gate.UNKNOWN_STATUS: "document_request.provider_event_recorded",
+                  webhook_gate.DELIVERY_FAILURE: "document_request.provider_event_recorded"}.get(
+                      outcome, "document_request.provider_status_ignored")
+        await audit.record(
+            action=action,
+            actor_email="docusign-connect@system",
+            actor_role="provider_webhook",
+            barn_id=doc.get("barn_id"),
+            request=request,
+            resource_type="document_request",
+            resource_id=doc["id"],
+            metadata={**audit_safe_document_metadata(doc), "webhook_outcome": outcome,
+                      "incoming_local_status": local_status},
+            _db=database,
+        )
+        return {"accepted": True, "matched": True, "status": webhook_gate.current_status(doc), "outcome": outcome}
+
     @router.post("/document-signatures/docusign/webhook")
     async def docusign_connect_webhook(request: Request):
         ready, reason = docusign_webhook_ready()
@@ -650,11 +699,19 @@ def build_router(*, get_current_user, db=None) -> APIRouter:
             match_filter,
             {"_id": 0},
         )
+        gated = comms_features.enabled(comms_features.SIGNATURE_WEBHOOK_GATE)
         if not doc:
+            if gated:
+                await webhook_gate.quarantine(
+                    database, envelope_id=envelope_id, provider_status=docusign_webhook_status(payload),
+                    changed_at=docusign_webhook_status_changed_at(payload), now=_now_iso())
+                return {"accepted": True, "matched": False, "quarantined": True}
             return {"accepted": True, "matched": False}
 
         provider_status = docusign_webhook_status(payload)
         local_status = provider_status_to_local_status(provider_status)
+        if gated:
+            return await _gated_webhook_update(request, doc, match_filter, payload, provider_status, local_status)
         now = _now_iso()
         update = {
             "provider_status": provider_status,
