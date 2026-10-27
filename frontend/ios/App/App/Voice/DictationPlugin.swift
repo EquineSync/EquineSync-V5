@@ -39,6 +39,12 @@ public class EquineSyncDictationPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         Task { @MainActor in
+            // The page asks this whenever it (re)loads. A capture still running
+            // then has no page listening to it: a reload must never leave the
+            // microphone on, so it is cancelled first.
+            if let orphan = self.capture as? DictationCapture {
+                await orphan.cancel()
+            }
             call.resolve(await DictationCapture.availability())
         }
     }
@@ -60,15 +66,17 @@ public class EquineSyncDictationPlugin: CAPPlugin, CAPBridgedPlugin {
             }
             let capture = DictationCapture(captureId: captureId) { [weak self] event in
                 self?.notifyListeners("dictation", data: event)
-            } onEnded: { [weak self] in
-                self?.capture = nil
+            }
+            capture.onEnded = { [weak self, weak capture] in
+                // Only this capture's own end clears the slot, never a newer one's.
+                if let self, self.capture === capture { self.capture = nil }
             }
             self.capture = capture
             do {
                 try await capture.start()
                 call.resolve(["captureId": captureId, "listening": true])
             } catch {
-                self.capture = nil
+                // start() has already torn everything down and ended the capture.
                 let reason = (error as? DictationError)?.reason ?? "start_failed"
                 call.reject("Dictation could not start", reason)
             }
@@ -108,16 +116,27 @@ struct DictationError: Error {
 }
 
 /// One capture: microphone, format conversion and the on-device analyzer.
+///
+/// `phase` is the single gate. It moves forward only, and it changes before any
+/// await, so a stop, cancel or interruption that arrives mid-way can never be
+/// undone by an earlier step resuming. Teardown runs once.
 @available(iOS 26.0, *)
 @MainActor
 final class DictationCapture {
     /// A capture stops by itself after this long, so a forgotten one never keeps listening.
     static let maxSeconds: UInt64 = 300
+    /// How long Stop waits for the last words after the input ends.
+    static let finalWaitSeconds: UInt64 = 3
+
+    enum Phase { case starting, listening, stopping, ended }
 
     let captureId: String
+    var onEnded: () -> Void = {}
+    private(set) var phase = Phase.starting
     private let emit: ([String: Any]) -> Void
-    private let onEnded: () -> Void
     private let engine = AVAudioEngine()
+    private var tapInstalled = false
+    private var sessionActive = false
     private var analyzer: SpeechAnalyzer?
     private var input: AsyncStream<AnalyzerInput>.Continuation?
     private var resultsTask: Task<Void, Never>?
@@ -125,12 +144,11 @@ final class DictationCapture {
     private var observers: [NSObjectProtocol] = []
     private var segments: [String] = []
     private var volatile = ""
-    private var ended = false
+    private var lastResult: [String: Any]?
 
-    init(captureId: String, emit: @escaping ([String: Any]) -> Void, onEnded: @escaping () -> Void) {
+    init(captureId: String, emit: @escaping ([String: Any]) -> Void) {
         self.captureId = captureId
         self.emit = emit
-        self.onEnded = onEnded
     }
 
     static func locale() async -> Locale? {
@@ -149,54 +167,77 @@ final class DictationCapture {
         return ["available": true, "locale": locale.identifier, "modelInstalled": installed, "maxSeconds": maxSeconds]
     }
 
+    /// Throws if a stop or cancel arrived while start was waiting.
+    private func stillStarting() throws {
+        if phase != .starting { throw DictationError(reason: "cancelled") }
+    }
+
     func start() async throws {
-        guard await AVAudioApplication.requestRecordPermission() else { throw DictationError(reason: "microphone_denied") }
-        guard let locale = await Self.locale() else { throw DictationError(reason: "locale_unsupported") }
-        let transcriber = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
-        if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-            emit(["type": "preparing", "captureId": captureId])
-            try await request.downloadAndInstall()
-        }
-        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
-            throw DictationError(reason: "no_audio_format")
-        }
-
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.record, mode: .spokenAudio, options: [])
-        try session.setActive(true, options: [])
-
-        let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
-        input = continuation
-        let analyzer = SpeechAnalyzer(modules: [transcriber])
-        self.analyzer = analyzer
-
-        resultsTask = Task { [weak self] in
-            do {
-                for try await result in transcriber.results {
-                    let text = String(result.text.characters)
-                    await MainActor.run { self?.received(text: text, isFinal: result.isFinal) }
-                }
-            } catch {
-                // An analyzer error ends the capture; what was heard stays with the person.
-                await MainActor.run { self?.interrupt(reason: "analyzer_error") }
+        do {
+            guard await AVAudioApplication.requestRecordPermission() else { throw DictationError(reason: "microphone_denied") }
+            try stillStarting()
+            guard let locale = await Self.locale() else { throw DictationError(reason: "locale_unsupported") }
+            try stillStarting()
+            let transcriber = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
+            if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+                emit(["type": "preparing", "captureId": captureId])
+                try await request.downloadAndInstall()
+                try stillStarting()
             }
+            guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
+                throw DictationError(reason: "no_audio_format")
+            }
+            try stillStarting()
+
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.record, mode: .spokenAudio, options: [])
+            try session.setActive(true, options: [])
+            sessionActive = true
+
+            let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
+            input = continuation
+            let analyzer = SpeechAnalyzer(modules: [transcriber])
+            self.analyzer = analyzer
+            resultsTask = Task { [weak self] in
+                do {
+                    for try await result in transcriber.results {
+                        let text = String(result.text.characters)
+                        await MainActor.run { self?.received(text: text, isFinal: result.isFinal) }
+                    }
+                } catch {
+                    // Only a live capture is interrupted by an analyzer error; a
+                    // stopping or cancelled one is already ending.
+                    await MainActor.run { self?.interrupt(reason: "analyzer_error") }
+                }
+            }
+
+            let node = engine.inputNode
+            let micFormat = node.outputFormat(forBus: 0)
+            let converter = micFormat == format ? nil : AVAudioConverter(from: micFormat, to: format)
+            Self.tap(node, micFormat: micFormat, converter: converter, format: format, into: continuation)
+            tapInstalled = true
+            engine.prepare()
+            try engine.start()
+            try await analyzer.start(inputSequence: stream)
+            try stillStarting()
+        } catch {
+            if phase == .starting { phase = .ended }
+            await teardown(cancelAnalyzer: true)
+            throw (error as? DictationError) ?? DictationError(reason: "start_failed")
         }
 
-        let node = engine.inputNode
-        let micFormat = node.outputFormat(forBus: 0)
-        let converter = micFormat == format ? nil : AVAudioConverter(from: micFormat, to: format)
-        Self.tap(node, micFormat: micFormat, converter: converter, format: format, into: continuation)
-        engine.prepare()
-        try engine.start()
-        try await analyzer.start(inputSequence: stream)
-
+        phase = .listening
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.interrupt(reason: "left_screen") }
         })
-        observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: session, queue: .main) { [weak self] note in
+        observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(), queue: .main) { [weak self] note in
             let began = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init) == .began
             if began { Task { @MainActor in self?.interrupt(reason: "audio_interrupted") } }
+        })
+        // A route change (headphones unplugged) stops the engine: say so rather than keep showing "listening".
+        observers.append(center.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.interrupt(reason: "audio_route_changed") }
         })
         limitTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: Self.maxSeconds * 1_000_000_000)
@@ -235,16 +276,16 @@ final class DictationCapture {
     }
 
     private func received(text: String, isFinal: Bool) {
-        guard !ended else { return }
+        guard phase == .listening || phase == .stopping else { return }
         if isFinal {
             let phrase = text.trimmingCharacters(in: .whitespacesAndNewlines)
             volatile = ""
             guard !phrase.isEmpty else { return }
             segments.append(phrase)
-            emit(["type": "segment", "captureId": captureId, "index": segments.count - 1, "text": phrase])
+            if phase == .listening { emit(["type": "segment", "captureId": captureId, "index": segments.count - 1, "text": phrase]) }
         } else {
             volatile = text
-            emit(["type": "partial", "captureId": captureId, "text": text])
+            if phase == .listening { emit(["type": "partial", "captureId": captureId, "text": text]) }
         }
     }
 
@@ -252,39 +293,66 @@ final class DictationCapture {
         (segments + (volatile.isEmpty ? [] : [volatile])).joined(separator: " ")
     }
 
-    private func stopAudio() {
-        engine.inputNode.removeTap(onBus: 0)
+    /// Microphone, observers, timers, session and analyzer: safe to call more than once.
+    private func teardown(cancelAnalyzer: Bool) async {
+        if tapInstalled {
+            engine.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
         engine.stop()
         input?.finish()
         input = nil
         limitTask?.cancel()
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
-        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
-    }
-
-    private func end() {
-        ended = true
-        resultsTask?.cancel()
-        analyzer = nil
-        onEnded()
+        if sessionActive {
+            try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+            sessionActive = false
+        }
+        if cancelAnalyzer {
+            await analyzer?.cancelAndFinishNow()
+            resultsTask?.cancel()
+        }
+        let ended = onEnded
+        onEnded = {}
+        ended()
     }
 
     /// Stop by the person (reason nil) or by the app; the words so far go back as a draft.
     func finish(reason: String?) async -> [String: Any] {
-        guard !ended else { return ["captureId": captureId, "text": heard, "segments": segments, "interrupted": reason != nil] }
-        stopAudio()
+        switch phase {
+        case .starting:
+            // Stopped before it listened: nothing was heard.
+            phase = .ended
+            await teardown(cancelAnalyzer: true)
+            return ["captureId": captureId, "text": "", "segments": [String](), "interrupted": reason != nil, "reason": reason ?? "stopped"]
+        case .stopping, .ended:
+            return lastResult ?? ["captureId": captureId, "text": "", "segments": [String](), "interrupted": true, "reason": "already_stopped"]
+        case .listening:
+            break
+        }
+        phase = .stopping
+        await teardown(cancelAnalyzer: false)
         try? await analyzer?.finalizeAndFinishThroughEndOfInput()
-        await resultsTask?.value
-        let text = heard
-        let out: [String: Any] = ["captureId": captureId, "text": text, "segments": segments,
-                                  "interrupted": reason != nil, "reason": reason ?? "stopped"]
-        end()
-        return out
+        // The last words, but never an endless wait.
+        if let results = resultsTask {
+            let deadline = Task {
+                try? await Task.sleep(nanoseconds: Self.finalWaitSeconds * 1_000_000_000)
+                results.cancel()
+            }
+            await results.value
+            deadline.cancel()
+        }
+        let result: [String: Any] = ["captureId": captureId, "text": heard, "segments": segments,
+                                     "interrupted": reason != nil, "reason": reason ?? "stopped"]
+        lastResult = result
+        phase = .ended
+        analyzer = nil
+        return result
     }
 
     private func interrupt(reason: String) {
-        guard !ended else { return }
+        guard phase == .listening else { return }
         Task { @MainActor in
             let result = await self.finish(reason: reason)
             self.emit(result.merging(["type": "interrupted"]) { current, _ in current })
@@ -292,11 +360,19 @@ final class DictationCapture {
     }
 
     func cancel() async {
-        guard !ended else { return }
-        stopAudio()
-        await analyzer?.cancelAndFinishNow()
-        segments = []
-        volatile = ""
-        end()
+        switch phase {
+        case .ended: return
+        case .stopping:
+            // A stop is already collecting the words; cancelling now discards them.
+            segments = []
+            volatile = ""
+            lastResult = nil
+            return
+        case .starting, .listening:
+            phase = .ended
+            segments = []
+            volatile = ""
+            await teardown(cancelAnalyzer: true)
+        }
     }
 }

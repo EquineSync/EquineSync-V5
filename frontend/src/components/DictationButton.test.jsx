@@ -99,3 +99,39 @@ test("leaving the page while listening cancels the capture", async () => {
   view.unmount();
   expect(plugin.cancel).toHaveBeenCalled();
 });
+
+test("cancel or leaving while the phone is still starting never leaves it listening", async () => {
+  let finishStart;
+  plugin.start.mockImplementation(() => new Promise((resolve) => { finishStart = resolve; }));
+  const view = render(<DictationButton onText={jest.fn()} />);
+  fireEvent.click(await screen.findByTestId("dictation-start"));
+  expect(await screen.findByTestId("dictation-stop")).toBeDisabled(); // nothing to stop until it listens
+  fireEvent.click(screen.getByTestId("dictation-cancel"));
+  await waitFor(() => expect(plugin.cancel).toHaveBeenCalledTimes(1));
+  await act(async () => { finishStart({ listening: true }); });
+  // The late start is cancelled again and its listener removed.
+  await waitFor(() => expect(plugin.cancel).toHaveBeenCalledTimes(2));
+  expect(remove).toHaveBeenCalled();
+  expect(await screen.findByTestId("dictation-start")).toBeInTheDocument();
+  view.unmount();
+
+  plugin.cancel.mockClear();
+  remove.mockClear();
+  const second = render(<DictationButton onText={jest.fn()} />);
+  fireEvent.click(await screen.findByTestId("dictation-start"));
+  await screen.findByTestId("dictation-active");
+  second.unmount();
+  expect(plugin.cancel).toHaveBeenCalledTimes(1);
+  await act(async () => { finishStart({ listening: true }); });
+  expect(plugin.cancel).toHaveBeenCalledTimes(2);
+  expect(remove).toHaveBeenCalled();
+});
+
+test("the page is told while dictation is active", async () => {
+  const onActiveChange = jest.fn();
+  render(<DictationButton onText={jest.fn()} onActiveChange={onActiveChange} />);
+  fireEvent.click(await screen.findByTestId("dictation-start"));
+  await waitFor(() => expect(onActiveChange).toHaveBeenLastCalledWith(true));
+  fireEvent.click(screen.getByTestId("dictation-stop"));
+  await waitFor(() => expect(onActiveChange).toHaveBeenLastCalledWith(false));
+});

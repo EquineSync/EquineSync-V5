@@ -931,8 +931,10 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         if bool(body.source_id) == bool(body.source_text):
             raise HTTPException(400, "Provide exactly one of source_id or source_text")
         barn_id = resolve_barn_id(user)
+        # A create without a dictation origin fingerprints exactly as before it existed,
+        # so a request queued before this field keeps replaying.
         fingerprint = _hash_text(json.dumps(
-            body.model_dump(exclude={"idempotency_key"}), sort_keys=True,
+            body.model_dump(exclude={"idempotency_key"} | ({"capture_origin"} if body.capture_origin is None else set())), sort_keys=True,
             separators=(",", ":"), ensure_ascii=False,
         ))
         if body.idempotency_key:

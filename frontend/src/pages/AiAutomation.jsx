@@ -500,6 +500,7 @@ function AiWorkspace({ recoveryUser }) {
   // FF-48-R002: set when on-device dictation filled the box; sent as provenance only.
   const [captureOrigin, setCaptureOrigin] = useState(null);
   useEffect(() => { if (!sourceText) setCaptureOrigin(null); }, [sourceText]);
+  const [dictating, setDictating] = useState(false);
   const [prompt, setPrompt] = useState(defaultPromptFor("invoice"));
   const [file, setFile] = useState(null);
   const [attachment, setAttachment] = useState(null);
@@ -620,6 +621,10 @@ function AiWorkspace({ recoveryUser }) {
   const offeredSourceTypes = laneById ? SOURCE_TYPES.filter(([key]) => draftLane?.source_types?.includes(key)) : SOURCE_TYPES;
   const saveLaneOffered = (lane) => !laneById || Boolean(laneById[lane]);
   const createDraft = async () => {
+    if (dictating) {
+      setCreateCheckMessage("Stop or cancel dictation first, then check the words in the box.");
+      return;
+    }
     if (creatingRequest.current) return false;
     if (pendingCreate) return checkExtraction();
     if (attachment && !file && attachment.status !== "confirmed") { toast.error("Reattach the file before creating this extraction; its bytes were not saved with the private draft."); return false; }
@@ -1222,6 +1227,7 @@ function AiWorkspace({ recoveryUser }) {
                 {sourceType === "voice_transcript" && (
                   <DictationButton
                     disabled={creating || Boolean(pendingCreate)}
+                    onActiveChange={setDictating}
                     onText={(text) => { setSourceText((now) => (now.trim() ? `${now.trim()} ${text}` : text)); setCaptureOrigin(CAPTURE_ORIGIN); }}
                   />
                 )}

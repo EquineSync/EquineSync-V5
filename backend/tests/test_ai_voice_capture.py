@@ -62,3 +62,15 @@ def test_the_device_record_is_written_but_not_yet_run_on_a_device():
     from core import ai_lanes
     record = {row["id"]: row for row in ai_lanes.registry()["device_capabilities"]}["foreground_voice_capture"]
     assert record["state"] == "built_unverified" and "not yet built or run on a device" in record["missing"]
+
+
+def test_a_replay_must_carry_the_same_origin_and_plain_creates_replay_as_before():
+    with patch.dict("os.environ", ON):
+        c = client()
+        first = create(c, idempotency_key="dictated-create-1", capture_origin="ios_on_device_dictation")
+        assert first.status_code == 201
+        again = create(c, idempotency_key="dictated-create-1", capture_origin="ios_on_device_dictation")
+        assert again.status_code in (200, 201) and again.json()["job"]["id"] == first.json()["job"]["id"]
+        assert create(c, idempotency_key="dictated-create-1").status_code == 409
+        plain = create(c, idempotency_key="plain-create-1")
+        assert create(c, idempotency_key="plain-create-1").json()["job"]["id"] == plain.json()["job"]["id"]
