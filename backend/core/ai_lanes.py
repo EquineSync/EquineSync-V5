@@ -36,7 +36,7 @@ def _admitted() -> List[Dict[str, Any]]:
     from core import billing_responsibility as br
     from core.recovery_care_editors import MANAGERS
     from core.permissions import CAPABILITIES
-    from core import ai_day_plan, ai_lesson_prep
+    from core import ai_day_plan, ai_horse_week, ai_lesson_prep
     from core import agreement_explanations as ae
     from core import ai_equipment_comparison
 
@@ -94,6 +94,13 @@ def _admitted() -> List[Dict[str, Any]]:
          "reviewer": "the trainer who asked, privately", "roles": sorted(ai_lesson_prep.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
          "effect": "private_review_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_lesson_prep.FEATURE,
          "manual_path": "/lessons", "entry": "/lessons"},
+        # FF-38-R011, Owner package O1 (founder B20/B25/B26, 27 Oct 2026).
+        {"id": "horse_week_summary", "label": "Your horse's week",
+         "task": "Summarize the last seven days of what the owner already sees about their horse (shared training, published updates, owner-safe health sections, document titles) into short points, each citing its records, with a not-medical-advice notice.",
+         "source_types": ["cited_summary"], "tools": [], "output_schema": "summary points with source IDs and health-record marks",
+         "reviewer": "the owner who asked, privately", "roles": sorted(ai_horse_week.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
+         "effect": "private_review_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_horse_week.FEATURE,
+         "manual_path": "/owner", "entry": "owner horse care ledger"},
         {"id": "agreement_explanation", "label": "Agreement explanation (a review aid, not legal advice)",
          "task": "Explain one stored agreement text version in plain language; every point cites its paragraphs and the version's id and hash.",
          "source_types": ["agreement_explanation"], "tools": [], "output_schema": "explanation points with paragraph IDs",
@@ -138,7 +145,7 @@ NOT_ADMITTED = (
     _family("rider_assistant", "Rider Assistant", _NO_PACKAGE),
     _family("document_intelligence_assistant", "Document Intelligence Assistant", _NO_PACKAGE),
     _family("horse_intelligence", "Horse Intelligence", _NO_PACKAGE),
-    _family("owner_assistant", "Owner Assistant", _APPROVED + "O1 and O2; O3 stays out (G9)"),
+    _family("owner_assistant", "Owner Assistant", _APPROVED + "O2 (O1 is horse_week_summary); O3 stays out (G9)"),
     _family("provider_assistant", "Provider Assistant", _NO_PACKAGE),
     _family("guardian_assistant", "Guardian Assistant", _NO_PACKAGE),
     _family("business_assistant", "Business Assistant", _NO_PACKAGE),
@@ -180,9 +187,14 @@ DEVICE_CAPABILITIES = (
     _device("headset_interaction", "FF-48-R001", "headset control binding; depends on foreground capture"),
     # Founder decision 26 Oct 2026: Apple Watch and iOS HealthKit are the
     # initial-launch focus; other smartwatches and health sensors are deferred.
+    # Founder decision A27 (27 Oct 2026): build the watch target, bridge, glance and
+    # acknowledgement record now, dormant; the founder registers the watch app id.
     _device("watch_glance_acknowledgment", "FF-48-R004",
-            "Apple Watch (watchOS) app target, urgent-alert/today-task glance and stable acknowledgment ids; "
-            "acknowledgment is never completion, approval, signing, consent or a message"),
+            "watchOS target EquineSyncWatch (GlanceView, PhoneLink) asks the iPhone (Voice/WatchBridge.swift), which calls "
+            "GET /api/watch/glance and POST /api/watch/acknowledgements behind AI_FEATURES=watch; an acknowledgement records "
+            "'seen on the watch', never completion, approval, signing, consent or a message; written but not yet built or "
+            "run on a device, and not embedded in the iPhone app until the watch app id com.equinesync.app.watchkitapp is registered",
+            state="built_unverified"),
     _device("watch_drafts", "FF-48-R004", "Apple Watch app target and private draft capture"),
     _device("other_smartwatch", "FF-48-R004",
             "deferred by founder decision (26 Oct 2026): Wear OS and other smartwatches are out of initial launch",
@@ -262,6 +274,10 @@ async def availability(db, user, *, provider_configured: bool, model: str | None
             from core import ai_shift_briefings
             if not ai_shift_briefings.enabled():
                 state, reason = "not_activated", "This optional lane is off here. The handoff reports remain available."
+        if lane["id"] == "horse_week_summary":
+            from core import ai_features, ai_horse_week
+            if not ai_features.enabled(ai_horse_week.FEATURE):
+                state, reason = "not_activated", "This optional lane is off here. Your horse's records remain available."
         if lane["id"] == "lesson_prep_summary":
             from core import ai_features, ai_lesson_prep
             if not ai_features.enabled(ai_lesson_prep.FEATURE):

@@ -82,3 +82,32 @@ test("corrects a recorded return with a reason and shows the original", async ()
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/tack-loans/l3/corrections",
     expect.objectContaining({ version: 2, reason: "Checked again" })));
 });
+
+// B7 (equipment_owner): the owner lives on the item's record, so the loan settings never record one.
+const ownerReply = (ownerOnRecord, item) => (url) => Promise.resolve({ data:
+  url === "/equipment-ownership/capabilities" ? { enabled: ownerOnRecord }
+  : url.endsWith("/capabilities") ? { enabled: true, return_conditions: ["as_lent"], unavailable: {} }
+  : url.endsWith("/items") ? [item] : url.endsWith("/members") ? [{ id: "r1", name: "Rae" }] : [] });
+
+test("with the owner on the item's record, the loan card offers no client-owner controls", async () => {
+  api.get.mockImplementation(ownerReply(true, ITEM));
+  ui();
+  await screen.findByTestId("tack-loan-item-eq1");
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/equipment-ownership/capabilities"));
+  await waitFor(() => expect(screen.queryByLabelText("Record owner of Spare bridle")).toBeNull());
+  expect(screen.getByLabelText("Add a custodian for Spare bridle")).toBeInTheDocument();
+});
+
+test("without it, management can still record a client owner in the loan settings", async () => {
+  api.get.mockImplementation(ownerReply(false, ITEM));
+  ui();
+  expect(await screen.findByLabelText("Record owner of Spare bridle")).toBeInTheDocument();
+});
+
+test("a client claim the item's record does not carry is shown, not lent", async () => {
+  api.get.mockImplementation(ownerReply(true, { ...ITEM, loanable: false, may_edit: false, may_lend: false,
+    ownership_unresolved: true, lend_blocked: "its owner is not recorded on the item" }));
+  ui();
+  expect(await screen.findByTestId("tack-loan-item-eq1")).toHaveTextContent("Owner not recorded on the item");
+  expect(screen.queryByText("Allow lending")).toBeNull();
+});
