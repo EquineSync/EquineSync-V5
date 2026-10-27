@@ -285,7 +285,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         performed = None
         if v2.enabled():
             # FF-23-R004: when the work was done, and flat recorded values only.
-            checked = v2.check_report_input(body.model_dump())
+            checked = await v2.check_report_input(db, barn_id, user, task, body.model_dump())
             performed = checked["performed_at"]
             body = body.model_copy(update={"payload_actual": checked["payload_actual"]})
         if task.get("category") in {"turnout_out", "turnout_in"}:
@@ -423,18 +423,19 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         reports = await db[ch.REPORTS_COLLECTION].find(
             {"barn_id": barn_id, "status": ch.REPORT_PENDING}, {"_id": 0},
         ).sort("created_at", 1).to_list(500)
-        if v2.enabled() and user.get("role") == "trainer":
-            # FF-23-R001: a trainer's queue is their own roster's horses.
-            roster = await ch.trainer_roster_horse_ids(db, barn_id, user.get("id"))
-            reports = [r for r in reports if set(r.get("linked_horse_ids") or []) & roster]
+        roster = await v2.reviewer_roster(db, barn_id, user) if v2.enabled() else None
+        # FF-23-R001: a trainer's queue, alerts and history are their own roster's horses.
+        reports = [r for r in reports if v2.roster_covers(roster, r.get("linked_horse_ids"))]
         alerts = await db[ch.ALERTS_COLLECTION].find(
             {"barn_id": barn_id, "status": {"$in": [ch.ALERT_OPEN, ch.ALERT_ACKNOWLEDGED]}}, {"_id": 0},
         ).sort("created_at", -1).to_list(500)
+        alerts = [a for a in alerts if v2.roster_covers(roster, [a["horse_id"]] if a.get("horse_id") else [])]
         open_alerts = [a for a in alerts if a.get("status") == ch.ALERT_OPEN]
         acknowledged = [a for a in alerts if a.get("status") == ch.ALERT_ACKNOWLEDGED][:25]
         history = await db[ch.REPORTS_COLLECTION].find(
             {"barn_id": barn_id, "status": {"$in": [ch.REPORT_APPROVED, ch.REPORT_REJECTED]}}, {"_id": 0},
-        ).sort("reviewed_at", -1).to_list(25)
+        ).sort("reviewed_at", -1).to_list(25 if roster is None else 500)
+        history = [r for r in history if v2.roster_covers(roster, r.get("linked_horse_ids"))][:25]
         horse_ids = sorted({h for r in reports for h in r.get("linked_horse_ids") or []}
                            | {a.get("horse_id") for a in alerts if a.get("horse_id")})
         horses = {}

@@ -11,6 +11,24 @@ from test_community_help import (  # noqa: F401  (shared in-memory harness)
 )
 
 DONE_AT = "2026-10-25T07:30:00-05:00"
+EARLIER = "2026-10-01T00:00:00+00:00"
+
+
+def _seeded():
+    # Tasks exist before the fixed done time used below.
+    db = _seeded_db()
+    for task in db.tasks.rows:
+        task["created_at"] = EARLIER
+    return db
+
+
+def _join(db, member):
+    # ...and so does the member's place in the program.
+    result = _opt_in(db, member)
+    for row in db[ch.MEMBERS_COLLECTION].rows:
+        if row.get("user_id") == member["id"]:
+            row["opted_in_at"] = EARLIER
+    return result
 
 
 @pytest.fixture
@@ -19,7 +37,7 @@ def on(monkeypatch):
 
 
 def test_capabilities_say_what_is_not_built(monkeypatch):
-    db = _seeded_db()
+    db = _seeded()
     off = _client(OWNER, db).get("/api/community-help/capabilities").json()
     assert off["v2"] is False and off["unavailable"] == {}
     monkeypatch.setenv("FACILITY_FEATURES", "community_help_v2")
@@ -30,9 +48,9 @@ def test_capabilities_say_what_is_not_built(monkeypatch):
 
 def test_a_report_says_when_the_work_was_done_and_approval_records_that_time(monkeypatch, on):
     _capture_audit(monkeypatch)
-    db = _seeded_db()
+    db = _seeded()
     _enable_facility(db)
-    _opt_in(db, OWNER)
+    _join(db, OWNER)
     assert _report(db, OWNER, "task-water").status_code == 422
     assert _report(db, OWNER, "task-water", performed_at="2099-01-01T00:00:00+00:00").status_code == 422
     assert _report(db, OWNER, "task-water", performed_at="2026-10-25T07:30:00").status_code == 422
@@ -50,19 +68,19 @@ def test_a_report_says_when_the_work_was_done_and_approval_records_that_time(mon
 
 def test_the_member_board_shows_no_staff_notes(monkeypatch, on):
     _capture_audit(monkeypatch)
-    db = _seeded_db()
+    db = _seeded()
     next(t for t in db.tasks.rows if t["id"] == "task-water")["notes"] = "Staff only: owner disputes the bill"
     _enable_facility(db)
-    _opt_in(db, OWNER)
+    _join(db, OWNER)
     tasks = _client(OWNER, db).get("/api/community-help/board").json()["tasks"]
     assert tasks and all("notes" not in t for t in tasks)
 
 
 def test_a_trainer_reviews_only_their_own_roster(monkeypatch, on):
     _capture_audit(monkeypatch)
-    db = _seeded_db()
+    db = _seeded()
     _enable_facility(db)
-    _opt_in(db, RIDER)
+    _join(db, RIDER)
     report = _report(db, RIDER, "task-feed", performed_at=DONE_AT).json()["report"]  # horse-1, trainer-1's roster
     assert [r["id"] for r in _client(TRAINER_2, db).get("/api/community-help/review-queue").json()["reports"]] == []
     assert [r["id"] for r in _client(TRAINER, db).get("/api/community-help/review-queue").json()["reports"]] == [report["id"]]
@@ -73,9 +91,9 @@ def test_a_trainer_reviews_only_their_own_roster(monkeypatch, on):
 
 def test_leaving_flags_waiting_reports_and_approval_rechecks_the_member(monkeypatch, on):
     _capture_audit(monkeypatch)
-    db = _seeded_db()
+    db = _seeded()
     _enable_facility(db)
-    _opt_in(db, OWNER)
+    _join(db, OWNER)
     report = _report(db, OWNER, "task-water", performed_at=DONE_AT).json()["report"]
     assert _client(OWNER, db).put("/api/community-help/membership", json={"opted_in": False}).status_code == 200
     stored = next(r for r in db[ch.REPORTS_COLLECTION].rows if r["id"] == report["id"])
@@ -93,9 +111,9 @@ def test_editor_commands_refuse_before_the_receipt_is_claimed(monkeypatch, on):
     import asyncio
     from core.care_editor_commands import validate_registered
     _capture_audit(monkeypatch)
-    db = _seeded_db()
+    db = _seeded()
     _enable_facility(db)
-    _opt_in(db, RIDER)
+    _join(db, RIDER)
     future = {"client_report_id": "report-000009", "outcome": "done", "performed_at": "2099-01-01T00:00:00+00:00"}
     with pytest.raises(Exception) as refused:
         asyncio.run(validate_registered(db, "community_task", "report", future, RIDER, {"subject_id": "task-feed"}))
@@ -113,9 +131,9 @@ def test_editor_commands_refuse_before_the_receipt_is_claimed(monkeypatch, on):
 
 def test_turnout_reports_also_say_when_the_work_was_done(monkeypatch, on):
     _capture_audit(monkeypatch)
-    db = _seeded_db()
+    db = _seeded()
     _enable_facility(db)
-    _opt_in(db, OWNER)
+    _join(db, OWNER)
     seen = {}
 
     async def fake_submit(db_, task, body, user, scope, request, performed_at=None):
@@ -139,12 +157,12 @@ def test_a_clock_a_little_ahead_is_clamped_not_refused():
 
 def test_rejoining_clears_the_withdrawal_flag(monkeypatch, on):
     _capture_audit(monkeypatch)
-    db = _seeded_db()
+    db = _seeded()
     _enable_facility(db)
-    _opt_in(db, OWNER)
+    _join(db, OWNER)
     report = _report(db, OWNER, "task-water", performed_at=DONE_AT).json()["report"]
     _client(OWNER, db).put("/api/community-help/membership", json={"opted_in": False})
-    _opt_in(db, OWNER)
+    _join(db, OWNER)
     stored = next(r for r in db[ch.REPORTS_COLLECTION].rows if r["id"] == report["id"])
     assert "member_withdrawn_at" not in stored
     assert _client(MANAGER, db).post(f"/api/community-help/reports/{report['id']}/approve", json={}).status_code == 200
@@ -155,17 +173,66 @@ def test_approval_reads_the_reporters_role_in_this_barn(monkeypatch, on):
     # their membership here gives them.
     from test_community_help import BARN
     _capture_audit(monkeypatch)
-    db = _seeded_db()
+    db = _seeded()
     _enable_facility(db)
     visitor = {"id": "visitor-1", "role": "trainer", "barn_id": "barn-elsewhere", "email": "v@example.test", "full_name": "Visitor"}
     db.users.rows.append(dict(visitor))
     db.account_memberships.rows.append({"id": "m1", "user_id": "visitor-1", "barn_id": BARN, "account_type": "facility",
                                         "membership_status": "active", "role": "horse_owner"})
     acting = {**visitor, "barn_id": BARN, "role": "horse_owner"}
-    _opt_in(db, acting)
+    _join(db, acting)
     report = _report(db, acting, "task-water", performed_at=DONE_AT).json()["report"]
     from core import community_help_v2 as v2
     import asyncio
     assert asyncio.run(v2.reporter_still_eligible(db, BARN, report)) is None
     db.account_memberships.rows[0]["membership_status"] = "ended"
     assert "no longer a member" in asyncio.run(v2.reporter_still_eligible(db, BARN, report))
+
+
+def test_the_work_cannot_predate_the_task_or_joining(monkeypatch, on):
+    _capture_audit(monkeypatch)
+    db = _seeded()
+    _enable_facility(db)
+    _opt_in(db, OWNER)  # joined now
+    before_joining = _report(db, OWNER, "task-water", performed_at=DONE_AT)
+    assert before_joining.status_code == 422 and "joined" in before_joining.json()["detail"]
+    db = _seeded()
+    _enable_facility(db)
+    _join(db, OWNER)
+    next(t for t in db.tasks.rows if t["id"] == "task-water")["created_at"] = "2026-10-25T13:00:00+00:00"
+    before_task = _report(db, OWNER, "task-water", performed_at=DONE_AT)
+    assert before_task.status_code == 422 and "task was created" in before_task.json()["detail"]
+
+
+def test_trainers_see_and_decide_only_their_roster_and_facility_work(monkeypatch, on):
+    _capture_audit(monkeypatch)
+    db = _seeded()
+    _enable_facility(db)
+    _join(db, RIDER)
+    report = _report(db, RIDER, "task-feed", performed_at=DONE_AT).json()["report"]  # trainer-1's roster
+    assert _client(TRAINER_2, db).post(f"/api/community-help/reports/{report['id']}/recuse", json={"note": "x"}).status_code == 403
+    assert _client(TRAINER, db).post(f"/api/community-help/reports/{report['id']}/reject", json={"note": "Not done"}).status_code == 200
+    assert _client(TRAINER_2, db).get("/api/community-help/review-queue").json()["recent_decisions"] == []
+    assert len(_client(TRAINER, db).get("/api/community-help/review-queue").json()["recent_decisions"]) == 1
+    # A facility task (no horse) is on no roster: any reviewer may decide it.
+    task = next(t for t in db.tasks.rows if t["id"] == "task-water")
+    task["linked_horse_ids"] = []
+    _join(db, OWNER)
+    facility = _report(db, OWNER, "task-water", client_report_id="report-000777", performed_at=DONE_AT)
+    assert facility.status_code == 200, facility.text
+    rid = facility.json()["report"]["id"]
+    assert rid in [r["id"] for r in _client(TRAINER_2, db).get("/api/community-help/review-queue").json()["reports"]]
+    from core import community_help_v2 as v2
+    assert v2.roster_covers({"horse-1"}, []) and v2.roster_covers(None, ["horse-9"]) and not v2.roster_covers({"horse-1"}, ["horse-2"])
+
+
+def test_with_the_switch_off_approval_records_the_report_time(monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded()
+    _enable_facility(db)
+    _opt_in(db, OWNER)
+    report = _report(db, OWNER, "task-water", performed_at=DONE_AT).json()["report"]
+    assert report["performed_at"] is None
+    assert _client(MANAGER, db).post(f"/api/community-help/reports/{report['id']}/approve", json={}).status_code == 200
+    stored = next(r for r in db[ch.REPORTS_COLLECTION].rows if r["id"] == report["id"])
+    assert db.task_completions.rows[0]["completed_at"].startswith(stored["reported_at"][:16])

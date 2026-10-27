@@ -101,14 +101,23 @@ def trim_board_task(task: Dict[str, Any], scope: Dict[str, Any]) -> Dict[str, An
     return out
 
 
+async def reviewer_roster(db, barn_id: str, user: Dict[str, Any]) -> Optional[Set[str]]:
+    """A trainer's roster horses; None for management, who cover the barn."""
+    from core import community_help as ch
+    if ch._role(user) != "trainer":
+        return None
+    return set(await ch.trainer_roster_horse_ids(db, barn_id, user.get("id")))
+
+
+def roster_covers(roster: Optional[Set[str]], horse_ids) -> bool:
+    # Work with no horse (a facility task) is on no roster, so any reviewer may decide it.
+    return roster is None or not horse_ids or bool(set(horse_ids) & roster)
+
+
 async def trainer_covers(db, barn_id: str, user: Dict[str, Any], horse_ids) -> bool:
     """Whether a reviewer may decide on these horses. Management covers the
     barn; a trainer covers the horses on their own roster."""
-    from core import community_help as ch
-    if (user or {}).get("role") != "trainer":
-        return True
-    roster: Set[str] = await ch.trainer_roster_horse_ids(db, barn_id, user.get("id"))
-    return bool(set(horse_ids or []) & roster)
+    return roster_covers(await reviewer_roster(db, barn_id, user), horse_ids)
 
 
 async def flag_withdrawn_reports(db, barn_id: str, user: Dict[str, Any], at: str, *, opted_in: bool = False) -> int:
@@ -123,9 +132,30 @@ async def flag_withdrawn_reports(db, barn_id: str, user: Dict[str, Any], at: str
     return int(getattr(result, "modified_count", 0) or 0)
 
 
-def check_report_input(data: Dict[str, Any]) -> Dict[str, Any]:
-    """R004 checks on a member's report, run before anything is claimed."""
-    return {"performed_at": performed_at(data.get("performed_at")), "payload_actual": payload_actual(data.get("payload_actual"))}
+def _instant(value: Any) -> Optional[datetime]:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+async def check_report_input(db, barn_id: str, user: Dict[str, Any], task: Optional[Dict[str, Any]],
+                             data: Dict[str, Any]) -> Dict[str, Any]:
+    """R004 checks on a member's report, run before anything is claimed.
+    The work cannot predate the task or the member's joining the program."""
+    from core import community_help as ch
+    done = performed_at(data.get("performed_at"))
+    when = _instant(done)
+    membership = await ch.membership_for(db, barn_id, user)
+    floors = [("the task was created", _instant((task or {}).get("created_at"))),
+              ("you joined community help", _instant(membership.get("opted_in_at")))]
+    for label, floor in floors:
+        if floor is not None and when < floor:
+            raise HTTPException(422, f"The time the work was done is before {label}.")
+    return {"performed_at": done, "payload_actual": payload_actual(data.get("payload_actual"))}
 
 
 async def check_review(db, barn_id: str, user: Dict[str, Any], action: str, report: Dict[str, Any]) -> None:

@@ -72,7 +72,9 @@ export default function CommunityHelp() {
       const s = await read("/community-help/settings");
       setSettings(s.data);
       try { setCaps((await read("/community-help/capabilities")).data || { v2: false, unavailable: {} }); }
-      catch { setCaps({ v2: false, unavailable: {} }); }
+      // Unknown is not "off": the time field stays, since a server with the
+      // switch on refuses a report without it (and one without ignores it).
+      catch { setCaps({ v2: false, unknown: true, unavailable: {} }); }
       if (isMember) {
         const b = await read("/community-help/board");
         setBoard(b.data);
@@ -346,7 +348,7 @@ const MemberBoard = ({ board, settings, onChange, caps = {} }) => {
             ) : (
               <div className="space-y-3">
                 {board.tasks.map((task) => (
-                  <TaskRow key={task.id} task={task} horseName={horseName} onChange={onChange} askWhen={Boolean(caps.v2)} />
+                  <TaskRow key={task.id} task={task} horseName={horseName} onChange={onChange} askWhen={Boolean(caps.v2 || caps.unknown)} />
                 ))}
               </div>
             )}
