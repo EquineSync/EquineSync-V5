@@ -12,6 +12,7 @@ import json
 import random
 import sys
 from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from pathlib import Path
 
 import pytest
@@ -30,8 +31,8 @@ class FakeS3:
     """Objects with LastModified; an optional lock (days) blocks delete and
     overwrite until the object is that old, like an R2 bucket lock."""
 
-    def __init__(self, clock, lock_days=None, page_size=3):
-        self.clock, self.lock_days, self.page_size = clock, lock_days, page_size
+    def __init__(self, clock, lock_days=None, page_size=3, skew=timedelta(0)):
+        self.clock, self.lock_days, self.page_size, self.skew = clock, lock_days, page_size, skew
         self.objects = {}           # key -> (body, etag, modified)
 
     def put(self, key, body=b"x", multipart=False):
@@ -42,13 +43,14 @@ class FakeS3:
         return (self.lock_days is not None and key in self.objects
                 and self.clock() - self.objects[key][2] < timedelta(days=self.lock_days))
 
-    def list_objects_v2(self, Bucket, Prefix="", ContinuationToken=None):
+    def list_objects_v2(self, Bucket, Prefix="", ContinuationToken=None, MaxKeys=None):
         keys = sorted(k for k in self.objects if k.startswith(Prefix))
         start = int(ContinuationToken or 0)
-        chunk = keys[start:start + self.page_size]
+        chunk = keys[start:start + (MaxKeys or self.page_size)]
         page = {"Contents": [{"Key": k, "ETag": self.objects[k][1], "Size": len(self.objects[k][0]),
                               "LastModified": self.objects[k][2]} for k in chunk],
-                "IsTruncated": start + self.page_size < len(keys)}
+                "IsTruncated": start + self.page_size < len(keys),
+                "ResponseMetadata": {"HTTPHeaders": {"date": format_datetime(self.clock() + self.skew, usegmt=True)}}}
         if page["IsTruncated"]:
             page["NextContinuationToken"] = str(start + self.page_size)
         return page
@@ -151,22 +153,23 @@ def test_a_same_size_change_is_a_new_version():
     assert _sync(main, copy, clock)["copied"] == 1 and _bodies(copy, "live-0")[-1] == b"bbbb"
 
 
-def test_many_files_changed_at_once_are_held_back_but_new_files_still_copy():
-    clock, main, copy = _pair(30)
+def test_many_changes_are_all_copied_and_raise_an_alert_even_spread_over_runs():
+    clock, main, copy = _pair(100)
     _sync(main, copy, clock)
     clock.advance(hours=1)
-    for i in range(12):
-        main.put(f"live-{i}", b"ransom")
-    main.put("brand-new")
-    held = _sync(main, copy, clock)
-    assert held["changes_refused"] == 12 and held["copied"] == 1 and _bodies(copy, "brand-new") == [b"x"]
-    assert _bodies(copy, "live-0") == [b"x"]
-    assert _sync(main, copy, clock, allow_changes=12)["copied"] == 12
-    # Accepted once, the same changes never block a later run.
-    clock.advance(minutes=15)
-    later = _sync(main, copy, clock)
-    assert later["changes_refused"] == 0 and later["changed"] == 0
-    assert _bodies(copy, "live-0") == [b"x", b"ransom"]
+    alerts = []
+    for run in range(6):                                    # 17 a run: no single run looks large
+        for i in range(run * 17, min(run * 17 + 17, 100)):
+            main.put(f"live-{i}", b"ransom")
+        main.put(f"brand-new-{run}")
+        result = _sync(main, copy, clock)
+        assert result["failed"] == 0 and result["copied"] == min(17, 100 - run * 17) + 1
+        alerts.append(result["changes_alert"])
+        clock.advance(minutes=15)
+    assert alerts[0] == 0 and alerts[-1] == 100
+    assert _bodies(copy, "live-0") == [b"x", b"ransom"]     # nothing held back, nothing lost
+    clock.advance(hours=24)
+    assert _sync(main, copy, clock)["changes_alert"] == 0
 
 
 def test_a_deleted_file_stays_seven_days_then_leaves_the_copy():
@@ -250,7 +253,62 @@ def test_an_empty_or_wrong_main_bucket_never_starts_deleting():
         main.put(f"someone-else-{i}")
     with pytest.raises(SystemExit, match="refusing"):
         _reconcile(main, copy, clock)
-    assert not _manifests(copy)
+    # Refusing runs delete nothing and start no file's window.
+    assert all(json.loads(copy.objects[k][0]) == {} for k in _manifests(copy))
+    assert all(_bodies(copy, f"live-{i}") == [b"x"] for i in range(3))
+
+
+def test_a_refusing_reconcile_still_tracks_known_files_and_deletes_nothing():
+    clock, main, copy = _pair(30)
+    _sync(main, copy, clock)
+    clock.advance(days=30)
+    del main.objects["live-29"]
+    _reconcile(main, copy, clock)                           # day 30: live-29 tracked
+    clock.advance(days=1)
+    for i in range(15):
+        del main.objects[f"live-{i}"]                       # a mass deletion: reconcile refuses from here
+    body = None
+    for day in range(2, 9):
+        if day == 3:
+            main.put("live-29")                             # restored with the same bytes
+        if day == 5:
+            body = main.objects.pop("live-29")              # and gone again
+        with pytest.raises(SystemExit, match="refusing"):
+            _reconcile(main, copy, clock)
+        clock.advance(days=1)
+    assert body is not None and _bodies(copy, "live-0") == [b"x"]
+    _reconcile(main, copy, clock, allow_missing=16)         # day 9: accepted
+    assert _bodies(copy, "live-29") == [b"x"]               # its window restarted when it came back
+
+
+def test_a_run_whose_clock_disagrees_with_the_bucket_deletes_nothing():
+    clock = Clock()
+    main, copy = FakeS3(clock), FakeS3(clock, lock_days=7, skew=timedelta(days=-6))
+    main.put("live-0")
+    _sync(main, copy, clock)
+    del main.objects["live-0"]
+    with pytest.raises(SystemExit, match="clock"):
+        _reconcile(main, copy, clock)
+    assert _bodies(copy, "live-0") == [b"x"] and not _manifests(copy)
+
+
+def test_many_files_missing_over_a_day_raise_an_alert():
+    clock, main, copy = _pair(100)
+    _sync(main, copy, clock)
+    results = []
+    for run in range(6):
+        for i in range(run * 9, run * 9 + 9):
+            del main.objects[f"live-{i}"]
+        results.append(_reconcile(main, copy, clock))
+        clock.advance(minutes=15)
+    assert results[0]["missing_alert"] == 0 and results[-1]["missing_alert"] == 54
+
+
+def test_a_key_too_long_for_a_version_name_is_counted_not_failed():
+    clock, main, copy = _pair(1)
+    main.put("k" * 1000)
+    result = _sync(main, copy, clock)
+    assert result["too_long"] == 1 and result["failed"] == 0 and result["copied"] == 1
 
 
 def test_a_large_real_deletion_proceeds_only_when_named_and_only_once():
@@ -281,8 +339,8 @@ def test_a_corrupt_latest_manifest_falls_back_to_the_one_before_and_is_reported(
     del main.objects["live-3"]
     _reconcile(main, copy, clock)                           # a good manifest records live-3
     clock.advance(hours=1)
-    copy.put(f"{osc.MANIFESTS}{osc._stamp(clock())}.json", b'{"live-3": "not a time"}')
-    copy.put(f"{osc.MANIFESTS}20300101T000000Z.json", b"{}")          # future-dated: ignored
+    copy.put(f"{osc.MANIFESTS}{osc._stamp(clock())}-000.json", b'{"live-3": "not a time"}')
+    copy.put(f"{osc.MANIFESTS}20300101T000000Z-000.json", b"{}")          # future-dated: ignored
     clock.advance(days=7)
     result = _reconcile(main, copy, clock)
     assert result["bad_manifests_skipped"] == 1 and _bodies(copy, "live-3") == []

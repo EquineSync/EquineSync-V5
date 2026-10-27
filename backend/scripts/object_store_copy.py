@@ -12,7 +12,8 @@ only ever gains new objects; nothing in it is overwritten:
                              by when it was copied and the ETag of the body
                              it holds. The newest is the file's current copy.
     _reliability/manifest/   when each copied file was first seen missing
-                             from main, one new object per reconcile run.
+                             from main, one new object per reconcile run
+                             (<time>-<sequence>.json).
 
 Two jobs, both every 15 minutes or less:
 
@@ -26,18 +27,25 @@ Two jobs, both every 15 minutes or less:
                it as often as sync keeps "missing since" accurate to the run.
 
 Every delete is of an object written more than 7 days earlier, so the lock
-never blocks one, and the manifest is written before any delete. To restore
-a file as it was at time T, take the newest v/<key>/ version stamped at or
-before T.
+never blocks one, and the manifest is written before any delete. Reconcile
+deletes nothing when its clock and the copy bucket's differ by more than 5
+minutes. To restore a file as it was at time T, take the newest v/<key>/
+version stamped at or before T (accurate to one sync run), and check the
+manifests for whether the file had already gone by then.
 
-Both jobs refuse implausibly large changes, so a wrong setting or a mass
-overwrite cannot empty or replace the copy: reconcile refuses many files
-newly missing (or a main bucket that shares no file with the copy); sync
-holds back many changed files but still copies new ones, and exits 1.
-`--allow-missing N` / `--allow-changes N` accept a known large change. Both
-default to a dry run that only counts; `--apply` acts. Output is counts
-only: no object key, content or credential. Nothing schedules this script;
-scheduling it is part of applying P3.
+Guards, so a wrong setting or a mass overwrite or deletion cannot empty or
+replace the copy unnoticed:
+  - reconcile deletes nothing when many files are newly missing in one run,
+    or when the main bucket shares no file with the copy. It still records
+    what it sees for files it already tracks, and adds the new ones only
+    once `--allow-missing N` accepts them.
+  - both jobs exit 1 (an alert) when the last 24 hours hold an implausible
+    number of changed or newly missing files, even if no single run did.
+    Sync never holds a change back: every version is kept anyway.
+Both default to a dry run that only counts; `--apply` acts. Runs of one job
+must not overlap. Output is counts only: no object key, content or
+credential. Nothing schedules this script; scheduling it is part of
+applying P3.
 
     python backend/scripts/object_store_copy.py sync --store files [--apply]
     python backend/scripts/object_store_copy.py reconcile --store ai [--apply]
@@ -55,6 +63,7 @@ import json
 import os
 import sys
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from typing import Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 RECOVERY_DAYS = 7
@@ -62,6 +71,9 @@ VERSIONS = "v/"
 MANIFESTS = "_reliability/manifest/"
 STAMP = "%Y%m%dT%H%M%SZ"
 _STAMP_LEN = 16
+_MAX_KEY_BYTES = 1024 - len(VERSIONS) - 1 - _STAMP_LEN - 1 - 40     # room for "/<stamp>-<etag>"
+ALERT_WINDOW = timedelta(hours=24)
+MAX_SKEW = timedelta(minutes=5)
 # Refuse when more than this share of the copy changes at once (and more than
 # the floor), unless the operator names the expected count.
 MAX_FRACTION = 0.2
@@ -126,12 +138,15 @@ def sync(main, main_bucket: str, copy, copy_bucket: str, *, apply: bool,
     """Copy each new or changed main file as a new version; never delete."""
     now = now or datetime.now(timezone.utc)
     versions = _versions(copy, copy_bucket)
-    stats = {"main_objects": 0, "already_copied": 0, "new": 0, "changed": 0, "changes_refused": 0,
-             "copied": 0, "failed": 0}
+    stats = {"main_objects": 0, "already_copied": 0, "new": 0, "changed": 0, "changed_last_24h": 0,
+             "changes_alert": 0, "too_long": 0, "copied": 0, "failed": 0}
     new: List[Dict] = []
     changed: List[Dict] = []
     for obj in list_objects(main, main_bucket):
         stats["main_objects"] += 1
+        if len(obj["Key"].encode()) > _MAX_KEY_BYTES:
+            stats["too_long"] += 1                       # no room for a version name; counted, never copied
+            continue
         held = versions.get(obj["Key"])
         if not held:
             new.append(obj)
@@ -140,11 +155,13 @@ def sync(main, main_bucket: str, copy, copy_bucket: str, *, apply: bool,
         else:
             changed.append(obj)
     stats["new"], stats["changed"] = len(new), len(changed)
-    # A refusal holds back the changes, never the new files: those are still
-    # copied every run (B28's 15 minutes).
-    if _too_many(len(changed), len(versions), allow_changes):
-        stats["changes_refused"] = len(changed)
-        changed = []
+    # Changes are never held back (every version is kept), but many of them
+    # in a day, even spread over many runs, raise an alert.
+    recent = {k for k, held in versions.items()
+              if len(held) > 1 and now - held[-1]["written"] <= ALERT_WINDOW} | {o["Key"] for o in changed}
+    stats["changed_last_24h"] = len(recent)
+    if _too_many(len(recent), len(versions), allow_changes):
+        stats["changes_alert"] = len(recent)
     if not apply:
         return stats
     stamp = _stamp(now)
@@ -167,11 +184,12 @@ def _latest_manifest(copy, copy_bucket: str, now: datetime) -> Tuple[Dict[str, s
     """The newest readable manifest, and how many newer ones were skipped.
     A malformed or future-dated key never counts as the newest, and an
     unreadable manifest (locked for 7 days) falls back to the one before, so
-    one bad object never wedges every run. Falling back only moves times
-    later, never earlier."""
+    one bad object never wedges every run. The run is reported (exit 1): the
+    older manifest can hold an earlier time for a file that came back and
+    went again in between."""
     stamped = sorted((t, o["Key"]) for o in list_objects(copy, copy_bucket, MANIFESTS)
-                     for t in [_parse_stamp(o["Key"][len(MANIFESTS):-len(".json")])]
-                     if o["Key"].endswith(".json") and t and t <= now + timedelta(minutes=5))
+                     for t in [_parse_stamp(o["Key"][len(MANIFESTS):len(MANIFESTS) + _STAMP_LEN])]
+                     if o["Key"].endswith(".json") and t and t <= now + MAX_SKEW)
     skipped = 0
     for _, key in reversed(stamped):
         try:
@@ -185,11 +203,35 @@ def _latest_manifest(copy, copy_bucket: str, now: datetime) -> Tuple[Dict[str, s
     return {}, skipped
 
 
+def _server_time(client, bucket: str) -> Optional[datetime]:
+    """The copy bucket's clock, from a listing's Date header (no write)."""
+    page = client.list_objects_v2(Bucket=bucket, Prefix=MANIFESTS, MaxKeys=1)
+    date = ((page.get("ResponseMetadata") or {}).get("HTTPHeaders") or {}).get("date")
+    try:
+        return parsedate_to_datetime(date) if date else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _write_manifest(copy, copy_bucket: str, now: datetime, manifest: Dict[str, str]) -> None:
+    # A new manifest key every run: the lock forbids overwriting the previous
+    # one, even from a run a moment ago, so a sequence number follows the time.
+    # It is written before any delete, so a failed write deletes nothing.
+    stamp = f"{MANIFESTS}{_stamp(now)}-"
+    seq = sum(1 for _ in list_objects(copy, copy_bucket, stamp))
+    copy.put_object(Bucket=copy_bucket, Key=f"{stamp}{seq:03d}.json", ContentType="application/json",
+                    Body=json.dumps(manifest, sort_keys=True).encode())
+
+
 def reconcile(main, main_bucket: str, copy, copy_bucket: str, *, apply: bool,
               now: Optional[datetime] = None, days: int = RECOVERY_DAYS, allow_missing: int = 0) -> Dict[str, int]:
     """Delete what the window no longer covers; see the module docstring."""
     now = now or datetime.now(timezone.utc)
     window = timedelta(days=days)
+    server = _server_time(copy, copy_bucket)
+    if server is None or abs(server - now) > MAX_SKEW:
+        raise SystemExit("refusing: this run's clock and the copy bucket's clock disagree by more than "
+                         f"{int(MAX_SKEW.total_seconds() // 60)} minutes (or the bucket sent no time).")
     in_main = {o["Key"] for o in list_objects(main, main_bucket)}
     versions = _versions(copy, copy_bucket)
     in_copy = set(versions)
@@ -205,12 +247,16 @@ def reconcile(main, main_bucket: str, copy, copy_bucket: str, *, apply: bool,
     newly = gone - set(missing_since)
     wrong_bucket = bool(in_copy) and not (in_copy & in_main) and allow_missing < len(newly)
     if wrong_bucket or _too_many(len(newly), len(in_copy), allow_missing):
+        if apply:
+            # Keep watching the files already tracked (one that comes back is
+            # forgotten), add none of the new ones, delete nothing.
+            _write_manifest(copy, copy_bucket, now, {k: v for k, v in missing_since.items() if k in gone})
         raise SystemExit(f"refusing: {len(newly)} of {len(in_copy)} copied files newly missing from the main bucket. "
                          "Check the main bucket settings, or pass --allow-missing with the expected count.")
     stats = {"copied_files": len(in_copy), "missing_from_main": len(gone), "newly_missing": len(newly),
              "returned": len([k for k in missing_since if k in in_main]), "files_due": 0,
              "replaced_versions_due": 0, "old_manifests_due": 0, "bad_manifests_skipped": skipped,
-             "deleted": 0, "failed": 0}
+             "missing_last_24h": 0, "missing_alert": 0, "deleted": 0, "failed": 0}
     manifest: Dict[str, str] = {}
     due: List[str] = []
     for key in sorted(gone):
@@ -219,6 +265,10 @@ def reconcile(main, main_bucket: str, copy, copy_bucket: str, *, apply: bool,
         if now - datetime.fromisoformat(since) > window:
             stats["files_due"] += 1
             due.extend(v["Key"] for v in versions[key])
+    recent = [k for k, since in manifest.items() if now - datetime.fromisoformat(since) <= ALERT_WINDOW]
+    stats["missing_last_24h"] = len(recent)
+    if _too_many(len(recent), len(in_copy), allow_missing):
+        stats["missing_alert"] = len(recent)
     for key, held in versions.items():
         if key in gone and now - datetime.fromisoformat(manifest[key]) > window:
             continue                   # already due in full
@@ -234,10 +284,7 @@ def reconcile(main, main_bucket: str, copy, copy_bucket: str, *, apply: bool,
     stats["old_manifests_due"] = len(manifests_due)
     if not apply:
         return stats
-    # A new manifest key every run: the lock forbids overwriting the previous
-    # one. It is written before any delete, so a failed write deletes nothing.
-    copy.put_object(Bucket=copy_bucket, Key=f"{MANIFESTS}{_stamp(now)}.json", ContentType="application/json",
-                    Body=json.dumps(manifest, sort_keys=True).encode())
+    _write_manifest(copy, copy_bucket, now, manifest)
     for key in due + manifests_due:
         try:
             copy.delete_object(Bucket=copy_bucket, Key=key)
@@ -281,7 +328,8 @@ def main(argv=None, env: Optional[Mapping[str, str]] = None,
     parser.add_argument("--apply", action="store_true", help="act; without it the run only counts")
     parser.add_argument("--allow-missing", type=int, default=0,
                         help="reconcile: accept this many files newly missing from main")
-    parser.add_argument("--allow-changes", type=int, default=0, help="sync: accept this many changed files")
+    parser.add_argument("--allow-changes", type=int, default=0,
+                        help="sync: no alert for up to this many files changed in the last 24 hours")
     args = parser.parse_args(argv)
     main_cfg, copy_cfg = _config(args.store, os.environ if env is None else env)
     clients = (make_client(main_cfg), main_cfg["bucket"], make_client(copy_cfg), copy_cfg["bucket"])
@@ -290,10 +338,11 @@ def main(argv=None, env: Optional[Mapping[str, str]] = None,
     else:
         stats = reconcile(*clients, apply=args.apply, allow_missing=args.allow_missing)
     print(json.dumps({"action": args.action, "store": args.store, "applied": args.apply, **stats}, sort_keys=True))
-    if stats.get("changes_refused"):
-        print(f"refusing: {stats['changes_refused']} copied files changed in the main bucket; new files were "
-              "still copied. If the changes are expected, pass --allow-changes with the count.", file=sys.stderr)
-    return 1 if stats.get("failed") or stats.get("changes_refused") or stats.get("bad_manifests_skipped") else 0
+    alerts = [name for name in ("failed", "changes_alert", "missing_alert", "bad_manifests_skipped", "too_long")
+              if stats.get(name)]
+    if alerts:
+        print(f"attention: {', '.join(alerts)} (see counts)", file=sys.stderr)
+    return 1 if alerts else 0
 
 
 if __name__ == "__main__":
