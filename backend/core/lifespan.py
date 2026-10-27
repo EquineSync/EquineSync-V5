@@ -555,8 +555,17 @@ def register_lifecycle(app, *, send_nudges):
                 except Exception:
                     logger.exception("Missed-care sweep failed")
                     runtime_state.mark_job_failure("task_materializer")
-                # FF-04-R013: adulthood transition cases open, notify and complete
-                # (no-op unless IDENTITY_FEATURES names adulthood_transition).
+                await asyncio.sleep(15 * 60)
+
+        if os.environ.get("DISABLE_TASK_MATERIALIZER", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_materialize_loop())
+
+        # FF-04-R013: adulthood transition cases open, notify and complete. Its
+        # own job, so turning the task materializer off does not stop it; each
+        # pass is a no-op unless IDENTITY_FEATURES names adulthood_transition.
+        async def _adulthood_loop():
+            await asyncio.sleep(5 * 60)
+            while True:
                 try:
                     from core.adulthood import sweep as adulthood_sweep
                     adult_counts = await adulthood_sweep(db)
@@ -564,11 +573,11 @@ def register_lifecycle(app, *, send_nudges):
                         logger.info("Adulthood transition sweep: %s", adult_counts)
                 except Exception:
                     logger.exception("Adulthood transition sweep failed")
-                    runtime_state.mark_job_failure("task_materializer")
-                await asyncio.sleep(15 * 60)
+                    runtime_state.mark_job_failure("adulthood_transition")
+                await asyncio.sleep(60 * 60)
 
-        if os.environ.get("DISABLE_TASK_MATERIALIZER", "").lower() not in ("1", "true", "yes"):
-            asyncio.create_task(_materialize_loop())
+        if os.environ.get("DISABLE_ADULTHOOD_TRANSITION", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_adulthood_loop())
 
         # ---------- Notification dispatcher ----------
         async def _notification_dispatcher_supervisor(mailer_handle):

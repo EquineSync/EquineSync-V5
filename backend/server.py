@@ -107,7 +107,7 @@ from routes.horse_transfers import build_router as build_horse_transfers_router
 from routes.horse_life_facts import build_router as build_horse_life_facts_router
 from routes.account_context import build_router as build_account_context_router
 from routes.student_guardians import build_router as build_student_guardians_router
-from routes.adulthood import build_router as build_adulthood_router
+from routes.adulthood import build_me_router as build_adulthood_me_router, build_router as build_adulthood_router
 from routes.minor_contact_restrictions import build_router as build_minor_contact_restrictions_router
 from routes.document_signatures import build_router as build_document_signatures_router
 from routes.paperwork_review import build_router as build_paperwork_review_router
@@ -526,6 +526,11 @@ api_router.include_router(build_adulthood_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
+# The adult rider ends a guardian's continued access whatever the barn's billing state.
+api_router.include_router(build_adulthood_me_router(
+    db=db,
+    get_current_user=get_current_user,
+))
 
 api_router.include_router(build_own_lessons_router(
     db=db, get_current_user=get_current_user,

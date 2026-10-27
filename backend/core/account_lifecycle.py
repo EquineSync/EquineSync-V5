@@ -520,7 +520,8 @@ async def anonymize_and_deactivate_user(
         },
     )
     await db.guardian_links.update_many(
-        {"guardian_user_id": uid, "status": GUARDIAN_LINK_ACTIVE},
+        # "continuing": a guardian kept on past a rider's adulthood (FF-04-R013).
+        {"guardian_user_id": uid, "status": {"$in": [GUARDIAN_LINK_ACTIVE, "continuing"]}},
         {"$set": {"status": "revoked", "revoked_at": now, "revoked_reason": "guardian_account_deleted"}},
     )
     await db.horse_provider_assignments.update_many(
