@@ -221,11 +221,11 @@ def test_a_same_bytes_restore_gone_again_before_reconcile_still_gets_its_window(
     assert _sync(main, copy, clock)["returned"] == 1        # a fresh version restarts the window
     clock.advance(minutes=5)
     del main.objects["live-6"]                              # gone again before reconcile ran
-    for _ in range(7 * 24 - 1):                             # hourly for 7 days
+    for _ in range(7 * 24):                                 # hourly, through 7 days after it went
         clock.advance(hours=1)
         assert _reconcile(main, copy, clock)["failed"] == 0
         assert _bodies(copy, "live-6"), clock()
-    clock.advance(hours=1)
+    clock.advance(hours=1, minutes=1)                       # 7 days after the first run that saw it gone
     _reconcile(main, copy, clock)
     assert _bodies(copy, "live-6") == []
 
