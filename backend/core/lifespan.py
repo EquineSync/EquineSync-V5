@@ -847,8 +847,11 @@ def register_lifecycle(app, *, send_nudges):
                 while True:
                     try:
                         result = await run_overdue_tick(db)
-                        if result["stats"].get("overdue_noticed"):
+                        if result["stats"].get("overdue_noticed") or result["stats"].get("retried"):
                             logger.info("Tack loan overdue tick: %s", result["stats"])
+                        if result["stats"].get("failed"):
+                            # A notice that could not be sent shows on /api/health/ready, not only in the loan.
+                            runtime_state.mark_job_failure("tack_loan_overdue")
                     except Exception:
                         logger.exception("Tack loan overdue loop iteration failed")
                         runtime_state.mark_job_failure("tack_loan_overdue")

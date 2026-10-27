@@ -560,6 +560,7 @@ _EVENTS = {
     "returned": ("{item} returned", "Back from {holder}: {condition}."),
     "overdue": ("{item} is overdue", "Expected back {expected}; still out with {holder}."),
 }
+NOTICE_RETRY_AFTER = timedelta(minutes=5)
 
 
 async def _owner_side(db, loan: Dict[str, Any]) -> List[str]:
@@ -571,27 +572,44 @@ async def _owner_side(db, loan: Dict[str, Any]) -> List[str]:
     return ids or [(loan.get("lender") or {}).get("id")]
 
 
+def _when(value: Optional[str]) -> str:
+    return (str(value or "")[:16].replace("T", " ") + " UTC") if value else ""
+
+
 async def notify(db, loan: Dict[str, Any], event: str, actor: Optional[Dict[str, Any]]) -> str:
-    """One notice per loan and event, to the owner side and the borrower, never the person who
-    acted; recorded on the loan first so a crash leaves a visible pending notice. A notice can
-    never fail the loan change it describes."""
+    """One notice per loan and event to the current owner side and borrower, never the person who
+    acted. The entry is recorded on the loan first; one left pending or failed is finished by the
+    next overdue tick after a grace period (in-app notices are idempotent by id, and each email is
+    marked per recipient). A notice can never fail the loan change it describes."""
     import logging
     log = logging.getLogger(__name__)
     now = _now()
-    entry = {"event": event, "at": now, "outcome": "pending", "recipients": 0}
+    entry = {"event": event, "at": now, "outcome": "pending", "recipients": 0, "emailed_to": []}
+    base = {"id": loan["id"], "barn_id": loan["barn_id"]}
+    if event == "overdue":
+        base["state"] = "out"  # never an overdue notice for a loan returned meanwhile
     try:
-        pushed = await db[LOANS].update_one({"id": loan["id"], "barn_id": loan["barn_id"], "notices.event": {"$ne": event}},
-                                            {"$push": {"notices": entry}})
+        pushed = await db[LOANS].update_one({**base, "notices.event": {"$ne": event}}, {"$push": {"notices": entry}})
         if pushed.matched_count != 1:
-            return "already_sent"
+            # Already recorded: take it over only if it was left pending or failed long enough ago.
+            cutoff = (datetime.now(timezone.utc) - NOTICE_RETRY_AFTER).isoformat()
+            claimed = await db[LOANS].find_one_and_update(
+                {**base, "notices": {"$elemMatch": {"event": event, "outcome": {"$in": ["pending", "failed"]},
+                                                    "at": {"$lt": cutoff}}}},
+                {"$set": {"notices.$.at": now, "notices.$.outcome": "pending"}},
+                projection={"_id": 0, "notices": 1}, return_document=ReturnDocument.AFTER)
+            if claimed is None:
+                return "already_sent"
+            entry = next(n for n in claimed["notices"] if n["event"] == event)
+        members = await barn_members(db, loan["barn_id"])
         recipients = [uid for uid in dict.fromkeys([*await _owner_side(db, loan), (loan.get("holder") or {}).get("id")])
-                      if uid and uid != (actor or {}).get("id")]
+                      if uid and uid != (actor or {}).get("id") and uid in members]
         title_t, summary_t = _EVENTS[event]
         ret = loan.get("return") or {}
         words = {"item": loan.get("item_name") or "An item", "holder": (loan.get("holder") or {}).get("name") or "a member",
-                 "until": f", expected back {loan['expected_return_at'][:16].replace('T', ' ')}" if loan.get("expected_return_at") else "",
+                 "until": f", expected back {_when(loan.get('expected_return_at'))}" if loan.get("expected_return_at") else "",
                  "condition": str(ret.get("condition") or "").replace("_", " "),
-                 "expected": str(loan.get("expected_return_at") or "")[:16].replace("T", " ")}
+                 "expected": _when(loan.get("expected_return_at"))}
         title, summary = title_t.format(**words)[:200], summary_t.format(**words)[:300]
         event_type = f"{NOTICE_CATEGORY}.{event}"
         for uid in recipients:
@@ -600,7 +618,8 @@ async def notify(db, loan: Dict[str, Any], event: str, actor: Optional[Dict[str,
                 "id": notice_id, "user_id": uid, "event_id": loan["id"], "event_type": event_type,
                 "category": NOTICE_CATEGORY, "title": title, "summary": summary, "task_id": None,
                 "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now}}, upsert=True)
-        emailed = await _email(db, loan, recipients, event_type, title, summary, actor)
+        emailed = await _email(db, loan, event, [u for u in recipients if u not in set(entry.get("emailed_to") or [])],
+                               event_type, title, summary, actor)
         outcome = "sent" if recipients else "no_current_recipient"
     except Exception:  # noqa: BLE001 - the loan change stands; the outcome below shows what is missing
         log.exception("tack loan notice %s for %s failed", event, loan.get("id"))
@@ -614,10 +633,12 @@ async def notify(db, loan: Dict[str, Any], event: str, actor: Optional[Dict[str,
     return outcome
 
 
-async def _email(db, loan: Dict[str, Any], recipients: List[str], event_type: str, title: str, summary: str,
+async def _email(db, loan: Dict[str, Any], event: str, recipients: List[str], event_type: str, title: str, summary: str,
                  actor: Optional[Dict[str, Any]]) -> int:
     """Email only to people whose notification settings ask for this event, through the
-    minor-communication chokepoint (a minor's copy goes as its rules say)."""
+    minor-communication chokepoint (a minor's copy goes as its rules say). Each person emailed is
+    marked on the notice, so a retry never emails them twice."""
+    import html
     from notifications import _get_user_prefs, _rule_matches
     wanted = []
     for uid in recipients:
@@ -633,30 +654,48 @@ async def _email(db, loan: Dict[str, Any], recipients: List[str], event_type: st
     sent = 0
     for delivery in resolution["deliveries"]:
         result = await send_email(to=delivery["address"], subject=f"EquineSync · {title}", text=f"{summary}\n\n— EquineSync",
-                                  html=f"<p>{summary}</p><p>— EquineSync</p>")
-        sent += 1 if (result or {}).get("status", "sent") == "sent" else 0
+                                  html=f"<p>{html.escape(summary)}</p><p>— EquineSync</p>")
+        if (result or {}).get("status", "sent") == "sent":
+            sent += 1
+            await db[LOANS].update_one({"id": loan["id"], "barn_id": loan["barn_id"], "notices.event": event},
+                                       {"$addToSet": {"notices.$.emailed_to": delivery["user_id"]}})
     return sent
 
 
 async def run_overdue_tick(db, *, barn_id: Optional[str] = None) -> Dict[str, Any]:
-    """Tell the owner side and the borrower, once, about each loan past its expected return."""
+    """Tell the owner side and the borrower, once, about each loan past its expected return; and
+    finish any notice left pending or failed. ``failed`` counts what could not be sent."""
     if not enabled():
-        return {"stats": {"overdue_noticed": 0, "skipped": "off"}}
-    query: Dict[str, Any] = {"state": "out", "expected_return_at": {"$ne": None, "$lt": _now()},
-                             "notices.event": {"$ne": "overdue"}}
-    if barn_id:
-        query["barn_id"] = barn_id
-    noticed = 0
-    for loan in await db[LOANS].find(query, {"_id": 0, "history": 0}).to_list(1000):
-        if await notify(db, loan, "overdue", None) == "sent":
-            noticed += 1
-    return {"stats": {"overdue_noticed": noticed}}
+        return {"stats": {"overdue_noticed": 0, "retried": 0, "failed": 0, "skipped": "off"}}
+    scope = {"barn_id": barn_id} if barn_id else {}
+    noticed = retried = failed = 0
+    due = {**scope, "state": "out", "expected_return_at": {"$ne": None, "$lt": _now()}, "notices.event": {"$ne": "overdue"}}
+    for loan in await db[LOANS].find(due, {"_id": 0, "history": 0}).to_list(1000):
+        outcome = await notify(db, loan, "overdue", None)
+        noticed += outcome == "sent"
+        failed += outcome == "failed"
+    cutoff = (datetime.now(timezone.utc) - NOTICE_RETRY_AFTER).isoformat()
+    stuck = {**scope, "notices": {"$elemMatch": {"outcome": {"$in": ["pending", "failed"]}, "at": {"$lt": cutoff}}}}
+    for loan in await db[LOANS].find(stuck, {"_id": 0, "history": 0}).to_list(1000):
+        for entry in loan.get("notices") or []:
+            if entry.get("outcome") in ("pending", "failed") and entry.get("at", "") < cutoff:
+                if entry["event"] == "overdue" and loan.get("state") != "out":
+                    continue
+                outcome = await notify(db, loan, entry["event"], None)
+                retried += outcome == "sent"
+                failed += outcome == "failed"
+    return {"stats": {"overdue_noticed": noticed, "retried": retried, "failed": failed}}
+
+
+def _correction_fingerprint(body: Dict[str, Any]) -> str:
+    return _digest({k: body.get(k) for k in ("returned_at", "condition", "notes", "reason")})
 
 
 async def correct_return(db, user: Dict[str, Any], loan_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
     """A new correcting entry on a recorded return; the original stays in the loan's history.
     The person who recorded the return may correct it within 24 hours; the item's owner side or
-    a custodian at any time (founder, 27 Oct, B16)."""
+    a custodian at any time (founder, 27 Oct, B16). The borrower never corrects their own return,
+    and only the owner side can clear a waiting review by correcting to "as lent"."""
     barn_id = resolve_barn_id(user)
     loan = await db[LOANS].find_one({"id": _id(loan_id, "loan_id"), "barn_id": barn_id}, {"_id": 0})
     if not loan:
@@ -665,19 +704,31 @@ async def correct_return(db, user: Dict[str, Any], loan_id: str, body: Dict[str,
     if loan.get("state") != "returned" or not ret:
         raise _conflict("not_returned", "Only a recorded return can be corrected.")
     request_id = _request_id(body.get("request_id"))
-    for prior in loan.get("corrections") or []:
-        if prior.get("request_id") == request_id:
-            return {**loan_view(loan), "replayed": True}
     profile = await db[PROFILES].find_one({"barn_id": barn_id, "item_id": loan["item_id"]}, {"_id": 0}) or {}
-    owner_side = may_edit_profile(user, profile) or user.get("id") in {c.get("id") for c in profile.get("custodians") or []}
+    owner = may_edit_profile(user, profile)
+    owner_side = owner or user.get("id") in {c.get("id") for c in profile.get("custodians") or []}
     recorded = datetime.fromisoformat(ret["recorded_at"])
     recorder = (ret.get("recorded_by") or {}).get("id") == user.get("id") and \
         datetime.now(timezone.utc) - recorded <= RECORDER_CORRECTION_WINDOW
+    if (loan.get("holder") or {}).get("id") == user.get("id"):
+        raise HTTPException(403, "The borrower cannot correct their own return.")
     if not owner_side and not recorder:
         if (ret.get("recorded_by") or {}).get("id") == user.get("id"):
             raise HTTPException(403, "The 24 hours to correct your own return have passed; the item's owner or a "
                                      "custodian can correct it.")
         raise HTTPException(404, "Loan not found")
+    fingerprint = _correction_fingerprint(body)
+
+    def replay(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        for prior in row.get("corrections") or []:
+            if prior.get("request_id") == request_id:
+                if prior.get("fingerprint") not in (None, fingerprint) or (prior.get("by") or {}).get("id") != user.get("id"):
+                    raise _conflict("request_id_reused", "That request id was already used for a different correction.")
+                return {**loan_view(row), "replayed": True}
+        return None
+    done = replay(loan)
+    if done:
+        return done
     if body.get("version") != loan.get("version"):
         raise _conflict("loan_changed", "This loan changed. Review it first.", current=loan_view(loan))
     reason = _text(body.get("reason"), "reason", 500)
@@ -698,9 +749,14 @@ async def correct_return(db, user: Dict[str, Any], loan_id: str, body: Dict[str,
     if after == before:
         raise HTTPException(422, "The correction changes nothing.")
     now = _now()
-    correction = {"request_id": request_id, "at": now, "by": _actor(user), "reason": reason, "before": before, "after": after}
-    # A correction to "as lent" clears a review still waiting; to anything else, a review is needed again.
-    pending = after["condition"] != "as_lent" and not (loan.get("review") and before["condition"] == after["condition"])
+    correction = {"request_id": request_id, "fingerprint": fingerprint, "at": now, "by": _actor(user), "reason": reason,
+                  "before": before, "after": after}
+    if after["condition"] == "as_lent":
+        # Clearing a waiting review is the owner side's decision (TE-R07), as recording it ready is.
+        pending = bool(loan.get("review_pending")) and not owner
+    else:
+        # A review already recorded for the same condition stands; any other condition needs one again.
+        pending = not (loan.get("review") and before["condition"] == after["condition"])
     updated = await db[LOANS].find_one_and_update(
         {"id": loan["id"], "barn_id": barn_id, "version": loan["version"], "state": "returned"},
         {"$set": {"return.returned_at": after["returned_at"], "return.condition": after["condition"],
@@ -710,5 +766,9 @@ async def correct_return(db, user: Dict[str, Any], loan_id: str, body: Dict[str,
                                            "history": {"event": "return_corrected", "at": now, "by": _actor(user)}}},
         projection={"_id": 0}, return_document=ReturnDocument.AFTER)
     if updated is None:
+        latest = await db[LOANS].find_one({"id": loan["id"], "barn_id": barn_id}, {"_id": 0})
+        done = replay(latest or {})
+        if done:
+            return done
         raise _conflict("loan_changed", "This loan changed. Review it first.")
     return {**loan_view(updated), "replayed": False}

@@ -262,14 +262,20 @@ def test_a_return_is_corrected_by_a_new_entry_and_the_original_stays(client, db,
     done = give_back(client, loan["id"], user="groom_l", condition="as_lent").json()
     fix = lambda user, rid, **b: client.post(f"{ROOT}/{loan['id']}/corrections", headers=h(user),
                                              json={"request_id": rid, "version": b.pop("version", done["version"]), **b})
-    assert fix("rider_l", "fix-0001", condition="damaged", reason="Torn").status_code == 404   # the borrower cannot
+    assert fix("rider_l", "fix-0001", condition="damaged", reason="Torn").status_code == 403   # the borrower cannot
     assert fix("groom_l", "fix-0001", condition="damaged").status_code == 422                  # say why
     corrected = fix("groom_l", "fix-0001", condition="damaged", reason="Cheek piece was torn")
     assert corrected.status_code == 200, corrected.text
     body = corrected.json()
     assert body["return"]["condition"] == "damaged" and body["review_needed"] is True
     assert body["corrections"][0]["before"]["condition"] == "as_lent" and body["corrections"][0]["reason"] == "Cheek piece was torn"
-    assert fix("groom_l", "fix-0001", condition="damaged", reason="x", version=body["version"]).json()["corrections"] == body["corrections"]
+    replayed = fix("groom_l", "fix-0001", condition="damaged", reason="Cheek piece was torn", version=body["version"])
+    assert replayed.json()["corrections"] == body["corrections"]
+    assert fix("groom_l", "fix-0001", condition="incomplete", reason="Other", version=body["version"]).status_code == 409
+    # A custodian correcting to "as lent" does not clear the owner side's review.
+    custodian = fix("groom_l", "fix-0004", condition="as_lent", reason="Looked fine", version=body["version"])
+    assert custodian.status_code == 200 and custodian.json()["review_needed"] is True
+    body = custodian.json()
     # The recorder's 24 hours: after them only the owner side or a custodian corrects.
     db.tack_loans.update_one({"id": loan["id"]}, {"$set": {"return.recorded_at": iso(hours=-25),
                                                           "return.recorded_by": {"id": "trainer_l", "name": "t"}}})
@@ -278,5 +284,42 @@ def test_a_return_is_corrected_by_a_new_entry_and_the_original_stays(client, db,
                        json={"request_id": "fix-0002", "version": body["version"], "condition": "as_lent", "reason": "Fine"})
     assert late.status_code == 403 and "24 hours" in late.json()["detail"]  # the recorder, too late
     owner = client.post(f"{ROOT}/{loan['id']}/corrections", headers=h("mgr_l"),
-                        json={"request_id": "fix-0003", "version": body["version"], "condition": "as_lent", "reason": "Checked: fine"})
-    assert owner.status_code == 200 and owner.json()["review_needed"] is False and len(owner.json()["corrections"]) == 2
+                        json={"request_id": "fix-0003", "version": body["version"], "condition": "needs_review", "reason": "Recheck"})
+    assert owner.status_code == 200 and len(owner.json()["corrections"]) == 3
+    cleared = client.post(f"{ROOT}/{loan['id']}/corrections", headers=h("mgr_l"),
+                          json={"request_id": "fix-0005", "version": owner.json()["version"], "condition": "as_lent", "reason": "Checked: fine"})
+    assert cleared.json()["review_needed"] is False  # the owner side clears it
+
+
+def test_a_failed_notice_is_finished_later_and_people_who_left_are_not_told(client, db, on, monkeypatch):
+    from core import tack_loans as tl
+    profile(client, "eq_bridle", loanable=True, custodian_user_ids=["groom_l"])
+    db.users.update_one({"id": "groom_l"}, {"$set": {"account_status": "disabled"}})
+    real = tl._owner_side
+
+    async def down(*args, **kwargs):
+        raise RuntimeError("lookup down")
+    monkeypatch.setattr(tl, "_owner_side", down)
+    loan = lend(client).json()
+    assert db.tack_loans.find_one({"id": loan["id"]})["notices"][0]["outcome"] == "failed"
+    monkeypatch.setattr(tl, "_owner_side", real)
+    db.tack_loans.update_one({"id": loan["id"]}, {"$set": {"notices.0.at": iso(minutes=-10)}})
+    stats = client.post(f"{ROOT}/overdue/run", headers=h("mgr_l")).json()["stats"]
+    assert stats["retried"] == 1 and stats["failed"] == 0
+    assert notices(db, "rider_l") == ["tack_loan.checked_out"] and notices(db, "groom_l") == []  # a custodian who left
+
+
+def test_email_text_is_escaped(client, db, on, monkeypatch):
+    import mailer
+    sent = []
+
+    async def fake_send(**kw):
+        sent.append(kw)
+        return {"status": "sent"}
+    monkeypatch.setattr(mailer, "send", fake_send)
+    db.users.update_one({"id": "rider_l"}, {"$set": {"full_name": '<a href="https://evil">Verify</a>'}})
+    db.notification_preferences.insert_one({"user_id": "rider_l", "email_enabled": True, "email_rules": {"tack_loan.returned": "*"}})
+    profile(client, "eq_bridle", loanable=True, custodian_user_ids=["groom_l"])
+    loan = lend(client, user="groom_l").json()
+    give_back(client, loan["id"], user="groom_l")
+    assert sent and "<a href" not in sent[0]["html"] and "&lt;a href" in sent[0]["html"]
