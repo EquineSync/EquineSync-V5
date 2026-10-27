@@ -823,3 +823,98 @@ def test_a_complaint_names_a_visit_or_an_invoice_not_both(client, isolated_app_d
     db = seed(isolated_app_database)
     visit_seed(db)
     assert complaint(client, invoice_id="pinv_dc1").status_code == 422
+
+
+# Review of 61729747, 27 Oct 2026.
+
+def test_one_complaint_per_invoice_so_credits_stay_within_its_total(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    first = open_case(client, kind="service_complaint", lines=[])
+    assert first.status_code == 201
+    again = open_case(client, kind="service_complaint", lines=[], summary="A second grievance")
+    assert again.status_code == 409 and "already on record" in again.json()["detail"]
+    step(client, OWNER, first.json()["id"], "withdraw")
+    assert open_case(client, kind="service_complaint", lines=[], summary="Filed again").status_code == 201
+
+
+def test_the_one_complaint_rule_is_held_by_the_index(isolated_app_database):
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from pymongo.errors import DuplicateKeyError
+    from core import dispute_cases as dc
+    db = isolated_app_database
+
+    async def go():
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            await dc.ensure_indexes(motor[db.name])
+        finally:
+            motor.close()
+    asyncio.run(go())
+    db.dispute_cases.insert_one({"id": "dsp_a", "complaint_invoice_id": "pinv_x", "claimed_visit_ids": ["pvis_x"]})
+    with pytest.raises(DuplicateKeyError):
+        db.dispute_cases.insert_one({"id": "dsp_b", "complaint_invoice_id": "pinv_x"})
+    with pytest.raises(DuplicateKeyError):   # a concurrent fulfil on another case loses here
+        db.dispute_cases.insert_one({"id": "dsp_c", "claimed_visit_ids": ["pvis_x"]})
+    db.dispute_cases.insert_one({"id": "dsp_d", "complaint_invoice_id": None})
+    db.dispute_cases.insert_one({"id": "dsp_e", "complaint_invoice_id": None})   # withdrawn ones do not collide
+
+
+def _credit_case(client, db):
+    cid = open_case(client, kind="service_complaint", lines=[]).json()["id"]
+    step(client, VET, cid, "acknowledge")
+    money = {"kind": "financial_correction", "detail": "Credit the call-out", "method": "credit", "amount": 20}
+    rid = remedy(client, cid, **money).json()["remedies"][0]["id"]
+    assert decide_r(client, cid, rid).status_code == 200
+    return cid, rid
+
+
+def test_a_credit_is_not_given_or_confirmed_on_a_voided_invoice(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    cid, rid = _credit_case(client, db)
+    fulfil = f"/api/disputes/{cid}/remedies/{rid}/fulfil"
+    db.provider_invoices.update_one({"id": "pinv_dc1"}, {"$set": {"status": "void"}})
+    assert client.post(fulfil, headers=h(VET), json={"note": "Credited"}).status_code == 409
+    db.provider_invoices.update_one({"id": "pinv_dc1"}, {"$set": {"status": "open"}})
+    assert client.post(fulfil, headers=h(VET), json={"note": "Credited"}).status_code == 200
+    db.provider_invoices.update_one({"id": "pinv_dc1"}, {"$set": {"status": "void"}})
+    confirm = client.post(f"/api/disputes/{cid}/remedies/{rid}/confirm", headers=h(OWNER), json={"confirmed": True})
+    assert confirm.status_code == 409
+    assert db.dispute_cases.find_one({"id": cid})["remedies"][0]["state"] == "awaiting_confirmation"
+
+
+def test_an_asserted_visit_link_does_not_use_up_the_visit(client, isolated_app_database, enabled):
+    from datetime import datetime, timezone
+    db = seed(isolated_app_database)
+    visit_seed(db)
+    cases = []
+    for summary in ("One", "Two"):
+        cid = complaint(client, summary=summary).json()["id"]
+        step(client, VET, cid, "acknowledge")
+        rid = remedy(client, cid, kind="rework", detail="Come back").json()["remedies"][0]["id"]
+        decide_r(client, cid, rid)
+        cases.append((cid, rid))
+    now = datetime.now(timezone.utc).isoformat()
+    visit_seed(db, created=now, vid="pvis_a")
+    visit_seed(db, created=now, vid="pvis_b")
+    (c1, r1), (c2, r2) = cases
+    both = {"links": [{"type": "provider_visit", "id": "pvis_a"}, {"type": "provider_visit", "id": "pvis_b"}]}
+    first = client.post(f"/api/disputes/{c1}/remedies/{r1}/fulfil", headers=h(VET), json=both)
+    assert first.status_code == 200 and db.dispute_cases.find_one({"id": c1})["claimed_visit_ids"] == ["pvis_a"]
+    second = client.post(f"/api/disputes/{c2}/remedies/{r2}/fulfil", headers=h(VET),
+                         json={"links": [{"type": "provider_visit", "id": "pvis_b"}]})
+    assert second.status_code == 200
+    third = client.post(f"/api/disputes/{c2}/remedies/{r2}/fulfil", headers=h(VET),
+                        json={"links": [{"type": "provider_visit", "id": "pvis_a"}]})
+    assert third.status_code == 409   # already fulfilled
+
+
+def test_each_remedy_step_refuses_the_other_party_first(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    cid, rid = _credit_case(client, db)
+    # Inputs that would fail a later check (no note; a voided invoice) still get the party's 403 first.
+    assert client.post(f"/api/disputes/{cid}/remedies/{rid}/fulfil", headers=h(OWNER), json={}).status_code == 403
+    db.provider_invoices.update_one({"id": "pinv_dc1"}, {"$set": {"status": "void"}})
+    assert decide_r(client, cid, rid, uid=VET).status_code == 403
+    assert decide_r(client, cid, rid, uid=OTHER_OWNER).status_code == 404
