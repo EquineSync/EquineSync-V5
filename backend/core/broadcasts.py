@@ -45,10 +45,9 @@ MAX_SUBJECT = 160
 MAX_BODY = 5000
 CHANNEL_STATE = {"in_app": "delivered", "email": "held_pending_proof", "sms": "held_pending_proof"}
 UNAVAILABLE = "This broadcast is unavailable."
-# A delivery renews its lease every LEASE_EVERY recipients; a lease that has
-# run out means the delivering request died or stalled and may be taken over.
+# A delivery renews its lease before every recipient; a lease that has run
+# out means the delivering request died or stalled and may be taken over.
 RECOVERY_AFTER_SECONDS = 60
-LEASE_EVERY = 25
 
 
 def _now() -> str:
@@ -113,14 +112,17 @@ def _lease(now: Optional[datetime] = None) -> str:
 
 async def _deliver(db, row: Dict[str, Any], recipient_ids: List[str], token: str) -> bool:
     """Write every receipt and inbox notice (idempotent keys), renewing this
-    delivery's lease as it goes, then mark the broadcast delivered. Only the
-    holder of the delivery token finishes it; returns whether it did. Counts
-    come from the receipts that exist, so they match what recipients see."""
+    delivery's lease before each one, then mark the broadcast delivered. A
+    request that has lost its token (another took the delivery over after it
+    stalled) stops at once, so it never delivers to someone the takeover left
+    out. Returns whether this request finished the delivery. Counts come from
+    the receipts that exist, so they match what recipients see."""
     bid, barn_id, now = row["id"], row["barn_id"], row["sent_at"]
-    for index, uid in enumerate(recipient_ids):
-        if index and index % LEASE_EVERY == 0:
-            await db[BROADCASTS].update_one({"_id": bid, "delivery_token": token},
-                                            {"$set": {"delivery_lease_until": _lease()}})
+    for uid in recipient_ids:
+        renewed = await db[BROADCASTS].update_one({"_id": bid, "delivery_token": token},
+                                                  {"$set": {"delivery_lease_until": _lease()}})
+        if getattr(renewed, "matched_count", 0) != 1:
+            return False
         await db[RECEIPTS].update_one({"_id": _key("bcr", bid, uid)}, {"$setOnInsert": {
             "broadcast_id": bid, "user_id": uid, "barn_id": barn_id, "delivered_at": now, "read_at": None}},
             upsert=True)

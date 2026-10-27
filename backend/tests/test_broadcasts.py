@@ -389,3 +389,25 @@ def test_a_slow_original_that_lost_its_lease_neither_finishes_nor_audits_over_th
         assert r.status_code == 200 and r.json()["delivery_state"] == "delivering"
         assert audits.count("broadcast.sent") == 0
     on_mongo(scenario)
+
+
+def test_a_stalled_original_stops_delivering_the_moment_its_delivery_is_taken_over(on_mongo, monkeypatch):
+    from core import broadcasts as core
+
+    async def scenario(db, as_):
+        api = as_("mgr")
+        first = (await review(api, {"kind": "facility_clients"})).json()
+        real = core._notify
+        calls = {"n": 0}
+
+        async def stalled(db_, uid, **kw):
+            calls["n"] += 1
+            await real(db_, uid, **kw)
+            if calls["n"] == 2:
+                # The original stalls here; a retry takes the delivery over.
+                await db_.broadcasts.update_one({}, {"$set": {"delivery_token": "the-recovery"}})
+        monkeypatch.setattr(core, "_notify", stalled)
+        r = await send(api, first["criteria"], first["review_token"])
+        assert r.status_code == 200 and r.json()["delivery_state"] == "delivering"
+        assert await db.notifications.count_documents({"event_type": "broadcast.received"}) == 2
+    on_mongo(scenario)
