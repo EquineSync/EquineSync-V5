@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
@@ -36,10 +36,18 @@ ADMISSIONS = "community_help_admissions"
 JOIN_MODES = ("open", "invitation", "request")
 MAX_LABELS = 20
 _LABEL = re.compile(r"^[^\x00-\x1f]{1,60}$")
+# Founder, 27 Oct (FF-22-R007): "a suggested starter list barns can switch on".
+STARTER_LABELS = ["First aid/CPR", "Medication administration", "Lunging", "Trailer driving",
+                  "SafeSport training current", "Minor supervision"]
+QUALIFICATION_ACTIONS = ("claim_qualification", "withdraw_claim", "confirm_qualification", "decline_qualification",
+                         "remove_qualification")
 UNAVAILABLE = {
     "supervision": "Supervision requirements for a task are not available yet.",
     "availability": "Offering one-time or ongoing availability is not available yet.",
-    "qualification_catalogue": "There is no shared list of qualification types: each program names its own.",
+    "qualification_catalogue": "There is no platform list of qualification types: each program names its own, "
+                               "and may switch on the suggested starter list.",
+    "evidence_upload": "Evidence is a written note (for example a certificate number); uploading a certificate is "
+                       "not available yet.",
 }
 
 
@@ -74,8 +82,39 @@ def _labels(value: Any, field: str) -> List[str]:
 
 
 def default_rules(barn_id: str, key: Dict[str, Any]) -> Dict[str, Any]:
-    return {"barn_id": barn_id, **key, "join_mode": "open", "qualifications": [], "task_requirements": {},
-            "version": 0}
+    return {"barn_id": barn_id, **key, "join_mode": "open", "qualifications": [], "starter_list": False,
+            "task_requirements": {}, "version": 0}
+
+
+def program_labels(rules: Dict[str, Any]) -> List[str]:
+    """The program's own labels, plus the starter list while it is switched on."""
+    out: List[str] = []
+    for label in [*(rules.get("qualifications") or []), *(STARTER_LABELS if rules.get("starter_list") else [])]:
+        if label.lower() not in {x.lower() for x in out}:
+            out.append(label)
+    return out
+
+
+def _today() -> date:
+    return datetime.now(timezone.utc).date()
+
+
+def held_labels(admission: Optional[Dict[str, Any]], today: Optional[date] = None) -> List[str]:
+    """Labels that make a member eligible: given directly by the operator, or a
+    confirmed record not past its expiry. A claim waiting for review, a
+    declined one or an expired one never counts (founder, 27 Oct)."""
+    row = admission or {}
+    today = today or _today()
+    out = list(row.get("qualifications") or [])
+    for record in row.get("qualification_records") or []:
+        confirmed = record.get("confirmed")
+        if not confirmed:
+            continue
+        expires = confirmed.get("expires_on")
+        if expires and date.fromisoformat(expires) < today:
+            continue
+        out.append(record["label"])
+    return out
 
 
 async def rules_for(db, barn_id: str, key: Dict[str, Any]) -> Dict[str, Any]:
@@ -103,11 +142,14 @@ async def set_rules(db, user, barn_id: str, key: Dict[str, Any], body: Dict[str,
     if join_mode not in JOIN_MODES:
         raise HTTPException(422, "join_mode must be open, invitation or request.")
     qualifications = _labels(body.get("qualifications", current["qualifications"]), "qualifications")
+    starter_list = body.get("starter_list", current.get("starter_list", False))
+    if type(starter_list) is not bool:
+        raise HTTPException(422, "starter_list is true or false.")
     raw = body.get("task_requirements", current["task_requirements"])
     if not isinstance(raw, dict) or len(raw) > 50:
         raise HTTPException(422, "task_requirements maps task types to labels.")
     requirements: Dict[str, List[str]] = {}
-    known = {q.lower() for q in qualifications}
+    known = {q.lower() for q in program_labels({"qualifications": qualifications, "starter_list": starter_list})}
     from core import community_help as ch
     task_types = set(ch.ROUTINE_TASK_CATEGORIES) | set(ch.ROUTINE_CUSTOM_TYPES)
     for task_type, labels in raw.items():
@@ -118,7 +160,8 @@ async def set_rules(db, user, barn_id: str, key: Dict[str, Any], body: Dict[str,
             raise HTTPException(422, "A task can only require this program's own qualifications.")
         if labels:
             requirements[task_type.strip()] = labels
-    doc = {**current, "id": current.get("id") or "chp_" + uuid.uuid4().hex[:20], "join_mode": join_mode, "qualifications": qualifications, "task_requirements": requirements,
+    doc = {**current, "id": current.get("id") or "chp_" + uuid.uuid4().hex[:20], "join_mode": join_mode,
+           "qualifications": qualifications, "starter_list": starter_list, "task_requirements": requirements,
            "version": current.get("version", 0) + 1, "updated_at": _now(), "updated_by": user.get("id")}
     from pymongo.errors import DuplicateKeyError
     if hasattr(db[RULES], "create_index"):
@@ -246,7 +289,7 @@ async def apply_admission(db, barn_id: str, user: Dict[str, Any], scope: Dict[st
         row = await admission_for(db, barn_id, key, user.get("id"))
         roster = None if key["scope"] == "facility" else sorted(await ch.trainer_roster_horse_ids(db, barn_id, key["trainer_user_id"]))
         admitted_programs.append({**key, "roster": roster, "requirements": rules.get("task_requirements") or {},
-                                  "qualifications": (row or {}).get("qualifications") or []})
+                                  "qualifications": held_labels(row)})
     out["programs"] = admitted_programs
     if not admitted_programs:
         out.update(mode="not_admitted", horse_ids=None if covered_by == "facility" else [], trainer_user_ids=[])
@@ -270,3 +313,94 @@ def task_allowed(scope: Dict[str, Any], task: Dict[str, Any]) -> bool:
         if meets_requirements({"task_requirements": program["requirements"]}, program["qualifications"], task):
             return True
     return not scope.get("programs")
+
+
+def _expiry(value: Any) -> Optional[str]:
+    if value is None or value == "":
+        return None
+    try:
+        parsed = date.fromisoformat(value) if isinstance(value, str) and len(value) == 10 else None
+    except ValueError:
+        parsed = None
+    if parsed is None:
+        raise HTTPException(422, "expires_on is a date, YYYY-MM-DD.")
+    if parsed < _today():
+        raise HTTPException(422, "That expiry date has passed: an expired qualification never makes someone eligible.")
+    return parsed.isoformat()
+
+
+def _evidence(value: Any) -> Optional[str]:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if not isinstance(value, str) or len(value.strip()) > 500:
+        raise HTTPException(422, "evidence is a note of at most 500 characters.")
+    return value.strip()
+
+
+async def update_qualification(db, actor: Dict[str, Any], barn_id: str, key: Dict[str, Any], rules: Dict[str, Any],
+                               member_id: str, action: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    """FF-22-R007 (founder, 27 Oct): a member claims a label with an optional
+    expiry and evidence; the program's operator confirms or declines it, or
+    records one directly. The confirmed part stays in force while a renewal
+    waits as a claim."""
+    labels = {q.lower(): q for q in program_labels(rules)}
+    raw = body.get("label")
+    if not isinstance(raw, str) or " ".join(raw.split()).lower() not in labels:
+        raise HTTPException(422, "Choose one of this program's qualifications.")
+    label = labels[" ".join(raw.split()).lower()]
+    aid = _admission_id(barn_id, key, member_id)
+    row = await db[ADMISSIONS].find_one({"id": aid}, {"_id": 0})
+    if row is None:
+        # An open program's member takes part without a stored admission until now.
+        row = await record_admission(db, actor, barn_id, key, member_id, "approved", None,
+                                     "Taking part (recorded with a qualification).")
+    version = row.get("qualifications_version", 0)
+    if body.get("qualifications_version", version) != version:
+        raise HTTPException(409, {"code": "qualifications_changed", "message": "This member's qualifications changed. Refresh."})
+    records = [dict(r) for r in row.get("qualification_records") or []]
+    current = next((r for r in records if r["label"].lower() == label.lower()), None)
+    now = _now()
+    who = {"id": actor.get("id"), "name": actor.get("full_name") or "Barn member"}
+    if action == "claim_qualification":
+        part = {"expires_on": _expiry(body.get("expires_on")), "evidence": _evidence(body.get("evidence")), "by": who, "at": now}
+        if current is None:
+            current = {"label": label, "confirmed": None, "pending": None, "declined": None}
+            records.append(current)
+        current["pending"], current["declined"] = part, None
+    elif action == "withdraw_claim":
+        if not current or not current.get("pending"):
+            raise HTTPException(409, "There is no claim waiting for review.")
+        current["pending"] = None
+    elif action == "confirm_qualification":
+        pending = (current or {}).get("pending") or {}
+        expires = _expiry(body["expires_on"]) if "expires_on" in body else pending.get("expires_on")
+        evidence = _evidence(body["evidence"]) if "evidence" in body else pending.get("evidence")
+        if current is None:
+            current = {"label": label, "confirmed": None, "pending": None, "declined": None}
+            records.append(current)
+        current["confirmed"] = {"expires_on": expires, "evidence": evidence, "by": who, "at": now,
+                                "claimed_by": pending.get("by")}
+        current["pending"], current["declined"] = None, None
+    elif action == "decline_qualification":
+        if not current or not current.get("pending"):
+            raise HTTPException(409, "There is no claim waiting for review.")
+        note = body.get("note")
+        if not isinstance(note, str) or not note.strip() or len(note) > 300:
+            raise HTTPException(422, "Say why this claim is declined (at most 300 characters).")
+        current["declined"] = {"by": who, "at": now, "note": note.strip(), "claim": current["pending"]}
+        current["pending"] = None
+    elif action == "remove_qualification":
+        if not current:
+            raise HTTPException(409, "This member does not hold that qualification.")
+        records = [r for r in records if r is not current]
+    else:
+        raise HTTPException(422, "Unknown action.")
+    entry = {"state": row.get("state"), "at": now, "by_user_id": actor.get("id"), "note": f"{action}: {label}"}
+    fence = {"id": aid, "qualifications_version": version} if version else {
+        "id": aid, "qualifications_version": {"$exists": False}}
+    result = await db[ADMISSIONS].update_one(fence, {"$set": {"qualification_records": records,
+                                                              "qualifications_version": version + 1, "updated_at": now},
+                                                     "$push": {"history": {"$each": [entry], "$slice": -200}}})
+    if getattr(result, "matched_count", 1) != 1:
+        raise HTTPException(409, {"code": "qualifications_changed", "message": "This member's qualifications changed. Refresh."})
+    return await db[ADMISSIONS].find_one({"id": aid}, {"_id": 0})

@@ -259,16 +259,20 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         for key in await _program_keys(barn_id):
             rules = await programs.rules_for(db, barn_id, key)
             row = {**key, "join_mode": rules["join_mode"], "qualifications": rules["qualifications"],
+                   "starter_list": bool(rules.get("starter_list")), "labels": programs.program_labels(rules),
                    "task_requirements": rules["task_requirements"], "version": rules.get("version", 0),
                    "can_operate": programs.may_operate(user, key),
                    "name": "Facility program" if key["scope"] == "facility" else f"{trainer_names.get(key['trainer_user_id']) or 'Trainer'}'s program",
                    # While the facility-wide program is on, it governs; trainer programs wait.
                    "governs": key["scope"] == "facility" or not facility_on}
             if row["can_operate"]:
-                row["admissions"] = await db[programs.ADMISSIONS].find({"barn_id": barn_id, **key}, {"_id": 0, "history": 0}).to_list(500)
+                row["admissions"] = [{**a, "eligible_labels": programs.held_labels(a)} for a in await db[programs.ADMISSIONS].find(
+                    {"barn_id": barn_id, **key}, {"_id": 0, "history": 0}).to_list(500)]
             elif ch.is_member_role(user) and await _covers(barn_id, user, key):
                 mine = await programs.admission_for(db, barn_id, key, user["id"])
-                row["my_admission"] = {k: (mine or {}).get(k) for k in ("state", "qualifications")}
+                row["my_admission"] = {**{k: (mine or {}).get(k) for k in ("state", "qualifications", "qualification_records",
+                                                                            "qualifications_version")},
+                                       "eligible_labels": programs.held_labels(mine)}
             else:
                 continue
             out.append(row)
@@ -286,7 +290,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
                 rows += await db.users.find({"id": {"$in": extra_ids}}, {"_id": 0, "id": 1, "full_name": 1, "role": 1}).to_list(1000)
             members = [{"id": r["id"], "name": r.get("full_name") or "Member", "role": r.get("role")} for r in rows]
         return {"programs": out, "members": members, "join_modes": list(programs.JOIN_MODES),
-                "unavailable": dict(programs.UNAVAILABLE)}
+                "starter_labels": list(programs.STARTER_LABELS), "unavailable": dict(programs.UNAVAILABLE)}
 
     @router.put("/programs/rules")
     async def put_program_rules(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
@@ -335,6 +339,27 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         state = (current or {}).get("state")
         closed = (None, "declined", "revoked", "withdrawn")
         qualifications = None
+        if action in programs.QUALIFICATION_ACTIONS:
+            # FF-22-R007 (founder, 27 Oct): members claim, the program's operator confirms.
+            taking_part = state == "approved" or (open_mode and state is None)
+            if action in ("claim_qualification", "withdraw_claim"):
+                if target != user["id"] or not ch.is_member_role(user):
+                    _deny(user, "program.qualification", "Only the member can do that", request)
+                if not taking_part or not await _covers(barn_id, user, key):
+                    raise HTTPException(409, "Claim a qualification in a program you take part in.")
+            else:
+                if not programs.may_operate(user, key):
+                    _deny(user, "program.qualification", "Only the program's operator can do that", request)
+                if not await _barn_member(barn_id, target):
+                    raise HTTPException(422, "Choose a rider, owner or guardian of this barn.")
+                if not taking_part:
+                    raise HTTPException(409, "Give qualifications to a member who is taking part.")
+            await programs.ensure_admission_index(db)
+            doc = await programs.update_qualification(db, user, barn_id, key, rules, target, action, body)
+            await audit.record(action=f"community_help.program.{action}", user=user, request=request, barn_id=barn_id,
+                               resource_type="community_help_admission", resource_id=doc["id"],
+                               metadata={"scope": key["scope"], "member_user_id": target, "label": body.get("label")})
+            return {**{k: v for k, v in doc.items() if k != "history"}, "eligible_labels": programs.held_labels(doc)}
         if action in ("request", "accept", "withdraw"):
             if target != user["id"] or not ch.is_member_role(user):
                 _deny(user, "program.admission", "Only the member can do that", request)
@@ -362,7 +387,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
                 raise HTTPException(409, "This member is not taking part.")
             if action == "qualify" and not (state == "approved" or (open_mode and state is None)):
                 raise HTTPException(409, "Give qualifications to a member who is taking part.")
-            known = {q.lower(): q for q in rules["qualifications"]}
+            known = {q.lower(): q for q in programs.program_labels(rules)}
             if action in ("approve", "qualify") and body.get("qualifications") is not None:
                 asked = programs._labels(body.get("qualifications"), "qualifications")
                 if any(q.lower() not in known for q in asked):
