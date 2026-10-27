@@ -634,10 +634,14 @@ def test_a_complaint_is_settled_by_remedies_each_accepted_separately(
     assert client.post(fulfil, headers=h(VET), json=other).status_code == 422
     visit_seed(db, created=datetime.now(timezone.utc).isoformat(), vid="pvis_new")
     done = client.post(fulfil, headers=h(VET), json={"links": [{"type": "provider_visit", "id": "pvis_new"}]})
-    assert done.status_code == 200 and done.json()["remedies"][1]["state"] == "fulfilled"
+    assert done.status_code == 200 and done.json()["remedies"][1]["state"] == "awaiting_confirmation"
+    assert step(client, OWNER, cid, "close").status_code == 409                 # the client has not confirmed
+    confirmed = client.post(f"/api/disputes/{cid}/remedies/{rid_rework}/confirm", headers=h(OWNER),
+                            json={"confirmed": True})
+    assert confirmed.json()["remedies"][1]["state"] == "fulfilled"
     closed = step(client, OWNER, cid, "close").json()
     assert closed["status"] == "resolved" and closed["events"][-1]["remedies"] == {
-        "fulfilled": 1, "done": 1, "declined": 0}
+        "fulfilled": 1, "done": 1, "declined": 0, "released": 0}
     # The care record is untouched and still readable by the owner.
     assert db.provider_visits.find_one({"id": "pvis_dc1"}, {"_id": 0}) == before
     seen = client.get("/api/horses/dc-h1/provider-visits", headers=h(OWNER))
@@ -716,3 +720,90 @@ def test_remedies_belong_to_service_complaints(client, isolated_app_database, en
     step(client, VET, cid, "acknowledge")
     assert remedy(client, cid, kind="apology", detail="Sorry").status_code == 409
     assert step(client, OWNER, cid, "close").status_code == 409
+
+
+def test_one_refund_settles_one_remedy_only(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    cid = open_case(client, kind="service_complaint", lines=[]).json()["id"]
+    step(client, VET, cid, "acknowledge")
+    money = {"kind": "financial_correction", "detail": "Refund", "method": "refund", "amount": 20}
+    ids = [remedy(client, cid, **money).json()["remedies"][i]["id"] for i in (0, 1)]
+    for rid in ids:
+        decide_r(client, cid, rid)
+    once = refund_action(db, aid="pba_once", cents=2000)
+    first = client.post(f"/api/disputes/{cid}/remedies/{ids[0]}/fulfil", headers=h(VET), json={"links": [once]})
+    assert first.status_code == 200
+    second = client.post(f"/api/disputes/{cid}/remedies/{ids[1]}/fulfil", headers=h(VET), json={"links": [once]})
+    assert second.status_code == 422
+
+
+def test_financial_remedies_together_stay_within_the_invoice(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    cid = open_case(client, kind="service_complaint", lines=[]).json()["id"]
+    step(client, VET, cid, "acknowledge")
+    money = {"kind": "financial_correction", "detail": "Refund", "method": "refund", "amount": 100}
+    assert remedy(client, cid, **money).status_code == 200
+    assert remedy(client, cid, **money).status_code == 422                      # 200 > 150
+    assert remedy(client, cid, **dict(money, amount=50)).status_code == 200      # exactly 150
+
+
+def test_a_rework_visit_is_confirmed_by_the_client_and_used_once(client, isolated_app_database, enabled):
+    from datetime import datetime, timezone
+    db = seed(isolated_app_database)
+    visit_seed(db)
+    cases = []
+    for _ in range(2):
+        cid = complaint(client).json()["id"]
+        step(client, VET, cid, "acknowledge")
+        rid = remedy(client, cid, kind="rework", detail="Come back").json()["remedies"][0]["id"]
+        decide_r(client, cid, rid)
+        cases.append((cid, rid))
+    visit_seed(db, created=datetime.now(timezone.utc).isoformat(), vid="pvis_redo")
+    link = {"links": [{"type": "provider_visit", "id": "pvis_redo"}]}
+    (c1, r1), (c2, r2) = cases
+    assert client.post(f"/api/disputes/{c1}/remedies/{r1}/fulfil", headers=h(VET), json=link).status_code == 200
+    assert client.post(f"/api/disputes/{c2}/remedies/{r2}/fulfil", headers=h(VET), json=link).status_code == 422
+    db.provider_visits.update_one({"id": "pvis_redo"}, {"$set": {"status": "cancelled"}})
+    confirm = f"/api/disputes/{c1}/remedies/{r1}/confirm"
+    assert client.post(confirm, headers=h(OWNER), json={"confirmed": True}).status_code == 409
+    back = client.post(confirm, headers=h(OWNER), json={"confirmed": False, "reason": "Visit was cancelled"})
+    assert back.json()["remedies"][0]["state"] == "accepted"
+
+
+def test_the_client_can_release_an_owed_remedy_and_withdrawal_marks_the_rest(client, isolated_app_database,
+                                                                             enabled):
+    db = seed(isolated_app_database)
+    visit_seed(db)
+    cid = complaint(client).json()["id"]
+    step(client, VET, cid, "acknowledge")
+    rid = remedy(client, cid, kind="rework", detail="Come back").json()["remedies"][0]["id"]
+    early = decide_r(client, cid, rid, decision="release", reason="not yet accepted")
+    assert early.status_code == 409                                              # only an owed remedy is released
+    decide_r(client, cid, rid)
+    assert decide_r(client, cid, rid, decision="release").status_code == 422    # say why
+    released = decide_r(client, cid, rid, decision="release", reason="The farrier has retired").json()
+    assert released["remedies"][0]["state"] == "released"
+    assert step(client, OWNER, cid, "close").json()["events"][-1]["remedies"]["released"] == 1
+    cid2 = complaint(client).json()["id"]
+    step(client, VET, cid2, "acknowledge")
+    remedy(client, cid2, kind="apology", detail="Sorry")
+    rid2 = remedy(client, cid2, kind="rework", detail="Come back").json()["remedies"][1]["id"]
+    decide_r(client, cid2, rid2)
+    out = step(client, OWNER, cid2, "withdraw").json()
+    assert [r["state"] for r in out["remedies"]] == ["withdrawn", "withdrawn"]
+
+
+def test_accepting_a_refund_remedy_rechecks_the_invoice(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    cid = open_case(client, kind="service_complaint", lines=[]).json()["id"]
+    step(client, VET, cid, "acknowledge")
+    rid = remedy(client, cid, kind="financial_correction", detail="Refund", method="refund", amount=10).json()[
+        "remedies"][0]["id"]
+    db.provider_invoices.update_one({"id": "pinv_dc1"}, {"$set": {"status": "open"}})   # refunded? no: unpaid now
+    assert decide_r(client, cid, rid).status_code == 409
+
+
+def test_a_complaint_names_a_visit_or_an_invoice_not_both(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    visit_seed(db)
+    assert complaint(client, invoice_id="pinv_dc1").status_code == 422
