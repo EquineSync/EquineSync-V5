@@ -16,8 +16,8 @@ nothing new:
   expiration is ``canceled``; a billing issue is ``payment_failed``.
 
 ``retained_payment`` reads these facts plus the account's current
-subscription. A cancellation that was later undone still counts: the founder's
-words are "no refund, chargeback or cancellation in that time".
+subscription. A cancellation that was later undone still restarts the 60 days:
+the founder's words are "no refund, chargeback or cancellation in that time".
 """
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
@@ -77,19 +77,25 @@ async def retained_payment(db, *, account_id: str, min_days: int = DEFAULT_MIN_D
                            now: Optional[datetime] = None) -> Dict[str, Any]:
     """Whether ``account_id`` has paid continuously for ``min_days``.
 
-    ``settled_since`` is the first payment after the latest refund, dispute or
-    cancellation. Eligible needs that run to be at least ``min_days`` long and
-    the subscription to be active and not ending now. ``reversed`` is True
-    when a disruption falls inside the last ``min_days``."""
+    A membership run starts at its first payment after the subscription last
+    ended (a terminal cancellation: deleted or expired). A refund, dispute or
+    cancellation inside the run restarts it from that moment, while the
+    membership carries on; a prepaid six-month or annual plan does not wait
+    for its next renewal. Eligible needs the run to be at least ``min_days``
+    long and the subscription to be active and not ending now. ``reversed``
+    is True when a disruption falls inside the last ``min_days``."""
     now = now or datetime.now(timezone.utc)
-    rows = await getattr(db, COLLECTION).find({'account_id': account_id}, {'_id': 0, 'kind': 1, 'at': 1, 'source': 1}
-                                     ).sort('at', 1).to_list(length=None)
+    rows = await getattr(db, COLLECTION).find({'account_id': account_id}, {'_id': 0, 'kind': 1, 'at': 1, 'source': 1, 'refs': 1}
+                                              ).sort('at', 1).to_list(length=None)
+    ended = max((r['at'] for r in rows if r['kind'] == KIND_CANCELED and (r.get('refs') or {}).get('terminal')), default=None)
+    first = next((r for r in rows if r['kind'] == KIND_PAID and (ended is None or r['at'] > ended)), None)
     last_disruption = max((r['at'] for r in rows if r['kind'] in DISRUPTIONS), default=None)
-    paid = [r for r in rows if r['kind'] == KIND_PAID and (last_disruption is None or r['at'] > last_disruption)]
-    first = paid[0] if paid else None
+    settled_since = None
+    if first:
+        settled_since = max(first['at'], last_disruption) if last_disruption else first['at']
     window_start = _iso(now - timedelta(days=min_days))
     reversed_ = bool(last_disruption and last_disruption > window_start)
     active = await _membership_active(db, account_id)
-    eligible = bool(first and active and not reversed_ and first['at'] <= window_start)
-    return {'eligible': eligible, 'settled_since': first['at'] if first else None, 'reversed': reversed_,
-            'source': (first or {}).get('source') if first else None, 'min_days': min_days}
+    eligible = bool(settled_since and active and settled_since <= window_start)
+    return {'eligible': eligible, 'settled_since': settled_since, 'reversed': reversed_,
+            'source': first['source'] if first else None, 'min_days': min_days}

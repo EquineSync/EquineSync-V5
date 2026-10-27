@@ -1031,7 +1031,7 @@ async def _h_subscription_deleted(db, event):
         await ledger.record(db, key=f"stripe:cancel:{stripe_subscription_id}:deleted", account_id=barn_id,
                             source=ledger.SOURCE_STRIPE, kind=ledger.KIND_CANCELED,
                             at=_ts_to_iso(obj.get("ended_at")) or _ts_to_iso(event.get("created")),
-                            refs={"stripe_subscription_id": stripe_subscription_id})
+                            refs={"stripe_subscription_id": stripe_subscription_id, "terminal": True})
     return barn_id, ("subscription_deleted", stripe_subscription_id)
 
 
@@ -1272,6 +1272,11 @@ async def _h_payment_intent(db, event):
         "processed_at": _now_iso(),
         "updated_at": _now_iso(),
     }
+    # From basil on a PaymentIntent names no invoice; a None here must not
+    # erase the link invoice_payment.paid recorded (refunds map through it).
+    for key in ("stripe_invoice_id", "subscription_id"):
+        if set_doc[key] is None:
+            set_doc.pop(key)
     await db.payments.update_one(
         {"stripe_payment_intent_id": pi_id},
         {
@@ -1296,7 +1301,8 @@ async def _record_cancellation(db, barn_id: str, stripe_subscription_id: str, ob
     marker = state["cancel_at"] or state["canceled_at"] or "ended"
     await ledger.record(db, key=f"stripe:cancel:{stripe_subscription_id}:{marker}", account_id=barn_id,
                         source=ledger.SOURCE_STRIPE, kind=ledger.KIND_CANCELED,
-                        at=state["canceled_at"] or _now_iso(), refs={"stripe_subscription_id": stripe_subscription_id})
+                        at=state["canceled_at"] or _now_iso(),
+                        refs={"stripe_subscription_id": stripe_subscription_id, "terminal": ended})
 
 
 async def _subscription_account_for_payment(db, payment_intent_id: Optional[str], invoice_id: Optional[str]) -> Optional[str]:
@@ -1347,8 +1353,10 @@ async def _h_charge_refunded(db, event):
                         source=ledger.SOURCE_STRIPE, kind=ledger.KIND_REFUNDED, at=_ts_to_iso(event.get("created")),
                         amount_cents=refunded, refs={"stripe_charge_id": obj.get("id"), "stripe_payment_intent_id": pi_id})
     if pi_id:
+        # Stripe's running total in its own field: refunded_amount_cents is the
+        # admin refund path's $inc-guarded total (admin_billing_actions.py).
         await db.payments.update_one({"stripe_payment_intent_id": pi_id},
-                                     {"$set": {"refunded_amount_cents": refunded, "refunded_at": _now_iso(), "updated_at": _now_iso()}})
+                                     {"$set": {"stripe_amount_refunded_cents": refunded, "stripe_refunded_at": _now_iso()}})
     return barn_id, ("charge_refunded", obj.get("id"), refunded)
 
 
@@ -1366,7 +1374,7 @@ async def _h_charge_dispute(db, event):
                         refs={"stripe_dispute_id": obj.get("id"), "status": obj.get("status"), "reason": obj.get("reason")})
     if pi_id:
         await db.payments.update_one({"stripe_payment_intent_id": pi_id},
-                                     {"$set": {"dispute_status": obj.get("status"), "disputed_at": _now_iso(), "updated_at": _now_iso()}})
+                                     {"$set": {"stripe_dispute_status": obj.get("status"), "stripe_disputed_at": _now_iso()}})
     return barn_id, (kind, obj.get("id"), obj.get("status"))
 
 

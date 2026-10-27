@@ -60,10 +60,10 @@ def test_a_refund_dispute_or_cancellation_restarts_the_clock():
             await _fact(db, ledger.KIND_PAID, 100)
             await _fact(db, kind, 20)
             result = await ledger.retained_payment(db, account_id="barn_a", now=NOW)
-            assert not result["eligible"] and result["reversed"] and result["settled_since"] is None
+            assert not result["eligible"] and result["reversed"] and result["settled_since"] == _ago(20)
             await _fact(db, ledger.KIND_PAID, 10)
             result = await ledger.retained_payment(db, account_id="barn_a", now=NOW)
-            assert result["settled_since"] == _ago(10) and not result["eligible"]
+            assert result["settled_since"] == _ago(20) and not result["eligible"]
         _scenario(check)
 
 
@@ -74,7 +74,31 @@ def test_an_old_disruption_before_a_fresh_sixty_day_run_is_fine():
         await _fact(db, ledger.KIND_REFUNDED, 150)
         await _fact(db, ledger.KIND_PAID, 65)
         result = await ledger.retained_payment(db, account_id="barn_a", now=NOW)
-        assert result["eligible"] and result["settled_since"] == _ago(65) and not result["reversed"]
+        # the membership carried on after the refund, so the run starts there
+        assert result["eligible"] and result["settled_since"] == _ago(150) and not result["reversed"]
+    _scenario(check)
+
+
+def test_a_prepaid_plan_restarts_at_the_disruption_not_its_next_renewal():
+    async def check(db):
+        await _sub(db)
+        await _fact(db, ledger.KIND_PAID, 90)        # an annual payment
+        await _fact(db, ledger.KIND_CANCELED, 70)    # cancelled, then undone; no new payment until renewal
+        result = await ledger.retained_payment(db, account_id="barn_a", now=NOW)
+        assert result["eligible"] and result["settled_since"] == _ago(70)
+    _scenario(check)
+
+
+def test_a_run_restarts_at_the_first_payment_after_the_subscription_ended():
+    async def check(db):
+        await _sub(db)
+        await _fact(db, ledger.KIND_PAID, 200)
+        await ledger.record(db, key="t:end", account_id="barn_a", source=ledger.SOURCE_STRIPE, kind=ledger.KIND_CANCELED,
+                            at=_ago(100), refs={"terminal": True})
+        assert (await ledger.retained_payment(db, account_id="barn_a", now=NOW))["settled_since"] is None
+        await _fact(db, ledger.KIND_PAID, 30)
+        result = await ledger.retained_payment(db, account_id="barn_a", now=NOW)
+        assert result["settled_since"] == _ago(30) and not result["eligible"]
     _scenario(check)
 
 
@@ -113,7 +137,26 @@ def test_stripe_paid_link_refund_and_dispute_are_recorded_once():
         assert kinds == ["disputed", "paid", "refunded"]
         result = await ledger.retained_payment(db, account_id="barn_a", now=NOW)
         assert not result["eligible"] and result["reversed"]
-        assert (await db.payments.find_one({"stripe_payment_intent_id": "pi_1"}))["dispute_status"] == "needs_response"
+        assert (await db.payments.find_one({"stripe_payment_intent_id": "pi_1"}))["stripe_dispute_status"] == "needs_response"
+    _scenario(check)
+
+
+def test_a_late_payment_intent_event_keeps_the_invoice_link_for_refunds():
+    async def check(db):
+        await _sub(db)
+        invoice = {"id": "in_2", "customer": "cus_barn_a", "amount_paid": 4999, "amount_due": 4999, "status": "paid"}
+        assert (await H.process_event(db, _event("invoice.paid", invoice)))[0] == 200
+        link = _event("invoice_payment.paid", {"invoice": "in_2", "amount_paid": 4999, "payment": {"payment_intent": "pi_2"}})
+        assert (await H.process_event(db, link))[0] == 200
+        late = _event("payment_intent.succeeded", {"id": "pi_2", "customer": "cus_barn_a", "amount": 4999, "currency": "usd"})
+        assert (await H.process_event(db, late))[0] == 200
+        assert (await db.payments.find_one({"stripe_payment_intent_id": "pi_2"}))["stripe_invoice_id"] == "in_2"
+        await db.payments.update_one({"stripe_payment_intent_id": "pi_2"}, {"$set": {"refunded_amount_cents": 1000}})
+        refund = _event("charge.refunded", {"id": "ch_2", "payment_intent": "pi_2", "amount_refunded": 1000})
+        assert (await H.process_event(db, refund))[0] == 200
+        assert await db[ledger.COLLECTION].count_documents({"kind": ledger.KIND_REFUNDED}) == 1
+        row = await db.payments.find_one({"stripe_payment_intent_id": "pi_2"})
+        assert row["refunded_amount_cents"] == 1000 and row["stripe_amount_refunded_cents"] == 1000  # the admin total is untouched
     _scenario(check)
 
 
@@ -164,7 +207,7 @@ def _store(event_type, *, period="NORMAL", cancel_reason=None, event_id=None):
 def test_store_events_become_payment_facts():
     async def check(db):
         renewal = _store("RENEWAL", event_id="rc_1")
-        for event in (renewal, renewal, _store("INITIAL_PURCHASE", period="TRIAL"),
+        for event in (renewal, renewal, _store("INITIAL_PURCHASE", period="TRIAL"), _store("RENEWAL", period="PROMOTIONAL"),
                       _store("CANCELLATION", cancel_reason="CUSTOMER_SUPPORT"), _store("CANCELLATION", cancel_reason="UNSUBSCRIBE"),
                       _store("EXPIRATION"), _store("BILLING_ISSUE"), _store("UNCANCELLATION")):
             await store_hook._record_ledger_fact(db, event, account_id="acct_t")

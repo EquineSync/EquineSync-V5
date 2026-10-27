@@ -327,7 +327,8 @@ async def _record_ledger_fact(db, event: StoreEvent, *, account_id: str) -> None
     from core import store_subscription_events as ev
     from core import subscription_payment_ledger as ledger
     kind = None
-    if event.event_type in (ev.EVENT_INITIAL_PURCHASE, ev.EVENT_RENEWAL) and not event.is_trial:
+    if (event.event_type in (ev.EVENT_INITIAL_PURCHASE, ev.EVENT_RENEWAL) and not event.is_trial
+            and (event.period_type or "").upper() != "PROMOTIONAL"):  # a free promotional period is not a payment
         kind = ledger.KIND_PAID
     elif event.event_type == ev.EVENT_CANCELLATION:
         kind = (ledger.KIND_REFUNDED if event.cancel_reason == ev.CANCEL_REASON_REFUND
@@ -340,7 +341,8 @@ async def _record_ledger_fact(db, event: StoreEvent, *, account_id: str) -> None
     if kind:
         await ledger.record(db, key=f"store:{event.event_id}", account_id=account_id, source=ledger.SOURCE_STORE,
                             kind=kind, at=event.event_at,
-                            refs={"store": event.store, "environment": event.environment, "event_type": event.event_type})
+                            refs={"store": event.store, "environment": event.environment, "event_type": event.event_type,
+                                  "terminal": event.event_type == ev.EVENT_EXPIRATION})
 
 
 async def _apply_state(db, event: StoreEvent, state, *, account_id: str, owner_user_id: Optional[str]):
