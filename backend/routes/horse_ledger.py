@@ -2042,7 +2042,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         client_write_id = body.get("client_write_id")
         if client_write_id is not None and not _fr.valid_client_write_id(client_write_id):
             raise HTTPException(422, "client_write_id must be a stable id of 6 to 128 characters.")
-        if client_write_id and existing.get("last_amend_client_write_id") == client_write_id:
+        # Checked against every recent amendment, not only the last one: a
+        # retry after a lost reply must not reapply over someone's later edit.
+        if client_write_id and (existing.get("last_amend_client_write_id") == client_write_id
+                                or client_write_id in (existing.get("applied_amend_client_write_ids") or [])):
             return {"ok": True, "duplicate": True}
         updates: Dict[str, Any] = {}
         for k in ("status", "notes"):
@@ -2070,9 +2073,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
         updates["amended_at"] = datetime.now(timezone.utc).isoformat()
         if client_write_id:
             updates["last_amend_client_write_id"] = client_write_id
-        await db.horse_daily_check_logs.update_one(
-            {"id": check_id}, {"$set": updates},
-        )
+            # Conditional on the id not already applied, so two concurrent
+            # retries cannot both apply; the list keeps the last 50 ids.
+            written = await db.horse_daily_check_logs.update_one(
+                {"id": check_id, "applied_amend_client_write_ids": {"$ne": client_write_id}},
+                {"$set": updates, "$push": {"applied_amend_client_write_ids": {"$each": [client_write_id], "$slice": -50}}},
+            )
+            if not written.modified_count:
+                return {"ok": True, "duplicate": True}
+        else:
+            await db.horse_daily_check_logs.update_one(
+                {"id": check_id}, {"$set": updates},
+            )
         if late:
             await _fr.record_late_write(
                 db, record="daily_check", barn_id=horse["barn_id"], resource_id=check_id, user=user,
