@@ -1,13 +1,15 @@
-"""FF-44-R003 / B28 (P3): the copy job copies without deleting and keeps the
-previous copy before replacing a changed file; the daily reconcile deletes a
-copy only after its main file has been gone for more than 7 days. The fake
-models R2's time-based bucket lock, LastModified and multipart ETags.
-In-memory; no network, no MongoDB."""
+"""FF-44-R003 / B28 (P3): the copy bucket only gains versions; a version is
+kept until 7 days after it stopped being the newest, and a file's newest
+version until 7 days after the file left main. The fake models R2's
+time-based bucket lock, LastModified and multipart ETags, so every test also
+proves no delete or write ever meets the lock. In-memory; no network, no
+MongoDB."""
 from __future__ import annotations
 
 import hashlib
 import io
 import json
+import random
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -33,7 +35,7 @@ class FakeS3:
         self.objects = {}           # key -> (body, etag, modified)
 
     def put(self, key, body=b"x", multipart=False):
-        etag = hashlib.md5(body).hexdigest() + ("-2" if multipart else "")
+        etag = '"' + hashlib.md5(body).hexdigest() + ("-2" if multipart else "") + '"'
         self.objects[key] = (body, etag, self.clock())
 
     def _locked(self, key):
@@ -52,7 +54,8 @@ class FakeS3:
         return page
 
     def get_object(self, Bucket, Key):
-        return {"Body": io.BytesIO(self.objects[Key][0]), "ContentType": "application/pdf"}
+        body, etag, _ = self.objects[Key]
+        return {"Body": io.BytesIO(body), "ETag": etag, "ContentType": "application/pdf"}
 
     def put_object(self, Bucket, Key, Body, ContentType=None):
         if self._locked(Key):
@@ -92,117 +95,119 @@ def _reconcile(main, copy, clock, **kw):
     return osc.reconcile(main, "m", copy, "c", apply=True, now=clock(), **kw)
 
 
-def _manifest(copy):
-    latest = sorted(k for k in copy.objects if k.startswith(osc.MANIFESTS))[-1]
-    return json.loads(copy.objects[latest][0])
+def _bodies(copy, key):
+    return [copy.objects[k][0] for k in sorted(copy.objects) if k.startswith(f"{osc.VERSIONS}{key}/")]
 
 
-def test_sync_copies_new_files_and_never_deletes():
+def _manifests(copy):
+    return [k for k in copy.objects if k.startswith(osc.MANIFESTS)]
+
+
+def test_sync_copies_new_files_as_versions_and_never_deletes():
     clock, main, copy = _pair(3)
-    copy.put("only-in-copy")
+    copy.put(f"{osc.VERSIONS}only-in-copy/20261001T000000Z-abc")
     dry = osc.sync(main, "m", copy, "c", apply=False, now=clock())
-    assert dry["new"] == 3 and set(copy.objects) == {"only-in-copy"}
+    assert dry["new"] == 3 and len(copy.objects) == 1
     stats = _sync(main, copy, clock)
-    assert stats["copied"] == 3 and stats["failed"] == 0
-    assert set(copy.objects) == {"only-in-copy", "live-0", "live-1", "live-2"}
+    assert stats["copied"] == 3 and stats["failed"] == 0 and len(copy.objects) == 4
+    assert _bodies(copy, "live-1") == [b"x"]
+    clock.advance(minutes=15)
     assert _sync(main, copy, clock)["already_copied"] == 3
 
 
-def test_a_replaced_file_keeps_its_previous_copy_and_waits_for_the_lock():
-    clock, main, copy = _pair(3)
-    _sync(main, copy, clock)
-    clock.advance(days=6)
-    main.put("live-1", b"bad overwrite")
-    young = _sync(main, copy, clock)
-    assert young["deferred_by_lock"] == 1 and young["failed"] == 0 and copy.objects["live-1"][0] == b"x"
-    # The new version is kept at once, beside the locked copy, and only once.
-    newer = [k for k in copy.objects if k.startswith(osc.NEWER)]
-    assert young["newer_kept"] == 1 and len(newer) == 1 and copy.objects[newer[0]][0] == b"bad overwrite"
-    again = _sync(main, copy, clock)
-    assert again["newer_kept"] == 0 and again["failed"] == 0
-    clock.advance(days=2)                                   # the copy's lock has ended; the newer copy is 2 days old
-    later = _sync(main, copy, clock)
-    assert later["superseded_kept"] == 1 and later["copied"] == 1 and copy.objects["live-1"][0] == b"bad overwrite"
-    kept = [k for k in copy.objects if k.startswith(osc.SUPERSEDED)]
-    assert len(kept) == 1 and kept[0].endswith("/live-1") and copy.objects[kept[0]][0] == b"x"
-    # The newer copy is still locked, so it waits out the window, then goes.
-    held = _reconcile(main, copy, clock)
-    assert held["newer_due"] == 0 and held["failed"] == 0
-    clock.advance(days=5, hours=1)
-    gone = _reconcile(main, copy, clock)
-    assert gone["newer_due"] == 1 and gone["failed"] == 0
-    assert not [k for k in copy.objects if k.startswith(osc.NEWER)]
+def test_a_replaced_file_keeps_each_version_7_days_after_it_was_replaced():
+    clock, main, copy = _pair(1)
+    _sync(main, copy, clock)                                # v1 at day 0
+    clock.advance(days=1)
+    main.put("live-0", b"v2")
+    _sync(main, copy, clock)                                # v2 at day 1
+    clock.advance(days=5, hours=23)
+    main.put("live-0", b"v3-bad")
+    _sync(main, copy, clock)                                # v3 at day 6.96, a bad overwrite
+    while clock() < T0 + timedelta(days=13, hours=23):
+        clock.advance(hours=6)
+        assert _reconcile(main, copy, clock)["failed"] == 0
+        assert b"v2" in _bodies(copy, "live-0"), clock()    # v2 stays 7 days after v3 replaced it
+    clock.advance(hours=6)
+    _reconcile(main, copy, clock)
+    assert _bodies(copy, "live-0") == [b"v3-bad"]
 
 
-def test_a_same_size_single_part_change_is_never_taken_as_current():
+def test_a_multipart_upload_is_not_recopied_forever():
     clock = Clock()
     main, copy = FakeS3(clock), FakeS3(clock, lock_days=7)
-    main.put("note.txt", b"aaaa")
-    clock.advance(minutes=1)
-    copy.put("note.txt", b"bbbb")       # written later, same size, different content
-    clock.advance(days=8)
-    stats = _sync(main, copy, clock)
-    assert stats["already_copied"] == 0 and stats["copied"] == 1 and copy.objects["note.txt"][0] == b"aaaa"
+    main.put("big.pdf", b"multipart body", multipart=True)
+    assert _sync(main, copy, clock)["copied"] == 1
+    clock.advance(days=9)
+    assert _sync(main, copy, clock)["already_copied"] == 1
 
 
-def test_many_young_copies_replaced_at_once_also_trip_the_guard():
+def test_a_same_size_change_is_a_new_version():
+    clock, main, copy = _pair(1)
+    main.put("live-0", b"aaaa")
+    _sync(main, copy, clock)
+    clock.advance(minutes=15)
+    main.put("live-0", b"bbbb")
+    assert _sync(main, copy, clock)["copied"] == 1 and _bodies(copy, "live-0")[-1] == b"bbbb"
+
+
+def test_many_files_changed_at_once_are_held_back_but_new_files_still_copy():
     clock, main, copy = _pair(30)
     _sync(main, copy, clock)
-    clock.advance(hours=1)                                  # every copy still locked
+    clock.advance(hours=1)
     for i in range(12):
         main.put(f"live-{i}", b"ransom")
-    assert _sync(main, copy, clock)["changes_refused"] == 12
-    assert not [k for k in copy.objects if k.startswith(osc.NEWER)]
-    # Accepted once, the parked changes never block a later run.
-    assert _sync(main, copy, clock, allow_changes=12)["newer_kept"] == 12
+    main.put("brand-new")
+    held = _sync(main, copy, clock)
+    assert held["changes_refused"] == 12 and held["copied"] == 1 and _bodies(copy, "brand-new") == [b"x"]
+    assert _bodies(copy, "live-0") == [b"x"]
+    assert _sync(main, copy, clock, allow_changes=12)["copied"] == 12
+    # Accepted once, the same changes never block a later run.
     clock.advance(minutes=15)
     later = _sync(main, copy, clock)
-    assert later["changes_refused"] == 0 and later["deferred_by_lock"] == 0 and later["failed"] == 0
+    assert later["changes_refused"] == 0 and later["changed"] == 0
+    assert _bodies(copy, "live-0") == [b"x", b"ransom"]
 
 
-def test_a_newer_copy_of_a_deleted_file_lasts_the_full_window_after_the_deletion():
-    clock, main, copy = _pair(3)
+def test_a_deleted_file_stays_seven_days_then_leaves_the_copy():
+    clock, main, copy = _pair()
     _sync(main, copy, clock)
     clock.advance(hours=1)
-    main.put("live-1", b"v2")
-    _sync(main, copy, clock)                                # v2 parked under newer/, copy still v1
-    clock.advance(days=6, hours=21)
-    del main.objects["live-1"]                              # deleted just before the copy unlocks
-    for _ in range(8):
+    main.put("live-3", b"v2")
+    _sync(main, copy, clock)                                # two versions, both still locked
+    clock.advance(hours=1)
+    del main.objects["live-3"]
+    first = _reconcile(main, copy, clock)
+    assert first["newly_missing"] == 1 and _bodies(copy, "live-3") == [b"x", b"v2"]
+    for day in range(1, 8):
         clock.advance(days=1)
-        assert _reconcile(main, copy, clock)["failed"] == 0
-        newer = [k for k in copy.objects if k.startswith(osc.NEWER)]
-        assert len(newer) == 1 and copy.objects[newer[0]][0] == b"v2"
-    clock.advance(days=1)
-    _reconcile(main, copy, clock)
-    assert "live-1" not in copy.objects and not [k for k in copy.objects if k.startswith(osc.NEWER)]
+        result = _reconcile(main, copy, clock)
+        assert result["failed"] == 0 and _bodies(copy, "live-3")[-1] == b"v2", day
+    clock.advance(hours=1)
+    assert _reconcile(main, copy, clock)["files_due"] == 1 and _bodies(copy, "live-3") == []
 
 
-def test_a_failing_replacement_keeps_the_old_version_only_once():
-    clock, main, copy = _pair(3)
+def test_a_file_back_and_gone_again_gets_a_fresh_window():
+    clock, main, copy = _pair()
     _sync(main, copy, clock)
-    clock.advance(days=8)
-    main.put("live-0", b"v2")
-    real_get = main.get_object
-
-    def broken_get(Bucket, Key):
-        if Key == "live-0":
-            raise OSError("read failed")
-        return real_get(Bucket=Bucket, Key=Key)
-
-    main.get_object = broken_get
-    first = _sync(main, copy, clock)
-    clock.advance(minutes=15)
-    second = _sync(main, copy, clock)
-    assert first["superseded_kept"] == 1 and second["superseded_kept"] == 0
-    assert first["failed"] == second["failed"] == 1
-    assert len([k for k in copy.objects if k.startswith(osc.SUPERSEDED)]) == 1
-    main.get_object = real_get
-    clock.advance(minutes=15)
-    assert _sync(main, copy, clock)["copied"] == 1 and copy.objects["live-0"][0] == b"v2"
+    clock.advance(days=30)
+    body = main.objects.pop("live-4")
+    _reconcile(main, copy, clock)                           # day 30: missing
+    clock.advance(days=5)
+    main.objects["live-4"] = body                           # restored with the same bytes: no new version
+    assert _sync(main, copy, clock)["copied"] == 0
+    assert _reconcile(main, copy, clock)["returned"] == 1   # seen back
+    clock.advance(minutes=30)
+    del main.objects["live-4"]                              # gone again
+    _reconcile(main, copy, clock)                           # day 35: missing again
+    clock.advance(days=6, hours=23)
+    assert _reconcile(main, copy, clock)["failed"] == 0 and _bodies(copy, "live-4") == [b"x"]
+    clock.advance(hours=2)
+    _reconcile(main, copy, clock)
+    assert _bodies(copy, "live-4") == []
 
 
-def test_a_file_back_and_gone_again_between_runs_gets_a_fresh_window():
+def test_a_file_recopied_between_runs_restarts_its_window():
     clock, main, copy = _pair()
     _sync(main, copy, clock)
     clock.advance(days=30)
@@ -210,112 +215,45 @@ def test_a_file_back_and_gone_again_between_runs_gets_a_fresh_window():
     _reconcile(main, copy, clock)                           # day 30: missing
     clock.advance(days=2)
     main.put("live-5", b"v2")
-    _sync(main, copy, clock)                                # day 32: back, copy rewritten
-    clock.advance(hours=12)
-    del main.objects["live-5"]                              # gone again before the next reconcile
-    clock.advance(hours=12)
-    _reconcile(main, copy, clock)                           # day 33
-    for _ in range(7):
-        clock.advance(days=1)
-        result = _reconcile(main, copy, clock)
-        assert result["failed"] == 0 and "live-5" in copy.objects
-    clock.advance(hours=1)
-    assert _reconcile(main, copy, clock)["failed"] == 0 and "live-5" not in copy.objects
+    _sync(main, copy, clock)                                # day 32: back with new content
+    clock.advance(minutes=10)
+    del main.objects["live-5"]                              # gone before reconcile saw it back
+    clock.advance(minutes=5)
+    _reconcile(main, copy, clock)
+    clock.advance(days=6, hours=23)
+    assert _reconcile(main, copy, clock)["failed"] == 0 and _bodies(copy, "live-5")[-1] == b"v2"
+    clock.advance(hours=2)
+    _reconcile(main, copy, clock)
+    assert _bodies(copy, "live-5") == []
 
 
-def test_a_multipart_upload_is_not_recopied_forever():
-    clock, main, copy = FakeS3(Clock()), None, None
-    clock = Clock()
-    main, copy = FakeS3(clock), FakeS3(clock, lock_days=7)
-    main.put("big.pdf", b"multipart body", multipart=True)
-    clock.advance(minutes=1)
-    assert _sync(main, copy, clock)["copied"] == 1
-    clock.advance(days=9)
-    assert _sync(main, copy, clock)["already_copied"] == 1
-
-
-def test_many_files_replaced_at_once_refuses_unless_expected():
-    clock, main, copy = _pair(30)
-    _sync(main, copy, clock)
-    clock.advance(days=8)
-    for i in range(12):
-        main.put(f"live-{i}", b"ransom")
-    main.put("brand-new")
-    held = _sync(main, copy, clock)
-    # The changes are held back; the new file is still copied (B28's 15 minutes).
-    assert held["changes_refused"] == 12 and held["copied"] == 1 and "brand-new" in copy.objects
-    assert copy.objects["live-0"][0] == b"x" and not [k for k in copy.objects if k.startswith(osc.SUPERSEDED)]
-    assert _sync(main, copy, clock, allow_changes=12)["copied"] == 12
-
-
-def test_a_deleted_file_stays_seven_days_then_leaves_the_copy():
-    clock, main, copy = _pair()
-    _sync(main, copy, clock)
-    clock.advance(days=30)                                  # long past the copy's lock
-    del main.objects["live-3"]
-    first = _reconcile(main, copy, clock)
-    assert first["newly_missing"] == 1 and "live-3" in copy.objects
-    for day in range(1, 8):
-        clock.advance(days=1)
-        assert _reconcile(main, copy, clock)["deleted"] == 0 and "live-3" in copy.objects, day
-    clock.advance(hours=1)
-    assert _reconcile(main, copy, clock)["deleted"] >= 1 and "live-3" not in copy.objects
-    assert all(k.startswith(("live-", osc.RESERVED)) for k in copy.objects)
-
-
-def test_a_file_that_returns_and_goes_missing_again_gets_a_fresh_window():
-    clock, main, copy = _pair()
-    _sync(main, copy, clock)
-    clock.advance(days=30)
-    body = main.objects.pop("live-4")
-    _reconcile(main, copy, clock)                           # day 0: missing
-    clock.advance(days=2)
-    main.objects["live-4"] = body
-    assert _reconcile(main, copy, clock)["returned"] == 1   # day 2: back
-    clock.advance(days=4)
-    del main.objects["live-4"]
-    _reconcile(main, copy, clock)                           # day 6: missing again
-    clock.advance(days=1, hours=1)
-    assert _reconcile(main, copy, clock)["deleted"] == 0 and "live-4" in copy.objects
-
-
-def test_manifests_are_new_objects_each_run_so_the_lock_never_blocks_them():
+def test_manifests_are_new_objects_each_run_and_age_out():
     clock, main, copy = _pair()
     _sync(main, copy, clock)
     for _ in range(3):
         _reconcile(main, copy, clock)
         clock.advance(hours=1)
-    assert len([k for k in copy.objects if k.startswith(osc.MANIFESTS)]) == 3
-
-
-def test_superseded_copies_and_old_manifests_age_out():
-    clock, main, copy = _pair(3)
-    _sync(main, copy, clock)
-    clock.advance(days=8)
-    main.put("live-0", b"v2")
-    _sync(main, copy, clock)
-    _reconcile(main, copy, clock)
-    clock.advance(days=9)
+    assert len(_manifests(copy)) == 3
+    copy.put(f"{osc.MANIFESTS}stray.txt")
+    clock.advance(days=8, hours=1)
     result = _reconcile(main, copy, clock)
-    assert result["superseded_due"] == 1 and result["failed"] == 0
-    assert not [k for k in copy.objects if k.startswith(osc.SUPERSEDED)]
-    # The newest manifest read is always kept, so the first one goes on the next run.
-    assert result["old_manifests_due"] == 0
-    clock.advance(hours=1)
-    assert _reconcile(main, copy, clock)["old_manifests_due"] == 1
-    assert len([k for k in copy.objects if k.startswith(osc.MANIFESTS)]) == 2
+    assert result["old_manifests_due"] == 4 and result["failed"] == 0 and len(_manifests(copy)) == 1
 
 
-def test_an_empty_or_wrong_main_bucket_never_starts_deleting_even_a_small_copy():
+def test_an_empty_or_wrong_main_bucket_never_starts_deleting():
     clock, main, copy = _pair(3)
     _sync(main, copy, clock)
     main.objects.clear()
     with pytest.raises(SystemExit, match="refusing"):
         _reconcile(main, copy, clock)
-    assert not [k for k in copy.objects if k.startswith(osc.MANIFESTS)]
+    for i in range(5):
+        main.put(f"someone-else-{i}")
+    with pytest.raises(SystemExit, match="refusing"):
+        _reconcile(main, copy, clock)
+    assert not _manifests(copy)
 
 
-def test_a_large_real_deletion_proceeds_only_when_named():
+def test_a_large_real_deletion_proceeds_only_when_named_and_only_once():
     clock, main, copy = _pair(30)
     _sync(main, copy, clock)
     for i in range(15):
@@ -323,60 +261,31 @@ def test_a_large_real_deletion_proceeds_only_when_named():
     with pytest.raises(SystemExit, match="allow-missing"):
         _reconcile(main, copy, clock)
     assert _reconcile(main, copy, clock, allow_missing=15)["newly_missing"] == 15
-    # The next day's run judges only files newly missing, so it needs no flag.
-    clock.advance(days=1)
+    clock.advance(minutes=15)
     assert _reconcile(main, copy, clock)["newly_missing"] == 0
 
 
-def test_steady_daily_deletions_never_wedge_the_reconcile():
+def test_steady_deletions_never_wedge_the_reconcile():
     clock, main, copy = _pair(30)
     _sync(main, copy, clock)
-    clock.advance(days=30)
-    deleted = 0
-    for day in range(10):
-        for _ in range(2):
-            del main.objects[f"live-{deleted}"]
-            deleted += 1
-        assert _reconcile(main, copy, clock)["failed"] == 0, day
-        clock.advance(days=1)
-    assert "live-0" not in copy.objects and "live-19" in copy.objects
-
-
-def test_a_wrong_main_bucket_with_other_files_is_refused():
-    clock, main, copy = _pair(3)
-    _sync(main, copy, clock)
-    main.objects.clear()
-    for i in range(5):
-        main.put(f"someone-else-{i}")
-    with pytest.raises(SystemExit, match="refusing"):
-        _reconcile(main, copy, clock)
-    assert not [k for k in copy.objects if k.startswith(osc.MANIFESTS)]
-
-
-def test_a_future_or_malformed_manifest_key_is_ignored():
-    clock, main, copy = _pair()
-    _sync(main, copy, clock)
-    clock.advance(days=30)
-    del main.objects["live-3"]
-    _reconcile(main, copy, clock)
-    copy.put(f"{osc.MANIFESTS}20300101T000000Z.json", b"{}")
-    copy.put(f"{osc.MANIFESTS}latest.json", b"{}")
-    copy.put(f"{osc.SUPERSEDED}not-a-time/live-1", b"x")
-    clock.advance(days=7, hours=1)
-    assert _reconcile(main, copy, clock)["deleted"] >= 1 and "live-3" not in copy.objects
+    for n in range(20):
+        del main.objects[f"live-{n}"]
+        assert _reconcile(main, copy, clock)["failed"] == 0, n
+        clock.advance(hours=12)
+    assert _bodies(copy, "live-0") == [] and _bodies(copy, "live-19") == [b"x"]
 
 
 def test_a_corrupt_latest_manifest_falls_back_to_the_one_before_and_is_reported():
     clock, main, copy = _pair()
     _sync(main, copy, clock)
-    clock.advance(days=30)
     del main.objects["live-3"]
     _reconcile(main, copy, clock)                           # a good manifest records live-3
     clock.advance(hours=1)
     copy.put(f"{osc.MANIFESTS}{osc._stamp(clock())}.json", b'{"live-3": "not a time"}')
+    copy.put(f"{osc.MANIFESTS}20300101T000000Z.json", b"{}")          # future-dated: ignored
     clock.advance(days=7)
     result = _reconcile(main, copy, clock)
-    assert result["bad_manifests_skipped"] == 1 and "live-3" not in copy.objects
+    assert result["bad_manifests_skipped"] == 1 and _bodies(copy, "live-3") == []
 
 
 def test_a_listing_without_a_continuation_token_stops():
@@ -385,6 +294,48 @@ def test_a_listing_without_a_continuation_token_stops():
             return {"Contents": [], "IsTruncated": True}
     with pytest.raises(RuntimeError):
         list(osc.list_objects(Broken(), "b"))
+
+
+def test_every_state_stays_recoverable_for_seven_days_and_no_run_meets_the_lock():
+    """25 days of random edits, deletions and restores (same or new bytes),
+    with both jobs every hour."""
+    rng = random.Random(44)
+    clock = Clock()
+    main, copy = FakeS3(clock, page_size=50), FakeS3(clock, lock_days=7, page_size=50)
+    keys = [f"k{i}" for i in range(12)]
+    ended = []                                              # (body, when it stopped being main's)
+    last = {}
+    counter = 0
+    for key in keys:
+        counter += 1
+        main.put(key, f"{key}-{counter}".encode())
+    for _ in range(25 * 24):
+        assert _sync(main, copy, clock)["failed"] == 0
+        assert _reconcile(main, copy, clock, allow_missing=len(keys))["failed"] == 0
+        held = {body for k, (body, _, _) in copy.objects.items() if k.startswith(osc.VERSIONS)}
+        for key in keys:
+            if key in main.objects:
+                assert main.objects[key][0] in held, (clock(), key)
+        for body, when in ended:
+            if clock() - when <= timedelta(days=7):
+                assert body in held, (clock(), body, when)
+        clock.advance(hours=1)
+        key = rng.choice(keys)
+        roll = rng.random()
+        if key in main.objects and roll < 0.15:
+            ended.append((main.objects[key][0], clock()))
+            counter += 1
+            main.put(key, f"{key}-{counter}".encode())
+        elif key in main.objects and roll < 0.25:
+            last[key] = main.objects.pop(key)
+            ended.append((last[key][0], clock()))
+        elif key not in main.objects and roll < 0.5:
+            if rng.random() < 0.5 and key in last:
+                main.objects[key] = last[key]               # restored with the same bytes
+            else:
+                counter += 1
+                main.put(key, f"{key}-{counter}".encode())
+    assert len(ended) > 40
 
 
 def test_cli_refuses_a_copy_that_is_the_main_bucket_and_prints_counts_only(capsys):
