@@ -163,7 +163,7 @@ def test_device_capabilities_are_independent_records_and_match_the_native_shells
     assert len(ids) == len(set(ids))
     assert {row["requirement"] for row in rows} >= {f"FF-48-R00{i}" for i in range(1, 7)}
     built = [row["id"] for row in rows if row["state"] not in {"not_built", "deferred", "built_unverified"}]
-    assert [row["id"] for row in rows if row["state"] == "built_unverified"] == ["foreground_voice_capture", "siri_app_intents"]
+    assert [row["id"] for row in rows if row["state"] == "built_unverified"] == ["foreground_voice_capture", "watch_glance_acknowledgment", "siri_app_intents"]
     assert {row["id"] for row in rows if row["state"] == "deferred"} == {
         "horse_sensor_connection", "external_health_sensor", "other_smartwatch", "android_health_connection"}
     assert built == ["pasted_transcript_review"]
@@ -176,7 +176,16 @@ def test_device_capabilities_are_independent_records_and_match_the_native_shells
     manifest = (root / "android/app/src/main/AndroidManifest.xml").read_text()
     for key in ("healthkit", "NSBluetooth"):
         assert key.lower() not in (plist + entitlements).lower(), key
-    assert not list((root / "ios").glob("**/*Watch*")) and not list((root / "android").glob("**/wear*"))
+    assert not list((root / "android").glob("**/wear*"))
+    # The Apple Watch target (FF-48-R004, founder A27) exists but is not embedded in,
+    # or a dependency of, the iPhone app until its app id is registered: an embedded
+    # target with an unregistered id would break every iOS release build.
+    project = (root / "ios/App/App.xcodeproj/project.pbxproj").read_text()
+    assert "/* EquineSyncWatch */ = {" in project and "com.equinesync.app.watchkitapp" in project
+    assert "Embed Watch Content" not in project and "$(CONTENTS_FOLDER_PATH)/Watch" not in project
+    app_target = project[project.index("504EC3031FED79650016851F /* App */ = {"):]
+    app_target = app_target[:app_target.index("};")]
+    assert "dependencies = (\n\t\t\t);" in app_target
     # Foreground dictation (FF-48-R002, founder A21) is the only capture the iOS shell
     # asks for: the microphone and on-device speech, never in the background.
     by_id = {row["id"]: row for row in rows}

@@ -1,7 +1,7 @@
 import React, { StrictMode } from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import InboxGmail, { InboxGmailCallback } from "./InboxGmail";
 import InboxGmailEntry from "../components/InboxGmailEntry";
 import { api } from "../lib/api";
@@ -61,7 +61,7 @@ test("connect sends the person to Google's sign-in", async () => {
     renderAt(<InboxGmail />);
     fireEvent.click(await screen.findByRole("button", { name: "Connect Gmail" }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith("https://accounts.google.com/o/oauth2/v2/auth?x=1"));
-    expect(api.post).toHaveBeenCalledWith("/inbox/gmail/connect/start");
+    expect(api.post).toHaveBeenCalledWith("/inbox/gmail/connect/start", { client: "web" });
   } finally { window.location = original; }
 });
 
@@ -139,6 +139,25 @@ test("callback completes once under StrictMode, clears the code from the router 
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(api.post.mock.calls[0]).toEqual(["/inbox/gmail/connect/complete", { code: "abc", state: "s".repeat(20) }]);
   expect(await screen.findByText("Gmail is connected (read-only).")).toBeInTheDocument();
+});
+
+test("a second return to the callback page already on screen is handled too", async () => {
+  api.post.mockResolvedValue({ data: { connection: CONN } });
+  serve({ ...CAPS, connection: CONN });
+  let go = null;
+  function Nav() { go = useNavigate(); return null; }
+  render(<StrictMode><MemoryRouter initialEntries={["/settings/inbox/gmail/callback?error=access_denied"]}>
+    <Nav />
+    <Routes>
+      <Route path="/settings/inbox/gmail" element={<><InboxGmail /><Where /></>} />
+      <Route path="/settings/inbox/gmail/callback" element={<><InboxGmailCallback /><Where /></>} />
+    </Routes></MemoryRouter></StrictMode>);
+  expect(await screen.findByText(/didn't allow access/)).toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
+  act(() => go(`/settings/inbox/gmail/callback?code=c2&state=${"t".repeat(20)}`));
+  await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent(/^\/settings\/inbox\/gmail$/));
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post.mock.calls[0]).toEqual(["/inbox/gmail/connect/complete", { code: "c2", state: "t".repeat(20) }]);
 });
 
 test("a callback without a code clears the address and calls nothing", async () => {
