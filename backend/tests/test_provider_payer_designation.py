@@ -1,0 +1,233 @@
+"""FF-27-R010 provider invoice payer designation on a real loopback Mongo.
+
+The horse owner pays by default. A designated adult (or the barn, when it
+agrees) pays one provider's invoices for that horse; the owner keeps a view
+without checkout. Any designation that stops holding hands the invoice back to
+the owner. Provider invoices are inserted as the provider routes will stamp
+them; no payment or email provider is involved.
+"""
+import asyncio
+import os
+from unittest.mock import AsyncMock
+from urllib.parse import urlparse
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi import FastAPI, HTTPException
+from motor.motor_asyncio import AsyncIOMotorClient
+
+from core import provider_payer_designation as ppd
+from routes.billing_responsibilities import build_router
+
+ON = 'credentials,payer_designation'
+BASE = '/api/billing/provider-payer-designations'
+
+
+async def scenario(callback, monkeypatch, features=ON):
+    url = os.environ.get('PAYER_TEST_MONGO_URL')
+    if not url:
+        pytest.skip('Set PAYER_TEST_MONGO_URL to an isolated loopback Mongo to run these cases')
+    parsed = urlparse(url)
+    if (parsed.scheme != 'mongodb' or parsed.hostname not in {'127.0.0.1', 'localhost'}
+            or parsed.username is not None or parsed.password is not None or ',' in parsed.netloc):
+        raise RuntimeError('Payer tests require isolated loopback Mongo')
+    if features is None:
+        monkeypatch.delenv('PROVIDER_FEATURES', raising=False)
+    else:
+        monkeypatch.setenv('PROVIDER_FEATURES', features)
+    mongo = AsyncIOMotorClient(url, serverSelectionTimeoutMS=1500)
+    db = mongo['equinesync_provider_payer_' + uuid4().hex]
+    actors = {name: {'id': name, 'barn_id': 'barn', 'role': role, 'minor_status': 'adult', 'full_name': name.title()}
+              for name, role in [('owner', 'horse_owner'), ('payer', 'rider'), ('other', 'parent'),
+                                 ('manager', 'barn_manager'), ('trainer', 'trainer')]}
+    actors['vet'] = {'id': 'vet', 'barn_id': 'vetbarn', 'role': 'veterinarian', 'minor_status': 'adult', 'full_name': 'Vet'}
+    await db.users.insert_many([dict(a) for a in actors.values()])
+    await db.barns.insert_many([{'id': 'barn', 'name': 'Test barn'}, {'id': 'vetbarn', 'name': 'Vet practice'}])
+    await db.horses.insert_one({'id': 'horse', 'name': 'Test horse', 'barn_id': 'barn', 'owner_id': 'owner'})
+    actor = {'value': actors['owner']}
+
+    async def current():
+        return dict(actor['value'])
+    app = FastAPI()
+    app.include_router(build_router(db=db, get_current_user=current), prefix='/api')
+    monkeypatch.setattr('routes.billing.audit.record', AsyncMock(), raising=False)
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+            await callback(client, db, actors, actor)
+    finally:
+        await mongo.drop_database(db.name)
+        mongo.close()
+
+
+def terms(**changes):
+    return {'request_id': 'designate-' + uuid4().hex[:12], 'horse_id': 'horse', 'provider_user_id': 'vet',
+            'payer_kind': 'user', 'payer_user_id': 'payer', 'effective_from': '2020-01-01', **changes}
+
+
+async def designate(c, actors, actor, *, accept_as='payer', **changes):
+    actor['value'] = actors['owner']
+    made = await c.post(BASE, json=terms(**changes))
+    assert made.status_code == 200, made.text
+    row = made.json()
+    if accept_as:
+        actor['value'] = actors[accept_as]
+        accepted = await c.post(f"{BASE}/{row['id']}/accept", json={'version': 1, 'accept_responsibility': True})
+        assert accepted.status_code == 200, accepted.text
+        row = accepted.json()
+    return row
+
+
+async def issue(db, actors, invoice_id='pinv_1'):
+    """What the provider route stamps at issue (Providers' side)."""
+    horse = await db.horses.find_one({'id': 'horse'}, {'_id': 0})
+    payer = await ppd.provider_payer(db, actors['vet'], horse=horse, provider_user_id='vet')
+    doc = {'id': invoice_id, 'barn_id': 'barn', 'provider_user_id': 'vet', 'horse_id': 'horse', 'owner_id': horse['owner_id'],
+           'total': 120.0, 'status': 'open', 'created_at': '2026-10-27T00:00:00+00:00',
+           **{k: payer[k] for k in ppd.STAMP_FIELDS}}
+    await db.provider_invoices.insert_one(dict(doc))
+    return payer, doc
+
+
+async def access(db, actors, who, invoice):
+    return await ppd.provider_invoice_access(db, dict(actors[who]), invoice)
+
+
+def test_switch_off_routes_404_and_owner_stays_the_payer(monkeypatch):
+    async def check(c, db, actors, actor):
+        assert (await c.post(BASE, json=terms())).status_code == 404
+        assert (await c.get(BASE)).status_code == 404
+        payer, inv = await issue(db, actors)
+        assert payer['basis'] == 'default_owner' and payer['payer_id'] == 'owner'
+        mine = (await c.get('/api/billing/my-provider-invoices')).json()
+        assert [r['id'] for r in mine] == ['pinv_1'] and 'payer_access' not in mine[0]
+        assert (await access(db, actors, 'owner', inv))['can_pay'] is True
+    asyncio.run(scenario(check, monkeypatch, features=None))
+
+
+def test_designated_adult_pays_owner_keeps_view_without_checkout(monkeypatch):
+    async def check(c, db, actors, actor):
+        row = await designate(c, actors, actor, accept_as=None)
+        payer, _ = await issue(db, actors, 'pinv_before')
+        assert payer['basis'] == 'default_owner'  # pending grants nothing
+        actor['value'] = actors['other']
+        assert (await c.post(f"{BASE}/{row['id']}/accept", json={'version': 1, 'accept_responsibility': True})).status_code == 404
+        actor['value'] = actors['payer']
+        assert (await c.post(f"{BASE}/{row['id']}/accept", json={'version': 1, 'accept_responsibility': True})).status_code == 200
+        payer, inv = await issue(db, actors)
+        assert payer['basis'] == 'designated' and payer['payer_id'] == 'payer' and payer['payer_designation_version'] == 1
+
+        got = await access(db, actors, 'payer', inv)
+        assert got['access'] == 'payer' and got['can_pay'] and got['basis'] == 'designated'
+        owner = await access(db, actors, 'owner', inv)
+        assert owner['access'] == 'owner_view' and owner['can_pay'] is False and owner['payer_name'] == 'Payer'
+        assert await access(db, actors, 'other', inv) is None
+        assert await access(db, actors, 'manager', inv) is None
+
+        await ppd.require_provider_invoice_payer(db, dict(actors['payer']), inv, expected_basis_ref=got['basis_ref'])
+        with pytest.raises(HTTPException) as denied:
+            await ppd.require_provider_invoice_payer(db, dict(actors['owner']), inv)
+        assert denied.value.status_code == 403
+        with pytest.raises(HTTPException) as stale:
+            await ppd.require_provider_invoice_payer(db, dict(actors['payer']), inv, expected_basis_ref='default_owner')
+        assert stale.value.status_code == 409
+
+        actor['value'] = actors['payer']
+        mine = (await c.get('/api/billing/my-provider-invoices')).json()
+        assert [r['id'] for r in mine] == ['pinv_1'] and mine[0]['payer_access']['access'] == 'payer'
+        assert (await c.get('/api/billing/capabilities')).json()['my_bills'] is True
+        actor['value'] = actors['owner']
+        assert {r['id']: r['payer_access']['access'] for r in (await c.get('/api/billing/my-provider-invoices')).json()} == {
+            'pinv_1': 'owner_view', 'pinv_before': 'payer'}
+    asyncio.run(scenario(check, monkeypatch))
+
+
+@pytest.mark.parametrize('lapse', ['owner_revokes', 'payer_withdraws', 'payer_now_minor', 'payer_left_barn',
+                                   'horse_sold', 'expired', 'switch_off'])
+def test_a_designation_that_stops_holding_hands_the_invoice_back(monkeypatch, lapse):
+    async def check(c, db, actors, actor):
+        row = await designate(c, actors, actor)
+        _, inv = await issue(db, actors)
+        before = (await access(db, actors, 'payer', inv))['basis_ref']
+        if lapse in {'owner_revokes', 'payer_withdraws'}:
+            actor['value'] = actors['owner' if lapse == 'owner_revokes' else 'payer']
+            assert (await c.post(f"{BASE}/{row['id']}/revoke", json={'version': 1, 'reason': 'Arrangement ended'})).status_code == 200
+        elif lapse == 'payer_now_minor':
+            await db.users.update_one({'id': 'payer'}, {'$set': {'minor_status': 'minor_13_to_17'}})
+            actors['payer']['minor_status'] = 'minor_13_to_17'
+        elif lapse == 'payer_left_barn':
+            await db.users.update_one({'id': 'payer'}, {'$set': {'barn_id': 'elsewhere'}})
+        elif lapse == 'horse_sold':
+            await db.horses.update_one({'id': 'horse'}, {'$set': {'owner_id': 'other'}})
+        elif lapse == 'expired':
+            await db[ppd.COLLECTION].update_one({'id': row['id']}, {'$set': {'effective_through': '2021-01-01'}})
+        else:
+            monkeypatch.setenv('PROVIDER_FEATURES', 'credentials')
+        assert await access(db, actors, 'payer', inv) is None
+        owner = await access(db, actors, 'owner', inv)
+        assert owner['access'] == 'payer' and owner['can_pay'] and owner['basis'] == 'default_owner'
+        with pytest.raises(HTTPException) as gone:
+            await ppd.require_provider_invoice_payer(db, dict(actors['payer']), inv, expected_basis_ref=before)
+        assert gone.value.status_code == 404
+        if lapse != 'switch_off':
+            payer, _ = await issue(db, actors, 'pinv_next')
+            assert payer['basis'] == 'default_owner'
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_barn_pays_only_after_a_manager_agrees(monkeypatch):
+    async def check(c, db, actors, actor):
+        row = await designate(c, actors, actor, accept_as=None, payer_kind='facility', payer_user_id=None)
+        assert row['payer_id'] == 'barn' and row['payer_name'] == 'Test barn'
+        for who in ('payer', 'trainer'):
+            actor['value'] = actors[who]
+            assert (await c.post(f"{BASE}/{row['id']}/accept", json={'version': 1, 'accept_responsibility': True})).status_code == 404
+        payer, _ = await issue(db, actors, 'pinv_unagreed')
+        assert payer['basis'] == 'default_owner'
+        actor['value'] = actors['manager']
+        assert (await c.post(f"{BASE}/{row['id']}/accept", json={'version': 1, 'accept_responsibility': True})).status_code == 200
+        payer, inv = await issue(db, actors)
+        assert payer['payer_kind'] == 'facility' and payer['payer_id'] == 'barn'
+        assert (await access(db, actors, 'manager', inv))['can_pay']
+        assert await access(db, actors, 'trainer', inv) is None
+        assert (await access(db, actors, 'owner', inv))['access'] == 'owner_view'
+        actor['value'] = actors['manager']
+        assert [r['id'] for r in (await c.get('/api/billing/my-provider-invoices')).json()] == ['pinv_1']
+        await db.barns.update_one({'id': 'barn'}, {'$set': {'status': 'disabled'}})
+        assert (await access(db, actors, 'owner', inv))['basis'] == 'default_owner'
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_creation_guards_and_facility_paths_cannot_touch_it(monkeypatch):
+    async def check(c, db, actors, actor):
+        actor['value'] = actors['other']
+        assert (await c.post(BASE, json=terms())).status_code == 404  # not the horse owner
+        actor['value'] = actors['owner']
+        assert (await c.post(BASE, json=terms(provider_user_id='trainer'))).status_code == 404  # not a provider
+        assert (await c.post(BASE, json=terms(payer_user_id='owner'))).status_code == 409
+        assert (await c.post(BASE, json=terms(payer_kind='facility'))).status_code == 422
+        await db.users.update_one({'id': 'other'}, {'$set': {'minor_status': 'minor_13_to_17'}})
+        assert (await c.post(BASE, json=terms(payer_user_id='other'))).status_code == 409  # QR-004: no minor payer
+        actor['value'] = {**actors['owner'], 'minor_status': 'minor_13_to_17'}
+        assert (await c.post(BASE, json=terms())).status_code == 403
+
+        actor['value'] = actors['owner']
+        body = terms()
+        first = await c.post(BASE, json=body)
+        assert first.status_code == 200
+        assert (await c.post(BASE, json=body)).json()['id'] == first.json()['id']  # replay
+        assert (await c.post(BASE, json={**body, 'effective_from': '2021-01-01'})).status_code == 409
+        assert (await c.post(BASE, json=terms())).status_code == 409  # one open per horse + provider
+        assert await db[ppd.COLLECTION].count_documents({}) == 1
+
+        row = first.json()
+        actor['value'] = actors['manager']
+        assert (await c.post(f"{BASE}/{row['id']}/revoke", json={'version': 1, 'reason': 'Staff override'})).status_code == 404
+        assert (await c.get(BASE)).json() == []
+        assert (await c.get('/api/billing/responsibilities')).json() == []
+        actor['value'] = actors['owner']
+        assert (await c.post(f"{BASE}/{row['id']}/revoke", json={'version': 1, 'reason': 'Changed my mind'})).status_code == 200
+        assert (await c.post(BASE, json=terms())).status_code == 200  # open slot released
+        listed = (await c.get(BASE)).json()
+        assert [r['status'] for r in listed] == ['pending', 'revoked'] and 'open_key' not in listed[0]
+    asyncio.run(scenario(check, monkeypatch))
