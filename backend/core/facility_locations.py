@@ -54,6 +54,26 @@ OCCUPYING = {"occupied", "hold"}  # confirmed and reserved occupancy
 MAX_DEPTH = 4
 NOTICE_ROLES = {"admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"}
 logger = logging.getLogger(__name__)
+
+# FF-18-R011: the V3.1 barn lifecycle (C0-015) stages (L23-31, "must support
+# overlapping and partial states") and closure continuity areas (L120-131),
+# each with what is supported here. Nothing listed as not built has a route.
+LIFECYCLE_BOUNDARY = {
+    "stages": [
+        {"stage": "Concept, acquisition, lease, or operating-right formation", "supported": False},
+        {"stage": "Planning, licensing, insurance, configuration, and infrastructure readiness", "supported": "configuration only (setup wizard, locations)"},
+        {"stage": "Pre-opening testing, staffing, onboarding, emergency planning, and horse-intake preparation", "supported": "staffing and onboarding"},
+        {"stage": "Active operations and daily care delivery", "supported": True},
+        {"stage": "Expansion, renovation, service change, temporary closure, or operator transition", "supported": "per-place status (restricted, unavailable, retired)"},
+        {"stage": "Incident, degraded operation, evacuation, quarantine, disaster, or recovery", "supported": "incidents, quarantined places, utility-failure escalation"},
+        {"stage": "Suspension, closure, decommissioning, record transfer, and historical archive", "supported": False},
+    ],
+    "closure_continuity": {
+        "supported": False,
+        "message": "Closure and operator transition are not built (G9-deferred): horse and owner notice, care handoff, access "
+                   "revocation, contracts and balances, records, open incidents and keys are not run as a closure here.",
+    },
+}
 _indexed: set = set()
 
 
@@ -457,6 +477,7 @@ async def capabilities(db, user) -> Dict[str, Any]:
         "planned_residence": "Who may change a horse's planned residence is not decided (FF-18-R004).",
         "resource_failure": "Utility and resource failure fallback is not built (FF-18-R007).",
     }
+    out["lifecycle"] = LIFECYCLE_BOUNDARY  # FF-18-R011
     out["can_list"] = can(user, "operations:write")
     out["can_manage"] = can(user, "barn:manage")
     if out["can_list"]:
