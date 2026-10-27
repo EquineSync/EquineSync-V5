@@ -265,3 +265,15 @@ def test_a_racing_second_approval_of_one_lesson_is_refused_by_the_index(client, 
         return None
     monkeypatch.setattr(lbr, "_linked", miss, raising=False)
     assert code(decide(client, b, rid="br-dec-r", decision="approve", lesson_id="l_ok")) == "lesson_already_linked"
+
+
+
+def test_a_blackout_is_the_trainers_date_for_every_opening(client, db, opening):
+    blocked = DAY3 + timedelta(weeks=1)  # blacked out on the fixture opening
+    other = ok(client.post("/api/lesson-openings", headers=h("trainer_br"), json={
+        "request_id": "br-open-2", "weekday": WEEKDAY, "start": "15:00", "duration_min": 45, "valid_from": TODAY.isoformat(),
+        "audience": {"kind": "all_riders"}, "notice_hours": 24, "horizon_days": 21}))
+    assert code(ask(client, other, day=blocked, rid="br-other-1")) == "blackout"
+    found = ok(client.get("/api/my-lessons/find-a-time?days=21", headers=h()))["times"]
+    assert blocked.isoformat() not in [t["date"] for t in found if t["opening_id"] == other["id"]]
+    assert DAY3.isoformat() in [t["date"] for t in found if t["opening_id"] == other["id"]]

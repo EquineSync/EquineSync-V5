@@ -16,6 +16,8 @@ Behind ``TRAINING_FEATURES=lessons``.
   or moving the dates into its weeks is refused.
 * Every commitment write also moves the opening's version inside one transaction, so a
   commitment and an opening edit can never pass each other unseen.
+* A **blackout date** on any of a trainer's active openings blocks that trainer's day for
+  all their openings and for requests (FF-15-R002): no request overrides it.
 * **Find a lesson time** lists, for the riders a family member may act for, the coming
   occurrences of openings meant for them, within notice and horizon, from trainers still
   current in the barn. An occurrence held by someone else's commitment, or overlapping
@@ -75,6 +77,15 @@ def _int(value: Any, field: str, low: int, high: int) -> int:
     if type(value) is not int or not low <= value <= high:
         raise HTTPException(422, f"{field} must be a whole number from {low} to {high}.")
     return value
+
+
+async def trainer_blackouts(db, barn_id: str, trainer_ids: List[str]) -> Dict[str, Set[str]]:
+    """A blackout on any of a trainer's active openings is that trainer's date, for every opening and request."""
+    out: Dict[str, Set[str]] = {}
+    async for row in db[OPENINGS].find({"barn_id": barn_id, "status": "active", "trainer_user_id": {"$in": trainer_ids},
+                                        "blackout_dates.0": {"$exists": True}}, {"_id": 0, "trainer_user_id": 1, "blackout_dates": 1}):
+        out.setdefault(row["trainer_user_id"], set()).update(row.get("blackout_dates") or [])
+    return out
 
 
 def _blackouts(value: Any) -> List[str]:
@@ -434,6 +445,7 @@ async def find(db, user, days: Any = 14) -> Dict[str, Any]:
                                                              {"_id": 0, "id": 1, "account_status": 1, "status": 1, "disabled": 1}).to_list(500)
                         if _active_person(u)}
     openings = [o for o in openings if o["trainer_user_id"] in current_trainers]
+    blocked_days = await trainer_blackouts(db, barn_id, sorted(current_trainers))
     held: Dict[str, List[Dict[str, Any]]] = {}
     for c in await db[COMMITMENTS].find({"barn_id": barn_id, "opening_id": {"$in": [o["id"] for o in openings]},
                                          "$or": [{"ends_on": None}, {"ends_on": {"$gte": today}}]}, {"_id": 0}).to_list(LIMIT):
@@ -471,7 +483,7 @@ async def find(db, user, days: Any = 14) -> Dict[str, Any]:
         while day <= window_end.astimezone(zone).date():
             iso = day.isoformat()
             if opening["valid_from"] <= iso and (not opening.get("valid_to") or iso <= opening["valid_to"]) \
-                    and iso not in (opening.get("blackout_dates") or []):
+                    and iso not in blocked_days.get(opening["trainer_user_id"], set()):
                 # Barn wall time to UTC, so a DST change moves the instant, not the arithmetic.
                 start = datetime.combine(day, time(hh, mm), tzinfo=zone).astimezone(timezone.utc)
                 end = start + timedelta(minutes=opening["duration_min"])
@@ -528,5 +540,6 @@ async def occurrence(db, opening: Dict[str, Any], day: str) -> Dict[str, Any]:
             continue
         length = lesson.get("duration_min") if type(lesson.get("duration_min")) is int and lesson["duration_min"] > 0 else 60
         busy = busy or (at < end and start < at + timedelta(minutes=length))
-    return {"runs": runs, "blackout": day in (opening.get("blackout_dates") or []), "start": start, "end": end,
+    blackout = day in (await trainer_blackouts(db, opening["barn_id"], [opening["trainer_user_id"]])).get(opening["trainer_user_id"], set())
+    return {"runs": runs, "blackout": blackout, "start": start, "end": end,
             "holders": holders, "trainer_busy": busy, "zone": zone}

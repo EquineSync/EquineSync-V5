@@ -111,7 +111,7 @@ async def ask(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
         if opening["status"] != "active" or not lo._includes(opening.get("audience") or {}, rider["id"]) or not lo._active_person(trainer):
             raise HTTPException(404, "Opening not found")  # as Find a lesson time: a departed trainer's openings are gone
         day = lo._date(body.get("date"), "date")
-        if day > (now + AHEAD_MAX).date().isoformat():
+        if day > (now + AHEAD_MAX).astimezone(await barn_clock.barn_zone(db, barn_id)).date().isoformat():
             raise HTTPException(422, "A request can reach at most a year ahead.")
         at = await lo.occurrence(db, opening, day)
         if not at["runs"]:
@@ -145,8 +145,7 @@ async def ask(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
         if start > now + AHEAD_MAX:
             raise HTTPException(422, "A request can reach at most a year ahead.")
         local_day = start.astimezone(zone).date().isoformat()
-        if await db[lo.OPENINGS].find_one({"barn_id": barn_id, "trainer_user_id": trainer["id"], "status": "active",
-                                          "blackout_dates": local_day}, {"_id": 0, "id": 1}):
+        if local_day in (await lo.trainer_blackouts(db, barn_id, [trainer["id"]])).get(trainer["id"], set()):
             raise te._changed("blackout", "The trainer has blocked out that date. A request cannot override it.")
         duration = lo._int(body.get("duration_min"), "duration_min", 15, 480)
         row.update({"kind": "extra", "trainer_user_id": trainer["id"], "trainer_name": trainer.get("full_name"),
