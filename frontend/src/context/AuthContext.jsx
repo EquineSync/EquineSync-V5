@@ -5,6 +5,7 @@ import { setWriteQueueContext } from "../lib/writeQueue";
 import { requestRecoveryLeave, sealRecovery } from "../lib/recoveryLifecycle";
 import { disableNativePush, registerNativePush } from "../native/pushRegistration";
 import { configureStoreBilling, logOutStoreBilling } from "../native/storeBilling";
+import { startVoiceSessionSync } from "../native/voiceSession";
 import { EVENTS, resetAnalytics, setRoleContext, track } from "../lib/analytics";
 
 const AuthContext = createContext(null);
@@ -35,6 +36,8 @@ export const AuthProvider = ({ children }) => {
   // Analytics carries the role type only (never the account id or email).
   useEffect(() => { setRoleContext(user?.role || null); }, [user?.role]);
   useEffect(() => { setWriteQueueContext(user); }, [user]);
+  // Siri voice actions: mirror the session to the iOS Keychain (iOS shell only).
+  useEffect(() => startVoiceSessionSync(), []);
 
   useEffect(() => {
     mounted.current = true;

@@ -10,6 +10,8 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
 from core import audit, training_features
 from core import training_program_work as work
+from core import training_program_updates as updates
+from core import training_program_week as program_week
 from core import training_programs as tp
 
 
@@ -117,5 +119,34 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/training-work/{work_id}/correction")
     async def correction(work_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         return await _work_step("training_work.corrected", work.correct, work_id, request, body, user)
+
+    # FF-13-R006/R007/R009: owner updates, truthful delivery, goal links.
+    @router.get("/training-work/{work_id}/owner-update/preview")
+    async def update_preview(work_id: str, user=Depends(get_current_user)):
+        _on()
+        return await updates.preview(db, user, work_id)
+
+    @router.post("/training-work/{work_id}/owner-update")
+    async def update_publish(work_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        view = await updates.publish(db, user, work_id, body)
+        await _audit("training_owner_update.published", user, request, "training_work", work_id,
+                     {"update_id": view["id"], "audience_count": len(view.get("audience_user_ids") or []), "notice": "not_sent"})
+        return view
+
+    @router.get("/horses/{horse_id}/training-updates")
+    async def horse_updates(horse_id: str, user=Depends(get_current_user)):
+        _on()
+        return await updates.owner_updates(db, user, horse_id)
+
+    @router.post("/training-work/{work_id}/goals")
+    async def link_goals(work_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        return await _work_step("training_work.goals_linked", updates.link_goals, work_id, request, body, user)
+
+    # FF-13-R002: a horse's week side by side, with no workload verdict.
+    @router.get("/horses/{horse_id}/training-week")
+    async def horse_week(horse_id: str, week_of: str, user=Depends(get_current_user)):
+        _on()
+        return await program_week.week(db, user, horse_id, week_of)
 
     return router

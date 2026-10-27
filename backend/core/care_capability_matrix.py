@@ -201,13 +201,17 @@ ACTIONS: Tuple[Action, ...] = (
               "POST /api/community-help/editor-commands/care_editor_community_review/approve",
               "POST /api/community-help/editor-commands/care_editor_community_review/recuse",
               "POST /api/community-help/editor-commands/care_editor_community_review/reject",
-              "POST /api/community-help/editor-commands/care_editor_community_task/report"),
+              "POST /api/community-help/editor-commands/care_editor_community_task/report",
+              "PUT /api/community-help/programs/rules", "POST /api/community-help/programs/admissions"),
            "community_help: opted-in active member to report or alert; admin, barn_manager or trainer to "
            "review (approval completes the task as the reviewer); require_capability('barn:manage') for "
-           "facility settings and escalation runs",
+           "facility settings and escalation runs; program rules (FF-23-R001): the program's operator "
+           "(admin, barn_owner or barn_manager, or for a trainer program that trainer); admissions: the "
+           "operator to invite, approve, decline, revoke or qualify, the member themselves to request, "
+           "accept or withdraw; both 404 unless FACILITY_FEATURES has help_programs",
            ("community_help_settings", "community_help_members", "community_help_reports",
             "community_help_alerts", "community_help_task_slots", "notifications", "tasks", "task_completions",
-            "task_events")),
+            "task_events", "community_help_program_rules", "community_help_admissions")),
     Action("queued_write_resolution", "FF-09", ("FF-09-R010",), "Resolve a queued care write held as a duplicate",
            CURRENT,
            _r("POST /api/sync-conflicts/{conflict_id}/resolve"),
