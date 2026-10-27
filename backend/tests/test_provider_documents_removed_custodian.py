@@ -27,15 +27,20 @@ def seed(db):
 
 
 LIST = "/api/horses/pdf-h1/provider-documents"
-DOWNLOAD = "/api/horses/pdf-h1/provider-documents/pdoc_any/download"
+DOWNLOAD = "/api/horses/pdf-h1/provider-documents/pdoc_1/download"
 
 
 def test_a_removed_custodian_cannot_read_the_horses_provider_documents(client, isolated_app_database):
     db = seed(isolated_app_database)
+    # An unconfirmed upload: the download reaches the document and refuses it (409) without needing storage.
+    db.provider_documents.insert_one({"id": "pdoc_1", "horse_id": "pdf-h1", "barn_id": BARN,
+                                      "status": "upload_pending"})
     assert client.get(LIST, headers=h(MANAGER)).status_code == 200
+    assert client.get(DOWNLOAD, headers=h(MANAGER)).status_code == 409
     db.horses.update_one({"id": "pdf-h1"}, {"$set": {"removed_custodian_user_ids": [MANAGER]}})
     assert client.get(LIST, headers=h(MANAGER)).status_code == 404
-    assert client.get(DOWNLOAD, headers=h(MANAGER)).status_code == 404
+    gone = client.get(DOWNLOAD, headers=h(MANAGER))
+    assert gone.status_code == 404 and gone.json()["detail"] == "Horse not found"
     # Everyone else keeps reading: the owner, and the barn's other manager.
     assert client.get(LIST, headers=h(OWNER)).status_code == 200
     assert client.get(LIST, headers=h(OTHER_MANAGER)).status_code == 200
