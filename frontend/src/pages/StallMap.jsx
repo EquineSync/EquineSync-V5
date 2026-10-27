@@ -5,8 +5,6 @@ import { api } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 import FacilityLocationsCard from "../components/FacilityLocationsCard";
-import { useAuth } from "../context/AuthContext";
-import { ADMIN_ROLES } from "../lib/permissions";
 import { refusalText, versionConfig } from "../lib/recordWrites";
 
 const GRID_ROWS = 4;
@@ -22,6 +20,9 @@ const ADD_FIELDS = [
   { key: "notes", label: "Notes", kind: "textarea", full: true, rows: 3 },
 ];
 
+// FF-18-R006 (locations on): why a restricted or quarantined place is still right.
+const OVERRIDE_FIELD = { key: "location_override_reason", label: "Reason, if the place is restricted", kind: "textarea", full: true, rows: 2 };
+
 const statusTone = {
   occupied: "success",
   open: "info",
@@ -34,7 +35,6 @@ const clamp = (n, min, max) => Math.max(min, Math.min(max, Number(n) || min));
 const slotKey = (row, column) => `${row}:${column}`;
 
 export default function StallMap() {
-  const { user } = useAuth();
   const [caps, setCaps] = useState({ enabled: false });
   const [module, setModule] = useState(null);
   const [records, setRecords] = useState([]);
@@ -170,7 +170,7 @@ export default function StallMap() {
         ))}
       </div>
 
-      <FacilityLocationsCard caps={caps} canManage={ADMIN_ROLES.includes(user?.role)} />
+      <FacilityLocationsCard caps={caps} canManage={Boolean(caps.can_manage)} />
 
       {loading ? (
         <Card hover={false}>
@@ -267,7 +267,7 @@ export default function StallMap() {
         onClose={() => setAddOpen(false)}
         title="Add stall"
         eyebrow="Operations"
-        fields={ADD_FIELDS}
+        fields={caps.enabled ? [...ADD_FIELDS, OVERRIDE_FIELD] : ADD_FIELDS}
         endpoint="/feature-modules/stall-map/records"
         initialValues={{ row: 1, column: 1, status: "occupied" }}
         transform={(form) => ({ data: form })}

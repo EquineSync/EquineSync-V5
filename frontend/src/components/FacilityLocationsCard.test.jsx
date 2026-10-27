@@ -7,7 +7,7 @@ import { api } from "../lib/api";
 import { toast } from "sonner";
 import FacilityLocationsCard from "./FacilityLocationsCard";
 
-const caps = { enabled: true, kinds: ["wing", "stall"], statuses: ["active", "unavailable"], unlinked_stalls: ["Overflow"] };
+const caps = { enabled: true, can_list: true, can_manage: true, kinds: ["wing", "stall"], statuses: ["active", "unavailable"], unlinked_stalls: ["Overflow"] };
 const rows = [
   { id: "w", name: "North Wing", kind: "wing", parent_id: null, capacity: null, status: "active", version: 1 },
   { id: "a1", name: "A1", kind: "stall", parent_id: "w", capacity: 1, status: "unavailable", status_reason: "Broken latch", version: 2 },

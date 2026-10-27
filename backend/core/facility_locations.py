@@ -70,6 +70,10 @@ def display_name(name: Any) -> str:
     return " ".join(str(name or "").split())
 
 
+class _Duplicate(Exception):
+    """A unique index refused the insert inside the fence."""
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -148,9 +152,23 @@ def _fields(body: Dict[str, Any], partial: bool = False) -> Dict[str, Any]:
     return out
 
 
+async def _subtree_height(db, barn_id: str, location_id: Optional[str], session=None) -> int:
+    """Levels below this location, so a move cannot push its children past the limit."""
+    if not location_id:
+        return 0
+    height, frontier = 0, [location_id]
+    while frontier and height <= MAX_DEPTH:
+        children = await db[COLLECTION].find({"barn_id": barn_id, "parent_id": {"$in": frontier}, "live": True},
+                                             {"_id": 0, "id": 1}, session=session).to_list(1000)
+        frontier = [c["id"] for c in children]
+        if frontier:
+            height += 1
+    return height
+
+
 async def _check_parent(db, barn_id: str, location_id: Optional[str], parent_id: Optional[str], session=None) -> None:
     seen = {location_id} if location_id else set()
-    current, depth = parent_id, 0
+    current, depth = parent_id, await _subtree_height(db, barn_id, location_id, session)
     while current:
         if current in seen:
             raise HTTPException(422, "A location cannot be inside itself.")
@@ -192,13 +210,19 @@ async def create_location(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
     prior = await replay()
     if prior:
         return prior
-    await _check_parent(db, barn_id, None, fields["parent_id"])
     doc = {"id": "loc_" + uuid.uuid4().hex[:20], "barn_id": barn_id, **fields, "status": "active", "status_reason": None,
            "status_changed_at": None, "live": True, "version": 1, "create_request_id": request_id,
            "create_fingerprint": fingerprint, "created_at": _now(), "created_by": user.get("id")}
+    async def apply(session):
+        await _check_parent(db, barn_id, None, fields["parent_id"], session)
+        try:
+            await db[COLLECTION].insert_one(dict(doc), session=session)
+        except DuplicateKeyError:
+            raise _Duplicate() from None
+
     try:
-        await db[COLLECTION].insert_one(dict(doc))
-    except DuplicateKeyError:
+        await transaction(db, barn_id, apply)
+    except _Duplicate:
         prior = await replay()
         if prior:
             return prior
@@ -221,6 +245,8 @@ async def update_location(db, user, location_id: str, body: Dict[str, Any]) -> D
     if status not in STATUSES:
         raise HTTPException(422, "status must be one of: " + ", ".join(STATUSES) + ".")
     status_changed = status != current.get("status")
+    if not status_changed and all(current.get(k) == v for k, v in fields.items()):
+        return _view(current)  # nothing to change: no new version, no notice
     reason = str(body.get("reason") or "").strip()
     if status_changed:
         if not reason or len(reason) > 500:
@@ -231,8 +257,11 @@ async def update_location(db, user, location_id: str, body: Dict[str, Any]) -> D
     barn_id = current["barn_id"]
 
     async def apply(session):
-        if "parent_id" in fields:
-            await _check_parent(db, barn_id, current["id"], fields["parent_id"], session)
+        if "parent_id" in fields or current.get("status") == "retired" and status != "retired":
+            await _check_parent(db, barn_id, current["id"], fields.get("parent_id", current.get("parent_id")), session)
+        if fields.get("status") == "retired" and await db[COLLECTION].find_one(
+                {"barn_id": barn_id, "parent_id": current["id"], "live": True}, {"_id": 1}, session=session):
+            raise HTTPException(409, {"code": "location_has_children", "message": "Retire or move the places inside it first."})
         rows = await _live_assignments(db, barn_id, session)
         using = [r for r in rows if _on_location(r, current)]
         if "name_key" in fields and fields["name_key"] != current["name_key"] and using:
@@ -279,7 +308,7 @@ async def notify_status(db, location: Dict[str, Any], actor: Dict[str, Any]) -> 
                 "event_type": "facility_location.status_changed", "category": "facility",
                 "title": f"{location['name']} is now {location['status'].replace('_', ' ')}",
                 "summary": (location.get("status_reason") or "")[:200],
-                "link": "/stall-map", "link_label": "Open stall map",
+                "link": "/stall-map", "link_label": "Open stall map",  # barn owners reach it too (FF-18-R009)
                 "occurred_at": ts, "read_at": None, "created_at": ts,
             })
             sent += 1
@@ -308,9 +337,20 @@ def _horse_key(data: Dict[str, Any]) -> Optional[str]:
     return "name:" + key if key else None
 
 
+def _same_horse(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """Two records with ids compare by id; otherwise by name, so an id on one
+    record does not hide the same horse named on another."""
+    if a.get("horse_id") and b.get("horse_id"):
+        return str(a["horse_id"]) == str(b["horse_id"])
+    return bool(name_key(a.get("horse_name"))) and name_key(a.get("horse_name")) == name_key(b.get("horse_name"))
+
+
 async def _live_assignments(db, barn_id: str, session=None) -> List[Dict[str, Any]]:
-    return await db[ASSIGNMENTS].find({"barn_id": barn_id, "archived_at": {"$exists": False}}, {"_id": 0},
-                                      session=session).to_list(5000)
+    rows = await db[ASSIGNMENTS].find({"barn_id": barn_id, "archived_at": {"$exists": False}}, {"_id": 0},
+                                      session=session).to_list(5001)
+    if len(rows) > 5000:
+        raise HTTPException(409, "The stall assignments exceed the checked bound; review them before assigning.")
+    return rows
 
 
 async def check_assignment(db, barn_id: str, data: Dict[str, Any], *, existing: Optional[Dict[str, Any]] = None,
@@ -319,18 +359,33 @@ async def check_assignment(db, barn_id: str, data: Dict[str, Any], *, existing: 
     data with the location linked, or raises 409/422 with what is wrong."""
     out = dict(data)
     previous = (existing or {}).get("data") or {}
-    if existing is not None and _occupying(existing) and (
-            name_key(previous.get("stall_id")) != name_key(data.get("stall_id"))
-            or _horse_key(previous) != _horse_key(data)):
-        raise HTTPException(409, {"code": "assignment_is_history",
-                                  "message": "This assignment is a record of where the horse was. End it and start a new one."})
+    occupying = str(data.get("status") or "occupied").lower() in OCCUPYING
+    if existing is not None and _occupying(existing):
+        if (name_key(previous.get("stall_id")) != name_key(data.get("stall_id"))
+                or _horse_key(previous) != _horse_key(data)):
+            raise HTTPException(409, {"code": "assignment_is_history",
+                                      "message": "This assignment is a record of where the horse was. End it and start a new one."})
+        if not occupying:
+            # Leaving a place is an end with a reason, not a status edit.
+            raise HTTPException(409, {"code": "assignment_end_required",
+                                      "message": "End this assignment (with a reason) instead of changing its status."})
     location = await db[COLLECTION].find_one({"barn_id": barn_id, "name_key": name_key(data.get("stall_id")), "live": True},
                                              {"_id": 0}, session=session)
+    if location is None:
+        retired = await db[COLLECTION].find_one({"barn_id": barn_id, "name_key": name_key(data.get("stall_id")), "live": False},
+                                                {"_id": 0}, session=session)
+        if retired and occupying:
+            raise HTTPException(409, {"code": "location_unavailable",
+                                      "message": f"{retired['name']} is retired: {retired.get('status_reason') or 'no reason given'}."})
     out.pop("location_id", None)
     out["location_configured"] = bool(location)
     if location:
         out["location_id"] = location["id"]
-    if str(data.get("status") or "occupied").lower() not in OCCUPYING:
+    if not occupying:
+        return out
+    if existing is not None and _occupying(existing):
+        # The same horse staying in the same place: notes and grid moves are
+        # not a new admission, even if the place has since been restricted.
         return out
     if location:
         status = location.get("status")
@@ -346,9 +401,8 @@ async def check_assignment(db, barn_id: str, data: Dict[str, Any], *, existing: 
         here = [r for r in rows if _occupying(r) and _on_location(r, location)]
         if len(here) + 1 > location["capacity"]:
             raise HTTPException(409, {"code": "location_full", "message": f"{location['name']} holds {location['capacity']}."})
-    horse = _horse_key(data)
-    if horse:
-        elsewhere = next((r for r in rows if _occupying(r) and _horse_key(r.get("data") or {}) == horse), None)
+    if _horse_key(data):
+        elsewhere = next((r for r in rows if _occupying(r) and _same_horse(r.get("data") or {}, data)), None)
         if elsewhere:
             raise HTTPException(409, {"code": "horse_already_housed",
                                       "message": f"This horse is already in {(elsewhere.get('data') or {}).get('stall_id') or 'another place'}. "
@@ -403,7 +457,9 @@ async def capabilities(db, user) -> Dict[str, Any]:
         "planned_residence": "Who may change a horse's planned residence is not decided (FF-18-R004).",
         "resource_failure": "Utility and resource failure fallback is not built (FF-18-R007).",
     }
-    if can(user, "operations:write"):
+    out["can_list"] = can(user, "operations:write")
+    out["can_manage"] = can(user, "barn:manage")
+    if out["can_list"]:
         barn_id = resolve_barn_id(user)
         known = {r["name_key"] for r in await db[COLLECTION].find({"barn_id": barn_id, "live": True},
                                                                   {"_id": 0, "name_key": 1}).to_list(1000)}

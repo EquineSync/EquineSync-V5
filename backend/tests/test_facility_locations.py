@@ -131,3 +131,49 @@ def test_pasture_writes_are_versioned_and_barn_owners_see_the_board(client, db, 
     made = client.post("/api/feature-modules/pasture-schedule/records", headers=h(), json={"data": {"pasture": "North"}}).json()
     assert client.patch(f"/api/feature-modules/pasture-schedule/records/{made['id']}", headers=h(), json={"data": {"status": "active"}}).status_code == 428
     assert client.get("/api/barn-location-share", headers=h("bo_loc", "barn_owner")).status_code == 200
+
+
+def test_a_staying_occupant_can_be_edited_after_the_place_is_restricted(client, db, on):
+    stall = place(client, "F1")
+    record = assign(client, "F1", "Comet").json()
+    client.patch(f"/api/facility-locations/{stall['id']}", headers=h(), json={"version": 1, "status": "quarantined", "reason": "Comet is ill"})
+    moved = client.patch(f"{STALLS}/records/{record['id']}", headers=h(**{"If-Match": version_of(client, record["id"])}),
+                         json={"data": {"row": 2, "notes": "Isolation"}})
+    assert moved.status_code == 200, moved.text
+
+
+def test_leaving_a_place_is_an_end_not_a_status_edit(client, db, on):
+    place(client, "G1")
+    record = assign(client, "G1", "Comet").json()
+    opened = client.patch(f"{STALLS}/records/{record['id']}", headers=h(**{"If-Match": version_of(client, record["id"])}),
+                          json={"data": {"status": "open"}})
+    assert opened.status_code == 409 and opened.json()["detail"]["code"] == "assignment_end_required"
+
+
+def test_a_retired_place_is_refused_and_parents_keep_their_children(client, db, on):
+    wing = place(client, "West", kind="wing")
+    stall = place(client, "H1", parent_id=wing["id"])
+    held = client.patch(f"/api/facility-locations/{wing['id']}", headers=h(), json={"version": 1, "status": "retired", "reason": "Closed"})
+    assert held.status_code == 409 and held.json()["detail"]["code"] == "location_has_children"
+    assert client.patch(f"/api/facility-locations/{stall['id']}", headers=h(), json={"version": 1, "status": "retired", "reason": "Gone"}).status_code == 200
+    assert assign(client, "H1", "Comet").json()["detail"]["code"] == "location_unavailable"
+    same = client.patch(f"/api/facility-locations/{wing['id']}", headers=h(), json={"version": 1, "name": "West"})
+    assert same.status_code == 200 and same.json()["version"] == 1  # nothing changed, nothing bumped
+
+
+def test_one_place_per_horse_matches_ids_and_names(client, db, on):
+    assert assign(client, "J1", "Comet", horse_id="horse_comet").status_code == 200
+    assert assign(client, "J2", "comet").json()["detail"]["code"] == "horse_already_housed"
+    assert assign(client, "J3", "Comet", horse_id="horse_other_comet").status_code == 200
+
+
+def test_stall_rows_are_not_edited_through_the_workspace_editor(client, db, on):
+    # Only equipment and arena rows are registered there (core/recovery_workspace.py), so
+    # every stall write goes through the checked routes above.
+    place(client, "K1")
+    record = assign(client, "K1", "Comet").json()
+    body = {"request_id": "end-k1-0001", "base_version": "x",
+            "context": {"subject_id": "stall-map", "record_id": None, "source_version": "everyday-editor:v1"},
+            "data": {"target_id": record["id"], "data": {"end_reason": "Sold"}}}
+    assert client.post("/api/editor-commands/workspace_module/archive", headers=h(), json=body).status_code == 422
+    assert db.stall_assignments.find_one({"id": record["id"]}).get("archived_at") is None

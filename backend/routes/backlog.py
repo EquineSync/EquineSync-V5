@@ -216,6 +216,8 @@ MODULES: Dict[str, Dict[str, Any]] = {
             {"key": "column", "label": "Column", "type": NUMBER},
             {"key": "status", "label": "Status", "type": SELECT, "options": ["occupied", "open", "hold", "maintenance"]},
             {"key": "notes", "label": "Notes", "type": TEXTAREA},
+            # FF-18-R006 (FACILITY_FEATURES=locations): why a restricted or quarantined place is still right.
+            {"key": "location_override_reason", "label": "Reason for a restricted place", "type": TEXTAREA},
         ],
         ["Drag-and-drop ready row/column positions", "Occupancy status", "Barn area grouping"],
     ),

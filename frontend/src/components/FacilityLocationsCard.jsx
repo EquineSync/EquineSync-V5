@@ -21,7 +21,7 @@ export default function FacilityLocationsCard({ caps, canManage }) {
     try { setRows((await api.get("/facility-locations")).data || []); }
     catch (err) { toast.error(refusalText(err, "Locations are unavailable.")); }
   }, []);
-  useEffect(() => { if (caps?.enabled) load(); }, [caps, load]);
+  useEffect(() => { if (caps?.enabled && caps?.can_list) load(); }, [caps, load]);
   if (!caps?.enabled) return null;
   const nameOf = (id) => rows.find((r) => r.id === id)?.name;
 
@@ -107,7 +107,8 @@ export default function FacilityLocationsCard({ caps, canManage }) {
           {rows.length > 0 && (
             <form onSubmit={changeStatus} className="flex flex-wrap items-end gap-2" data-testid="location-status">
               <label className="text-[12px] text-equine-inkMuted">Location
-                <select className="input block" value={change.id} onChange={(e) => setChange({ ...change, id: e.target.value })} required>
+                <select className="input block" value={change.id} required
+                  onChange={(e) => setChange({ ...change, id: e.target.value, status: rows.find((r) => r.id === e.target.value)?.status || "active" })}>
                   <option value="">Choose</option>
                   {rows.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
                 </select>
