@@ -66,6 +66,8 @@ from notifications import (
     build_sms_webhook_router,
 )
 from routes.notification_reads import build_router as build_notification_reads_router
+from routes.broadcast_audiences import build_router as build_broadcast_audiences_router
+from routes.broadcasts import build_router as build_broadcasts_router
 from routes.auth import build_router as build_auth_router
 from routes.dashboard import build_router as build_dashboard_router
 from routes.pulse import build_router as build_pulse_router
@@ -523,6 +525,15 @@ api_router.include_router(
 # FF-29-R001: the bell marks only the notifications it displayed.
 api_router.include_router(
     build_notification_reads_router(db, get_current_user),
+    dependencies=PRODUCT_FACILITY_DEPS,
+)
+# FF-28-R004/R005: broadcast audience review, dormant (COMMS_FEATURES=broadcasts).
+api_router.include_router(
+    build_broadcast_audiences_router(db, get_current_user),
+    dependencies=PRODUCT_FACILITY_DEPS,
+)
+api_router.include_router(
+    build_broadcasts_router(db, get_current_user),
     dependencies=PRODUCT_FACILITY_DEPS,
 )
 

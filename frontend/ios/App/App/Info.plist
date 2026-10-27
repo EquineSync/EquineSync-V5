@@ -53,5 +53,16 @@
 	<true/>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>Gmail sign-in return (FF-05-R009)</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>com.googleusercontent.apps.488320470089-v6a14mf2h2gnovra3677e6o305tnbc1b</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>
