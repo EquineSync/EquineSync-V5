@@ -285,3 +285,20 @@ def test_a_dst_change_moves_the_instant_not_the_wall_time(client, db, monkeypatc
     ok(opening(client, weekday=5, valid_from="2026-10-27"))  # Saturdays: 31 Oct is CDT, 7 Nov is CST
     times = {t["date"]: t["start_time"] for t in find(client)["times"]}
     assert times["2026-10-31"] == "2026-10-31T10:00:00-05:00" and times["2026-11-07"] == "2026-11-07T10:00:00-06:00"
+
+
+
+def test_an_overlap_across_midnight_is_still_seen(client, db):
+    ok(opening(client, start="23:30", duration_min=60))
+    nxt = (DAY3 + timedelta(days=1)).isoformat()
+    db.lessons.insert_one({"id": "l_midnight", "barn_id": BARN, "rider_id": "r_b", "trainer_id": "trainer_lo",
+                           "start_time": f"{nxt}T00:15:00+00:00", "duration_min": 30})
+    assert DAY3.isoformat() not in dates(find(client))
+
+
+def test_a_lesson_from_the_evening_before_still_blocks_an_early_opening(client, db):
+    ok(opening(client, start="00:30", duration_min=45))
+    before = (DAY3 - timedelta(days=1)).isoformat()
+    db.lessons.insert_one({"id": "l_late", "barn_id": BARN, "rider_id": "r_b", "trainer_id": "trainer_lo",
+                           "start_time": f"{before}T23:45:00+00:00", "duration_min": 60})
+    assert DAY3.isoformat() not in dates(find(client))

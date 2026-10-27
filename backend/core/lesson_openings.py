@@ -232,7 +232,7 @@ async def change_opening(db, user, opening_id: str, body: Dict[str, Any]) -> Dic
     unknown = sorted(set(body) - EDITABLE - {"request_id", "version"})
     if unknown:
         raise HTTPException(422, f"These fields cannot be changed here: {', '.join(unknown)}.")
-    body_hash = te._digest(["change_opening", body])
+    body_hash = te._digest(["change_opening", user.get("id"), body])
     if te._logged(row, request_id, body_hash):
         return await _shown(db, row)
     if version != row["version"]:
@@ -314,6 +314,12 @@ async def commit(db, user, opening_id: str, body: Dict[str, Any]) -> Dict[str, A
            "created_at": now, "updated_at": now, "create_request_id": request_id, "create_body_hash": body_hash, "request_log": []}
 
     async def run(session):
+        # A racing identical retry may have won between our first look and this attempt: replay it.
+        won = await db[COMMITMENTS].find_one({"barn_id": opening["barn_id"], "create_request_id": request_id}, {"_id": 0}, session=session)
+        if won:
+            if won.get("create_body_hash") != body_hash:
+                raise te._changed("request_id_reused", "This request id was already used for something else.")
+            return
         current = await _opening(db, user, opening_id, session=session)
         if current["status"] != "active":
             raise te._changed("opening_archived", "This opening is archived.")
@@ -437,7 +443,10 @@ async def find(db, user, days: Any = 14) -> Dict[str, Any]:
             blocked.add((teacher, str(lesson.get("start_time"))[:10]))
             continue
         length = lesson.get("duration_min") if type(lesson.get("duration_min")) is int and lesson["duration_min"] > 0 else 60
-        busy.setdefault((teacher, start.astimezone(zone).date().isoformat()), []).append((start, start + timedelta(minutes=length)))
+        span = (start, start + timedelta(minutes=length))
+        # Filed under every barn-local day it touches, so an overlap across midnight is still seen.
+        for local_day in {start.astimezone(zone).date(), (span[1] - timedelta(microseconds=1)).astimezone(zone).date()}:
+            busy.setdefault((teacher, local_day.isoformat()), []).append(span)
     times = []
     for opening in openings:
         earliest = now + timedelta(hours=opening.get("notice_hours") or 0)
@@ -452,6 +461,7 @@ async def find(db, user, days: Any = 14) -> Dict[str, Any]:
                 # Barn wall time to UTC, so a DST change moves the instant, not the arithmetic.
                 start = datetime.combine(day, time(hh, mm), tzinfo=zone).astimezone(timezone.utc)
                 end = start + timedelta(minutes=opening["duration_min"])
+                last_iso = (end - timedelta(microseconds=1)).astimezone(zone).date().isoformat()
                 holders = [c for c in held.get(opening["id"], []) if _holds(c, iso)]
                 own = [c["rider_id"] for c in holders if c["rider_id"] in mine]
                 entry = {"opening_id": opening["id"], "trainer_name": opening.get("trainer_name"), "date": iso,
@@ -460,7 +470,8 @@ async def find(db, user, days: Any = 14) -> Dict[str, Any]:
                     if now <= start <= window_end:  # their own held time: notice and horizon never hide it
                         times.append({**entry, "standing_for_rider_id": own[0], "for_rider_ids": own})
                 elif (earliest <= start <= latest and not holders and (opening["trainer_user_id"], iso) not in blocked
-                      and not any(s < end and start < e for s, e in busy.get((opening["trainer_user_id"], iso), []))):
+                      and not any(s < end and start < e for key in {iso, last_iso}
+                                  for s, e in busy.get((opening["trainer_user_id"], key), []))):
                     times.append({**entry, "standing_for_rider_id": None, "for_rider_ids": audience})
             day += timedelta(days=7)
     times.sort(key=lambda t: (t["start_time"], t["opening_id"]))
