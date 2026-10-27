@@ -121,8 +121,10 @@ def setup(*, role="trainer", rider_age=12, trainer="trainer-a"):
          "start_time": "2026-10-28T10:00:00+00:00", "focus": "Flatwork", "notes": "Private notes about another rider, Alex."},
         {"id": "l-b", "barn_id": "barn", "rider_id": "r2", "horse_id": "h1", "trainer_id": "trainer-b", "start_time": LESSON_AT},
     ]
-    db.training.rows = [{"id": "t1", "barn_id": "barn", "horse_id": "h1", "date": "2026-10-30", "discipline": "jumping",
-                         "exercises": "Grid work", "notes": "Sam's horse was fresh.", "rating": 4}]
+    db.training.rows = [{"id": "t1", "barn_id": "barn", "horse_id": "h1", "trainer_id": "trainer-a", "date": "2026-10-30",
+                         "discipline": "jumping", "exercises": "Grid work", "notes": "Sam's horse was fresh.", "rating": 4},
+                        {"id": "t-b", "barn_id": "barn", "horse_id": "h1", "trainer_id": "trainer-b", "date": "2026-10-31",
+                         "notes": "Trainer B's private session with Alex."}]
     db.stall_rest_orders.rows = [{"id": "sr1", "barn_id": "barn", "horse_id": "h1", "reason": "Abscess",
                                   "restrictions": {"turnout": "none", "notes": "excluded"}, "ended_at": None}]
     db.care_misses.rows = [{"id": "m1", "barn_id": "barn", "horse_ids": ["h1"], "task_title": "Evening hay", "acknowledged_at": None}]
@@ -171,7 +173,7 @@ def test_a_minor_riders_name_never_reaches_the_provider(on):
     assert {"past_lesson:old1", "training:t1", "horse_lesson:other"} <= set(ids)
     assert ctx["scope"]["rider"] == "the rider" and ctx["scope"]["rider_name_withheld"] is True
     text = json.dumps(ctx)
-    for hidden in ("Sam", "Rivera", "Alex", "Private notes", "excluded", '"rating"', "l-b"):
+    for hidden in ("Sam", "Rivera", "Alex", "Private notes", "excluded", '"rating"', "l-b", "t-b", "Trainer B"):
         assert hidden not in text, hidden
     assert "the rider wants to show" in text and "the rider kept a steady rhythm" in text
     other = next(s for s in ctx["sources"] if s["id"] == "horse_lesson:other")
@@ -215,3 +217,30 @@ def test_a_cancelled_lesson_is_refused(on):
     db, _, client = setup()
     db.lessons.rows[0]["cancelled"] = True
     assert client.get(ROOT + "/context?subject=l1").status_code == 409
+
+
+def test_names_are_withheld_through_hyphens_accents_cuts_and_substitutions(on):
+    db, _, client = setup(rider_age=12)
+    db.riders.rows[0]["full_name"] = "José Rivera-Cruz"
+    db.riders.rows.append({"id": "r9", "barn_id": "barn", "full_name": "Mary-Anne O'Neil", "age": 10})
+    lesson = db.lessons.rows[0]
+    lesson.update(substitute_rider_id="r1", rider_id="r9",
+                  notes="Jose and Cruz swapped in for Mary; Neil's pony is lame. " + "x" * 990 + " José")
+    text = json.dumps(client.get(ROOT + "/context?subject=l1").json())
+    for leaked in ("Jose", "José", "Cruz", "Rivera", "Mary", "Anne", "Neil"):
+        assert leaked not in text, leaked
+
+
+def test_the_substitute_horse_is_the_one_summarised_and_cancelled_lessons_are_not_history(on):
+    db, _, client = setup()
+    db.horses.rows.append({"id": "h2", "barn_id": "barn", "name": "Comet"})
+    db.lessons.rows[0]["substitute_horse_id"] = "h2"
+    db.lessons.rows.append({"id": "c-old", "barn_id": "barn", "rider_id": "r1", "horse_id": "h2", "trainer_id": "trainer-a",
+                            "start_time": "2026-10-20T10:00:00+00:00", "focus": "Cancelled focus", "cancelled": True})
+    db.lessons.rows.append({"id": "h2-old", "barn_id": "barn", "rider_id": "r3", "horse_id": "h2", "trainer_id": "trainer-a",
+                            "start_time": "2026-10-21T10:00:00+00:00", "focus": "Comet flatwork"})
+    ctx = client.get(ROOT + "/context?subject=l1").json()
+    ids = [s["id"] for s in ctx["sources"]]
+    assert ctx["scope"]["horse"] == "Comet"
+    assert "stall_rest:sr1" not in ids and "training:t1" not in ids  # June's records, not Comet's
+    assert "horse_lesson:h2-old" in ids and "past_lesson:c-old" not in ids and "horse_lesson:c-old" not in ids
