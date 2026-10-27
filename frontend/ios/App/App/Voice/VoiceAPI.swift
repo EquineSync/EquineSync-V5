@@ -4,6 +4,7 @@ import Foundation
 /// safe to speak aloud; they never repeat server detail beyond its message.
 enum VoiceAPIError: Error, CustomStringConvertible {
     case notSignedIn
+    case locked
     case sessionExpired
     case voiceActionsOff
     case refused(String)
@@ -13,7 +14,8 @@ enum VoiceAPIError: Error, CustomStringConvertible {
 
     var description: String {
         switch self {
-        case .notSignedIn: return "Open EquineSync and sign in first. If your iPhone is locked, unlock it."
+        case .notSignedIn: return "Open EquineSync and sign in first."
+        case .locked: return "Unlock your iPhone, then ask again."
         case .sessionExpired: return "Your EquineSync sign-in has expired. Open the app once, then ask again."
         case .voiceActionsOff: return "Voice actions are not turned on for your barn yet. Use the EquineSync app."
         case .refused(let message): return message
@@ -37,8 +39,11 @@ struct VoiceAPI {
     }
 
     static func current() throws -> VoiceAPI {
-        guard let session = VoiceSession.load() else { throw VoiceAPIError.notSignedIn }
-        return VoiceAPI(session: session)
+        switch VoiceSession.lookup() {
+        case .session(let session): return VoiceAPI(session: session)
+        case .locked: throw VoiceAPIError.locked
+        case .missing: throw VoiceAPIError.notSignedIn
+        }
     }
 
     func request(_ method: String, _ path: String, query: [String: String] = [:],
@@ -77,7 +82,7 @@ struct VoiceAPI {
         case 200..<300:
             return json
         case 401:
-            VoiceSession.clear()  // a rejected token never lingers
+            VoiceSession.clear(ifToken: session.token)  // a rejected token never lingers; a newer one stays
             throw VoiceAPIError.sessionExpired
         case 403 where Self.code(json) == "voice_actions_unavailable":
             throw VoiceAPIError.voiceActionsOff

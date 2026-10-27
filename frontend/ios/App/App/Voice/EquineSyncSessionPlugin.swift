@@ -31,8 +31,13 @@ public class EquineSyncSessionPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func clearSession(_ call: CAPPluginCall) {
-        VoiceSession.clear()
-        call.resolve()
+        // A failed delete is reported so the web side retries; a token must
+        // never quietly survive sign-out.
+        if VoiceSession.clear() {
+            call.resolve()
+        } else {
+            call.reject("The session could not be cleared")
+        }
     }
 }
 

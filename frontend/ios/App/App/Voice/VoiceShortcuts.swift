@@ -8,7 +8,7 @@ struct EquineSyncShortcuts: AppShortcutsProvider {
         AppShortcut(intent: TodayListIntent(), phrases: [
             "What's on my list in \(.applicationName)",
             "What's overdue in \(.applicationName)",
-            "Read my \(.applicationName) tasks",
+            "Read today's barn list in \(.applicationName)",
         ])
         AppShortcut(intent: HorseTasksIntent(), phrases: [
             "What's left for a horse in \(.applicationName)",

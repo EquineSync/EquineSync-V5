@@ -39,23 +39,29 @@ Code: `backend/core/voice_features.py`, `backend/routes/voice.py`, and the hooks
 Swift in `frontend/ios/App/App/Voice/`. App Intents need iOS 16, and the app supports iOS 15, so the intents are `@available(iOS 16.0, *)` and are absent on iOS 15.
 
 - **`VoiceSession.swift`:** the session Siri uses, stored in the Keychain as `WhenUnlockedThisDeviceOnly`.
-  - Every Siri action therefore needs an unlocked iPhone (FF-48-R003).
+  - Every intent also declares `authenticationPolicy = .requiresAuthentication`, so Siri asks for an unlock first (FF-48-R003). A locked Keychain is told apart from a missing session: "Unlock your iPhone" versus "sign in first".
   - It holds the access token only, never the refresh token.
-  - It accepts HTTPS API hosts only, or a localhost development server.
+  - It accepts only the known API bases: `https://api.equine-sync.com/api` and the two staging hosts, on the default port, with no user info, query or fragment. A localhost server is accepted in Debug builds only.
+  - A new session replaces the old one in place (update, then add if none exists), so a failed write never leaves the phone with no session.
 - **`EquineSyncSessionPlugin.swift`:** the Capacitor plugin `EquineSyncSession` (`setSession`, `clearSession`). It is registered by `MainViewController`, a subclass of Capacitor's `CAPBridgeViewController` that `Main.storyboard` now names. RF16's source checks require both.
 - **`frontend/src/native/voiceSession.js`:** started from `AuthContext`, on the iOS shell only.
   - It copies the current session on every authority change: sign-in, barn switch, token refresh.
-  - It clears it on sign-out or when credentials are no longer current.
+  - It clears it on sign-out or when credentials are no longer current. It also runs once at launch, so opening the app signed out clears any session left behind.
+  - The plugin rejects `clearSession` when the Keychain delete fails, and the web side retries on the next authority change.
 - **`VoiceAPI.swift`:** calls `/api` with `Authorization`, `X-Active-Barn` and `X-Client-Origin: siri`.
-  - A 401 clears the stored session.
+  - A 401 clears the stored session only if it still holds the token that was rejected, so a late answer about an old token never removes a newer sign-in.
   - Refusals are turned into short replies that are safe to speak aloud.
 - **`VoiceEntities.swift`:** `HorseEntity`, with spoken-name search over barn nickname and registered name.
 - **`VoiceReadIntents.swift` (tier A):**
-  - "What's on my list today?" (`/tasks/today`)
-  - "What's left for a horse?"
-  - "Where is a horse?" (`/voice/horses/{id}/location`)
+  - "What's on my list today?" (`/tasks/today`). The server returns the barn's whole list, as the Today page shows it, so the reply starts "Today's barn list". It is not filtered to the person asking.
+  - "What's left for a horse?" Also from the barn's whole list.
+  - "Where is a horse?" (`/voice/horses/{id}/location`). Where the horse is now is preferred over a planned turnout.
   - "Am I clocked in?" (`/staff-portal/my-work`)
   - "What lessons do I have today?" (`/lessons`)
+    - Reads the lessons the person teaches (`trainer_user_id` or `trainer_id` is theirs), and counts the others they can see ("3 more today for other trainers").
+    - Cancelled and completed lessons are left out, as the server leaves them out.
+    - "Today" is the barn's day, from the `timezone` that `/tasks/today` returns, or the phone's zone if that call fails.
+    - Start times are read in every form the server accepts: fractional seconds, an offset or none, `T` or a space. A time with no offset is the barn's local time. A lesson today whose time still can't be read is counted aloud ("I couldn't read the time of 1; check the app") rather than dropped.
 - **`VoiceShortcuts.swift`:** App Shortcuts phrases. Each one names the app.
 
 **Verified:** every Swift file type-checks against the iOS 16 simulator SDK and the Capacitor 8.4.1 framework (`swiftc -typecheck`). The project file parses (`plutil -lint`).

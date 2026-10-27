@@ -4,11 +4,10 @@ import Security
 /// The signed-in session Siri intents use, copied from the web app by the
 /// EquineSyncSession plugin and stored in this device's Keychain.
 ///
-/// - Readable only while the device is unlocked, so every Siri action needs an
-///   unlocked iPhone (FF-48-R003).
-/// - Cleared on sign-out and whenever the server rejects the token.
-/// - Holds the short-lived access token only, never the refresh token. When it
-///   expires, Siri asks the person to open EquineSync.
+/// - Readable only while the device is unlocked (FF-48-R003). The intents also
+///   require authentication, so Siri asks for an unlock first.
+/// - Cleared on sign-out and whenever the server rejects this exact token.
+/// - Holds the short-lived access token only, never the refresh token.
 struct VoiceSession: Codable, Equatable {
     let apiBase: String
     let token: String
@@ -16,52 +15,79 @@ struct VoiceSession: Codable, Equatable {
     let userId: String
     let savedAt: Date
 
+    enum Lookup { case session(VoiceSession), missing, locked }
+
     private static let service = "com.equinesync.app.voice-session"
     private static let account = "current"
 
-    /// Only HTTPS API hosts, or a local development server, are accepted.
+    /// The only API hosts a session may point at: production, the canonical
+    /// staging API and its rehearsal twin. A local server only in Debug builds.
+    static let allowedHosts: Set<String> = [
+        "api.equine-sync.com",
+        "equinesync-api-app-development.onrender.com",
+        "equine-sync-financial-assurance-staging.onrender.com",
+    ]
+
     static func isAllowedAPIBase(_ value: String) -> Bool {
-        guard let url = URL(string: value), let host = url.host else { return false }
-        if url.scheme == "https" { return true }
-        return url.scheme == "http" && (host == "localhost" || host == "127.0.0.1")
+        guard let parts = URLComponents(string: value), let host = parts.host?.lowercased(),
+              parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
+              parts.path == "/api" else { return false }
+        if parts.scheme == "https" && parts.port == nil && allowedHosts.contains(host) { return true }
+        #if DEBUG
+        if parts.scheme == "http" && (host == "localhost" || host == "127.0.0.1") { return true }
+        #endif
+        return false
     }
 
+    private static var baseQuery: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: service,
+         kSecAttrAccount as String: account]
+    }
+
+    /// Replaces the stored session in place, so a failed write never leaves
+    /// the device without the previous one.
     static func save(_ session: VoiceSession) -> Bool {
-        guard isAllowedAPIBase(session.apiBase), !session.token.isEmpty,
+        guard isAllowedAPIBase(session.apiBase), !session.token.isEmpty, !session.userId.isEmpty,
               let data = try? JSONEncoder().encode(session) else { return false }
-        clear()
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+        let attributes: [String: Any] = [
             kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
         ]
-        return SecItemAdd(query as CFDictionary, nil) == errSecSuccess
+        let updated = SecItemUpdate(baseQuery as CFDictionary, attributes as CFDictionary)
+        if updated == errSecSuccess { return true }
+        guard updated == errSecItemNotFound else { return false }
+        var item = baseQuery
+        attributes.forEach { item[$0.key] = $0.value }
+        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+    }
+
+    static func lookup() -> Lookup {
+        var query = baseQuery
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecInteractionNotAllowed { return .locked }
+        guard status == errSecSuccess, let data = item as? Data,
+              let session = try? JSONDecoder().decode(VoiceSession.self, from: data) else { return .missing }
+        return .session(session)
     }
 
     static func load() -> VoiceSession? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data else { return nil }
-        return try? JSONDecoder().decode(VoiceSession.self, from: data)
+        if case .session(let session) = lookup() { return session }
+        return nil
     }
 
     @discardableResult
     static func clear() -> Bool {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        let status = SecItemDelete(query as CFDictionary)
+        let status = SecItemDelete(baseQuery as CFDictionary)
         return status == errSecSuccess || status == errSecItemNotFound
+    }
+
+    /// Clears only if the stored session still carries this token, so a late
+    /// rejection of an old token never removes a newer sign-in.
+    static func clear(ifToken token: String) {
+        if load()?.token == token { clear() }
     }
 }
