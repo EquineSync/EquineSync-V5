@@ -23,6 +23,16 @@ YESTERDAY = (NOW - timedelta(days=1)).date().isoformat()
 TOMORROW = (NOW + timedelta(days=1)).date().isoformat()
 
 
+def _clock():
+    """The clock as each test builds its data, not as the module was imported:
+    the CI gate reaches a test long after collection, possibly past midnight."""
+    global NOW, TODAY, YESTERDAY, TOMORROW
+    NOW = datetime.now(timezone.utc)
+    TODAY = NOW.date().isoformat()
+    YESTERDAY = (NOW - timedelta(days=1)).date().isoformat()
+    TOMORROW = (NOW + timedelta(days=1)).date().isoformat()
+
+
 def matches(row, query):
     """The shared matcher plus the range operators the day plan queries use."""
     plain = {}
@@ -107,6 +117,7 @@ def task(task_id, day, hour, **extra):
 
 
 def setup(role="barn_manager", *, empty=False):
+    _clock()
     db = DB()
     actor = {"id": "reader", "barn_id": "barn", "role": role, "email_verified": True}
     db.users.rows = [deepcopy(actor)]
