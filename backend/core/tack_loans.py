@@ -561,6 +561,7 @@ _EVENTS = {
     "overdue": ("{item} is overdue", "Expected back {expected}; still out with {holder}."),
 }
 NOTICE_RETRY_AFTER = timedelta(minutes=5)
+NOTICE_MAX_ATTEMPTS = 5
 
 
 async def _owner_side(db, loan: Dict[str, Any]) -> List[str]:
@@ -597,7 +598,7 @@ async def notify(db, loan: Dict[str, Any], event: str, actor: Optional[Dict[str,
             claimed = await db[LOANS].find_one_and_update(
                 {**base, "notices": {"$elemMatch": {"event": event, "outcome": {"$in": ["pending", "failed"]},
                                                     "at": {"$lt": cutoff}}}},
-                {"$set": {"notices.$.at": now, "notices.$.outcome": "pending"}},
+                {"$set": {"notices.$.at": now, "notices.$.outcome": "pending"}, "$inc": {"notices.$.attempts": 1}},
                 projection={"_id": 0, "notices": 1}, return_document=ReturnDocument.AFTER)
             if claimed is None:
                 return "already_sent"
@@ -623,8 +624,12 @@ async def notify(db, loan: Dict[str, Any], event: str, actor: Optional[Dict[str,
                 "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now}}, upsert=True)
         emailed, email_failed = await _email(db, loan, event, recipients, set(entry.get("emailed_to") or []),
                                              event_type, title, summary, actor)
-        # An email the provider refused is retried by the next tick (the in-app notices stand).
-        outcome = "failed" if email_failed else ("sent" if recipients else "no_current_recipient")
+        # An email the provider refused is retried by the next tick (the in-app notices stand), up to
+        # NOTICE_MAX_ATTEMPTS; after that it is recorded as finally failed and left alone.
+        if email_failed:
+            outcome = "email_failed_final" if (entry.get("attempts") or 0) + 1 >= NOTICE_MAX_ATTEMPTS else "failed"
+        else:
+            outcome = "sent" if recipients else "no_current_recipient"
     except Exception:  # noqa: BLE001 - the loan change stands; the outcome below shows what is missing
         log.exception("tack loan notice %s for %s failed", event, loan.get("id"))
         outcome, recipients, emailed = "failed", [], 0
@@ -660,7 +665,8 @@ async def _email(db, loan: Dict[str, Any], event: str, recipients: List[str], al
         if delivery["user_id"] in already:
             continue  # emailed on an earlier attempt (a guardian copy is marked by the guardian's id)
         result = await send_email(to=delivery["address"], subject=f"EquineSync · {title}", text=f"{summary}\n\n— EquineSync",
-                                  html=f"<p>{html.escape(summary)}</p><p>— EquineSync</p>")
+                                  html=f"<p>{html.escape(summary)}</p><p>— EquineSync</p>",
+                                  preserve_ambiguity=True)  # a timeout after acceptance is "unknown", not resent
         status = (result or {}).get("status", "sent")
         if status == "error":
             failed = True  # the provider refused it: not marked, so a retry sends it
@@ -681,7 +687,8 @@ async def run_overdue_tick(db, *, barn_id: Optional[str] = None) -> Dict[str, An
     noticed = retried = failed = 0
     due = {**scope, "state": "out", "expected_return_at": {"$ne": None, "$lt": _now()}, "notices.event": {"$ne": "overdue"}}
     for loan in await db[LOANS].find(due, {"_id": 0, "history": 0}).to_list(1000):
-        outcome = await notify(db, loan, "overdue", None)
+        system = {"id": None, "barn_id": loan["barn_id"], "role": "system"}  # contact rules still apply
+        outcome = await notify(db, loan, "overdue", system)
         noticed += outcome == "sent"
         failed += outcome == "failed"
     cutoff = (datetime.now(timezone.utc) - NOTICE_RETRY_AFTER).isoformat()
@@ -694,7 +701,8 @@ async def run_overdue_tick(db, *, barn_id: Optional[str] = None) -> Dict[str, An
                     await db[LOANS].update_one({"id": loan["id"], "barn_id": loan["barn_id"], "notices.event": "overdue"},
                                                {"$set": {"notices.$.outcome": "skipped_returned"}})
                     continue
-                outcome = await notify(db, loan, entry["event"], entry.get("actor"))
+                outcome = await notify(db, loan, entry["event"],
+                                       entry.get("actor") or {"id": None, "barn_id": loan["barn_id"], "role": "system"})
                 retried += outcome == "sent"
                 failed += outcome == "failed"
     return {"stats": {"overdue_noticed": noticed, "retried": retried, "failed": failed}}

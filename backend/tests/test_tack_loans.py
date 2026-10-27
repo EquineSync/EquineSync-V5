@@ -346,3 +346,22 @@ def test_a_retry_never_tells_the_person_who_acted_and_a_refused_email_is_retried
     client.post(f"{ROOT}/overdue/run", headers=h("mgr_l"))
     assert sent == ["rider_l@example.test"]  # the refused email went on the retry
     assert notices(db, "mgr_l") == []  # the lender is still never told about their own loan
+
+
+def test_an_email_that_keeps_failing_stops_after_five_attempts(client, db, on, monkeypatch):
+    import mailer
+    calls = []
+
+    async def refused(**kw):
+        calls.append(kw)
+        assert kw.get("preserve_ambiguity") is True
+        return {"status": "error"}
+    monkeypatch.setattr(mailer, "send", refused)
+    db.notification_preferences.insert_one({"user_id": "rider_l", "email_enabled": True, "email_rules": {"tack_loan.checked_out": "*"}})
+    profile(client, "eq_bridle", loanable=True)
+    loan = lend(client).json()
+    for _ in range(6):
+        db.tack_loans.update_one({"id": loan["id"]}, {"$set": {"notices.0.at": iso(minutes=-10)}})
+        client.post(f"{ROOT}/overdue/run", headers=h("mgr_l"))
+    entry = db.tack_loans.find_one({"id": loan["id"]})["notices"][0]
+    assert entry["outcome"] == "email_failed_final" and len(calls) == 5
