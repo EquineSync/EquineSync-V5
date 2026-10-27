@@ -93,6 +93,15 @@ UNAVAILABLE_PATHS = {
     "ai_guided": "AI-guided itineraries are not available yet. Start blank or from a template.",
 }
 
+# FF-17-R012: event lanes held for later (G9) or waiting on a provider. Shown
+# so nothing in EquineSync implies it already does them.
+HELD_LANES = {
+    "show_office_submission": "EquineSync does not send entries to a show office or receive its decisions.",
+    "ai_result_extraction": "Results are never read from documents by AI; staff record them from a named source.",
+    "event_catalogue": "There is no shared catalogue of outside shows yet.",
+    "notices": "Event changes and published results send no notices yet.",
+}
+
 
 # ---------------------------------------------------------------- helpers
 
@@ -1137,8 +1146,10 @@ async def accept_document(db, user, event_id: str, entry_id: str, requirement_ke
     return await documents_view(db, user, event_id)
 
 
-def capabilities(on: bool) -> Dict[str, Any]:
+def capabilities(on: bool, results: bool = False) -> Dict[str, Any]:
     return {"available": on,
+            "results": on and results,
+            "held": dict(HELD_LANES),
             "reason": None if on else "Training events are not switched on in this environment.",
             "creation_paths": {"blank": on, "template": on, "ai_guided": False},
             "unavailable": dict(UNAVAILABLE_PATHS),

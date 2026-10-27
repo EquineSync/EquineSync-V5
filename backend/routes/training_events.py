@@ -26,7 +26,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/training-events/capabilities")
     async def capabilities(user=Depends(get_current_user)):
-        return te.capabilities(training_features.enabled(training_features.EVENTS))
+        return te.capabilities(training_features.enabled(training_features.EVENTS),
+                               results=training_features.enabled(training_features.RESULTS))
 
     @router.get("/training-event-templates")
     async def list_templates(user=Depends(get_current_user)):
