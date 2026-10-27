@@ -11,8 +11,11 @@ const refusal = (err, fallback) => {
   const detail = err?.response?.data?.detail;
   return typeof detail === "string" ? detail : detail?.message || fallback;
 };
-const programName = (p) => (p.scope === "facility" ? "Facility program" : "Trainer program");
-const parseRequirements = (text) => Object.fromEntries(text.split("\n").map((line) => line.split(":"))
+const programName = (p) => p.name || (p.scope === "facility" ? "Facility program" : "Trainer program");
+const parseRequirements = (text) => Object.fromEntries(text.split("\n").map((line) => {
+  const at = line.indexOf(":");
+  return at < 0 ? [line, undefined] : [line.slice(0, at), line.slice(at + 1)];
+})
   .filter(([kind, labels]) => kind && kind.trim() && labels !== undefined)
   .map(([kind, labels]) => [kind.trim(), labels.split(",").map((l) => l.trim()).filter(Boolean)]));
 const showRequirements = (map) => Object.entries(map || {}).map(([kind, labels]) => `${kind}: ${labels.join(", ")}`).join("\n");
@@ -38,7 +41,9 @@ function OperatorProgram({ program, members, onChange }) {
   const name = (id) => members.find((m) => m.id === id)?.name || "Member";
   return (
     <div className="mb-4" data-testid={`program-${program.scope}`}>
-      <div className="text-equine-ink font-medium mb-2">{programName(program)}</div>
+      <div className="text-equine-ink font-medium mb-2">{programName(program)}
+        {program.governs === false && <span className="text-[12px] text-equine-inkMuted"> · waiting: the facility program is on and governs who helps</span>}
+      </div>
       <div className="flex flex-wrap gap-2 items-end mb-2">
         <label className="text-[12px] text-equine-inkMuted">How members join
           <select className="input block" value={mode} onChange={(e) => setMode(e.target.value)} data-testid={`program-mode-${program.scope}`}>
@@ -117,7 +122,8 @@ export default function CommunityHelpProgramsCard({ userId }) {
   return (
     <Card hover={false} className="mb-6" data-testid="community-help-programs">
       <div className="label-eyebrow-muted mb-3">Who can help</div>
-      {operated.map((p) => <OperatorProgram key={`${p.scope}:${p.trainer_user_id || ""}`} program={p} members={data.members || []} onChange={load} />)}
+      {/* Re-keyed on the version, so a reloaded program never keeps another operator's stale edits on screen. */}
+      {operated.map((p) => <OperatorProgram key={`${p.scope}:${p.trainer_user_id || ""}:${p.version}`} program={p} members={data.members || []} onChange={load} />)}
       {joined.map((p) => <MemberProgram key={`${p.scope}:${p.trainer_user_id || ""}`} program={p} userId={userId} onChange={load} />)}
       <div className="text-[12px] text-equine-inkMuted mt-2">{Object.values(data.unavailable || {}).join(" ")}</div>
     </Card>
