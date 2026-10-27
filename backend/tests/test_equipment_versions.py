@@ -50,3 +50,13 @@ def test_other_modules_are_not_affected(client, db, monkeypatch):
     monkeypatch.setenv("FACILITY_FEATURES", "equipment_versions")
     db.stall_assignments.insert_one({"id": "st1", "barn_id": BARN, "data": {"stall_id": "A1", "horse_name": "Comet"}})
     assert client.patch("/api/feature-modules/stall-map/records/st1", headers=h(), json={"data": {"row": 2}}).status_code == 200
+
+
+def test_quoted_and_weak_etags_match_and_the_header_is_ignored_when_off(client, db, monkeypatch):
+    stale = {"If-Match": '"not-the-version"'}
+    assert client.patch(f"{ROOT}/records/eq1", headers=h(**stale), json={"data": {"notes": "off"}}).status_code == 200
+    monkeypatch.setenv("FACILITY_FEATURES", "equipment_versions")
+    version = client.get(ROOT, headers=h()).json()["records"][0]["record_version"]
+    assert client.patch(f"{ROOT}/records/eq1", headers=h(**{"If-Match": f'W/"{version}"'}), json={"data": {"notes": "weak"}}).status_code == 200
+    version = client.get(ROOT, headers=h()).json()["records"][0]["record_version"]
+    assert client.patch(f"{ROOT}/records/eq1", headers=h(**{"If-Match": f'"{version}"'}), json={"data": {"notes": "quoted"}}).status_code == 200

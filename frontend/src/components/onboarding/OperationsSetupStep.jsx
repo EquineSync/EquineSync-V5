@@ -105,10 +105,14 @@ function QuickModuleEditor({ mod, onAnyChange }) {
     }
     await editor.submit({ data });
   };
-  const removeRecord = async (id) => {
+  const removeRecord = async (row) => {
     if (deleteGate.current || editor.disabled || !window.confirm("Delete this saved record?")) return;
     deleteGate.current = true; const current = capture();
-    try { await api.delete(`${mod.endpoint}/records/${id}`, requestConfig); if (current()) await load(); }
+    // FF-25-R010: name the version this list showed, where the server reports one.
+    const config = row.record_version
+      ? { ...requestConfig, headers: { ...(requestConfig?.headers || {}), "If-Match": row.record_version } }
+      : requestConfig;
+    try { await api.delete(`${mod.endpoint}/records/${row.id}`, config); if (current()) await load(); }
     catch { if (current()) editor.setError("Deletion could not be confirmed. Refresh the list before trying again."); }
     finally { if (current()) deleteGate.current = false; }
   };
@@ -128,7 +132,7 @@ function QuickModuleEditor({ mod, onAnyChange }) {
     </fieldset>
     <div className="space-y-2">{loaded && !rows.length && <p className="text-sm">No records yet.</p>}{rows.slice(0, 4).map(row => <div key={row.id} className="flex items-center justify-between py-2.5 px-3 rounded-lg bg-equine-soft border border-equine-graphite/40">
       <div className="text-sm truncate">{mod.display(row.data || {})}</div>
-      <button type="button" disabled={editor.disabled} onClick={() => removeRecord(row.id)} data-testid={`${mod.key}-remove-${row.id}`} className="p-1.5" aria-label="Delete saved record"><Trash2 className="w-4 h-4" /></button>
+      <button type="button" disabled={editor.disabled} onClick={() => removeRecord(row)} data-testid={`${mod.key}-remove-${row.id}`} className="p-1.5" aria-label="Delete saved record"><Trash2 className="w-4 h-4" /></button>
     </div>)}</div>
   </Card>;
 }

@@ -965,8 +965,14 @@ def _versions_required(module_key: str) -> bool:
 
 def _expected_record_version(module_key: str, request: Request, existing: Dict[str, Any]) -> Optional[str]:
     from core import onboarding_commands as commands
-    expected = getattr(request.state, "editor_record_version", None) or request.headers.get("if-match")
+    expected = getattr(request.state, "editor_record_version", None)
     if _versions_required(module_key):
+        # Only an equipment write with the switch on reads If-Match: the bare
+        # version, or a quoted / weak ETag form of it.
+        raw = (request.headers.get("if-match") or "").strip()
+        if raw.startswith("W/"):
+            raw = raw[2:]
+        expected = expected or raw.strip('"') or None
         if not expected:
             raise HTTPException(428, {"code": "record_version_required",
                                       "message": "Name the version you read (If-Match) before changing this item."})
