@@ -485,6 +485,7 @@ def test_a_replayed_open_writes_one_audit_row_and_a_reused_id_for_another_case_i
     assert again.status_code == 201 and again.json()["id"] == first.json()["id"]
     assert db.audit_log.count_documents({"action": "dispute_case.opened"}) == 1
     assert open_case(client, operation_id="op-9", kind="service_complaint", lines=[]).status_code == 409
+    assert open_case(client, operation_id="op-9", lines=[{"index": 0}]).status_code == 409   # same id, other lines
 
 
 def test_a_verified_link_upgrades_a_partys_earlier_copy(client, isolated_app_database, enabled):
@@ -508,3 +509,52 @@ def test_a_withdrawn_case_marks_a_pending_correction_withdrawn(client, isolated_
     step(client, OWNER, cid, "outcome/accept")
     out = step(client, OWNER, cid, "withdraw").json()
     assert out["status"] == "withdrawn" and out["treatment"]["state"] == "withdrawn"
+
+
+def test_concurrent_corrections_cannot_share_one_refund(client, isolated_app_database, enabled):
+    from concurrent.futures import ThreadPoolExecutor
+    db = seed(isolated_app_database)
+    cases = [open_case(client, lines=[{"index": i, "amount": 15}]).json()["id"] for i in (0, 1)]
+    for cid in cases:
+        to_review(client, cid)
+        step(client, VET, cid, "outcome", PARTIAL)
+        step(client, OWNER, cid, "outcome/accept")
+    one = refund_action(db, aid="pba_one", cents=1500)
+    with ThreadPoolExecutor(2) as pool:
+        codes = sorted(pool.map(lambda cid: step(client, VET, cid, "correction", {"links": [one]}).status_code, cases))
+    assert codes == [200, 422], codes
+    assert db.dispute_cases.count_documents({"status": "partially_resolved"}) == 1
+    assert db.dispute_cases.count_documents({"protective_hold": True}) == 1
+
+
+def test_an_outcome_the_invoice_can_no_longer_take_goes_back_to_review(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.provider_invoices.update_one({"id": "pinv_dc1"}, {"$set": {"status": "open"}})
+    cid = open_case(client).json()["id"]
+    to_review(client, cid)
+    void = {"resolution": "full", "obligation_treatment": "void", "summary": "Void it"}
+    step(client, VET, cid, "outcome", void)
+    db.provider_invoices.update_one({"id": "pinv_dc1"}, {"$set": {"status": "paid"}})      # paid before accepting
+    assert step(client, OWNER, cid, "outcome/accept").status_code == 409
+    step(client, OWNER, cid, "outcome/appeal", {"text": "Paid it meanwhile"})
+    db.provider_invoices.update_one({"id": "pinv_dc1"}, {"$set": {"status": "open"}})
+    step(client, VET, cid, "outcome", void)
+    step(client, OWNER, cid, "outcome/accept")
+    db.provider_invoices.update_one({"id": "pinv_dc1"}, {"$set": {"status": "paid"}})      # paid after accepting
+    # The void route refuses a paid invoice, so no void can be linked now; the case would be stuck without reopen.
+    assert step(client, OWNER, cid, "outcome/reopen", {"text": " "}).status_code == 422
+    back = step(client, OWNER, cid, "outcome/reopen", {"text": "I paid before the void was done"}).json()
+    assert back["outcome"] is None and back["treatment"] is None and back["protective_hold"] is True
+    assert back["outcome_history"][-1]["state"] == "reopened"
+    assert step(client, OWNER, cid, "outcome/reopen", {"text": "again"}).status_code == 409
+    assert step(client, VET, cid, "outcome", PARTIAL).status_code == 200                  # a refund now fits
+
+
+def test_line_less_holds_do_not_collide(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    open_case(client, kind="service_complaint", lines=[])       # creates the indexes
+    for n in (1, 2):
+        db.dispute_cases.insert_one({"id": f"dsp_cb{n}", "kind": "chargeback", "status": "submitted",
+                                     "invoice_id": "pinv_dc1", "protective_hold": True, "version": 1})
+    assert db.dispute_cases.count_documents({"kind": "chargeback"}) == 2
+    assert open_case(client).status_code == 201                  # a line hold still works beside them

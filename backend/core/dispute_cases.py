@@ -54,7 +54,10 @@ confirms it was done; the payer may instead say it was not done, which sends
 it back to the provider with the record kept. The hold stays on until then,
 so an accepted refund that was never issued never reads resolved. A treatment
 the invoice cannot take (a refund on an unpaid invoice, a void on a paid one)
-is refused when it is proposed.
+is refused when it is proposed and when it is accepted; if it becomes
+impossible later, either party returns the outcome to review, kept in the
+outcome history. A billing action closes at most one case: the claim is a
+unique index, so concurrent corrections cannot share it.
 
 Open for the founder or Finance (not built): a deadline or escalation to
 platform Claims when the parties do not agree (an appeal returns to the same
@@ -132,9 +135,15 @@ async def ensure_indexes(db) -> None:
                                       partialFilterExpression={"operation_id": {"$type": "string"}},
                                       name="dispute_cases_operation")
     # One open case per invoice line: a held line cannot be held twice, even by concurrent requests.
+    # Line-less holds (a chargeback written by Finance) are outside it.
     await db[COLLECTION].create_index([("invoice_id", 1), ("lines.index", 1)], unique=True,
-                                      partialFilterExpression={"protective_hold": True},
-                                      name="dispute_cases_one_hold_per_line")
+                                      partialFilterExpression={"protective_hold": True,
+                                                               "lines.index": {"$exists": True}},
+                                      name="dispute_cases_one_line_hold")
+    # A billing action closes at most one case.
+    await db[COLLECTION].create_index("verified_action_ids", unique=True,
+                                      partialFilterExpression={"verified_action_ids": {"$exists": True}},
+                                      name="dispute_cases_one_case_per_action")
 
 
 def _links(raw: Any, uid: Optional[str]) -> List[Dict[str, Any]]:
@@ -194,6 +203,24 @@ def _lines(invoice: Dict[str, Any], raw: Any, kind: str) -> List[Dict[str, Any]]
         out.append({"index": index, "description": item.get("description"),
                     "line_amount": line_amount, "disputed_amount": amount})
     return out
+
+
+def _instant(value: Any) -> Optional[datetime]:
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _feasible(treatment: Optional[str], invoice: Dict[str, Any]) -> Optional[str]:
+    """Why the invoice cannot take this treatment now, or None."""
+    status = invoice.get("status")
+    if treatment == "refund" and status not in PAID:
+        return "Only a paid invoice can be refunded; propose a void or a credit instead."
+    if treatment == "void" and status in PAID + ("void",):
+        return "A paid or voided invoice cannot be voided; propose a refund instead."
+    return None
 
 
 def _event(step: str, by: Optional[str], **detail: Any) -> Dict[str, Any]:
@@ -256,7 +283,12 @@ async def open_case(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
 
 def _replay(earlier: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
     """The same operation_id returns the case it made, but only for the same request."""
-    if earlier.get("invoice_id") != body.get("invoice_id") or earlier.get("kind") != body.get("kind"):
+    asked = sorted((line.get("index"), line.get("amount")) for line in body.get("lines") or []
+                   if isinstance(line, dict))
+    held = sorted((line.get("index"), line.get("disputed_amount")) for line in earlier.get("lines") or [])
+    same_lines = [i for i, _ in asked] == [i for i, _ in held]
+    if earlier.get("invoice_id") != body.get("invoice_id") or earlier.get("kind") != body.get("kind") \
+            or not same_lines:
         raise HTTPException(409, "This operation_id was used for a different dispute.")
     return {**earlier, "_created": False}
 
@@ -448,10 +480,9 @@ async def propose_outcome(db, user, case_id: str, body: Dict[str, Any]) -> Dict[
     current = await get(db, user, case_id)
     invoice = await db.provider_invoices.find_one({"id": current.get("invoice_id")},
                                                   {"_id": 0, "status": 1, "total": 1}) or {}
-    if treatment == "refund" and invoice.get("status") not in PAID:
-        raise HTTPException(409, "Only a paid invoice can be refunded; propose a void or a credit instead.")
-    if treatment == "void" and invoice.get("status") in PAID + ("void",):
-        raise HTTPException(409, "A paid or voided invoice cannot be voided; propose a refund instead.")
+    why = _feasible(treatment, invoice)
+    if why:
+        raise HTTPException(409, why)
     if amount and amount > (_money(invoice.get("total")) or 0):
         raise HTTPException(422, "The amount is more than the invoice total.")
 
@@ -480,6 +511,12 @@ def _closing(row: Dict[str, Any], uid: Optional[str], ts: str) -> tuple:
 
 
 async def accept_outcome(db, user, case_id: str) -> Dict[str, Any]:
+    current = await get(db, user, case_id)
+    invoice = await db.provider_invoices.find_one({"id": current.get("invoice_id")}, {"_id": 0, "status": 1}) or {}
+    why = _feasible((current.get("outcome") or {}).get("obligation_treatment"), invoice)
+    if why:
+        raise HTTPException(409, "The invoice can no longer take this outcome: " + why)
+
     def change(row):
         outcome = row.get("outcome") or {}
         if outcome.get("state") != "proposed":
@@ -531,8 +568,9 @@ async def record_correction(db, user, case_id: str, *, links: Any, note: Any) ->
             "id": {"$ne": case_id}, "treatment.state": "verified",
             "treatment.links.id": {"$in": ids}})) if ids else set()
         need = round((outcome.get("amount") or 0) * 100)
-        accepted_at = outcome.get("accepted_at") or ""
-        fit = [a for a in actions if a["id"] not in used and str(a.get("created_at") or "") >= accepted_at
+        accepted_at = _instant(outcome.get("accepted_at"))
+        fit = [a for a in actions if a["id"] not in used and accepted_at and _instant(a.get("created_at"))
+               and _instant(a.get("created_at")) >= accepted_at
                and (kind != "refund" or (isinstance(a.get("amount_cents"), int) and a["amount_cents"] >= need))]
         if not fit:
             raise HTTPException(422, f"Link the {kind} made on this invoice after the outcome was accepted"
@@ -553,11 +591,38 @@ async def record_correction(db, user, case_id: str, *, links: Any, note: Any) ->
         done = {**treatment, "recorded_by": user["id"], "recorded_at": ts, "note": text, "links": verified + asserted}
         if verified:
             updates, close = _closing(r, user["id"], ts)
-            return ({**updates, "links": links_out, "treatment": {**done, "state": "verified"}},
+            # verified_action_ids is uniquely indexed: a concurrent correction using the same action loses.
+            return ({**updates, "links": links_out, "treatment": {**done, "state": "verified"},
+                     "verified_action_ids": [v["id"] for v in verified]},
                     [_event("correction", user["id"], verified=True), close])
         return ({"links": links_out, "treatment": {**done, "state": "awaiting_confirmation"}},
                 _event("correction", user["id"], verified=False))
-    return await _act(db, user, case_id, who="respondent", statuses=("under_review",), change=change)
+    await ensure_indexes(db)
+    try:
+        return await _act(db, user, case_id, who="respondent", statuses=("under_review",), change=change)
+    except DuplicateKeyError:
+        raise HTTPException(422, "That billing action already closed another case.") from None
+
+
+async def reopen_outcome(db, user, case_id: str, reason: Any) -> Dict[str, Any]:
+    """Either party: an accepted outcome the invoice can no longer take (paid after a void was
+    accepted, say) goes back to review, kept in the outcome history; the hold stays on."""
+    text = _text(reason, 2000)
+    if not text:
+        raise HTTPException(422, "Say why the accepted outcome cannot be carried out.")
+    row = await get(db, user, case_id)
+    who = _party(row, user.get("id"))
+
+    def change(r):
+        if (r.get("treatment") or {}).get("state") != "awaiting_correction":
+            raise HTTPException(409, "Only an accepted outcome still waiting for its correction can be reopened.")
+        history = _list(r, "outcome_history")
+        _cap(history, MAX_EXCHANGES, "outcome proposals")
+        kept = {**(r.get("outcome") or {}), "state": "reopened", "reopened_by": user["id"], "reopened_at": _now(),
+                "reason": text, "treatment": r.get("treatment")}
+        return {"outcome": None, "treatment": None, "outcome_history": history + [kept]}, \
+            _event("outcome_reopened", user["id"])
+    return await _act(db, user, case_id, who=who, statuses=("under_review",), change=change)
 
 
 async def reject_correction(db, user, case_id: str, reason: Any) -> Dict[str, Any]:
@@ -570,6 +635,7 @@ async def reject_correction(db, user, case_id: str, reason: Any) -> Dict[str, An
         treatment = row.get("treatment") or {}
         if treatment.get("state") != "awaiting_confirmation":
             raise HTTPException(409, "No correction is waiting for your confirmation.")
+        _cap(list(treatment.get("history") or []), MAX_EXCHANGES, "correction rounds")
         history = list(treatment.get("history") or []) + [
             {k: treatment.get(k) for k in ("recorded_by", "recorded_at", "note", "links")}
             | {"rejected_by": user["id"], "rejected_at": _now(), "reason": text}]

@@ -17,6 +17,7 @@ All routes 404 unless ``PROVIDER_FEATURES`` names ``disputes``.
   POST /disputes/{id}/outcome                     provider proposes an outcome
   POST /disputes/{id}/outcome/accept              payer accepts (closes it unless a correction is due)
   POST /disputes/{id}/outcome/appeal              payer appeals: back under review
+  POST /disputes/{id}/outcome/reopen              either party: an accepted outcome that became impossible
   POST /disputes/{id}/correction                  provider records the refund / void / credit / rework done
   POST /disputes/{id}/correction/confirm          payer confirms a correction that cannot be checked
   POST /disputes/{id}/correction/reject           payer says it was not done: back to the provider
@@ -151,6 +152,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def correction(case_id: str, body: CorrectionIn, request: Request, user=Depends(get_current_user)):
         return await _audit("correction_recorded", user, request,
                             await dc.record_correction(db, user, case_id, links=body.links, note=body.note))
+
+    @router.post("/{case_id}/outcome/reopen", dependencies=gated)
+    async def reopen(case_id: str, body: AnswerIn, request: Request, user=Depends(get_current_user)):
+        return await _audit("outcome_reopened", user, request, await dc.reopen_outcome(db, user, case_id, body.text))
 
     @router.post("/{case_id}/correction/reject", dependencies=gated)
     async def reject(case_id: str, body: AnswerIn, request: Request, user=Depends(get_current_user)):
