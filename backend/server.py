@@ -370,6 +370,10 @@ api_router.include_router(build_rider_health_router(
 from routes.voice import build_router as build_voice_router  # noqa: E402
 api_router.include_router(build_voice_router(db=db, get_current_user=get_current_user),
                           dependencies=PRODUCT_FACILITY_DEPS)
+# FF-48-R004: Apple Watch glance and acknowledgement through the iPhone; 404 unless AI_FEATURES names "watch".
+from routes.watch import build_router as build_watch_router  # noqa: E402
+api_router.include_router(build_watch_router(db=db, get_current_user=get_current_user),
+                          dependencies=PRODUCT_FACILITY_DEPS)
 
 # FF-12: arrival and departure checklists, behind HLC_FEATURES=arrivals.
 api_router.include_router(build_horse_stays_router(
