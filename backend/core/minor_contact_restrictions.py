@@ -201,8 +201,9 @@ async def find_violations(db, *, actor_user: Dict[str, Any], resolved: Iterable[
                           ) -> List[Dict[str, Any]]:
     """The active restrictions this sender would breach by reaching these
     resolved minors: scope ``adult`` naming the sender, or scope
-    ``organization`` for the sender's barn. The guardian's own messages and a
-    minor sender are exempt. Never raises; the callers decide what refusal
+    ``organization`` for the sender's barn. A guardian's own messages are exempt
+    from barn-wide restrictions, but not from one that names them; a minor
+    sender is exempt. Never raises; the callers decide what refusal
     looks like on their path."""
     sender_id = str(actor_user.get("id") or "")
     minors = [r for r in resolved if r.get("student_profile_id") and str(r.get("user_id")) != sender_id]
@@ -217,9 +218,16 @@ async def find_violations(db, *, actor_user: Dict[str, Any], resolved: Iterable[
     sender_barn = actor_user.get("barn_id") or "primary"
     hits: List[Dict[str, Any]] = []
     for rule in restrictions:
+        named = rule.get("scope") == SCOPE_ADULT and str(rule.get("adult_user_id")) == sender_id
+        # A restriction that names this sender binds them even when they are also a
+        # guardian of the student (another guardian recorded it). The family exemption
+        # covers barn-wide restrictions only.
+        if named and str(rule.get("guardian_user_id") or "") != sender_id:
+            hits.append(rule)
+            continue
         if rule["student_profile_id"] in guarded:
             continue
-        if rule.get("scope") == SCOPE_ADULT and str(rule.get("adult_user_id")) == sender_id:
+        if named:
             hits.append(rule)
         elif rule.get("scope") == SCOPE_ORGANIZATION and (rule.get("barn_id") or "primary") == sender_barn:
             hits.append(rule)

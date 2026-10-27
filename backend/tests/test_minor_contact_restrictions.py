@@ -224,3 +224,29 @@ def test_retention_names_the_collection_as_safeguarding_evidence():
     assert "minor_contact_restrictions" in doc and "never" in doc
     server = (BACKEND / "server.py").read_text(encoding="utf-8")
     assert "build_minor_contact_restrictions_router(" in server
+
+
+def test_a_restriction_naming_a_co_guardian_still_binds_them(monkeypatch):
+    """Found 27 Oct 2026: the guardian exemption skipped every restriction when the
+    sender was any guardian of the student, so a trainer who is also a guardian
+    reached the child despite the other guardian's restriction naming them."""
+    _capture(monkeypatch)
+    db = _seed(_db())
+    db.guardian_links.rows.append({"id": "gl-trainer", "barn_id": "barn-1", "student_profile_id": "sp-teen",
+                                   "guardian_user_id": "trainer-1", "status": "active", "relationship": "parent"})
+    _restrict(db, scope="adult", adult_user_id="trainer-1")
+    r = _messages_client(db, TRAINER).post("/api/messages", json={**TEEN_MESSAGE,
+                                                                  "participant_user_ids": ["teen-1", "trainer-1"]})
+    assert r.status_code == 403, r.text
+    assert r.json()["detail"]["code"] == "guardian_contact_restriction"
+
+
+def test_a_co_guardian_is_still_exempt_from_a_barn_wide_restriction(monkeypatch):
+    _capture(monkeypatch)
+    db = _seed(_db())
+    db.guardian_links.rows.append({"id": "gl-trainer", "barn_id": "barn-1", "student_profile_id": "sp-teen",
+                                   "guardian_user_id": "trainer-1", "status": "active", "relationship": "parent"})
+    _restrict(db, scope="organization")
+    hits = __import__("asyncio").run(mcr.find_violations(
+        db, actor_user=dict(TRAINER), resolved=[{"student_profile_id": "sp-teen", "user_id": "teen-1"}]))
+    assert hits == [], "family stays exempt from a barn-wide restriction"
