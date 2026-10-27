@@ -36,9 +36,10 @@ def _admitted() -> List[Dict[str, Any]]:
     from core import billing_responsibility as br
     from core.recovery_care_editors import MANAGERS
     from core.permissions import CAPABILITIES
+    from core import ai_day_plan
     from core import agreement_explanations as ae
 
-    draft_types = sorted(AI_SOURCE_TYPES - {"billing_context", "care_checklist", "shift_briefing", "agreement_explanation"})
+    draft_types = sorted(AI_SOURCE_TYPES - {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation"})
     return [
         {"id": "draft_extraction", "label": "Draft extraction",
          "task": "Read one pasted text or uploaded source and propose draft fields with review questions.",
@@ -78,6 +79,13 @@ def _admitted() -> List[Dict[str, Any]]:
          "reviewer": "the manager who asked, privately", "roles": sorted(CAPABILITIES["staff:read"] & policy.AI_DRAFT_ALLOWED_ROLES),
          "effect": "private_review_only", "release_stage": "staging", "activation": "FACILITY_FEATURES=shift_briefing",
          "manual_path": "/handoff-reports", "entry": "/handoff-reports"},
+        # FF-38-R011, Barn Operations package B1 (founder B20/B23, 27 Oct 2026).
+        {"id": "day_plan_summary", "label": "Today's day plan",
+         "task": "Summarize today's open tasks, missed care, stall rest and handoffs into short points, each citing its records. Grooms get their own assigned tasks only.",
+         "source_types": ["cited_summary"], "tools": [], "output_schema": "summary points with source IDs",
+         "reviewer": "the reader, privately", "roles": sorted(ai_day_plan.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
+         "effect": "private_review_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_day_plan.FEATURE,
+         "manual_path": "/today", "entry": "/today"},
         {"id": "agreement_explanation", "label": "Agreement explanation (a review aid, not legal advice)",
          "task": "Explain one stored agreement text version in plain language; every point cites its paragraphs and the version's id and hash.",
          "source_types": ["agreement_explanation"], "tools": [], "output_schema": "explanation points with paragraph IDs",
@@ -94,6 +102,7 @@ def _family(id_, label, missing, *, scope="historical_assistant_family"):
 
 
 _NO_PACKAGE = "named use-case package: task, data, tools, output, reviewer and effect contract"
+_APPROVED = "package approved 27 Oct 2026; use cases not yet built: "
 
 # FF-38-R007/R008/R009/R011: retained design, not lanes. Nothing here has a
 # route, a tool or an effect; a provider key or a shared chat surface enables
@@ -105,13 +114,17 @@ NOT_ADMITTED = (
     _family("financial_explanation", "Financial summary explanation",
             "estimate/liability/invoice/payment evidence binding from Finance", scope="governed_design_g9"),
     _family("health_score", "Health score proposal", "separately scoped review-only lane; no clinical save tool", scope="future_review_only"),
-    _family("trainer_assistant", "Trainer Assistant", _NO_PACKAGE),
-    _family("barn_operations_assistant", "Barn Operations Assistant", _NO_PACKAGE),
-    _family("staff_barn_walk_assistant", "Staff Barn Walk Assistant", _NO_PACKAGE + "; native voice capture (FF-48-R002)"),
+    # FF-38-R011: the Trainer, Barn Operations and Owner packages are approved
+    # (founder B20, 27 Oct 2026, docs/AI_ASSISTANT_PACKAGES.md). Each use case
+    # becomes its own lane above as it is built; the family itself never does.
+    _family("trainer_assistant", "Trainer Assistant", _APPROVED + "T1 to T4"),
+    _family("barn_operations_assistant", "Barn Operations Assistant", _APPROVED + "B2 to B4 (B1 is day_plan_summary)"),
+    _family("staff_barn_walk_assistant", "Staff Barn Walk Assistant",
+            "replaced by Barn Operations B2 (founder B24, 27 Oct 2026), not yet built; native voice capture (FF-48-R002)"),
     _family("rider_assistant", "Rider Assistant", _NO_PACKAGE),
     _family("document_intelligence_assistant", "Document Intelligence Assistant", _NO_PACKAGE),
     _family("horse_intelligence", "Horse Intelligence", _NO_PACKAGE),
-    _family("owner_assistant", "Owner Assistant", _NO_PACKAGE),
+    _family("owner_assistant", "Owner Assistant", _APPROVED + "O1 and O2; O3 stays out (G9)"),
     _family("provider_assistant", "Provider Assistant", _NO_PACKAGE),
     _family("guardian_assistant", "Guardian Assistant", _NO_PACKAGE),
     _family("business_assistant", "Business Assistant", _NO_PACKAGE),
@@ -235,6 +248,10 @@ async def availability(db, user, *, provider_configured: bool, model: str | None
             from core import ai_shift_briefings
             if not ai_shift_briefings.enabled():
                 state, reason = "not_activated", "This optional lane is off here. The handoff reports remain available."
+        if lane["id"] == "day_plan_summary":
+            from core import ai_day_plan, ai_features
+            if not ai_features.enabled(ai_day_plan.FEATURE):
+                state, reason = "not_activated", "This optional lane is off here. The Today page remains available."
         if lane["id"] == "agreement_explanation":
             from core import agreement_explanations
             if not agreement_explanations.enabled():
