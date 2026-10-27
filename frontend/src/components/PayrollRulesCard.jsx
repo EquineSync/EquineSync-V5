@@ -20,6 +20,7 @@ export default function PayrollRulesCard() {
   const [caps, setCaps] = useState(null);
   const [rules, setRules] = useState(null);
   const [form, setForm] = useState(null);
+  const edited = useRef(new Set()); // fields the manager changed, kept when the date changes
   const [period, setPeriod] = useState(() => {
     const end = new Date();
     const start = new Date(end);
@@ -36,6 +37,7 @@ export default function PayrollRulesCard() {
       if (!live.current) return;
       setRules(data);
       setSummary(null); // hours on screen were computed under the rules just replaced
+      edited.current = new Set();
       setForm({ breaks: data.breaks, rounding_minutes: data.rounding_minutes,
         overtime_weekly_hours: data.overtime_weekly_hours ?? "", workweek_starts: data.workweek_starts, effective_from: "" });
     } catch { if (live.current) setRules(null); }
@@ -59,10 +61,14 @@ export default function PayrollRulesCard() {
         workweek_starts: form.workweek_starts, ...(form.effective_from ? { effective_from: form.effective_from } : {}) });
       toast.success("Pay rules saved.");
       setSummary(null);
-    } catch (err) { toast.error(refusal(err, "The pay rules could not be saved.")); }
-    finally { if (live.current) setBusy(false); }
-    loadRules();
+      loadRules();
+    } catch (err) {
+      toast.error(refusal(err, "The pay rules could not be saved."));
+      // Someone else changed the rules: reload. Anything else (a date to fix, say): keep the edits.
+      if (err?.response?.status === 409) loadRules();
+    } finally { if (live.current) setBusy(false); }
   };
+  const edit = (field) => (e) => { edited.current.add(field); setForm({ ...form, [field]: e.target.value }); };
   const compute = async (event) => {
     event.preventDefault();
     try { const { data } = await api.post("/payroll-rules/summary", period); if (live.current) setSummary(data); }
@@ -80,27 +86,30 @@ export default function PayrollRulesCard() {
               // Show the rules in force on that date (a change already scheduled before it, or today's).
               const day = e.target.value;
               const base = [...(rules.scheduled || [])].filter((r) => day && r.effective_from <= day).pop() || rules;
-              setForm({ breaks: base.breaks, rounding_minutes: base.rounding_minutes, overtime_weekly_hours: base.overtime_weekly_hours ?? "",
-                workweek_starts: base.workweek_starts, effective_from: day });
+              const fresh = { breaks: base.breaks, rounding_minutes: base.rounding_minutes, overtime_weekly_hours: base.overtime_weekly_hours ?? "",
+                workweek_starts: base.workweek_starts };
+              // Fields the manager already changed keep their value; the rest show the rules in force then.
+              edited.current.forEach((field) => { fresh[field] = form[field]; });
+              setForm({ ...fresh, effective_from: day });
             }} />
           </label>
         </>}
         <label className="text-[12px] text-equine-inkMuted">Breaks
-          <select className="input block" disabled={!caps.can_set || !form.effective_from} value={form.breaks} onChange={(e) => setForm({ ...form, breaks: e.target.value })}>
+          <select className="input block" disabled={!caps.can_set || !form.effective_from} value={form.breaks} onChange={edit("breaks")}>
             <option value="unpaid">Unpaid (subtracted)</option><option value="paid">Paid (not subtracted)</option>
           </select>
         </label>
         <label className="text-[12px] text-equine-inkMuted">Rounding
-          <select className="input block" disabled={!caps.can_set || !form.effective_from} value={form.rounding_minutes} onChange={(e) => setForm({ ...form, rounding_minutes: e.target.value })}>
+          <select className="input block" disabled={!caps.can_set || !form.effective_from} value={form.rounding_minutes} onChange={edit("rounding_minutes")}>
             <option value={0}>None</option><option value={5}>Nearest 5 minutes</option><option value={15}>Nearest 15 minutes</option>
           </select>
         </label>
         <label className="text-[12px] text-equine-inkMuted">Overtime after (hours a week)
           <input type="number" min={1} max={168} className="input block w-28" disabled={!caps.can_set || !form.effective_from} placeholder="None"
-            value={form.overtime_weekly_hours} onChange={(e) => setForm({ ...form, overtime_weekly_hours: e.target.value })} />
+            value={form.overtime_weekly_hours} onChange={edit("overtime_weekly_hours")} />
         </label>
         <label className="text-[12px] text-equine-inkMuted">Week starts
-          <select className="input block" disabled={!caps.can_set || !form.effective_from} value={form.workweek_starts} onChange={(e) => setForm({ ...form, workweek_starts: e.target.value })}>
+          <select className="input block" disabled={!caps.can_set || !form.effective_from} value={form.workweek_starts} onChange={edit("workweek_starts")}>
             {DAYS.map((d) => <option key={d} value={d}>{d[0].toUpperCase() + d.slice(1)}</option>)}
           </select>
         </label>

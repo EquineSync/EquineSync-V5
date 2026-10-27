@@ -63,3 +63,17 @@ test("the rule fields open only once the date is chosen, so choosing it never un
   fireEvent.change(screen.getByLabelText("From (start of a workweek)"), { target: { value: "2026-11-02" } });
   expect(screen.getByLabelText("Breaks")).not.toBeDisabled();
 });
+
+test("changing the date keeps edits, and a refused save keeps the form", async () => {
+  api.get.mockImplementation(caps());
+  api.put.mockRejectedValue({ response: { status: 422, data: { detail: "choose a Sunday" } } });
+  render(<PayrollRulesCard />);
+  fireEvent.change(await screen.findByLabelText("From (start of a workweek)"), { target: { value: "2026-11-02" } });
+  fireEvent.change(screen.getByLabelText("Rounding"), { target: { value: "15" } });
+  fireEvent.change(screen.getByLabelText("From (start of a workweek)"), { target: { value: "2026-11-09" } });
+  expect(screen.getByLabelText("Rounding")).toHaveValue("15");
+  fireEvent.click(screen.getByText("Save pay rules"));
+  await waitFor(() => expect(api.put).toHaveBeenCalled());
+  expect(screen.getByLabelText("Rounding")).toHaveValue("15");
+  expect(screen.getByLabelText("From (start of a workweek)")).toHaveValue("2026-11-09");
+});
