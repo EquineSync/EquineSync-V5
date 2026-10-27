@@ -36,6 +36,7 @@ const USERS = {
   "token-b": { id: "actor-b", full_name: "Second Author", role: "barn_owner", barn_id: "barn-shared" },
 };
 const copy = (value) => (value == null ? value : JSON.parse(JSON.stringify(value)));
+const localCopies = (draftId) => [...globalThis.indexedDB.records.values()].filter((r) => r.draft_id === draftId);
 let server, auth;
 
 function recoveryServer() {
@@ -77,7 +78,14 @@ function recoveryServer() {
       }
       return response(state.drafts.get(scope));
     }
-    if (path === "/recovery-drafts/dispositions") return { data: { receipts: [] } };
+    if (path === "/recovery-drafts/dispositions") {
+      // A faulty server answering with another person's discard receipt: a
+      // valid receipt for their exact copy, which only the client's account
+      // check keeps from deleting it.
+      const others = [...state.drafts.values()].filter((d) => body.draft_ids.includes(d.id) && d.binding.user_id !== signedIn()?.id);
+      return { data: { receipts: others.filter((d) => d.write_id).map((d) => ({ draft_id: d.id, binding: copy(d.binding),
+        discarded: true, discarded_revision: d.revision, snapshot_revision: d.revision, write_id: d.write_id })) } };
+    }
     if (path.endsWith("/branches")) { owned(path); return { data: { recorded: true, branch_id: body.branch_id } }; }
     throw new Error(`unexpected POST ${path}`);
   });
@@ -96,7 +104,7 @@ function recoveryServer() {
     recovery(path);
     const draft = owned(path);
     if (body.expected_revision !== draft.revision) throw { response: { status: 409, data: { detail: { code: "recovery_conflict" } } } };
-    draft.revision += 1;
+    draft.revision += 1; draft.write_id = body.write_id;
     draft.snapshot = { revision: draft.revision, nonce_b64: body.nonce_b64, ciphertext_b64: body.ciphertext_b64 };
     return { data: { revision: draft.revision } };
   });
@@ -178,11 +186,19 @@ test("case 4: A signs out, B signs in and sees nothing of A's, then A signs in a
   await typeAndMirror("A private 1.");
   await signOut({ unsaved: true });
 
+  const draftA = [...server.drafts.values()][0].id;
+  const keptA = localCopies(draftA).length;
+  expect(keptA).toBeGreaterThan(0);
   await signIn("b@example.test");                          // the same mounted editor, now B
   await ready();
   expect(screen.getByRole("textbox", { name: "Private note" })).toHaveValue("");
   expect(screen.queryByDisplayValue(/A private/)).not.toBeInTheDocument();
   expect(server.drafts.size).toBe(2);                     // B opened its own scope, not A's
+  expect(server.openedFor.at(-1)).toBe("actor-b");
+  // B's journal asked about every draft on this device and was answered with
+  // A's discard receipt; A's local copy is still there.
+  expect(api.post.mock.calls.some(([path, body]) => path === "/recovery-drafts/dispositions" && body.draft_ids.includes(draftA))).toBe(true);
+  expect(localCopies(draftA)).toHaveLength(keptA);
   await signOut({ unsaved: false });
 
   await signIn("a@example.test");
@@ -203,6 +219,8 @@ test("case 4 after remount: a cold start as B shows nothing of A's, and a cold s
   const second = render(app());
   await ready();
   expect(screen.getByRole("textbox", { name: "Private note" })).toHaveValue("");
+  expect(server.drafts.size).toBe(2);
+  expect(server.openedFor.at(-1)).toBe("actor-b");
   second.unmount();
 
   server.token = "token-a";
