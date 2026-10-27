@@ -29,6 +29,7 @@ class Store:
 
     async def stat(self, key):
         self.keys.append(key)
+        await asyncio.sleep(0.05)  # a real store answers later: concurrent confirmations overlap here
         if isinstance(self.answer, Exception):
             raise self.answer
         return self.answer
@@ -91,6 +92,8 @@ def test_a_provider_document_matching_the_store_is_confirmed_and_marked_verified
     ({"exists": False}, 409),                                                     # never uploaded
     ({"exists": True, "size": 1, "content_type": "application/pdf"}, 409),        # size differs from the intent
     ({"exists": True, "size": 2048, "content_type": "text/html"}, 409),           # type differs
+    ({"exists": True, "size": 2048, "content_type": ""}, 409),                    # type missing: fails closed
+    ({"exists": True, "size": "big", "content_type": "application/pdf"}, 409),    # size unreadable
     (None, 409),                                                                  # store cannot tell: fail closed
     (RuntimeError("R2 timeout"), 503),                                            # store error: retry
 ])
@@ -107,19 +110,82 @@ def test_a_provider_confirmation_the_store_does_not_back_is_refused_and_nothing_
     on_mongo(scenario, Store(answer))
 
 
-def test_a_horse_document_is_verified_the_same_way(on_mongo):
-    async def bad(db):
+async def _horse_side_effects(db):
+    return {"superseded": (await db[hdocs.COLLECTION].find_one({"id": "hdoc-old"}))["status"],
+            "request": (await db[hdocs.REQUESTS_COLLECTION].find_one({"id": "req-1"}))["status"],
+            "notices": await db.notifications.count_documents({"event_type": "document.request_fulfilled"})}
+
+
+async def _horse_world(db):
+    await db[hdocs.COLLECTION].update_one({"id": "hdoc-1"}, {"$set": {"supersedes_document_id": "hdoc-old"}})
+    await db[hdocs.COLLECTION].insert_one(horse_row(id="hdoc-old", status=hdocs.STATUS_UPLOADED, storage_key="k/old.pdf"))
+    await db[hdocs.REQUESTS_COLLECTION].insert_one({"id": "req-1", "horse_id": "h-1", "kind": "coggins", "status": "open"})
+    await db.users.insert_one({"id": "mgr-1", "role": "barn_manager", "barn_id": "barn-a"})
+
+
+@pytest.mark.parametrize("answer,status", [
+    ({"exists": False}, 409), (None, 409), (RuntimeError("R2 down"), 503),
+    ({"exists": True, "size": 10, "content_type": "application/pdf"}, 409),
+    ({"exists": True, "size": 4096, "content_type": "image/png"}, 409),
+])
+def test_a_refused_horse_confirmation_changes_nothing_at_all(on_mongo, answer, status):
+    async def scenario(db):
+        await _horse_world(db)
+        before = await _horse_side_effects(db)
         with pytest.raises(HTTPException) as caught:
             await hdocs.confirm_upload(db, OWNER, HORSE, "hdoc-1", byte_size=4096)
-        assert caught.value.status_code == 409
+        assert caught.value.status_code == status
         assert (await db[hdocs.COLLECTION].find_one({"id": "hdoc-1"}))["status"] == hdocs.STATUS_PENDING
-    on_mongo(bad, Store({"exists": True, "size": 10, "content_type": "application/pdf"}))
+        assert await _horse_side_effects(db) == before
+    on_mongo(scenario, Store(answer))
 
-    async def good(db):
-        out = await hdocs.confirm_upload(db, OWNER, HORSE, "hdoc-1", byte_size=4096)
-        assert out["status"] == hdocs.STATUS_UPLOADED
-        assert (await db[hdocs.COLLECTION].find_one({"id": "hdoc-1"}))["storage_verified_at"]
-    on_mongo(good, Store({"exists": True, "size": 4096, "content_type": "application/pdf; charset=binary"}))
+
+def test_a_verified_horse_confirmation_runs_its_side_effects_once_even_when_confirmed_twice_at_once(on_mongo):
+    async def scenario(db):
+        await _horse_world(db)
+        reached = []
+
+        class Requests:
+            """The request lookup is the first side effect; count who gets there."""
+            def __init__(self, coll):
+                self.coll = coll
+
+            async def find_one(self, *a, **k):
+                reached.append(1)
+                return await self.coll.find_one(*a, **k)
+
+            def __getattr__(self, name):
+                return getattr(self.coll, name)
+
+        class Db:
+            def __getitem__(self, name):
+                return Requests(db[name]) if name == hdocs.REQUESTS_COLLECTION else db[name]
+
+            def __getattr__(self, name):
+                return getattr(db, name)
+        spy = Db()
+        outs = await asyncio.gather(hdocs.confirm_upload(spy, OWNER, HORSE, "hdoc-1", byte_size=4096),
+                                    hdocs.confirm_upload(spy, OWNER, HORSE, "hdoc-1", byte_size=4096))
+        assert len(reached) == 1  # only the confirmation that claimed the row runs the side effects
+        assert all(o["status"] == hdocs.STATUS_UPLOADED for o in outs)
+        row = await db[hdocs.COLLECTION].find_one({"id": "hdoc-1"})
+        assert row["storage_verified_at"] and row["storage_etag"] == '"etag-1"' and row["request_id"] == "req-1"
+        effects = await _horse_side_effects(db)
+        assert effects["superseded"] == hdocs.STATUS_SUPERSEDED and effects["request"] == "fulfilled"
+        assert effects["notices"] == 1  # once, never twice
+    on_mongo(scenario, Store({"exists": True, "size": 4096, "content_type": "application/pdf; charset=binary",
+                              "etag": '"etag-1"'}))
+
+
+def test_an_already_confirmed_provider_document_is_returned_without_asking_the_store(on_mongo):
+    store = Store(None)
+
+    async def scenario(db):
+        await db[pdocs.COLLECTION].update_one({"id": "pdoc-1"}, {"$set": {"status": pdocs.STATUS_UPLOADED,
+                                                                         "uploaded_at": "2026-10-27T01:00:00+00:00"}})
+        out = await pdocs.confirm_upload(db, PROVIDER, "pdoc-1", byte_size=2048)
+        assert out["status"] == pdocs.STATUS_UPLOADED and store.keys == []
+    on_mongo(scenario, store)
 
 
 def test_with_the_switch_off_the_store_is_not_asked(on_mongo, monkeypatch):
@@ -149,9 +215,10 @@ def test_the_s3_store_reads_size_and_type_and_reports_a_missing_object():
     store = S3CompatibleStorage.__new__(S3CompatibleStorage)
     store.bucket = "b"
     store._client = Client({"ContentLength": 2048, "ContentType": "application/pdf"})
-    assert asyncio.run(store.stat("k")) == {"exists": True, "size": 2048, "content_type": "application/pdf"}
-    store._client = Client(ClientError({"Error": {"Code": "404"}}, "HeadObject"))
-    assert asyncio.run(store.stat("k")) == {"exists": False}
+    assert asyncio.run(store.stat("k")) == {"exists": True, "size": 2048, "content_type": "application/pdf", "etag": None}
+    for code in ("404", "NoSuchKey", "NotFound"):
+        store._client = Client(ClientError({"Error": {"Code": code}}, "HeadObject"))
+        assert asyncio.run(store.stat("k")) == {"exists": False}
     store._client = Client(ClientError({"Error": {"Code": "403"}}, "HeadObject"))
     with pytest.raises(ClientError):
         asyncio.run(store.stat("k"))
@@ -161,3 +228,19 @@ def test_the_local_stub_store_cannot_verify():
     from storage import LocalDevStorage
     assert asyncio.run(LocalDevStorage().stat("k")) is None
     assert upload_verification.VERIFIED_UPLOADS == "verified_uploads"
+
+
+def test_with_the_switch_on_the_upload_link_signs_the_exact_length(monkeypatch):
+    from urllib.parse import parse_qs, urlparse
+    from storage import S3CompatibleStorage
+    store = S3CompatibleStorage(endpoint_url="https://example.r2.cloudflarestorage.com", region="auto",
+                                access_key="AKIDEXAMPLE", secret_key="secret", bucket="b", public_base_url="https://cdn")
+
+    def signed(url):
+        return parse_qs(urlparse(url).query)["X-Amz-SignedHeaders"][0].split(";")
+    monkeypatch.setenv("COMMS_FEATURES", "verified_uploads")
+    on = store.prepare_upload(key="k/a.pdf", mime="application/pdf", byte_size=2048).upload_url
+    assert "content-length" in signed(on) and "content-type" in signed(on)
+    monkeypatch.delenv("COMMS_FEATURES")
+    off = store.prepare_upload(key="k/a.pdf", mime="application/pdf", byte_size=2048).upload_url
+    assert "content-length" not in signed(off)

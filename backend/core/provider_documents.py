@@ -154,7 +154,8 @@ async def confirm_upload(db, user: Dict[str, Any], document_id: str, *, sha256: 
 
     # Bind the reviewed intent, including absent optional publication/archive
     # fields. This does not fence a separate grant revocation after the check.
-    source_fields = set(row) | {"archived_at", "archived_by", "sha256", "uploaded_at", "storage_verified_at"}
+    source_fields = set(row) | {"archived_at", "archived_by", "sha256", "uploaded_at", "storage_verified_at",
+                                "storage_etag"}
     query = {field: {"$exists": True, "$eq": row[field]} if field in row else {"$exists": False}
              for field in source_fields}
     update = {"status": STATUS_UPLOADED, "uploaded_at": _now_iso()}
@@ -162,6 +163,7 @@ async def confirm_upload(db, user: Dict[str, Any], document_id: str, *, sha256: 
         update["sha256"] = supplied_hash
     if stored is not None:
         update["storage_verified_at"] = update["uploaded_at"]
+        update["storage_etag"] = stored.get("etag")
     try:
         result = await _coll(db).update_one(query, {"$set": update})
     except Exception:
@@ -182,7 +184,7 @@ async def confirm_upload(db, user: Dict[str, Any], document_id: str, *, sha256: 
     except Exception:
         raise HTTPException(503, "Upload confirmation is unconfirmed; retain this document") from None
     await require_provider_horse_access(db, user, current.get("horse_id"))
-    publication_fields = {"status", "uploaded_at", "sha256", "storage_verified_at"}
+    publication_fields = {"status", "uploaded_at", "sha256", "storage_verified_at", "storage_etag"}
     before_source = {key: value for key, value in row.items() if key not in publication_fields}
     after_source = {key: value for key, value in current.items() if key not in publication_fields}
     if (before_source != after_source or current.get("status") != STATUS_UPLOADED

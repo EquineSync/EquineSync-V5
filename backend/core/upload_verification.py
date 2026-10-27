@@ -5,7 +5,11 @@ confirmation used to accept the client's word for its size; with the switch on
 it asks the store (``storage.StorageProvider.stat``): the object must exist,
 with exactly the size and type the upload intent declared. A store that cannot
 answer refuses the confirmation (fail closed), and a store error asks the
-client to retry. Malware scanning is not part of this: no scanning service is
+client to retry. With the switch on the upload link also signs the exact
+length, and the object's ETag is recorded at confirmation, so the confirmed
+object can be told apart from a later PUT on the same link (the link lives
+UPLOAD_TTL_MINUTES). Rows confirmed while the switch was off are not
+re-verified. Malware scanning is not part of this: no scanning service is
 chosen yet.
 """
 from __future__ import annotations
@@ -40,8 +44,17 @@ async def require_stored_object(provider, key: str, *, byte_size: Any, mime: Any
         raise HTTPException(409, "This storage cannot verify uploads, so the upload cannot be confirmed.")
     if not stat.get("exists"):
         raise HTTPException(409, "The file has not finished uploading.")
-    if int(stat.get("size") or -1) != int(byte_size or 0):
-        raise HTTPException(409, "The uploaded file does not match the upload that was started.")
-    if stat.get("content_type") and _mime(stat["content_type"]) != _mime(mime):
+    try:
+        size = int(stat.get("size"))
+    except (TypeError, ValueError):
+        size = -1
+    # A missing type is a mismatch too: the check fails closed.
+    if size != int(byte_size or 0) or not _mime(stat.get("content_type")) or _mime(stat.get("content_type")) != _mime(mime):
         raise HTTPException(409, "The uploaded file does not match the upload that was started.")
     return stat
+
+
+def signed_length(byte_size: int) -> Optional[int]:
+    """With the switch on, the upload link signs the exact length, so the store
+    refuses any other size (the type is already signed)."""
+    return int(byte_size) if enabled() else None

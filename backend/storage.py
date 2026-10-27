@@ -171,23 +171,27 @@ class S3CompatibleStorage(StorageProvider):
                 "Add `boto3` to requirements.txt and reinstall."
             ) from e
         import boto3
+        from botocore.config import Config
         self._client = boto3.client(
             "s3",
             endpoint_url=endpoint_url,
             region_name=region,
             aws_access_key_id=access_key,
             aws_secret_access_key=secret_key,
+            # Bounded, so a slow store never holds a request (or a worker thread) for minutes.
+            config=Config(connect_timeout=5, read_timeout=20, retries={"max_attempts": 2}),
         )
 
     def name(self) -> str:
         return "s3_compatible"
 
     def prepare_upload(self, *, key: str, mime: str, byte_size: int, ttl_minutes: int = 15) -> UploadIntent:
-        url = self._client.generate_presigned_url(
-            "put_object",
-            Params={"Bucket": self.bucket, "Key": key, "ContentType": mime},
-            ExpiresIn=ttl_minutes * 60,
-        )
+        params = {"Bucket": self.bucket, "Key": key, "ContentType": mime}
+        from core import upload_verification
+        length = upload_verification.signed_length(byte_size)
+        if length is not None:
+            params["ContentLength"] = length  # FF-31-R001: the store refuses any other size
+        url = self._client.generate_presigned_url("put_object", Params=params, ExpiresIn=ttl_minutes * 60)
         return UploadIntent(
             media_id=secrets.token_urlsafe(12),
             upload_url=url,
@@ -222,7 +226,7 @@ class S3CompatibleStorage(StorageProvider):
                 return {"exists": False}
             raise
         return {"exists": True, "size": int(head.get("ContentLength") or 0),
-                "content_type": head.get("ContentType") or ""}
+                "content_type": head.get("ContentType") or "", "etag": head.get("ETag")}
 
 
 # ---------- Factory ---------------------------------------------------------

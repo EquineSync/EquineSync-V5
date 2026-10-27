@@ -262,8 +262,17 @@ async def confirm_upload(db, user: Dict[str, Any], horse: Dict[str, Any], docume
     update = {"status": STATUS_UPLOADED, "uploaded_at": _now_iso()}
     if stored is not None:
         update["storage_verified_at"] = update["uploaded_at"]
+        update["storage_etag"] = stored.get("etag")
     if sha256:
         update["sha256"] = sha256.strip().lower()
+    # Claim the row first: of two concurrent confirmations only one moves it
+    # out of pending, and only that one runs the side effects below.
+    claimed = await _coll(db).update_one({"id": document_id, "status": STATUS_PENDING}, {"$set": update})
+    if getattr(claimed, "matched_count", 0) != 1:
+        current = await _document_on_horse(db, horse, document_id)
+        if current.get("status") == STATUS_UPLOADED:
+            return safe_document(current)
+        raise HTTPException(409, "This upload is no longer pending")
     # a correction retires the document it replaces
     if row.get("supersedes_document_id"):
         await _coll(db).update_one({"id": row["supersedes_document_id"], "status": {"$in": [STATUS_UPLOADED, STATUS_DECLINED]}},
@@ -273,10 +282,10 @@ async def confirm_upload(db, user: Dict[str, Any], horse: Dict[str, Any], docume
     if request:
         await db[REQUESTS_COLLECTION].update_one({"id": request["id"]}, {"$set": {"status": "fulfilled", "fulfilled_at": update["uploaded_at"], "fulfilled_by_document_id": document_id}})
         update["request_id"] = request["id"]
+        await _coll(db).update_one({"id": document_id}, {"$set": {"request_id": request["id"]}})
         await notify_users(db, await manager_user_ids(db, row.get("barn_id")), event_type="document.request_fulfilled",
                            title=f"{KIND_LABELS.get(row.get('kind'), 'Document')} received for {horse.get('name')}",
                            summary=f"{user.get('full_name') or 'The owner'} uploaded the document the barn asked for.", resource_id=document_id, horse_ids=[horse.get("id")])
-    await _coll(db).update_one({"id": document_id}, {"$set": update})
     row.update(update)
     return safe_document(row)
 
