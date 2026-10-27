@@ -33,6 +33,7 @@ from core import provider_documents as pdocs
 from core.permissions import require_capability, require_permission
 from core.horse_ledger_grants import is_removed_custodian
 from core.leasee_grants import is_owner_of
+from core.provider_lessee_reads import is_active_lessee
 from core.provider_access import is_provider_user
 from core.provider_entitlements import require_provider_capability
 from core.tenancy import resolve_barn_id
@@ -76,6 +77,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             resource_id=resource_id,
         )
 
+    async def _viewer(user, horse) -> str:
+        if is_owner_of(user, horse):
+            return "owner"
+        return "lessee" if await is_active_lessee(db, user, horse) else "facility"
+
     async def _facility_horse(user, horse_id: str):
         """The horse for a facility read (health:read in its barn) or, per
         FD-2026-09-09-28, for its owner, who sees everything about their
@@ -85,6 +91,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(403, "Providers read their documents through /service-provider/documents")
         horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
         if horse and is_owner_of(user, horse):
+            return horse
+        # Founder decision 27 Oct 2026 ("All three"): an active leasee of the horse's current barn reads, read-only.
+        if horse and not is_removed_custodian(user, horse) and await is_active_lessee(db, user, horse):
             return horse
         # FD-27: a custodian the owner removed gets the same 404 as another barn's horse.
         if not horse or horse.get("barn_id") != resolve_barn_id(user) or is_removed_custodian(user, horse):
@@ -168,8 +177,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/horses/{horse_id}/provider-documents")
     async def list_horse_provider_documents(horse_id: str, user=Depends(get_current_user)):
         horse = await _facility_horse(user, horse_id)
-        return {"items": await pdocs.list_for_horse(db, horse),
-                "viewer": "owner" if is_owner_of(user, horse) else "facility"}
+        return {"items": await pdocs.list_for_horse(db, horse), "viewer": await _viewer(user, horse)}
 
     @router.get("/horses/{horse_id}/provider-documents/{document_id}/download")
     async def download_horse_provider_document(horse_id: str, document_id: str, request: Request,
@@ -184,13 +192,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
             from urllib.parse import quote
             if row.get('status')!='uploaded':raise HTTPException(409,'Document upload is not confirmed')
             meta,content=await raw_file(db,row['private_draft_id'],row['private_attachment_id'])
-            await audit.record(action='provider.document.read',user=user,request=request,resource_type='provider_document',resource_id=document_id,metadata={'horse_id':row['horse_id'],'viewer': 'provider' if is_provider_user(user) else ('owner' if is_owner_of(user,horse) else 'facility')},_db=db)
+            await audit.record(action='provider.document.read',user=user,request=request,resource_type='provider_document',resource_id=document_id,metadata={'horse_id':row['horse_id'],'viewer': 'provider' if is_provider_user(user) else await _viewer(user,horse)},_db=db)
             return Response(content,media_type=meta['type'],headers={'Cache-Control':'no-store, private','Content-Disposition':"attachment; filename*=UTF-8''"+quote(meta['name'])})
         result = pdocs.read_url(row)
         await audit.record(
             action="provider.document.read", user=user, request=request,
             resource_type="provider_document", resource_id=document_id,
-            metadata={"horse_id": horse_id, "viewer": "owner" if is_owner_of(user, horse) else "facility"},
+            metadata={"horse_id": horse_id, "viewer": await _viewer(user, horse)},
         )
         return result
 

@@ -16,7 +16,7 @@ Nothing here charges, invoices or changes a fee: prices stay with Finance.
 """
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
@@ -46,6 +46,48 @@ def _require_program_actor(user, program: Optional[Dict[str, Any]] = None) -> No
         raise HTTPException(403, "Only barn management or the program's trainer manage training programs.")
     if program is not None and program.get("trainer_user_id") != user.get("id"):
         raise HTTPException(403, "A trainer acts only on their own programs.")
+
+
+async def _delegated_trainers(db, user) -> set:
+    """Trainers who delegated training:write to this person, still current (founder row 19, 27 Oct 2026).
+
+    A delegate may read those trainers' programs and enrollments and prepare
+    drafts; publishing terms, proposing an enrollment and ending one stay with
+    the trainer, because they commit the trainer to terms. A trainer or manager
+    keeps their own authority, so a delegation to them adds nothing here.
+
+    This mirrors core/delegation.active_delegated_capabilities (status, window,
+    current delegator) and fails closed; an Identity helper naming the active
+    delegators for a capability would replace it.
+    """
+    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
+    from core.permissions import CAPABILITIES
+    if _manages(user) or user.get("role") in CAPABILITIES.get("training:write", ()) or \
+            "training:write" not in (user.get("delegated_capabilities") or ()):
+        return set()
+    now = datetime.now(timezone.utc).isoformat()
+    try:
+        rows = await db.delegations.find({"to_user_id": user.get("id"), "barn_id": user.get("barn_id"), "status": "active",
+                                          "capabilities": "training:write", "starts_at": {"$lte": now}, "ends_at": {"$gt": now}},
+                                         {"_id": 0, "from_user_id": 1}).to_list(50)
+        ids = sorted({r["from_user_id"] for r in rows if r.get("from_user_id")})
+        trainers = await db.users.find({"id": {"$in": ids}, "barn_id": user.get("barn_id"), "role": "trainer"},
+                                       {**PRINCIPAL_STATUS_PROJECTION, "id": 1}).to_list(len(ids) or 1)
+    except Exception:  # a store that cannot answer grants nothing
+        return set()
+    return {t["id"] for t in trainers if principal_is_current(t)}
+
+
+async def _access(db, user, program: Optional[Dict[str, Any]] = None) -> str:
+    """``actor`` (management or the program's trainer) or ``delegate`` (read and draft only); otherwise 403."""
+    try:
+        _require_program_actor(user, program)
+        return "actor"
+    except HTTPException:
+        trainers = await _delegated_trainers(db, user)
+        if trainers and (program is None or program.get("trainer_user_id") in trainers):
+            return "delegate"
+        raise
 
 
 def _te():
@@ -134,15 +176,20 @@ async def _program(db, user, program_id: str) -> Dict[str, Any]:
 
 
 def program_view(row: Dict[str, Any]) -> Dict[str, Any]:
-    return {k: row.get(k) for k in ("id", "version", "terms_version", "terms", "trainer_user_id", "status", "created_at", "updated_at")} | {
+    keys = ("id", "version", "terms_version", "terms", "trainer_user_id", "status", "draft_terms", "draft_by_user_id",
+            "created_at", "updated_at")
+    return {k: row.get(k) for k in keys} | {
         "earlier_terms": [{"terms_version": h["terms_version"], "terms": h["terms"], "replaced_at": h["replaced_at"]}
                           for h in row.get("terms_history") or []]}
 
 
 async def list_programs(db, user) -> Dict[str, Any]:
     from core.tenancy import barn_filter
-    _require_program_actor(user)
-    scope = {} if _manages(user) else {"trainer_user_id": user.get("id")}
+    kind = await _access(db, user)
+    if kind == "delegate":
+        scope = {"trainer_user_id": {"$in": sorted(await _delegated_trainers(db, user))}}
+    else:
+        scope = {} if _manages(user) else {"trainer_user_id": user.get("id")}
     rows = await db[PROGRAMS].find(barn_filter(user, scope), {"_id": 0}).sort([("created_at", 1), ("id", 1)]).to_list(500)
     return {"items": [program_view(r) for r in rows]}
 
@@ -150,7 +197,7 @@ async def list_programs(db, user) -> Dict[str, Any]:
 async def create_program(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
     from core.tenancy import resolve_barn_id
     te = _te()
-    _require_program_actor(user)
+    kind = await _access(db, user)
     request_id = te.request_id_of(body.get("request_id"))
     terms = clean_terms(body)
     barn_id = resolve_barn_id(user)
@@ -161,10 +208,16 @@ async def create_program(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
         if prior.get("create_body_hash") != body_hash:
             raise te._changed("request_id_reused", "This request id was already used for a different program.")
         return program_view(prior)
-    trainer = await _trainer(db, user, body.get("trainer_user_id"))
+    if kind == "delegate":  # a draft under one of the trainers who delegated; only that trainer publishes it
+        delegators = sorted(await _delegated_trainers(db, user))
+        trainer = body.get("trainer_user_id") or (delegators[0] if len(delegators) == 1 else None)
+        if trainer not in delegators:
+            raise HTTPException(422, "Name the trainer this draft is for: one who delegated training to you.")
+    else:
+        trainer = await _trainer(db, user, body.get("trainer_user_id"))
     now = te._now()
     row = {"id": te._new("tpg"), "barn_id": barn_id, "version": 1, "terms_version": 1, "terms": terms, "terms_history": [],
-           "trainer_user_id": trainer, "status": "active", "created_at": now, "updated_at": now,
+           "trainer_user_id": trainer, "status": "draft" if kind == "delegate" else "active", "created_at": now, "updated_at": now,
            "created_by_user_id": user.get("id"), "create_request_id": request_id, "create_body_hash": body_hash, "request_log": []}
     from pymongo.errors import DuplicateKeyError
     try:
@@ -200,17 +253,69 @@ async def _versioned(db, collection: str, row: Dict[str, Any], body: Dict[str, A
 async def update_terms(db, user, program_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
     te = _te()
     row = await _program(db, user, program_id)
-    _require_program_actor(user, row)
+    kind = await _access(db, user, row)
     terms = clean_terms(body)
     if te._logged(row, te.request_id_of(body.get("request_id")), te._digest(["terms", body])):
         return program_view(row)  # an exact replay
-    if row["status"] != "active":
+    if row["status"] == "archived":
         raise te._changed("program_archived", "This program is archived.")
     if terms == row["terms"]:
         raise te._changed("no_change", "These are already the program's terms.")
+    if kind == "delegate" and row["status"] == "active":
+        # A delegate's edit to live terms is a draft the trainer applies or discards.
+        await _versioned(db, PROGRAMS, row, body, "terms", user, {
+            "$set": {"draft_terms": terms, "draft_by_user_id": user.get("id"), "draft_at": te._now(),
+                     "draft_base_terms_version": row["terms_version"]}})
+        return program_view(await _program(db, user, program_id))
+    if row["status"] == "draft":  # an unpublished program: no history of terms nobody was offered
+        await _versioned(db, PROGRAMS, row, body, "terms", user, {"$set": {"terms": terms}})
+        return program_view(await _program(db, user, program_id))
     await _versioned(db, PROGRAMS, row, body, "terms", user, {
         "$set": {"terms": terms}, "$inc": {"terms_version": 1},
         "$push": {"terms_history": {"terms_version": row["terms_version"], "terms": row["terms"], "replaced_at": te._now()}}})
+    return program_view(await _program(db, user, program_id))
+
+
+async def publish_program(db, user, program_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    """The trainer (or management) publishes a draft program so horses can be enrolled in it."""
+    te = _te()
+    row = await _program(db, user, program_id)
+    _require_program_actor(user, row)
+    if te._logged(row, te.request_id_of(body.get("request_id")), te._digest(["publish", body])):
+        return program_view(row)
+    if row["status"] != "draft":
+        raise te._changed("not_draft", "Only a draft program is published.")
+    await _versioned(db, PROGRAMS, row, body, "publish", user, {"$set": {"status": "active"}})
+    return program_view(await _program(db, user, program_id))
+
+
+async def decide_draft_terms(db, user, program_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    """The trainer (or management) applies a delegate's draft terms as a new terms version, or discards them."""
+    te = _te()
+    row = await _program(db, user, program_id)
+    decision = body.get("decision")
+    if decision not in ("apply", "discard"):
+        raise HTTPException(422, "decision must be apply or discard.")
+    kind = await _access(db, user, row)
+    if kind == "delegate" and not (decision == "discard" and row.get("draft_by_user_id") == user.get("id")):
+        raise HTTPException(403, "Only the trainer applies draft terms; a delegate may discard their own draft.")
+    if te._logged(row, te.request_id_of(body.get("request_id")), te._digest(["draft_terms", body])):
+        return program_view(row)
+    if not row.get("draft_terms"):
+        raise te._changed("no_draft", "There are no draft terms to decide.")
+    if row["status"] == "archived":
+        raise te._changed("program_archived", "This program is archived.")
+    if decision == "apply" and row.get("draft_base_terms_version") != row["terms_version"]:
+        raise te._changed("draft_stale", "The terms changed after this draft was written. Discard it or ask for a new draft.")
+    if decision == "discard":
+        await _versioned(db, PROGRAMS, row, body, "draft_terms", user,
+                         {"$set": {"draft_terms": None, "draft_by_user_id": None, "draft_at": None, "draft_base_terms_version": None}})
+    else:
+        await _versioned(db, PROGRAMS, row, body, "draft_terms", user, {
+            "$set": {"terms": row["draft_terms"], "draft_terms": None, "draft_by_user_id": None, "draft_at": None,
+                     "draft_base_terms_version": None},
+            "$inc": {"terms_version": 1},
+            "$push": {"terms_history": {"terms_version": row["terms_version"], "terms": row["terms"], "replaced_at": te._now()}}})
     return program_view(await _program(db, user, program_id))
 
 
@@ -218,7 +323,8 @@ async def archive_program(db, user, program_id: str, body: Dict[str, Any]) -> Di
     row = await _program(db, user, program_id)
     _require_program_actor(user, row)
     if row["status"] != "archived":
-        await _versioned(db, PROGRAMS, row, body, "archive", user, {"$set": {"status": "archived"}})
+        await _versioned(db, PROGRAMS, row, body, "archive", user, {"$set": {
+            "status": "archived", "draft_terms": None, "draft_by_user_id": None, "draft_at": None, "draft_base_terms_version": None}})
     return program_view(await _program(db, user, program_id))
 
 
@@ -264,7 +370,11 @@ async def enrollments_view(db, user, horse_id: str) -> Dict[str, Any]:
     staff = te.is_staff(user)
     if not staff and not _is_owner(user, horse):
         raise HTTPException(404, "Horse not found")
-    rows = await db[ENROLLMENTS].find({"barn_id": horse["barn_id"], "horse_id": horse["id"]}, {"_id": 0}
+    scope: Dict[str, Any] = {}
+    delegators = await _delegated_trainers(db, user)
+    if delegators and not _is_owner(user, horse):  # a trainer's delegate reads only that trainer's enrollments
+        scope = {"trainer_user_id": {"$in": sorted(delegators)}}
+    rows = await db[ENROLLMENTS].find({"barn_id": horse["barn_id"], "horse_id": horse["id"], **scope}, {"_id": 0}
                                       ).sort([("proposed_at", 1), ("id", 1)]).to_list(200)
     names = await _trainer_names(db, rows)
     return {"horse_id": horse["id"], "items": [enrollment_view(r, staff=staff, trainer_names=names) for r in rows],
@@ -290,7 +400,7 @@ async def propose_enrollment(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
             raise te._changed("request_id_reused", "This request id was already used for a different enrollment.")
         return await _respond(db, user, prior["id"])
     if program["status"] != "active":
-        raise te._changed("program_archived", "This program is archived. Choose an active program.")
+        raise te._changed("program_not_active", "This program is a draft or archived. Choose a published program.")
     if not await _trainer_current(db, user, program["trainer_user_id"]):
         raise te._changed("trainer_not_current", "This program's trainer is no longer a current trainer here.")
     horse = await _horse(db, user, body.get("horse_id"))

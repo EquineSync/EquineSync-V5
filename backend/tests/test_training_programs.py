@@ -10,7 +10,7 @@ from core.auth import create_token
 
 BARN = "barn_tp"
 OTHER_BARN = "barn_tp_other"
-ROLES = {"trainer_tp": "trainer", "trainer_2": "trainer", "manager_tp": "barn_manager", "owner_tp": "horse_owner",
+ROLES = {"trainer_tp": "trainer", "trainer_2": "trainer", "manager_tp": "barn_manager", "owner_tp": "horse_owner", "groom_tp": "groom", "groom_2": "groom",
          "owner_minor": "horse_owner", "owner_other": "horse_owner", "other_bm": "barn_manager"}
 TERMS = {"name": "Five-day flat program", "discipline": "Dressage", "commitment": {"sessions_per_week": 5, "days": ["tue", "mon"]},
          "update_cadence": "weekly", "exception_policy": "A session the trainer cancels is made up within the week."}
@@ -132,7 +132,7 @@ def test_a_program_is_chosen_never_duplicated_and_proposals_use_current_terms(cl
     assert ok(propose(client, prog))["state"] == "proposed"  # exact replay
     assert code(propose(client, {**prog, "terms_version": 7}, rid="tp-enr-old")) == "terms_changed"
     ok(client.post(f"/api/training-programs/{prog['id']}/archive", headers=h(), json={"request_id": "tp-arch", "version": 1}))
-    assert code(propose(client, prog, rid="tp-enr-arch", horse="h2")) == "program_archived"
+    assert code(propose(client, prog, rid="tp-enr-arch", horse="h2")) == "program_not_active"
 
 
 def test_ending_keeps_history_and_frees_the_horse_to_enroll_again(client, db):
@@ -312,3 +312,180 @@ def test_a_trainer_lists_only_their_own_programs(client, db):
     ok(program(client, rid="tp-mgr", user="manager_tp", trainer_user_id="trainer_2"))
     assert [p["trainer_user_id"] for p in ok(client.get("/api/training-programs", headers=h()))["items"]] == ["trainer_tp"]
     assert len(ok(client.get("/api/training-programs", headers=h("manager_tp")))["items"]) == 2
+
+
+
+def _delegate(db, frm="trainer_tp", to="groom_tp", capabilities=("training:write",)):
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    db.delegations.insert_one({"id": f"dl_{frm}_{to}", "barn_id": BARN, "from_user_id": frm, "to_user_id": to, "status": "active",
+                               "capabilities": list(capabilities), "starts_at": (now - timedelta(days=1)).isoformat(),
+                               "ends_at": (now + timedelta(days=6)).isoformat(), "reason": "Away at a show"})
+
+
+def test_founder_row_19_a_delegate_reads_and_drafts_but_never_commits(client, db):
+    """Founder, 27 Oct: a delegate views the trainer's programs and enrollments and prepares drafts;
+    publishing terms, proposing an enrollment and ending one stay with the trainer."""
+    live = ok(program(client))
+    theirs = ok(program(client, rid="tp-mgr", user="manager_tp", trainer_user_id="trainer_2"))
+    enr = ok(propose(client, live))
+    ok(propose(client, theirs, rid="tp-enr-theirs", user="manager_tp"))  # another trainer's program on the same horse
+    _delegate(db)
+    listed = ok(client.get("/api/training-programs", headers=h("groom_tp")))["items"]
+    assert [p["id"] for p in listed] == [live["id"]]  # only the delegating trainer's programs
+    assert [e["id"] for e in ok(client.get("/api/horses/h1/training-enrollments", headers=h("groom_tp")))["items"]] == [enr["id"]]
+    draft = ok(program(client, rid="tp-draft", user="groom_tp", name="Delegate's draft"))
+    assert draft["status"] == "draft" and draft["trainer_user_id"] == "trainer_tp"
+    assert code(propose(client, draft, rid="tp-enr-draft", horse="h2")) == "program_not_active"
+    pending = ok(client.put(f"/api/training-programs/{live['id']}/terms", headers=h("groom_tp"), json={
+        "request_id": "tp-dterms", "version": live["version"], **{**TERMS, "update_cadence": "none"}}))
+    assert pending["terms_version"] == 1 and pending["terms"]["update_cadence"] == "weekly"
+    assert pending["draft_terms"]["update_cadence"] == "none" and pending["draft_by_user_id"] == "groom_tp"
+    refused = [
+        client.post(f"/api/training-programs/{draft['id']}/publish", headers=h("groom_tp"), json={"request_id": "tp-pub-g", "version": 1}),
+        client.post(f"/api/training-programs/{live['id']}/draft-terms/decision", headers=h("groom_tp"),
+                    json={"request_id": "tp-dd-g", "version": pending["version"], "decision": "apply"}),
+        propose(client, live, rid="tp-enr-g", user="groom_tp", horse="h2"),
+        client.post(f"/api/training-enrollments/{enr['id']}/end", headers=h("groom_tp"),
+                    json={"request_id": "tp-end-g", "version": enr["version"], "effective_to": "2026-12-01", "reason": "x"}),
+        client.post(f"/api/training-programs/{live['id']}/archive", headers=h("groom_tp"), json={"request_id": "tp-arc-g", "version": pending["version"]}),
+        client.put(f"/api/training-programs/{theirs['id']}/terms", headers=h("groom_tp"), json={"request_id": "tp-other-g", "version": 1, **TERMS}),
+    ]
+    assert [r.status_code for r in refused] == [403, 403, 403, 403, 403, 403]
+
+
+def test_the_trainer_publishes_a_draft_and_applies_or_discards_draft_terms(client, db):
+    live = ok(program(client))
+    _delegate(db)
+    draft = ok(program(client, rid="tp-draft", user="groom_tp", name="Delegate's draft"))
+    published = ok(client.post(f"/api/training-programs/{draft['id']}/publish", headers=h(), json={"request_id": "tp-pub", "version": 1}))
+    assert published["status"] == "active"
+    pending = ok(client.put(f"/api/training-programs/{live['id']}/terms", headers=h("groom_tp"), json={
+        "request_id": "tp-dterms", "version": live["version"], **{**TERMS, "update_cadence": "none"}}))
+    applied = ok(client.post(f"/api/training-programs/{live['id']}/draft-terms/decision", headers=h(),
+                             json={"request_id": "tp-dd-pad", "version": pending["version"], "decision": "apply"}))
+    assert applied["terms_version"] == 2 and applied["terms"]["update_cadence"] == "none" and applied["draft_terms"] is None
+    again = ok(client.put(f"/api/training-programs/{live['id']}/terms", headers=h("groom_tp"), json={
+        "request_id": "tp-dterms-2", "version": applied["version"], **{**TERMS, "update_cadence": "weekly"}}))
+    discarded = ok(client.post(f"/api/training-programs/{live['id']}/draft-terms/decision", headers=h(),
+                               json={"request_id": "tp-dd-2", "version": again["version"], "decision": "discard"}))
+    assert discarded["draft_terms"] is None and discarded["terms_version"] == 2
+
+
+def test_a_delegation_from_a_departed_trainer_or_for_another_capability_grants_nothing(client, db):
+    ok(program(client))
+    _delegate(db, capabilities=("health:write",))
+    assert client.get("/api/training-programs", headers=h("groom_tp")).status_code == 403
+    db.delegations.delete_many({})
+    _delegate(db)
+    db.users.update_one({"id": "trainer_tp"}, {"$set": {"account_status": "disabled"}})
+    assert client.get("/api/training-programs", headers=h("groom_tp")).status_code == 403
+
+
+
+def test_delegated_trainers_need_the_capability_and_a_current_trainer(client, db):
+    """Defence in depth behind the session merge: checked directly, since auth already filters both cases."""
+    import asyncio
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import training_programs as tp
+    import os
+    _delegate(db)
+
+    async def run(user):
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await tp._delegated_trainers(motor[db.name], user)
+        finally:
+            motor.close()
+    groom = {"id": "groom_tp", "role": "groom", "barn_id": BARN}
+    assert asyncio.run(run({**groom, "delegated_capabilities": ["training:write"]})) == {"trainer_tp"}
+    assert asyncio.run(run({**groom, "delegated_capabilities": ["health:write"]})) == set()
+    db.users.update_one({"id": "trainer_tp"}, {"$set": {"account_status": "disabled"}})
+    assert asyncio.run(run({**groom, "delegated_capabilities": ["training:write"]})) == set()
+
+
+
+def _dd(client, prog, rid, decision, user="trainer_tp"):
+    return client.post(f"/api/training-programs/{prog['id']}/draft-terms/decision", headers=h(user),
+                       json={"request_id": rid, "version": prog["version"], "decision": decision})
+
+
+def test_a_draft_written_before_the_trainers_own_edit_is_never_applied(client, db):
+    live = ok(program(client))
+    _delegate(db)
+    pending = ok(client.put(f"/api/training-programs/{live['id']}/terms", headers=h("groom_tp"), json={
+        "request_id": "tp-dterms-s", "version": live["version"], **{**TERMS, "update_cadence": "none"}}))
+    mine = ok(client.put(f"/api/training-programs/{live['id']}/terms", headers=h(), json={
+        "request_id": "tp-own-edit", "version": pending["version"], **{**TERMS, "name": "Renamed by the trainer"}}))
+    assert code(_dd(client, mine, "tp-dd-stale", "apply")) == "draft_stale"
+    assert ok(_dd(client, mine, "tp-dd-disc", "discard", user="groom_tp"))["draft_terms"] is None  # the delegate may drop their own draft
+
+
+def test_stale_publish_and_apply_after_archive_are_refused(client, db):
+    live = ok(program(client))
+    _delegate(db)
+    draft = ok(program(client, rid="tp-draft-2", user="groom_tp", name="Draft"))
+    edited = ok(client.put(f"/api/training-programs/{draft['id']}/terms", headers=h("groom_tp"), json={
+        "request_id": "tp-draft-edit", "version": draft["version"], **{**TERMS, "name": "Draft v2"}}))
+    assert edited["terms_version"] == 1 and edited["earlier_terms"] == []  # no history for unpublished terms
+    stale = client.post(f"/api/training-programs/{draft['id']}/publish", headers=h(), json={"request_id": "tp-pub-stale", "version": 1})
+    assert stale.status_code == 409
+    pending = ok(client.put(f"/api/training-programs/{live['id']}/terms", headers=h("groom_tp"), json={
+        "request_id": "tp-dterms-a", "version": live["version"], **{**TERMS, "update_cadence": "none"}}))
+    archived = ok(client.post(f"/api/training-programs/{live['id']}/archive", headers=h(), json={"request_id": "tp-arc-x", "version": pending["version"]}))
+    assert archived["draft_terms"] is None
+    assert _dd(client, archived, "tp-dd-arc", "apply").status_code == 409
+
+
+def test_with_two_delegators_the_draft_must_name_one_of_them(client, db):
+    _delegate(db)
+    _delegate(db, frm="trainer_2")
+    assert program(client, rid="tp-draft-none", user="groom_tp").status_code == 422
+    assert program(client, rid="tp-draft-mgr", user="groom_tp", trainer_user_id="manager_tp").status_code == 422
+    assert ok(program(client, rid="tp-draft-t2", user="groom_tp", trainer_user_id="trainer_2"))["trainer_user_id"] == "trainer_2"
+
+
+@pytest.mark.parametrize("change", [{"status": "revoked"}, {"ends_at": "2026-01-01T00:00:00+00:00"}, {"starts_at": "2099-01-01T00:00:00+00:00"}])
+def test_an_inactive_delegation_grants_nothing(client, db, change):
+    ok(program(client))
+    _delegate(db)
+    db.delegations.update_one({}, {"$set": change})
+    assert client.get("/api/training-programs", headers=h("groom_tp")).status_code == 403
+
+
+def test_an_owner_who_is_also_a_delegate_still_sees_every_enrollment_on_their_horse(client, db):
+    live = ok(program(client))
+    theirs = ok(program(client, rid="tp-mgr", user="manager_tp", trainer_user_id="trainer_2"))
+    ok(propose(client, live))
+    ok(propose(client, theirs, rid="tp-enr-theirs", user="manager_tp"))
+    _delegate(db, to="owner_tp")
+    assert len(ok(client.get("/api/horses/h1/training-enrollments", headers=h("owner_tp")))["items"]) == 2
+
+
+def test_a_managers_delegate_keeps_reading_enrollments(client, db):
+    live = ok(program(client))
+    ok(propose(client, live))
+    _delegate(db, frm="manager_tp")
+    assert len(ok(client.get("/api/horses/h1/training-enrollments", headers=h("groom_tp")))["items"]) == 1
+
+
+def test_delegates_are_refused_on_program_work(client, db):
+    live = ok(program(client))
+    enr = ok(propose(client, live))
+    ok(decide(client, enr))
+    _delegate(db)
+    assert client.post(f"/api/training-enrollments/{enr['id']}/work", headers=h("groom_tp"),
+                       json={"request_id": "tp-work-g", "date": "2026-11-02"}).status_code == 403
+    assert client.get("/api/training-work/queue?date=2026-11-02", headers=h("groom_tp")).status_code == 403
+
+
+
+def test_a_delegate_discards_only_their_own_draft_and_an_archived_program_takes_no_decision(client, db):
+    live = ok(program(client))
+    _delegate(db)
+    _delegate(db, to="groom_2")
+    pending = ok(client.put(f"/api/training-programs/{live['id']}/terms", headers=h("groom_tp"), json={
+        "request_id": "tp-dterms-o", "version": live["version"], **{**TERMS, "update_cadence": "none"}}))
+    assert _dd(client, pending, "tp-dd-other", "discard", user="groom_2").status_code == 403
+    db.training_programs.update_one({"id": live["id"]}, {"$set": {"status": "archived"}})  # archived with a draft left on it
+    assert code(_dd(client, pending, "tp-dd-arch", "apply")) == "program_archived"

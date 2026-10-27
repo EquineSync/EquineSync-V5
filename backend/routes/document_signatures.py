@@ -19,7 +19,10 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from core import agreement_text_receipts
 from core import audit
+from core import comms_features
+from core import signature_webhook_gate as webhook_gate
 from core.db import db as default_db
 from core.document_signing import (
     create_docusign_sandbox_envelope,
@@ -129,6 +132,10 @@ def _owner_document_projection(doc: Dict[str, Any]) -> Dict[str, Any]:
         "workflow_kind": projected.get("workflow_kind"),
         "provider": projected.get("provider"),
         "status": projected.get("local_status") or projected.get("status") or "draft",
+        # FF-30-R010/R007: an unrecognised provider status or an automatic
+        # email reply is shown beside the status, which it does not change.
+        "provider_attention": projected.get("provider_attention") is True,
+        "delivery_state": projected.get("delivery_state"),
         "launch_behavior": projected.get("launch_behavior"),
         "required_signer_count": projected.get("required_signer_count") or 0,
         "signed_count": projected.get("signed_count") or 0,
@@ -564,6 +571,11 @@ def build_router(*, get_current_user, db=None) -> APIRouter:
         recipient_roles = [role for role in doc.get("signer_roles") or [] if role]
         if not recipient_roles:
             raise HTTPException(status_code=422, detail="At least one signer role is required")
+        # FF-30-R012: the stored text version this envelope is created against.
+        envelope_text = await agreement_text_receipts.envelope_reference(
+            database, barn_id=resolve_barn_id(user), template_id=template["id"],
+            provider_template_id=provider_template_id, now=_now_iso(),
+        ) if agreement_text_receipts.enabled() else None
 
         try:
             result = create_docusign_sandbox_envelope(
@@ -587,11 +599,18 @@ def build_router(*, get_current_user, db=None) -> APIRouter:
             "updated_at": now,
             "guardian_guard_state_token": gate.get("state_token") if gate else doc.get("guardian_guard_state_token"),
         }
+        if envelope_text:
+            update[agreement_text_receipts.ENVELOPE_FIELD] = envelope_text
         await database[DOCUMENT_REQUESTS_COLLECTION].update_one(
             barn_filter(user, {"id": doc["id"]}),
             {"$set": update},
         )
         doc.update(update)
+        receipt = await agreement_text_receipts.record_receipt(
+            database, DOCUMENT_REQUESTS_COLLECTION, doc, local_status=local_status, now=now,
+        )
+        if receipt:
+            doc.setdefault(agreement_text_receipts.RECEIPTS_FIELD, {})[agreement_text_receipts.EVENTS[local_status]] = receipt
         await audit.record(
             action="document_request.sandbox_envelope_created",
             user=user,
@@ -604,6 +623,66 @@ def build_router(*, get_current_user, db=None) -> APIRouter:
         projected = _projection(doc)
         projected["sandbox_envelope_created"] = True
         return projected
+
+    async def _gated_webhook_update(request: Request, doc: Dict[str, Any], match_filter: Dict[str, Any],
+                                    payload: Dict[str, Any], provider_status: str, local_status: str):
+        """FF-30-R010/R007 (COMMS_FEATURES=signature_webhook_gate): see core/signature_webhook_gate.py."""
+        changed_at = webhook_gate.status_changed_at(payload)
+        outcome = webhook_gate.decide(doc, local_status=local_status, changed_at=changed_at,
+                                      event=str(payload.get("event") or ""))
+        now = _now_iso()
+        update: Dict[str, Any] = {}
+        if outcome == webhook_gate.APPLY:
+            update = {"provider_status": provider_status, "status": local_status, "local_status": local_status,
+                      "provider_attention": False, "updated_at": now,
+                      # The applied event travels with the state change itself.
+                      "webhook_last_applied": {"status": local_status, "changed_at": changed_at, "at": now}}
+            if changed_at:  # with no status time the last recorded one stays the staleness bound
+                update.update({"provider_status_changed_at": changed_at,
+                               "provider_status_changed_basis": webhook_gate.CHANGED_AT_BASIS})
+            if local_status == "completed":
+                update["provider_completion_evidence"] = "callback_only"
+            if local_status in ("viewed", "completed") and doc.get("delivery_state") == "autoresponded":
+                update["delivery_state"] = "recipient_engaged"
+        elif outcome == webhook_gate.UNKNOWN_STATUS:
+            update = {"provider_status": provider_status, "provider_attention": True,
+                      "provider_attention_at": now, "updated_at": now}
+        elif outcome == webhook_gate.DELIVERY_AUTORESPONDED:
+            # When the reply happened is the event's generation time; the
+            # envelope's status time is its last status change, not this event.
+            update = {"delivery_state": "autoresponded",
+                      "delivery_autoresponded_at": webhook_gate.event_time(payload) or now,
+                      "updated_at": now}
+        if update:
+            # Compare-and-set on the status and delivery state this decision was made from.
+            result = await database[DOCUMENT_REQUESTS_COLLECTION].update_one(
+                {"id": doc["id"], **match_filter, "local_status": doc.get("local_status"),
+                 "delivery_state": doc.get("delivery_state")}, {"$set": update})
+            if getattr(result, "matched_count", 0) != 1:
+                raise HTTPException(status_code=409, detail="Document request changed; retry the event")
+            doc.update(update)
+        if outcome in (webhook_gate.APPLY, webhook_gate.DUPLICATE):
+            # Write-once: a retry after a lost receipt write records it then.
+            await agreement_text_receipts.record_receipt(
+                database, DOCUMENT_REQUESTS_COLLECTION, doc, local_status=local_status, now=now,
+            )
+        action = {webhook_gate.APPLY: "document_request.provider_status_updated",
+                  webhook_gate.UNKNOWN_STATUS: "document_request.provider_event_recorded",
+                  webhook_gate.DELIVERY_AUTORESPONDED: "document_request.provider_event_recorded"}.get(
+                      outcome, "document_request.provider_status_ignored")
+        await audit.record(
+            action=action,
+            actor_email="docusign-connect@system",
+            actor_role="provider_webhook",
+            barn_id=doc.get("barn_id"),
+            request=request,
+            resource_type="document_request",
+            resource_id=doc["id"],
+            metadata={**audit_safe_document_metadata(doc), "webhook_outcome": outcome,
+                      "incoming_local_status": local_status},
+            _db=database,
+        )
+        return {"accepted": True, "matched": True, "status": webhook_gate.current_status(doc), "outcome": outcome}
 
     @router.post("/document-signatures/docusign/webhook")
     async def docusign_connect_webhook(request: Request):
@@ -637,11 +716,19 @@ def build_router(*, get_current_user, db=None) -> APIRouter:
             match_filter,
             {"_id": 0},
         )
+        gated = comms_features.enabled(comms_features.SIGNATURE_WEBHOOK_GATE)
         if not doc:
+            if gated:
+                await webhook_gate.quarantine(
+                    database, envelope_id=envelope_id, provider_status=docusign_webhook_status(payload),
+                    changed_at=webhook_gate.status_changed_at(payload), now=_now_iso())
+                return {"accepted": True, "matched": False, "quarantined": True}
             return {"accepted": True, "matched": False}
 
         provider_status = docusign_webhook_status(payload)
         local_status = provider_status_to_local_status(provider_status)
+        if gated:
+            return await _gated_webhook_update(request, doc, match_filter, payload, provider_status, local_status)
         now = _now_iso()
         update = {
             "provider_status": provider_status,
@@ -655,6 +742,10 @@ def build_router(*, get_current_user, db=None) -> APIRouter:
             {"$set": update},
         )
         doc.update(update)
+        # FF-30-R012: a receipt of the envelope's text version for sent, viewed or signed.
+        await agreement_text_receipts.record_receipt(
+            database, DOCUMENT_REQUESTS_COLLECTION, doc, local_status=local_status, now=now,
+        )
         await audit.record(
             action="document_request.provider_status_updated",
             actor_email="docusign-connect@system",
