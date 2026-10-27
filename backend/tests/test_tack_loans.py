@@ -56,7 +56,7 @@ def give_back(client, loan_id, user="mgr_l", rid="ret-0001", **body):
 
 
 def test_switch_off_hides_loans(client, db):
-    off = {"enabled": False, "return_conditions": [], "unavailable": {}}
+    off = {"enabled": False, "return_conditions": [], "can_run_overdue": False, "unavailable": {}}
     assert client.get(f"{ROOT}/capabilities", headers=h("mgr_l")).json() == off
     assert lend(client).status_code == 404
     assert profile(client, "eq_bridle", loanable=True).status_code == 404
@@ -216,3 +216,67 @@ def test_an_archive_that_races_a_checkout_is_undone_exactly(client, db, on, monk
     monkeypatch.setattr(tl, "check_archive", missed)
     assert client.delete("/api/feature-modules/equipment/records/eq_bridle", headers=h("mgr_l")).status_code == 409
     assert db.equipment_items.find_one({"id": "eq_bridle"}, {"_id": 0}) == before
+
+
+# ---- FF-25-R008, founder 27 Oct (B16): notices and corrections ----
+
+def notices(db, user):
+    return sorted(n["event_type"] for n in db.notifications.find({"user_id": user, "category": "tack_loan"}))
+
+
+def test_the_owner_side_and_borrower_are_told_at_checkout_return_and_once_when_overdue(client, db, on):
+    profile(client, "eq_saddle", ownership="client", owner_user_id="owner_l")
+    profile(client, "eq_saddle", user="owner_l", version=1, loanable=True, custodian_user_ids=["groom_l"])
+    loan = lend(client, user="groom_l", item="eq_saddle", expected_return_at=iso(seconds=2)).json()
+    assert notices(db, "owner_l") == ["tack_loan.checked_out"] and notices(db, "rider_l") == ["tack_loan.checked_out"]
+    assert notices(db, "groom_l") == []  # never the person who acted
+    db.tack_loans.update_one({"id": loan["id"]}, {"$set": {"expected_return_at": iso(hours=-1)}})
+    assert client.post(f"{ROOT}/overdue/run", headers=h("groom_l")).status_code == 403
+    assert client.post(f"{ROOT}/overdue/run", headers=h("mgr_l")).json()["stats"]["overdue_noticed"] == 1
+    assert client.post(f"{ROOT}/overdue/run", headers=h("mgr_l")).json()["stats"]["overdue_noticed"] == 0  # once
+    assert "tack_loan.overdue" in notices(db, "rider_l") and "tack_loan.overdue" in notices(db, "groom_l")
+    give_back(client, loan["id"], user="owner_l")
+    assert notices(db, "rider_l").count("tack_loan.returned") == 1 and "tack_loan.returned" not in notices(db, "owner_l")
+    events = [n["event"] for n in client.get(ROOT, headers=h("owner_l")).json()[0]["notices"]]
+    assert events == ["checked_out", "overdue", "returned"]
+
+
+def test_email_goes_only_where_settings_ask_and_through_the_chokepoint(client, db, on, monkeypatch):
+    import mailer
+    sent = []
+
+    async def fake_send(**kw):
+        sent.append(kw["to"])
+        return {"status": "sent"}
+    monkeypatch.setattr(mailer, "send", fake_send)
+    db.notification_preferences.insert_one({"user_id": "rider_l", "email_enabled": True,
+                                            "email_rules": {"tack_loan.checked_out": "*"}})
+    profile(client, "eq_bridle", loanable=True)
+    lend(client)
+    assert sent == ["rider_l@example.test"]  # the rider asked; nobody else did
+
+
+def test_a_return_is_corrected_by_a_new_entry_and_the_original_stays(client, db, on):
+    profile(client, "eq_bridle", loanable=True, custodian_user_ids=["groom_l"])
+    loan = lend(client).json()
+    done = give_back(client, loan["id"], user="groom_l", condition="as_lent").json()
+    fix = lambda user, rid, **b: client.post(f"{ROOT}/{loan['id']}/corrections", headers=h(user),
+                                             json={"request_id": rid, "version": b.pop("version", done["version"]), **b})
+    assert fix("rider_l", "fix-0001", condition="damaged", reason="Torn").status_code == 404   # the borrower cannot
+    assert fix("groom_l", "fix-0001", condition="damaged").status_code == 422                  # say why
+    corrected = fix("groom_l", "fix-0001", condition="damaged", reason="Cheek piece was torn")
+    assert corrected.status_code == 200, corrected.text
+    body = corrected.json()
+    assert body["return"]["condition"] == "damaged" and body["review_needed"] is True
+    assert body["corrections"][0]["before"]["condition"] == "as_lent" and body["corrections"][0]["reason"] == "Cheek piece was torn"
+    assert fix("groom_l", "fix-0001", condition="damaged", reason="x", version=body["version"]).json()["corrections"] == body["corrections"]
+    # The recorder's 24 hours: after them only the owner side or a custodian corrects.
+    db.tack_loans.update_one({"id": loan["id"]}, {"$set": {"return.recorded_at": iso(hours=-25),
+                                                          "return.recorded_by": {"id": "trainer_l", "name": "t"}}})
+    db.tack_loan_items.update_one({"item_id": "eq_bridle"}, {"$set": {"custodians": []}})
+    late = client.post(f"{ROOT}/{loan['id']}/corrections", headers=h("trainer_l"),
+                       json={"request_id": "fix-0002", "version": body["version"], "condition": "as_lent", "reason": "Fine"})
+    assert late.status_code == 403 and "24 hours" in late.json()["detail"]  # the recorder, too late
+    owner = client.post(f"{ROOT}/{loan['id']}/corrections", headers=h("mgr_l"),
+                        json={"request_id": "fix-0003", "version": body["version"], "condition": "as_lent", "reason": "Checked: fine"})
+    assert owner.status_code == 200 and owner.json()["review_needed"] is False and len(owner.json()["corrections"]) == 2

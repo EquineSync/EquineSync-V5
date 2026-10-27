@@ -27,6 +27,8 @@ export default function TackLoansCard({ className = "mb-6" }) {
   const [form, setForm] = useState({ holder_user_id: "", use_location: "", context: "", expected_return_at: "" });
   const [returning, setReturning] = useState(null);
   const [ret, setRet] = useState({ returned_at: "", condition: "as_lent", notes: "" });
+  const [correcting, setCorrecting] = useState(null);
+  const [fix, setFix] = useState({ condition: "", notes: "", reason: "" });
   const attempt = useRef({ key: "", id: "" });
   const live = useRef(true);
   useEffect(() => () => { live.current = false; }, []);
@@ -96,6 +98,27 @@ export default function TackLoansCard({ className = "mb-6" }) {
     }
   };
 
+  const correct = async (event) => {
+    event.preventDefault();
+    const body = { reason: fix.reason, ...(fix.condition ? { condition: fix.condition } : {}), ...(fix.notes ? { notes: fix.notes } : {}) };
+    const key = JSON.stringify([correcting.id, correcting.version, body]);
+    if (attempt.current.key !== key) attempt.current = { key, id: newId("tlc") };
+    try {
+      await api.post(`/tack-loans/${correcting.id}/corrections`, { request_id: attempt.current.id, version: correcting.version, ...body });
+      attempt.current = { key: "", id: "" };
+      setCorrecting(null); setFix({ condition: "", notes: "", reason: "" });
+    } catch (err) {
+      if (err?.response?.status >= 400 && err?.response?.status < 500) attempt.current = { key: "", id: "" };
+      toast.error(refusal(err, "The correction could not be recorded."));
+      if (err?.response?.status === 409) setCorrecting(null);
+    }
+    load();
+  };
+  const runOverdue = async () => {
+    try { const { data } = await api.post("/tack-loans/overdue/run"); toast.success(`${data.stats.overdue_noticed} overdue notice(s) sent.`); }
+    catch (err) { toast.error(refusal(err, "Overdue notices could not be sent.")); }
+    load();
+  };
   const markReady = async (loan) => {
     if (busy || !window.confirm(`Record ${loan.item_name} as checked and ready to lend again?`)) return;
     setBusy(true);
@@ -199,6 +222,9 @@ export default function TackLoansCard({ className = "mb-6" }) {
                 {loan.may_record_return && (
                   <button type="button" className="btn-secondary text-[12px]" onClick={() => setReturning(loan)}>Record return</button>
                 )}
+                {loan.may_correct && (
+                  <button type="button" className="btn-secondary text-[12px]" onClick={() => { setCorrecting(loan); setFix({ condition: "", notes: "", reason: "" }); }}>Correct return</button>
+                )}
                 {loan.may_review && (
                   <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={() => markReady(loan)}>Ready to lend</button>
                 )}
@@ -210,6 +236,11 @@ export default function TackLoansCard({ className = "mb-6" }) {
                 )}
               </div>
               {loan.return?.notes && <div className="text-equine-inkMuted">{loan.return.notes}</div>}
+              {(loan.corrections || []).map((c, i) => (
+                <div key={i} className="text-[12px] text-equine-inkMuted" data-testid={`tack-loan-correction-${loan.id}-${i}`}>
+                  Corrected by {c.by?.name} ({c.reason}): was {CONDITION[c.before?.condition] || c.before?.condition}, now {CONDITION[c.after?.condition] || c.after?.condition}.
+                </div>
+              ))}
             </div>
           ))}
         </div>
@@ -231,6 +262,28 @@ export default function TackLoansCard({ className = "mb-6" }) {
           <button type="submit" className="btn-primary">Record return</button>
           <button type="button" className="btn-secondary" onClick={() => setReturning(null)}>Cancel</button>
         </form>
+      )}
+      {correcting && (
+        <form onSubmit={correct} className="flex flex-wrap items-end gap-2 mt-3" data-testid="tack-loan-correct">
+          <div className="w-full text-[13px] text-equine-ink">Correct the return of {correcting.item_name} (the original stays in its history)</div>
+          <label className="text-[12px] text-equine-inkMuted">Condition
+            <select className="input block" value={fix.condition} onChange={(e) => setFix({ ...fix, condition: e.target.value })}>
+              <option value="">Unchanged</option>
+              {(caps.return_conditions || Object.keys(CONDITION)).map((c) => <option key={c} value={c}>{CONDITION[c] || c}</option>)}
+            </select>
+          </label>
+          <label className="text-[12px] text-equine-inkMuted">Notes
+            <input className="input block" maxLength={1000} value={fix.notes} onChange={(e) => setFix({ ...fix, notes: e.target.value })} />
+          </label>
+          <label className="text-[12px] text-equine-inkMuted">Why
+            <input className="input block" required maxLength={500} value={fix.reason} onChange={(e) => setFix({ ...fix, reason: e.target.value })} />
+          </label>
+          <button type="submit" className="btn-primary">Record correction</button>
+          <button type="button" className="btn-secondary" onClick={() => setCorrecting(null)}>Cancel</button>
+        </form>
+      )}
+      {caps.can_run_overdue && (loans || []).some((l) => l.state === "out" && l.expected_return_at) && (
+        <button type="button" className="btn-secondary text-[12px] mt-3" onClick={runOverdue}>Send overdue notices now</button>
       )}
       <div className="text-[12px] text-equine-inkMuted mt-3">
         A return does not change the item's condition or clear a repair hold. An item back in any condition but "as lent" is not lent again until it is checked. {Object.values(caps.unavailable || {}).join(" ")}

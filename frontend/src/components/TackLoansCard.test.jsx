@@ -66,3 +66,19 @@ test("does not offer Lend for an item waiting for review", async () => {
   expect(await screen.findByTestId("tack-loan-item-eq1")).toHaveTextContent("Lendable, but waiting for a review");
   expect(screen.queryByText("Lend")).toBeNull();
 });
+
+test("corrects a recorded return with a reason and shows the original", async () => {
+  const back = { id: "l3", item_id: "eq1", item_name: "Spare bridle", holder: { name: "Rae" }, lender: { name: "Mo" }, version: 2,
+    checked_out_at: "2026-10-27T10:00:00+00:00", state: "returned", may_correct: true, review_needed: false,
+    return: { returned_at: "2026-10-27T11:00:00+00:00", condition: "damaged" },
+    corrections: [{ by: { name: "Mo" }, reason: "Misread", before: { condition: "as_lent" }, after: { condition: "damaged" } }] };
+  api.get.mockImplementation(reply({ items: [], loans: [back] }));
+  api.post.mockResolvedValue({ data: {} });
+  ui();
+  expect(await screen.findByTestId("tack-loan-correction-l3-0")).toHaveTextContent("was As lent, now Damaged");
+  fireEvent.click(screen.getByText("Correct return"));
+  fireEvent.change(screen.getByLabelText("Why"), { target: { value: "Checked again" } });
+  fireEvent.click(screen.getByText("Record correction"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/tack-loans/l3/corrections",
+    expect.objectContaining({ version: 2, reason: "Checked again" })));
+});

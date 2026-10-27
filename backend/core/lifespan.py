@@ -836,6 +836,26 @@ def register_lifecycle(app, *, send_nudges):
 
             asyncio.create_task(_community_help_escalation_loop())
 
+        # Tack loan overdue notices (core/tack_loans.py, FF-25-R008): once per loan past its
+        # expected return, to the item's owner side and the borrower. Default off; a no-op
+        # unless FACILITY_FEATURES names tack_loans. Management can run it on demand.
+        if os.environ.get("ENABLE_TACK_LOAN_OVERDUE_NOTICES", "false").lower() in ("1", "true", "yes"):
+            from core.tack_loans import run_overdue_tick
+
+            async def _tack_loan_overdue_loop():
+                await asyncio.sleep(300)
+                while True:
+                    try:
+                        result = await run_overdue_tick(db)
+                        if result["stats"].get("overdue_noticed"):
+                            logger.info("Tack loan overdue tick: %s", result["stats"])
+                    except Exception:
+                        logger.exception("Tack loan overdue loop iteration failed")
+                        runtime_state.mark_job_failure("tack_loan_overdue")
+                    await asyncio.sleep(3600)
+
+            asyncio.create_task(_tack_loan_overdue_loop())
+
         # Retention and deletion job (core/retention.py, FD-2026-09-09-20).
         # One bounded pass a day over the three retention windows in
         # docs/SERVICE_PROVIDER_REGISTER.md §2, the same run_retention_job

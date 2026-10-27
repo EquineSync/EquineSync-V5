@@ -94,6 +94,10 @@ JOBS: Tuple[JobSpec, ...] = (
             "Adulthood transition cases: notices at 30/15/3 days and completion at the age of majority; "
             "no-op unless IDENTITY_FEATURES names adulthood_transition.",
             "Identity owner", (DATA_WRITE,), "hourly after a 5 min warm-up"),
+    JobSpec("tack_loan_overdue", "_tack_loan_overdue_loop", "ENABLE_TACK_LOAN_OVERDUE_NOTICES", False,
+            "Overdue tack loan notices, once per loan (in-app; email per notification settings); "
+            "no-op unless FACILITY_FEATURES names tack_loans.", "Facilities owner", (OUTBOUND_MESSAGE, DATA_WRITE),
+            "hourly after a 5 min warm-up"),
     JobSpec("retention_job", "_retention_loop", "DISABLE_RETENTION_JOB", True,
             "Data retention pass; removes records only when RETENTION_JOB_APPLY is true.",
             "Operational backup/restore custodian", (DATA_WRITE,), "every RETENTION_JOB_INTERVAL_SECONDS (default 86400)"),

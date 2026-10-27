@@ -25,6 +25,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def capabilities(user=Depends(get_current_user)):
         on = tl.enabled()
         return {"enabled": on, "return_conditions": list(tl.RETURN_CONDITIONS) if on else [],
+                "can_run_overdue": on and tl._role(user) in tl.MANAGERS,
                 "unavailable": dict(tl.UNAVAILABLE) if on else {}}
 
     @router.get(f"{root}/items")
@@ -84,5 +85,28 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await audit.record(action="tack_loan.reviewed", user=user, request=request, resource_type="tack_loan",
                            resource_id=row["id"], outcome="success", status_code=200, metadata={"outcome": "ready"}, _db=db)
         return row
+
+    @router.post(f"{root}/{{loan_id}}/corrections")
+    async def correct_return(loan_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _require_on()
+        row = await tl.correct_return(db, user, loan_id, body)
+        if not row.pop("replayed"):
+            await audit.record(action="tack_loan.return_corrected", user=user, request=request, resource_type="tack_loan",
+                               resource_id=row["id"], outcome="success", status_code=200,
+                               metadata={"corrections": len(row["corrections"])}, _db=db)
+        return row
+
+    @router.post(f"{root}/overdue/run")
+    async def run_overdue(request: Request, user=Depends(get_current_user)):
+        """Management: send this barn's overdue notices now (the background job does it when enabled)."""
+        _require_on()
+        if tl._role(user) not in tl.MANAGERS:
+            raise HTTPException(403, "Barn management only.")
+        from core.tenancy import resolve_barn_id
+        result = await tl.run_overdue_tick(db, barn_id=resolve_barn_id(user))
+        await audit.record(action="tack_loan.overdue_run", user=user, request=request, resource_type="tack_loan",
+                           resource_id=resolve_barn_id(user), outcome="success", status_code=200,
+                           metadata=result["stats"], _db=db)
+        return result
 
     return router
