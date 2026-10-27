@@ -310,6 +310,15 @@ async def member_horse_ids(db, barn_id: str, user: Dict[str, Any]) -> Set[str]:
 
 
 async def resolve_member_scope(db, barn_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
+    scope = await _program_scope(db, barn_id, user)
+    from core import community_help_programs as programs
+    if programs.enabled():
+        # FF-23-R001 (help_programs): only the programs that admitted the member count.
+        scope = await programs.apply_admission(db, barn_id, user, scope)
+    return scope
+
+
+async def _program_scope(db, barn_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
     """What a member may see.
 
     ``mode`` is one of:
