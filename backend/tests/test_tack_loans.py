@@ -323,3 +323,26 @@ def test_email_text_is_escaped(client, db, on, monkeypatch):
     loan = lend(client, user="groom_l").json()
     give_back(client, loan["id"], user="groom_l")
     assert sent and "<a href" not in sent[0]["html"] and "&lt;a href" in sent[0]["html"]
+
+
+def test_a_retry_never_tells_the_person_who_acted_and_a_refused_email_is_retried(client, db, on, monkeypatch):
+    import mailer
+    from core import tack_loans as tl
+    outcomes = ["error", "sent"]
+    sent = []
+
+    async def flaky_send(**kw):
+        status = outcomes.pop(0) if outcomes else "sent"
+        if status == "sent":
+            sent.append(kw["to"])
+        return {"status": status}
+    monkeypatch.setattr(mailer, "send", flaky_send)
+    db.notification_preferences.insert_one({"user_id": "rider_l", "email_enabled": True, "email_rules": {"tack_loan.checked_out": "*"}})
+    profile(client, "eq_bridle", loanable=True)  # no custodian: the owner side is the lender
+    loan = lend(client).json()  # mgr_l lends to rider_l
+    stored = db.tack_loans.find_one({"id": loan["id"]})["notices"][0]
+    assert stored["outcome"] == "failed" and stored["actor"]["id"] == "mgr_l" and sent == []
+    db.tack_loans.update_one({"id": loan["id"]}, {"$set": {"notices.0.at": iso(minutes=-10)}})
+    client.post(f"{ROOT}/overdue/run", headers=h("mgr_l"))
+    assert sent == ["rider_l@example.test"]  # the refused email went on the retry
+    assert notices(db, "mgr_l") == []  # the lender is still never told about their own loan
