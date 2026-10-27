@@ -36,7 +36,7 @@ def test_the_designated_payer_raises_it_and_the_owner_reads_it(client, isolated_
     db = seed(isolated_app_database)
     designate(client, db)
     refused = open_case(client, uid=OWNER)
-    assert refused.status_code == 403 and "Another adult pays" in refused.json()["detail"]
+    assert refused.status_code == 403 and "Someone else pays" in refused.json()["detail"]
     made = open_case(client, uid=OTHER_OWNER)
     assert made.status_code == 201, made.text
     cid = made.json()["id"]
@@ -64,3 +64,56 @@ def test_with_payer_designation_off_the_owner_raises_it_as_before(client, isolat
     assert open_case(client, uid=OTHER_OWNER).status_code == 404
     made = open_case(client, uid=OWNER)
     assert made.status_code == 201 and made.json().get("invoice_owner_id") is None
+
+
+# Review of 003de1a0, 27 Oct 2026: who acts is decided from who pays now.
+
+def test_after_a_lapse_the_owner_acts_on_the_case_and_the_ex_payer_reads_nothing(client, isolated_app_database,
+                                                                                 both):
+    db = seed(isolated_app_database)
+    designate(client, db)
+    cid = open_case(client, uid=OTHER_OWNER).json()["id"]
+    db.provider_payer_designations.update_many({}, {"$set": {"status": "revoked"}})
+    assert client.get(f"/api/disputes/{cid}", headers=h(OTHER_OWNER)).status_code == 404
+    assert cid not in [c["id"] for c in client.get("/api/disputes", headers=h(OTHER_OWNER)).json()["items"]]
+    assert step(client, OTHER_OWNER, cid, "withdraw").status_code == 404
+    assert step(client, OWNER, cid, "evidence", {"note": "I pay this now"}).status_code == 200
+    assert step(client, OWNER, cid, "withdraw").json()["status"] == "withdrawn"
+    assert open_case(client, uid=OWNER).status_code == 201        # the lines are free again
+
+
+def test_the_owner_reads_and_cannot_decide_remedies_or_close(client, isolated_app_database, both):
+    db = seed(isolated_app_database)
+    designate(client, db)
+    cid = open_case(client, uid=OTHER_OWNER, kind="service_complaint", lines=[]).json()["id"]
+    step(client, VET, cid, "acknowledge")
+    rid = client.post(f"/api/disputes/{cid}/remedies", headers=h(VET),
+                      json={"kind": "apology", "detail": "Sorry"}).json()["remedies"][0]["id"]
+    decide = f"/api/disputes/{cid}/remedies/{rid}/decision"
+    assert client.post(decide, headers=h(OWNER), json={"decision": "accept"}).status_code == 403
+    assert step(client, OWNER, cid, "close").status_code == 403
+    assert client.post(decide, headers=h(OTHER_OWNER), json={"decision": "accept"}).status_code == 200
+
+
+def test_any_of_a_barn_payers_staff_acts_and_a_colleagues_draft_stays_theirs(client, isolated_app_database, both,
+                                                                             monkeypatch):
+    from core import provider_payer_designation as ppd
+    seed(isolated_app_database)
+    staff = {OWNER, OTHER_OWNER}   # both stand in as the barn payer's billing staff here
+
+    async def access(db_, user, invoice):
+        if user.get("id") in staff and invoice and invoice.get("id") == "pinv_dc1":
+            return {"access": "payer", "can_pay": True, "basis": "designated", "payer_kind": "facility",
+                    "payer_id": "dc-barn", "payer_name": "Barn", "basis_ref": "designated:x:1"}
+        return None
+    monkeypatch.setattr(ppd, "provider_invoice_access", access)
+
+    async def visible(db_, user, extra_query=None):
+        return [{"id": "pinv_dc1"}] if user.get("id") in staff else []
+    monkeypatch.setattr(ppd, "visible_provider_invoices", visible)
+    draft = open_case(client, uid=OWNER, draft=True).json()["id"]
+    assert client.get(f"/api/disputes/{draft}", headers=h(OTHER_OWNER)).status_code == 404   # a colleague's draft
+    cid = client.post(f"/api/disputes/{draft}/submit", headers=h(OWNER)).json()["id"]
+    assert client.get(f"/api/disputes/{cid}", headers=h(OTHER_OWNER)).status_code == 200
+    assert step(client, OTHER_OWNER, cid, "evidence", {"note": "Barn ledger attached"}).status_code == 200
+    assert cid in [c["id"] for c in client.get("/api/disputes", headers=h(OTHER_OWNER)).json()["items"]]

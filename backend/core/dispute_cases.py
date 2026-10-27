@@ -158,6 +158,9 @@ async def ensure_indexes(db) -> None:
     """Idempotent; called before each new case so lifespan.py needs no edit."""
     await db[COLLECTION].create_index("id", unique=True, name="dispute_cases_id")
     await db[COLLECTION].create_index([("opened_by", 1), ("created_at", -1)], name="dispute_cases_by_opener")
+    await db[COLLECTION].create_index([("invoice_owner_id", 1), ("created_at", -1)],
+                                      name="dispute_cases_by_invoice_owner",
+                                      partialFilterExpression={"invoice_owner_id": {"$type": "string"}})
     await db[COLLECTION].create_index([("respondent_user_id", 1), ("created_at", -1)],
                                       name="dispute_cases_by_respondent")
     await db[COLLECTION].create_index([("invoice_id", 1), ("protective_hold", 1)], name="dispute_cases_by_invoice")
@@ -337,7 +340,7 @@ async def _invoice_subject(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
         if not access:
             raise HTTPException(404, "Invoice not found")
         if access["access"] != "payer":
-            raise HTTPException(403, "Another adult pays this invoice; they raise a dispute about it.")
+            raise HTTPException(403, "Someone else pays this invoice; they raise a dispute about it.")
     else:
         invoice = await db.provider_invoices.find_one({"id": body.get("invoice_id"), "owner_id": uid}, {"_id": 0})
     if not invoice:
@@ -423,30 +426,58 @@ def _party(row: Dict[str, Any], uid: Optional[str]) -> Optional[str]:
     return None
 
 
+async def _party_now(db, row: Dict[str, Any], user) -> Optional[str]:
+    """The party this person is to the case now. Under FF-27-R010
+    (PROVIDER_FEATURES=payer_designation) an invoice case's payer side is whoever
+    pays the invoice now (provider_invoice_access): the designated adult, any of a
+    barn payer's billing staff, or the owner again once a designation lapses. A
+    person who no longer pays reads nothing; the owner of an invoice someone else
+    pays reads the case ("owner"). A draft stays its author's own."""
+    from core import provider_payer_designation as ppd
+    base = _party(row, user.get("id"))
+    if row.get("source") != "provider_invoice" or not ppd.enabled() or base == "respondent":
+        return base
+    invoice = await db.provider_invoices.find_one({"id": row.get("invoice_id")}, {"_id": 0})
+    access = await ppd.provider_invoice_access(db, user, invoice) if invoice else None
+    kind = (access or {}).get("access")
+    if row.get("status") == "draft":
+        return "opener" if base == "opener" and kind == "payer" else None
+    return {"payer": "opener", "owner_view": "owner"}.get(kind)
+
+
 async def get(db, user, case_id: str) -> Dict[str, Any]:
     row = await db[COLLECTION].find_one({"id": case_id}, {"_id": 0})
-    if not row or not _party(row, user.get("id")):
+    if not row or not await _party_now(db, row, user):
         raise HTTPException(404, "Case not found")
     return row
 
 
 async def mine(db, user, *, limit: int = 100, before: Optional[str] = None) -> List[Dict[str, Any]]:
+    from core import provider_payer_designation as ppd
     uid = user.get("id")
-    query: Dict[str, Any] = {"$or": [{"opened_by": uid}, {"respondent_user_id": uid, "status": {"$ne": "draft"}},
-                                     {"invoice_owner_id": uid, "status": {"$ne": "draft"}}]}
+    if not uid:
+        return []
+    who: List[Dict[str, Any]] = [{"opened_by": uid}, {"respondent_user_id": uid, "status": {"$ne": "draft"}},
+                                 {"invoice_owner_id": uid, "status": {"$ne": "draft"}}]
+    if ppd.enabled():   # cases on the invoices this person pays, or as the owner views, now
+        ids = [inv["id"] for inv in await ppd.visible_provider_invoices(db, user)]
+        if ids:
+            who.append({"invoice_id": {"$in": ids}, "source": "provider_invoice"})
+    query: Dict[str, Any] = {"$or": who}
     if before:
         query["created_at"] = {"$lt": before}
-    return await db[COLLECTION].find(query, {"_id": 0}).sort("created_at", -1).to_list(max(1, min(limit, 200)))
+    size = max(1, min(limit, 200))
+    rows = await db[COLLECTION].find(query, {"_id": 0}).sort("created_at", -1).to_list(size)
+    return [row for row in rows if await _party_now(db, row, user)]
 
 
 async def _act(db, user, case_id: str, *, who: str, statuses: tuple, change) -> Dict[str, Any]:
     """Load, check the actor and the status, apply ``change(row)`` -> ($set, event
     or [events]), and write it only if nobody else moved the case first."""
     row = await get(db, user, case_id)
-    uid = user.get("id")
     if who not in ("opener", "respondent"):   # the horse owner of a payer's case reads it and acts on nothing
         raise HTTPException(403, "Only the payer or the invoice's provider can do that.")
-    if _party(row, uid) != who:
+    if await _party_now(db, row, user) != who:
         raise HTTPException(403, "Only the payer can do that." if who == "opener" else
                             "Only the invoice's provider can do that.")
     if who == "respondent" and not is_provider_user(user):
@@ -482,7 +513,7 @@ def _pending(row: Dict[str, Any]) -> Optional[str]:
 
 async def submit(db, user, case_id: str) -> Dict[str, Any]:
     row = await get(db, user, case_id)
-    if row.get("status") == "draft" and _party(row, user.get("id")) == "opener":
+    if row.get("status") == "draft" and await _party_now(db, row, user) == "opener":
         await _refuse_held_lines(db, row)
 
     def change(r):
@@ -540,7 +571,7 @@ async def add_evidence(db, user, case_id: str, note: Any, links: Any) -> Dict[st
     if not text and not extra:
         raise HTTPException(422, "Add a note or a link.")
     row = await get(db, user, case_id)
-    who = _party(row, user.get("id"))
+    who = await _party_now(db, row, user)
 
     def change(r):
         evidence = _list(r, "evidence")
@@ -720,7 +751,7 @@ async def reopen_outcome(db, user, case_id: str, reason: Any) -> Dict[str, Any]:
     if not text:
         raise HTTPException(422, "Say why the accepted outcome cannot be carried out.")
     row = await get(db, user, case_id)
-    who = _party(row, user.get("id"))
+    who = await _party_now(db, row, user)
     if who == "respondent":
         invoice = await db.provider_invoices.find_one({"id": row.get("invoice_id")}, {"_id": 0, "status": 1}) or {}
         if not _feasible((row.get("treatment") or {}).get("kind"), invoice):
@@ -885,7 +916,7 @@ async def decide_remedy(db, user, case_id: str, remedy_id: str, *, decision: str
     if decision == "release" and not why:
         raise HTTPException(422, "Say why the remedy is released.")
     current = await get(db, user, case_id)
-    if _party(current, user.get("id")) != "opener":
+    if await _party_now(db, current, user) != "opener":
         raise HTTPException(403, "Only the payer can do that.")
     _, wanted = _remedy(current, remedy_id) if current.get("kind") == "service_complaint" else (None, {})
     if decision == "accept" and wanted.get("kind") == "financial_correction":
@@ -923,7 +954,7 @@ async def fulfil_remedy(db, user, case_id: str, remedy_id: str, *, links: Any, n
     extra = _links(links, user.get("id"))
     text = _text(note, 2000)
     row = await get(db, user, case_id)
-    if _party(row, user.get("id")) != "respondent":
+    if await _party_now(db, row, user) != "respondent":
         raise HTTPException(403, "Only the invoice's provider can do that.")
     _complaint_only(row)
     _, found = _remedy(row, remedy_id)
@@ -1013,7 +1044,7 @@ async def confirm_remedy(db, user, case_id: str, remedy_id: str, *, confirmed: b
     if not confirmed and not why:
         raise HTTPException(422, "Say what was not done.")
     current = await get(db, user, case_id)
-    if _party(current, user.get("id")) != "opener":
+    if await _party_now(db, current, user) != "opener":
         raise HTTPException(403, "Only the payer can do that.")
     linked = [x.get("id") for r in _list(current, "remedies") if isinstance(r, dict) and r.get("id") == remedy_id
               for x in r.get("links") or [] if isinstance(x, dict) and x.get("type") == "provider_visit"]
