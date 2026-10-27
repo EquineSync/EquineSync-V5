@@ -23,7 +23,7 @@ from core.permissions import ADMIN_ROLES, STAFF_ROLES, STAFF_ASSIGNMENT_TARGET_R
 from core import launch_migrations
 from pymongo.errors import DuplicateKeyError
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
-from core import barn_scope, billing_access, facility_locations, invoice_aging, turnout_plans
+from core import barn_scope, billing_access, facility_locations, invoice_aging, payroll_rules, turnout_plans
 from core.training_projection import owner_plan_summary, owner_ride_summary, owner_show_summary, owner_training_summary
 from storage import build_key, get_provider, validate_upload
 
@@ -3248,6 +3248,12 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             if end_at and clock_in > end_at:
                 continue
             derived = _entry_hours(data)
+            if payroll_rules.enabled():
+                # FF-22-R003 (founder, 27 Oct, final): the export always carries the raw exact minutes.
+                exact = payroll_rules.recorded_minutes(data)
+                extra = {"recorded_minutes": "" if exact is None else f"{exact:.2f}"}
+            else:
+                extra = {}
             rows.append({
                 "staff_user_id": data.get("staff_user_id") or "",
                 "staff_name": data.get("staff_name") or "",
@@ -3257,6 +3263,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "hours": "" if derived["hours"] is None else f"{derived['hours']:.2f}",
                 "hours_state": derived["state"],
                 "entry_id": record.get("id"),
+                **extra,
             })
 
         filename = f"equinesync-payroll-export-{_now_iso()[:10]}.csv"
@@ -3273,7 +3280,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "staff_name_filter": "retired" if staff_name_filter_retired else "legacy_until_backfill_verified",
             },
             # Free-text notes stay out of the export (FF-22-R009 privacy).
-            "columns": ["staff_user_id", "staff_name", "clock_in", "clock_out", "break_minutes", "hours", "hours_state", "entry_id"],
+            "columns": ["staff_user_id", "staff_name", "clock_in", "clock_out", "break_minutes", "hours", "hours_state", "entry_id",
+                        *(["recorded_minutes"] if payroll_rules.enabled() else [])],
             "row_count": len(rows),
             # Complete entries only; open and unreadable ones are counted, never added as zero.
             "total_hours": round(sum(float(row["hours"]) for row in rows if row["hours"]), 2),
@@ -3363,20 +3371,30 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
 
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
         selected = []
-        for module_key in body.module_keys:
+        # Each source once: a repeated key would scan it again and repeat its rows.
+        for module_key in dict.fromkeys(body.module_keys):
             mod = _module_for(module_key)
             _require_module_permission(user, mod)
             selected.append(mod)
 
+        # REP01a / FF-37-R010: filter first, then cap, through the same bounded
+        # selection the native file export uses. The old path read the 250
+        # most recently updated records per source, filtered those, and still
+        # said "ready", so matching older records vanished without notice.
+        from core import report_selection as selection
+        until = selection.deadline()
         rows: List[Dict[str, Any]] = []
+        sources: List[Dict[str, Any]] = []
         for mod in selected:
             query = {"barn_id": barn_id, "archived_at": {"$exists": False}}
             if mod["key"] == automation_access.MODULE:query = automation_access.query(user, query)
-            records = await db[mod["collection"]].find(query, {"_id": 0}).sort("updated_at", -1).to_list(250)
-            if mod["key"] == automation_access.MODULE:records = automation_access.project(user, records)
+            def project(batch, mod=mod):
+                return automation_access.project(user, batch) if mod["key"] == automation_access.MODULE else batch
+            records, covered = await selection.select_records(
+                db[mod["collection"]], query, "updated_at",
+                lambda raw: _matches_report_filters(raw, body.filters), project, until=until)
+            sources.append({"module_key": mod["key"], "coverage": covered})
             for record in records:
-                if not _matches_report_filters(record, body.filters):
-                    continue
                 rows.append({
                     "module_key": mod["key"],
                     "module_label": mod["label"],
@@ -3388,23 +3406,32 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                     "updated_by": record.get("updated_by"),
                     "data": record.get("data") or {},
                 })
+        complete = all(source["coverage"]["exhaustive"] for source in sources)
 
         download_format = "csv" if export_format == "xlsx" else "json"
-        filename = f"{_safe_filename(body.name)}-{_now_iso()[:10]}.{download_format}"
+        # A partial file says so in its name, so it stays marked after download.
+        partial_tag = "" if complete else "-partial"
+        filename = f"{_safe_filename(body.name)}-{_now_iso()[:10]}{partial_tag}.{download_format}"
         manifest = {
             "name": body.name,
-            "status": "export_manifest_ready",
+            # A capped source makes the manifest partial, never "ready".
+            "status": "export_manifest_ready" if complete else "export_manifest_partial",
+            "complete": complete,
+            "sources": sources,
             "format": export_format,
             "download_format": download_format,
             "filename": filename,
             "content_type": "text/csv" if download_format == "csv" else "application/json",
             "generated_at": _now_iso(),
-            "module_keys": body.module_keys,
+            "module_keys": [mod["key"] for mod in selected],
             "filters": body.filters,
             "columns": ["module_key", "module_label", "collection", "id", "created_at", "updated_at", "created_by", "updated_by", "data"],
             "row_count": len(rows),
             "rows": rows,
-            "message": "Use this manifest for spreadsheet/PDF generation; no third-party export service is required to preview the data.",
+            "message": "Use this manifest for spreadsheet/PDF generation; no third-party export service is required to preview the data."
+                       if complete else
+                       f"Partial: a source matched more than {selection.CAP} records, so only the {selection.CAP} most "
+                       "recently updated matches from it are included. Narrow the filters for a complete export.",
         }
         await write_audit(
             action="report_export_requested",
@@ -3412,8 +3439,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             collection=BACKLOG_AUDIT_COLLECTION,
             metadata={
                 "format": export_format,
-                "module_keys": body.module_keys,
+                "module_keys": [mod["key"] for mod in selected],
                 "row_count": len(rows),
+                "complete": complete,
                 "filename": filename,
             },
         )

@@ -14,6 +14,7 @@ Each lane binds a task, source types, tools, output schema, reviewer, permitted 
 | `billing_invoice_preparation` | unsent invoice drafts only | adult facility issuers | `AI_BILLING_DRAFTS_ENABLED`, provider, budget; recovery reported separately (`docs/AI_BILLING_RECOVERY.md`) |
 | `care_checklist` | private proposal only | care editors (admin, barn manager) | provider + budget |
 | `shift_briefing` | private briefing points, each citing its handoffs; no task or message effect | handoff readers (admin, barn owner, barn manager) | `FACILITY_FEATURES=shift_briefing` + provider + budget |
+| `day_plan_summary` | private day-plan points, each citing its tasks, missed care, stall rest or handoffs; no task, assignment or message effect | admin, barn owner, barn manager (whole barn); groom (own assigned tasks) | `AI_FEATURES=assistant_day_plan` + provider + budget (`docs/AI_ASSISTANT_PACKAGES.md`, B1) |
 
 `GET /api/ai/lanes` returns only the lanes the current person is eligible for. Each lane comes with its actual state: `available`, `not_configured`, `not_activated` or `budget_exhausted`, plus a reason and a manual path. `budget_exhausted` means an enforced daily job, token or byte allowance is fully used. One request can still be refused because it is larger than what remains; only the server can judge that. No lane gives the model a tool.
 
@@ -33,9 +34,10 @@ These have no route, no tool and no effect. A provider key or a shared chat surf
 
 - **Governed design, G9:** scheduling assistance, anomaly signals, financial summary explanation.
 - **Future and review-only:** health score.
-- **Historical assistant families**, each missing a named use-case package (task, data, tools, output, reviewer and effect contract): Trainer, Barn Operations, Staff Barn Walk, Rider, Document Intelligence, Horse Intelligence, Owner, Provider, Guardian, Business, Marketplace, Support, Platform, Founder Executive, Search and Safety.
+- **Historical assistant families**, each missing a named use-case package (task, data, tools, output, reviewer and effect contract): Rider, Document Intelligence, Horse Intelligence, Provider, Guardian, Business, Marketplace, Support, Platform, Founder Executive, Search and Safety.
+- **Approved packages (founder B20, 27 Oct 2026):** Trainer, Barn Operations and Owner, with Staff Barn Walk folded into Barn Operations B2. Contract: `docs/AI_ASSISTANT_PACKAGES.md`. Each use case becomes its own lane as it is built; the family entries stay unmaterialized and list the use cases still to build.
 
-Role labels route only to admitted lanes. `role_experiences()` derives each label's lanes from the lanes' own role sets, and a test pins the result: trainer gets draft, inventory and work; barn gets all five; rider and document get none.
+Role labels route only to admitted lanes. `role_experiences()` derives each label's lanes from the lanes' own role sets, and a test pins the result: trainer gets draft, inventory and work; barn gets every admitted lane, including the day plan; rider and document get none.
 
 ## FF-48 device capabilities
 

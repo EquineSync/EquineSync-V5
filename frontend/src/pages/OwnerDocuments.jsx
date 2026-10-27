@@ -111,7 +111,10 @@ export default function OwnerDocuments() {
                     {String(doc.document_type || "document").replace(/_/g, " ")}
                   </div>
                 </div>
-                <StatusPill tone={STATUS_TONE[doc.status] || "neutral"}>{statusLabel(doc.status)}</StatusPill>
+                <div className="flex flex-col items-end gap-1">
+                  <StatusPill tone={STATUS_TONE[doc.status] || "neutral"}>{statusLabel(doc.status)}</StatusPill>
+                  {doc.provider_attention && <StatusPill tone="warning">Needs attention</StatusPill>}
+                </div>
               </div>
 
               <div className="space-y-2 text-[13px] text-equine-inkMuted">
@@ -121,6 +124,9 @@ export default function OwnerDocuments() {
                   <Detail label="Signers" value={`${doc.signed_count || 0} of ${doc.required_signer_count} complete`} />
                 )}
                 <Detail label="Delivery" value={liveSigningEnabled ? "Provider enabled" : "Status only"} />
+                {doc.delivery_state === "autoresponded" && (
+                  <Detail label="Email" value="An automatic reply came back; the email may not have been delivered." />
+                )}
               </div>
             </Card>
           ))}
