@@ -1,0 +1,204 @@
+"""FF-15-R001: trainer-published lesson openings, standing commitments and Find a lesson time.
+
+Real app and MongoDB. Dates are derived from today so the suite never goes stale.
+"""
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta, timezone
+
+import pytest
+
+from core.auth import create_token
+
+BARN = "barn_lo"
+ROLES = {"trainer_lo": "trainer", "trainer_2": "trainer", "manager_lo": "barn_manager", "groom_lo": "groom",
+         "rider_lo": "rider", "rider_b": "rider", "other_bm": "barn_manager"}
+TODAY = datetime.now(timezone.utc).date()
+DAY3 = TODAY + timedelta(days=3)          # the opening's weekday: three days out, well past 24h notice
+WEEKDAY = DAY3.weekday()
+
+
+def h(user="trainer_lo"):
+    barn = "barn_lo_other" if user == "other_bm" else BARN
+    return {"Authorization": f"Bearer {create_token(user, ROLES[user], barn)}", "Content-Type": "application/json"}
+
+
+def ok(response, status=200):
+    assert response.status_code == status, response.text
+    return response.json()
+
+
+def code(response):
+    return response.json()["detail"]["code"]
+
+
+@pytest.fixture
+def db(isolated_app_database, monkeypatch):
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons")
+    d = isolated_app_database
+    d.barns.insert_many([{"id": BARN, "name": "LO", "status": "active", "timezone": "UTC"}, {"id": "barn_lo_other", "name": "O", "status": "active"}])
+    for uid, role in ROLES.items():
+        d.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": f"Name {uid}", "role": role,
+                            "barn_id": "barn_lo_other" if uid == "other_bm" else BARN, "email_verified": True,
+                            "account_status": "active", "role_status": "active", "minor_status": "adult"})
+    d.student_profiles.insert_many([{"id": "s_a", "barn_id": BARN, "minor_status": "adult", "linked_user_id": "rider_lo"},
+                                    {"id": "s_b", "barn_id": BARN, "minor_status": "adult", "linked_user_id": "rider_b"}])
+    d.riders.insert_many([{"id": "r_a", "barn_id": BARN, "full_name": "Ada", "student_profile_id": "s_a", "minor_status": "adult"},
+                          {"id": "r_b", "barn_id": BARN, "full_name": "Bea", "student_profile_id": "s_b", "minor_status": "adult"},
+                          {"id": "r_far", "barn_id": "barn_lo_other", "full_name": "Far", "minor_status": "adult"}])
+    return d
+
+
+def opening(client, rid="lo-open-1", user="trainer_lo", **extra):
+    body = {"request_id": rid, "weekday": WEEKDAY, "start": "10:00", "duration_min": 45, "valid_from": TODAY.isoformat(),
+            "audience": {"kind": "all_riders"}, "notice_hours": 24, "horizon_days": 28, **extra}
+    return client.post("/api/lesson-openings", headers=h(user), json=body)
+
+
+def find(client, user="rider_lo", days=21):
+    return ok(client.get(f"/api/my-lessons/find-a-time?days={days}", headers=h(user)))
+
+
+def dates(view, opening_id=None):
+    return [t["date"] for t in view["times"] if opening_id in (None, t["opening_id"])]
+
+
+def change(client, row, rid, user="trainer_lo", **body):
+    return client.patch(f"/api/lesson-openings/{row['id']}", headers=h(user), json={"request_id": rid, "version": row["version"], **body})
+
+
+def commit(client, row, rider="r_a", rid="lo-commit-1", starts=None, user="trainer_lo"):
+    return client.post(f"/api/lesson-openings/{row['id']}/commitments", headers=h(user),
+                       json={"request_id": rid, "rider_id": rider, "starts_on": (starts or TODAY).isoformat()})
+
+
+def test_a_trainer_publishes_an_opening_once(client, db):
+    made = ok(opening(client))
+    assert made["trainer_user_id"] == "trainer_lo" and made["trainer_name"] == "Name trainer_lo" and made["commitments"] == []
+    assert ok(opening(client))["id"] == made["id"]
+    assert code(opening(client, start="11:00")) == "request_id_reused"
+
+
+@pytest.mark.parametrize("bad", [{"start": "25:00"}, {"weekday": 7}, {"duration_min": 5}, {"valid_from": "soon"},
+                                 {"audience": {"kind": "riders", "rider_ids": ["r_far"]}}, {"audience": {"kind": "everyone"}},
+                                 {"valid_to": (TODAY - timedelta(days=1)).isoformat()}, {"notice_hours": -1}])
+def test_bad_openings_are_refused(client, db, bad):
+    assert opening(client, rid="lo-bad-1", **bad).status_code == 422
+
+
+@pytest.mark.parametrize("user,extra,status", [("trainer_lo", {"trainer_user_id": "trainer_2"}, 403), ("groom_lo", {}, 403),
+                                               ("rider_lo", {}, 403), ("manager_lo", {"trainer_user_id": "groom_lo"}, 422)])
+def test_only_management_or_the_trainer_publish(client, db, user, extra, status):
+    assert opening(client, rid="lo-who-1", user=user, **extra).status_code == status
+
+
+def test_management_publishes_for_a_trainer(client, db):
+    assert ok(opening(client, user="manager_lo", trainer_user_id="trainer_2"))["trainer_user_id"] == "trainer_2"
+
+
+def test_a_family_finds_the_coming_times_for_their_riders(client, db):
+    made = ok(opening(client))
+    view = find(client)
+    assert view["label"] == "Find a lesson time" and view["booking"] == "not_available"
+    assert dates(view) == [(DAY3 + timedelta(weeks=n)).isoformat() for n in range(3)]
+    assert view["times"][0]["for_rider_ids"] == ["r_a"] and view["times"][0]["standing_for_rider_id"] is None
+    assert view["times"][0]["start_time"] == f"{DAY3.isoformat()}T10:00:00+00:00" and made["id"] == view["times"][0]["opening_id"]
+
+
+def test_named_riders_only_see_openings_meant_for_them(client, db):
+    ok(opening(client, audience={"kind": "riders", "rider_ids": ["r_b"]}))
+    assert find(client)["times"] == [] and len(find(client, "rider_b")["times"]) == 3
+
+
+def test_notice_and_horizon_bound_what_a_family_sees(client, db):
+    ok(opening(client, notice_hours=24 * 4, horizon_days=10))
+    # DAY3 is inside four days' notice; the week after is inside ten days; the third week is beyond the horizon.
+    assert dates(find(client)) == [(DAY3 + timedelta(weeks=1)).isoformat()]
+
+
+def test_a_lesson_already_on_the_trainers_schedule_takes_the_time(client, db):
+    ok(opening(client))
+    db.lessons.insert_many([
+        {"id": "l_busy", "barn_id": BARN, "rider_id": "r_b", "trainer_id": "trainer_lo", "start_time": f"{DAY3.isoformat()}T10:30:00+00:00",
+         "duration_min": 30},
+        {"id": "l_cancelled", "barn_id": BARN, "rider_id": "r_b", "trainer_id": "trainer_lo",
+         "start_time": f"{(DAY3 + timedelta(weeks=1)).isoformat()}T10:00:00+00:00", "cancelled": True},
+        {"id": "l_other_trainer", "barn_id": BARN, "rider_id": "r_b", "trainer_id": "trainer_2",
+         "start_time": f"{(DAY3 + timedelta(weeks=2)).isoformat()}T10:00:00+00:00"}])
+    assert dates(find(client)) == [(DAY3 + timedelta(weeks=n)).isoformat() for n in (1, 2)]
+    assert "l_busy" not in str(find(client)) and "r_b" not in str(find(client))
+
+
+def test_a_standing_commitment_holds_the_time_for_its_rider_only(client, db):
+    made = ok(opening(client))
+    held = ok(commit(client, made))
+    assert [c["rider_id"] for c in held["commitments"]] == ["r_a"]
+    mine = find(client)
+    assert {t["standing_for_rider_id"] for t in mine["times"]} == {"r_a"} and len(mine["times"]) == 3
+    assert find(client, "rider_b")["times"] == []  # another family never sees a held time, nor whose it is
+    assert code(commit(client, made, rider="r_b", rid="lo-commit-2")) == "opening_taken"
+
+
+def test_changing_notice_or_horizon_never_cancels_a_standing_time(client, db):
+    made = ok(commit(client, ok(opening(client))))
+    changed = ok(change(client, made, "lo-chg-1", notice_hours=24 * 30, horizon_days=1))
+    assert changed["notice_hours"] == 720 and [c["rider_id"] for c in changed["commitments"]] == ["r_a"]
+    assert len(find(client)["times"]) == 3  # still held weekly, though new families would see nothing
+
+
+@pytest.mark.parametrize("body", [{"weekday": (WEEKDAY + 1) % 7}, {"start": "11:00"}, {"duration_min": 60}, {"status": "archived"},
+                                  {"audience": {"kind": "riders", "rider_ids": ["r_b"]}},
+                                  {"valid_to": (TODAY - timedelta(days=0)).isoformat(), "valid_from": (TODAY - timedelta(days=7)).isoformat()}])
+def test_what_a_commitment_relies_on_cannot_change_under_it(client, db, body):
+    made = ok(commit(client, ok(opening(client)), starts=TODAY + timedelta(days=1)))
+    assert code(change(client, made, "lo-chg-2", **body)) == "opening_has_commitments"
+
+
+def test_ending_a_commitment_frees_the_later_weeks(client, db):
+    made = ok(commit(client, ok(opening(client))))
+    commitment = made["commitments"][0]
+    ended = ok(client.post(f"/api/lesson-standing-commitments/{commitment['id']}/end", headers=h(),
+                           json={"request_id": "lo-end-1", "version": commitment["version"], "ends_on": DAY3.isoformat()}))
+    assert ended["commitments"] == []
+    others = find(client, "rider_b")
+    assert dates(others) == [(DAY3 + timedelta(weeks=n)).isoformat() for n in (1, 2)]  # the last held week stays held
+    assert ok(change(client, made, "lo-chg-3", duration_min=60))["duration_min"] == 60
+
+
+def test_stale_versions_and_other_keepers_are_refused(client, db):
+    made = ok(opening(client))
+    ok(change(client, made, "lo-chg-4", notice_hours=12))
+    assert code(change(client, made, "lo-chg-5", notice_hours=6)) == "opening_changed"
+    current = {**made, "version": 2}
+    assert change(client, current, "lo-chg-6", user="trainer_2", notice_hours=6).status_code == 403
+    assert change(client, current, "lo-chg-7", user="other_bm", notice_hours=6).status_code == 404
+    assert ok(change(client, current, "lo-chg-8", user="manager_lo", notice_hours=6))["notice_hours"] == 6
+
+
+def test_valid_dates_bound_the_occurrences(client, db):
+    ok(opening(client, valid_from=(DAY3 + timedelta(days=1)).isoformat(), valid_to=(DAY3 + timedelta(weeks=1)).isoformat()))
+    assert dates(find(client)) == [(DAY3 + timedelta(weeks=1)).isoformat()]
+
+
+def test_staff_list_their_openings_and_the_switch_hides_everything(client, db, monkeypatch):
+    mine = ok(opening(client))
+    ok(opening(client, rid="lo-open-2", user="manager_lo", trainer_user_id="trainer_2"))
+    assert [o["id"] for o in ok(client.get("/api/lesson-openings", headers=h()))["openings"]] == [mine["id"]]
+    assert len(ok(client.get("/api/lesson-openings", headers=h("manager_lo")))["openings"]) == 2
+    monkeypatch.delenv("TRAINING_FEATURES")
+    assert client.get("/api/my-lessons/find-a-time", headers=h("rider_lo")).status_code == 404
+    assert opening(client, rid="lo-open-3").status_code == 404
+
+
+def test_a_barn_local_start_uses_the_barns_zone(client, db):
+    db.barns.update_one({"id": BARN}, {"$set": {"timezone": "America/Chicago"}})
+    ok(opening(client))
+    first = find(client)["times"][0]
+    assert first["start_time"].startswith(f"{DAY3.isoformat()}T10:00:00-0") and find(client)["barn_timezone"] == "America/Chicago"
+
+
+def test_a_commitment_needs_a_rider_in_the_audience_and_the_opening_dates(client, db):
+    made = ok(opening(client, audience={"kind": "riders", "rider_ids": ["r_b"]}, valid_to=(TODAY + timedelta(weeks=4)).isoformat()))
+    assert commit(client, made, rider="r_a").status_code == 422
+    assert commit(client, made, rider="r_b", rid="lo-c-far", starts=TODAY + timedelta(weeks=5)).status_code == 422
+    assert commit(client, made, rider="r_far", rid="lo-c-foreign").status_code == 422
