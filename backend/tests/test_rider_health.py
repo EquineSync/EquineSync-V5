@@ -1,0 +1,246 @@
+"""FF-48-R005 rider half: consent ledger and observation store.
+
+Real local Mongo (INPUT_RECOVERY_TEST_MONGO_URL) for the unique indexes.
+Synthetic people and values only.
+"""
+import asyncio
+import os
+import uuid
+from unittest.mock import patch
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from motor.motor_asyncio import AsyncIOMotorClient
+
+from core import rider_health as rh
+
+ON = {"AI_FEATURES": "rider_health"}
+ADULT = {"id": "rider-adult", "role": "rider", "barn_id": "barn-r", "minor_status": "adult", "birthdate": "1990-04-02"}
+TEXT = rh.CURRENT_TEXT_VERSION
+
+
+class Harness:
+    async def __aenter__(self):
+        self.client = AsyncIOMotorClient(os.environ["INPUT_RECOVERY_TEST_MONGO_URL"], serverSelectionTimeoutMS=3000)
+        self.db = self.client["es_rider_health_test_" + uuid.uuid4().hex]
+        rh._indexed = False
+        await self.db.users.insert_many([dict(ADULT), {"id": "other-adult", "role": "trainer", "barn_id": "barn-r",
+                                                       "minor_status": "adult", "birthdate": "1985-01-01"}])
+        self.actor = dict(ADULT)
+        from routes.rider_health import build_router
+
+        async def current():
+            return dict(self.actor)
+        app = FastAPI()
+        app.include_router(build_router(db=self.db, get_current_user=current), prefix="/api")
+        self.http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local")
+        return self
+
+    async def __aexit__(self, *args):
+        await self.http.aclose()
+        await self.client.drop_database(self.db.name)
+        self.client.close()
+        rh._indexed = False
+
+    async def grant(self, data_type, request_id=None, action="grant", version=TEXT):
+        return await self.http.post("/api/rider-health/consents", json={
+            "request_id": request_id or uuid.uuid4().hex, "data_type": data_type, "action": action,
+            "consent_text_version": version})
+
+    async def session(self, client_id="client_session_1"):
+        r = await self.http.post("/api/rider-health/sessions", json={
+            "client_session_id": client_id, "platform": "ios_healthkit", "device": "apple_watch",
+            "started_at": "2026-10-26T14:00:00+00:00", "app_version": "1.0"})
+        return r
+
+    async def segment(self, sid, seg, start, end=None, state="open"):
+        return await self.http.put(f"/api/rider-health/sessions/{sid}/segments/{seg}",
+                                   json={"started_at": start, "ended_at": end, "state": state})
+
+    async def samples(self, sid, seg, rows):
+        return await self.http.post(f"/api/rider-health/sessions/{sid}/samples", json={"segment_id": seg, "samples": rows})
+
+
+def hr(sample_id, value=120, at="2026-10-26T14:01:00+00:00", data_type="heart_rate", unit="count/min"):
+    return {"source_sample_id": sample_id, "data_type": data_type, "unit": unit, "value": value, "start_at": at}
+
+
+def run(coro):
+    asyncio.run(coro)
+
+
+def test_switch_off_answers_not_found_everywhere():
+    async def go():
+        with patch.dict("os.environ", {"AI_FEATURES": ""}):
+            async with Harness() as h:
+                for method, path in (("GET", "/consent-text"), ("GET", "/consents"), ("GET", "/sessions"),
+                                     ("POST", "/sessions"), ("POST", "/data/delete")):
+                    r = await h.http.request(method, "/api/rider-health" + path, json={})
+                    assert r.status_code == 404, path
+                assert await h.db.list_collection_names() == ["users"]
+    run(go())
+
+
+def test_adult_consent_is_per_type_append_only_and_idempotent():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                text = (await h.http.get("/api/rider-health/consent-text")).json()
+                assert text["version"] == TEXT and text["status"] == "placeholder_pending_legal_review"
+                first = await h.grant("heart_rate", "consent_hr_0001")
+                assert first.status_code == 200
+                states = {c["data_type"]: c for c in first.json()["consents"]}
+                assert states["heart_rate"]["effective"] and not states["workout"]["effective"]
+                assert states["active_energy"]["state"] == "not_given"
+                replay = await h.grant("heart_rate", "consent_hr_0001")
+                assert replay.json()["event"]["id"] == first.json()["event"]["id"]
+                reused = await h.grant("workout", "consent_hr_0001")
+                assert reused.status_code == 409 and reused.json()["detail"]["code"] == "rider_health_request_conflict"
+                stale = await h.grant("workout", version="rider-health-old")
+                assert stale.status_code == 409 and stale.json()["detail"]["code"] == "rider_health_consent_text_changed"
+                revoked = await h.grant("heart_rate", action="revoke", version=None)
+                assert {c["data_type"]: c["state"] for c in revoked.json()["consents"]}["heart_rate"] == "revoke"
+                events = await h.db[rh.CONSENT_EVENTS].find({"subject_user_id": ADULT["id"]}).sort("created_at", 1).to_list(10)
+                assert [e["action"] for e in events] == ["grant", "revoke"]
+                assert events[0]["consent_text_status"] == "placeholder_pending_legal_review"
+                assert all(e["relation"] == "self" and e["granted_by_user_id"] == ADULT["id"] for e in events)
+    run(go())
+
+
+@pytest.mark.parametrize("row", [
+    {"minor_status": "minor_13_to_17", "birthdate": "2011-05-05"},
+    {"minor_status": "adult", "birthdate": "2012-05-05"},  # a minor birthdate wins over a stale label
+    {"minor_status": None, "birthdate": None},              # unknown age fails closed
+    {"disabled": True},
+])
+def test_minors_unknown_age_and_disabled_accounts_are_refused(row):
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                await h.db.users.update_one({"id": ADULT["id"]}, {"$set": row})
+                r = await h.grant("heart_rate")
+                assert r.status_code == 403
+                code = r.json()["detail"]["code"]
+                assert code == ("rider_health_account_unavailable" if row.get("disabled")
+                                else "rider_health_guardian_consent_unavailable")
+                assert await h.db[rh.CONSENT_EVENTS].count_documents({}) == 0
+    run(go())
+
+
+def test_each_write_rechecks_consent_for_every_type_it_stores():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                denied = await h.session()
+                assert denied.status_code == 403 and denied.json()["detail"]["data_types"] == ["workout"]
+                await h.grant("workout")
+                sid = (await h.session()).json()["session"]["id"]
+                assert (await h.segment(sid, "segment_0001", "2026-10-26T14:00:00+00:00")).status_code == 200
+                no_hr = await h.samples(sid, "segment_0001", [hr("hk_sample_0001")])
+                assert no_hr.status_code == 403 and no_hr.json()["detail"]["data_types"] == ["heart_rate"]
+                await h.grant("heart_rate")
+                ok = await h.samples(sid, "segment_0001", [hr("hk_sample_0001"), hr("hk_sample_0002", 130)])
+                assert ok.json() == {"stored": 2, "duplicates": 0, "conflicts": []}
+                await h.grant("heart_rate", action="revoke", version=None)
+                stopped = await h.samples(sid, "segment_0001", [hr("hk_sample_0003")])
+                assert stopped.status_code == 403
+                assert await h.db[rh.SAMPLES].count_documents({}) == 2  # revoking does not delete
+    run(go())
+
+
+def test_samples_keep_units_ranges_and_never_overwrite():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                for t in ("workout", "heart_rate", "active_energy"):
+                    await h.grant(t)
+                sid = (await h.session()).json()["session"]["id"]
+                await h.segment(sid, "segment_0001", "2026-10-26T14:00:00+00:00")
+                bad_unit = await h.samples(sid, "segment_0001", [hr("hk_unit_00001", unit="bpm")])
+                assert bad_unit.status_code == 422 and bad_unit.json()["detail"]["code"] == "rider_health_unit_mismatch"
+                too_high = await h.samples(sid, "segment_0001", [hr("hk_range_0001", value=400)])
+                assert too_high.json()["detail"]["code"] == "rider_health_value_out_of_range"
+                energy = hr("hk_energy_001", value=12.5, data_type="active_energy", unit="kcal")
+                assert (await h.samples(sid, "segment_0001", [hr("hk_dup_000001"), energy])).json()["stored"] == 2
+                again = await h.samples(sid, "segment_0001", [hr("hk_dup_000001"), hr("hk_dup_000001", value=99)])
+                assert again.json() == {"stored": 0, "duplicates": 1, "conflicts": ["hk_dup_000001"]}
+                kept = await h.db[rh.SAMPLES].find_one({"source_sample_id": "hk_dup_000001"})
+                assert kept["value"] == 120 and kept["unit"] == "count/min" and kept["basis"] == "observation"
+                assert "barn_id" not in kept
+                missing_segment = await h.samples(sid, "segment_9999", [hr("hk_orphan_001")])
+                assert missing_segment.status_code == 404
+    run(go())
+
+
+def test_segments_record_gaps_final_states_and_never_prove_a_ride():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                await h.grant("workout")
+                opened = await h.session()
+                assert (await h.session()).json()["session"]["id"] == opened.json()["session"]["id"]  # idempotent
+                sid = opened.json()["session"]["id"]
+                await h.segment(sid, "segment_0001", "2026-10-26T14:00:00+00:00", "2026-10-26T14:20:00+00:00", "complete")
+                final = await h.segment(sid, "segment_0001", "2026-10-26T14:00:00+00:00", "2026-10-26T14:25:00+00:00", "complete")
+                assert final.status_code == 409 and final.json()["detail"]["code"] == "rider_health_segment_final"
+                await h.segment(sid, "segment_0002", "2026-10-26T14:30:00+00:00")
+                closed = await h.http.post(f"/api/rider-health/sessions/{sid}/close", json={"ended_at": "2026-10-26T15:00:00+00:00"})
+                body = closed.json()["session"]
+                assert body["state"] == "closed"
+                assert body["missing_segments"] == [{"from": "2026-10-26T14:20:00+00:00", "to": "2026-10-26T14:30:00+00:00"}]
+                assert [s["state"] for s in body["segments"]] == ["complete", "partial"]  # interrupted, not invented
+                assert body["proves_ride_occurred"] is False and body["training_record_id"] is None
+                assert body["basis"] == "observation"
+                late = await h.segment(sid, "segment_0003", "2026-10-26T15:10:00+00:00")
+                assert late.status_code == 409
+    run(go())
+
+
+def test_nobody_else_can_read_a_session():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                await h.grant("workout")
+                sid = (await h.session()).json()["session"]["id"]
+                h.actor = {"id": "other-adult", "role": "trainer", "barn_id": "barn-r"}
+                assert (await h.http.get(f"/api/rider-health/sessions/{sid}")).status_code == 404
+                assert (await h.http.get("/api/rider-health/sessions")).json()["sessions"] == []
+    run(go())
+
+
+def test_deletion_is_explicit_scoped_and_recorded():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                for t in ("workout", "heart_rate", "active_energy"):
+                    await h.grant(t)
+                sid = (await h.session()).json()["session"]["id"]
+                await h.segment(sid, "segment_0001", "2026-10-26T14:00:00+00:00")
+                await h.samples(sid, "segment_0001", [hr("hk_del_000001"),
+                                                     hr("hk_del_000002", 5, data_type="active_energy", unit="kcal")])
+                hr_only = await h.http.post("/api/rider-health/data/delete", json={"request_id": "delete_hr_0001", "data_types": ["heart_rate"]})
+                assert hr_only.json()["deleted"] == {"samples": 1}
+                assert await h.db[rh.SESSIONS].count_documents({}) == 1
+                everything = await h.http.post("/api/rider-health/data/delete", json={"request_id": "delete_all_01", "data_types": ["workout"]})
+                assert everything.json()["deleted"] == {"samples": 1, "sessions": 1}
+                logged = await h.db[rh.CONSENT_EVENTS].find({"action": "delete_data"}).to_list(5)
+                assert [sorted(e["data_types"]) for e in logged] == [["heart_rate"], ["workout"]]
+    run(go())
+
+
+def test_a_newly_published_consent_text_requires_consent_again():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                await h.grant("workout")
+                assert (await h.session()).status_code == 201
+                approved = "rider-health-v1"
+                with patch.dict(rh.CONSENT_TEXTS, {approved: {"status": "approved", "text": "Approved text."}}), \
+                     patch.object(rh, "CURRENT_TEXT_VERSION", approved):
+                    states = {c["data_type"]: c for c in (await h.http.get("/api/rider-health/consents")).json()["consents"]}
+                    assert states["workout"]["state"] == "grant" and states["workout"]["effective"] is False
+                    assert (await h.session("client_session_2")).status_code == 403
+                    await h.grant("workout", version=approved)
+                    assert (await h.session("client_session_2")).status_code == 201
+    run(go())

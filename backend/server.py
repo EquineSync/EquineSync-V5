@@ -327,6 +327,14 @@ api_router.include_router(build_training_event_itinerary_router(
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-48-R005: rider health consent ledger and observations, behind
+# AI_FEATURES=rider_health. Personal data: no facility dependency, no staff read.
+from routes.rider_health import build_router as build_rider_health_router  # noqa: E402
+api_router.include_router(build_rider_health_router(
+    db=db,
+    get_current_user=get_current_user,
+))
+
 # FF-12: arrival and departure checklists, behind HLC_FEATURES=arrivals.
 api_router.include_router(build_horse_stays_router(
     db=db,

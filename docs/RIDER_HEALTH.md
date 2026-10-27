@@ -1,0 +1,46 @@
+# Rider health consent and observations (FF-48-R005, rider half)
+
+Code: `backend/core/rider_health.py`, `backend/routes/rider_health.py`. Switch: `AI_FEATURES` must name `rider_health` (comma list, unset by default); off, every `/api/rider-health` route answers 404.
+
+Founder decisions, 26 Oct 2026: rider health through iOS HealthKit and an Apple Watch workout session is the initial-launch focus. Horse and other external health sensors, Android Health Connect, and other smartwatches are deferred. **This is the server half only.** The native HealthKit and watch capture is not built.
+
+## Rules
+
+- **The data is the person's own.** It is stored by user, never by barn. There is no staff, trainer, owner or guardian read path.
+- **Adults only, for now.**
+  - Only an adult can consent for themself.
+  - A minor, or a person whose age is unknown, is refused (`rider_health_guardian_consent_unavailable`). This uses the same age rule as `core/minor_safety`, where a minor birthdate wins over a stale label and unknown age fails closed.
+  - A guardian's health consent needs a health-data authority scope in Identity's guardian links, which does not exist yet. The founder's 6 Sep rule means no account exists for anyone under 13.
+- **Consent is per data type and per purpose** (`ride_session_observations`). The data types are `workout` (session and segment times), `heart_rate` (count/min) and `active_energy` (kcal).
+  - Every grant or revoke is an append-only event in `rider_health_consent_events`, holding the exact consent text version and its status. `rider_health_consent_state` holds the latest state per type.
+  - Requests carry a `request_id`: an exact replay returns the original event, and reusing the id for a different change is refused.
+- **The consent text is a placeholder** (`rider-health-placeholder-v0`, status `placeholder_pending_legal_review`) until legal review covers COPPA, Washington's My Health My Data Act and the FTC Health Breach Notification Rule. A grant counts only for the text currently published. Publishing an approved version means everyone consents again; placeholder consents never carry over.
+- **Every write rechecks consent** for each data type it stores. Revoking stops collection immediately, but does not delete.
+- **Deletion is explicit.** `POST /data/delete` with `heart_rate` or `active_energy` removes those samples; with `workout` it removes the sessions and every sample in them. The ledger records each deletion, with counts only.
+- **Values are observations.**
+  - Units are fixed and each sample is range-checked.
+  - A sample is keyed by its HealthKit sample id. An exact repeat is a no-op, and a different value under the same id is reported as a conflict, never overwritten.
+  - Sessions report gaps between segments as `missing_segments`, and closing a session marks any open segment `partial`.
+  - A session never states that a ride or training session happened (`proves_ride_occurred: false`, `training_record_id: null`). Linking one to a training record would need its own review step.
+- **Audit records hold counts and identifiers only, never values.**
+
+## Routes (`/api/rider-health`)
+
+| Method | Path | What it does |
+|---|---|---|
+| GET | `/consent-text` | Current text, version and status |
+| GET | `/consents` | This person's current state per type (`effective` only for the current text) |
+| POST | `/consents` | Grant or revoke one type: `request_id`, `data_type`, `action`, `consent_text_version` |
+| POST | `/sessions` | Open a session (idempotent by `client_session_id`); needs `workout` consent; `platform=ios_healthkit`, `device` is `apple_watch` or `iphone` |
+| GET | `/sessions`, `/sessions/{id}` | This person's sessions only |
+| PUT | `/sessions/{id}/segments/{segment_id}` | Create or finish a segment (`open` / `complete` / `partial`); a final segment cannot change |
+| POST | `/sessions/{id}/samples` | Up to 500 samples for one segment; each type needs consent |
+| POST | `/sessions/{id}/close` | Close the session |
+| POST | `/data/delete` | Explicit deletion by type |
+
+## Still needed before this is usable
+
+- Legal review and an approved consent text.
+- The HealthKit capability enabled on the App ID.
+- The native capture: a HealthKit read plus an Apple Watch `HKWorkoutSession` that posts here.
+- A guardian scope in Identity, if minors are ever to be included.
