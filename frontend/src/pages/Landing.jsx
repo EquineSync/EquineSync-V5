@@ -8,6 +8,7 @@ import {
   sortPlans,
 } from "../lib/subscriptionBilling";
 import { api } from "../lib/api";
+import LeadForm from "../components/LeadForm";
 import { PUBLIC_CAPABILITY_MATRIX } from "../lib/businessWorkflow";
 
 const ROLE_CARDS = [
@@ -660,6 +661,8 @@ export default function Landing() {
           )}
         </div>
       </section>
+
+      <LeadForm />
 
       {/* Footer */}
       <footer className="border-t border-white/10 py-10 px-6 md:px-12">
