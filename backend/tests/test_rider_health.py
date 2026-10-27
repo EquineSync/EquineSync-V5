@@ -402,3 +402,85 @@ def test_account_deletion_purges_health_data_and_export_includes_it_only_when_pr
                 states = {c["data_type"]: c["state"] for c in await rh.consent_states(h.db, ADULT["id"])}
                 assert states["workout"] == "revoke" and states["heart_rate"] == "revoke"
     run(go())
+
+
+def test_a_revoke_racing_the_first_grant_still_takes_effect():
+    async def go():
+        from motor.motor_asyncio import AsyncIOMotorCollection
+        from pymongo.errors import DuplicateKeyError
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                await rh.ensure_indexes(h.db)
+                person = {"id": ADULT["id"]}
+                grant = {"id": "rhc_grant", "subject_user_id": person["id"], "data_type": "heart_rate", "action": "grant",
+                         "seq": 1, "consent_text_version": TEXT, "consent_text_status": "placeholder_pending_legal_review",
+                         "created_at": "2026-10-27T10:00:00+00:00"}
+                revoke = {**grant, "id": "rhc_revoke", "action": "revoke", "seq": 2, "consent_text_version": None,
+                          "consent_text_status": None, "created_at": "2026-10-27T10:00:01+00:00"}
+                real = AsyncIOMotorCollection.update_one
+                state = {"raced": False}
+
+                async def racing(self, flt, change, upsert=False, **kw):
+                    if upsert and change["$set"]["seq"] == 2 and not state["raced"]:
+                        state["raced"] = True
+                        await real(self, {"subject_user_id": person["id"], "data_type": "heart_rate", "purpose": rh.PURPOSE},
+                                   {"$set": {k: grant[k] for k in ("action", "seq", "consent_text_version")} | {"event_id": grant["id"]}},
+                                   upsert=True)
+                        raise DuplicateKeyError("first grant inserted the state doc first")
+                    return await real(self, flt, change, upsert=upsert, **kw)
+                with patch.object(AsyncIOMotorCollection, "update_one", racing):
+                    await rh._apply_state(h.db, revoke)
+                states = {c["data_type"]: c["state"] for c in await rh.consent_states(h.db, person["id"])}
+                assert state["raced"] and states["heart_rate"] == "revoke"
+    run(go())
+
+
+def test_replaying_a_completed_deletion_returns_its_original_counts():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                for t in ("workout", "heart_rate"):
+                    await h.grant(t)
+                sid = (await h.session()).json()["session"]["id"]
+                await h.segment(sid, "segment_0001", "2026-10-26T14:00:00+00:00")
+                await h.samples(sid, "segment_0001", [hr("hk_replay_001"), hr("hk_replay_002", 121)])
+                body = {"request_id": "delete_replay_1", "data_types": ["heart_rate"]}
+                first = (await h.http.post("/api/rider-health/data/delete", json=body)).json()
+                again = (await h.http.post("/api/rider-health/data/delete", json=body)).json()
+                assert first["deleted"] == again["deleted"] == {"samples": 2}
+                logged = await h.db[rh.CONSENT_EVENTS].find_one({"kind": "delete", "request_id": "delete_replay_1"})
+                assert logged["deleted_counts"] == {"samples": 2}
+    run(go())
+
+
+def test_session_id_reuse_bad_times_and_suspended_close():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                await h.grant("workout")
+                sid = (await h.session()).json()["session"]["id"]
+                other = await h.http.post("/api/rider-health/sessions", json={
+                    "client_session_id": "client_session_1", "platform": "ios_healthkit", "device": "iphone",
+                    "started_at": "2026-10-26T14:00:00+00:00"})
+                assert other.status_code == 409 and other.json()["detail"]["code"] == "rider_health_request_conflict"
+                overflow = await h.segment(sid, "segment_0001", "0001-01-01T00:00:00+05:00")
+                assert overflow.status_code == 422
+                await h.db.users.update_one({"id": ADULT["id"]}, {"$set": {"account_status": "suspended"}})
+                closed = await h.http.post(f"/api/rider-health/sessions/{sid}/close", json={"ended_at": "2026-10-26T15:00:00+00:00"})
+                assert closed.status_code == 200 and closed.json()["session"]["state"] == "closed"
+    run(go())
+
+
+def test_purge_writes_a_revoke_event_per_type_and_export_says_if_it_is_complete():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                await h.grant("workout")
+                exported = await rh.export_for_account(h.db, ADULT["id"])
+                assert exported["complete"] is True and len(exported["consent_events"]) == 1
+                await rh.purge_for_account(h.db, ADULT["id"], at="2026-10-27T12:00:00+00:00")
+                events = await h.db[rh.CONSENT_EVENTS].find({"relation": "account_deletion"}).to_list(10)
+                assert {e["data_type"] for e in events} == set(rh.DATA_TYPES) and all(e["action"] == "revoke" for e in events)
+                states = {c["data_type"]: c["state"] for c in await rh.consent_states(h.db, ADULT["id"])}
+                assert set(states.values()) == {"revoke"}
+    run(go())

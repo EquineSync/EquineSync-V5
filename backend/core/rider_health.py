@@ -154,15 +154,16 @@ async def _apply_state(db, event: Dict[str, Any]) -> None:
     lets a retried request re-apply a state write that was lost."""
     from pymongo.errors import DuplicateKeyError
     key = {"subject_user_id": event["subject_user_id"], "data_type": event["data_type"], "purpose": PURPOSE}
+    guard = {**key, "$or": [{"seq": {"$lt": event["seq"]}}, {"seq": {"$exists": False}}]}
+    change = {"$set": {"action": event["action"], "event_id": event["id"], "seq": event["seq"],
+                       "consent_text_version": event["consent_text_version"],
+                       "consent_text_status": event["consent_text_status"], "updated_at": event["created_at"]}}
     try:
-        await db[CONSENT_STATE].update_one(
-            {**key, "$or": [{"seq": {"$lt": event["seq"]}}, {"seq": {"$exists": False}}]},
-            {"$set": {"action": event["action"], "event_id": event["id"], "seq": event["seq"],
-                      "consent_text_version": event["consent_text_version"],
-                      "consent_text_status": event["consent_text_status"], "updated_at": event["created_at"]}},
-            upsert=True)
+        await db[CONSENT_STATE].update_one(guard, change, upsert=True)
     except DuplicateKeyError:
-        pass  # a later event already holds the state
+        # Another event created the state doc first. It may be older (a racing
+        # first grant) or newer; the guarded update decides, now without upsert.
+        await db[CONSENT_STATE].update_one(guard, change)
 
 
 async def record_consent(db, person: Dict[str, Any], *, request_id: str, data_type: str, action: str,
@@ -242,7 +243,11 @@ async def open_session(db, person, *, client_session_id: str, platform: str, dev
     try:
         await db[SESSIONS].insert_one(dict(row))
     except DuplicateKeyError:
-        row = await db[SESSIONS].find_one({"user_id": person["id"], "client_session_id": client_session_id}, {"_id": 0})
+        prior = await db[SESSIONS].find_one({"user_id": person["id"], "client_session_id": client_session_id}, {"_id": 0})
+        if not prior or (prior["source"]["platform"], prior["source"]["device"], prior["started_at"]) != (
+                platform, device, started_at):
+            fail("rider_health_request_conflict", "This session id was used for a different session.")
+        row = prior
     return _project(row)
 
 
@@ -327,9 +332,11 @@ async def add_samples(db, person, session_id: str, *, segment_id: str, samples: 
                 duplicate += 1
             else:
                 conflicts.append(s["source_sample_id"])  # never overwritten
-    # A revoke that landed during the batch wins: take back this batch's rows.
+    # A revoke or a session deletion that landed during the batch wins: take
+    # back this batch's rows.
     try:
         await require_consent(db, person["id"], needed)
+        await own_session(db, person, session_id)
     except HTTPException:
         if inserted:
             await db[SAMPLES].delete_many({"user_id": person["id"], "id": {"$in": inserted}})
@@ -387,10 +394,12 @@ async def delete_data(db, person, *, request_id: str, data_types: List[str]) -> 
         prior = await db[CONSENT_EVENTS].find_one(key, {"_id": 0})
         if not prior or prior.get("data_types") != chosen:
             fail("rider_health_request_conflict", "This request id was used for a different deletion.")
-        event = prior  # an exact retry runs the deletion again, which is harmless
+        if prior.get("state") == "completed":
+            return {"deleted": prior.get("deleted_counts") or {}, "data_types": chosen}  # the original result
+        event = prior  # an interrupted deletion: finish it
     deleted = await _delete(db, person["id"], chosen)
-    await db[CONSENT_EVENTS].update_one({"id": event["id"]}, {"$set": {"state": "completed",
-                                         "deleted_counts": deleted, "completed_at": now()}})
+    await db[CONSENT_EVENTS].update_one({"id": event["id"], "state": "started"}, {"$set": {
+        "state": "completed", "deleted_counts": deleted, "completed_at": now()}})
     return {"deleted": deleted, "data_types": chosen}
 
 
@@ -416,8 +425,20 @@ async def purge_for_account(db, user_id: str, *, at: str) -> Dict[str, int]:
     if not await _has_collections(db):
         return {}
     deleted = await _delete(db, user_id, ["workout"])
-    await db[CONSENT_STATE].update_many({"subject_user_id": user_id},
-                                        {"$set": {"action": "revoke", "updated_at": at, "revoked_reason": "account_deleted"}})
+    # A revoke event per type keeps the ledger and the state in agreement.
+    from pymongo.errors import DuplicateKeyError
+    for data_type in DATA_TYPES:
+        event = {"id": "rhc_" + uuid.uuid4().hex, "kind": "consent", "subject_user_id": user_id,
+                 "request_id": f"account_deleted_{data_type}", "data_type": data_type, "purpose": PURPOSE,
+                 "action": "revoke", "granted_by_user_id": None, "relation": "account_deletion",
+                 "consent_text_version": None, "consent_text_status": None,
+                 "seq": await _next_seq(db, user_id), "created_at": at}
+        try:
+            await db[CONSENT_EVENTS].insert_one(dict(event))
+        except DuplicateKeyError:
+            event = await db[CONSENT_EVENTS].find_one(
+                {"subject_user_id": user_id, "kind": "consent", "request_id": event["request_id"]}, {"_id": 0})
+        await _apply_state(db, event)
     return deleted
 
 
@@ -426,9 +447,15 @@ async def export_for_account(db, user_id: str) -> Optional[Dict[str, Any]]:
     there are none (so exports without rider health are unchanged)."""
     if not await _has_collections(db):
         return None
-    events = await db[CONSENT_EVENTS].find({"subject_user_id": user_id}, {"_id": 0}).to_list(2000)
-    sessions = await db[SESSIONS].find({"user_id": user_id}, {"_id": 0}).to_list(2000)
-    samples = await db[SAMPLES].find({"user_id": user_id}, {"_id": 0}).to_list(50000)
-    if not (events or sessions or samples):
+    out, complete = {}, True
+    for name, collection, field, limit in (("consent_events", CONSENT_EVENTS, "subject_user_id", 5000),
+                                           ("sessions", SESSIONS, "user_id", 5000),
+                                           ("samples", SAMPLES, "user_id", 200000)):
+        rows = await db[collection].find({field: user_id}, {"_id": 0}).to_list(limit + 1)
+        if len(rows) > limit:
+            rows, complete = rows[:limit], False
+        out[name] = rows
+    if not any(out.values()):
         return None
-    return {"consent_events": events, "sessions": sessions, "samples": samples}
+    out["complete"] = complete  # false means the export was capped; support can export the rest
+    return out

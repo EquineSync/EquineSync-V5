@@ -26,7 +26,10 @@ def _iso(value: str) -> str:
     if parsed.tzinfo is None:
         raise ValueError("Use an ISO 8601 timestamp with a time zone")
     # Stored and compared as UTC strings, so watch and phone offsets agree.
-    return parsed.astimezone(timezone.utc).isoformat()
+    try:
+        return parsed.astimezone(timezone.utc).isoformat()
+    except OverflowError:
+        raise ValueError("Timestamp is out of range")
 
 
 class ConsentIn(BaseModel):
@@ -175,7 +178,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.post("/sessions/{session_id}/close")
     async def close(session_id: str, body: CloseIn, user=Depends(get_current_user)):
-        me = await person(user)
+        me = await own(user)  # stopping needs no consent and works in any state
         return {"session": await rh.close_session(db, me, session_id, ended_at=body.ended_at)}
 
     @router.post("/data/delete")

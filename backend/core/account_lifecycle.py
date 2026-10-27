@@ -359,7 +359,11 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
     if uid:
         # FF-48-R005: present only when the person has rider-health records.
         from core.rider_health import export_for_account
-        health = await export_for_account(db, uid)
+        try:
+            health = await export_for_account(db, uid)
+        except Exception:
+            logger.exception("account export: rider health section unavailable for %s", uid)
+            health = {"unavailable": True}  # said plainly, never silently dropped
         if health is not None:
             out["rider_health"] = health
     out["note"] = (
