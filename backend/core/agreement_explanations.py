@@ -32,7 +32,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from typing import Optional
+from typing import Annotated, Optional
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -82,11 +82,13 @@ class Prepare(BaseModel):
     request_id: str = Field(min_length=8, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
     version_id: str = Field(min_length=1, max_length=80)
     sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
-    paragraph_ids: Optional[list[str]] = Field(default=None, min_length=1, max_length=200)
+    paragraph_ids: Optional[list[Annotated[str, Field(min_length=2, max_length=12)]]] = Field(default=None, min_length=1, max_length=200)
     question: str = Field(default="", max_length=500)
 
 
 async def _is_party(db, actor, version_id: str) -> bool:
+    # Any request of theirs whose envelope carried this version, whatever its
+    # status, as for the owner's own document list (routes/document_signatures).
     user_id = actor.get("id")
     return bool(await db[DOCUMENT_REQUESTS_COLLECTION].find_one({
         "barn_id": resolve_barn_id(actor), f"{ENVELOPE_FIELD}.version_id": version_id,
@@ -135,7 +137,9 @@ class Explanations:
         prior = await self._prior(actor, body.request_id)
         if prior is not None:
             context = prior.get(CONTEXT_KEY) or {}
+            # Same version, same hash shown, same paragraphs, same question: anything else is not a resend.
             if prior.get("source_type") != SOURCE_TYPE or context.get("version_id") != body.version_id \
+                    or context.get("sha256") != body.sha256 or context.get("question") != body.question \
                     or context.get("selected_paragraph_ids") != body.paragraph_ids:
                 fail("That request id belongs to a different explanation.")
             return {"job": _private_projection(_job_projection(prior)), "request_id": body.request_id, "replayed": True}
@@ -154,7 +158,7 @@ class Explanations:
         if len(text) > MAX_SOURCE_CHARS:
             fail("This agreement is too long to explain at once. Select fewer paragraphs.", 422)
         metadata = {"version_id": row["id"], "sha256": row["sha256"], "request_id": body.request_id,
-                    "selected_paragraph_ids": body.paragraph_ids, "schema": SCHEMA}
+                    "selected_paragraph_ids": body.paragraph_ids, "question": body.question, "schema": SCHEMA}
         response = await self.create_job(DraftJobCreateIn(
             idempotency_key=body.request_id, source_type=SOURCE_TYPE, requested_output=OUTPUT, source_text=text,
             prompt=("Explain the numbered agreement paragraphs in plain language for a reader reviewing them. "
@@ -194,7 +198,7 @@ class Explanations:
         raw = (job.get("draft_result") or {}).get(SOURCE_TYPE) or {}
         points, dropped = [], 0
         for point in raw.get("points", []):
-            ids = point.get("paragraph_ids") or []
+            ids = list(dict.fromkeys(point.get("paragraph_ids") or []))
             if not ids or any(key not in allowed for key in ids):
                 dropped += 1
                 continue
