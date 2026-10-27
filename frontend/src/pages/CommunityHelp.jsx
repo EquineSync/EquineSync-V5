@@ -322,8 +322,8 @@ const MemberBoard = ({ board, settings, onChange, caps = {} }) => {
             <div className="space-y-2">
               {reports.map((r) => (
                 <div key={r.id} className="flex items-center justify-between gap-3 text-[12.5px]">
-                  <span className="text-equine-ink truncate">{r.task_title}{r.performed_at ? ` · done ${fmtDate(r.performed_at)} ${fmtTime(r.performed_at)}` : ""}</span>
-                  <ReportPill status={r.status} />
+                  <span className="text-equine-ink truncate">{r.task_title}{r.performed_at ? ` · done ${fmtDate(r.performed_at)} ${fmtTime(r.performed_at)}` : ""}{r.accepted_as === "factual_report" ? " · accepted as a report; staff record the task" : ""}</span>
+                  <ReportPill status={r.status} acceptedAs={r.accepted_as} />
                 </div>
               ))}
             </div>
@@ -556,7 +556,7 @@ const MyActivity = ({ board, horseName, onChange }) => {
             <span className="text-equine-ink truncate">{r.task_title}{r.appeal ? " · appealed" : ""}</span>
             <span className="flex items-center gap-2">
               {r.status === "rejected" && !r.appeal && <button type="button" onClick={() => appeal(r)} data-testid={`community-help-appeal-${r.id}`} className="text-[11.5px] underline text-equine-lilac">Appeal</button>}
-              <ReportPill status={r.status} />
+              <ReportPill status={r.status} acceptedAs={r.accepted_as} />
             </span>
           </div>
         ))}
@@ -587,8 +587,11 @@ const ReviewQueue = ({ queue, onChange }) => {
     setBusyId(id);
     try {
       const action = url.split("/").pop();
-      if (!await editor.execute(action, { record_id: id, ...(body || {}) })) return;
-      toast.success(okMessage);
+      const done = await editor.execute(action, { record_id: id, ...(body || {}) });
+      if (!done) return;
+      // FF-23-R006: an approval the QR-081 gate kept as a factual report recorded nothing.
+      const factual = [done?.data?.accepted_as, done?.data?.result?.accepted_as].includes("factual_report");
+      toast.success(factual ? "Accepted as a report. The task was not recorded; record it from the task list." : okMessage);
       setNotes((n) => ({ ...n, [id]: "" }));
       onChange();
     } catch (err) {
@@ -657,7 +660,7 @@ const ReviewQueue = ({ queue, onChange }) => {
                 {queue.recent_decisions.slice(0, 6).map((r) => (
                   <div key={r.id} className="flex items-center justify-between gap-3 text-[12.5px]">
                     <span className="text-equine-ink truncate">{r.task_title} · {r.reported_by_name}</span>
-                    <ReportPill status={r.status} />
+                    <ReportPill status={r.status} acceptedAs={r.accepted_as} />
                   </div>
                 ))}
               </div>
@@ -720,7 +723,8 @@ const ReviewQueue = ({ queue, onChange }) => {
 // Small pieces
 // ---------------------------------------------------------------------------
 
-const ReportPill = ({ status }) => {
+const ReportPill = ({ status, acceptedAs }) => {
+  if (status === "approved" && acceptedAs === "factual_report") return <StatusPill tone="info" data-testid="community-help-factual">Accepted as a report</StatusPill>;
   if (status === "approved") return <StatusPill tone="success">Approved</StatusPill>;
   if (status === "rejected") return <StatusPill tone="neutral">Not approved</StatusPill>;
   if (status === "superseded_by_staff") return <StatusPill tone="neutral" data-testid="community-help-superseded">Recorded by staff</StatusPill>;
