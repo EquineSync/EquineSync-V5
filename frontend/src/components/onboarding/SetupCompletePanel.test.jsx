@@ -9,6 +9,7 @@ let mockWriteState = { unsent: 0, failed: 0, held: 0 };
 const mockWrites = () => mockWriteState;
 
 beforeEach(() => {
+  mockWriteState = { unsent: 0, failed: 0, held: 0 };
   process.env.REACT_APP_ENABLE_STEAD = "true";
   window.sessionStorage.clear();
   window.matchMedia = jest.fn().mockImplementation((q) => ({ matches: false, media: q }));
@@ -60,5 +61,4 @@ test.each([
   render(<SetupCompletePanel progress={{ completed: true }} {...props} />);
   expect(screen.getByTestId("onboarding-complete-panel")).toBeInTheDocument();
   expect(screen.queryByTestId("stead-badge")).toBeNull();
-  mockWriteState = { unsent: 0, failed: 0, held: 0 };
 });

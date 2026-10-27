@@ -14,12 +14,16 @@ import useWriteQueueStatus from "../../hooks/useWriteQueueStatus";
 // the sum becomes NaN, which the policy refuses.
 const asCount = (value) => (value === undefined ? 0 : (typeof value === "number" ? value : NaN));
 
+const asList = (value) => (value === undefined ? 0 : (Array.isArray(value) ? value.length : NaN));
+
 export function attentionCount(summary) {
   const s = summary || {};
+  const billing = s.billing_summary === undefined ? {}
+    : (s.billing_summary && typeof s.billing_summary === "object" ? s.billing_summary : null);
+  if (!billing) return NaN;
   return asCount(s.meds_missed) + asCount(s.active_injuries) + asCount(s.overdue_invoices)
-    + asCount(s.open_incidents) + asCount((s.billing_summary || {}).review_required_count)
-    + asCount((s.billing_summary || {}).aging_review_count)
-    + (Array.isArray(s.alerts) ? s.alerts.length : 0);
+    + asCount(s.open_incidents) + asCount(billing.review_required_count) + asCount(billing.aging_review_count)
+    + asList(s.alerts);
 }
 
 export default function EmptyBarnCard({ summary, summaryFailed = false, refreshing = false }) {
