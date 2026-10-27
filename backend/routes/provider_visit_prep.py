@@ -24,6 +24,7 @@ from core import audit
 from core import provider_visit_prep as prep
 from core.horse_ledger_grants import is_removed_custodian
 from core.leasee_grants import is_assigned_trainer, is_owner_of
+from core.provider_lessee_reads import is_active_lessee
 from core.permissions import require_permission
 from core.provider_access import is_provider_user
 from core.provider_entitlements import require_provider_capability
@@ -65,7 +66,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await require_provider_capability(db, user, prep.CAPABILITY, request=request,
                                           resource_type="provider_visit_prep")
 
-    async def _horse(user, horse_id: str) -> Dict[str, Any]:
+    async def _horse(user, horse_id: str, *, write: bool = False) -> Dict[str, Any]:
         if is_provider_user(user):
             raise HTTPException(403, "Providers read visit prep through /service-provider/visit-prep")
         horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
@@ -73,6 +74,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             return horse
         if not horse or is_removed_custodian(user, horse):  # FD-27: the same 404 as another barn's horse
             raise HTTPException(404, "Horse not found")
+        # Founder decision 27 Oct 2026 ("All three"): an active leasee reads visit prep, read-only.
+        if await is_active_lessee(db, user, horse):
+            if write:
+                raise HTTPException(403, "A leasee reads visit prep; the owner or the barn answers it.")
+            return horse
         if is_assigned_trainer(user, horse):
             return horse
         if horse.get("barn_id") != resolve_barn_id(user):
@@ -115,7 +121,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/horses/{horse_id}/visit-prep/{list_id}/items/{key}", dependencies=gated)
     async def record(horse_id: str, list_id: str, key: str, body: RecordIn, request: Request,
                      user=Depends(get_current_user)):
-        horse = await _horse(user, horse_id)
+        horse = await _horse(user, horse_id, write=True)
         out = await prep.record(db, user, horse, list_id, key, value=body.value, note=body.note,
                                 expected_recorded_at=body.expected_recorded_at)
         await audit.record(action="provider.visit_prep.item_recorded", user=user, request=request,

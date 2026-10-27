@@ -2,6 +2,9 @@ import React from "react";
 import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import EmptyBarnCard from "./EmptyBarnCard";
+jest.mock("../../hooks/useWriteQueueStatus", () => () => mockWrites());
+let mockWriteState = { unsent: 0, failed: 0, held: 0 };
+const mockWrites = () => mockWriteState;
 
 const empty = { total_horses: 0, meds_missed: 0, active_injuries: 0, overdue_invoices: 0 };
 const mount = props => render(<MemoryRouter><EmptyBarnCard {...props} /></MemoryRouter>);
@@ -10,6 +13,7 @@ const originalOnline = Object.getOwnPropertyDescriptor(window.navigator, "onLine
 const originalFlag = process.env.REACT_APP_ENABLE_STEAD;
 
 beforeEach(() => {
+  mockWriteState = { unsent: 0, failed: 0, held: 0 };
   process.env.REACT_APP_ENABLE_STEAD = "true";
   window.sessionStorage.clear();
   window.matchMedia = jest.fn().mockImplementation(query => ({ matches: false, media: query }));
@@ -96,4 +100,30 @@ test("C1-U06 reduced motion preserves decorative Stead without reveal motion", (
   expect(screen.getByTestId("stead-badge")).toHaveAttribute("aria-hidden", "true");
   expect(screen.getByTestId("stead-badge")).toHaveAttribute("data-stead-reveal", "still");
   expect(screen.getByTestId("stead-badge")).not.toHaveClass("stead-badge--reveal");
+});
+
+// FF-47-R005: serious, unknown and unsettled contexts keep the plain card and refuse Stead.
+test.each([
+  ["an open incident", { summary: { ...empty, open_incidents: 1 } }],
+  ["a billing review hold", { summary: { ...empty, billing_summary: { review_required_count: 2 } } }],
+  ["unknown invoice aging", { summary: { ...empty, billing_summary: { aging_review_count: 1 } } }],
+  ["unknown overdue count", { summary: { ...empty, overdue_invoices: null } }],
+  ["a non-numeric attention count", { summary: { ...empty, meds_missed: "0" } }],
+])("C1-U07 confirmed-zero with %s suppresses Stead", (_name, props) => {
+  mount(props);
+  expect(screen.getByTestId("dashboard-empty-state")).toBeInTheDocument();
+  expect(screen.queryByTestId("stead-badge")).not.toBeInTheDocument();
+});
+
+test.each([["unsent", { unsent: 1 }], ["failed", { failed: 1 }], ["held for review", { held: 1 }]])(
+  "C1-U08 an offline write that is %s suppresses Stead", (_name, writes) => {
+    mockWriteState = { unsent: 0, failed: 0, held: 0, ...writes };
+    mount({ summary: empty });
+    expect(screen.getByTestId("dashboard-empty-state")).toBeInTheDocument();
+    expect(screen.queryByTestId("stead-badge")).not.toBeInTheDocument();
+  });
+
+test("C1-U08 an absent billing summary and absent counts still allow Stead on a confirmed empty barn", () => {
+  mount({ summary: { total_horses: 0 } });
+  expect(screen.getByTestId("stead-badge")).toBeInTheDocument();
 });

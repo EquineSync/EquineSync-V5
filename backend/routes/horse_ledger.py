@@ -1928,6 +1928,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if repeat:
             _fr.require_replay_author(repeat, "checked_by_user_id", user)
             return {"ok": True, "id": repeat["id"], "duplicate": True}
+        held = await _fr.held_repeat(db, kind="daily_check", barn_id=horse["barn_id"],
+                                     client_write_id=client_write_id, user=user)
+        if held:
+            return JSONResponse(status_code=held[0], content=held[1])
         now_iso = datetime.now(timezone.utc).isoformat()
         checked_at = body.get("checked_at") or now_iso
         if _fr.is_queued_write(body):

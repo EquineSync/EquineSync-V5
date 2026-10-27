@@ -235,7 +235,7 @@ def test_a_renumbered_row_cannot_make_the_next_number_collide(on_mongo):
     on_mongo(scenario)
 
 
-@pytest.mark.parametrize("value", [3.0, "decimal", 2 ** 62, 2.5])
+@pytest.mark.parametrize("value", [3.0, "decimal", 2 ** 62, 2.5, float("nan"), float("inf")])
 def test_other_numeric_versions_cannot_block_or_overflow_the_next_number(on_mongo, value):
     from bson.decimal128 import Decimal128
 

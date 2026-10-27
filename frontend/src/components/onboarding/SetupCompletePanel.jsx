@@ -4,10 +4,14 @@
 import React from "react";
 import { Card } from "../Primitives";
 import Stead from "../stead/Stead";
+import useWriteQueueStatus from "../../hooks/useWriteQueueStatus";
 
 export default function SetupCompletePanel({ progress, loadError = false, blockers = [] }) {
+  const writes = useWriteQueueStatus();
   if (!progress?.completed) return null;
-  const state = { loaded: !loadError, error: loadError, warning: blockers.length };
+  // A blockers value that is not a list is unknown, not "none" (FF-47-R001).
+  const state = { loaded: !loadError, error: loadError, warning: Array.isArray(blockers) ? blockers.length : NaN,
+    unsentWrites: writes.unsent, failedWrite: writes.failed, heldWrites: writes.held };
   return (
     <Card hover={false} className="mb-6" data-testid="onboarding-complete-panel">
       <div className="flex items-center gap-4">
