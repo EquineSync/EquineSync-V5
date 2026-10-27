@@ -353,8 +353,11 @@ class TaskEngine:
                 "template_id": template_id,
                 "scheduled_at": {"$gte": iso(now_utc() - timedelta(days=1))},
             },
-            {"_id": 0, "scheduled_at": 1},
+            {"_id": 0, "scheduled_at": 1, "occurrence_key": 1},
         ).to_list(2000)
+        from core import care_recurrence
+        if care_recurrence.enabled():  # FF-21-R002: a moved occurrence's original slot stays taken
+            return care_recurrence.taken_slots(existing)
         return {row["scheduled_at"] for row in existing}
 
     async def materialize_template(self, template: dict) -> int:
@@ -386,6 +389,10 @@ class TaskEngine:
         ]
         if not new_docs:
             return 0
+        from core import care_recurrence
+        if care_recurrence.enabled():
+            for doc in new_docs:
+                care_recurrence.stamp_occurrence(doc, template)
         await self.db.tasks.insert_many(new_docs)
         for doc in new_docs:
             await self.emit_event(
@@ -969,6 +976,10 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             raise HTTPException(409, "Care instruction templates require a participating revision writer")
         updates = body.model_dump()
         updates["updated_at"] = iso(now_utc())
+        from core import care_recurrence
+        recurrence = care_recurrence.enabled()
+        if recurrence:  # FF-21-R002: each edit is a new template revision
+            updates["revision"] = int(existing.get("revision") or 0) + 1
         await db.task_templates.update_one(scope, {"$set": updates})
         # Re-materialize future, untouched occurrences.
         # Delete future scheduled (not yet started) tasks; preserve any that
@@ -980,6 +991,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             "template_id": tpl_id,
             "status": "scheduled",
             "scheduled_at": {"$gt": future_cutoff},
+            # ...and an occurrence someone moved on its own keeps its date.
+            **(care_recurrence.replaceable_filter() if recurrence else {}),
         })
         refreshed = await db.task_templates.find_one(scope, {"_id": 0})
         new_count = await engine.materialize_template(refreshed)
@@ -1245,6 +1258,11 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             updates["scheduled_at"] = iso(sched)
             updates["window_start"] = iso(window_start)
             updates["window_end"] = iso(window_end)
+            from core import care_recurrence
+            if care_recurrence.enabled() and existing.get("template_id") and updates["scheduled_at"] != existing.get("scheduled_at"):
+                # FF-21-R002: one occurrence moved; the rest of the series is untouched.
+                updates[care_recurrence.EXCEPTION_FIELD] = True
+                updates[care_recurrence.KEY_FIELD] = existing.get(care_recurrence.KEY_FIELD) or existing.get("scheduled_at")
             if conflict["state"] != "clear":
                 updates["schedule_conflict_state"] = conflict["state"]
                 updates["schedule_conflict_details"] = conflict

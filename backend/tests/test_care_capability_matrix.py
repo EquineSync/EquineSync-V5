@@ -28,7 +28,7 @@ CARE_MODULES = {"routes.care", "routes.horse_ledger", "routes.horse_feed", "task
                 "routes.provider_care_reminders", "routes.sync_conflicts", "routes.ai_care_checklists",
                 # Switched lanes: their writers count whenever they are mounted.
                 "routes.care_preparations", "routes.care_help", "routes.specialist_incidents",
-                "routes.care_task_corrections"}
+                "routes.care_task_corrections", "routes.care_recurrence"}
 CARE_OPERATION_PREFIXES = ("/api/incidents", "/api/safety-stops", "/api/lessons/{lesson_id}/safety-stop",
                            "/api/service-requests")
 # Every editor-command adapter is either Care (its routes are matrix rows) or
@@ -135,7 +135,8 @@ def test_named_writer_collections_exist_in_source():
 SWITCHED = {"record_preparation": ("CARE_PREPARATION_ENABLED", "routes.care_preparations"),
             "staff_need_help": ("CARE_NEED_HELP_ENABLED", "routes.care_help"),
             "specialist_incident_reports": ("CARE_SPECIALIST_INCIDENTS_ENABLED", "routes.specialist_incidents"),
-            "correct_task_outcome": ("CARE_TASK_OUTCOMES_ENABLED", "routes.care_task_corrections")}
+            "correct_task_outcome": ("CARE_TASK_OUTCOMES_ENABLED", "routes.care_task_corrections"),
+            "preview_recurrence": ("CARE_RECURRENCE_ENABLED", "routes.care_recurrence")}
 
 
 @pytest.mark.parametrize("row_id", sorted(SWITCHED))
