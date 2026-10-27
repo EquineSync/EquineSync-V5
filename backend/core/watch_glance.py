@@ -71,11 +71,13 @@ async def glance(db, user):
     now = datetime.now(timezone.utc)
     _start, end = local_day_bounds(now, await barn_zone(db, barn_id))
     query = {**_task_scope(actor, barn_id), "scheduled_at": {"$lt": iso(end)}}
-    rows = await db.tasks.find(query, {"_id": 0, "id": 1, "title": 1, "status": 1, "scheduled_at": 1,
+    rows = await db.tasks.find(query, {"_id": 0, "id": 1, "title": 1, "status": 1, "scheduled_at": 1, "priority": 1,
                                        "window_start": 1, "window_end": 1}).sort([("scheduled_at", 1), ("id", 1)]).to_list(1000)
     overdue = due = 0
     upcoming = None
     for task in rows:
+        if task.get("priority") == "informational":
+            continue  # its own group on the Today page: never overdue, due or next
         status = TaskEngine._derive_status(task, now)
         if status == "overdue":
             overdue += 1

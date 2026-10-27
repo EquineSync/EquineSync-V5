@@ -8,6 +8,7 @@ struct GlanceView: View {
     @State private var message = "Loading..."
     @State private var seenTaskId: String?
     @State private var busy = false
+    @State private var notice: String?
 
     private var next: [String: Any]? { glance["next"] as? [String: Any] }
 
@@ -29,6 +30,7 @@ struct GlanceView: View {
                         } else {
                             Button("Seen") { Task { await acknowledge(id) } }.disabled(busy)
                         }
+                        if let notice { Text(notice).font(.footnote).foregroundStyle(.orange) }
                     }
                 }
                 Button("Refresh") { Task { await refresh() } }.disabled(busy)
@@ -56,11 +58,12 @@ struct GlanceView: View {
         defer { busy = false }
         // One id per tap: a resend of the same tap is the same acknowledgement.
         let request = "watch-" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        notice = nil
         do {
             _ = try await PhoneLink.shared.ask(["op": "ack", "target_kind": "task", "target_id": taskId, "request_id": request])
             seenTaskId = taskId
         } catch {
-            message = (error as? PhoneLink.Failure)?.description ?? "Not recorded. Use your iPhone."
+            notice = (error as? PhoneLink.Failure)?.description ?? "Not recorded. Use your iPhone."
         }
     }
 }

@@ -50,7 +50,5 @@ public class EquineSyncSessionPlugin: CAPPlugin, CAPBridgedPlugin {
 class MainViewController: CAPBridgeViewController {
     override open func capacitorDidLoad() {
         bridge?.registerPluginInstance(EquineSyncSessionPlugin())
-        // FF-48-R004: answers the paired watch, if any (the server keeps it off until AI_FEATURES names "watch").
-        WatchBridge.shared.activate()
     }
 }

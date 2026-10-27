@@ -32,6 +32,8 @@ def setup(role="barn_manager", user_id="reader"):
         {**base, "id": "done", "title": "Done", "scheduled_at": at(-4), "status": "completed", "assignee_user_id": "reader"},
         {**base, "id": "elsewhere", "barn_id": "other-barn", "title": "Other barn", "scheduled_at": at(-3)},
     ]
+    db.tasks.rows.append({**base, "id": "info", "title": "Farrier visiting", "priority": "informational",
+                          "scheduled_at": at(-2), "window_end": at(-1), "assignee_user_id": "reader"})
     db.horse_ledger_alerts.rows = [{"id": "a1", "barn_id": "barn", "status": "open", "horse_id": "h1", "detail": "colic signs"},
                                    {"id": "a2", "barn_id": "barn", "status": "resolved"}]
     from routes.watch import build_router
