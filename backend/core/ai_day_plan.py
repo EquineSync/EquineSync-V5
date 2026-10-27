@@ -47,6 +47,11 @@ async def _horse_names(db, barn_id, ids):
     return {row["id"]: row.get("barn_name") or row.get("name") for row in rows}
 
 
+async def _left_out(collection, query, shown):
+    # Counted after the read; a row closed in between must not make it negative.
+    return max(0, await collection.count_documents(query) - len(shown))
+
+
 async def sources(db, reader):
     from core.barn_clock import barn_zone, local_day_bounds
     from core.helpers import iso
@@ -64,13 +69,16 @@ async def sources(db, reader):
         base["assignee_user_id"] = reader["id"]
     today_q = {**base, "scheduled_at": {"$gte": iso(start), "$lt": iso(end)}}
     earlier_q = {**base, "scheduled_at": {"$lt": iso(start)}}
-    today = await db.tasks.find(today_q, {"_id": 0}).sort("scheduled_at", 1).limit(TODAY_TASKS).to_list(TODAY_TASKS)
-    earlier = await db.tasks.find(earlier_q, {"_id": 0}).sort("scheduled_at", -1).limit(EARLIER_TASKS).to_list(EARLIER_TASKS)
-    omitted = (await db.tasks.count_documents(today_q) - len(today)) + (await db.tasks.count_documents(earlier_q) - len(earlier))
+    # The id breaks ties, so the same rows are shown on every read (recurring care shares times).
+    by_time = [("scheduled_at", 1), ("id", 1)]
+    today = await db.tasks.find(today_q, {"_id": 0}).sort(by_time).limit(TODAY_TASKS).to_list(TODAY_TASKS)
+    # The oldest open work is kept in view; anything newer past the cap is counted.
+    earlier = await db.tasks.find(earlier_q, {"_id": 0}).sort(by_time).limit(EARLIER_TASKS).to_list(EARLIER_TASKS)
+    omitted = await _left_out(db.tasks, today_q, today) + await _left_out(db.tasks, earlier_q, earlier)
     names = await _horse_names(db, barn_id, {h for t in today + earlier for h in (t.get("linked_horse_ids") or [])})
     rows = []
     # Earlier days' open work first (oldest first), then today's in time order.
-    for task, earlier_day in [(t, True) for t in reversed(earlier)] + [(t, False) for t in today]:
+    for task, earlier_day in [(t, True) for t in earlier] + [(t, False) for t in today]:
         # The Today page's own status, derived from the task's window.
         status = TaskEngine._derive_status(task, now)
         values = {key: text(task.get(key), 300) for key in TASK_FIELDS if task.get(key) not in (None, "")}
@@ -85,9 +93,9 @@ async def sources(db, reader):
 
     if role_of(reader) in CARE_READERS:
         miss_q, order_q = {"barn_id": barn_id, "acknowledged_at": None}, {"barn_id": barn_id, "ended_at": None}
-        misses = await db.care_misses.find(miss_q, {"_id": 0}).sort("missed_at", -1).limit(MAX_CARE).to_list(MAX_CARE)
-        orders = await db.stall_rest_orders.find(order_q, {"_id": 0}).sort("started_at", -1).limit(MAX_CARE).to_list(MAX_CARE)
-        omitted += (await db.care_misses.count_documents(miss_q) - len(misses)) + (await db.stall_rest_orders.count_documents(order_q) - len(orders))
+        misses = await db.care_misses.find(miss_q, {"_id": 0}).sort([("missed_at", -1), ("id", 1)]).limit(MAX_CARE).to_list(MAX_CARE)
+        orders = await db.stall_rest_orders.find(order_q, {"_id": 0}).sort([("started_at", -1), ("id", 1)]).limit(MAX_CARE).to_list(MAX_CARE)
+        omitted += await _left_out(db.care_misses, miss_q, misses) + await _left_out(db.stall_rest_orders, order_q, orders)
         names = await _horse_names(db, barn_id, {h for m in misses for h in (m.get("horse_ids") or [])} | {o.get("horse_id") for o in orders if o.get("horse_id")})
         for miss in misses:
             rows.append({"id": "miss:" + miss["id"], "kind": "missed_care", "label": text(f"Missed: {miss.get('task_title') or miss.get('category') or 'care'}", 120),
@@ -103,11 +111,10 @@ async def sources(db, reader):
                                     "started_at": order.get("started_at")},
                          "as_of": order.get("created_at")})
     if can(reader, "staff:read"):
-        handoffs = await db.shift_handoff_reports.find({"barn_id": barn_id, "archived_at": {"$exists": False},
-                                                        "data.shift_date": scope["barn_day"]}, {"_id": 0}).to_list(100)
-        handoffs = sorted(handoffs, key=lambda r: r["id"])
-        omitted += max(0, len(handoffs) - MAX_HANDOFFS)
-        for row in handoffs[:MAX_HANDOFFS]:
+        handoff_q = {"barn_id": barn_id, "archived_at": {"$exists": False}, "data.shift_date": scope["barn_day"]}
+        handoffs = await db.shift_handoff_reports.find(handoff_q, {"_id": 0}).sort([("id", 1)]).limit(MAX_HANDOFFS).to_list(MAX_HANDOFFS)
+        omitted += await _left_out(db.shift_handoff_reports, handoff_q, handoffs)
+        for row in handoffs:
             data = row.get("data") or {}
             rows.append({"id": "handoff:" + row["id"], "kind": "recorded_handoff",
                          "label": text(f"Handoff {data.get('area') or ''}".strip(), 120),

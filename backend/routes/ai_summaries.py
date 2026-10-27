@@ -1,5 +1,5 @@
 """Cited summaries for the approved AI packages (FF-38-R011). See core/ai_cited_summaries.py."""
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from core.ai_cited_summaries import PRIVATE, Prepare, Summaries, context, current_summary_actor, fail, spec_for
 
@@ -26,8 +26,14 @@ def build_router(*, db, get_current_user, create_job, configured):
         return await service.recent(user, kind)
 
     @router.post("/{kind}/prepare", status_code=201)
-    async def prepare(kind: str, body: Prepare, request: Request, user=Depends(get_current_user)):
+    async def prepare(kind: str, request: Request, user=Depends(get_current_user)):
+        # The body is read only after the switch and reader checks, so with the
+        # switch off even an unreadable body is a 404.
         await current_summary_actor(db, user, kind)
+        try:
+            body = Prepare.model_validate(await request.json())
+        except ValueError as error:  # JSON decode errors and pydantic ValidationError
+            raise HTTPException(422, "A request id and the current source version are required.") from error
         if not configured:
             fail("AI drafting is not configured. The records remain available.", 503)
         return await service.prepare(user, kind, body, request)

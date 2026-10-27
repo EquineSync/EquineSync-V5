@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from services.ai_draft_extractor import normalize_draft_payload
 import test_ai_care_checklists as care_tests
 from test_ai_care_checklists import environment  # noqa: F401  (autouse key setup)
-from test_ai_draft_pipeline import FakeCursor, app_for
+from test_ai_draft_pipeline import app_for
 
 ROOT = "/api/ai/summaries/day-plan"
 NOW = datetime.now(timezone.utc)
@@ -39,6 +39,24 @@ def matches(row, query):
     return care_tests.matches(row, plain)
 
 
+class Cursor:
+    """Sorts on one key or a list of (key, direction) pairs, as Motor does."""
+    def __init__(self, rows):
+        self.rows = rows
+
+    def sort(self, key, direction=1):
+        for name, way in reversed(key if isinstance(key, list) else [(key, direction)]):
+            self.rows = sorted(self.rows, key=lambda row: str(care_tests.field(row, name) or ""), reverse=way < 0)
+        return self
+
+    def limit(self, limit):
+        self.rows = self.rows[:limit]
+        return self
+
+    async def to_list(self, length):
+        return self.rows[:length]
+
+
 class Collection(care_tests.Collection):
     async def find_one(self, query, projection=None, **kwargs):
         for row in self.rows:
@@ -55,7 +73,7 @@ class Collection(care_tests.Collection):
         return None
 
     def find(self, query, projection=None, **kwargs):
-        return FakeCursor([deepcopy(r) for r in self.rows if matches(r, query)])
+        return Cursor([deepcopy(r) for r in self.rows if matches(r, query)])
 
     async def count_documents(self, query, **kwargs):
         return sum(1 for r in self.rows if matches(r, query))
@@ -185,7 +203,8 @@ def test_earlier_open_work_cannot_crowd_out_today_and_every_cut_is_counted(on):
     ctx = client.get(ROOT + "/context").json()
     ids = [s["id"] for s in ctx["sources"]]
     assert {"task:now0", "task:now1", "task:now2"} <= set(ids)
-    assert sum(i.startswith("task:old") for i in ids) == 10 and sum(i.startswith("miss:") for i in ids) == 10
+    assert [i for i in ids if i.startswith("task:old")] == [f"task:old{i:02d}" for i in range(10)]  # the oldest stay in view
+    assert sum(i.startswith("miss:") for i in ids) == 10
     assert ctx["omitted"] == 20 + 2
 
 
@@ -202,6 +221,23 @@ def test_a_busy_barn_is_trimmed_to_fit_and_can_still_be_prepared(on):
 def test_a_malformed_request_with_the_switch_off_is_still_not_found():
     _, _, client = setup()
     assert client.post(ROOT + "/prepare", json={"unexpected": True}).status_code == 404
+    assert client.post(ROOT + "/prepare", content=b"{bad", headers={"content-type": "application/json"}).status_code == 404
+
+
+def test_a_malformed_request_with_the_switch_on_is_refused(on):
+    _, extractor, client = setup()
+    assert client.post(ROOT + "/prepare", content=b"{bad", headers={"content-type": "application/json"}).status_code == 422
+    assert client.post(ROOT + "/prepare", json={"request_id": "x"}).status_code == 422 and not extractor.calls
+
+
+def test_tied_times_show_the_same_rows_on_every_read(on):
+    db, _, client = setup()
+    db.tasks.rows = [task(f"tie{i:02d}", TODAY, "06") for i in range(30)]
+    first = client.get(ROOT + "/context").json()
+    db.tasks.rows.reverse()
+    again = client.get(ROOT + "/context").json()
+    assert first["source_version"] == again["source_version"]
+    assert [s["id"] for s in first["sources"]][:25] == [f"task:tie{i:02d}" for i in range(25)] and first["omitted"] == 5
 
 
 def test_a_barn_owner_gets_no_care_lists_its_care_routes_refuse(on):
