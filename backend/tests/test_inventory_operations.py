@@ -118,7 +118,8 @@ def test_the_purchaser_approves_and_receiving_flags_differences(client, db, on):
 
 
 def test_expired_or_suspect_lots_wait_for_the_owner_or_manager(client, db, on):
-    made = client.post(f"{ROOT}/lots", headers=h("groom_o"), json={"item_id": "inv_grain", "label": "Old", "expires_on": "2020-01-01"})
+    made = client.post(f"{ROOT}/lots", headers=h("groom_o"), json={"request_id": "lot-0001", "item_id": "inv_grain", "label": "Old",
+                                                                   "expires_on": "2020-01-01"})
     assert made.status_code == 200 and made.json()["needs_review"] is True and made.json()["usable"] is None
     lot = made.json()
     act = lambda user, version, **x: client.post(f"{ROOT}/lots/{lot['id']}/actions", headers=h(user), json={"version": version, **x})
@@ -127,9 +128,67 @@ def test_expired_or_suspect_lots_wait_for_the_owner_or_manager(client, db, on):
     reviewed = act("mgr_o", 1, action="review", outcome="not_usable", note="Mould")
     assert reviewed.json()["needs_review"] is False and reviewed.json()["usable"] is False
     assert db.inventory.find_one({"id": "inv_grain"})["quantity"] == 10  # a review never changes stock
-    fresh = client.post(f"{ROOT}/lots", headers=h("groom_o"), json={"item_id": "inv_grain", "label": "New"}).json()
+    fresh = client.post(f"{ROOT}/lots", headers=h("groom_o"), json={"request_id": "lot-0002", "item_id": "inv_grain", "label": "New"}).json()
+    again = client.post(f"{ROOT}/lots", headers=h("groom_o"), json={"request_id": "lot-0002", "item_id": "inv_grain", "label": "New"})
+    assert again.json()["id"] == fresh["id"]  # a double submit makes one lot
     flagged = client.post(f"{ROOT}/lots/{fresh['id']}/actions", headers=h("groom_o"),
                           json={"version": 1, "action": "flag", "reason": "Bag torn"})
     assert flagged.json()["needs_review"] is True
     caps = client.get("/api/inventory/capabilities", headers=h("mgr_o")).json()
     assert not {"lots_and_expiry", "purchasing", "receiving", "usage", "forecast"} & set(caps["unavailable"])
+
+
+def test_a_review_on_or_before_the_expiry_day_does_not_clear_expiry(client, db, on, monkeypatch):
+    from datetime import date
+    from core import inventory_operations as ops
+    db.barns.update_one({"id": BARN}, {"$set": {"timezone": "America/Los_Angeles"}})
+    lot = client.post(f"{ROOT}/lots", headers=h("groom_o"), json={"request_id": "lot-0009", "item_id": "inv_grain",
+                                                                  "expires_on": "2026-11-01"}).json()
+
+    async def on_day(db, barn_id, d=date(2026, 11, 1)):
+        return d
+    monkeypatch.setattr(ops, "barn_today", on_day)  # reviewed on the expiry day itself
+    client.post(f"{ROOT}/lots/{lot['id']}/actions", headers=h("mgr_o"), json={"version": 1, "action": "review", "outcome": "usable"})
+
+    async def next_day(db, barn_id):
+        return date(2026, 11, 2)
+    monkeypatch.setattr(ops, "barn_today", next_day)
+    listed = next(l for l in client.get(f"{ROOT}/lots", headers=h("groom_o")).json() if l["id"] == lot["id"])
+    assert listed["expired"] is True and listed["needs_review"] is True and listed["usable"] is None
+
+
+def test_use_from_before_the_latest_count_does_not_move_stock(client, db, on):
+    db.inventory.update_one({"id": "inv_grain"}, {"$set": {"quantity": 8, "quantity_observed_at": "2026-10-27T10:00:00+00:00"}})
+    late = use(client, note="Breakfast", used_at="2026-10-27T09:00:00+00:00")
+    assert late.status_code == 200 and late.json()["counted_after"] is True and late.json()["quantity"] == 8
+    assert db.inventory.find_one({"id": "inv_grain"})["quantity"] == 8
+    assert db.inventory_usage_entries.count_documents({"item_id": "inv_grain"}) == 1  # still counts as use
+
+
+def test_owners_cannot_read_purchasing_or_stock_records(client, db, on):
+    for path in ("purchase-orders", "lots", "items"):
+        assert client.get(f"{ROOT}/{path}", headers=h("owner_o")).status_code == 403
+
+
+def test_a_failed_posting_is_finished_by_the_same_request_and_nothing_counts_twice(client, db, on, monkeypatch):
+    from fastapi import HTTPException
+    from core import inventory_operations as ops
+    po = client.post(f"{ROOT}/purchase-orders", headers=h("groom_o"), json={
+        "request_id": "po-0009", "vendor": "Feed Co", "lines": [{"item_id": "inv_grain", "quantity": 5}]}).json()
+    for n, action in enumerate(("approve", "order")):
+        client.post(f"{ROOT}/purchase-orders/{po['id']}/actions", headers=h("mgr_o"), json={"action": action, "version": n + 1})
+    real = ops.apply_stock_change
+
+    async def busy(*args, **kwargs):
+        raise HTTPException(409, {"code": "stock_changed"})
+    monkeypatch.setattr(ops, "apply_stock_change", busy)
+    body = {"request_id": "rcv-0009", "version": 3, "lines": [{"line_id": po["lines"][0]["id"], "quantity": 5}]}
+    first = client.post(f"{ROOT}/purchase-orders/{po['id']}/receive", headers=h("groom_o"), json=body).json()
+    assert first["stock_problems"] and db.inventory.find_one({"id": "inv_grain"})["quantity"] == 10
+    monkeypatch.setattr(ops, "apply_stock_change", real)
+    finish = client.post(f"{ROOT}/purchase-orders/{po['id']}/receive", headers=h("groom_o"),
+                         json={"request_id": "rcv-0009", "lines": []}).json()
+    assert finish["stock_problems"] == [] and finish["lines"][0]["received"] == 5
+    assert db.inventory.find_one({"id": "inv_grain"})["quantity"] == 15
+    other = dict(body, lines=[{"line_id": po["lines"][0]["id"], "quantity": 1}])
+    assert client.post(f"{ROOT}/purchase-orders/{po['id']}/receive", headers=h("groom_o"), json=other).status_code == 409

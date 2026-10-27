@@ -112,6 +112,12 @@ async def _ensure_indexes(db) -> None:
     _indexed.add(id(db))
 
 
+def _no_count_since_receipt(prior: Dict[str, Any], item: Dict[str, Any]) -> bool:
+    if prior.get("received_counts") is not None:
+        return prior["received_counts"] == len(item.get("count_history") or [])
+    return prior.get("received_count_version") == int(item.get("count_version") or 0)  # recorded before counts were tracked
+
+
 def capabilities(user) -> Dict[str, Any]:
     on = enabled()
     return {"enabled": on, "can_raise": on and can(user, RAISE_CAP), "can_purchase": on and can(user, PURCHASE_CAP),
@@ -181,14 +187,15 @@ async def raise_from_thresholds(db, user) -> Dict[str, Any]:
     await _ensure_indexes(db)
     barn_id = resolve_barn_id(user)
     items = await db.inventory.find({"barn_id": barn_id, "archived_at": {"$exists": False}},
-                                    {"_id": 0, "id": 1, "name": 1, "quantity": 1, "reorder_at": 1, "count_version": 1}).to_list(2000)
+                                    {"_id": 0, "id": 1, "name": 1, "quantity": 1, "reorder_at": 1, "count_version": 1,
+                                     "count_history": 1}).to_list(2000)
     # Any open request for an item (manual or from a threshold) already covers it, and a
     # received request covers it until a newer count is recorded (receiving posts no stock).
     covered = {row["inventory_item_id"]: row for row in await db[COLLECTION].find(
         {"barn_id": barn_id, "inventory_item_id": {"$type": "string"},
          "$or": [{"status": {"$in": list(OPEN)}}, {"status": "received"}]},
-        {"_id": 0, "inventory_item_id": 1, "status": 1, "received_count_version": 1}).to_list(5000)
-        if row["status"] in OPEN or row.get("received_count_version") is not None}
+        {"_id": 0, "inventory_item_id": 1, "status": 1, "received_count_version": 1, "received_counts": 1}).to_list(5000)
+        if row["status"] in OPEN or row.get("received_count_version") is not None or row.get("received_counts") is not None}
     raised, skipped_unknown = [], 0
     now = _now()
     for item in items:
@@ -202,7 +209,7 @@ async def raise_from_thresholds(db, user) -> Dict[str, Any]:
         if not low:
             continue
         prior = covered.get(item["id"])
-        if prior and (prior["status"] in OPEN or prior.get("received_count_version") == int(item.get("count_version") or 0)):
+        if prior and (prior["status"] in OPEN or _no_count_since_receipt(prior, item)):
             continue
         quantity = confirmed_quantity(item.get("quantity"))
         doc = {"id": "rst_" + uuid.uuid4().hex[:20], "barn_id": barn_id, "item_label": item.get("name") or "Item",
@@ -264,9 +271,11 @@ async def act(db, user, request_id_: str, body: Dict[str, Any]) -> Dict[str, Any
         if action in ("decline", "cancel"):
             sets[f"{action}_reason"] = entry["reason"] = _text(body.get("reason"), "reason", 500, required=True)
         if action == "receive" and current.get("inventory_item_id"):
-            item = await db.inventory.find_one({"id": current["inventory_item_id"], "barn_id": barn_id}, {"_id": 0, "count_version": 1})
-            # The item is covered until a count newer than this receipt is recorded.
-            sets["received_count_version"] = int((item or {}).get("count_version") or 0)
+            item = await db.inventory.find_one({"id": current["inventory_item_id"], "barn_id": barn_id},
+                                               {"_id": 0, "count_version": 1, "count_history": 1})
+            # The item is covered until a count newer than this receipt is recorded. Counts are
+            # the count history (a usage or a receipt also moves count_version, but is not a count).
+            sets["received_counts"] = len((item or {}).get("count_history") or [])
     elif action == "combine":
         if current["status"] not in ("requested", "approved"):
             raise HTTPException(409, {"code": "wrong_state", "message": "Only a requested or approved request can be combined."})

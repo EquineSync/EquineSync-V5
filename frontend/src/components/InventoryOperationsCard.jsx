@@ -75,6 +75,7 @@ function PurchaseOrders({ items, caps, reload, orders }) {
   const [got, setGot] = useState({});
   const [complete, setComplete] = useState(false);
   const attempt = useRef({ key: "", id: "" });
+  const delivery = useRef({ key: "", id: "" });
   const create = async (event) => {
     event.preventDefault();
     const body = { vendor: form.vendor, lines: [{ item_id: form.item_id || null, label: form.item_id ? null : form.label, quantity: Number(form.quantity) }] };
@@ -105,18 +106,33 @@ function PurchaseOrders({ items, caps, reload, orders }) {
     event.preventDefault();
     const lines = receiving.lines.filter((l) => got[l.id]?.quantity !== undefined && got[l.id]?.quantity !== "")
       .map((l) => ({ line_id: l.id, quantity: Number(got[l.id].quantity), lot_label: got[l.id].lot_label || null, expires_on: got[l.id].expires_on || null }));
+    // One id per delivery: a retry of the same delivery (a lost response, say) is recorded once.
+    const key = JSON.stringify([receiving.id, receiving.version, complete, lines]);
+    if (delivery.current.key !== key) delivery.current = { key, id: newId("rcv") };
     try {
       const { data } = await api.post(`/inventory-operations/purchase-orders/${receiving.id}/receive`,
-        { request_id: newId("rcv"), version: receiving.version, complete, lines });
-      if (data.stock_problems?.length) toast.error("Some lines could not be added to stock. Open the order and receive again.");
+        { request_id: delivery.current.id, version: receiving.version, complete, lines });
+      if (data.stock_problems?.length) toast.error("Some lines were not added to stock yet. Use Finish adding to stock on the order.");
+      delivery.current = { key: "", id: "" };
       setReceiving(null); setGot({}); setComplete(false);
-    } catch (err) { toast.error(refusal(err, "The delivery could not be recorded.")); }
+    } catch (err) {
+      if (err?.response?.status >= 400 && err?.response?.status < 500) delivery.current = { key: "", id: "" };
+      toast.error(refusal(err, "The delivery could not be recorded."));
+    }
+    reload();
+  };
+  const finish = async (po, receipt) => {
+    // The same request again with no lines adds whatever that delivery did not add to stock yet.
+    try {
+      const { data } = await api.post(`/inventory-operations/purchase-orders/${po.id}/receive`, { request_id: receipt.request_id, lines: [] });
+      if (data.stock_problems?.length) toast.error("Still not added. The item may have been counted meanwhile; try again.");
+    } catch (err) { toast.error(refusal(err, "The delivery could not be finished.")); }
     reload();
   };
   return (
     <div className="mb-4" data-testid="inventory-purchase-orders">
       <div className="text-equine-ink font-medium mb-2">Purchase orders</div>
-      <form onSubmit={create} className="flex flex-wrap gap-2 items-end mb-2">
+      {caps.can_record && <form onSubmit={create} className="flex flex-wrap gap-2 items-end mb-2">
         <label className="text-[12px] text-equine-inkMuted">Vendor
           <input className="input block" required maxLength={120} value={form.vendor} onChange={(e) => setForm({ ...form, vendor: e.target.value })} />
         </label>
@@ -135,7 +151,7 @@ function PurchaseOrders({ items, caps, reload, orders }) {
           <input type="number" min="0" step="any" required className="input block w-24" value={form.quantity} onChange={(e) => setForm({ ...form, quantity: e.target.value })} />
         </label>
         <button type="submit" className="btn-secondary">Ask for approval</button>
-      </form>
+      </form>}
       <div className="space-y-2">
         {orders.map((po) => (
           <div key={po.id} className="text-[13px]" data-testid={`po-${po.id}`}>
@@ -146,9 +162,12 @@ function PurchaseOrders({ items, caps, reload, orders }) {
               {caps.can_purchase && (PO_NEXT[po.status] || []).map((a) => (
                 <button key={a} type="button" className="btn-secondary text-[12px]" onClick={() => act(po, a)}>{PO_LABEL[a]}</button>
               ))}
-              {["ordered", "partially_received"].includes(po.status) && (
+              {caps.can_record && ["ordered", "partially_received"].includes(po.status) && (
                 <button type="button" className="btn-secondary text-[12px]" onClick={() => setReceiving(po)}>Record delivery</button>
               )}
+              {caps.can_record && (po.receipts || []).filter((r) => (r.lines || []).some((l) => !l.stock_posted)).map((r) => (
+                <button key={r.request_id} type="button" className="btn-secondary text-[12px]" onClick={() => finish(po, r)}>Finish adding to stock</button>
+              ))}
             </div>
             {po.discrepancies?.length > 0 && (
               <div className="text-equine-clay text-[12px]" data-testid={`po-discrepancy-${po.id}`}>
@@ -195,10 +214,20 @@ function PurchaseOrders({ items, caps, reload, orders }) {
 
 function Lots({ items, caps, reload, lots }) {
   const [form, setForm] = useState({ item_id: "", label: "", expires_on: "" });
+  const attempt = useRef({ key: "", id: "" });
   const create = async (event) => {
     event.preventDefault();
-    try { await api.post("/inventory-operations/lots", { item_id: form.item_id, label: form.label || null, expires_on: form.expires_on || null }); setForm({ item_id: "", label: "", expires_on: "" }); }
-    catch (err) { toast.error(refusal(err, "The lot could not be recorded.")); }
+    const body = { item_id: form.item_id, label: form.label || null, expires_on: form.expires_on || null };
+    const key = JSON.stringify(body);
+    if (attempt.current.key !== key) attempt.current = { key, id: newId("lot") };
+    try {
+      await api.post("/inventory-operations/lots", { request_id: attempt.current.id, ...body });
+      attempt.current = { key: "", id: "" };
+      setForm({ item_id: "", label: "", expires_on: "" });
+    } catch (err) {
+      if (err?.response?.status >= 400 && err?.response?.status < 500) attempt.current = { key: "", id: "" };
+      toast.error(refusal(err, "The lot could not be recorded."));
+    }
     reload();
   };
   const act = async (lot, body) => {
@@ -209,7 +238,7 @@ function Lots({ items, caps, reload, lots }) {
   return (
     <div className="mb-4" data-testid="inventory-lots">
       <div className="text-equine-ink font-medium mb-2">Lots and expiry</div>
-      <form onSubmit={create} className="flex flex-wrap gap-2 items-end mb-2">
+      {caps.can_record && <form onSubmit={create} className="flex flex-wrap gap-2 items-end mb-2">
         <label className="text-[12px] text-equine-inkMuted">Item
           <select className="input block" required value={form.item_id} onChange={(e) => setForm({ ...form, item_id: e.target.value })}>
             <option value="">Choose…</option>
@@ -223,7 +252,7 @@ function Lots({ items, caps, reload, lots }) {
           <input type="date" className="input block" value={form.expires_on} onChange={(e) => setForm({ ...form, expires_on: e.target.value })} />
         </label>
         <button type="submit" className="btn-secondary">Add lot</button>
-      </form>
+      </form>}
       <div className="space-y-1 text-[13px]">
         {lots.map((lot) => (
           <div key={lot.id} className="flex items-center gap-2 flex-wrap" data-testid={`lot-${lot.id}`}>
@@ -251,13 +280,16 @@ function Lots({ items, caps, reload, lots }) {
   );
 }
 
-export default function InventoryOperationsCard({ items: pageItems = [] }) {
+export default function InventoryOperationsCard({ items: pageItems = [], onStockChanged }) {
   const [caps, setCaps] = useState(null);
   const [usageItems, setUsageItems] = useState([]);
   const [orders, setOrders] = useState([]);
   const [lots, setLots] = useState([]);
   const live = useRef(true);
   const capsRef = useRef(null);
+  const changed = useRef(false); // the first read changes nothing
+  const onChangedRef = useRef(onStockChanged);
+  onChangedRef.current = onStockChanged;
   useEffect(() => () => { live.current = false; }, []);
   // Reads the lanes switched on; caps live in a ref so reloading never re-asks for them.
   const reload = useCallback(async () => {
@@ -271,6 +303,8 @@ export default function InventoryOperationsCard({ items: pageItems = [] }) {
       ]);
       if (!live.current) return;
       setUsageItems(u.data || []); setOrders(p.data || []); setLots(l.data || []);
+      if (onChangedRef.current && changed.current) onChangedRef.current(); // the page's list shows the new quantity
+      changed.current = true;
     } catch (err) { toast.error(refusal(err, "Inventory records could not be loaded.")); }
   }, []);
   useEffect(() => {
@@ -286,7 +320,7 @@ export default function InventoryOperationsCard({ items: pageItems = [] }) {
   return (
     <Card hover={false} className="mb-6" data-testid="inventory-operations">
       <div className="label-eyebrow-muted mb-3">Stock records</div>
-      {caps.usage && <Usage items={usageItems.length ? usageItems : items.map((i) => ({ ...i, quantity: null, forecast: { usage_entries: 0, note: "" } }))} reload={reload} />}
+      {caps.usage && caps.can_record && <Usage items={usageItems.length ? usageItems : items.map((i) => ({ ...i, quantity: null, forecast: { usage_entries: 0, note: "" } }))} reload={reload} />}
       {caps.purchasing && <PurchaseOrders items={items} caps={caps} orders={orders} reload={reload} />}
       {caps.lots && <Lots items={items} caps={caps} lots={lots} reload={reload} />}
       <div className="text-[12px] text-equine-inkMuted">{Object.values(caps.unavailable || {}).join(" ")}</div>

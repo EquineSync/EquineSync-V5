@@ -52,6 +52,8 @@ from core.tenancy import resolve_barn_id
 LOTS, PURCHASING, USAGE = "inventory_lots", "inventory_purchasing", "inventory_usage"
 LOT_COLLECTION = "inventory_lots"
 PO_COLLECTION = "inventory_purchase_orders"
+# Every recorded use, for the forecast (the item keeps only its latest stock changes).
+USAGE_LEDGER = "inventory_usage_entries"
 STAFF_CAP = "operations:write"
 PURCHASE_CAP = "barn:manage"
 REVIEWERS = {"admin", "barn_owner", "barn_manager"}
@@ -59,6 +61,7 @@ MAX_EVENTS = 500
 MAX_LINES = 50
 FORECAST_DAYS = 30
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9_-]{6,128}$")
+_indexed: set = set()
 PO_MOVES = {
     "approve": (("awaiting_approval",), "approved"),
     "order": (("approved",), "ordered"),
@@ -164,11 +167,24 @@ def _conflict(code: str, message: str, **extra: Any) -> HTTPException:
     return HTTPException(409, {"code": code, "message": message, **extra})
 
 
+async def _ensure_indexes(db) -> None:
+    if id(db) in _indexed:
+        return
+    await db[PO_COLLECTION].create_index([("barn_id", 1), ("create_request_id", 1)], unique=True, name="po_request_id")
+    await db[USAGE_LEDGER].create_index([("barn_id", 1), ("request_id", 1)], unique=True, name="usage_request_id")
+    await db[USAGE_LEDGER].create_index([("barn_id", 1), ("used_at", -1)], name="usage_recent")
+    await db[LOT_COLLECTION].create_index([("barn_id", 1), ("create_request_id", 1)], unique=True, name="lot_request_id",
+                                          partialFilterExpression={"create_request_id": {"$type": "string"}})
+    _indexed.add(id(db))
+
+
 # ---------------- stock changes ----------------
 
 async def apply_stock_change(db, user: Dict[str, Any], barn_id: str, item_id: str, delta: float, kind: str,
-                             ref: Dict[str, Any], request_id: str) -> Dict[str, Any]:
-    """Move confirmed stock by ``delta`` with the count version, once per request id."""
+                             ref: Dict[str, Any], request_id: str, effective_at: Optional[str] = None) -> Dict[str, Any]:
+    """Move confirmed stock by ``delta`` with the count version, once per request id (the item
+    keeps its latest 500 changes, which is the replay window). A change that happened before
+    the current count was observed is recorded but moves nothing: the count already shows it."""
     item = await _item(db, barn_id, item_id)
     for event in item.get("stock_events") or []:
         if event.get("request_id") == request_id:
@@ -176,12 +192,15 @@ async def apply_stock_change(db, user: Dict[str, Any], barn_id: str, item_id: st
                 raise _conflict("request_id_reused", "That request id was already used for a different stock change.")
             return {**event, "replayed": True}
     known = confirmed_quantity(item.get("quantity"))
-    after = None if known is None else round(known + delta, 6)
+    observed = item.get("quantity_observed_at")
+    counted_after = bool(effective_at and isinstance(observed, str) and effective_at < observed)
+    after = known if counted_after or known is None else round(known + delta, 6)
     if after is not None and after < 0:
         raise _conflict("stock_below_zero", f"Recorded stock is {known:g}. Count it before recording more use than that.")
     version = int(item.get("count_version") or 0)
     event = {"id": "stk_" + uuid.uuid4().hex[:20], "request_id": request_id, "kind": kind, "delta": delta,
              "previous": known, "quantity": after, "quantity_known": known is not None, "ref": ref,
+             "counted_after": counted_after,
              "by": _actor(user), "at": _now()}
     fence: Dict[str, Any] = {"id": item["id"], "barn_id": barn_id, "archived_at": {"$exists": False}}
     if version:
@@ -189,7 +208,7 @@ async def apply_stock_change(db, user: Dict[str, Any], barn_id: str, item_id: st
     else:
         fence["$or"] = [{"count_version": {"$exists": False}}, {"count_version": 0}]
     sets: Dict[str, Any] = {"updated_at": event["at"]}
-    if after is not None:
+    if after is not None and not counted_after:
         sets["quantity"] = after
     updated = await db.inventory.find_one_and_update(
         fence, {"$set": sets, "$inc": {"count_version": 1},
@@ -221,26 +240,24 @@ async def record_usage(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[s
         ref.update(task_id=task["id"], task_title=task.get("title"))
     elif not note:
         raise HTTPException(422, "A manual usage entry says what the stock was used for.")
-    return await apply_stock_change(db, user, barn_id, _id(body.get("item_id"), "item_id"), -quantity, "usage", ref,
-                                    f"use:{request_id}")
+    await _ensure_indexes(db)
+    item_id = _id(body.get("item_id"), "item_id")
+    event = await apply_stock_change(db, user, barn_id, item_id, -quantity, "usage", ref, f"use:{request_id}",
+                                     effective_at=used_at)
+    # The forecast's ledger; written again on a replay, so a crash between the two writes heals on retry.
+    await db[USAGE_LEDGER].update_one(
+        {"barn_id": barn_id, "request_id": request_id},
+        {"$setOnInsert": {"barn_id": barn_id, "request_id": request_id, "item_id": item_id, "quantity": quantity,
+                          "used_at": event["ref"]["used_at"], "task_id": event["ref"].get("task_id"),
+                          "by": event["by"], "recorded_at": event["at"]}}, upsert=True)
+    return event
 
 
-def forecast(item: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
-    """Average daily use over the last 30 days, as an estimate beside confirmed stock (QR-058)."""
-    now = now or datetime.now(timezone.utc)
-    since = now - timedelta(days=FORECAST_DAYS)
-    used = 0.0
-    events = 0
-    for event in item.get("stock_events") or []:
-        if event.get("kind") != "usage":
-            continue
-        try:
-            at = datetime.fromisoformat((event.get("ref") or {}).get("used_at") or event.get("at"))
-        except (TypeError, ValueError):
-            continue
-        if since <= at <= now:
-            used += -float(event.get("delta") or 0)
-            events += 1
+def forecast(item: Dict[str, Any], entries: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Average daily use over the last 30 days, as an estimate beside confirmed stock (QR-058).
+    ``entries`` are the item's recorded uses in that window, from the usage ledger."""
+    used = sum(float(e.get("quantity") or 0) for e in entries)
+    events = len(entries)
     average = used / FORECAST_DAYS
     known = confirmed_quantity(item.get("quantity"))
     days = round(known / average, 1) if known is not None and average > 0 else None
@@ -257,8 +274,10 @@ def _lot_view(lot: Dict[str, Any], today: date) -> Dict[str, Any]:
     review = lot.get("review")
     # A review counts for the condition it saw: one made before the lot expired or was flagged does not clear it.
     reviewed_after = (review or {}).get("at") or ""
+    # Expiry is cleared only by a review on a barn day after the lot expired (it is first
+    # expired the day after its date); a flag only by a review made after the flag.
     needs = (lot.get("flagged") and (lot["flagged"][-1]["at"] > reviewed_after)) or (
-        expired and (not review or reviewed_after[:10] < expires))
+        expired and (not review or (review.get("local_date") or "") <= expires))
     return {**{k: lot.get(k) for k in ("id", "item_id", "item_name", "label", "quantity", "expires_on", "received_on",
                                        "source", "flagged", "review", "version")},
             "expired": expired, "needs_review": bool(needs),
@@ -266,18 +285,27 @@ def _lot_view(lot: Dict[str, Any], today: date) -> Dict[str, Any]:
 
 
 async def create_lot(db, user: Dict[str, Any], body: Dict[str, Any], *, source: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Once per request id (a lot from a receipt uses the receipt and line as its id)."""
     require_permission(user, STAFF_CAP)
     barn_id = resolve_barn_id(user)
+    await _ensure_indexes(db)
+    request_id = _request_id(body.get("request_id"))
+    prior = await db[LOT_COLLECTION].find_one({"barn_id": barn_id, "create_request_id": request_id}, {"_id": 0})
+    if prior:
+        return _lot_view(prior, await barn_today(db, barn_id))
     item = await _item(db, barn_id, body.get("item_id"))
     quantity = body.get("quantity")
     doc = {"id": "lot_" + uuid.uuid4().hex[:20], "barn_id": barn_id, "item_id": item["id"], "item_name": item.get("name"),
            "label": _text(body.get("label"), "label", 80), "expires_on": _date(body.get("expires_on"), "expires_on"),
            "quantity": None if quantity is None else _positive(quantity, "quantity", zero=True),
            "received_on": (await barn_today(db, barn_id)).isoformat(), "source": source, "flagged": [], "review": None,
-           "version": 1, "created_by": _actor(user), "created_at": _now()}
+           "version": 1, "created_by": _actor(user), "created_at": _now(), "create_request_id": request_id}
     if not doc["label"] and not doc["expires_on"]:
         raise HTTPException(422, "A lot has a label, an expiry date, or both.")
-    await db[LOT_COLLECTION].insert_one(dict(doc))
+    try:
+        await db[LOT_COLLECTION].insert_one(dict(doc))
+    except DuplicateKeyError:
+        doc = await db[LOT_COLLECTION].find_one({"barn_id": barn_id, "create_request_id": request_id}, {"_id": 0})
     return _lot_view(doc, await barn_today(db, barn_id))
 
 
@@ -301,7 +329,8 @@ async def act_on_lot(db, user: Dict[str, Any], lot_id: str, body: Dict[str, Any]
         if outcome not in ("usable", "not_usable"):
             raise HTTPException(422, "outcome is usable or not_usable.")
         note = _text(body.get("note"), "note", 300, required=outcome == "not_usable")
-        update = {"$set": {"review": {"outcome": outcome, "note": note, "by": _actor(user), "at": now}}}
+        local_date = (await barn_today(db, barn_id)).isoformat()
+        update = {"$set": {"review": {"outcome": outcome, "note": note, "by": _actor(user), "at": now, "local_date": local_date}}}
     else:
         raise HTTPException(422, "action is flag or review.")
     update["$inc"] = {"version": 1}
@@ -313,7 +342,7 @@ async def act_on_lot(db, user: Dict[str, Any], lot_id: str, body: Dict[str, Any]
 
 
 async def list_lots(db, user: Dict[str, Any], item_id: Optional[str] = None) -> List[Dict[str, Any]]:
-    require_permission(user, "operations:read")
+    require_permission(user, STAFF_CAP)
     barn_id = resolve_barn_id(user)
     query: Dict[str, Any] = {"barn_id": barn_id}
     if item_id:
@@ -359,7 +388,7 @@ async def create_po(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str,
            "receipts": [], "history": [{"action": "created", "by": _actor(user), "at": now}], "version": 1,
            "created_by": _actor(user), "created_at": now, "create_request_id": request_id,
            "create_fingerprint": fingerprint}
-    await db[PO_COLLECTION].create_index([("barn_id", 1), ("create_request_id", 1)], unique=True, name="po_request_id")
+    await _ensure_indexes(db)
     try:
         await db[PO_COLLECTION].insert_one(dict(doc))
     except DuplicateKeyError:
@@ -415,6 +444,10 @@ async def receive(db, user: Dict[str, Any], po_id: str, body: Dict[str, Any]) ->
     request_id = _request_id(body.get("request_id"))
     po = await _po(db, barn_id, po_id)
     receipt = next((r for r in po.get("receipts") or [] if r["request_id"] == request_id), None)
+    fingerprint = _digest({k: body.get(k) for k in ("lines", "complete")})
+    if receipt is not None and body.get("lines") and receipt.get("fingerprint") not in (None, fingerprint):
+        # Sending the same id again with no lines finishes posting; with different lines it is a different delivery.
+        raise _conflict("request_id_reused", "That request id was used for a different delivery.")
     if receipt is None:
         if po["status"] not in ("ordered", "partially_received"):
             raise _conflict("order_state", "Only an ordered purchase order is received.")
@@ -440,7 +473,9 @@ async def receive(db, user: Dict[str, Any], po_id: str, body: Dict[str, Any]) ->
             d for d in _discrepancies(lines) if d["received"] > d["ordered"]]  # over-delivery shows at once
         status = "received" if complete or not _discrepancies(lines) else "partially_received"
         now = _now()
-        receipt = {"request_id": request_id, "by": _actor(user), "at": now, "lines": entries, "complete": complete}
+        receipt = {"request_id": request_id, "by": _actor(user), "at": now, "lines": entries, "complete": complete,
+                   "fingerprint": fingerprint}
+        previous = {(d["line_id"], d["received"]) for d in po.get("discrepancies") or []}
         saved = await db[PO_COLLECTION].find_one_and_update(
             {"id": po["id"], "barn_id": barn_id, "version": po["version"]},
             {"$set": {"lines": lines, "status": status, "discrepancies": discrepancies}, "$inc": {"version": 1},
@@ -450,8 +485,9 @@ async def receive(db, user: Dict[str, Any], po_id: str, body: Dict[str, Any]) ->
         if saved is None:
             raise _conflict("order_changed", "This order changed. Review it first.")
         po = saved
-        if discrepancies:
-            await _notify_purchasers(db, barn_id, po, discrepancies)
+        fresh = [d for d in discrepancies if (d["line_id"], d["received"]) not in previous]
+        if fresh:  # each difference is told once, not again with every later delivery
+            await _notify_purchasers(db, barn_id, po, fresh)
     # Post stock for each received line; a retry with the same request id finishes any left unposted.
     problems = []
     for index, entry in enumerate(receipt["lines"]):
@@ -468,7 +504,8 @@ async def receive(db, user: Dict[str, Any], po_id: str, body: Dict[str, Any]) ->
                 problems.append({"line_id": line["id"], "detail": error.detail})
             if posted and enabled(LOTS) and (entry.get("lot_label") or entry.get("expires_on")):
                 await create_lot(db, user, {"item_id": line["item_id"], "label": entry.get("lot_label"),
-                                            "expires_on": entry.get("expires_on"), "quantity": entry["quantity"]},
+                                            "expires_on": entry.get("expires_on"), "quantity": entry["quantity"],
+                                            "request_id": f"lot-{_digest([request_id, line['id']])[:40]}"},
                                  source={"order_id": po["id"], "line_id": line["id"], "receipt": request_id})
         if posted:
             await db[PO_COLLECTION].update_one({"id": po["id"], "barn_id": barn_id, "receipts.request_id": request_id},
@@ -477,10 +514,21 @@ async def receive(db, user: Dict[str, Any], po_id: str, body: Dict[str, Any]) ->
     return {**_po_view(latest), "stock_problems": problems}
 
 
-async def _notify_purchasers(db, barn_id: str, po: Dict[str, Any], discrepancies: List[Dict[str, Any]]) -> None:
-    from core import community_help as ch
+async def _purchaser_ids(db, barn_id: str) -> List[str]:
+    """Current owners and managers of this barn, by home barn or an active membership here."""
+    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
     from core.permissions import SETUP_ROLES
-    ids = await ch.barn_staff_ids(db, barn_id, SETUP_ROLES)
+    roles = sorted(SETUP_ROLES)
+    linked = {r["user_id"] for r in await db.account_memberships.find(
+        {"membership_status": "active", "account_type": "facility", "role": {"$in": roles},
+         "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]}, {"_id": 0, "user_id": 1}).to_list(500) if r.get("user_id")}
+    rows = await db.users.find({"$or": [{"barn_id": barn_id, "role": {"$in": roles}}, {"id": {"$in": sorted(linked)}}]},
+                               {**PRINCIPAL_STATUS_PROJECTION, "id": 1}).to_list(500)
+    return [r["id"] for r in rows if principal_is_current(r)]
+
+
+async def _notify_purchasers(db, barn_id: str, po: Dict[str, Any], discrepancies: List[Dict[str, Any]]) -> None:
+    ids = await _purchaser_ids(db, barn_id)
     summary = "; ".join(f"{d['label']}: ordered {d['ordered']:g}, received {d['received']:g}" for d in discrepancies[:5])
     for uid in ids:
         await db.notifications.insert_one({
@@ -491,7 +539,7 @@ async def _notify_purchasers(db, barn_id: str, po: Dict[str, Any], discrepancies
 
 
 async def list_pos(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
-    require_permission(user, "operations:read")
+    require_permission(user, STAFF_CAP)
     barn_id = resolve_barn_id(user)
     rows = await db[PO_COLLECTION].find({"barn_id": barn_id}, {"_id": 0}).sort("created_at", -1).to_list(200)
     return [_po_view(r) for r in rows]
@@ -508,17 +556,24 @@ def capabilities(user: Dict[str, Any]) -> Dict[str, Any]:
 
 
 async def items_with_forecast(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
-    require_permission(user, "operations:read")
+    require_permission(user, STAFF_CAP)
     barn_id = resolve_barn_id(user)
     rows = await db.inventory.find({"barn_id": barn_id, "archived_at": {"$exists": False}},
                                    {"_id": 0, "id": 1, "name": 1, "unit": 1, "quantity": 1, "stock_events": 1}).to_list(1000)
     now = datetime.now(timezone.utc)
+    window = await db[USAGE_LEDGER].find(
+        {"barn_id": barn_id, "used_at": {"$gte": (now - timedelta(days=FORECAST_DAYS)).isoformat(), "$lte": now.isoformat()}},
+        {"_id": 0, "item_id": 1, "quantity": 1}).to_list(None)
+    by_item: Dict[str, List[Dict[str, Any]]] = {}
+    for entry in window:
+        by_item.setdefault(entry["item_id"], []).append(entry)
     out = []
     for row in sorted(rows, key=lambda r: str(r.get("name") or "").lower()):
         events = row.get("stock_events") or []
         out.append({"id": row["id"], "name": row.get("name"), "unit": row.get("unit"),
-                    "quantity": confirmed_quantity(row.get("quantity")), "forecast": forecast(row, now),
-                    "recent_changes": [{k: e.get(k) for k in ("kind", "delta", "quantity", "quantity_known", "at", "by", "ref")}
+                    "quantity": confirmed_quantity(row.get("quantity")), "forecast": forecast(row, by_item.get(row["id"], [])),
+                    "recent_changes": [{k: e.get(k) for k in ("kind", "delta", "quantity", "quantity_known", "counted_after",
+                                                              "at", "by", "ref")}
                                        for e in events[-5:]][::-1]})
     return out
 

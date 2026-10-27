@@ -263,7 +263,7 @@ export default function Inventory() {
       )}
 
       <RestockRequestsCard items={items} />
-      <InventoryOperationsCard items={items} />
+      <InventoryOperationsCard items={items} onStockChanged={() => load({ quiet: true })} />
 
       {Object.keys(caps.unavailable).length > 0 && (
         <section aria-label="Not available yet" className="mt-6 text-[12.5px] text-equine-platinum/60" data-testid="inventory-unavailable">
