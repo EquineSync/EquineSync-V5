@@ -47,10 +47,11 @@ def ticket(db, tid, subject, description="", status="new", severity="medium"):
 
 @pytest.fixture
 def journeys(monkeypatch):
-    state = {"rows": [{"key": "j1", "area": "Care", "status": "ready", "blocker": ""},
+    state = {"overall": "ready_for_founder_uat_review",
+             "rows": [{"key": "j1", "area": "Care", "status": "ready", "blocker": ""},
                       {"key": "j2", "area": "Billing", "status": "ready", "blocker": ""}]}
     monkeypatch.setattr(scorecard.rf19, "build_rf19_staging_uat_evidence_capture",
-                        lambda: {"overall_status": "x", "uat_rows": state["rows"]})
+                        lambda: {"overall_status": state["overall"], "uat_rows": state["rows"]})
     return state
 
 
@@ -64,11 +65,19 @@ def test_the_scorecard_is_404_while_the_switch_is_off(client, isolated_app_datab
     assert client.get(URL, headers=h(STAFF)).status_code == 404
 
 
-def test_only_super_and_platform_admins_read_it(client, isolated_app_database, enabled, journeys):
-    seed(isolated_app_database)
-    assert client.get(URL, headers=h(STAFF)).status_code == 200
-    assert client.get(URL, headers=h(SUPPORT)).status_code == 403
+@pytest.mark.parametrize("role,status", [("platform_admin", 200), ("super_admin", 200), ("support_admin", 403),
+                                         ("billing_admin", 403), ("read_only_auditor", 403)])
+def test_only_super_and_platform_admins_read_it(client, isolated_app_database, enabled, journeys, role, status):
+    db = seed(isolated_app_database)
+    db.users.update_one({"id": STAFF}, {"$set": {"platform_role": role}})
+    assert client.get(URL, headers=h(STAFF)).status_code == status
     assert client.get(URL, headers=h(OWNER)).status_code == 403
+
+
+def test_a_platform_admin_without_a_privileged_session_is_refused(client, isolated_app_database, monkeypatch):
+    monkeypatch.setenv("PROVIDER_FEATURES", "pilot_scorecard")
+    seed(isolated_app_database)
+    assert client.get(URL, headers=h(STAFF)).status_code in (401, 403)
 
 
 def test_open_blockers_hold_the_pilot_open_and_bodies_are_never_shown(
@@ -79,56 +88,85 @@ def test_open_blockers_hold_the_pilot_open_and_bodies_are_never_shown(
     ticket(db, "t-333", "Odd thing", "Something feels off")
     ticket(db, "t-4444", "Medication record lost", "secret detail", status="resolved")
     body = client.get(URL, headers=h(STAFF)).json()
-    assert body["findings"]["counts"] == {"blocker": 1, "review": 1, "non_blocking": 1}
-    assert [t["id"] for t in body["findings"]["blocker"]] == ["t-1"]
-    assert [t["id"] for t in body["findings"]["review"]] == ["t-333"]
-    assert "description" not in body["findings"]["blocker"][0] and "secret detail" not in str(body)
+    f = body["findings"]
+    assert f["counts"] == {"blocker": 1, "review": 1, "non_blocking": 1}
+    assert [t["subject"] for t in f["blocker"]] == ["Invoice paid twice"]
+    assert [t["subject"] for t in f["non_blocking"]] == ["Button colour"]          # listed, so the founder can check
+    assert all(t["admin_ref"].startswith("st_") and "id" not in t and "_id" not in t for t in f["blocker"])
+    assert "description" not in f["blocker"][0] and "secret detail" not in str(body)
     assert rows(body)["hard_launch_blockers"] == "not_met" and body["verdict"] == "not_ready"
     assert len(body["rows"][0]["classes"]) == 9
+    assert db.audit_log.find_one({"action": "admin.pilot_close_scorecard.read"})["metadata"]["blocker"] == 1
 
 
-def test_review_tickets_need_the_founder_before_the_row_is_met(client, isolated_app_database, enabled, journeys):
+def test_the_blocker_row_is_never_met_from_the_app_alone(client, isolated_app_database, enabled, journeys):
     db = seed(isolated_app_database)
-    ticket(db, "t-1", "Odd thing", "Something feels off")
-    body = client.get(URL, headers=h(STAFF)).json()
-    assert rows(body)["hard_launch_blockers"] == "review" and body["verdict"] == "not_ready"
-
-
-def test_ready_for_founder_review_never_closed(client, isolated_app_database, enabled, journeys):
-    db = seed(isolated_app_database)
+    empty = client.get(URL, headers=h(STAFF)).json()                               # no tickets at all
+    assert rows(empty)["hard_launch_blockers"] == "review" and "not here" in empty["rows"][0]["evidence"]
     ticket(db, "t-1", "Wording", "terminology on the invoice page")
     body = client.get(URL, headers=h(STAFF)).json()
-    assert rows(body) == {"hard_launch_blockers": "met", "rf19_journeys": "met", "observability": "manual",
-                          "real_workflows": "manual", "founder_decision": "founder"}
+    assert rows(body)["hard_launch_blockers"] == "review"
     assert body["verdict"] == "ready_for_founder_review"
+    assert body["founder_checks"] == ["hard_launch_blockers", "rf19_journeys", "observability", "real_workflows",
+                                      "founder_decision"]
 
 
-def test_an_unpassed_or_unreadable_rf19_journey_holds_it_open(
-        client, isolated_app_database, enabled, journeys, monkeypatch):
+def test_an_urgent_ticket_is_never_left_non_blocking(client, isolated_app_database, enabled, journeys):
+    db = seed(isolated_app_database)
+    ticket(db, "t-1", "Barn report shows another barn's horses", "after the filter change", severity="urgent")
+    f = client.get(URL, headers=h(STAFF)).json()["findings"]
+    assert f["counts"]["non_blocking"] == 0 and f["counts"]["review"] + f["counts"]["blocker"] == 1
+
+
+def test_truncation_is_said_and_never_hides_a_blocker_row(client, isolated_app_database, enabled, journeys,
+                                                          monkeypatch):
+    db = seed(isolated_app_database)
+    monkeypatch.setattr(scorecard, "TICKET_LIMIT", 2)
+    ticket(db, "t-1", "Payment taken twice", "payment")                            # the oldest
+    ticket(db, "t-22", "Wording", "terminology")
+    ticket(db, "t-333", "Wording again", "terminology")
+    body = client.get(URL, headers=h(STAFF)).json()
+    assert body["findings"]["truncated"] is True and rows(body)["hard_launch_blockers"] == "review"
+    assert "older ones were not" in body["rows"][0]["evidence"]
+
+
+def test_stripe_ids_in_subjects_are_scrubbed(client, isolated_app_database, enabled, journeys):
+    db = seed(isolated_app_database)
+    ticket(db, "t-1", "charged twice cus_ABC123def456ghi7 payment", "")
+    assert "cus_ABC123def456ghi7" not in str(client.get(URL, headers=h(STAFF)).json())
+
+
+def test_rf19_reaches_founder_acceptance_at_best(client, isolated_app_database, enabled, journeys, monkeypatch):
     seed(isolated_app_database)
+    assert rows(client.get(URL, headers=h(STAFF)).json())["rf19_journeys"] == "founder"
+    journeys["overall"] = "blocked_pending_official_staging_evidence"                # rows ready, report not
+    assert rows(client.get(URL, headers=h(STAFF)).json())["rf19_journeys"] == "not_met"
+    journeys["overall"] = "ready_for_founder_uat_review"
     journeys["rows"][1]["status"] = "blocked_pending_official_staging_evidence"
     body = client.get(URL, headers=h(STAFF)).json()
-    assert rows(body)["rf19_journeys"] == "not_met" and body["journeys"]["passed"] == 1
+    assert rows(body)["rf19_journeys"] == "not_met" and body["journeys"]["ready"] == 1
+    assert body["verdict"] == "not_ready"
     journeys["rows"].clear()
     assert rows(client.get(URL, headers=h(STAFF)).json())["rf19_journeys"] == "not_met"   # no journeys is not a pass
 
     def broken():
         raise FileNotFoundError("docs/RF18_QA_UAT_PUBLIC_LAUNCH_READINESS.md")
     monkeypatch.setattr(scorecard.rf19, "build_rf19_staging_uat_evidence_capture", broken)
-    body = client.get(URL, headers=h(STAFF)).json()
-    assert rows(body)["rf19_journeys"] == "unavailable" and body["verdict"] == "not_ready"
+    assert rows(client.get(URL, headers=h(STAFF)).json())["rf19_journeys"] == "not_met"
 
 
 def test_the_real_rf19_report_feeds_it(client, isolated_app_database, enabled):
     seed(isolated_app_database)
     body = client.get(URL, headers=h(STAFF)).json()
     assert body["journeys"]["available"] is True and body["journeys"]["total"] >= 1
+    assert rows(body)["rf19_journeys"] == "not_met"                                # today every journey is blocked
 
 
-def test_it_writes_nothing(client, isolated_app_database, enabled, journeys):
+def test_it_writes_nothing_but_its_audit_row(client, isolated_app_database, enabled, journeys):
     db = seed(isolated_app_database)
     ticket(db, "t-1", "Invoice paid twice", "payment")
-    before = {name: db[name].count_documents({}) for name in db.list_collection_names()}
+    before = {name: db[name].count_documents({}) for name in db.list_collection_names() if name != "audit_log"}
+    audits = db.audit_log.count_documents({})
     client.get(URL, headers=h(STAFF))
     after = {name: db[name].count_documents({}) for name in db.list_collection_names() if name != "audit_log"}
-    assert after == {k: v for k, v in before.items() if k != "audit_log"}
+    assert after == before and db.audit_log.count_documents({}) == audits + 1

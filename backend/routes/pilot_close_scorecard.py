@@ -8,10 +8,12 @@ core/pilot_close_scorecard.py.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 
+from core import audit
 from core import pilot_close_scorecard as scorecard
 from core.permissions import require_platform_role
+from routes.admin_portal._helpers import _attach_admin_ref, _scrub_text
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
@@ -21,9 +23,21 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not scorecard.enabled():
             raise HTTPException(404, "Not found")
 
+    def _safe(ticket):
+        """As the support tab shows it: admin_ref, never the raw id; Stripe-shaped ids scrubbed."""
+        row = _attach_admin_ref("st", dict(ticket))
+        row["subject"] = _scrub_text(row.get("subject"))
+        return row
+
     @router.get("/admin/pilot-close-scorecard", dependencies=[Depends(_enabled)])
-    async def read(user=Depends(get_current_user)):
+    async def read(request: Request, user=Depends(get_current_user)):
         require_platform_role(user, *scorecard.VIEWER_ROLES)
-        return await scorecard.build(db)
+        out = await scorecard.build(db)
+        for bucket in ("blocker", "review", "non_blocking"):
+            out["findings"][bucket] = [_safe(t) for t in out["findings"][bucket]]
+        await audit.record(action="admin.pilot_close_scorecard.read", user=user, request=request,
+                           resource_type="pilot_close_scorecard", resource_id="pilot",
+                           metadata={"verdict": out["verdict"], **out["findings"]["counts"]})
+        return out
 
     return router

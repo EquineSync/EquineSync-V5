@@ -229,8 +229,9 @@ OUTSIDE_P01E_ROUTERS = frozenset({
     ("GET", "/api/admin/provider-directory/listings/{listing_id}/reviews"),
     # routes/pilot_close_scorecard.py (FF-45-R006), behind PROVIDER_FEATURES=pilot_scorecard.
     # A read-only scorecard for super_admin and platform_admin over the FD-2026-09-20-19
-    # close-of-pilot criteria; it names open pilot support tickets (ids, subjects, severity,
-    # never their bodies). Nothing is written. The D-02 role set awaits a Founder
+    # close-of-pilot criteria; it lists open support tickets (admin_ref, scrubbed subject,
+    # severity, never their bodies). Nothing is written but its audit row, the plain
+    # fail-open audit.record (counts only). The D-02 role set awaits a Founder
     # classification.
     ("GET", "/api/admin/pilot-close-scorecard"),
 })
