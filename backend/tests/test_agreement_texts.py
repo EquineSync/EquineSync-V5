@@ -1,5 +1,6 @@
 """FF-30-R012: agreement template text is stored as immutable, hashed versions (founder row 17)."""
 import asyncio
+from datetime import datetime
 import hashlib
 import pathlib
 import uuid
@@ -47,9 +48,11 @@ def on_mongo(mongo_url, _require_mongo, monkeypatch):
     return run
 
 
-async def add(api, text, expected, tid="t-1"):
-    return await api.post(f"/api/document-signatures/templates/{tid}/texts",
-                          json={"text": text, "expected_latest_version": expected})
+async def add(api, text, expected, tid="t-1", supersede=None):
+    body = {"text": text, "expected_latest_version": expected}
+    if supersede:
+        body["supersede_failed_version_id"] = supersede
+    return await api.post(f"/api/document-signatures/templates/{tid}/texts", json=body)
 
 
 def test_a_version_is_stored_with_its_hash_and_the_text_only_leaves_by_the_single_read(on_mongo):
@@ -139,8 +142,10 @@ def test_a_failed_newest_version_can_be_superseded_and_says_so(on_mongo):
     async def scenario(db, api):
         v1 = (await add(api, WAIVER, 0)).json()
         await db[texts.COLLECTION].update_one({"id": v1["id"]}, {"$set": {"text": "changed"}})
-        assert (await add(api, "Replacement", 0)).status_code == 409  # still must name the version seen
-        v2 = await add(api, WAIVER, 1)  # the original text again is allowed: v1 no longer verifies
+        assert (await add(api, "Replacement", 0, supersede=v1["id"])).status_code == 409  # must name the version seen
+        unnamed = await add(api, WAIVER, 1)
+        assert unnamed.status_code == 409 and unnamed.json()["detail"]["code"] == "agreement_text_integrity_failed"
+        v2 = await add(api, WAIVER, 1, supersede=v1["id"])  # the original text again: v1 no longer verifies
         assert v2.status_code == 201, v2.text
         assert v2.json()["version"] == 2 and v2.json()["supersedes_failed_version_id"] == v1["id"]
         assert (await texts.latest(db, barn_id="barn", template_id="t-1"))["id"] == v2.json()["id"]
@@ -148,6 +153,43 @@ def test_a_failed_newest_version_can_be_superseded_and_says_so(on_mongo):
                                                  "metadata.version_id": v2.json()["id"]})
         assert audit_row["metadata"]["supersedes_failed_version_id"] == v1["id"]
         assert WAIVER not in str(audit_row)
+    on_mongo(scenario)
+
+
+def test_naming_a_healthy_version_to_supersede_is_refused(on_mongo):
+    async def scenario(db, api):
+        v1 = (await add(api, WAIVER, 0)).json()
+        response = await add(api, "Other text", 1, supersede=v1["id"])
+        assert response.status_code == 409 and response.json()["detail"]["code"] == "agreement_text_not_failed"
+        assert await db[texts.COLLECTION].count_documents({}) == 1
+    on_mongo(scenario)
+
+
+def test_a_newest_version_moved_to_another_barn_fails_and_does_not_lock_the_template(on_mongo):
+    async def scenario(db, api):
+        await add(api, WAIVER, 0)
+        v2 = (await add(api, WAIVER + "more", 1)).json()
+        await db[texts.COLLECTION].update_one({"id": v2["id"]}, {"$set": {"barn_id": "evil"}})
+        with pytest.raises(texts.AgreementTextError):  # never falls back to v1
+            await texts.latest(db, barn_id="barn", template_id="t-1")
+        v3 = await add(api, "Fresh text", 2, supersede=v2["id"])
+        assert v3.status_code == 201, v3.text
+        assert v3.json()["version"] == 3 and v3.json()["supersedes_failed_version_id"] == v2["id"]
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("change", [{"created_at": datetime(2026, 1, 1)}, {"version": "zz"}, {"version": True}])
+def test_fields_tampered_to_other_types_fail_the_check_without_a_server_error(on_mongo, change):
+    async def scenario(db, api):
+        v1 = (await add(api, WAIVER, 0)).json()
+        await db[texts.COLLECTION].update_one({"id": v1["id"]}, {"$set": change})
+        listed = await api.get("/api/document-signatures/templates/t-1/texts")
+        assert listed.status_code == 200 and listed.json()["versions"][0]["hash_verified"] is False
+        read = await api.get(f"/api/document-signatures/agreement-texts/{v1['id']}")
+        assert read.status_code == 409
+        replaced = await add(api, "Replacement", 1, supersede=v1["id"])
+        assert replaced.status_code == 201, replaced.text
+        assert replaced.json()["version"] == 2
     on_mongo(scenario)
 
 

@@ -20,7 +20,8 @@ signed (core/agreement_text_receipts.py), which an edit to this collection
 does not reach.
 
 If the newest version ever fails, the template is not stuck: the next
-version may be added on top of it, naming the failed version it supersedes.
+version may be added on top of it when the author names the failed version
+it supersedes.
 
 The text is the barn's own copy of what it sends for signature. EquineSync
 cannot read the DocuSign template, so it does not prove the two match; the
@@ -80,19 +81,25 @@ async def ensure_indexes(db) -> None:
     _indexed.add(db.name)
 
 
-def intact(row: Optional[Dict[str, Any]]) -> bool:
+def intact(row: Optional[Dict[str, Any]], *, barn_id: Optional[str] = None) -> bool:
+    """Both hashes match, the version is a number, and (when given) the barn is right."""
     row = row or {}
     text = row.get("text")
+    if barn_id is not None and row.get("barn_id") != barn_id:
+        return False
+    if not isinstance(row.get("version"), int) or isinstance(row.get("version"), bool):
+        return False
     try:
         return (isinstance(text, str) and sha256_text(text) == row.get("sha256")
                 and record_sha256(row) == row.get("record_sha256"))
-    except UnicodeEncodeError:
+    except (TypeError, ValueError, UnicodeEncodeError):
+        # A field tampered to something JSON cannot hold is a failed check, not a crash.
         return False
 
 
-def verified(row: Dict[str, Any]) -> Dict[str, Any]:
-    """The row itself when its text matches its hash; otherwise a refusal."""
-    if not intact(row):
+def verified(row: Dict[str, Any], *, barn_id: Optional[str] = None) -> Dict[str, Any]:
+    """The row itself when it passes intact(); otherwise a refusal."""
+    if not intact(row, barn_id=barn_id):
         raise AgreementTextError("agreement_text_integrity_failed",
                                  "This stored agreement text does not match its recorded hash and cannot be used.")
     return row
@@ -118,27 +125,35 @@ async def list_versions(db, *, barn_id: str, template_id: str) -> List[Dict[str,
 async def latest(db, *, barn_id: str, template_id: str) -> Optional[Dict[str, Any]]:
     """The newest version, verified. None when the template has no stored text.
 
-    A newest version that fails its hash check is refused, never replaced by
-    an older one: the older text is not what the barn last said it sends.
+    A newest version that fails its check is refused, never replaced by an
+    older one: the older text is not what the barn last said it sends. The
+    newest row is found by template alone (versions are unique per template),
+    so a row moved to another barn is a failure here, not a gap.
     """
-    row = await db[COLLECTION].find_one({"barn_id": barn_id, "template_id": template_id},
-                                        {"_id": 0}, sort=[("version", -1)])
-    return verified(row) if row else None
+    row = await _newest(db, template_id)
+    return verified(row, barn_id=barn_id) if row else None
+
+
+async def _newest(db, template_id: str) -> Optional[Dict[str, Any]]:
+    return await db[COLLECTION].find_one({"template_id": template_id}, {"_id": 0}, sort=[("version", -1)])
 
 
 async def get(db, *, barn_id: str, version_id: str) -> Optional[Dict[str, Any]]:
     """One version, verified. None when it does not exist in this barn."""
     row = await db[COLLECTION].find_one({"barn_id": barn_id, "id": version_id}, {"_id": 0})
-    return verified(row) if row else None
+    return verified(row, barn_id=barn_id) if row else None
 
 
 async def add_version(db, *, template: Dict[str, Any], text: str, created_by: str,
-                      expected_latest_version: int) -> Dict[str, Any]:
+                      expected_latest_version: int,
+                      supersede_failed_version_id: Optional[str] = None) -> Dict[str, Any]:
     """Insert the next version of a template's text.
 
     ``expected_latest_version`` is the version the author was looking at (0
     for none), so a second author's addition is never silently stacked on a
-    text they did not see.
+    text they did not see. When the newest version fails its check, the
+    author must also name it in ``supersede_failed_version_id``; naming a
+    version that has not failed is refused.
     """
     if db.name not in _indexed:
         await ensure_indexes(db)
@@ -155,13 +170,23 @@ async def add_version(db, *, template: Dict[str, Any], text: str, created_by: st
     barn_id, template_id = template["barn_id"], template["id"]
     # The newest row as stored, checked here rather than through latest(),
     # so a failed newest version can be superseded instead of blocking.
-    current = await db[COLLECTION].find_one({"barn_id": barn_id, "template_id": template_id},
-                                            {"_id": 0}, sort=[("version", -1)])
-    current_version = int(current["version"]) if current else 0
+    current = await _newest(db, template_id)
+    failed = current is not None and not intact(current, barn_id=barn_id)
+    if current is None:
+        current_version = 0
+    elif isinstance(current.get("version"), int) and not isinstance(current.get("version"), bool):
+        current_version = current["version"]
+    else:
+        # A version tampered to a non-number: number the next one after every stored row.
+        current_version = await db[COLLECTION].count_documents({"template_id": template_id})
     if expected_latest_version != current_version:
         raise AgreementTextError("agreement_text_changed",
                                  f"The latest stored version is {current_version}. Review it before adding another.")
-    failed = current is not None and not intact(current)
+    if failed and supersede_failed_version_id != current.get("id"):
+        raise AgreementTextError("agreement_text_integrity_failed",
+                                 "The latest stored version fails its check. Name it to supersede it.")
+    if not failed and supersede_failed_version_id is not None:
+        raise AgreementTextError("agreement_text_not_failed", "Only a version that fails its check can be superseded.")
     if current and not failed and current["sha256"] == digest:
         raise AgreementTextError("agreement_text_unchanged", "This text is identical to the latest stored version.")
     row = {
@@ -176,7 +201,7 @@ async def add_version(db, *, template: Dict[str, Any], text: str, created_by: st
         "provider_template_id": template.get("provider_template_id"),
         "created_by": created_by,
         "created_at": datetime.now(timezone.utc).isoformat(),
-        "supersedes_failed_version_id": current["id"] if failed else None,
+        "supersedes_failed_version_id": current.get("id") if failed else None,
     }
     row["record_sha256"] = record_sha256(row)
     try:

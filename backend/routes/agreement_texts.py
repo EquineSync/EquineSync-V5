@@ -19,7 +19,7 @@ from routes.document_signatures import DOCUMENT_MANAGER_ROLES
 PRIVATE = {"Cache-Control": "no-store, private", "Vary": "Authorization, X-Active-Barn"}
 STATUS = {"agreement_text_integrity_failed": 409, "agreement_text_changed": 409, "agreement_text_unchanged": 409,
           "template_archived": 409, "agreement_text_empty": 422, "agreement_text_too_long": 422,
-          "agreement_text_invalid": 422}
+          "agreement_text_invalid": 422, "agreement_text_not_failed": 409}
 
 
 class VersionCreate(BaseModel):
@@ -27,6 +27,8 @@ class VersionCreate(BaseModel):
     text: str  # length is checked by core.agreement_texts, so a refusal never echoes the text
     # The latest version the author reviewed; 0 when the template had none.
     expected_latest_version: int = Field(ge=0)
+    # Only when the latest version fails its check: its id, to supersede it.
+    supersede_failed_version_id: Optional[str] = Field(default=None, max_length=80)
 
 
 def _refuse(exc: texts.AgreementTextError):
@@ -61,7 +63,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         template = await template_or_404(user, template_id)
         try:
             row = await texts.add_version(db, template=template, text=body.text, created_by=user.get("id"),
-                                          expected_latest_version=body.expected_latest_version)
+                                          expected_latest_version=body.expected_latest_version,
+                                          supersede_failed_version_id=body.supersede_failed_version_id)
         except texts.AgreementTextError as exc:
             _refuse(exc)
         await audit.record(
