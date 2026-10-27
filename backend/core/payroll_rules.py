@@ -13,8 +13,12 @@ and overtime hours."
 * Rounding moves each clock-in and clock-out to the nearest 5 or 15 minutes
   (half rounds up). An unpaid break is subtracted; a paid one is not.
 * Overtime is the hours past the weekly threshold, per person per workweek.
-  A shift belongs to the week of its clock-in. A requested period widens to
-  whole workweeks so no week's overtime is undercounted.
+  A shift belongs to the week of its clock-in (a shift running past the week's
+  end is not split). A requested period widens to whole workweeks so no
+  week's overtime is undercounted. Hours are elapsed time, so a shift across
+  a daylight-saving change counts what was worked.
+* Every summary applies the barn's current rules; the rules version is in
+  the response.
 * Open entries and entries that cannot be read are counted and left out,
   never added as zero. Nothing here runs payroll, pays anyone or changes a
   time entry: payroll stays with an approved provider (BPF), and AI never
@@ -129,7 +133,11 @@ def _instant(value: Any) -> Optional[datetime]:
 
 
 def round_instant(at: datetime, minutes: int) -> datetime:
-    """Nearest multiple of ``minutes`` past the hour (half rounds up)."""
+    """Nearest multiple of ``minutes`` (half rounds up), on UTC instants. Every
+    time zone offset in use is a whole number of 15 minutes, so this is the same
+    as rounding the barn's own clock, and it never trips over a daylight-saving
+    change (local wall-clock arithmetic does)."""
+    at = at.astimezone(timezone.utc)
     if not minutes:
         return at
     floor = at.replace(minute=at.minute - at.minute % minutes, second=0, microsecond=0)
@@ -137,7 +145,7 @@ def round_instant(at: datetime, minutes: int) -> datetime:
     return floor + timedelta(minutes=minutes) if offset >= minutes * 30 else floor
 
 
-def entry_minutes(data: Dict[str, Any], rules: Dict[str, Any], zone=timezone.utc) -> Tuple[str, Optional[float]]:
+def entry_minutes(data: Dict[str, Any], rules: Dict[str, Any]) -> Tuple[str, Optional[float]]:
     """("complete", minutes) under the rules, or ("open" | "invalid", None)."""
     start = _instant(data.get("clock_in"))
     if not data.get("clock_out"):
@@ -153,9 +161,8 @@ def entry_minutes(data: Dict[str, Any], rules: Dict[str, Any], zone=timezone.utc
     if break_minutes < 0:
         return "invalid", None
     rounding = rules.get("rounding_minutes") or 0
-    # Rounded on the barn's own clock (a half-hour time zone rounds differently from UTC).
-    rounded_out = round_instant(end.astimezone(zone), rounding)
-    worked = (rounded_out - round_instant(start.astimezone(zone), rounding)).total_seconds() / 60
+    # Elapsed time between UTC instants: a shift across a daylight-saving change counts the hours worked.
+    worked = (round_instant(end, rounding) - round_instant(start, rounding)).total_seconds() / 60
     if rules.get("breaks", "unpaid") == "unpaid":
         worked -= break_minutes
     if worked < 0:
@@ -198,10 +205,15 @@ async def summary(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any]) 
     threshold = rules.get("overtime_weekly_hours")
     weeks: Dict[Tuple[str, str], Dict[str, Any]] = {}
     unattributed = 0
+    unreadable = 0
     for row in rows:
         data = row.get("data") or {}
         clock_in = _instant(data.get("clock_in"))
-        if not clock_in or not lo <= clock_in < hi:
+        if not clock_in:
+            # Its week cannot be known: counted for review, never silently dropped or added as zero.
+            unreadable += 1
+            continue
+        if not lo <= clock_in < hi:
             continue
         person = data.get("staff_user_id") or row.get("staff_user_id")
         if not person:
@@ -212,7 +224,7 @@ async def summary(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any]) 
         week = weeks.setdefault(key, {"staff_user_id": person, "staff_name": data.get("staff_name") or "",
                                       "week_start": key[1], "minutes": 0.0, "entries": 0,
                                       "entries_open": 0, "entries_needing_review": 0})
-        state, minutes = entry_minutes(data, rules, zone)
+        state, minutes = entry_minutes(data, rules)
         if state == "complete":
             week["minutes"] += minutes
             week["entries"] += 1
@@ -229,7 +241,7 @@ async def summary(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any]) 
     return {"rules": view(rules), "timezone": zone.key, "period": {"start_date": start_day.isoformat(),
                                                                    "end_date": end_day.isoformat()},
             "weeks_cover": {"start_date": first.isoformat(), "end_date": last.isoformat()},
-            "weeks": out, "entries_unattributed": unattributed,
+            "weeks": out, "entries_unattributed": unattributed, "entries_unreadable_clock_in": unreadable,
             "basis": "computed_under_barn_rules",
             "basis_note": "Computed under this barn's pay settings from recorded clock-in, clock-out and break. "
                           "Not approved or paid here; payroll runs through the barn's payroll provider.",

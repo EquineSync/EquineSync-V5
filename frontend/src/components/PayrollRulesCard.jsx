@@ -12,7 +12,8 @@ const refusal = (err, fallback) => {
   const detail = err?.response?.data?.detail;
   return typeof detail === "string" ? detail : detail?.message || fallback;
 };
-const isoDay = (d) => d.toISOString().slice(0, 10);
+// The person's own calendar day, not UTC's (an evening in the US is already tomorrow in UTC).
+const isoDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
 export default function PayrollRulesCard() {
   const [caps, setCaps] = useState(null);
@@ -31,6 +32,7 @@ export default function PayrollRulesCard() {
       const { data } = await api.get("/payroll-rules");
       if (!live.current) return;
       setRules(data);
+      setSummary(null); // hours on screen were computed under the rules just replaced
       setForm({ breaks: data.breaks, rounding_minutes: data.rounding_minutes,
         overtime_weekly_hours: data.overtime_weekly_hours ?? "", workweek_starts: data.workweek_starts });
     } catch { if (live.current) setRules(null); }
@@ -118,6 +120,9 @@ export default function PayrollRulesCard() {
                 ))}
               </tbody>
             </table>
+          )}
+          {summary.entries_unreadable_clock_in > 0 && (
+            <div className="text-[12px] text-equine-clay mt-2">{summary.entries_unreadable_clock_in} entries have a clock-in that cannot be read and are not counted. Review them in the list below.</div>
           )}
           {summary.entries_unattributed > 0 && (
             <div className="text-[12px] text-equine-clay mt-2">{summary.entries_unattributed} entries name no staff member and are not counted.</div>

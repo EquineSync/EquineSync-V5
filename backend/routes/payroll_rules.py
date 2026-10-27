@@ -46,10 +46,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return rules
 
     @router.post(f"{root}/summary")
-    async def summary(body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+    async def summary(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         """Read-only: regular and overtime hours per person per workweek (same audience as the payroll export)."""
         _require_on()
         require_permission(user, "staff:read")
-        return await pr.summary(db, user, resolve_barn_id(user), body)
+        result = await pr.summary(db, user, resolve_barn_id(user), body)
+        await audit.record(action="payroll_rules.summary_requested", user=user, request=request, resource_type="payroll_rules",
+                           resource_id=resolve_barn_id(user), outcome="success", status_code=200,
+                           metadata={**result["period"], "rules_version": result["rules"]["version"],
+                                     "weeks": len(result["weeks"])}, _db=db)
+        return result
 
     return router

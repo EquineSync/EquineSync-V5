@@ -96,3 +96,22 @@ def test_weeks_follow_the_barn_clock_and_start_day(client, db, on):
     shift(db, 1, "2026-10-11T03:00:00+00:00", "2026-10-11T13:00:00+00:00")
     weeks = total(client, start="2026-10-04", end="2026-10-17").json()["weeks"]
     assert [(w["week_start"], w["regular_hours"], w["overtime_hours"]) for w in weeks] == [("2026-10-04", 8.0, 2.0)]
+
+
+@pytest.mark.parametrize("clock_in, clock_out, rounding, minutes", [
+    ("2026-11-01T00:00:00-04:00", "2026-11-01T08:00:00-05:00", 0, 540),   # autumn: 9 h worked across the change
+    ("2026-03-08T00:00:00-05:00", "2026-03-08T08:00:00-04:00", 0, 420),   # spring: 7 h worked
+    ("2026-11-01T05:58:00+00:00", "2026-11-01T07:30:00+00:00", 15, 90),   # the repeated hour, rounded
+    ("2026-10-06T08:07:00+05:45", "2026-10-06T16:08:00+05:45", 15, 495),  # a 45-minute time zone
+])
+def test_hours_are_elapsed_time_across_clock_changes(clock_in, clock_out, rounding, minutes):
+    from core import payroll_rules as pr
+    assert pr.entry_minutes({"clock_in": clock_in, "clock_out": clock_out},
+                            {"breaks": "unpaid", "rounding_minutes": rounding}) == ("complete", minutes)
+
+
+def test_an_unreadable_clock_in_is_counted_not_dropped(client, db, on):
+    shift(db, 1, "not a time", "2026-10-06T16:00:00+00:00")
+    shift(db, 2, "2026-10-06T08:00:00+00:00", "2026-10-06T16:00:00+00:00")
+    body = total(client).json()
+    assert body["entries_unreadable_clock_in"] == 1 and body["weeks"][0]["total_hours"] == 8.0
