@@ -118,13 +118,6 @@ def _client_meta(request: Optional[Request]) -> Tuple[Optional[str], Optional[st
 PLATFORM_AUDIT_BARN_ID = "platform"
 
 
-def _with_origin(metadata: Dict[str, Any], request: Optional[Request]) -> Dict[str, Any]:
-    """Voice actions say where they came from; other rows are unchanged."""
-    from core.voice_features import origin_of
-    origin = origin_of(getattr(request, "headers", None)) if request is not None else None
-    return {**metadata, "client_origin": origin} if origin else metadata
-
-
 def build_entry(
     *,
     action: str,
@@ -156,6 +149,12 @@ def build_entry(
         # public signups share, where a barn-scoped audit reader would see
         # platform operations. It belongs to no barn.
         barn_id = PLATFORM_AUDIT_BARN_ID
+    # Voice actions say where they came from (core.voice_features.origin_of,
+    # same rule). Inline on purpose: this pure factory imports no other
+    # application module and calls only the helpers above it.
+    headers = getattr(request, "headers", None) if request is not None else None
+    origin = ((headers.get("x-client-origin") if headers is not None else None) or "").strip().lower()
+    metadata = {**(metadata or {}), "client_origin": "siri"} if origin == "siri" else (metadata or {})
     return {
         "id": str(uuid.uuid4()),
         "ts": datetime.now(timezone.utc).isoformat(),
@@ -170,7 +169,7 @@ def build_entry(
         "status_code": status_code,
         "ip": ip,
         "user_agent": ua,
-        "metadata": _redact(_with_origin(metadata or {}, request)),
+        "metadata": _redact(metadata),
     }
 
 
