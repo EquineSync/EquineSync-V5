@@ -144,6 +144,7 @@ from routes.facility_locations import build_router as build_facility_locations_r
 from routes.safeguarding import build_router as build_safeguarding_router
 from routes.service_provider_payments import build_router as build_service_provider_payments_router
 from routes.provider_practices import build_router as build_provider_practices_router
+from routes.dispute_cases import build_router as build_dispute_cases_router
 from routes.provider_directory import build_router as build_provider_directory_router
 from routes.provider_visit_prep import build_router as build_provider_visit_prep_router
 from routes.temporary_requests import build_router as build_temporary_requests_router
@@ -835,6 +836,14 @@ api_router.include_router(build_provider_visit_prep_router(
 # (core/provider_credentials.py, FD-2026-09-20-01 D-V3/D-V10), behind
 # PROVIDER_FEATURES=credentials (every route is 404 while it is off).
 api_router.include_router(build_provider_credentials_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-27-R008 — dispute cases on provider invoices (core/dispute_cases.py;
+# founder adoption 27 Oct 2026 of BPF-FD-016 / BPF-WF-009 / BPF-SM-008),
+# behind PROVIDER_FEATURES=disputes (every route is 404 while it is off).
+api_router.include_router(build_dispute_cases_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
