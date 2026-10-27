@@ -276,7 +276,9 @@ def test_only_a_guardian_with_media_release_standing_counts(client, isolated_app
     db = seed(isolated_app_database)
     db.guardian_links.update_one({"id": "tc-gl"}, {"$set": change})
     row = ask(client, subject=KID).json()
-    assert row["warnings"] and sign(client, row, PARENT).status_code == 404
+    assert row["warnings"]
+    r = sign(client, row, PARENT)                    # still a current guardian: sees it, may not authorize
+    assert r.status_code == 403 and "media-release" in r.json()["detail"]
 
 
 def test_a_person_classified_as_a_minor_later_needs_a_guardian(client, isolated_app_database, enabled):
@@ -379,3 +381,43 @@ def test_a_guardian_declines_and_staff_cannot_revoke_what_is_over(client, isolat
     row = ask(client, subject=KID).json()
     assert client.post(f"{MINE}/{row['id']}/decline", headers=h(PARENT), json={}).json()["status"] == "declined"
     assert client.post(f"{URL}/{row['id']}/revoke", headers=h(STAFF), json={"reason": "x"}).status_code == 409
+
+
+# Review of decc44a4, 27 Oct 2026.
+
+def test_any_current_guardian_may_revoke_but_only_media_release_authority_authorizes(
+        client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.guardian_links.insert_one({"id": "tc-gl2", "student_profile_id": "tc-sp-kid", "barn_id": BARN,
+                                  "guardian_user_id": OTHER, "status": "active", "authority_scopes": ["COMMUNICATION"]})
+    row = ask(client, subject=KID).json()
+    assert sign(client, row, OTHER).status_code == 403                            # no media-release authority
+    sign(client, row, KID)
+    sign(client, row, PARENT)
+    assert [i["id"] for i in client.get(MINE, headers=h(OTHER)).json()["items"]] == [row["id"]]
+    assert client.post(f"{MINE}/{row['id']}/revoke", headers=h(OTHER), json={}).json()["status"] == "revoked"
+
+
+def test_a_second_guardian_does_not_overwrite_a_standing_authorization(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.guardian_links.insert_one({"id": "tc-gl2", "student_profile_id": "tc-sp-kid", "barn_id": BARN,
+                                  "guardian_user_id": OTHER, "status": "active", "authority_scopes": ["MEDIA_RELEASE"]})
+    row = ask(client, subject=KID).json()
+    sign(client, row, PARENT)
+    assert sign(client, row, OTHER).status_code == 409
+    assert db.testimonial_consents.find_one({"id": row["id"]})["guardian_authorization"]["by"] == PARENT
+    db.guardian_links.update_one({"id": "tc-gl"}, {"$set": {"status": "revoked"}})
+    assert sign(client, row, OTHER).status_code == 200                            # the first no longer counts
+
+
+def test_staff_see_whether_it_is_in_force_and_a_suspended_person_is_not_usable(client, isolated_app_database,
+                                                                               enabled):
+    db = seed(isolated_app_database)
+    row = ask(client).json()
+    sign(client, row, ADULT)
+    assert client.get(f"{URL}/{row['id']}", headers=h(STAFF)).json()["in_force"] is True
+    db.users.update_one({"id": ADULT}, {"$set": {"account_status": "suspended"}})
+    one = client.get(f"{URL}/{row['id']}", headers=h(STAFF)).json()
+    assert one["status"] == "active" and one["in_force"] is False
+    assert one["missing"] == ["a current account for the person"]
+    assert usable(client, row["id"]).json()["usable"] is False
