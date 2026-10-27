@@ -1,0 +1,184 @@
+"""FF-30-R012: agreement template text is stored as immutable, hashed versions (founder row 17)."""
+import asyncio
+import hashlib
+import pathlib
+import uuid
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from core import agreement_texts as texts
+from core.mongo import mongo_client_kwargs
+
+ON = {"AI_FEATURES": "lane_registry, agreement_explanation"}
+MANAGER = {"id": "mgr-1", "role": "barn_manager", "barn_id": "barn"}
+WAIVER = "1. Riding is dangerous.\n2. Wear a helmet.\n"
+
+
+def template(tid="t-1", barn_id="barn", **extra):
+    return {"id": tid, "barn_id": barn_id, "document_type": "general_liability_waiver", "version": 1,
+            "status": "active", "provider_template_id": "ds-tmpl-1", "created_at": "2026-10-27T00:00:00+00:00", **extra}
+
+
+@pytest.fixture
+def on_mongo(mongo_url, _require_mongo, monkeypatch):
+    from motor.motor_asyncio import AsyncIOMotorClient
+    monkeypatch.setenv("AI_FEATURES", ON["AI_FEATURES"])
+
+    def run(scenario, user=MANAGER):
+        async def go():
+            client = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=5000, **mongo_client_kwargs(mongo_url))
+            db = client["es_agreement_texts_test_" + uuid.uuid4().hex]
+            texts._indexed.discard(id(db))
+            try:
+                await texts.ensure_indexes(db)
+                await db.document_templates.insert_many([template(), template("t-other", barn_id="other"),
+                                                         template("t-archived", status="archived")])
+                from routes.agreement_texts import build_router
+                app = FastAPI()
+                app.include_router(build_router(db=db, get_current_user=lambda: user), prefix="/api")
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as api:
+                    await scenario(db, api)
+            finally:
+                await client.drop_database(db.name)
+                client.close()
+        asyncio.run(go())
+    return run
+
+
+async def add(api, text, expected, tid="t-1"):
+    return await api.post(f"/api/document-signatures/templates/{tid}/texts",
+                          json={"text": text, "expected_latest_version": expected})
+
+
+def test_a_version_is_stored_with_its_hash_and_the_text_only_leaves_by_the_single_read(on_mongo):
+    async def scenario(db, api):
+        created = await add(api, WAIVER, 0)
+        assert created.status_code == 201, created.text
+        row = created.json()
+        assert row["version"] == 1 and row["sha256"] == hashlib.sha256(WAIVER.encode()).hexdigest()
+        assert row["hash_verified"] is True and row["provider_template_id"] == "ds-tmpl-1"
+        assert row["created_by"] == "mgr-1" and "text" not in row
+        assert created.headers["cache-control"] == "no-store, private"
+
+        listed = (await api.get("/api/document-signatures/templates/t-1/texts")).json()
+        assert [v["version"] for v in listed["versions"]] == [1] and "text" not in listed["versions"][0]
+
+        read = (await api.get(f"/api/document-signatures/agreement-texts/{row['id']}")).json()
+        assert read["text"] == WAIVER and read["hash_verified"] is True
+
+        # The template row itself never carries the text.
+        stored = await db.document_templates.find_one({"id": "t-1"}, {"_id": 0})
+        assert stored == template()
+        stored_row = await db[texts.COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
+        assert set(stored_row) >= {"template_id", "barn_id", "version", "text", "sha256", "created_by", "created_at"}
+    on_mongo(scenario)
+
+
+def test_changing_text_needs_a_new_version_and_old_versions_stay_byte_identical(on_mongo):
+    async def scenario(db, api):
+        v1 = (await add(api, WAIVER, 0)).json()
+        before = await db[texts.COLLECTION].find_one({"id": v1["id"]})
+        stale = await add(api, WAIVER + "3. Changed.\n", 0)
+        assert stale.status_code == 409 and stale.json()["detail"]["code"] == "agreement_text_changed"
+        same = await add(api, WAIVER, 1)
+        assert same.status_code == 409 and same.json()["detail"]["code"] == "agreement_text_unchanged"
+        v2 = await add(api, WAIVER + "3. Changed.\n", 1)
+        assert v2.status_code == 201 and v2.json()["version"] == 2
+        assert await db[texts.COLLECTION].find_one({"id": v1["id"]}) == before
+        listed = (await api.get("/api/document-signatures/templates/t-1/texts")).json()["versions"]
+        assert [v["version"] for v in listed] == [2, 1]
+        assert (await texts.latest(db, barn_id="barn", template_id="t-1"))["id"] == v2.json()["id"]
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("text,code", [("", 422), ("   \n", 422)])
+def test_empty_text_is_refused(on_mongo, text, code):
+    async def scenario(db, api):
+        assert (await add(api, text, 0)).status_code == code
+        assert await db[texts.COLLECTION].count_documents({}) == 0
+    on_mongo(scenario)
+
+
+def test_archived_template_takes_no_text(on_mongo):
+    async def scenario(db, api):
+        response = await add(api, WAIVER, 0, tid="t-archived")
+        assert response.status_code == 409 and response.json()["detail"]["code"] == "template_archived"
+    on_mongo(scenario)
+
+
+def test_a_tampered_version_is_never_served_and_blocks_stacking_on_it(on_mongo):
+    async def scenario(db, api):
+        v1 = (await add(api, WAIVER, 0)).json()
+        await db[texts.COLLECTION].update_one({"id": v1["id"]}, {"$set": {"text": WAIVER.replace("helmet", "hat")}})
+        read = await api.get(f"/api/document-signatures/agreement-texts/{v1['id']}")
+        assert read.status_code == 409 and read.json()["detail"]["code"] == "agreement_text_integrity_failed"
+        assert "hat" not in read.text
+        listed = (await api.get("/api/document-signatures/templates/t-1/texts")).json()["versions"]
+        assert listed[0]["hash_verified"] is False and "text" not in listed[0]
+        with pytest.raises(texts.AgreementTextError):
+            await texts.latest(db, barn_id="barn", template_id="t-1")
+        stacked = await add(api, "New text", 1)
+        assert stacked.status_code == 409 and stacked.json()["detail"]["code"] == "agreement_text_integrity_failed"
+    on_mongo(scenario)
+
+
+def test_a_tampered_newest_version_does_not_fall_back_to_an_older_one(on_mongo):
+    async def scenario(db, api):
+        await add(api, WAIVER, 0)
+        v2 = (await add(api, WAIVER + "more", 1)).json()
+        await db[texts.COLLECTION].update_one({"id": v2["id"]}, {"$set": {"sha256": "0" * 64}})
+        with pytest.raises(texts.AgreementTextError):
+            await texts.latest(db, barn_id="barn", template_id="t-1")
+    on_mongo(scenario)
+
+
+def test_concurrent_additions_cannot_both_become_the_same_version(on_mongo):
+    async def scenario(db, api):
+        tmpl = template()
+        results = await asyncio.gather(*[
+            texts.add_version(db, template=tmpl, text=f"text {n}", created_by="mgr-1", expected_latest_version=0)
+            for n in range(4)], return_exceptions=True)
+        won = [r for r in results if isinstance(r, dict)]
+        lost = [r for r in results if isinstance(r, texts.AgreementTextError)]
+        assert len(won) == 1 and len(lost) == 3 and all(e.code == "agreement_text_changed" for e in lost)
+        assert await db[texts.COLLECTION].count_documents({"template_id": "t-1"}) == 1
+    on_mongo(scenario)
+
+
+def test_other_barns_templates_and_versions_are_not_found(on_mongo):
+    async def scenario(db, api):
+        assert (await add(api, WAIVER, 0, tid="t-other")).status_code == 404
+        foreign = await texts.add_version(db, template=template("t-other", barn_id="other"), text=WAIVER,
+                                          created_by="x", expected_latest_version=0)
+        assert (await api.get(f"/api/document-signatures/agreement-texts/{foreign['id']}")).status_code == 404
+        assert (await api.get("/api/document-signatures/templates/t-other/texts")).status_code == 404
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("role", ["barn_owner", "trainer", "rider", "horse_owner", "parent", "groom"])
+def test_only_document_managers_reach_agreement_text(on_mongo, role):
+    async def scenario(db, api):
+        assert (await add(api, WAIVER, 0)).status_code == 403
+        assert (await api.get("/api/document-signatures/templates/t-1/texts")).status_code == 403
+        assert await db[texts.COLLECTION].count_documents({}) == 0
+    on_mongo(scenario, user={**MANAGER, "role": role})
+
+
+def test_every_route_is_404_while_the_switch_is_off(on_mongo, monkeypatch):
+    async def scenario(db, api):
+        monkeypatch.setenv("AI_FEATURES", "lane_registry")
+        assert (await add(api, WAIVER, 0)).status_code == 404
+        assert (await api.get("/api/document-signatures/templates/t-1/texts")).status_code == 404
+        assert (await api.get("/api/document-signatures/agreement-texts/agr_txt_x")).status_code == 404
+        monkeypatch.delenv("AI_FEATURES")
+        assert (await add(api, WAIVER, 0)).status_code == 404
+        assert await db[texts.COLLECTION].count_documents({}) == 0
+    on_mongo(scenario)
+
+
+def test_the_store_never_updates_or_deletes_a_version():
+    source = (pathlib.Path(__file__).resolve().parents[1] / "core" / "agreement_texts.py").read_text()
+    for verb in ("update_one", "update_many", "replace_one", "delete_one", "delete_many", "find_one_and", "bulk_write"):
+        assert verb not in source

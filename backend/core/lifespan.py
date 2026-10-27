@@ -24,6 +24,7 @@ from core.analytics import _track
 from core import runtime_state
 from core import horse_ledger_grants
 from core import identity_duplicates
+from core import agreement_texts
 from seed_data import run_seed
 from task_engine import TaskEngine, seed_starter_templates
 from auth_security import ensure_refresh_indexes
@@ -396,6 +397,8 @@ def register_lifecycle(app, *, send_nudges):
             await horse_ledger_grants.ensure_horse_ledger_grant_indexes(db)
             # FF-02-R008 — duplicate-identity review cases (core/identity_duplicates.py).
             await identity_duplicates.ensure_indexes(db)
+            # FF-30-R012 — immutable agreement text versions (core/agreement_texts.py).
+            await agreement_texts.ensure_indexes(db)
 
             await db.horse_provider_assignments.create_index("horse_id")
             await db.horse_provider_assignments.create_index(
