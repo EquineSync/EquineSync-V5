@@ -203,7 +203,7 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
       <AiWorkflowPanel guidedMigration onRecordsChanged={refreshReadiness} />
 
       {pageError && <p role="alert" className="mb-4">{pageError}</p>}
-      <SetupCompletePanel progress={progress} loadError={loadError || loading} blockers={readinessBlockers} />
+      <SetupCompletePanel progress={progress} loadError={loadError || loading} blockers={Array.isArray(readiness?.blockers) ? readiness.blockers : null} />
 
       {readiness && (
         <Card hover={false} className="mb-6" data-testid="setup-readiness-panel">

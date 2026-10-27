@@ -5,6 +5,8 @@ import { api, fmtDateTime as fmtDateTimeShared } from "../lib/api";
 import { normalizeStaffDirectory, staffNameById, staffOptions } from "../lib/staffDirectory";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
+import PayrollRulesCard from "../components/PayrollRulesCard";
+import { csvCell } from "../lib/csv";
 
 const fmtDateTime = (value) => fmtDateTimeShared(value, "Open"); // G1 A17: shared, date-only safe
 
@@ -35,7 +37,6 @@ export const withZone = (value) => {
   return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : value;
 };
 
-const csvCell = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
 
 export default function TimeClock() {
   const [records, setRecords] = useState([]);
@@ -163,6 +164,8 @@ export default function TimeClock() {
           {totals.review > 0 && <div className="mt-2 text-[12px] text-equine-clay" data-testid="time-clock-review">{totals.review} {totals.review === 1 ? "entry has times" : "entries have times"} that need review; not counted.</div>}
         </div>
       </div>
+
+      <PayrollRulesCard />
 
       {exportManifest && (
         <Card hover={false} className="mb-6" data-testid="time-clock-export-manifest">
