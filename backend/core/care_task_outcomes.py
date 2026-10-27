@@ -229,15 +229,18 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
                                                      "Reload and try again."})
     status = await _settle_status(db, engine, task, barn_id, stamp)
     task["status"] = status
-    # The event is written before the row is marked applied and looked up by
-    # correction id, so a retry after any failure neither loses nor repeats it.
-    if not await db.task_events.find_one({"event_type": CORRECTED_EVENT, "task_id": task_id,
-                                          "payload_snapshot.correction_id": key}, {"_id": 0, "id": 1}):
-        await engine.emit_event(tenant_id=task.get("tenant_id") or "default", event_type=CORRECTED_EVENT, task=task,
-                                actor_user_id=user["id"],
-                                extra={"completion_id": row["completion_id"], "correction_id": key,
-                                       "before": row["before"]["outcome"], "after": row["after"]["outcome"],
-                                       "reason": row["reason"]})
+    # The event is written before the row is marked applied, under an id taken
+    # from the correction, so a retry or a resend neither loses nor repeats it.
+    event_id = "evt_" + key
+    if not await db.task_events.find_one({"_id": event_id}, {"_id": 1}):
+        try:
+            await engine.emit_event(tenant_id=task.get("tenant_id") or "default", event_type=CORRECTED_EVENT,
+                                    task=task, actor_user_id=user["id"], event_id=event_id,
+                                    extra={"completion_id": row["completion_id"], "correction_id": key,
+                                           "before": row["before"]["outcome"], "after": row["after"]["outcome"],
+                                           "reason": row["reason"]})
+        except DuplicateKeyError:
+            pass  # a resend of this correction wrote it first
     await db[CORRECTIONS].update_one({"_id": key, "state": "applying"},
                                      {"$set": {"state": "applied", "task_status": status}})
     row = {**row, "state": "applied", "task_status": status}

@@ -29,8 +29,8 @@ def build_router(*, db, get_current_user, engine=None) -> APIRouter:
                                         is_lead=barn_scope.is_barn_lead(user))
         row = result["correction"]
         if not row.get("audited"):
-            # Audited before it is marked, so a failure in between repeats the
-            # entry rather than losing it.
+            # Audited before it is marked, so a failure in between (or two
+            # resends at once) repeats the entry rather than losing it.
             await audit.record(action="care.task_outcome.corrected", user=user, barn_id=barn_id, request=request,
                                resource_type="task_completion", resource_id=row["completion_id"],
                                metadata={"task_id": task_id, "correction_id": row["id"],

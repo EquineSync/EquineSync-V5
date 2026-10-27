@@ -436,10 +436,12 @@ class TaskEngine:
     # -- event fan-out ---------------------------------------------------
     async def emit_event(self, *, tenant_id: str, event_type: str, task: dict,
                          actor_user_id: Optional[str],
-                         extra: Optional[dict] = None):
-        # subject horses are always the task's linked horses (denormalized)
+                         extra: Optional[dict] = None, event_id: Optional[str] = None):
+        # subject horses are always the task's linked horses (denormalized).
+        # A caller-chosen event_id is also the _id, so a retry cannot write it twice.
         event_doc = {
-            "id": new_id(),
+            **({"_id": event_id} if event_id else {}),
+            "id": event_id or new_id(),
             "tenant_id": tenant_id,
             "barn_id": task.get("barn_id") or PRIMARY_BARN_ID,
             "event_type": event_type,
