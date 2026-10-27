@@ -281,12 +281,14 @@ class _ReadSessionDB:
     def __getattr__(self, name): return self[name]
 
 
-async def submit_member_report(db, task, body, member, scope, request=None):
+async def submit_member_report(db, task, body, member, scope, request=None, performed_at=None):
     from core import care_editor_commands
     source = care_editor_commands.guarded_source('tasks', task)
     registered = care_editor_commands.current_command()
     barn = resolve_barn_id(member)
     report = ch.build_report_doc(task=task, member=member, client_report_id=body.client_report_id, outcome=body.outcome, notes=body.notes, payload_actual=body.payload_actual)
+    if performed_at:
+        report['performed_at'] = performed_at  # FF-23-R004 (community_help_v2)
     reviewers = await ch.report_reviewer_ids(db, barn, task)
     notices = {uid: str(uuid4()) for uid in reviewers}
     entry = audit.build_entry(action='community_help.report.submitted', user=member, request=request, barn_id=barn, resource_type='community_help_report', resource_id=report['id'], metadata={'task_id': task['id'], 'outcome': body.outcome})

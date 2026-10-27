@@ -303,7 +303,8 @@ const MemberBoard = ({ board, settings, onChange, caps = {} }) => {
   const horseName = (id) => board.horses?.[id] || "Horse";
   const location = useLocation();
   const navigate = useNavigate();
-  const view = caps.v2 ? (new URLSearchParams(location.search).get("view") || "available") : "available";
+  const asked = new URLSearchParams(location.search).get("view");
+  const view = caps.v2 && ["mine", "helped"].includes(asked) ? asked : "available";
   const setView = (next) => navigate({ search: next === "available" ? "" : `?view=${next}` }, { replace: true });
 
   if (caps.v2 && view !== "available") {
@@ -378,7 +379,8 @@ const localNow = () => {
 const TaskRow = ({ task, horseName, onChange, askWhen = false }) => {
   const [notes, setNotes] = useState("");
   // FF-23-R004: when the member actually did the work (their local time).
-  const [doneAt, setDoneAt] = useState(localNow);
+  // It starts empty so a page left open never records its load time.
+  const [doneAt, setDoneAt] = useState("");
   const [busy, setBusy] = useState(false);
   const editor = useCareEditor({ name: "community_task", subjectId: task.id, form: { notes },
     setForm: saved => setNotes(saved.notes || ""), onSuccess: () => onChange(), label: "Community task report" });
@@ -436,8 +438,12 @@ const TaskRow = ({ task, horseName, onChange, askWhen = false }) => {
         <div className="mt-3 flex flex-col sm:flex-row gap-2">
           {askWhen && (
             <label className="text-[12px] text-equine-inkMuted flex flex-col">When you did it
-              <input type="datetime-local" className="input-field" value={doneAt} onChange={(e) => setDoneAt(e.target.value)}
-                data-testid={`community-help-done-at-${task.id}`} disabled={editor.busy || editor.pending || editor.locked} />
+              <span className="flex gap-1">
+                <input type="datetime-local" className="input-field" value={doneAt} onChange={(e) => setDoneAt(e.target.value)}
+                  data-testid={`community-help-done-at-${task.id}`} disabled={editor.busy || editor.pending || editor.locked} />
+                <button type="button" className="btn-secondary text-[12px] px-2" onClick={() => setDoneAt(localNow())}
+                  disabled={editor.busy || editor.pending || editor.locked} data-testid={`community-help-done-now-${task.id}`}>Now</button>
+              </span>
             </label>
           )}
           <input disabled={editor.busy || editor.pending || editor.locked}

@@ -85,3 +85,87 @@ def test_leaving_flags_waiting_reports_and_approval_rechecks_the_member(monkeypa
     assert db.task_completions.rows == []
     # Rejecting with a reason is still possible.
     assert _client(MANAGER, db).post(f"/api/community-help/reports/{report['id']}/reject", json={"note": "Member left"}).status_code == 200
+
+
+def test_editor_commands_refuse_before_the_receipt_is_claimed(monkeypatch, on):
+    # The editor command claims a receipt after its preflight; these refusals
+    # must come from the preflight so no attempt is left held.
+    import asyncio
+    from core.care_editor_commands import validate_registered
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    future = {"client_report_id": "report-000009", "outcome": "done", "performed_at": "2099-01-01T00:00:00+00:00"}
+    with pytest.raises(Exception) as refused:
+        asyncio.run(validate_registered(db, "community_task", "report", future, RIDER, {"subject_id": "task-feed"}))
+    assert refused.value.status_code == 422
+    report = _report(db, RIDER, "task-feed", performed_at=DONE_AT).json()["report"]
+    with pytest.raises(Exception) as outside:
+        asyncio.run(validate_registered(db, "community_review", "approve", {"record_id": report["id"]}, TRAINER_2, {}))
+    assert outside.value.status_code == 403
+    _client(RIDER, db).put("/api/community-help/membership", json={"opted_in": False})
+    with pytest.raises(Exception) as left:
+        asyncio.run(validate_registered(db, "community_review", "approve", {"record_id": report["id"]}, MANAGER, {}))
+    assert left.value.status_code == 409
+    asyncio.run(validate_registered(db, "community_review", "reject", {"record_id": report["id"], "note": "Left"}, MANAGER, {}))
+
+
+def test_turnout_reports_also_say_when_the_work_was_done(monkeypatch, on):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, OWNER)
+    seen = {}
+
+    async def fake_submit(db_, task, body, user, scope, request, performed_at=None):
+        seen.update(performed_at=performed_at, payload=body.payload_actual)
+        return {"report": {"id": "r-turnout", "performed_at": performed_at}, "deduped": False}
+    monkeypatch.setattr("core.turnout_recording.submit_member_report", fake_submit)
+    assert _report(db, OWNER, "task-turnout").status_code == 422
+    assert _report(db, OWNER, "task-turnout", performed_at=DONE_AT, payload_actual={"gate": {"a": 1}}).status_code == 422
+    assert _report(db, OWNER, "task-turnout", performed_at=DONE_AT, payload_actual={"paddock": "North"}).status_code == 200
+    assert seen == {"performed_at": "2026-10-25T12:30:00+00:00", "payload": {"paddock": "North"}}
+
+
+def test_a_clock_a_little_ahead_is_clamped_not_refused():
+    from datetime import datetime, timezone
+    from core import community_help_v2 as v2
+    now = datetime(2026, 10, 26, 12, 0, tzinfo=timezone.utc)
+    assert v2.performed_at("2026-10-26T12:02:00+00:00", now=now) == now.isoformat()
+    with pytest.raises(Exception):
+        v2.performed_at("2026-10-26T12:10:00+00:00", now=now)
+
+
+def test_rejoining_clears_the_withdrawal_flag(monkeypatch, on):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, OWNER)
+    report = _report(db, OWNER, "task-water", performed_at=DONE_AT).json()["report"]
+    _client(OWNER, db).put("/api/community-help/membership", json={"opted_in": False})
+    _opt_in(db, OWNER)
+    stored = next(r for r in db[ch.REPORTS_COLLECTION].rows if r["id"] == report["id"])
+    assert "member_withdrawn_at" not in stored
+    assert _client(MANAGER, db).post(f"/api/community-help/reports/{report['id']}/approve", json={}).status_code == 200
+
+
+def test_approval_reads_the_reporters_role_in_this_barn(monkeypatch, on):
+    # FD-50: a person whose home barn is elsewhere acts here with the role
+    # their membership here gives them.
+    from test_community_help import BARN
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    visitor = {"id": "visitor-1", "role": "trainer", "barn_id": "barn-elsewhere", "email": "v@example.test", "full_name": "Visitor"}
+    db.users.rows.append(dict(visitor))
+    db.account_memberships.rows.append({"id": "m1", "user_id": "visitor-1", "barn_id": BARN, "account_type": "facility",
+                                        "membership_status": "active", "role": "horse_owner"})
+    acting = {**visitor, "barn_id": BARN, "role": "horse_owner"}
+    _opt_in(db, acting)
+    report = _report(db, acting, "task-water", performed_at=DONE_AT).json()["report"]
+    from core import community_help_v2 as v2
+    import asyncio
+    assert asyncio.run(v2.reporter_still_eligible(db, BARN, report)) is None
+    db.account_memberships.rows[0]["membership_status"] = "ended"
+    assert "no longer a member" in asyncio.run(v2.reporter_still_eligible(db, BARN, report))

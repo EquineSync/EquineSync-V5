@@ -269,4 +269,10 @@ async def validate_registered(db, name, action, parsed, user, context):
         # rejection both tell someone why (FF-23-R005).
         if action in {'recuse', 'reject'}: required('note')
         collection = 'community_help_alerts' if action == 'acknowledge' else 'community_help_reports'
-        if not await db[collection].find_one({'id': data['record_id'], 'barn_id': resolve_barn_id(user)}): raise HTTPException(404, 'Community record unavailable.')
+        record = await db[collection].find_one({'id': data['record_id'], 'barn_id': resolve_barn_id(user)})
+        if not record: raise HTTPException(404, 'Community record unavailable.')
+        from core import community_help_v2
+        if community_help_v2.enabled(): await community_help_v2.check_review(db, resolve_barn_id(user), user, action, record)
+    if name == 'community_task' and action == 'report':
+        from core import community_help_v2
+        if community_help_v2.enabled(): community_help_v2.check_report_input(data)

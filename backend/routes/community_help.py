@@ -142,6 +142,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
 
     async def _require_covers(user: Dict[str, Any], request: Request, what: str, report: Dict[str, Any]) -> None:
         # FF-23-R001 (community_help_v2): a trainer decides on their own roster's horses.
+        # The editor command runs the same check before its receipt is claimed.
         if v2.enabled() and not await v2.trainer_covers(db, resolve_barn_id(user), user, report.get("linked_horse_ids")):
             _deny(user, what, "This report is about horses outside your roster", request, report_id=report.get("id"))
 
@@ -224,9 +225,10 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             _deny(user, "membership", "Community help is for rider, owner, and guardian accounts", request)
         doc = await ch.set_membership(db, barn_id=resolve_barn_id(user), user=user, opted_in=body.opted_in,
                                       request=request)
-        if v2.enabled() and not body.opted_in:
-            # FF-23-R002: a member who leaves has their waiting reports flagged for the reviewer.
-            await v2.flag_withdrawn_reports(db, resolve_barn_id(user), user, doc.get("updated_at"))
+        if v2.enabled():
+            # FF-23-R002: a member who leaves has their waiting reports flagged
+            # for the reviewer; rejoining clears the flag.
+            await v2.flag_withdrawn_reports(db, resolve_barn_id(user), user, doc.get("updated_at"), opted_in=body.opted_in)
         scope = await _member_scope(user)
         return {"membership": {"opted_in": bool(doc.get("opted_in")), "opted_in_at": doc.get("opted_in_at")},
                 "scope": {"mode": scope["mode"], "horse_ids": scope.get("horse_ids")}}
@@ -280,9 +282,15 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         if not ch.is_community_help_eligible(task):
             _deny(user, "report", "This task is not routine husbandry and cannot be reported through community help",
                   request, task_id=task_id, category=task.get("category"))
+        performed = None
+        if v2.enabled():
+            # FF-23-R004: when the work was done, and flat recorded values only.
+            checked = v2.check_report_input(body.model_dump())
+            performed = checked["performed_at"]
+            body = body.model_copy(update={"payload_actual": checked["payload_actual"]})
         if task.get("category") in {"turnout_out", "turnout_in"}:
             from core.turnout_recording import submit_member_report
-            result = await submit_member_report(db, task, body, user, scope, request)
+            result = await submit_member_report(db, task, body, user, scope, request, performed_at=performed)
             return {"report": _safe_report(result["report"]), "deduped": result["deduped"]}
         if task.get("status") in ch.TERMINAL_TASK_STATUSES:
             raise HTTPException(409, "This task is already closed")
@@ -297,13 +305,8 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         if pending:
             raise HTTPException(409, {"code": "community_review_pending", "report_id": pending["id"],
                                       "message": "A report on this task is already waiting for staff review"})
-        payload = body.payload_actual
-        performed = None
-        if v2.enabled():
-            performed = v2.performed_at(body.performed_at)
-            payload = v2.payload_actual(body.payload_actual)
         doc = ch.build_report_doc(task=task, member=user, client_report_id=body.client_report_id,
-                                  outcome=body.outcome, notes=body.notes, payload_actual=payload)
+                                  outcome=body.outcome, notes=body.notes, payload_actual=body.payload_actual)
         if performed:
             doc["performed_at"] = performed
         holder = await ch.claim_report_slot(db, barn_id=barn_id, task_id=task_id, report_id=doc["id"])

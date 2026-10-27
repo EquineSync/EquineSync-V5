@@ -83,6 +83,11 @@ test("with community_help_v2 a report says when it was done, and the member has 
     : [] }));
   render(<MemoryRouter><CommunityHelp /></MemoryRouter>);
   await screen.findByTestId("community-help-done-at-t-1");
+  // The time starts empty: nothing is sent until the member says when.
+  await userEvent.click(screen.getByTestId("community-help-report-t-1"));
+  expect(toast.error).toHaveBeenCalledWith("Say when you did it.");
+  expect(mockCareExecute).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByTestId("community-help-done-now-t-1"));
   await userEvent.click(screen.getByTestId("community-help-report-t-1"));
   await waitFor(() => expect(mockCareExecute).toHaveBeenCalled());
   expect(mockCareExecute.mock.calls[0][1].performed_at).toMatch(/Z$/);

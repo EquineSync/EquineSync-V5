@@ -18,7 +18,7 @@ being guessed:
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, Set
 
 from fastapi import HTTPException
@@ -26,6 +26,8 @@ from fastapi import HTTPException
 FEATURE = "community_help_v2"
 MAX_PAYLOAD_KEYS = 20
 MAX_TEXT = 500
+# A phone clock a little ahead is not "in the future"; the time is clamped to now.
+CLOCK_SKEW = timedelta(minutes=5)
 
 UNAVAILABLE = {
     "photos": "Photos on a report are not available yet: there is no evidence-retention rule for member photos.",
@@ -58,9 +60,10 @@ def performed_at(value: Any, now: Optional[datetime] = None) -> str:
         raise HTTPException(422, "Say when the work was done (a date and time with its timezone).")
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise HTTPException(422, "The time the work was done needs its timezone.")
-    if parsed > (now or datetime.now(timezone.utc)):
+    now = now or datetime.now(timezone.utc)
+    if parsed > now + CLOCK_SKEW:
         raise HTTPException(422, "The time the work was done cannot be in the future.")
-    return parsed.astimezone(timezone.utc).isoformat()
+    return min(parsed, now).astimezone(timezone.utc).isoformat()
 
 
 def payload_actual(value: Any) -> Dict[str, Any]:
@@ -108,12 +111,48 @@ async def trainer_covers(db, barn_id: str, user: Dict[str, Any], horse_ids) -> b
     return bool(set(horse_ids or []) & roster)
 
 
-async def flag_withdrawn_reports(db, barn_id: str, user: Dict[str, Any], at: str) -> int:
+async def flag_withdrawn_reports(db, barn_id: str, user: Dict[str, Any], at: str, *, opted_in: bool = False) -> int:
+    """Flag a leaving member's waiting reports; clear the flag when they rejoin."""
     from core import community_help as ch
-    result = await db[ch.REPORTS_COLLECTION].update_many(
-        {"barn_id": barn_id, "reported_by_user_id": user.get("id"), "status": ch.REPORT_PENDING},
-        {"$set": {"member_withdrawn_at": at, "updated_at": at}})
+    key = {"barn_id": barn_id, "reported_by_user_id": user.get("id"), "status": ch.REPORT_PENDING}
+    if opted_in:
+        result = await db[ch.REPORTS_COLLECTION].update_many(
+            {**key, "member_withdrawn_at": {"$exists": True}}, {"$unset": {"member_withdrawn_at": ""}, "$set": {"updated_at": at}})
+    else:
+        result = await db[ch.REPORTS_COLLECTION].update_many(key, {"$set": {"member_withdrawn_at": at, "updated_at": at}})
     return int(getattr(result, "modified_count", 0) or 0)
+
+
+def check_report_input(data: Dict[str, Any]) -> Dict[str, Any]:
+    """R004 checks on a member's report, run before anything is claimed."""
+    return {"performed_at": performed_at(data.get("performed_at")), "payload_actual": payload_actual(data.get("payload_actual"))}
+
+
+async def check_review(db, barn_id: str, user: Dict[str, Any], action: str, report: Dict[str, Any]) -> None:
+    """R001/R002 checks on a review decision, run before anything is claimed."""
+    from core import community_help as ch
+    if action not in {"approve", "reject", "recuse"}:
+        return
+    if not await trainer_covers(db, barn_id, user, report.get("linked_horse_ids")):
+        raise HTTPException(403, "This report is about horses outside your roster")
+    if action == "approve" and report.get("status") == ch.REPORT_PENDING:
+        why = await reporter_still_eligible(db, barn_id, report)
+        if why:
+            raise HTTPException(409, {"code": "reporter_not_eligible",
+                                      "message": why + " Do not approve it; say why it is not approved instead."})
+
+
+async def _reporter_in_barn(db, barn_id: str, reporter: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The reporter as they act in this barn: their home role there, or the
+    role an active membership gives them in a second barn (FD-50)."""
+    if reporter.get("barn_id") == barn_id:
+        return reporter
+    membership = await db.account_memberships.find_one(
+        {"user_id": reporter.get("id"), "membership_status": "active", "account_type": "facility",
+         "$or": [{"barn_id": barn_id}, {"account_id": barn_id}], "source": {"$ne": "users_mirror"}}, {"_id": 0, "role": 1})
+    if not membership:
+        return None
+    return {**reporter, "barn_id": barn_id, "role": membership.get("role") or reporter.get("role")}
 
 
 async def reporter_still_eligible(db, barn_id: str, report: Dict[str, Any]) -> Optional[str]:
@@ -121,9 +160,12 @@ async def reporter_still_eligible(db, barn_id: str, report: Dict[str, Any]) -> O
     from core import community_help as ch
     from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
     reporter = await db.users.find_one({"id": report.get("reported_by_user_id")},
-                                       {**PRINCIPAL_STATUS_PROJECTION, "role": 1, "barn_id": 1, "full_name": 1})
+                                       {**PRINCIPAL_STATUS_PROJECTION, "id": 1, "role": 1, "barn_id": 1, "full_name": 1})
     if not reporter or not principal_is_current(reporter):
         return "The member who reported this no longer has an active account."
+    reporter = await _reporter_in_barn(db, barn_id, reporter)
+    if reporter is None:
+        return "The member who reported this is no longer a member of this barn."
     scope = await ch.resolve_member_scope(db, barn_id, reporter)
     if not ch.scope_is_active(scope):
         return "The member who reported this has left community help."
