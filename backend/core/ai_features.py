@@ -27,6 +27,9 @@ RIDER_HEALTH = "rider_health"
 # FF-30-R012 (explanation half): stored agreement text versions, the version
 # each signer saw, and the cited agreement explanation (core/agreement_texts.py).
 AGREEMENT_EXPLANATION = "agreement_explanation"
+# FF-48-R002 (founder A21, 27 Oct 2026): iOS on-device dictation into typed
+# voice transcripts (routes/ai_voice_capture.py, Voice/DictationPlugin.swift).
+VOICE_CAPTURE = "voice_capture"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

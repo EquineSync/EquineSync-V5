@@ -126,17 +126,23 @@ def _device(id_, requirement, missing, *, state="not_built"):
 
 
 # FF-48-R001: one independent record per device capability, never a single
-# device flag. Approving one capability activates none of the others. Every
-# capture capability is future device work: the app ships no microphone,
-# location, health or watch code, and the native shells request none of
-# those permissions (a test checks the manifests against this list).
+# device flag. Approving one capability activates none of the others. The iOS
+# shell asks only for the microphone and on-device speech, for foreground
+# dictation; it ships no location, health or watch code, and the Android
+# shell requests none of these (a test checks the manifests against this list).
 DEVICE_CAPABILITIES = (
     _device("pasted_transcript_review", "FF-48-R006",
-            "device capture origin; destinations beyond inventory and work tickets",
+            "destinations beyond inventory and work tickets; iOS dictation records its capture origin "
+            "(capture_origin, AI_FEATURES=voice_capture)",
             state="available_via_draft_extraction"),
+    # Founder decision A21 (27 Oct 2026): Apple SpeechAnalyzer on the iPhone only;
+    # no audio leaves the phone and no vendor key. Web and Android keep keyboards.
     _device("foreground_voice_capture", "FF-48-R002",
-            "deliberate-start microphone component with active indicator, stop/cancel, segment identity, "
-            "private interruption draft, and a chosen speech-to-text provider; always-listening stays rejected"),
+            "iOS 26 on-device dictation (Voice/DictationPlugin.swift: deliberate start, listening indicator, "
+            "stop/cancel, numbered segments, interruption returns a private draft, 5-minute limit) is written "
+            "but not yet built or run on a device; dormant behind AI_FEATURES=voice_capture; "
+            "always-listening and wake words stay rejected",
+            state="built_unverified"),
     _device("background_capture_continuation", "FF-48-R003",
             "native capture lifecycle per platform with truthful paused/stopped state; depends on foreground capture"),
     _device("lock_screen_projection", "FF-48-R003",

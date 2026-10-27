@@ -543,6 +543,7 @@ def _job_projection(doc: Dict[str, Any]) -> Dict[str, Any]:
         "official_records_written": bool(doc.get("official_records_written")),
         "provider_persistence_policy": doc.get("provider_persistence_policy", "not_recorded"),
         "provider_file_cleanup": cleanup_projection(doc),
+        **({"capture_origin": doc["capture_origin"]} if doc.get("capture_origin") else {}),
     }
 
 
@@ -589,6 +590,8 @@ class DraftJobCreateIn(BaseModel):
     prompt: Optional[str] = Field(default=None, max_length=1200)
     source_id: Optional[str] = Field(default=None, max_length=80)
     source_text: Optional[str] = Field(default=None, max_length=16000)
+    # FF-48-R002/R006: typed text that came from iOS on-device dictation. Provenance only.
+    capture_origin: Optional[Literal["ios_on_device_dictation"]] = None
 
     @field_validator("source_type")
     @classmethod
@@ -921,6 +924,10 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             user = await current_briefing_actor(db, user)
         elif briefing_context:
             raise HTTPException(400, "Invalid shift briefing context")
+        if body.capture_origin:
+            from core import ai_features
+            if not ai_features.enabled(ai_features.VOICE_CAPTURE) or body.source_type != "voice_transcript" or body.source_id:
+                raise HTTPException(422, "A dictation origin applies only to a typed voice transcript")
         if bool(body.source_id) == bool(body.source_text):
             raise HTTPException(400, "Provide exactly one of source_id or source_text")
         barn_id = resolve_barn_id(user)
@@ -1006,6 +1013,8 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             job["care_checklist_context"] = dict(care_context)
         if briefing_context:
             job["shift_briefing_context"] = dict(briefing_context)
+        if body.capture_origin:
+            job["capture_origin"] = body.capture_origin
         if body.idempotency_key:
             job.update({"_id": _create_receipt_id(user, body.idempotency_key),
                         "create_request_sha256": fingerprint})
@@ -1669,6 +1678,8 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
     from routes.ai_shift_briefings import build_router as build_briefing_router
     combined.include_router(build_briefing_router(db=db, get_current_user=get_current_user, create_job=_create_draft_job,
         configured=extractor.configured() if callable(getattr(extractor, "configured", None)) else not isinstance(extractor, OpenAIDraftExtractor)))
+    from routes.ai_voice_capture import build_router as build_voice_capture_router
+    combined.include_router(build_voice_capture_router(get_current_user=get_current_user))
     from routes.ai_care_checklists import build_router as build_care_router
     combined.include_router(build_care_router(db=db, get_current_user=get_current_user, create_job=_create_draft_job,
         configured=extractor.configured() if callable(getattr(extractor, "configured", None)) else not isinstance(extractor, OpenAIDraftExtractor)))
