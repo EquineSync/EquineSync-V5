@@ -60,3 +60,26 @@ test("a failed send says so and keeps the form", async () => {
   expect(await screen.findByTestId("lead-form-error")).toHaveTextContent("Too many requests");
   expect(screen.queryByTestId("lead-form-sent")).toBeNull();
 });
+
+test("a timed-out form fetches a fresh token and says nothing was sent", async () => {
+  api.get.mockResolvedValueOnce(ON).mockResolvedValue({ data: { ...ON.data, form_token: "999.fresh" } });
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "form_expired" } } } });
+  mount();
+  await fill();
+  await userEvent.click(screen.getByTestId("lead-form-consent"));
+  await userEvent.click(screen.getByTestId("lead-form-submit"));
+  expect(await screen.findByTestId("lead-form-error")).toHaveTextContent("This form timed out");
+  expect(screen.queryByTestId("lead-form-sent")).toBeNull();
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  api.post.mockResolvedValue({ data: { received: true } });
+  await userEvent.click(screen.getByTestId("lead-form-submit"));
+  await waitFor(() => expect(api.post.mock.calls[1][1].form_token).toBe("999.fresh"));
+});
+
+test("the honeypot is hidden from assistive technology and the keyboard", async () => {
+  api.get.mockResolvedValue(ON);
+  mount();
+  const trap = await screen.findByText("Company website", { exact: false });
+  expect(trap.closest("[aria-hidden='true']")).not.toBeNull();
+  expect(trap.querySelector("input")).toHaveAttribute("tabindex", "-1");
+});

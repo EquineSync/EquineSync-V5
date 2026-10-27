@@ -21,10 +21,14 @@ export default function LeadForm() {
   const [state, setState] = useState("idle");
   const [error, setError] = useState("");
 
+  // The form token expires after two hours; refresh it while the page is open.
   useEffect(() => {
     let alive = true;
-    api.get("/public/lead-form").then((r) => { if (alive && r.data?.enabled) setForm(r.data); }).catch(() => {});
-    return () => { alive = false; };
+    const load = () => api.get("/public/lead-form")
+      .then((r) => { if (alive) setForm(r.data?.enabled ? r.data : null); }).catch(() => {});
+    load();
+    const id = setInterval(load, 60 * 60 * 1000);
+    return () => { alive = false; clearInterval(id); };
   }, []);
 
   if (!form) return null;
@@ -46,6 +50,12 @@ export default function LeadForm() {
       setState("sent");
     } catch (err) {
       setState("idle");
+      if (err?.response?.data?.detail?.code === "form_expired") {
+        // Nothing was sent: fetch a fresh form token and ask again.
+        api.get("/public/lead-form").then((r) => { if (r.data?.enabled) setForm(r.data); }).catch(() => {});
+        setError("This form timed out. Please send it again.");
+        return;
+      }
       setError(err?.response?.status === 429 ? "Too many requests. Please try again later."
         : "We couldn't send that. Check the fields and try again.");
     }
