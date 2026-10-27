@@ -521,6 +521,11 @@ def build_router(*, db, get_current_user):
 
         # Idempotent — if already a barn_manager we just no-op.
         if from_role == "barn_manager" and target.get("barn_id"):
+            if in_private_workspace(target):
+                # Granted before this route moved accounts into the barn: finish
+                # that move now (barn_id is already the barn) and refresh the mirror.
+                await db.users.update_one({"id": user_id}, {"$set": {"workspace": WORKSPACE_BARN}})
+                await backfill_account_memberships_from_users(db, users=[{**target, "workspace": WORKSPACE_BARN}])
             return {
                 "ok": True, "noop": True,
                 "from_role": from_role, "to_role": from_role,

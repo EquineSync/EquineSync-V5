@@ -12,12 +12,19 @@ import pytest
 from fastapi import FastAPI
 
 from privileged_session_support import proven_verdict
-from test_care_editor_recovery import run_db, quiet_audit  # noqa: F401  (autouse fixture)
+from test_care_editor_recovery import run_db
 from core.account_memberships import compatibility_key_for_user
 from routes import admin_billing
 
 SUPER = {"id": "plat-mirror", "role": "admin", "platform_role": "super_admin",
          "barn_id": "platform", "_privileged_session": proven_verdict()}
+
+
+@pytest.fixture(autouse=True)
+def _quiet_route_audit(monkeypatch):
+    async def noop(**kwargs):
+        return None
+    monkeypatch.setattr(admin_billing, "audit_record", noop)
 
 
 def _app(db):
@@ -103,5 +110,28 @@ def test_a_refused_grant_changes_neither_the_user_nor_the_mirror(body):
         assert r.status_code in (400, 404), r.text
         stored = await db.users.find_one({"id": "u-target"}, {"_id": 0})
         assert (stored["role"], stored["barn_id"], stored["workspace"]) == ("barn_owner", "acct_owner_private1", "private")
+        assert await db.account_memberships.count_documents({"user_id": "u-target"}) == 0
+    run_db(check)
+
+
+def test_an_account_granted_before_the_fix_is_moved_into_its_barn_on_a_repeat_grant():
+    async def check(db):
+        from core.account_memberships import backfill_account_memberships_from_users
+        user = await _seed(db, workspace="private", barn_id="barn-new", role="barn_manager")
+        await backfill_account_memberships_from_users(db, users=[user])
+        assert (await _mirror(db, "u-target"))["barn_id"] is None
+        r = await _grant(db, "u-target", {"barn_id": "barn-new"})
+        assert r.status_code == 200 and r.json()["noop"] is True, r.text
+        stored = await db.users.find_one({"id": "u-target"}, {"_id": 0})
+        assert stored["workspace"] == "barn" and "previous_workspace_id" not in stored
+        assert (await _mirror(db, "u-target"))["barn_id"] == "barn-new"
+    run_db(check)
+
+
+def test_a_repeat_grant_for_a_barn_account_writes_nothing():
+    async def check(db):
+        await _seed(db, workspace="barn", barn_id="barn-new", role="barn_manager")
+        r = await _grant(db, "u-target", {"barn_id": "barn-new"})
+        assert r.status_code == 200 and r.json()["noop"] is True, r.text
         assert await db.account_memberships.count_documents({"user_id": "u-target"}) == 0
     run_db(check)
