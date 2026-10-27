@@ -36,17 +36,26 @@ def changed_fields(before: Dict[str, Any], after: Dict[str, Any]) -> List[str]:
     return fields
 
 
-async def link_lesson(db, barn_id: str, data: Dict[str, Any], session=None) -> Dict[str, Any]:
+async def link_lesson(db, barn_id: str, data: Dict[str, Any], session=None, *, previous: Dict[str, Any] = None) -> Dict[str, Any]:
+    """Check a newly named lesson. A link already on the booking is kept as
+    it is, so a later cancellation never locks the booking; clearing the
+    link (empty or null) removes it."""
     out = dict(data)
-    out.pop("lesson_start", None)
     lesson_id = data.get("lesson_id")
     if not lesson_id:
+        out.pop("lesson_id", None)
+        out.pop("lesson_start", None)
         return out
+    if previous is not None and previous.get("lesson_id") == lesson_id:
+        if previous.get("lesson_start") is not None:
+            out["lesson_start"] = previous["lesson_start"]
+        return out
+    out.pop("lesson_start", None)
     if not isinstance(lesson_id, str) or len(lesson_id) > 100:
         raise HTTPException(422, "lesson_id names a lesson in this barn.")
-    lesson = await db.lessons.find_one({"id": lesson_id, "barn_id": barn_id}, {"_id": 0, "start_time": 1, "status": 1},
+    lesson = await db.lessons.find_one({"id": lesson_id, "barn_id": barn_id}, {"_id": 0, "start_time": 1, "status": 1, "cancelled": 1},
                                        session=session)
-    if not lesson or str(lesson.get("status") or "").lower() in {"cancelled", "canceled"}:
+    if not lesson or lesson.get("cancelled") or str(lesson.get("status") or "").lower() in {"cancelled", "canceled"}:
         raise HTTPException(422, {"code": "lesson_unavailable", "message": "That lesson is not a current lesson in this barn."})
     out["lesson_start"] = lesson.get("start_time")
     return out

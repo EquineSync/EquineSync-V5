@@ -53,6 +53,9 @@ const FOLD_FIELDS = [
   { key: "end_fold", label: "End, if the hour repeats", kind: "select", opts: FOLD_OPTS },
 ];
 
+// Roles that can open the Lessons page (App.js trainingWorkflow).
+const LESSON_ROLES = ["admin", "barn_owner", "barn_manager", "trainer"];
+
 const labelFor = (value) => String(value || "").replace(/_/g, " ");
 const timeKey = (row) => `${row.date || "9999"} ${row.start_time || "99:99"} ${row.arena_name || ""}`;
 
@@ -282,7 +285,8 @@ export default function ArenaSchedule() {
                             {row.owner_name ? ` · ${row.owner_name}` : ""}
                             {row.horse_name ? ` · ${row.horse_name}` : ""}
                             {/* FF-19-R005 (arena_requests): the lesson this booking is for. */}
-                            {row.lesson_id ? <> · <Link to="/lessons" className="text-equine-lilac" data-testid={`arena-row-lesson-${row.id}`}>Lesson</Link></> : null}
+                            {board?.lesson_links && row.lesson_id && LESSON_ROLES.includes(user?.role)
+                              ? <> · <Link to="/lessons" className="text-equine-lilac" data-testid={`arena-row-lesson-${row.id}`}>Lesson</Link></> : null}
                           </div>
                           {row.notes && <div className="text-[13px] text-equine-ink mt-1">{row.notes}</div>}
                         </div>

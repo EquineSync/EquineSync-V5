@@ -368,7 +368,9 @@ function OwnerPortalWorkspace() {
               <StatusPill tone={
                 s.status === "approved" ? "success" :
                 s.status === "declined" ? "neutral" : "warning"
-              }>{requestType === "arena_use" ? ({ pending: "under review", approved: "booked" }[s.status] || s.status) : s.status}</StatusPill>
+              }>{requestType === "arena_use"
+                  ? (s.status === "pending" ? "under review" : s.status === "approved" && s.arena_projection?.state === "complete" ? "booked" : s.status)
+                  : s.status}</StatusPill>
               {s.status === "pending" && canDecide && (
                 <div className="flex items-center gap-2">
                   <button

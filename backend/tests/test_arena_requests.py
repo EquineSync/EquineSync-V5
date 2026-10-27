@@ -83,3 +83,31 @@ def test_a_stale_edit_says_what_changed(client, db, on):
     assert error.status_code == 409
     assert error.detail["changed_fields"] == ["end_time", "start_time", "title"]
     assert error.detail["current"]["data"]["title"] == "Moved lesson"
+
+
+def test_a_linked_booking_stays_editable_after_its_lesson_is_cancelled(client, db, on):
+    made = client.post(BLOCKS, headers=h(), json={"data": booking(lesson_id="lesson_1")}).json()
+    db.lessons.update_one({"id": "lesson_1"}, {"$set": {"status": "cancelled", "cancelled": True}})
+    edited = client.patch(f"{BLOCKS}/{made['id']}", headers=h(), json={"data": {"status": "lesson"}})
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["data"]["lesson_start"] == "2026-11-10T10:00:00+00:00"
+    relinked = client.patch(f"{BLOCKS}/{made['id']}", headers=h(), json={"data": {"lesson_id": "lesson_gone"}})
+    assert relinked.status_code == 422
+    cleared = client.patch(f"{BLOCKS}/{made['id']}", headers=h(), json={"data": {"lesson_id": ""}})
+    assert cleared.status_code == 200 and "lesson_id" not in cleared.json()["data"] and "lesson_start" not in cleared.json()["data"]
+    assert client.get("/api/arena-schedule-share", headers=h()).json()["lesson_links"] is True
+
+
+def test_a_stale_schedule_edit_is_refused_before_its_receipt_and_the_review_shows_the_current_booking(client, db, on):
+    # The workspace editor refuses a stale edit in its preflight (no held
+    # receipt); its review read is where the current booking is shown.
+    made = client.post(BLOCKS, headers=h(), json={"data": booking()}).json()
+    stale = client.get("/api/editor-sources/workspace_module", params={"subject_id": "arena-schedule"}, headers=h()).json()["source_version"]
+    client.patch(f"{BLOCKS}/{made['id']}", headers=h(), json={"data": {"title": "Changed meanwhile"}})
+    body = {"request_id": "stale-edit-0001", "base_version": stale,
+            "context": {"subject_id": "arena-schedule", "record_id": None, "source_version": "everyday-editor:v1"},
+            "data": {"target_id": made["id"], "data": {"status": "lesson"}}}
+    refused = client.post("/api/editor-commands/workspace_module/update", headers=h(), json=body)
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "editor_command_rejected"
+    review = client.get("/api/editor-sources/workspace_module", params={"subject_id": "arena-schedule", "review": True}, headers=h()).json()
+    assert any(row["values"].get("title") == "Changed meanwhile" for row in review["review"])

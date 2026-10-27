@@ -2169,6 +2169,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         q = {"barn_id": barn_id, "archived_at": {"$exists": False}}
         records = await db.arena_schedule_blocks.find(q, {"_id": 0}).sort([("data.date", 1), ("data.start_time", 1)]).to_list(500)
         payload = _arena_schedule_payload(share=share, records=records, owner_view=owner_view)
+        from core import arena_requests
+        if arena_requests.enabled() and not owner_view:
+            payload["lesson_links"] = True  # FF-19-R005: the page shows booking-to-lesson links
         from core import arena_resources
         if arena_resources.enabled():
             # FF-19-R002: each arena's mode and limit, and the zone its times are in.
