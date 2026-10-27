@@ -148,21 +148,46 @@ def test_changing_notice_or_horizon_never_cancels_a_standing_time(client, db):
 
 @pytest.mark.parametrize("body", [{"weekday": (WEEKDAY + 1) % 7}, {"start": "11:00"}, {"duration_min": 60}, {"status": "archived"},
                                   {"audience": {"kind": "riders", "rider_ids": ["r_b"]}},
-                                  {"valid_to": (TODAY - timedelta(days=0)).isoformat(), "valid_from": (TODAY - timedelta(days=7)).isoformat()}])
+                                  {"valid_to": (TODAY + timedelta(weeks=8)).isoformat()},
+                                  {"valid_from": (TODAY + timedelta(days=2)).isoformat()}])
 def test_what_a_commitment_relies_on_cannot_change_under_it(client, db, body):
     made = ok(commit(client, ok(opening(client)), starts=TODAY + timedelta(days=1)))
     assert code(change(client, made, "lo-chg-2", **body)) == "opening_has_commitments"
 
 
-def test_ending_a_commitment_frees_the_later_weeks(client, db):
+def test_moving_the_start_date_earlier_is_harmless_and_allowed(client, db):
+    made = ok(commit(client, ok(opening(client, valid_from=(TODAY + timedelta(days=1)).isoformat())), starts=TODAY + timedelta(days=1)))
+    assert ok(change(client, made, "lo-chg-early", valid_from=TODAY.isoformat()))["valid_from"] == TODAY.isoformat()
+
+
+def test_a_commitment_moves_the_openings_version_so_a_stale_edit_is_refused(client, db):
+    made = ok(opening(client))
+    ok(commit(client, made))
+    assert code(change(client, made, "lo-chg-stale", notice_hours=6)) == "opening_changed"
+
+
+def end(client, commitment, ends_on, rid="lo-end-1", user="trainer_lo"):
+    return client.post(f"/api/lesson-standing-commitments/{commitment['id']}/end", headers=h(user),
+                       json={"request_id": rid, "version": commitment["version"], "ends_on": ends_on.isoformat()})
+
+
+def test_ending_a_commitment_frees_only_the_weeks_after_its_end(client, db):
     made = ok(commit(client, ok(opening(client))))
-    commitment = made["commitments"][0]
-    ended = ok(client.post(f"/api/lesson-standing-commitments/{commitment['id']}/end", headers=h(),
-                           json={"request_id": "lo-end-1", "version": commitment["version"], "ends_on": DAY3.isoformat()}))
-    assert ended["commitments"] == []
-    others = find(client, "rider_b")
-    assert dates(others) == [(DAY3 + timedelta(weeks=n)).isoformat() for n in (1, 2)]  # the last held week stays held
-    assert ok(change(client, made, "lo-chg-3", duration_min=60))["duration_min"] == 60
+    ended = ok(end(client, made["commitments"][0], DAY3))
+    assert [(c["status"], c["ends_on"]) for c in ended["commitments"]] == [("ended", DAY3.isoformat())]  # it still holds DAY3
+    assert dates(find(client, "rider_b")) == [(DAY3 + timedelta(weeks=n)).isoformat() for n in (1, 2)]
+    assert [t["standing_for_rider_id"] for t in find(client)["times"]][0] == "r_a"
+    # While a held week remains, nobody else takes it and the day, time and length stay put.
+    assert code(commit(client, ended, rider="r_b", rid="lo-commit-b1", starts=DAY3)) == "opening_taken"
+    assert code(change(client, ended, "lo-chg-3", duration_min=60)) == "opening_has_commitments"
+    later = ok(commit(client, ended, rider="r_b", rid="lo-commit-b2", starts=DAY3 + timedelta(days=1)))
+    assert [c["rider_id"] for c in later["commitments"]] == ["r_a", "r_b"]
+
+
+def test_a_future_end_never_lets_a_second_rider_double_hold(client, db):
+    made = ok(commit(client, ok(opening(client))))
+    ended = ok(end(client, made["commitments"][0], DAY3 + timedelta(weeks=2)))
+    assert code(commit(client, ended, rider="r_b", rid="lo-commit-b3", starts=TODAY)) == "opening_taken"
 
 
 def test_stale_versions_and_other_keepers_are_refused(client, db):
@@ -202,3 +227,61 @@ def test_a_commitment_needs_a_rider_in_the_audience_and_the_opening_dates(client
     assert commit(client, made, rider="r_a").status_code == 422
     assert commit(client, made, rider="r_b", rid="lo-c-far", starts=TODAY + timedelta(weeks=5)).status_code == 422
     assert commit(client, made, rider="r_far", rid="lo-c-foreign").status_code == 422
+
+
+
+@pytest.mark.parametrize("user,status", [("trainer_2", 403), ("groom_lo", 403), ("rider_lo", 403), ("other_bm", 404)])
+def test_only_the_keepers_commit_or_end(client, db, user, status):
+    made = ok(opening(client))
+    assert commit(client, made, rid="lo-c-who", user=user).status_code == status
+    held = ok(commit(client, made))
+    assert end(client, held["commitments"][0], DAY3, rid="lo-end-who", user=user).status_code == status
+
+
+def test_replays_with_a_different_body_are_refused(client, db):
+    made = ok(opening(client))
+    ok(commit(client, made))
+    assert code(commit(client, made, rider="r_b")) == "request_id_reused"
+    assert commit(client, made).status_code == 200  # the exact replay
+
+
+def test_lesson_times_in_every_stored_form_take_the_trainers_time(client, db):
+    ok(opening(client))
+    weeks = [(DAY3 + timedelta(weeks=n)).isoformat() for n in range(3)]
+    db.lessons.insert_many([
+        {"id": "l_naive", "barn_id": BARN, "rider_id": "r_b", "trainer_id": "trainer_lo", "start_time": f"{weeks[0]}T10:15"},
+        {"id": "l_z", "barn_id": BARN, "rider_id": "r_b", "trainer_id": "trainer_2", "substitute_trainer_id": "trainer_lo",
+         "start_time": f"{weeks[1]}T10:00:00.000Z", "duration_min": 30},
+        {"id": "l_bad", "barn_id": BARN, "rider_id": "r_b", "trainer_id": "trainer_lo", "start_time": f"{weeks[2]}Tlater"}])
+    assert find(client)["times"] == []
+
+
+def test_a_lesson_cancelled_by_status_leaves_the_time_free(client, db):
+    ok(opening(client))
+    db.lessons.insert_one({"id": "l_st", "barn_id": BARN, "rider_id": "r_b", "trainer_id": "trainer_lo",
+                           "start_time": f"{DAY3.isoformat()}T10:00:00+00:00", "status": "cancelled"})
+    assert DAY3.isoformat() in dates(find(client))
+
+
+def test_archived_openings_and_departed_trainers_leave_find(client, db):
+    made = ok(opening(client))
+    ok(opening(client, rid="lo-open-2", user="manager_lo", trainer_user_id="trainer_2"))
+    db.users.update_one({"id": "trainer_2"}, {"$set": {"account_status": "disabled"}})
+    assert {t["opening_id"] for t in find(client)["times"]} == {made["id"]}
+    ok(change(client, made, "lo-arch", status="archived"))
+    assert find(client)["times"] == []
+
+
+def test_unknown_fields_and_past_starts_are_refused(client, db):
+    made = ok(opening(client, valid_from=(TODAY - timedelta(weeks=2)).isoformat()))  # so only "in the past" can refuse
+    assert change(client, made, "lo-chg-x", trainer_user_id="trainer_2").status_code == 422
+    assert commit(client, made, rid="lo-c-past", starts=TODAY - timedelta(days=1)).status_code == 422
+
+
+def test_a_dst_change_moves_the_instant_not_the_wall_time(client, db, monkeypatch):
+    from core import lesson_openings
+    monkeypatch.setattr(lesson_openings, "_now", lambda: datetime(2026, 10, 27, 12, 0, tzinfo=timezone.utc))
+    db.barns.update_one({"id": BARN}, {"$set": {"timezone": "America/Chicago"}})
+    ok(opening(client, weekday=5, valid_from="2026-10-27"))  # Saturdays: 31 Oct is CDT, 7 Nov is CST
+    times = {t["date"]: t["start_time"] for t in find(client)["times"]}
+    assert times["2026-10-31"] == "2026-10-31T10:00:00-05:00" and times["2026-11-07"] == "2026-11-07T10:00:00-06:00"
