@@ -5,7 +5,8 @@ route is the signed-in person's own data; there is no staff or guardian read.
 """
 from __future__ import annotations
 
-from datetime import datetime
+import re
+from datetime import datetime, timezone
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -24,7 +25,8 @@ def _iso(value: str) -> str:
         raise ValueError("Use an ISO 8601 timestamp with a time zone")
     if parsed.tzinfo is None:
         raise ValueError("Use an ISO 8601 timestamp with a time zone")
-    return parsed.isoformat()
+    # Stored and compared as UTC strings, so watch and phone offsets agree.
+    return parsed.astimezone(timezone.utc).isoformat()
 
 
 class ConsentIn(BaseModel):
@@ -100,7 +102,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
     router = APIRouter(prefix="/rider-health", tags=["rider-health"], dependencies=[Depends(gate)])
 
     async def person(user):
+        # Granting and collecting: an active adult only.
         return await rh.current_person(db, user)
+
+    async def own(user):
+        # Reading, revoking and deleting one's own data: any state or age.
+        return await rh.own_account(db, user)
 
     async def note(action, user, request, resource_id, metadata):
         # Counts and identifiers only; never values.
@@ -112,7 +119,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/consent-text")
     async def consent_text(user=Depends(get_current_user)):
-        await person(user)
+        await own(user)
         text = rh.CONSENT_TEXTS[rh.CURRENT_TEXT_VERSION]
         return {"version": rh.CURRENT_TEXT_VERSION, "status": text["status"], "text": text["text"],
                 "purpose": rh.PURPOSE,
@@ -120,16 +127,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/consents")
     async def consents(user=Depends(get_current_user)):
-        me = await person(user)
+        me = await own(user)
         return {"consents": await rh.consent_states(db, me["id"]), "current_text_version": rh.CURRENT_TEXT_VERSION}
 
     @router.post("/consents")
     async def change_consent(body: ConsentIn, request: Request, user=Depends(get_current_user)):
-        me = await person(user)
-        event = await rh.record_consent(db, me, request_id=body.request_id, data_type=body.data_type,
-                                        action=body.action, consent_text_version=body.consent_text_version)
-        await note(f"rider_health.consent.{body.action}", user, request, event["id"],
-                   {"data_type": body.data_type, "consent_text_version": event.get("consent_text_version")})
+        me = await (person(user) if body.action == "grant" else own(user))
+        event, new = await rh.record_consent(db, me, request_id=body.request_id, data_type=body.data_type,
+                                             action=body.action, consent_text_version=body.consent_text_version)
+        if new:
+            await note(f"rider_health.consent.{body.action}", user, request, event["id"],
+                       {"data_type": body.data_type, "consent_text_version": event.get("consent_text_version")})
         return {"event": {k: event.get(k) for k in ("id", "data_type", "action", "consent_text_version",
                                                    "consent_text_status", "created_at")},
                 "consents": await rh.consent_states(db, me["id"])}
@@ -143,18 +151,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/sessions")
     async def sessions(limit: int = Query(default=50, ge=1, le=100), user=Depends(get_current_user)):
-        me = await person(user)
+        me = await own(user)
         return {"sessions": await rh.list_sessions(db, me, limit)}
 
     @router.get("/sessions/{session_id}")
     async def session(session_id: str, user=Depends(get_current_user)):
-        me = await person(user)
+        me = await own(user)
         return {"session": await rh.read_session(db, me, session_id)}
 
     @router.put("/sessions/{session_id}/segments/{segment_id}")
     async def segment(session_id: str, segment_id: str, body: SegmentIn, user=Depends(get_current_user)):
         me = await person(user)
-        if not 8 <= len(segment_id) <= 100:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{8,100}", segment_id):
             raise HTTPException(422, "Invalid segment id")
         return {"session": await rh.put_segment(db, me, session_id, segment_id=segment_id, started_at=body.started_at,
                                                 ended_at=body.ended_at, state=body.state)}
@@ -172,7 +180,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.post("/data/delete")
     async def delete(body: DeleteIn, request: Request, user=Depends(get_current_user)):
-        me = await person(user)
+        me = await own(user)
         result = await rh.delete_data(db, me, request_id=body.request_id, data_types=body.data_types)
         await note("rider_health.data.delete", user, request, me["id"], result)
         return result

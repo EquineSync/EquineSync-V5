@@ -16,6 +16,8 @@ from motor.motor_asyncio import AsyncIOMotorClient
 from core import rider_health as rh
 
 ON = {"AI_FEATURES": "rider_health"}
+pytestmark = pytest.mark.skipif(not os.environ.get("INPUT_RECOVERY_TEST_MONGO_URL"),
+                                reason="Set INPUT_RECOVERY_TEST_MONGO_URL to an isolated local Mongo instance")
 ADULT = {"id": "rider-adult", "role": "rider", "barn_id": "barn-r", "minor_status": "adult", "birthdate": "1990-04-02"}
 TEXT = rh.CURRENT_TEXT_VERSION
 
@@ -99,10 +101,14 @@ def test_adult_consent_is_per_type_append_only_and_idempotent():
                 assert reused.status_code == 409 and reused.json()["detail"]["code"] == "rider_health_request_conflict"
                 stale = await h.grant("workout", version="rider-health-old")
                 assert stale.status_code == 409 and stale.json()["detail"]["code"] == "rider_health_consent_text_changed"
-                revoked = await h.grant("heart_rate", action="revoke", version=None)
+                revoked = await h.grant("heart_rate", "consent_hr_0002", action="revoke", version=None)
+                again = await h.grant("heart_rate", "consent_hr_0002", action="revoke", version=None)
+                assert again.json()["event"]["id"] == revoked.json()["event"]["id"]
                 assert {c["data_type"]: c["state"] for c in revoked.json()["consents"]}["heart_rate"] == "revoke"
                 events = await h.db[rh.CONSENT_EVENTS].find({"subject_user_id": ADULT["id"]}).sort("created_at", 1).to_list(10)
-                assert [e["action"] for e in events] == ["grant", "revoke"]
+                assert [e["action"] for e in events] == ["grant", "revoke"]  # a replay adds no event
+                audits = await h.db.audit_log.count_documents({"action": {"$regex": "^rider_health.consent"}})
+                assert audits in (0, 2)  # audit is fail-open; when written, replays add none
                 assert events[0]["consent_text_status"] == "placeholder_pending_legal_review"
                 assert all(e["relation"] == "self" and e["granted_by_user_id"] == ADULT["id"] for e in events)
     run(go())
@@ -243,4 +249,156 @@ def test_a_newly_published_consent_text_requires_consent_again():
                     assert (await h.session("client_session_2")).status_code == 403
                     await h.grant("workout", version=approved)
                     assert (await h.session("client_session_2")).status_code == 201
+    run(go())
+
+
+def test_a_lost_state_write_is_repaired_by_the_retry_and_order_follows_events():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                await h.grant("heart_rate", "grant_hr_00001")
+                real = rh._apply_state
+                calls = {"n": 0}
+
+                async def lose_once(db, event):
+                    calls["n"] += 1
+                    if calls["n"] == 1:
+                        raise RuntimeError("state write lost")
+                    return await real(db, event)
+                with patch.object(rh, "_apply_state", lose_once):
+                    with pytest.raises(RuntimeError):
+                        await rh.record_consent(h.db, {"id": ADULT["id"]}, request_id="revoke_hr_0001",
+                                                data_type="heart_rate", action="revoke", consent_text_version=None)
+                    states = {c["data_type"]: c["state"] for c in await rh.consent_states(h.db, ADULT["id"])}
+                    assert states["heart_rate"] == "grant"  # event recorded, state not yet
+                    await rh.record_consent(h.db, {"id": ADULT["id"]}, request_id="revoke_hr_0001",
+                                            data_type="heart_rate", action="revoke", consent_text_version=None)
+                states = {c["data_type"]: c["state"] for c in await rh.consent_states(h.db, ADULT["id"])}
+                assert states["heart_rate"] == "revoke"
+                # A late state write from an older event never overrides a newer one.
+                old = await h.db[rh.CONSENT_EVENTS].find_one({"request_id": "grant_hr_00001"}, {"_id": 0})
+                await rh._apply_state(h.db, old)
+                states = {c["data_type"]: c["state"] for c in await rh.consent_states(h.db, ADULT["id"])}
+                assert states["heart_rate"] == "revoke"
+    run(go())
+
+
+def test_consent_and_delete_request_ids_are_separate_and_deletion_is_always_recorded():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                await h.grant("workout", "shared_request_1")
+                d = await h.http.post("/api/rider-health/data/delete", json={"request_id": "shared_request_1", "data_types": ["heart_rate"]})
+                assert d.status_code == 200
+                again = await h.grant("workout", "shared_request_1")
+                assert again.status_code == 200  # consent replay, no KeyError
+                changed = await h.http.post("/api/rider-health/data/delete", json={"request_id": "shared_request_1", "data_types": ["workout"]})
+                assert changed.status_code == 409
+                logged = await h.db[rh.CONSENT_EVENTS].find({"kind": "delete"}, {"_id": 0}).to_list(5)
+                assert len(logged) == 1 and logged[0]["state"] == "completed" and logged[0]["data_types"] == ["heart_rate"]
+    run(go())
+
+
+def test_mixed_time_zone_offsets_compare_as_instants():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                await h.grant("workout")
+                sid = (await h.session()).json()["session"]["id"]
+                # 09:00-05:00 is 14:00Z; 14:10Z follows it; 09:20-05:00 (14:20Z) ends the second.
+                await h.segment(sid, "segment_0001", "2026-10-26T09:00:00-05:00", "2026-10-26T09:05:00-05:00", "complete")
+                body = (await h.segment(sid, "segment_0002", "2026-10-26T14:10:00+00:00", "2026-10-26T09:20:00-05:00", "complete")).json()
+                assert [s["id"] for s in body["session"]["segments"]] == ["segment_0001", "segment_0002"]
+                assert body["session"]["missing_segments"] == [{"from": "2026-10-26T14:05:00+00:00", "to": "2026-10-26T14:10:00+00:00"}]
+                backwards = await h.segment(sid, "segment_0003", "2026-10-26T15:00:00+00:00", "2026-10-26T09:30:00-05:00", "complete")
+                assert backwards.status_code == 422
+    run(go())
+
+
+@pytest.mark.parametrize("row", [{"minor_status": "minor_13_to_17", "birthdate": "2011-05-05"}, {"account_status": "suspended"}])
+def test_revoke_and_delete_work_when_granting_would_not(row):
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                await h.grant("workout")
+                sid = (await h.session()).json()["session"]["id"]
+                await h.db.users.update_one({"id": ADULT["id"]}, {"$set": row})
+                assert (await h.grant("heart_rate")).status_code == 403
+                assert (await h.grant("workout", action="revoke", version=None)).status_code == 200
+                assert (await h.http.get(f"/api/rider-health/sessions/{sid}")).status_code == 200
+                gone = await h.http.post("/api/rider-health/data/delete", json={"request_id": "delete_all_02", "data_types": ["workout"]})
+                assert gone.status_code == 200 and gone.json()["deleted"]["sessions"] == 1
+    run(go())
+
+
+def test_sample_batches_are_all_or_nothing_and_need_ride_consent():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                for t in ("workout", "heart_rate"):
+                    await h.grant(t)
+                sid = (await h.session()).json()["session"]["id"]
+                await h.segment(sid, "segment_0001", "2026-10-26T14:00:00+00:00")
+                bad = await h.samples(sid, "segment_0001", [hr("hk_batch_0001"), hr("hk_batch_0002", value=999)])
+                assert bad.status_code == 422 and await h.db[rh.SAMPLES].count_documents({}) == 0
+                backwards = await h.samples(sid, "segment_0001", [{**hr("hk_batch_0003"), "end_at": "2026-10-26T13:00:00+00:00"}])
+                assert backwards.status_code == 422
+                await h.grant("workout", action="revoke", version=None)
+                no_ride = await h.samples(sid, "segment_0001", [hr("hk_batch_0004")])
+                assert no_ride.status_code == 403 and no_ride.json()["detail"]["data_types"] == ["workout"]
+                await h.grant("workout")
+                real = rh.require_consent
+                calls = {"n": 0}
+
+                async def revoke_mid_batch(db, user_id, types):
+                    calls["n"] += 1
+                    if calls["n"] == 2:
+                        raise rh.HTTPException(403, {"code": "rider_health_consent_required", "data_types": ["heart_rate"]})
+                    return await real(db, user_id, types)
+                with patch.object(rh, "require_consent", revoke_mid_batch):
+                    mid = await h.samples(sid, "segment_0001", [hr("hk_batch_0005"), hr("hk_batch_0006")])
+                assert mid.status_code == 403 and await h.db[rh.SAMPLES].count_documents({}) == 0
+    run(go())
+
+
+def test_other_people_cannot_touch_a_session_on_any_route():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                await h.grant("workout")
+                await h.grant("heart_rate")
+                sid = (await h.session()).json()["session"]["id"]
+                await h.segment(sid, "segment_0001", "2026-10-26T14:00:00+00:00")
+                h.actor = {"id": "other-adult", "role": "trainer", "barn_id": "barn-r"}
+                await h.grant("workout")
+                await h.grant("heart_rate")
+                assert (await h.segment(sid, "segment_0002", "2026-10-26T14:30:00+00:00")).status_code == 404
+                assert (await h.samples(sid, "segment_0001", [hr("hk_other_0001")])).status_code == 404
+                closed = await h.http.post(f"/api/rider-health/sessions/{sid}/close", json={"ended_at": "2026-10-26T15:00:00+00:00"})
+                assert closed.status_code == 404
+                assert await h.db[rh.SAMPLES].count_documents({}) == 0
+    run(go())
+
+
+def test_account_deletion_purges_health_data_and_export_includes_it_only_when_present():
+    async def go():
+        from core.account_lifecycle import anonymize_and_deactivate_user, export_user_data
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                user = await h.db.users.find_one({"id": ADULT["id"]}, {"_id": 0})
+                assert "rider_health" not in await export_user_data(h.db, user)
+                await h.grant("workout")
+                await h.grant("heart_rate")
+                sid = (await h.session()).json()["session"]["id"]
+                await h.segment(sid, "segment_0001", "2026-10-26T14:00:00+00:00")
+                await h.samples(sid, "segment_0001", [hr("hk_purge_0001")])
+                exported = await export_user_data(h.db, user)
+                assert len(exported["rider_health"]["samples"]) == 1 and len(exported["rider_health"]["sessions"]) == 1
+                result = await anonymize_and_deactivate_user(h.db, user, performed_by=user)
+                assert "rider_health" not in (await h.db.users.find_one({"id": ADULT["id"]})).get("deletion_cleanup_incomplete", [])
+                assert result["user_id"] == ADULT["id"]
+                assert await h.db[rh.SAMPLES].count_documents({}) == 0
+                assert await h.db[rh.SESSIONS].count_documents({}) == 0
+                states = {c["data_type"]: c["state"] for c in await rh.consent_states(h.db, ADULT["id"])}
+                assert states["workout"] == "revoke" and states["heart_rate"] == "revoke"
     run(go())

@@ -11,14 +11,20 @@ Founder decisions, 26 Oct 2026: rider health through iOS HealthKit and an Apple 
   - Only an adult can consent for themself.
   - A minor, or a person whose age is unknown, is refused (`rider_health_guardian_consent_unavailable`). This uses the same age rule as `core/minor_safety`, where a minor birthdate wins over a stale label and unknown age fails closed.
   - A guardian's health consent needs a health-data authority scope in Identity's guardian links, which does not exist yet. The founder's 6 Sep rule means no account exists for anyone under 13.
+  - **Coverage limit:** only rider signups record a birthdate. Trainer, staff and owner accounts without `minor_status`/`birthdate` are refused as "unknown age" until they record one.
 - **Consent is per data type and per purpose** (`ride_session_observations`). The data types are `workout` (session and segment times), `heart_rate` (count/min) and `active_energy` (kcal).
   - Every grant or revoke is an append-only event in `rider_health_consent_events`, holding the exact consent text version and its status. `rider_health_consent_state` holds the latest state per type.
-  - Requests carry a `request_id`: an exact replay returns the original event, and reusing the id for a different change is refused.
+  - Requests carry a `request_id`: an exact replay returns the original event, and reusing the id for a different change is refused. Consent changes and deletions use separate request-id namespaces.
+  - Each event takes a per-person sequence number, and the state follows event order, not write order. Retrying a request repairs a state write lost after its event was recorded.
 - **The consent text is a placeholder** (`rider-health-placeholder-v0`, status `placeholder_pending_legal_review`) until legal review covers COPPA, Washington's My Health My Data Act and the FTC Health Breach Notification Rule. A grant counts only for the text currently published. Publishing an approved version means everyone consents again; placeholder consents never carry over.
-- **Every write rechecks consent** for each data type it stores. Revoking stops collection immediately, but does not delete.
-- **Deletion is explicit.** `POST /data/delete` with `heart_rate` or `active_energy` removes those samples; with `workout` it removes the sessions and every sample in them. The ledger records each deletion, with counts only.
+- **Every write rechecks consent** for each data type it stores. Samples also need `workout` consent, because they belong to a ride session. A sample batch is validated whole before anything is stored, and consent is rechecked after the batch: if it was revoked during the batch, that batch's rows are removed. Revoking stops collection immediately, but does not delete.
+- **Stopping and removing always work.** Revoking, deleting, and reading one's own data are allowed whatever the account's age or status. Granting and collecting require an active adult.
+- **Deletion is explicit.** `POST /data/delete` with `heart_rate` or `active_energy` removes those samples; with `workout` it removes the sessions and every sample in them. The ledger records each deletion before it runs, then marks it completed, with counts only. Reusing a deletion `request_id` for different data types is refused (409) before anything is deleted.
+- **Account deletion** (`core/account_lifecycle.anonymize_and_deactivate_user`) purges the person's rider-health sessions and samples and sets every consent state to revoked. The consent and deletion events stay as the ledger: ids and text versions, no values.
+- **The account export** (`/api/account/export`) includes a `rider_health` section with consent events, sessions and samples whenever the person has any. Exports of people without rider-health records are unchanged.
 - **Values are observations.**
-  - Units are fixed and each sample is range-checked.
+  - Units are fixed, each sample is range-checked, and timestamps are normalised to UTC, so watch and phone offsets compare correctly.
+  - Samples may arrive after a session closes (HealthKit syncs late), but always into an existing segment of the person's own session.
   - A sample is keyed by its HealthKit sample id. An exact repeat is a no-op, and a different value under the same id is reported as a conflict, never overwritten.
   - Sessions report gaps between segments as `missing_segments`, and closing a session marks any open segment `partial`.
   - A session never states that a ride or training session happened (`proves_ride_occurred: false`, `training_record_id: null`). Linking one to a training record would need its own review step.

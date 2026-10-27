@@ -34,6 +34,7 @@ from core import ai_features
 
 CONSENT_EVENTS = "rider_health_consent_events"
 CONSENT_STATE = "rider_health_consent_state"
+CONSENT_SEQ = "rider_health_consent_seq"
 SESSIONS = "rider_health_sessions"
 SAMPLES = "rider_health_samples"
 
@@ -82,8 +83,9 @@ async def ensure_indexes(db) -> None:
     global _indexed
     if _indexed:
         return
-    await db[CONSENT_EVENTS].create_index([("subject_user_id", 1), ("request_id", 1)], unique=True,
-                                          name="rider_health_consent_request")
+    # Consent changes and deletions are separate request-id namespaces.
+    await db[CONSENT_EVENTS].create_index([("subject_user_id", 1), ("kind", 1), ("request_id", 1)], unique=True,
+                                          name="rider_health_event_request")
     await db[CONSENT_STATE].create_index([("subject_user_id", 1), ("data_type", 1), ("purpose", 1)], unique=True,
                                          name="rider_health_consent_key")
     await db[SESSIONS].create_index([("user_id", 1), ("client_session_id", 1)], unique=True,
@@ -94,8 +96,19 @@ async def ensure_indexes(db) -> None:
     _indexed = True
 
 
+async def own_account(db, user: Dict[str, Any]) -> Dict[str, Any]:
+    """The signed-in person's own row, whatever its status or age.
+
+    Used only for stopping and removing: revoking consent and deleting data
+    must work in exactly the states where granting and collecting do not."""
+    row = await db.users.find_one({"id": (user or {}).get("id")}, {"_id": 0, "id": 1})
+    if not row:
+        fail("rider_health_account_unavailable", "This account cannot use rider health.", 403)
+    return row
+
+
 async def current_person(db, user: Dict[str, Any]) -> Dict[str, Any]:
-    """Fresh account row; refuses anything but an active adult."""
+    """Fresh account row; refuses anything but an active adult (grant and collect)."""
     from core.minor_safety import MINOR_STATUS_ADULT, minor_status_for_student
     row = await db.users.find_one({"id": (user or {}).get("id")}, {"_id": 0, "password_hash": 0})
     if not row or row.get("disabled") or str(row.get("status") or row.get("account_status") or "").lower() in {
@@ -128,38 +141,64 @@ def _effective(row: Optional[Dict[str, Any]]) -> bool:
     return bool(row and row.get("action") == "grant" and row.get("consent_text_version") == CURRENT_TEXT_VERSION)
 
 
+async def _next_seq(db, subject_user_id: str) -> int:
+    row = await db[CONSENT_SEQ].find_one_and_update(
+        {"_id": subject_user_id}, {"$inc": {"seq": 1}}, upsert=True, return_document=True)
+    return int(row["seq"])
+
+
+async def _apply_state(db, event: Dict[str, Any]) -> None:
+    """Make the state match this event unless a later event already did.
+
+    The guard on seq makes the state follow event order, not write order, and
+    lets a retried request re-apply a state write that was lost."""
+    from pymongo.errors import DuplicateKeyError
+    key = {"subject_user_id": event["subject_user_id"], "data_type": event["data_type"], "purpose": PURPOSE}
+    try:
+        await db[CONSENT_STATE].update_one(
+            {**key, "$or": [{"seq": {"$lt": event["seq"]}}, {"seq": {"$exists": False}}]},
+            {"$set": {"action": event["action"], "event_id": event["id"], "seq": event["seq"],
+                      "consent_text_version": event["consent_text_version"],
+                      "consent_text_status": event["consent_text_status"], "updated_at": event["created_at"]}},
+            upsert=True)
+    except DuplicateKeyError:
+        pass  # a later event already holds the state
+
+
 async def record_consent(db, person: Dict[str, Any], *, request_id: str, data_type: str, action: str,
-                         consent_text_version: Optional[str]) -> Dict[str, Any]:
+                         consent_text_version: Optional[str]) -> tuple[Dict[str, Any], bool]:
+    """Returns (event, newly_recorded)."""
     if data_type not in DATA_TYPES:
         fail("rider_health_unknown_data_type", "Unknown health data type.", 422)
     if action not in {"grant", "revoke"}:
         fail("rider_health_unknown_action", "Use grant or revoke.", 422)
-    if action == "grant" and consent_text_version != CURRENT_TEXT_VERSION:
-        fail("rider_health_consent_text_changed", "Read the current consent text and consent again.", 409)
     await ensure_indexes(db)
-    stamp = now()
-    text = CONSENT_TEXTS.get(consent_text_version or "") or {}
-    event = {"id": "rhc_" + uuid.uuid4().hex, "subject_user_id": person["id"], "request_id": request_id,
-             "data_type": data_type, "purpose": PURPOSE, "action": action,
-             "granted_by_user_id": person["id"], "relation": "self",
-             "consent_text_version": consent_text_version if action == "grant" else None,
-             "consent_text_status": text.get("status") if action == "grant" else None,
-             "created_at": stamp}
-    from pymongo.errors import DuplicateKeyError
-    try:
-        await db[CONSENT_EVENTS].insert_one(dict(event))
-    except DuplicateKeyError:
-        prior = await db[CONSENT_EVENTS].find_one({"subject_user_id": person["id"], "request_id": request_id}, {"_id": 0})
-        if not prior or (prior["data_type"], prior["action"], prior.get("consent_text_version")) != (
-                data_type, action, event["consent_text_version"]):
-            fail("rider_health_request_conflict", "This request id was used for a different consent change.")
-        return prior
-    await db[CONSENT_STATE].update_one(
-        {"subject_user_id": person["id"], "data_type": data_type, "purpose": PURPOSE},
-        {"$set": {"action": action, "event_id": event["id"], "consent_text_version": event["consent_text_version"],
-                  "consent_text_status": event["consent_text_status"], "updated_at": stamp}},
-        upsert=True)
-    return event
+    prior = await db[CONSENT_EVENTS].find_one(
+        {"subject_user_id": person["id"], "kind": "consent", "request_id": request_id}, {"_id": 0})
+    if prior is None:
+        if action == "grant" and consent_text_version != CURRENT_TEXT_VERSION:
+            fail("rider_health_consent_text_changed", "Read the current consent text and consent again.", 409)
+        text = CONSENT_TEXTS.get(consent_text_version or "") or {}
+        event = {"id": "rhc_" + uuid.uuid4().hex, "kind": "consent", "subject_user_id": person["id"],
+                 "request_id": request_id, "data_type": data_type, "purpose": PURPOSE, "action": action,
+                 "granted_by_user_id": person["id"], "relation": "self",
+                 "consent_text_version": consent_text_version if action == "grant" else None,
+                 "consent_text_status": text.get("status") if action == "grant" else None,
+                 "seq": await _next_seq(db, person["id"]), "created_at": now()}
+        from pymongo.errors import DuplicateKeyError
+        try:
+            await db[CONSENT_EVENTS].insert_one(dict(event))
+            await _apply_state(db, event)
+            return event, True
+        except DuplicateKeyError:
+            prior = await db[CONSENT_EVENTS].find_one(
+                {"subject_user_id": person["id"], "kind": "consent", "request_id": request_id}, {"_id": 0})
+    expected = consent_text_version if action == "grant" else None
+    if not prior or (prior.get("data_type"), prior.get("action"), prior.get("consent_text_version")) != (
+            data_type, action, expected):
+        fail("rider_health_request_conflict", "This request id was used for a different consent change.")
+    await _apply_state(db, prior)  # repairs a state write lost after the event was recorded
+    return prior, False
 
 
 async def require_consent(db, user_id: str, data_types) -> None:
@@ -244,32 +283,43 @@ async def put_segment(db, person, session_id: str, *, segment_id: str, started_a
     return _project(await own_session(db, person, session_id))
 
 
+def _validate_sample(s: Dict[str, Any]) -> Dict[str, Any]:
+    spec = DATA_TYPES[s["data_type"]]
+    if s.get("unit") != spec["unit"]:
+        fail("rider_health_unit_mismatch", f"{spec['label']} must be sent in {spec['unit']}.", 422)
+    value = s.get("value")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not spec["min"] <= value <= spec["max"]:
+        fail("rider_health_value_out_of_range", f"{spec['label']} value is outside the plausible range.", 422)
+    end_at = s.get("end_at") or s["start_at"]
+    if end_at < s["start_at"]:
+        fail("rider_health_bad_sample_time", "A sample cannot end before it starts.", 422)
+    return spec
+
+
 async def add_samples(db, person, session_id: str, *, segment_id: str, samples: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Samples may arrive after a session closes (HealthKit syncs late), but
+    always into an existing segment of one's own session."""
     if not samples or len(samples) > MAX_SAMPLES_PER_REQUEST:
         fail("rider_health_sample_batch", f"Send 1 to {MAX_SAMPLES_PER_REQUEST} samples.", 422)
     types = {s.get("data_type") for s in samples}
     if not types <= SAMPLE_TYPES:
         fail("rider_health_unknown_data_type", "Unknown health data type.", 422)
-    await require_consent(db, person["id"], types)
+    specs = [_validate_sample(s) for s in samples]  # the whole batch, before any write
+    needed = types | {"workout"}  # samples belong to a ride session
+    await require_consent(db, person["id"], needed)
     session = await own_session(db, person, session_id)
-    if not any(s["id"] == segment_id for s in session.get("segments") or []):
+    if not any(seg["id"] == segment_id for seg in session.get("segments") or []):
         fail("rider_health_segment_unavailable", "Create the segment before sending its samples.", 404)
     from pymongo.errors import DuplicateKeyError
-    stamp, stored, duplicate, conflicts = now(), 0, 0, []
-    for s in samples:
-        spec = DATA_TYPES[s["data_type"]]
-        if s.get("unit") != spec["unit"]:
-            fail("rider_health_unit_mismatch", f"{spec['label']} must be sent in {spec['unit']}.", 422)
-        value = s.get("value")
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not spec["min"] <= value <= spec["max"]:
-            fail("rider_health_value_out_of_range", f"{spec['label']} value is outside the plausible range.", 422)
+    stamp, inserted, duplicate, conflicts = now(), [], 0, []
+    for s, spec in zip(samples, specs):
         row = {"id": "rhx_" + uuid.uuid4().hex, "user_id": person["id"], "session_id": session_id,
-               "segment_id": segment_id, "data_type": s["data_type"], "unit": spec["unit"], "value": value,
+               "segment_id": segment_id, "data_type": s["data_type"], "unit": spec["unit"], "value": s["value"],
                "start_at": s["start_at"], "end_at": s.get("end_at") or s["start_at"],
                "source_sample_id": s["source_sample_id"], "basis": "observation", "created_at": stamp}
         try:
             await db[SAMPLES].insert_one(row)
-            stored += 1
+            inserted.append(row["id"])
         except DuplicateKeyError:
             prior = await db[SAMPLES].find_one({"user_id": person["id"], "source_sample_id": s["source_sample_id"]}, {"_id": 0})
             same = prior and all(prior.get(k) == row[k] for k in ("session_id", "data_type", "value", "start_at", "end_at"))
@@ -277,7 +327,14 @@ async def add_samples(db, person, session_id: str, *, segment_id: str, samples: 
                 duplicate += 1
             else:
                 conflicts.append(s["source_sample_id"])  # never overwritten
-    return {"stored": stored, "duplicates": duplicate, "conflicts": conflicts}
+    # A revoke that landed during the batch wins: take back this batch's rows.
+    try:
+        await require_consent(db, person["id"], needed)
+    except HTTPException:
+        if inserted:
+            await db[SAMPLES].delete_many({"user_id": person["id"], "id": {"$in": inserted}})
+        raise
+    return {"stored": len(inserted), "duplicates": duplicate, "conflicts": conflicts}
 
 
 async def close_session(db, person, session_id: str, *, ended_at: str) -> Dict[str, Any]:
@@ -289,9 +346,11 @@ async def close_session(db, person, session_id: str, *, ended_at: str) -> Dict[s
     if ended_at < session["started_at"]:
         fail("rider_health_bad_session_time", "A session cannot end before it starts.", 422)
     segments = [dict(s, state="partial") if s["state"] == "open" else s for s in session.get("segments") or []]
-    await db[SESSIONS].update_one({"id": session_id, "user_id": person["id"], "state": "open"},
-                                  {"$set": {"state": "closed", "ended_at": ended_at, "segments": segments,
-                                            "updated_at": now()}})
+    result = await db[SESSIONS].update_one(
+        {"id": session_id, "user_id": person["id"], "state": "open", "updated_at": session["updated_at"]},
+        {"$set": {"state": "closed", "ended_at": ended_at, "segments": segments, "updated_at": now()}})
+    if result.matched_count != 1:
+        fail("rider_health_session_changed", "The session changed. Retry.")
     return await read_session(db, person, session_id)
 
 
@@ -311,23 +370,65 @@ async def list_sessions(db, person, limit: int = 50) -> List[Dict[str, Any]]:
 
 async def delete_data(db, person, *, request_id: str, data_types: List[str]) -> Dict[str, Any]:
     """Explicit deletion. Sample types delete their samples; workout deletes
-    sessions and every sample in them. The consent ledger keeps a record."""
-    chosen = set(data_types or [])
-    if not chosen or not chosen <= set(DATA_TYPES):
+    sessions and every sample in them. Each deletion is recorded (counts only)
+    before it runs, so the ledger never misses one."""
+    chosen = sorted(set(data_types or []))
+    if not chosen or not set(chosen) <= set(DATA_TYPES):
         fail("rider_health_unknown_data_type", "Choose the health data to delete.", 422)
     await ensure_indexes(db)
-    deleted = {}
-    if "workout" in chosen:
-        deleted["samples"] = (await db[SAMPLES].delete_many({"user_id": person["id"]})).deleted_count
-        deleted["sessions"] = (await db[SESSIONS].delete_many({"user_id": person["id"]})).deleted_count
-    else:
-        deleted["samples"] = (await db[SAMPLES].delete_many(
-            {"user_id": person["id"], "data_type": {"$in": sorted(chosen)}})).deleted_count
     from pymongo.errors import DuplicateKeyError
+    key = {"subject_user_id": person["id"], "kind": "delete", "request_id": request_id}
+    event = {"id": "rhd_" + uuid.uuid4().hex, **key, "action": "delete_data", "data_types": chosen,
+             "purpose": PURPOSE, "granted_by_user_id": person["id"], "relation": "self",
+             "state": "started", "created_at": now()}
     try:
-        await db[CONSENT_EVENTS].insert_one({"id": "rhd_" + uuid.uuid4().hex, "subject_user_id": person["id"],
-            "request_id": request_id, "action": "delete_data", "data_types": sorted(chosen), "purpose": PURPOSE,
-            "deleted_counts": deleted, "granted_by_user_id": person["id"], "relation": "self", "created_at": now()})
+        await db[CONSENT_EVENTS].insert_one(dict(event))
     except DuplicateKeyError:
-        pass  # a replayed deletion request; deleting again is harmless
-    return {"deleted": deleted, "data_types": sorted(chosen)}
+        prior = await db[CONSENT_EVENTS].find_one(key, {"_id": 0})
+        if not prior or prior.get("data_types") != chosen:
+            fail("rider_health_request_conflict", "This request id was used for a different deletion.")
+        event = prior  # an exact retry runs the deletion again, which is harmless
+    deleted = await _delete(db, person["id"], chosen)
+    await db[CONSENT_EVENTS].update_one({"id": event["id"]}, {"$set": {"state": "completed",
+                                         "deleted_counts": deleted, "completed_at": now()}})
+    return {"deleted": deleted, "data_types": chosen}
+
+
+async def _delete(db, user_id: str, chosen: List[str]) -> Dict[str, int]:
+    if "workout" in chosen:
+        return {"samples": (await db[SAMPLES].delete_many({"user_id": user_id})).deleted_count,
+                "sessions": (await db[SESSIONS].delete_many({"user_id": user_id})).deleted_count}
+    return {"samples": (await db[SAMPLES].delete_many({"user_id": user_id, "data_type": {"$in": chosen}})).deleted_count}
+
+
+async def _has_collections(db) -> bool:
+    """Whether any rider-health collection exists (nothing to do otherwise)."""
+    try:
+        names = set(await db.list_collection_names())
+    except AttributeError:  # in-memory test doubles without collection listing
+        return False
+    return bool(names & {CONSENT_EVENTS, CONSENT_STATE, SESSIONS, SAMPLES})
+
+
+async def purge_for_account(db, user_id: str, *, at: str) -> Dict[str, int]:
+    """Account deletion: health data does not outlive the account. Consent and
+    deletion events stay as the ledger (ids and versions only, no values)."""
+    if not await _has_collections(db):
+        return {}
+    deleted = await _delete(db, user_id, ["workout"])
+    await db[CONSENT_STATE].update_many({"subject_user_id": user_id},
+                                        {"$set": {"action": "revoke", "updated_at": at, "revoked_reason": "account_deleted"}})
+    return deleted
+
+
+async def export_for_account(db, user_id: str) -> Optional[Dict[str, Any]]:
+    """The person's own health records for the account export, or None when
+    there are none (so exports without rider health are unchanged)."""
+    if not await _has_collections(db):
+        return None
+    events = await db[CONSENT_EVENTS].find({"subject_user_id": user_id}, {"_id": 0}).to_list(2000)
+    sessions = await db[SESSIONS].find({"user_id": user_id}, {"_id": 0}).to_list(2000)
+    samples = await db[SAMPLES].find({"user_id": user_id}, {"_id": 0}).to_list(50000)
+    if not (events or sessions or samples):
+        return None
+    return {"consent_events": events, "sessions": sessions, "samples": samples}
