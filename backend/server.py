@@ -153,6 +153,7 @@ from routes.provider_practices import build_router as build_provider_practices_r
 from routes.provider_service_menu import build_router as build_provider_service_menu_router
 from routes.dispute_cases import build_router as build_dispute_cases_router
 from routes.provider_directory import build_router as build_provider_directory_router
+from routes.testimonial_consents import build_router as build_testimonial_consents_router
 from routes.provider_visit_prep import build_router as build_provider_visit_prep_router
 from routes.temporary_requests import build_router as build_temporary_requests_router
 from routes.provider_credentials import build_router as build_provider_credentials_router
@@ -916,6 +917,16 @@ api_router.include_router(build_provider_directory_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-45-R005 — testimonial consent records (core/testimonial_consents.py; founder
+# decisions 27 Oct 2026, A11 + B10 "Build consent in-app"), behind
+# PROVIDER_FEATURES=testimonial_consents (every route is 404 while it is off). Not
+# behind the facility gate: a person's consent and its revocation are theirs, not
+# their barn's, so a disabled or restricted barn never blocks revoking it.
+api_router.include_router(build_testimonial_consents_router(
+    db=db,
+    get_current_user=get_current_user,
+))
 
 # FF-02-R008 — controlled duplicate-identity review (core/identity_duplicates.py),
 # behind IDENTITY_FEATURES=duplicate_review (every route is 404 while it is off).
