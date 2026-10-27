@@ -602,17 +602,10 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             # FF-23-R006 / QR-081: the report satisfies the task only when the
             # performer, the instructions and the evidence support it.
             gate = await v2.completion_gate(db, barn_id, report, task_kind)
-        if gate is None:
-            try:
-                result = await engine.complete_task(report["task_id"], comp, user, server_minted_key=True,
-                                                    **({"turnout_review": review} if is_turnout else {}))
-            except HTTPException as error:
-                held = isinstance(error.detail, dict) and error.detail.get("code") == "care_assignment_held"
-                if not (held and v2.gate_enabled() and not is_turnout):
-                    raise
-                gate = "care_assignment_held"
         if gate is not None:
             return await _accept_as_factual(report, user, request, note, gate)
+        result = await engine.complete_task(report["task_id"], comp, user, server_minted_key=True,
+                                            **({"turnout_review": review} if is_turnout else {}))
         if result.get("turnout_report"):
             return {"report": _safe_report(result["turnout_report"]), "task": result.get("task")}
         completion = result.get("completion") or {}
@@ -622,7 +615,8 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
                   "completion_id": completion.get("id"),
                   "superseded_by_staff_completion": bool(result.get("duplicate_note_appended")),
                   "updated_at": ts}
-        await care_editor_commands.update_one(db, ch.REPORTS_COLLECTION, {"id": report_id, "barn_id": barn_id}, {"$set": update})
+        await care_editor_commands.update_one(db, ch.REPORTS_COLLECTION, {"id": report_id, "barn_id": barn_id},
+                                              {"$set": update, "$unset": {"accepted_as": "", "accepted_as_reason": ""}})
         await db.tasks.update_one(
             {"id": report["task_id"], "barn_id": barn_id},
             {"$set": {"community_review_state": "approved", "updated_at": ts}},
@@ -646,6 +640,11 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         """QR-081: accepted, but not a completion. The task goes back to the
         board for staff to record; nothing is written to the official record."""
         barn_id = resolve_barn_id(user)
+        task = await db.tasks.find_one({"id": report["task_id"], "barn_id": barn_id}, {"_id": 0, "status": 1})
+        if task and task.get("status") in ch.TERMINAL_TASK_STATUSES:
+            # FD-52: staff already recorded the task; the report closes as superseded, not accepted.
+            raise HTTPException(409, {"code": "task_already_recorded",
+                                      "message": "Staff already recorded this task. Refresh the queue; the report closes as recorded by staff."})
         ts = ch.iso(ch.now_utc())
         update = {"status": ch.REPORT_APPROVED, "accepted_as": v2.FACTUAL, "accepted_as_reason": reason,
                   "reviewed_at": ts, "reviewed_by_user_id": user["id"], "reviewed_by_name": ch._name(user),
@@ -654,8 +653,11 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             db, ch.REPORTS_COLLECTION, {"id": report["id"], "barn_id": barn_id, "status": ch.REPORT_PENDING}, {"$set": update})
         if getattr(changed, "matched_count", 1) != 1:
             raise HTTPException(409, "The report changed before it was accepted")
+        # Release the task's review hold. An appealed report no longer carries the
+        # task's community_report_id, so a missing id is this report's hold too.
         await db.tasks.update_one(
-            {"id": report["task_id"], "barn_id": barn_id, "community_report_id": report["id"]},
+            {"id": report["task_id"], "barn_id": barn_id,
+             "$or": [{"community_report_id": report["id"]}, {"community_report_id": {"$exists": False}}]},
             {"$set": {"updated_at": ts}, "$unset": {"community_review_state": "", "community_report_id": ""}},
         )
         await ch.notify_users(
@@ -737,7 +739,9 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
     for action, handler in (("approve", approve_report), ("reject", reject_report), ("recuse", recuse_from_report)):
         editors.bind(router, db, get_current_user, "community_review", action, handler, arguments={"report_id": lambda body, ctx: body.get("record_id")},
                      body_transform=lambda body, ctx: ReviewIn(note=body.get("note")),
-                     project_result=lambda row: {"ok": True, "id": (row.get("report") or row).get("id"), "status": (row.get("report") or row).get("status")})
+                     project_result=lambda row: {"ok": True, "id": (row.get("report") or row).get("id"), "status": (row.get("report") or row).get("status"),
+                                                 # FF-23-R006: the reviewer is told when approval did not record the task.
+                                                 **({"accepted_as": row["accepted_as"]} if row.get("accepted_as") else {})})
     editors.bind(router, db, get_current_user, "community_review", "acknowledge", acknowledge_alert, arguments={"alert_id": lambda body, ctx: body.get("record_id")},
                  project_result=lambda row: {"ok": True, "id": (row.get("alert") or row).get("id")})
 

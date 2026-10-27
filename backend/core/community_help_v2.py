@@ -46,9 +46,12 @@ def enabled() -> bool:
 
 def capabilities(user_is_member: bool, user_is_reviewer: bool) -> Dict[str, Any]:
     on = enabled()
+    unavailable = dict(UNAVAILABLE) if on else {}
+    if on and gate_enabled():
+        unavailable.pop("evidence_only_approval", None)  # QR-081 gate decides (help_completion_gate)
     return {"v2": on, "views": ["available", "mine", "helped"] if on else ["available"],
             "is_member": user_is_member, "is_reviewer": user_is_reviewer,
-            "unavailable": dict(UNAVAILABLE) if on else {}}
+            "unavailable": unavailable}
 
 
 def performed_at(value: Any, now: Optional[datetime] = None) -> str:
@@ -165,6 +168,11 @@ async def check_review(db, barn_id: str, user: Dict[str, Any], action: str, repo
         return
     if not await trainer_covers(db, barn_id, user, report.get("linked_horse_ids")):
         raise HTTPException(403, "This report is about horses outside your roster")
+    if action == "approve" and report.get("status") == ch.REPORT_PENDING and gate_enabled():
+        task = await db.tasks.find_one({"id": report.get("task_id"), "barn_id": barn_id}, {"_id": 0, "status": 1})
+        if task and task.get("status") in ch.TERMINAL_TASK_STATUSES:
+            raise HTTPException(409, {"code": "task_already_recorded",
+                                      "message": "Staff already recorded this task. Refresh the queue; the report closes as recorded by staff."})
     if action == "approve" and report.get("status") == ch.REPORT_PENDING:
         why = await reporter_still_eligible(db, barn_id, report)
         if why:
@@ -216,22 +224,21 @@ async def reporter_still_eligible(db, barn_id: str, report: Dict[str, Any]) -> O
 GATE_FEATURE = "help_completion_gate"
 FACTUAL = "factual_report"
 GATE_REASONS = {
-    "reporter_not_eligible": "The member is not currently allowed to do this work here.",
     "instruction_bound": "The task follows a versioned care instruction that a member report cannot confirm.",
     "no_completion_time": "The report does not say when the work was done.",
-    "care_assignment_held": "The care assignment is held, so the task cannot be recorded from this report.",
 }
 
 
 def gate_enabled() -> bool:
+    """The gate works with community_help_v2: v2 records when the work was
+    done and refuses approval for a reporter who is no longer eligible, so
+    performer authorization is checked before the gate runs."""
     from core import facility_features
-    return facility_features.enabled(GATE_FEATURE)
+    return facility_features.enabled(GATE_FEATURE) and enabled()
 
 
 async def completion_gate(db, barn_id: str, report: Dict[str, Any], task: Optional[Dict[str, Any]]) -> Optional[str]:
     """None when the accepted report may satisfy its task, else the reason it stays factual."""
-    if await reporter_still_eligible(db, barn_id, report):
-        return "reporter_not_eligible"
     task = task or {}
     if task.get("care_instruction_binding_id") or (task.get("payload") or {}).get("instruction_version_id"):
         return "instruction_bound"
