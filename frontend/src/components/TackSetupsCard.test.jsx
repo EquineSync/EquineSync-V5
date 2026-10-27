@@ -39,3 +39,12 @@ test("a rider sees the setups shared with them", async () => {
   expect(await screen.findByTestId("shared-tack-setups")).toHaveTextContent("Comet: Schooling");
   expect(screen.getByTestId("shared-tack-setups")).toHaveTextContent("Bridle — Hook 7");
 });
+
+test("a linked item shows the equipment record's current name and owner (B7)", async () => {
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/capabilities") ? { enabled: true }
+    : url.endsWith("/riders") ? [] : [{ id: "s1", name: "Hacking", activity: "hacking", version: 1,
+      items: [{ id: "i1", label: "My saddle", storage: "Rack 2", equipment_item_id: "eq1",
+        equipment: { name: "Close-contact saddle", owner_kind: "barn", owner_label: "Barn property", archived: false } }] }] }));
+  render(<TackSetupsCard horseId="h1" />);
+  expect(await screen.findByTestId("tack-setup-s1")).toHaveTextContent("My saddle — Rack 2 · linked to Close-contact saddle, Barn property");
+});

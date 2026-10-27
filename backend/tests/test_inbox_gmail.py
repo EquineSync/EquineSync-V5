@@ -61,11 +61,13 @@ class FakeGoogle:
         self.email = "Barn.Office@gmail.example"
         self.network_down = False
         self.message_params = []
+        self.token_forms = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         url = str(request.url)
         if url.startswith(inbox.TOKEN_URL):
             form = parse_qs(request.content.decode())
+            self.token_forms.append({k: v[0] for k, v in form.items()})
             grant = form["grant_type"][0]
             if grant == "authorization_code":
                 verifier = form["code_verifier"][0]
@@ -140,8 +142,8 @@ def _run(callback, monkeypatch, *, env=ENV):
     monkeypatch.setattr(inbox, "_transport", httpx.MockTransport(google.handler))
     real_start = inbox.start
 
-    async def start_and_note(db, cfg, user, barn_id):
-        out = await real_start(db, cfg, user, barn_id)
+    async def start_and_note(db, cfg, user, barn_id, client="web"):
+        out = await real_start(db, cfg, user, barn_id, client)
         query = parse_qs(urlparse(out["authorization_url"]).query)
         google.challenges["good-code"] = query["code_challenge"][0]
         return out
@@ -712,3 +714,73 @@ def test_revoke_for_user_without_any_configuration_still_drops_the_token(monkeyp
         assert conn["recurrence"]["enabled"] is False and conn["recurrence"]["state"] == "off"
         assert google.revoked == []  # the Google call is skipped, nothing else is
     _run(check, monkeypatch)
+
+
+IOS_ID = "488320470089-abcdef.apps.googleusercontent.com"
+
+
+def test_ios_sign_in_is_offered_only_when_its_client_is_configured(monkeypatch):
+    async def check(as_user, db, google, storage):
+        caps = (await as_user("mgr").get("/api/inbox/gmail/capabilities")).json()
+        assert caps["clients"] == {"web": True, "ios": False} and caps["ios_return_scheme"] is None
+        resp = await as_user("mgr").post("/api/inbox/gmail/connect/start", json={"client": "ios"})
+        assert resp.status_code == 409 and resp.json()["detail"]["code"] == "inbox_ios_not_configured"
+        assert (await as_user("mgr").post("/api/inbox/gmail/connect/start", json={"client": "android"})).status_code == 422
+        assert await db[inbox.STATES].count_documents({}) == 0
+    _run(check, monkeypatch)
+
+
+def test_an_invalid_ios_client_id_is_ignored():
+    assert inbox.config({**ENV, "GOOGLE_INBOX_IOS_CLIENT_ID": "not-a-google-client"}).ios_client_id is None
+    assert inbox.config({**ENV, "GOOGLE_INBOX_IOS_CLIENT_ID": ".apps.googleusercontent.com"}).ios_client_id is None
+    assert inbox.ios_redirect_uri(IOS_ID) == "com.googleusercontent.apps.488320470089-abcdef:/oauth2redirect"
+
+
+def test_ios_sign_in_uses_pkce_without_a_secret_and_refreshes_through_the_same_client(monkeypatch):
+    async def check(as_user, db, google, storage):
+        caps = (await as_user("mgr").get("/api/inbox/gmail/capabilities")).json()
+        assert caps["clients"] == {"web": True, "ios": True}
+        assert caps["ios_return_scheme"] == "com.googleusercontent.apps.488320470089-abcdef"
+        started = await as_user("mgr").post("/api/inbox/gmail/connect/start", json={"client": "ios"})
+        query = parse_qs(urlparse(started.json()["authorization_url"]).query)
+        assert query["client_id"] == [IOS_ID] and query["code_challenge_method"] == ["S256"]
+        assert query["redirect_uri"] == ["com.googleusercontent.apps.488320470089-abcdef:/oauth2redirect"]
+        done = await as_user("mgr").post("/api/inbox/gmail/connect/complete",
+                                         json={"code": "good-code", "state": query["state"][0]})
+        assert done.status_code == 200, done.text
+        exchange = google.token_forms[-1]
+        assert exchange["grant_type"] == "authorization_code" and exchange["client_id"] == IOS_ID
+        assert "client_secret" not in exchange and exchange["redirect_uri"].endswith(":/oauth2redirect")
+        assert (await db[inbox.CONNECTIONS].find_one({"user_id": "mgr"}))["client"] == "ios"
+        resp = await as_user("mgr").post("/api/inbox/gmail/search", json={"senders": ["@hayco.example"]})
+        assert resp.status_code == 200
+        refresh = google.token_forms[-1]
+        assert refresh["grant_type"] == "refresh_token" and refresh["client_id"] == IOS_ID
+        assert "client_secret" not in refresh and "redirect_uri" not in refresh
+    _run(check, monkeypatch, env={**ENV, "GOOGLE_INBOX_IOS_CLIENT_ID": IOS_ID})
+
+
+def test_the_web_client_still_sends_its_secret(monkeypatch):
+    async def check(as_user, db, google, storage):
+        await _connect(as_user)
+        assert google.token_forms[-1]["client_secret"] == "secret-1"
+        assert (await db[inbox.CONNECTIONS].find_one({"user_id": "mgr"}))["client"] == "web"
+        await as_user("mgr").post("/api/inbox/gmail/search", json={"senders": ["@hayco.example"]})
+        assert google.token_forms[-1]["client_secret"] == "secret-1" and google.token_forms[-1]["client_id"] == "client-1"
+    _run(check, monkeypatch)
+
+
+def test_an_ios_connection_needs_reconnecting_once_the_ios_client_is_removed(monkeypatch):
+    async def check(as_user, db, google, storage):
+        started = await as_user("mgr").post("/api/inbox/gmail/connect/start", json={"client": "ios"})
+        state = parse_qs(urlparse(started.json()["authorization_url"]).query)["state"][0]
+        assert (await as_user("mgr").post("/api/inbox/gmail/connect/complete",
+                                          json={"code": "good-code", "state": state})).status_code == 200
+        monkeypatch.delenv("GOOGLE_INBOX_IOS_CLIENT_ID")
+        sent = len(google.token_forms)
+        resp = await as_user("mgr").post("/api/inbox/gmail/search", json={"senders": ["@hayco.example"]})
+        assert resp.status_code == 409 and resp.json()["detail"]["code"] == "inbox_reconnect_required"
+        assert len(google.token_forms) == sent  # never refreshed through the web client
+        conn = await db[inbox.CONNECTIONS].find_one({"user_id": "mgr"})
+        assert conn["status"] == "needs_reconnect" and conn["status_reason"] == "client_unconfigured"
+    _run(check, monkeypatch, env={**ENV, "GOOGLE_INBOX_IOS_CLIENT_ID": IOS_ID})

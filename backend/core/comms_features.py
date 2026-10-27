@@ -13,6 +13,7 @@ from typing import Mapping, Optional
 
 ENV_VAR = "COMMS_FEATURES"
 SIGNATURE_WEBHOOK_GATE = "signature_webhook_gate"
+BROADCASTS = "broadcasts"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

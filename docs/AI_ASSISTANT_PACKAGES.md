@@ -7,7 +7,9 @@ Approved by the founder on 27 Oct 2026. This is the contract each use case is bu
 | Use case | Lane id | Switch (`AI_FEATURES`) | Status |
 |---|---|---|---|
 | B1 Day plan | `day_plan_summary` | `assistant_day_plan` | Built, dormant (`core/ai_day_plan.py`, `routes/ai_summaries.py`, Today page card) |
-| T1–T4, B2–B4, O1–O2 | | | Not built |
+| T1 Lesson prep | `lesson_prep_summary` | `assistant_lesson_prep` | Built, dormant (`core/ai_lesson_prep.py`, Lessons page `LessonPrep`) |
+| O1 Horse week | `horse_week_summary` | `assistant_horse_week` | Built, dormant (`core/ai_horse_week.py`, owner care page `HorseWeek`). **B26 tier pending:** no owner plan is called Premium; the gate is `OWNER_TIERS` (the paid owner plans) until the founder says which owners B26 means. |
+| T2–T4, B2–B4, O2 | | | Not built |
 
 Every summary kind runs on the shared cited-summary module (`core/ai_cited_summaries.py`):
 - Source type `cited_summary`; routes `/api/ai/summaries/{kind}/...`.
@@ -15,6 +17,20 @@ Every summary kind runs on the shared cited-summary module (`core/ai_cited_summa
 - The model gets no tools. A point that cites no supplied record is dropped and counted.
 - Nothing is saved, sent or changed.
 - The generic draft-job routes hide these jobs, as they hide shift briefings.
+
+**Summaries about one record** (T1, and later O1) take its id as the `subject`. It is part of the source version, the stored original and the replay check, so one lesson's request id cannot return another's note, and losing access to the subject hides the summary.
+
+**O1 notes:**
+- A horse owner, about a horse they own (the owner-updates rule), on a paid owner plan (see the table).
+- Last seven barn days of: training shared with owners (the owner projection), published owner-facing updates, the owner-safe health sections of the horse ledger's owner summary (vet visit titles, active medications, open injuries, wellness status without any score), and documents added (title, kind, dates; the files are not read).
+- Founder B25: every summary carries the notice that it does not interpret the vet and is not medical advice, and each point drawn from a health record says so beside it.
+- The owner is not barn staff, so no young rider's name is sent (the shared `core/ai_minor_names.py`, as T1).
+
+**T1 notes:**
+- Only the trainer who teaches the lesson, or covers for its trainer (the `/lessons` rule), may ask.
+- No name of any rider in the barn who is not known to be an adult (`training_event_guardians.adult_rider_ids`) is sent: whole names and their parts (split on spaces, hyphens, apostrophes and dots, matched case- and accent-insensitively, including letters such as ł and ø) become "the rider" in every text value and label, before any text is shortened. This is founder B21 applied barn-wide, so a name in another rider's note, a stall-rest reason or a task title cannot slip through. A rider called Will or May can turn an ordinary word into "the rider"; the prompt tells the model so.
+- The trainer's earlier lessons with the rider (focus and notes) serve as progress notes.
+- The horse's lessons with other riders show only the date and focus.
 
 **B1 notes:**
 - Missed care and stall rest are included only for the roles whose routes read them (`routes/care_lifecycle.py` `STAFF`), so a barn owner's day plan has tasks and handoffs only.

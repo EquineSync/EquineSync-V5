@@ -34,7 +34,8 @@ SCHEMA = "cited-summary:v1"
 PRIVATE = {"Cache-Control": "private, no-store", "Vary": "Authorization, X-Active-Barn"}
 MAX_TEXT = 16000
 # Each kind's module defines SPEC. Approved but unbuilt kinds are absent.
-KINDS = {"day-plan": "core.ai_day_plan"}
+KINDS = {"day-plan": "core.ai_day_plan", "lesson-prep": "core.ai_lesson_prep", "horse-week": "core.ai_horse_week"}
+SUBJECT = r"^[A-Za-z0-9_.:-]{1,80}$"
 COMMON_PROMPT = (" Every point cites the source IDs it summarizes and says nothing the sources do not say. "
                  "Keep open items open. Do not diagnose, suggest treatment or doses, score health, change a "
                  "schedule, assign anyone, mark anything done or send anything.")
@@ -49,6 +50,12 @@ class Spec:
     sources: Callable[[Any, Dict[str, Any]], Awaitable[Dict[str, Any]]]  # {"scope": {...}, "sources": [...], "omitted": int}
     prompt: str
     notice: Optional[str] = None  # shown with every summary of this kind
+    # A kind about one record (a lesson, a horse) takes its id as the subject;
+    # sources is then called as sources(db, actor, subject).
+    subject: bool = False
+    # Source kinds that are health, vet or provider records: a point citing one
+    # is marked, so the page can say it is not medical advice (founder B25).
+    sensitive_kinds: frozenset = frozenset()
 
 
 def digest(value) -> str:
@@ -80,18 +87,30 @@ def text(value, limit=1000):
 
 def _original(result, version):
     """Exactly what prepare sends to the provider for this context."""
-    return {"schema": SCHEMA, "kind": result["kind"], "source_version": version, "scope": result["scope"],
-            "sources": result["sources"], "omitted": result["omitted"]}
+    return {"schema": SCHEMA, "kind": result["kind"], "subject": result.get("subject"), "source_version": version,
+            "scope": result["scope"], "sources": result["sources"], "omitted": result["omitted"]}
 
 
-async def context(db, user, kind):
+def _subject(spec, subject):
+    import re
+    if not spec.subject:
+        if subject:
+            fail("This summary is not about one record.", 422)
+        return None
+    if not isinstance(subject, str) or not re.fullmatch(SUBJECT, subject):
+        fail("Say which record to summarise.", 422)
+    return subject
+
+
+async def context(db, user, kind, subject=None):
     """The citable sources for this reader now, and a version that changes with them.
 
     A spec lists sources most important first. Trailing ones are left out, and
     counted in ``omitted``, until what would be sent fits the provider limit."""
     spec, actor = await current_summary_actor(db, user, kind)
-    built = await spec.sources(db, actor)
-    result = {"kind": kind, "scope": built.get("scope") or {}, "sources": list(built["sources"]),
+    subject = _subject(spec, subject)
+    built = await (spec.sources(db, actor, subject) if spec.subject else spec.sources(db, actor))
+    result = {"kind": kind, "subject": subject, "scope": built.get("scope") or {}, "sources": list(built["sources"]),
               "omitted": int(built.get("omitted") or 0)}
     while result["sources"] and len(json.dumps(_original(result, "0" * 64), sort_keys=True, ensure_ascii=False)) > MAX_TEXT:
         result["sources"].pop()
@@ -103,6 +122,7 @@ class Prepare(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_id: str = Field(min_length=8, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
     source_version: str = Field(pattern=r"^[a-f0-9]{64}$")
+    subject: Optional[str] = Field(default=None, pattern=SUBJECT)
 
 
 def _private_projection(job: dict) -> dict:
@@ -126,10 +146,11 @@ class Summaries:
         if prior is not None:
             # A resend after a lost answer returns the summary it made, even if
             # a record changed since; another kind never reuses the id.
-            if prior.get("source_type") != SOURCE_TYPE or (prior.get(CONTEXT_KEY) or {}).get("kind") != kind:
+            stored = prior.get(CONTEXT_KEY) or {}
+            if prior.get("source_type") != SOURCE_TYPE or stored.get("kind") != kind or stored.get("subject") != body.subject:
                 fail("That request id belongs to a different summary.")
             return {"job": _private_projection(_job_projection(prior)), "request_id": body.request_id, "replayed": True}
-        current = await context(self.db, user, kind)
+        current = await context(self.db, user, kind, body.subject)
         if body.source_version != current["source_version"]:
             fail("The records changed. Refresh before preparing.")
         if not current["sources"]:
@@ -137,7 +158,8 @@ class Summaries:
         source_text = json.dumps(_original(current, current["source_version"]), sort_keys=True, ensure_ascii=False)
         if len(source_text) > MAX_TEXT:  # context() already trimmed to fit; a single huge record still cannot be sent
             fail("There is too much to summarise at once. Use the records directly.", 422)
-        metadata = {"kind": kind, "source_version": body.source_version, "request_id": body.request_id, "schema": SCHEMA}
+        metadata = {"kind": kind, "subject": current["subject"], "source_version": body.source_version,
+                    "request_id": body.request_id, "schema": SCHEMA}
         response = await self.create_job(DraftJobCreateIn(
             idempotency_key=body.request_id, source_type=SOURCE_TYPE, requested_output=OUTPUT,
             source_text=source_text, prompt=spec.prompt + COMMON_PROMPT), request, actor, summary_context=metadata)
@@ -171,12 +193,14 @@ class Summaries:
                 continue
             points.append({"text": point.get("text"), "source_ids": ids,
                            "sources": [{"id": key, "label": allowed[key]["label"], "kind": allowed[key]["kind"]} for key in ids],
-                           "questions": point.get("questions") or []})
-        current = await context(self.db, actor, kind)
+                           "questions": point.get("questions") or [],
+                           "health_record": any(allowed[key]["kind"] in spec.sensitive_kinds for key in ids)})
+        # Rechecked for this reader now: losing access to the subject hides the summary.
+        current = await context(self.db, actor, kind, original.get("subject"))
         await current_summary_actor(self.db, user, kind)
         from services.ai_draft_extractor import CITED_SUMMARY_BOUNDARY
         return {"job": _private_projection(_job_projection(job)), "request_id": (job.get(CONTEXT_KEY) or {}).get("request_id"),
-                "kind": kind, "label": spec.label, "notice": spec.notice, "original": original, "omitted": original.get("omitted", 0),
+                "kind": kind, "subject": original.get("subject"), "label": spec.label, "notice": spec.notice, "original": original, "omitted": original.get("omitted", 0),
                 "source_current": current["source_version"] == original["source_version"],
                 # Only cited points leave the server; uncited model text stays in the private job record.
                 "summary": {"points": points, "dropped_uncited_points": dropped, **CITED_SUMMARY_BOUNDARY},
@@ -189,9 +213,12 @@ class Summaries:
             fail("The summary receipt is unavailable. Keep this request; do not submit again.", 404)
         return await self.read(actor, kind, job["id"])
 
-    async def recent(self, user, kind):
+    async def recent(self, user, kind, subject=None):
         _spec, actor = await current_summary_actor(self.db, user, kind)
-        rows = await self.db.ai_draft_jobs.find({"user_id": actor["id"], "barn_id": resolve_barn_id(actor), "source_type": SOURCE_TYPE,
-                                                 CONTEXT_KEY + ".kind": kind, "deleted_at": None},
+        query = {"user_id": actor["id"], "barn_id": resolve_barn_id(actor), "source_type": SOURCE_TYPE,
+                 CONTEXT_KEY + ".kind": kind, "deleted_at": None}
+        if subject:
+            query[CONTEXT_KEY + ".subject"] = subject
+        rows = await self.db.ai_draft_jobs.find(query,
                                                 {"_id": 0, "id": 1, "created_at": 1, "status": 1}).sort("created_at", -1).limit(20).to_list(20)
         return {"jobs": rows}

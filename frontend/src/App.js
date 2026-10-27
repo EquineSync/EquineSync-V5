@@ -134,6 +134,7 @@ import BarnAccess from "./pages/BarnAccess";
 import HorseMoves from "./pages/HorseMoves";
 import { HorseStaysList, HorseStayDetail } from "./pages/HorseStays";
 import InboxGmail, { InboxGmailCallback } from "./pages/InboxGmail";
+import NativeGmailReturn from "./components/NativeGmailReturn";
 import { TrainingEventsList, TrainingEventDetail } from "./pages/TrainingEvents";
 import { MaintenanceHome, MaintenanceIssueDetail, MAINTENANCE_ROLES } from "./pages/Maintenance";
 import AddPeople from "./pages/AddPeople";
@@ -278,6 +279,7 @@ function App() {
           <InputRecoveryProvider>
           <Toaster position="top-right" theme="dark" />
           <AnalyticsRouteTracker />
+          <NativeGmailReturn />
           <Routes>
             <Route path="/" element={isNativeShell() ? <Navigate to="/login" replace /> : <Landing />} />
             <Route path="/enroll" element={<Enrollment />} />

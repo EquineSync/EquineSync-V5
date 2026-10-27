@@ -10,6 +10,7 @@ import asyncio
 
 import pytest
 from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError
 
 from core import care_task_outcomes as outcomes
 from core import community_help as ch
@@ -35,6 +36,28 @@ def _event_types(db, task_id):
 @pytest.fixture
 def honest(monkeypatch):
     monkeypatch.setenv(outcomes.ENV, "1")
+
+
+@pytest.fixture(autouse=True)
+def claim_index(monkeypatch):
+    """Give the fake collection the partial unique index Mongo enforces."""
+    coll = type(_seeded_db().task_completions)
+    real_insert = coll.insert_one
+
+    async def create_index(self, keys, **kwargs):
+        return kwargs.get("name")
+
+    async def insert_one(self, doc):
+        claim = doc.get(outcomes.CLAIM_FIELD)
+        if self.name == "task_completions" and claim is not None and any(
+                r.get(outcomes.CLAIM_FIELD) == claim and r.get("barn_id") == doc.get("barn_id")
+                and r.get("tenant_id") == doc.get("tenant_id") for r in self.rows):
+            raise DuplicateKeyError("E11000 duplicate key: " + outcomes.CLAIM_INDEX)
+        return await real_insert(self, doc)
+
+    monkeypatch.setattr(coll, "create_index", create_index, raising=False)
+    monkeypatch.setattr(coll, "insert_one", insert_one)
+    outcomes._claim_index_ready.clear()
 
 
 def test_switch_reads_the_environment():
@@ -184,3 +207,107 @@ def test_a_partial_recorded_by_mistake_can_be_voided(honest):
     _complete(db, "task-feed", "groom-partial-9", "partial", notes="Rest of the hay")
     asyncio.run(TaskEngine(db).void_completion("task-feed", "duplicate entry", GROOM))
     assert _task(db, "task-feed")["status"] == "in_progress"
+
+
+
+def test_two_completion_ids_racing_cannot_both_close_a_task(honest, monkeypatch):
+    """FF-09-R010: both requests read "no canonical"; the index lets one win."""
+    db = _seeded_db()
+    real_find = type(db.task_completions).find_one
+    blind = {"n": 0}
+
+    async def stale_read(self, query, *args, **kwargs):
+        # The second request read before the first one's write landed.
+        if self.name == "task_completions" and outcomes.PROGRESS_FIELD in query and blind["n"] < 2:
+            blind["n"] += 1
+            return None
+        return await real_find(self, query, *args, **kwargs)
+
+    monkeypatch.setattr(type(db.task_completions), "find_one", stale_read)
+    first = _complete(db, "task-feed", "groom-race-a", "done")
+    second = _complete(db, "task-feed", "groom-race-b", "done")
+    assert first["deduped"] is False and "duplicate_note_appended" not in first
+    assert second["duplicate_note_appended"] is True
+    assert second["completion"]["id"] == first["completion"]["id"]
+    live = [c for c in db.task_completions.rows if not c.get("voided")]
+    assert [c["client_completion_id"] for c in live] == ["groom-race-a"]
+    loser = next(c for c in db.task_completions.rows if c["client_completion_id"] == "groom-race-b")
+    assert loser["voided_reason"] == "duplicate_concurrent_completion" and outcomes.CLAIM_FIELD not in loser
+    assert [e["event_type"] for e in db.task_events.rows].count("task.completed") == 1
+
+
+def test_a_void_releases_the_claim_so_the_task_can_close_again(honest):
+    db = _seeded_db()
+    first = _complete(db, "task-feed", "groom-claim-1", "done")
+    assert first["completion"][outcomes.CLAIM_FIELD] == "task-feed"
+    asyncio.run(TaskEngine(db).void_completion("task-feed", "recorded on the wrong horse", GROOM))
+    voided = next(c for c in db.task_completions.rows if c["id"] == first["completion"]["id"])
+    assert outcomes.CLAIM_FIELD not in voided
+    again = _complete(db, "task-feed", "groom-claim-2", "done")
+    assert again["deduped"] is False and _task(db, "task-feed")["status"] == "completed"
+
+
+def test_a_partial_carries_no_claim_and_off_writes_none(honest, monkeypatch):
+    db = _seeded_db()
+    part = _complete(db, "task-feed", "groom-claim-p", "partial", notes="Half")
+    assert outcomes.CLAIM_FIELD not in part["completion"]
+    monkeypatch.delenv(outcomes.ENV)
+    off = _complete(db, "task-water", "groom-claim-off", "done")
+    assert outcomes.CLAIM_FIELD not in off["completion"]
+
+
+def test_a_queued_retry_racing_its_original_is_a_replay_not_a_duplicate(honest, monkeypatch):
+    """Same client_completion_id twice past the idempotency read: the older
+    (task_id, client_completion_id) index refuses the second insert."""
+    db = _seeded_db()
+    coll = type(db.task_completions)
+    claimed_insert = coll.insert_one
+
+    async def ccid_unique(self, doc):
+        if self.name == "task_completions" and any(
+                r.get("task_id") == doc.get("task_id") and r.get("client_completion_id") == doc.get("client_completion_id")
+                for r in self.rows):
+            raise DuplicateKeyError("E11000 duplicate key: task_id_1_client_completion_id_1",
+                                    details={"keyPattern": {"task_id": 1, "client_completion_id": 1}})
+        return await claimed_insert(self, doc)
+
+    real_find = coll.find_one
+    blind = {"n": 0}
+
+    async def stale_idempotency_read(self, query, *args, **kwargs):
+        if self.name == "task_completions" and "client_completion_id" in query and blind["n"] < 2:
+            blind["n"] += 1
+            return None
+        return await real_find(self, query, *args, **kwargs)
+
+    monkeypatch.setattr(coll, "insert_one", ccid_unique)
+    monkeypatch.setattr(coll, "find_one", stale_idempotency_read)
+    first = _complete(db, "task-feed", "groom-retry-1", "done")
+    second = _complete(db, "task-feed", "groom-retry-1", "done")
+    assert first["deduped"] is False
+    assert second["deduped"] is True and second["completion"]["id"] == first["completion"]["id"]
+    assert len(db.task_completions.rows) == 1
+
+
+def test_an_index_that_cannot_be_built_never_blocks_recording_care(honest, monkeypatch):
+    db = _seeded_db()
+
+    async def broken(self, keys, **kwargs):
+        raise RuntimeError("not authorized to create index")
+
+    monkeypatch.setattr(type(db.task_completions), "create_index", broken, raising=False)
+    outcomes._claim_index_ready.clear()
+    result = _complete(db, "task-feed", "groom-noindex-1", "done")
+    assert result["task"]["status"] == "completed"
+    assert outcomes._claim_index_ready == set()  # retried on the next claimed write
+    with pytest.raises(RuntimeError):  # startup bootstrap still reports it
+        asyncio.run(outcomes.ensure_claim_index(db, strict=True))
+
+
+def test_claim_conflicts_are_told_apart_from_other_unique_indexes():
+    claim = DuplicateKeyError("E11000 duplicate key error index: " + outcomes.CLAIM_INDEX)
+    ccid = DuplicateKeyError("E11000", details={"keyPattern": {"task_id": 1, "client_completion_id": 1}})
+    by_pattern = DuplicateKeyError("E11000", details={"keyPattern": {"tenant_id": 1, "barn_id": 1,
+                                                                     outcomes.CLAIM_FIELD: 1}})
+    assert outcomes.is_claim_conflict(claim) and outcomes.is_claim_conflict(by_pattern)
+    assert not outcomes.is_claim_conflict(ccid)

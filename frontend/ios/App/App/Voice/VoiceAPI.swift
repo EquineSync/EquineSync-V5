@@ -32,15 +32,18 @@ enum VoiceAPIError: Error, CustomStringConvertible {
 struct VoiceAPI {
     let session: VoiceSession
     let urlSession: URLSession
+    /// X-Client-Origin: "siri" for intents, "watch" for the paired watch's requests.
+    let origin: String
 
-    init(session: VoiceSession, urlSession: URLSession = .shared) {
+    init(session: VoiceSession, urlSession: URLSession = .shared, origin: String = "siri") {
         self.session = session
         self.urlSession = urlSession
+        self.origin = origin
     }
 
-    static func current() throws -> VoiceAPI {
+    static func current(origin: String = "siri") throws -> VoiceAPI {
         switch VoiceSession.lookup() {
-        case .session(let session): return VoiceAPI(session: session)
+        case .session(let session): return VoiceAPI(session: session, origin: origin)
         case .locked: throw VoiceAPIError.locked
         case .missing: throw VoiceAPIError.notSignedIn
         }
@@ -56,7 +59,7 @@ struct VoiceAPI {
         var req = URLRequest(url: url, timeoutInterval: 20)
         req.httpMethod = method
         req.setValue("Bearer \(session.token)", forHTTPHeaderField: "Authorization")
-        req.setValue("siri", forHTTPHeaderField: "X-Client-Origin")
+        req.setValue(origin, forHTTPHeaderField: "X-Client-Origin")
         if let barn = session.barnId { req.setValue(barn, forHTTPHeaderField: "X-Active-Barn") }
         if let body = body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")

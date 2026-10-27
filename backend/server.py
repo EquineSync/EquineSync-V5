@@ -66,6 +66,8 @@ from notifications import (
     build_sms_webhook_router,
 )
 from routes.notification_reads import build_router as build_notification_reads_router
+from routes.broadcast_audiences import build_router as build_broadcast_audiences_router
+from routes.broadcasts import build_router as build_broadcasts_router
 from routes.auth import build_router as build_auth_router
 from routes.dashboard import build_router as build_dashboard_router
 from routes.pulse import build_router as build_pulse_router
@@ -140,6 +142,7 @@ from routes.turnout_plans import build_router as build_turnout_plans_router
 from routes.tack_setups import build_router as build_tack_setups_router
 from routes.tack_loans import build_router as build_tack_loans_router
 from routes.payroll_rules import build_router as build_payroll_rules_router
+from routes.equipment_ownership import build_router as build_equipment_ownership_router
 from routes.inventory_operations import build_router as build_inventory_operations_router
 from routes.restock_requests import build_router as build_restock_requests_router
 from routes.arena_resources import build_router as build_arena_resources_router
@@ -370,6 +373,10 @@ api_router.include_router(build_rider_health_router(
 from routes.voice import build_router as build_voice_router  # noqa: E402
 api_router.include_router(build_voice_router(db=db, get_current_user=get_current_user),
                           dependencies=PRODUCT_FACILITY_DEPS)
+# FF-48-R004: Apple Watch glance and acknowledgement through the iPhone; 404 unless AI_FEATURES names "watch".
+from routes.watch import build_router as build_watch_router  # noqa: E402
+api_router.include_router(build_watch_router(db=db, get_current_user=get_current_user),
+                          dependencies=PRODUCT_FACILITY_DEPS)
 
 # FF-12: arrival and departure checklists, behind HLC_FEATURES=arrivals.
 api_router.include_router(build_horse_stays_router(
@@ -427,6 +434,11 @@ api_router.include_router(build_tack_loans_router(
 ), dependencies=PRODUCT_FACILITY_DEPS)
 # FF-22-R003: per-barn pay rules and regular/overtime hours, behind FACILITY_FEATURES=payroll_rules.
 api_router.include_router(build_payroll_rules_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# B7: who owns an equipment item, on the item's record, behind FACILITY_FEATURES=equipment_owner.
+api_router.include_router(build_equipment_ownership_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
@@ -523,6 +535,15 @@ api_router.include_router(
 # FF-29-R001: the bell marks only the notifications it displayed.
 api_router.include_router(
     build_notification_reads_router(db, get_current_user),
+    dependencies=PRODUCT_FACILITY_DEPS,
+)
+# FF-28-R004/R005: broadcast audience review, dormant (COMMS_FEATURES=broadcasts).
+api_router.include_router(
+    build_broadcast_audiences_router(db, get_current_user),
+    dependencies=PRODUCT_FACILITY_DEPS,
+)
+api_router.include_router(
+    build_broadcasts_router(db, get_current_user),
     dependencies=PRODUCT_FACILITY_DEPS,
 )
 

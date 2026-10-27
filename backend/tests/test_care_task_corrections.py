@@ -14,6 +14,7 @@ from routes.care_task_corrections import build_router as build_corrections_route
 from task_engine import CompleteBody, TaskEngine, build_router as build_task_router
 
 from .test_community_help import GROOM, MANAGER, OWNER, RIDER, _capture_audit, _seeded_db, _user
+from .test_care_task_outcomes import claim_index  # noqa: F401  (autouse: the fake enforces the claim index)
 
 GROOM_2 = _user("groom-2", "groom")
 
@@ -293,3 +294,54 @@ def test_a_concurrent_change_marks_the_correction_as_a_conflict(honest, monkeypa
     assert r.status_code == 409 and r.json()["detail"]["code"] == "care_correction_conflict"
     assert db.task_outcome_corrections.rows[0]["state"] == "conflict"
     assert _app(db, GROOM).get("/api/tasks/task-feed/outcome-corrections").json()["items"] == []
+
+
+def test_corrections_move_the_closing_claim(honest, monkeypatch):
+    """FF-09-R010 with corrections: to partial releases the claim, back takes it."""
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    cid = _complete(db, "task-feed", "groom-claim-c1", "done")["completion"]["id"]
+    row = lambda: next(c for c in db.task_completions.rows if c["id"] == cid)  # noqa: E731
+    assert row()[outcomes.CLAIM_FIELD] == "task-feed"
+    _correct(db, GROOM, "task-feed", cid, "partial", reason="Only half the hay")
+    assert outcomes.CLAIM_FIELD not in row()
+    # With the claim released, a real closing completion is not a duplicate.
+    later = _complete(db, "task-feed", "groom-claim-c2", "done")
+    assert "duplicate_note_appended" not in later and later["completion"][outcomes.CLAIM_FIELD] == "task-feed"
+    # And the partial cannot be corrected back into a second close.
+    r = _correct(db, GROOM, "task-feed", cid, "done", reason="It was all done", ccid="fix-claim-2")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "care_correction_task_closed"
+
+
+def test_a_partial_corrected_to_done_takes_the_claim(honest, monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    pid = _complete(db, "task-feed", "groom-claim-p1", "partial", notes="Half")["completion"]["id"]
+    r = _correct(db, GROOM, "task-feed", pid, "done", reason="The rest was given")
+    assert r.status_code == 200 and _task(db, "task-feed")["status"] == "completed"
+    stored = next(c for c in db.task_completions.rows if c["id"] == pid)
+    assert stored[outcomes.CLAIM_FIELD] == "task-feed" and stored[outcomes.PROGRESS_FIELD] is False
+
+
+def test_a_correction_that_loses_the_claim_race_is_refused(honest, monkeypatch):
+    """The index, not only the pre-check: another closer lands after it."""
+    from pymongo.errors import DuplicateKeyError
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    pid = _complete(db, "task-feed", "groom-claim-p2", "partial", notes="Half")["completion"]["id"]
+    coll = type(db.task_completions)
+    real_update = coll.update_one
+
+    async def claim_enforcing_update(self, query, update, upsert=False):
+        claim = (update.get("$set") or {}).get(outcomes.CLAIM_FIELD)
+        if self.name == "task_completions" and claim is not None:
+            # A competing closing completion claimed the task meanwhile.
+            raise DuplicateKeyError("E11000 duplicate key: " + outcomes.CLAIM_INDEX)
+        return await real_update(self, query, update, upsert)
+
+    monkeypatch.setattr(coll, "update_one", claim_enforcing_update)
+    r = _correct(db, GROOM, "task-feed", pid, "done", reason="All done")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "care_correction_task_closed"
+    assert db.task_outcome_corrections.rows[0]["state"] == "conflict"
+    stored = next(c for c in db.task_completions.rows if c["id"] == pid)
+    assert stored["outcome"] == "partial" and outcomes.CLAIM_FIELD not in stored
