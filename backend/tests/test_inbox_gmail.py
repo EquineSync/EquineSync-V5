@@ -103,13 +103,18 @@ class FakeGoogle:
 
 class FakeStorage:
     def __init__(self):
-        self.puts = []
+        self.puts, self.deleted, self.fail = [], [], False
 
     def configured(self):
         return True
 
     def put_bytes(self, *, key, data, mime_type):
+        if self.fail:
+            raise RuntimeError("storage refused " + data[:8].decode("latin-1"))
         self.puts.append((key, data, mime_type))
+
+    def delete_key(self, *, key):
+        self.deleted.append(key)
 
 
 USERS = {
@@ -491,3 +496,91 @@ def test_monitoring_drops_frame_variables_for_inbox_and_http_client_frames():
         kept = [f["module"] for f in out[section]["values"][0]["stacktrace"]["frames"] if "vars" in f]
         assert kept == ["core.other"]
     assert "rt-1" not in repr(inbox.config({**ENV}))
+
+
+def test_a_storage_failure_imports_nothing_and_carries_no_file(monkeypatch):
+    async def check(as_user, db, google, storage):
+        await _connect(as_user)
+        storage.fail = True
+        resp = await as_user("mgr").post("/api/inbox/gmail/import", json={
+            "request_id": "imp-0001", "message_id": "m1", "part_id": "1", "source_type": "invoice"})
+        assert resp.status_code == 503 and "PDF" not in resp.text
+        assert await db.ai_draft_sources.count_documents({}) == 0 and await db[inbox.IMPORTS].count_documents({}) == 0
+        storage.fail = False
+        ok = await as_user("mgr").post("/api/inbox/gmail/import", json={
+            "request_id": "imp-0001", "message_id": "m1", "part_id": "1", "source_type": "invoice"})
+        assert ok.status_code == 200
+    _run(check, monkeypatch)
+
+
+def test_a_removed_source_releases_its_ledger_row(monkeypatch):
+    async def check(as_user, db, google, storage):
+        await _connect(as_user)
+        req = {"request_id": "imp-0001", "message_id": "m1", "part_id": "1", "source_type": "invoice"}
+        first = (await as_user("mgr").post("/api/inbox/gmail/import", json=req)).json()["source"]
+        await db.ai_draft_sources.update_one({"id": first["id"]}, {"$set": {"deleted_at": "2026-10-27T00:00:00+00:00"}})
+        again = await as_user("mgr").post("/api/inbox/gmail/import", json={**req, "request_id": "imp-0002"})
+        assert again.status_code == 200 and again.json()["already_imported"] is False
+        assert again.json()["source"]["id"] != first["id"] and len(storage.puts) == 2
+    _run(check, monkeypatch)
+
+
+def test_an_unreachable_membership_store_retries_instead_of_pausing(monkeypatch):
+    async def check(as_user, db, google, storage):
+        await _connect(as_user)
+        await db.account_memberships.insert_one({"id": "mem-b", "user_id": "mgr", "barn_id": "barn-b",
+                                                 "account_type": "facility", "membership_status": "active",
+                                                 "role": "barn_manager"})
+        USERS["mgr"]["barn_id"] = "barn-b"
+        try:
+            await as_user("mgr").put("/api/inbox/gmail/recurrence", json={"enabled": True, "senders": ["@hayco.example"]})
+        finally:
+            USERS["mgr"]["barn_id"] = "barn-a"
+
+        async def refuse(db_, user, requested):
+            raise inbox.HTTPException(403, "no")
+
+        async def down(db_, user_id):
+            raise RuntimeError("store down")
+        monkeypatch.setattr(inbox, "apply_active_barn", refuse)
+        monkeypatch.setattr(inbox, "_memberships_reachable", down)
+        counts = await inbox.run_recurrence_once(db, AI_DRAFT_ALLOWED_ROLES)
+        assert counts["paused"] == 0 and counts["retry"] == 1
+        assert (await db[inbox.CONNECTIONS].find_one({"user_id": "mgr"}))["recurrence"]["state"] == "on"
+    _run(check, monkeypatch)
+
+
+def test_seven_failed_runs_in_a_row_pause_visibly(monkeypatch):
+    async def check(as_user, db, google, storage):
+        await _connect(as_user)
+        await as_user("mgr").put("/api/inbox/gmail/recurrence", json={"enabled": True, "senders": ["@hayco.example"]})
+        google.network_down = True
+        for _ in range(inbox.MAX_CONSECUTIVE_FAILURES - 1):
+            assert (await inbox.run_recurrence_once(db, AI_DRAFT_ALLOWED_ROLES))["retry"] == 1
+        last = await inbox.run_recurrence_once(db, AI_DRAFT_ALLOWED_ROLES)
+        assert last["paused"] == 1
+        rec = (await db[inbox.CONNECTIONS].find_one({"user_id": "mgr"}))["recurrence"]
+        assert rec["state"] == "paused" and rec["paused_reason"] == "repeated_failure"
+    _run(check, monkeypatch)
+
+
+def test_monitoring_strips_google_queries_from_breadcrumbs_spans_and_events():
+    from core.monitoring import _before_breadcrumb, _before_send, _before_send_transaction
+    url = "https://gmail.googleapis.com/gmail/v1/users/me/messages?q=from%3Avet%40clinic.example"
+    crumb = _before_breadcrumb({"data": {"url": url, "http.query": "q=from:vet@clinic.example"}}, {})
+    assert crumb["data"] == {"url": url.split("?")[0], "http.query": "[Filtered]"}
+    txn = _before_send_transaction({"spans": [{"data": {"url": url, "http.query": "q=x"}},
+                                              {"data": {"url": "https://api.stripe.com/v1/x?a=1", "http.query": "a=1"}}]}, {})
+    assert txn["spans"][0]["data"]["http.query"] == "[Filtered]" and txn["spans"][1]["data"]["http.query"] == "a=1"
+    event = _before_send({"breadcrumbs": {"values": [{"data": {"url": url, "http.query": "q=x"}}]}}, {})
+    assert "vet" not in json.dumps(event)
+
+
+def test_deleted_accounts_lose_their_inbox_rows_with_the_other_per_account_rows():
+    from core import retention
+    assert {"inbox_connections", "inbox_oauth_states", "inbox_candidates", "inbox_imports"} <= set(
+        retention.DELETED_ACCOUNT_COLLECTIONS)
+
+
+def test_the_structure_mask_reaches_six_levels():
+    assert inbox._STRUCTURE.count("parts(") == 5 and "body/data" not in inbox._STRUCTURE

@@ -67,8 +67,11 @@ PART_ID = re.compile(r"^(?:|[0-9]{1,4}(?:\.[0-9]{1,4}){0,7})$")
 _ATTACHMENT_ID = re.compile(r"^[A-Za-z0-9_\-]{1,1024}$")
 # Structure and sizes only: message bodies are never fetched for search or the recurring check.
 _PART = "partId,mimeType,filename,body/size,body/attachmentId"
-_STRUCTURE = ("id,threadId,internalDate,payload(" + _PART + ",headers,parts(" + _PART
-              + ",parts(" + _PART + ",parts(" + _PART + "))))")
+_NESTED = _PART
+for _ in range(5):  # attachments up to six levels deep (forwarded messages nest)
+    _NESTED = _PART + ",parts(" + _NESTED + ")"
+_STRUCTURE = "id,threadId,internalDate,payload(headers," + _NESTED + ")"
+MAX_CONSECUTIVE_FAILURES = 7
 
 # Tests replace this with an httpx.MockTransport; production uses the default network transport.
 _transport: Optional[httpx.AsyncBaseTransport] = None
@@ -535,6 +538,11 @@ def recurrence_filters(senders: List[str], subject_contains: Optional[str], has_
             "has_attachment": bool(has_attachment)}
 
 
+async def _memberships_reachable(db, user_id: str) -> None:
+    """Raises when the membership store cannot answer."""
+    await db["account_memberships"].find_one({"user_id": user_id}, {"_id": 1})
+
+
 async def recheck_reason(db, conn: Dict[str, Any], user: Optional[Dict[str, Any]], allowed_roles) -> Optional[str]:
     """Why this connection's recurring run must not proceed, or None. Checked before every run.
 
@@ -550,6 +558,9 @@ async def recheck_reason(db, conn: Dict[str, Any], user: Optional[Dict[str, Any]
         try:
             await apply_active_barn(db, acting, rec.get("barn_id"))
         except HTTPException:
+            # apply_active_barn reads an unreachable store as "no memberships"; only a store that
+            # answers can end a membership. Otherwise this raises and the run is retried.
+            await _memberships_reachable(db, user["id"])
             return "barn_membership_ended"
     if acting.get("role") not in allowed_roles:
         return "role_not_allowed"
@@ -606,7 +617,7 @@ async def _run_connection(db, cfg: InboxConfig, conn: Dict[str, Any], allowed_ro
         await db[CANDIDATES].delete_many({"connection_id": conn["id"]})
         return "gone"
     await db[CONNECTIONS].update_one({"id": conn["id"]}, {"$set": {
-        "recurrence.last_run_at": _iso(now), "recurrence.last_found": found,
+        "recurrence.last_run_at": _iso(now), "recurrence.last_found": found, "recurrence.consecutive_failures": 0,
         "recurrence.last_truncated": bool(listing.get("nextPageToken")), "updated_at": _iso(now)}})
     return f"found:{found}"
 
@@ -627,6 +638,14 @@ async def run_recurrence_once(db, allowed_roles, *, now: Optional[datetime] = No
         except Exception as exc:  # one connection never stops the pass; no traceback (it could carry a token)
             logger.warning("Inbox recurrence: connection %s skipped (%s)", conn.get("id"), type(exc).__name__)
             outcome = "retry"
+        if outcome == "retry":
+            failures = int((conn.get("recurrence") or {}).get("consecutive_failures") or 0) + 1
+            if failures >= MAX_CONSECUTIVE_FAILURES:  # a fault that never clears pauses visibly, not forever silently
+                await _pause(db, conn, "repeated_failure")
+                outcome = "paused"
+            else:
+                await db[CONNECTIONS].update_one({"id": conn["id"]},
+                                                 {"$set": {"recurrence.consecutive_failures": failures}})
         if outcome == "paused":
             counts["paused"] += 1
         elif outcome == "retry":

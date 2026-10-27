@@ -60,8 +60,34 @@ def _drop_sensitive_frame_vars(event: dict[str, Any]) -> None:
                     frame.pop("vars", None)
 
 
+_GOOGLE_HOSTS = ("googleapis.com", "accounts.google.com")
+
+
+def _scrub_google_http(data: Any) -> None:
+    """Gmail search filters travel in the query string; keep only the host and path."""
+    if not isinstance(data, dict) or not any(host in str(data.get("url") or "") for host in _GOOGLE_HOSTS):
+        return
+    data["url"] = str(data["url"]).split("?", 1)[0]
+    for key in ("http.query", "http.fragment"):
+        if key in data:
+            data[key] = "[Filtered]"
+
+
+def _before_breadcrumb(crumb: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
+    _scrub_google_http(crumb.get("data"))
+    return crumb
+
+
+def _before_send_transaction(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
+    for span in event.get("spans") or []:
+        _scrub_google_http(span.get("data"))
+    return event
+
+
 def _before_send(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
     _drop_sensitive_frame_vars(event)
+    for crumb in (event.get("breadcrumbs") or {}).get("values") or []:
+        _scrub_google_http(crumb.get("data"))
     request = event.get("request") or {}
     headers = request.get("headers") or {}
     if isinstance(headers, dict):
@@ -97,6 +123,8 @@ def init_sentry() -> bool:
         attach_stacktrace=True,
         traces_sampler=_traces_sampler,
         before_send=_before_send,
+        before_breadcrumb=_before_breadcrumb,
+        before_send_transaction=_before_send_transaction,
         enable_logs=True,
     )
     sentry_sdk.set_tag("service", "equinesync-api")

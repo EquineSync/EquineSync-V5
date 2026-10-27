@@ -44,7 +44,7 @@ The run is paused, with the reason recorded, if any of these fails:
 - they are still a member of the barn the opt-in was made in, and that barn's role may create AI drafts. This is the same rule a request uses for the active barn (`core.active_barn`); losing the membership pauses with `barn_membership_ended`;
 - Google still accepts the refresh token and still grants `gmail.readonly`.
 
-If Google refuses the token, or no longer reports the read-only scope, the connection is marked `needs_reconnect`. A temporary Gmail outage is not a reason to pause: that connection is retried on the next run, and a failure on one connection never stops the others. A paused run never resumes on its own; the person turns it on again.
+If Google refuses the token, or no longer reports the read-only scope, the connection is marked `needs_reconnect`. A temporary Gmail or database outage is not a reason to pause: that connection is retried on the next run, and a failure on one connection never stops the others. After 7 consecutive failed runs the opt-in pauses with `repeated_failure`, so a fault that never clears is visible instead of silently retried. A paused run never resumes on its own; the person turns it on again.
 
 ## What is kept
 
@@ -55,9 +55,13 @@ If Google refuses the token, or no longer reports the read-only scope, the conne
 | Import ledger (`inbox_imports`) | person, barn, connection, Gmail message id and part id, sender address, message date, filename hash, type, size, SHA-256 and the resulting AI source id |
 | Recurring candidates (`inbox_candidates`) | the metadata listed above. Never listed after 30 days, and removed by an expiry index; also deleted on disconnect. Dismissed ones are kept until expiry so they are not listed again. |
 
-Tokens never appear in API responses, logs or audit metadata. The configuration object hides its values when printed. Network failures are re-raised without their original context. `core/monitoring.py` drops the local variables of every stack frame in the inbox modules and the HTTP client from Sentry events.
+Tokens never appear in API responses, logs or audit metadata. The configuration object hides its values when printed. For Google requests, Sentry breadcrumbs, spans and events keep only the host and path: the query string, which carries search filters, is removed (`core/monitoring.py`). A storage failure during import is reported as a plain 503 that carries none of the file. Network failures are re-raised without their original context. `core/monitoring.py` drops the local variables of every stack frame in the inbox modules and the HTTP client from Sentry events.
 
-**Import details.** A part is claimed before it is fetched, so two attempts never create two sources; a claim left by a crashed attempt can be taken over after 10 minutes. The advisory AI budget check that the browser upload makes is not repeated here: the full budget admission still runs when a draft is created from the source. If the process stops after the private object is written but before the source record exists, that object is left unreferenced in private storage.
+**Import details.** A part is claimed before it is fetched, so two attempts never create two sources; a claim left by a crashed attempt can be taken over after 10 minutes. The advisory AI budget check that the browser upload makes is not repeated here: the full budget admission still runs when a draft is created from the source. If an import fails after the private object is written, the object is deleted (best effort). Only if the process stops at that moment is it left unreferenced in private storage. A ledger row whose source was later removed is released, so the part can be imported again.
+
+**Structure only.** Search and the recurring check read parts up to six levels deep (forwarded messages nest). Importing a plain-text body fetches that one message in full, because the body is what the person chose to import.
+
+**Deleted accounts.** The four inbox collections are on the retention job's deleted-account list (`core/retention.py`), so their rows are removed 90 days after an account is deleted, like refresh tokens and notifications. Until then the opt-in is paused (the account is not current) and nothing is fetched. Revoking the Google token at the moment of deletion would belong in the Identity deletion path. It is not built and is listed as a follow-up.
 
 ## External and founder steps (not done in code)
 

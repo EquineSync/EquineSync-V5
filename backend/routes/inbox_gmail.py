@@ -83,6 +83,22 @@ def build_router(*, db, get_current_user, storage_client=None) -> APIRouter:
         if (user or {}).get("role") not in AI_DRAFT_ALLOWED_ROLES:
             raise HTTPException(403, "Gmail import is for people who can create AI drafts")
 
+    async def _store(key, data, mime_type) -> bool:
+        failed = False
+        try:
+            await asyncio.to_thread(storage.put_bytes, key=key, data=data, mime_type=mime_type)
+        except Exception:
+            failed = True
+        if failed:  # raised outside the handler: the error carries no frame holding the bytes
+            raise HTTPException(503, "Private AI storage did not accept the file; nothing was imported")
+        return True
+
+    async def _unstore(key) -> None:
+        try:
+            await asyncio.to_thread(storage.delete_key, key=key)
+        except Exception:
+            pass  # best effort; the object stays private and unreferenced
+
     async def _audit(action, user, request, resource_id, status_code=200, **metadata):
         await audit.record(action=action, user=user, request=request, resource_type="inbox_connection",
                            resource_id=resource_id, outcome="success" if status_code < 400 else "failure",
@@ -170,8 +186,11 @@ def build_router(*, db, get_current_user, storage_client=None) -> APIRouter:
             row = await db[inbox.IMPORTS].find_one(key, {"_id": 0})
             if row and row.get("status") == "imported":
                 source = await db[AI_SOURCE_COLLECTION].find_one({"id": row["source_id"]}, {"_id": 0})
-                if source:
+                if source and not source.get("deleted_at"):
                     return {"source": _source_projection(source), "already_imported": True}
+                # The source it named is gone: release the row so the part can be imported again.
+                await db[inbox.IMPORTS].delete_one({**key, "status": "imported", "source_id": row["source_id"]})
+                return None
             return row
 
         found = await _already()
@@ -192,7 +211,7 @@ def build_router(*, db, get_current_user, storage_client=None) -> APIRouter:
                 {**key, "status": "importing", "started_at": {"$lt": stale}}, {"$set": claim})
             if not taken.modified_count:
                 raise HTTPException(409, "This part is being imported; reload in a moment")
-        source_id = None
+        source_id, stored, storage_key = None, False, None
         try:
             summary, meta, data = await inbox.fetch_part(db, cfg, conn, body.message_id, body.part_id)
             try:
@@ -202,7 +221,7 @@ def build_router(*, db, get_current_user, storage_client=None) -> APIRouter:
             filename = meta["filename"] or "email-body.txt"
             source_id = f"ai_src_{uuid.uuid4()}"
             storage_key = private_ai_storage_key(barn_id=barn_id, source_id=source_id, filename=filename)
-            await asyncio.to_thread(storage.put_bytes, key=storage_key, data=data, mime_type=mime_type)
+            stored = await _store(storage_key, data, mime_type)
             now, digest = _now(), hashlib.sha256(data).hexdigest()
             source = {"id": source_id, "barn_id": barn_id, "user_id": user["id"], "source_type": source_type,
                       "filename": _generic_source_filename(filename, mime_type=mime_type), "filename_present": True,
@@ -224,6 +243,8 @@ def build_router(*, db, get_current_user, storage_client=None) -> APIRouter:
         except BaseException:
             if source_id:
                 await db[AI_SOURCE_COLLECTION].delete_one({"id": source_id, "status": "uploaded"})
+                if stored:
+                    await _unstore(storage_key)
             await db[inbox.IMPORTS].delete_one({**key, "owner": owner, "status": "importing"})
             raise
         await db[inbox.CANDIDATES].update_many(
@@ -242,6 +263,7 @@ def build_router(*, db, get_current_user, storage_client=None) -> APIRouter:
             filters = inbox.recurrence_filters(body.senders, body.subject_contains, body.has_attachment)
             update = {"recurrence.enabled": True, "recurrence.state": "on", "recurrence.paused_reason": None,
                       "recurrence.barn_id": resolve_barn_id(user), "recurrence.filters": filters,
+                      "recurrence.consecutive_failures": 0,
                       "recurrence.opted_in_at": _now()}
         else:
             update = {"recurrence.enabled": False, "recurrence.state": "off", "recurrence.paused_reason": None}
