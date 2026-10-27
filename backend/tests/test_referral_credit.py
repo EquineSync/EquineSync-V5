@@ -19,7 +19,12 @@ def _scenario(monkeypatch, callback, *, features="referral_credit", key="sk_test
     def fake_credit(customer_id, amount_cents, currency, rid, months):
         calls.append({"customer": customer_id, "amount": amount_cents, "rid": rid, "months": months})
         return {"id": f"cbtxn_{len(calls)}", "amount": -amount_cents}
+
+    def fake_existing(customer_id, rid):
+        found = [c for c in calls if c["rid"] == rid and c["customer"] == customer_id]
+        return {"id": f"cbtxn_found_{rid}"} if found else None
     monkeypatch.setattr(rc, "_stripe_credit", fake_credit)
+    monkeypatch.setattr(rc, "_existing_credit", fake_existing)
 
     async def run():
         client = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
@@ -145,6 +150,68 @@ def test_a_live_key_needs_its_own_switch_and_a_provider_error_retries(monkeypatc
         done = await rc.grant(db, referral_id="ref1", beneficiary_user_id="r1", beneficiary_role="referrer", referred_kind="barn")
         assert done["state"] == rc.STATE_GRANTED and done["ordinal"] == 1
     _scenario(monkeypatch, flaky)
+
+
+def test_a_vet_who_signed_up_as_a_service_provider_is_excluded(monkeypatch):
+    async def check(db, calls):
+        await db.users.insert_one({"id": "v2", "role": "service_provider",
+                                   "profile": {"provider_type": "veterinarian", "profile_type": "veterinarian_equine_health_professional"}})
+        await db.subscriptions.insert_one({"id": "sub_v2", "owner_user_id": "v2", "plan_tier_code": "starter_barn",
+                                           "status": "active", "stripe_customer_id": "cus_v2"})
+        got = await rc.grant(db, referral_id="refv", beneficiary_user_id="v2", beneficiary_role="referrer", referred_kind="barn")
+        assert got["state"] == "held_excluded_role" and calls == []
+        assert rc.is_veterinarian({"role": "service_provider", "provider_type": "veterinarian"})
+        assert rc.is_veterinarian({"role": "service_provider", "profile": {"provider_type": "Veterinarian"}})
+        assert not rc.is_veterinarian({"role": "service_provider", "profile": {"provider_type": "farrier"}})
+        await _member(db, "f1", role="farrier")
+        assert (await rc.grant(db, referral_id="reff", beneficiary_user_id="f1", beneficiary_role="referrer",
+                               referred_kind="barn"))["state"] == rc.STATE_GRANTED  # other providers are paid, non-cash
+    _scenario(monkeypatch, check)
+
+
+def test_concurrent_calls_for_one_referral_take_one_ordinal_and_pay_once(monkeypatch):
+    async def check(db, calls):
+        await _member(db, "r1")
+        got = await asyncio.gather(*[rc.grant(db, referral_id="same", beneficiary_user_id="r1", beneficiary_role="referrer",
+                                              referred_kind="barn") for _ in range(4)])
+        assert len(calls) == 1
+        assert (await db[rc.COUNTERS].find_one({"_id": "r1"}))["claimed"] == 1
+        final = await db[rc.RECEIPTS].find_one({"_id": "same:referrer"})
+        assert final["state"] == rc.STATE_GRANTED and final["ordinal"] == 1
+        assert all(g["state"] in (rc.STATE_GRANTED, rc.STATE_IN_FLIGHT) for g in got)
+    _scenario(monkeypatch, check)
+
+
+def test_the_tenth_waits_while_a_lower_ordinal_is_unclaimed(monkeypatch):
+    async def check(db, calls):
+        await _member(db, "r1")
+        for n in range(1, 10):
+            await rc.grant(db, referral_id=f"ref{n}", beneficiary_user_id="r1", beneficiary_role="referrer", referred_kind="barn")
+        await db[rc.RECEIPTS].update_one({"_id": "ref9:referrer"}, {"$unset": {"normal_months": ""}})  # mid-claim elsewhere
+        pending = await rc.grant(db, referral_id="ref10", beneficiary_user_id="r1", beneficiary_role="referrer", referred_kind="barn")
+        assert pending["state"] == "held_milestone_pending" and pending["ordinal"] == 10
+        await db[rc.RECEIPTS].update_one({"_id": "ref9:referrer"}, {"$set": {"normal_months": 1}})
+        tenth = await rc.grant(db, referral_id="ref10", beneficiary_user_id="r1", beneficiary_role="referrer", referred_kind="barn")
+        assert tenth["state"] == rc.STATE_GRANTED and tenth["ordinal"] == 10 and tenth["months"] == 3
+    _scenario(monkeypatch, check)
+
+
+def test_a_lost_answer_is_found_on_retry_not_paid_twice(monkeypatch):
+    async def check(db, calls):
+        await _member(db, "r1")
+        real = rc._stripe_credit
+
+        def committed_then_lost(customer_id, amount_cents, currency, rid, months):
+            real(customer_id, amount_cents, currency, rid, months)  # the fake records the credit
+            raise TimeoutError("response lost")
+        rc._stripe_credit = committed_then_lost
+        held = await rc.grant(db, referral_id="ref1", beneficiary_user_id="r1", beneficiary_role="referrer", referred_kind="barn")
+        rc._stripe_credit = real
+        assert held["state"] == "held_provider_error" and len(calls) == 1
+        done = await rc.grant(db, referral_id="ref1", beneficiary_user_id="r1", beneficiary_role="referrer", referred_kind="barn")
+        assert done["state"] == rc.STATE_GRANTED and done["stripe_customer_balance_transaction_id"] == "cbtxn_found_ref1:referrer"
+        assert len(calls) == 1
+    _scenario(monkeypatch, check)
 
 
 def test_bad_arguments_are_refused():
