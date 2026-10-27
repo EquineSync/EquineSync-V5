@@ -134,7 +134,9 @@ from routes.training_events import build_router as build_training_events_router
 from routes.training_event_logistics import build_router as build_training_event_logistics_router
 from routes.training_event_duties import build_router as build_training_event_duties_router
 from routes.facility_maintenance import build_router as build_facility_maintenance_router
+from routes.turnout_plans import build_router as build_turnout_plans_router
 from routes.tack_setups import build_router as build_tack_setups_router
+from routes.inventory_operations import build_router as build_inventory_operations_router
 from routes.restock_requests import build_router as build_restock_requests_router
 from routes.arena_resources import build_router as build_arena_resources_router
 from routes.facility_locations import build_router as build_facility_locations_router
@@ -142,6 +144,7 @@ from routes.safeguarding import build_router as build_safeguarding_router
 from routes.service_provider_payments import build_router as build_service_provider_payments_router
 from routes.provider_practices import build_router as build_provider_practices_router
 from routes.dispute_cases import build_router as build_dispute_cases_router
+from routes.provider_directory import build_router as build_provider_directory_router
 from routes.provider_visit_prep import build_router as build_provider_visit_prep_router
 from routes.temporary_requests import build_router as build_temporary_requests_router
 from routes.provider_credentials import build_router as build_provider_credentials_router
@@ -328,6 +331,13 @@ api_router.include_router(build_training_event_results_router(
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-16: rider practice checklists, self-reports and trainer responses, behind TRAINING_FEATURES=practice.
+from routes.practice_assignments import build_router as build_practice_router  # noqa: E402
+api_router.include_router(build_practice_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
 # Trainer-chosen visibility of training plan notes to horse owners (founder, 26 Oct 2026).
 from routes.training_plan_notes import build_router as build_training_plan_notes_router  # noqa: E402
 api_router.include_router(build_training_plan_notes_router(
@@ -361,6 +371,13 @@ api_router.include_router(build_horse_stays_router(
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-05-R009: optional Gmail inbox import, behind HLC_FEATURES=inbox_gmail.
+from routes.inbox_gmail import build_router as build_inbox_gmail_router  # noqa: E402
+api_router.include_router(build_inbox_gmail_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
 # FF-17-R006: event cost estimates and an optional private adult budget.
 from routes.training_event_costs import build_router as build_training_event_costs_router  # noqa: E402
 api_router.include_router(build_training_event_costs_router(
@@ -387,8 +404,18 @@ api_router.include_router(build_facility_maintenance_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
+# FF-18-R004: turnout plan designees, behind FACILITY_FEATURES=turnout_plans.
+api_router.include_router(build_turnout_plans_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
 # FF-25-R001/R003: horse tack setups and sharing with riders, behind FACILITY_FEATURES=tack_setups.
 api_router.include_router(build_tack_setups_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# FF-24-R002/R003/R004/R005/R007: lots, purchase orders and receiving, usage and forecast, each behind its token.
+api_router.include_router(build_inventory_operations_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
@@ -816,6 +843,14 @@ api_router.include_router(build_provider_credentials_router(
 # founder adoption 27 Oct 2026 of BPF-FD-016 / BPF-WF-009 / BPF-SM-008),
 # behind PROVIDER_FEATURES=disputes (every route is 404 while it is off).
 api_router.include_router(build_dispute_cases_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-27-R001/R003/R004/R005/R011 — the provider directory (core/provider_directory.py;
+# founder decision 27 Oct 2026, "Build dormant now"), behind
+# PROVIDER_FEATURES=directory, off through the pilot (every route is 404 while it is off).
+api_router.include_router(build_provider_directory_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)

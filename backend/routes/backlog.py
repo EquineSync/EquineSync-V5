@@ -23,8 +23,8 @@ from core.permissions import ADMIN_ROLES, STAFF_ROLES, STAFF_ASSIGNMENT_TARGET_R
 from core import launch_migrations
 from pymongo.errors import DuplicateKeyError
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
-from core import barn_scope, billing_access, facility_locations, invoice_aging
-from core.training_projection import owner_plan_summary, owner_training_summary
+from core import barn_scope, billing_access, facility_locations, invoice_aging, turnout_plans
+from core.training_projection import owner_plan_summary, owner_ride_summary, owner_show_summary, owner_training_summary
 from storage import build_key, get_provider, validate_upload
 
 
@@ -1334,6 +1334,9 @@ def _arena_schedule_payload(*, share: Dict[str, Any], records: List[Dict[str, An
         else:
             row["owner_name"] = data.get("owner_name") or ""
             row["notes"] = data.get("notes") or ""
+            from core import arena_requests
+            if arena_requests.enabled():
+                row["lesson_id"] = data.get("lesson_id") or ""  # FF-19-R005: staff see which lesson a booking is for
         blocks.append(row)
     blocks = sorted(blocks, key=lambda item: (str(item.get("date") or ""), str(item.get("start_time") or ""), str(item.get("arena_name") or "")))
     return {
@@ -1910,8 +1913,12 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if module_key == "handoff-reports":
             data = await _check_handoff_change(db, user, _normalize_handoff_report_data(data))
         _validate_record(mod, data)
+        # FF-18-R004 (turnout_plans): deciding turnout and living locations needs plan authority.
+        await turnout_plans.check(db, user, user.get("barn_id") or DEFAULT_BARN_ID, module_key, data)
         conflict = None
         doc = _base_doc(user=user, new_id=new_id, data=data)
+        if module_key == "pasture-schedule" and turnout_plans.enabled():
+            doc["move_history"] = [turnout_plans.move_entry(None, data, user)]
         if financial_automation:doc["financial_context"] = True
         if module_key == "arena-schedule":
             from core import arena_admission
@@ -1962,12 +1969,17 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             data = await _check_handoff_change(db, user, _normalize_handoff_report_data(data),
                                                previous=_normalize_handoff_report_data(existing.get("data") or {}))
         _validate_record(mod, data)
+        await turnout_plans.check(db, user, existing["barn_id"], module_key, data, previous=existing.get("data") or {})
         conflict = None
         write_scope = {"id": record_id, "barn_id": existing["barn_id"]}
         if module_key == automation_access.MODULE:
             write_scope = automation_access.query(user, write_scope)
         fields = {"data": data, "updated_at": _now_iso(), "updated_by": user["id"],
                   **({"financial_context": True} if financial_automation else {})}
+        if module_key == "pasture-schedule" and turnout_plans.enabled():
+            move = turnout_plans.move_entry(existing.get("data") or {}, data, user)
+            if move:  # the actual location history of a carried-out plan
+                fields["move_history"] = [*(existing.get("move_history") or []), move][-200:]
         if module_key == "training-plans":
             from core.training_plan_notes import reassignment_reset
             fields.update(reassignment_reset(existing, data, user))
@@ -2016,6 +2028,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         write_scope = {"id": record_id, "barn_id": existing["barn_id"]}
         if module_key == automation_access.MODULE:
             write_scope = automation_access.query(user, write_scope)
+        await turnout_plans.check(db, user, existing["barn_id"], module_key, existing.get("data") or {},
+                                  previous=existing.get("data") or {}, archive=True)
         fields = {"archived_at": _now_iso(), "updated_at": _now_iso(), "updated_by": user["id"]}
         if module_key == "stall-map" and facility_locations.enabled():
             # FF-18-R006: an assignment ends with a reason; it stays as history.
@@ -2157,7 +2171,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     @router.get("/arena-schedule-share")
     async def arena_schedule_share(user=Depends(get_current_user)):
         role = user.get("role")
-        if role not in STAFF_ROLES and role not in ("horse_owner", "parent"):
+        # FF-19-R009: a barn owner sees their own facility's schedule.
+        if role not in STAFF_ROLES and role not in ADMIN_ROLES and role not in ("horse_owner", "parent"):
             raise HTTPException(403, "Permission denied")
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
         share = await db[BACKLOG_ARENA_SHARE_COLLECTION].find_one({"barn_id": barn_id}, {"_id": 0})
@@ -2182,6 +2197,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         q = {"barn_id": barn_id, "archived_at": {"$exists": False}}
         records = await db.arena_schedule_blocks.find(q, {"_id": 0}).sort([("data.date", 1), ("data.start_time", 1)]).to_list(500)
         payload = _arena_schedule_payload(share=share, records=records, owner_view=owner_view)
+        from core import arena_requests
+        if arena_requests.enabled() and not owner_view:
+            payload["lesson_links"] = True  # FF-19-R005: the page shows booking-to-lesson links
         from core import arena_resources
         if arena_resources.enabled():
             # FF-19-R002: each arena's mode and limit, and the zone its times are in.
@@ -2882,6 +2900,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             ride_logs = [owner_training_summary(row) for row in ride_logs if row.get("owner_visible") is True]
             # Plans: the horse ledger's owner fields only; plan notes and staff metadata stay internal.
             plans = [owner_plan_summary(row) for row in plans]
+            # Shows and rides: allowlisted fields; no GPS track or location, no staff metadata.
+            shows = [owner_show_summary(row) for row in shows]
+            rides = [owner_ride_summary(row) for row in rides]
         return {"plans": plans, "shows": shows, "rides": rides, "ride_logs": ride_logs}
 
     @router.get("/owner-portal/billing")
@@ -3410,6 +3431,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             if set(body.data) - allowed: raise HTTPException(422, "This setup editor cannot change those fields.")
             if module_key == "stall-map" and facility_locations.enabled():
                 await facility_locations.check_assignment(db, user.get("barn_id") or DEFAULT_BARN_ID, body.data)
+            # Refused before the setup editor claims its receipt.
+            await turnout_plans.check(db, user, user.get("barn_id") or DEFAULT_BARN_ID, module_key, body.data)
         return check
 
     for module_key in ("stall-map", "pasture-schedule", "supply-inventory", "equipment"):
