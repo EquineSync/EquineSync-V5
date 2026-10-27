@@ -76,7 +76,7 @@ These go through the lead session:
 
 All routes are under `/api/inbox/gmail` and use the barn-facility dependency.
 
-- `GET /capabilities`
+- `GET /capabilities`: whether the feature is available, and the person's connection whenever the switch is on (also while unconfigured, so it can still be removed)
 - `POST /connect/start`: returns the Google authorization URL
 - `POST /connect/complete` `{code, state}`: called by the front-end callback page
 - `GET /connection`, `DELETE /connection`

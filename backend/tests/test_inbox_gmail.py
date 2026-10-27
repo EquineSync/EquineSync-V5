@@ -584,3 +584,16 @@ def test_deleted_accounts_lose_their_inbox_rows_with_the_other_per_account_rows(
 
 def test_the_structure_mask_reaches_six_levels():
     assert inbox._STRUCTURE.count("parts(") == 5 and "body/data" not in inbox._STRUCTURE
+
+
+def test_an_unconfigured_feature_still_shows_and_removes_an_existing_connection(monkeypatch):
+    async def check(as_user, db, google, storage):
+        await _connect(as_user)
+        monkeypatch.delenv("GOOGLE_INBOX_CLIENT_SECRET")
+        caps = (await as_user("mgr").get("/api/inbox/gmail/capabilities")).json()
+        assert caps["available"] is False and caps["connection"]["account_email"] == "barn.office@gmail.example"
+        assert "refresh_token_envelope" not in json.dumps(caps)
+        gone = await as_user("mgr").delete("/api/inbox/gmail/connection")
+        assert gone.json() == {"disconnected": True, "revocation_confirmed": False}
+        assert await db[inbox.CONNECTIONS].count_documents({}) == 0
+    _run(check, monkeypatch)

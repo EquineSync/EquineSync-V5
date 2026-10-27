@@ -108,7 +108,8 @@ def build_router(*, db, get_current_user, storage_client=None) -> APIRouter:
     async def capabilities(user=Depends(get_current_user)):
         state = inbox.availability()
         conn = None
-        if state["available"]:
+        if inbox.hlc_features.enabled(inbox.FEATURE):
+            # Also when unconfigured: a connection made earlier can then still be seen and removed.
             conn = await db[inbox.CONNECTIONS].find_one({"user_id": user["id"]}, {"_id": 0})
         return {**state, "provider": "gmail", "scope": inbox.SCOPE,
                 "can_connect": (user or {}).get("role") in AI_DRAFT_ALLOWED_ROLES,
