@@ -285,9 +285,6 @@ class TaskEngine:
             [("task_id", 1), ("client_completion_id", 1)], unique=True,
         )
         await self.db.task_completions.create_index([("tenant_id", 1), ("completed_at", -1)])
-        # FF-09-R010: one closing completion per task (partial; empty until the lane writes claims).
-        from core import care_task_outcomes
-        await care_task_outcomes.ensure_claim_index(self.db, strict=True)
         await self.db.task_events.create_index([("tenant_id", 1), ("subject_horse_ids", 1), ("occurred_at", -1)])
         await self.db.task_events.create_index([("tenant_id", 1), ("actor_user_id", 1), ("occurred_at", -1)])
         await self.db.task_events.create_index([("tenant_id", 1), ("event_type", 1), ("occurred_at", -1)])
@@ -296,6 +293,11 @@ class TaskEngine:
         await self.db.vet_records.create_index([("linked_task_id", 1)])
         await self.db.farrier_history.create_index([("horse_id", 1), ("date", -1)])
         await self.db.farrier_history.create_index([("linked_task_id", 1)])
+        # FF-09-R010: one closing completion per task. Built last, and only
+        # where the lane is on, so a switched-off environment boots unchanged.
+        from core import care_task_outcomes
+        if care_task_outcomes.enabled():
+            await care_task_outcomes.ensure_claim_index(self.db, strict=True)
 
     # -- materialization --------------------------------------------------
     def _expand_rrule(self, template: dict, horizon: datetime, tz=None) -> List[datetime]:
