@@ -11,7 +11,7 @@ import hashlib
 import os
 import uuid
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -34,6 +34,10 @@ from services.ai_draft_extractor import (
     private_ai_storage_key,
     validate_ai_source,
 )
+
+
+class StartIn(BaseModel):
+    client: Literal["web", "ios"] = "web"
 
 
 class CompleteIn(BaseModel):
@@ -111,7 +115,9 @@ def build_router(*, db, get_current_user, storage_client=None) -> APIRouter:
         if inbox.hlc_features.enabled(inbox.FEATURE):
             # Also when unconfigured: a connection made earlier can then still be seen and removed.
             conn = await db[inbox.CONNECTIONS].find_one({"user_id": user["id"]}, {"_id": 0})
+        cfg = inbox.config() if state["available"] else None
         return {**state, "provider": "gmail", "scope": inbox.SCOPE,
+                "clients": {"web": bool(cfg), "ios": bool(cfg and cfg.ios_client_id)},
                 "can_connect": (user or {}).get("role") in AI_DRAFT_ALLOWED_ROLES,
                 "connection": inbox.connection_view(conn),
                 "recurrence_job_enabled": (os.environ.get("ENABLE_INBOX_RECURRENCE") or "").lower() in ("1", "true", "yes"),
@@ -122,11 +128,12 @@ def build_router(*, db, get_current_user, storage_client=None) -> APIRouter:
                           "create an official record without review"]}
 
     @router.post("/connect/start")
-    async def connect_start(request: Request, user=Depends(get_current_user)):
+    async def connect_start(request: Request, body: Optional[StartIn] = None, user=Depends(get_current_user)):
         cfg = await _ready()
         _role(user)
-        out = await inbox.start(db, cfg, user, resolve_barn_id(user))
-        await _audit("inbox.gmail.connect_started", user, request, None)
+        client = (body or StartIn()).client
+        out = await inbox.start(db, cfg, user, resolve_barn_id(user), client)
+        await _audit("inbox.gmail.connect_started", user, request, None, client=client)
         return out
 
     @router.post("/connect/complete")

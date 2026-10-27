@@ -10,6 +10,7 @@ Code: `backend/core/inbox_gmail.py`, `backend/routes/inbox_gmail.py`. Built dorm
 |---|---|
 | `HLC_FEATURES` names `inbox_gmail` | Mounts the feature. When it is unset, every route except `capabilities` returns 404. |
 | `GOOGLE_INBOX_CLIENT_ID`, `GOOGLE_INBOX_CLIENT_SECRET`, `GOOGLE_INBOX_REDIRECT_URI` | The Google OAuth web client. If any is missing, the feature reports "not configured" and nothing contacts Google. |
+| `GOOGLE_INBOX_IOS_CLIENT_ID` (optional) | The iOS OAuth client (bundle `com.equinesync.app`). It has no secret: the iOS app signs in with PKCE, and Google returns to the app through the client's reversed-id URL scheme, `com.googleusercontent.apps.<id>:/oauth2redirect`. Without it, only the website sign-in is offered. A connection records which client made it, because Google only lets that client refresh its token. |
 | `INBOX_TOKEN_KEYRING_JSON` (`{"key-id": "<base64 32 bytes>"}`) and `INBOX_TOKEN_ACTIVE_KEY_ID` | Encrypts stored refresh tokens. This keyring is separate from input recovery. If it is missing or invalid, the feature is unavailable. Old key ids can stay in the ring so stored tokens can still be decrypted after rotation. |
 | `ENABLE_INBOX_RECURRENCE=true` | Starts the daily recurring check (`inbox_recurrence` in `core/background_jobs.py`). Off unless set. While the feature switch or configuration is off, each pass does nothing at all: no one's opt-in is paused and no candidate is deleted. |
 
