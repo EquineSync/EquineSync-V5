@@ -776,6 +776,17 @@ if _care_preparations.enabled():
         get_current_user=get_current_user,
     ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-21-R004/R005 honest task outcomes (core/care_task_outcomes.py): the
+# outcome correction routes (routes/care_task_corrections.py) mount only when
+# CARE_TASK_OUTCOMES_ENABLED is true for this environment.
+from core import care_task_outcomes as _care_task_outcomes  # noqa: E402
+if _care_task_outcomes.enabled():
+    from routes.care_task_corrections import build_router as build_care_task_corrections_router  # noqa: E402
+    api_router.include_router(build_care_task_corrections_router(
+        db=db,
+        get_current_user=get_current_user,
+    ), dependencies=PRODUCT_FACILITY_DEPS)
+
 # Phase 15.A — facility-level Stripe Subscriptions (routes/subscriptions.py)
 # Mixed-auth router (anonymous `/webhook/stripe-subscriptions` + public
 # `/billing/plans-public` + authenticated tenant routes). Optional-auth
