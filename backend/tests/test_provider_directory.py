@@ -466,3 +466,23 @@ def test_the_store_allows_one_draft_and_one_waiting_version_per_listing(client, 
             db.provider_listing_versions.insert_one({**doc, "id": "plv_sub_1", "number": 80})
         with pytest.raises(DuplicateKeyError):
             db.provider_listing_versions.insert_one(doc)
+
+
+def test_the_admin_routes_are_named_outside_p01e_and_step_up_before_any_read():
+    import inspect
+
+    from core import audit_policy
+    from routes import provider_directory as routes
+    base = "/api/admin/provider-directory"
+    for method, path in (("GET", base + "/queue"), ("POST", base + "/versions/{version_id}/decision"),
+                         ("POST", base + "/listings/{listing_id}/restrict"),
+                         ("POST", base + "/listings/{listing_id}/lift"),
+                         ("GET", base + "/listings/{listing_id}/reviews")):
+        assert audit_policy.classify(method, path) == "outside_p01e", (method, path)
+    src = inspect.getsource(routes.build_router)
+    helper = src[src.index("def _reviewer("):src.index("async def _audit(")]
+    assert "privileged_session.enforce_step_up(user)" in helper
+    for start, end in (("async def decision(", "async def restrict("), ("async def restrict(", "async def lift("),
+                       ("async def lift(", "async def held_reviews(")):
+        body = src[src.index(start):src.index(end)]
+        assert body.index("_reviewer(user, step_up=True)") < body.index("await "), start
