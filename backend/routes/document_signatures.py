@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from core import agreement_text_receipts
 from core import audit
 from core.db import db as default_db
 from core.document_signing import (
@@ -564,6 +565,11 @@ def build_router(*, get_current_user, db=None) -> APIRouter:
         recipient_roles = [role for role in doc.get("signer_roles") or [] if role]
         if not recipient_roles:
             raise HTTPException(status_code=422, detail="At least one signer role is required")
+        # FF-30-R012: the stored text version this envelope is created against.
+        envelope_text = await agreement_text_receipts.envelope_reference(
+            database, barn_id=resolve_barn_id(user), template_id=template["id"],
+            provider_template_id=provider_template_id, now=_now_iso(),
+        ) if agreement_text_receipts.enabled() else None
 
         try:
             result = create_docusign_sandbox_envelope(
@@ -587,11 +593,18 @@ def build_router(*, get_current_user, db=None) -> APIRouter:
             "updated_at": now,
             "guardian_guard_state_token": gate.get("state_token") if gate else doc.get("guardian_guard_state_token"),
         }
+        if envelope_text:
+            update[agreement_text_receipts.ENVELOPE_FIELD] = envelope_text
         await database[DOCUMENT_REQUESTS_COLLECTION].update_one(
             barn_filter(user, {"id": doc["id"]}),
             {"$set": update},
         )
         doc.update(update)
+        receipt = await agreement_text_receipts.record_receipt(
+            database, DOCUMENT_REQUESTS_COLLECTION, doc, local_status=local_status, now=now,
+        )
+        if receipt:
+            doc.setdefault(agreement_text_receipts.RECEIPTS_FIELD, {})[agreement_text_receipts.EVENTS[local_status]] = receipt
         await audit.record(
             action="document_request.sandbox_envelope_created",
             user=user,
@@ -655,6 +668,10 @@ def build_router(*, get_current_user, db=None) -> APIRouter:
             {"$set": update},
         )
         doc.update(update)
+        # FF-30-R012: a receipt of the envelope's text version for sent, viewed or signed.
+        await agreement_text_receipts.record_receipt(
+            database, DOCUMENT_REQUESTS_COLLECTION, doc, local_status=local_status, now=now,
+        )
         await audit.record(
             action="document_request.provider_status_updated",
             actor_email="docusign-connect@system",

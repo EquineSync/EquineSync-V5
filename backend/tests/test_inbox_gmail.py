@@ -303,6 +303,9 @@ def test_import_creates_one_private_source_and_dedupes(monkeypatch):
         assert body.status_code == 200 and body.json()["source"]["mime_type"] == "text/plain"
         excluded = await as_user("mgr").post("/api/inbox/gmail/import", json={**req, "request_id": "imp-0004", "source_type": "billing_context"})
         assert excluded.status_code == 403
+        # FF-30-R012: an agreement explanation's source is only ever the stored text version.
+        explained = await as_user("mgr").post("/api/inbox/gmail/import", json={**req, "request_id": "imp-0006", "source_type": "agreement_explanation"})
+        assert explained.status_code == 403
         zipped = await as_user("mgr").post("/api/inbox/gmail/import", json={**req, "request_id": "imp-0005", "part_id": "2"})
         assert zipped.status_code == 422
         assert await db[inbox.IMPORTS].count_documents({"part_id": "2"}) == 0

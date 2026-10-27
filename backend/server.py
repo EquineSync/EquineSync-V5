@@ -65,6 +65,7 @@ from notifications import (
     build_router as build_notifications_router,
     build_sms_webhook_router,
 )
+from routes.notification_reads import build_router as build_notification_reads_router
 from routes.auth import build_router as build_auth_router
 from routes.dashboard import build_router as build_dashboard_router
 from routes.pulse import build_router as build_pulse_router
@@ -111,6 +112,7 @@ from routes.adulthood import build_me_router as build_adulthood_me_router, build
 from routes.minor_contact_restrictions import build_router as build_minor_contact_restrictions_router
 from routes.document_signatures import build_router as build_document_signatures_router
 from routes.paperwork_review import build_router as build_paperwork_review_router
+from routes.agreement_texts import build_router as build_agreement_texts_router
 from routes.rider_profile import build_router as build_rider_profile_router
 from routes.own_lessons import build_router as build_own_lessons_router
 from routes.guardian_intake import build_router as build_guardian_intake_router
@@ -136,6 +138,7 @@ from routes.training_event_duties import build_router as build_training_event_du
 from routes.facility_maintenance import build_router as build_facility_maintenance_router
 from routes.turnout_plans import build_router as build_turnout_plans_router
 from routes.tack_setups import build_router as build_tack_setups_router
+from routes.payroll_rules import build_router as build_payroll_rules_router
 from routes.inventory_operations import build_router as build_inventory_operations_router
 from routes.restock_requests import build_router as build_restock_requests_router
 from routes.arena_resources import build_router as build_arena_resources_router
@@ -143,11 +146,14 @@ from routes.facility_locations import build_router as build_facility_locations_r
 from routes.safeguarding import build_router as build_safeguarding_router
 from routes.service_provider_payments import build_router as build_service_provider_payments_router
 from routes.provider_practices import build_router as build_provider_practices_router
+from routes.provider_service_menu import build_router as build_provider_service_menu_router
+from routes.dispute_cases import build_router as build_dispute_cases_router
 from routes.provider_directory import build_router as build_provider_directory_router
 from routes.provider_visit_prep import build_router as build_provider_visit_prep_router
 from routes.temporary_requests import build_router as build_temporary_requests_router
 from routes.provider_credentials import build_router as build_provider_credentials_router
 from routes.identity_duplicates import build_router as build_identity_duplicates_router
+from routes.break_glass import build_router as build_break_glass_router
 from routes.provider_visits import build_router as build_provider_visits_router
 from routes.trainer_billing_packages import build_router as build_trainer_billing_packages_router
 from routes.barn_invoice_payments import build_router as build_barn_invoice_payments_router
@@ -413,6 +419,11 @@ api_router.include_router(build_tack_setups_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
+# FF-22-R003: per-barn pay rules and regular/overtime hours, behind FACILITY_FEATURES=payroll_rules.
+api_router.include_router(build_payroll_rules_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
 # FF-24-R002/R003/R004/R005/R007: lots, purchase orders and receiving, usage and forecast, each behind its token.
 api_router.include_router(build_inventory_operations_router(
     db=db,
@@ -501,6 +512,11 @@ api_router.include_router(build_staff_intake_router(
 api_router.include_router(build_sms_webhook_router(db))
 api_router.include_router(
     build_notifications_router(db, get_current_user, include_sms_webhooks=False),
+    dependencies=PRODUCT_FACILITY_DEPS,
+)
+# FF-29-R001: the bell marks only the notifications it displayed.
+api_router.include_router(
+    build_notification_reads_router(db, get_current_user),
     dependencies=PRODUCT_FACILITY_DEPS,
 )
 
@@ -774,6 +790,17 @@ if _care_preparations.enabled():
         get_current_user=get_current_user,
     ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-21-R004/R005 honest task outcomes (core/care_task_outcomes.py): the
+# outcome correction routes (routes/care_task_corrections.py) mount only when
+# CARE_TASK_OUTCOMES_ENABLED is true for this environment.
+from core import care_task_outcomes as _care_task_outcomes  # noqa: E402
+if _care_task_outcomes.enabled():
+    from routes.care_task_corrections import build_router as build_care_task_corrections_router  # noqa: E402
+    api_router.include_router(build_care_task_corrections_router(
+        db=db,
+        get_current_user=get_current_user,
+    ), dependencies=PRODUCT_FACILITY_DEPS)
+
 # Phase 15.A — facility-level Stripe Subscriptions (routes/subscriptions.py)
 # Mixed-auth router (anonymous `/webhook/stripe-subscriptions` + public
 # `/billing/plans-public` + authenticated tenant routes). Optional-auth
@@ -838,6 +865,23 @@ api_router.include_router(build_provider_credentials_router(
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-46-R002 — a provider's offered-service menu and client service requests
+# (core/provider_service_menu.py; founder decision 27 Oct 2026, Part C), behind
+# PROVIDER_FEATURES=service_menu (every route is 404 while it is off). A
+# request never books or charges by itself.
+api_router.include_router(build_provider_service_menu_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-27-R008 — dispute cases on provider invoices (core/dispute_cases.py;
+# founder adoption 27 Oct 2026 of BPF-FD-016 / BPF-WF-009 / BPF-SM-008),
+# behind PROVIDER_FEATURES=disputes (every route is 404 while it is off).
+api_router.include_router(build_dispute_cases_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
 # FF-27-R001/R003/R004/R005/R011 — the provider directory (core/provider_directory.py;
 # founder decision 27 Oct 2026, "Build dormant now"), behind
 # PROVIDER_FEATURES=directory, off through the pilot (every route is 404 while it is off).
@@ -851,6 +895,13 @@ api_router.include_router(build_provider_directory_router(
 # Platform reviewers record decisions; nothing merges or rewrites an account.
 # Platform-only routes: no facility subscription gate (PRODUCT_FACILITY_DEPS) applies.
 api_router.include_router(build_identity_duplicates_router(
+    db=db,
+    get_current_user=get_current_user,
+))
+
+# FF-42-R006 — emergency (break-glass) access grants (core/break_glass.py),
+# behind IDENTITY_FEATURES=break_glass (every route is 404 while it is off).
+api_router.include_router(build_break_glass_router(
     db=db,
     get_current_user=get_current_user,
 ))
@@ -1033,6 +1084,14 @@ api_router.include_router(
 # aid. It decides and writes nothing.
 api_router.include_router(
     build_paperwork_review_router(db=db, get_current_user=get_current_user),
+    dependencies=PRODUCT_FACILITY_DEPS,
+)
+
+# FF-30-R012 — stored agreement template text as immutable, hashed versions
+# (core/agreement_texts.py, founder row 17, 27 Oct), behind
+# AI_FEATURES=agreement_explanation (every route is 404 while it is off).
+api_router.include_router(
+    build_agreement_texts_router(db=db, get_current_user=get_current_user),
     dependencies=PRODUCT_FACILITY_DEPS,
 )
 

@@ -36,7 +36,7 @@ _OTHER_LOOPS = (
     "DISABLE_OWNER_WEEKLY_RECAP", "DISABLE_AUTO_NUDGES", "DISABLE_CARE_REMINDERS",
     "DISABLE_PROVIDER_INVOICE_AUTOMATION", "DISABLE_BARN_RECURRING_AUTOMATION",
     "DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER", "DISABLE_COMMUNITY_HELP_ESCALATION",
-    "DISABLE_RETENTION_JOB", "DISABLE_ADULTHOOD_TRANSITION",
+    "DISABLE_RETENTION_JOB", "DISABLE_BREAK_GLASS", "DISABLE_ADULTHOOD_TRANSITION",
 )
 
 
@@ -211,7 +211,9 @@ class _Probe:
                                horse_ledger_grants=SimpleNamespace(
                                    ensure_horse_ledger_grant_indexes=ensure("horse_ledger_grants")),
                                identity_duplicates=SimpleNamespace(
-                                   ensure_indexes=ensure("identity_duplicates")))
+                                   ensure_indexes=ensure("identity_duplicates")),
+                               agreement_texts=SimpleNamespace(
+                                   ensure_indexes=ensure("agreement_texts")))
         imports = {
             "asyncio": SimpleNamespace(sleep=self.timer.sleep, create_task=self.create_task),
             "os": SimpleNamespace(environ=self.env), "logging": logging, "core": core,

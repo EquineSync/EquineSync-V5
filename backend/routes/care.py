@@ -487,6 +487,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 _fr.require_replay_author(existing, "completed_by", user)
                 return {**clean(existing), "duplicate": True} if queued else clean(existing)
         if queued:
+            held = await _fr.held_repeat(db, kind="medication_log", barn_id=med["barn_id"],
+                                         client_write_id=body.client_write_id, user=user)
+            if held:
+                return JSONResponse(status_code=held[0], content=held[1])
             # A queued dose that lands after the slot was voided is refused, not replayed.
             voided = await db.medication_logs.find_one(
                 barn_filter(user, {"medication_id": body.medication_id,

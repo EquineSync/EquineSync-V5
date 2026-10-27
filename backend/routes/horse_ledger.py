@@ -224,6 +224,10 @@ def _project_owner_safe(section: str,
     return out or None
 
 
+# Daily-check reads leave out the replay bookkeeping (up to 50 client ids).
+_CHECK_READ_PROJECTION = {"_id": 0, "applied_amend_client_write_ids": 0}
+
+
 def _scrub_strings(obj: Any) -> Any:
     """Recursively run `_redact_stripe_in_string` on every string in
     nested dicts/lists. Reuses the Admin-4b R1-B primitive so a
@@ -683,7 +687,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "daily_checks_recent": (
                 await db.horse_daily_check_logs.find(
                     {"horse_id": horse_id, "barn_id": horse["barn_id"]},
-                    {"_id": 0},
+                    _CHECK_READ_PROJECTION,
                 ).sort("checked_at", -1).to_list(20)
             ),
             # Top 20 active (open + acknowledged) alerts, severity desc then
@@ -1924,6 +1928,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if repeat:
             _fr.require_replay_author(repeat, "checked_by_user_id", user)
             return {"ok": True, "id": repeat["id"], "duplicate": True}
+        held = await _fr.held_repeat(db, kind="daily_check", barn_id=horse["barn_id"],
+                                     client_write_id=client_write_id, user=user)
+        if held:
+            return JSONResponse(status_code=held[0], content=held[1])
         now_iso = datetime.now(timezone.utc).isoformat()
         checked_at = body.get("checked_at") or now_iso
         if _fr.is_queued_write(body):
@@ -2015,7 +2023,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 raise HTTPException(422, "check_type invalid.")
             q["check_type"] = check_type
         limit = max(1, min(int(limit or 20), 100))
-        rows = await db.horse_daily_check_logs.find(q, {"_id": 0}) \
+        rows = await db.horse_daily_check_logs.find(q, _CHECK_READ_PROJECTION) \
             .sort("checked_at", -1).to_list(limit)
         return _scrub_strings({"items": rows})
 
@@ -2042,7 +2050,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         client_write_id = body.get("client_write_id")
         if client_write_id is not None and not _fr.valid_client_write_id(client_write_id):
             raise HTTPException(422, "client_write_id must be a stable id of 6 to 128 characters.")
-        if client_write_id and existing.get("last_amend_client_write_id") == client_write_id:
+        # Checked against every recent amendment, not only the last one: a
+        # retry after a lost reply must not reapply over someone's later edit.
+        if client_write_id and (existing.get("last_amend_client_write_id") == client_write_id
+                                or client_write_id in (existing.get("applied_amend_client_write_ids") or [])):
             return {"ok": True, "duplicate": True}
         updates: Dict[str, Any] = {}
         for k in ("status", "notes"):
@@ -2070,9 +2081,23 @@ def build_router(*, db, get_current_user) -> APIRouter:
         updates["amended_at"] = datetime.now(timezone.utc).isoformat()
         if client_write_id:
             updates["last_amend_client_write_id"] = client_write_id
-        await db.horse_daily_check_logs.update_one(
-            {"id": check_id}, {"$set": updates},
-        )
+            # Conditional on the id not already applied, so two concurrent
+            # retries cannot both apply. The list keeps the last 50 ids, so
+            # a retry arriving after 50 later amendments would apply again.
+            applied = [client_write_id]
+            legacy = existing.get("last_amend_client_write_id")
+            if legacy and legacy != client_write_id and "applied_amend_client_write_ids" not in existing:
+                applied.insert(0, legacy)   # a row from before the list keeps its last id
+            written = await db.horse_daily_check_logs.update_one(
+                {"id": check_id, "applied_amend_client_write_ids": {"$ne": client_write_id}},
+                {"$set": updates, "$push": {"applied_amend_client_write_ids": {"$each": applied, "$slice": -50}}},
+            )
+            if not written.modified_count:
+                return {"ok": True, "duplicate": True}
+        else:
+            await db.horse_daily_check_logs.update_one(
+                {"id": check_id}, {"$set": updates},
+            )
         if late:
             await _fr.record_late_write(
                 db, record="daily_check", barn_id=horse["barn_id"], resource_id=check_id, user=user,
@@ -2260,7 +2285,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         check_q: Dict[str, Any] = {"horse_id": horse_id, "barn_id": barn_id}
         if ts_q:
             check_q["checked_at"] = ts_q
-        checks = await db.horse_daily_check_logs.find(check_q, {"_id": 0}) \
+        checks = await db.horse_daily_check_logs.find(check_q, _CHECK_READ_PROJECTION) \
             .sort("checked_at", -1).to_list(cap)
         # 2. recent alerts (by last_seen_at)
         alert_q: Dict[str, Any] = {"horse_id": horse_id, "barn_id": barn_id}

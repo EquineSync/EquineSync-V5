@@ -24,6 +24,7 @@ from core.analytics import _track
 from core import runtime_state
 from core import horse_ledger_grants
 from core import identity_duplicates
+from core import agreement_texts
 from seed_data import run_seed
 from task_engine import TaskEngine, seed_starter_templates
 from auth_security import ensure_refresh_indexes
@@ -396,6 +397,8 @@ def register_lifecycle(app, *, send_nudges):
             await horse_ledger_grants.ensure_horse_ledger_grant_indexes(db)
             # FF-02-R008 — duplicate-identity review cases (core/identity_duplicates.py).
             await identity_duplicates.ensure_indexes(db)
+            # FF-30-R012 — immutable agreement text versions (core/agreement_texts.py).
+            await agreement_texts.ensure_indexes(db)
 
             await db.horse_provider_assignments.create_index("horse_id")
             await db.horse_provider_assignments.create_index(
@@ -441,6 +444,12 @@ def register_lifecycle(app, *, send_nudges):
                 [("task_id", 1)],
                 name="hdcl_task_id",
                 sparse=True,
+            )
+            # WS-D4 replay of a held write (field_reliability.held_repeat).
+            # Not unique: rows opened before the replay fix may repeat.
+            await db.sync_conflicts.create_index(
+                [("barn_id", 1), ("kind", 1), ("incoming_client_write_id", 1)],
+                name="sc_barn_kind_incoming_cwid",
             )
 
             await db.horse_ledger_alerts.create_index(
@@ -578,6 +587,25 @@ def register_lifecycle(app, *, send_nudges):
 
         if os.environ.get("DISABLE_ADULTHOOD_TRANSITION", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_adulthood_loop())
+
+        # FF-42-R006: emergency access grants close at 60 minutes, the barn is
+        # told, and overdue reviews are flagged; a no-op unless IDENTITY_FEATURES
+        # names break_glass.
+        async def _break_glass_loop():
+            await asyncio.sleep(2 * 60)
+            while True:
+                try:
+                    from core.break_glass import sweep as break_glass_sweep
+                    glass_counts = await break_glass_sweep(db)
+                    if any(glass_counts.values()):
+                        logger.info("Break-glass sweep: %s", glass_counts)
+                except Exception:
+                    logger.exception("Break-glass sweep failed")
+                    runtime_state.mark_job_failure("break_glass")
+                await asyncio.sleep(5 * 60)
+
+        if os.environ.get("DISABLE_BREAK_GLASS", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_break_glass_loop())
 
         # ---------- Notification dispatcher ----------
         async def _notification_dispatcher_supervisor(mailer_handle):

@@ -25,11 +25,13 @@ See docs/FIELD_RELIABILITY_D4_DESIGN.md.
 """
 from __future__ import annotations
 
+import hashlib
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError
 
 from core import audit
 
@@ -129,6 +131,16 @@ async def open_sync_conflict(
     duplicate.
     """
     assert kind in SYNC_CONFLICT_KINDS, kind
+    held = incoming_written_id is None
+    if held:
+        # A retry after a lost reply carries the same client id. The held write
+        # was never stored, so the route's repeat lookup misses it; answer with
+        # the conflict already opened for it instead of opening a second review
+        # item. Only its author gets it back (same rule as the record repeat).
+        earlier = await _held_conflict(db, kind=kind, barn_id=barn_id, client_write_id=client_write_id)
+        if earlier:
+            require_replay_author(earlier, "queued_by_user_id", user)
+            return earlier
     doc = {
         "id": f"sc_{uuid.uuid4().hex[:24]}",
         "kind": kind,
@@ -149,7 +161,18 @@ async def open_sync_conflict(
         "resolved_by_user_id": None,
         "decision": None,
     }
-    await db[SYNC_CONFLICTS].insert_one(doc)
+    if held:
+        # One row per held client id, even for two replays racing past the
+        # lookup above: the second insert meets the first row's key.
+        doc["_id"] = _held_key(barn_id, kind, client_write_id)
+        try:
+            await db[SYNC_CONFLICTS].insert_one(doc)
+        except DuplicateKeyError:
+            earlier = await db[SYNC_CONFLICTS].find_one({"_id": doc["_id"]}, {"_id": 0})
+            require_replay_author(earlier, "queued_by_user_id", user)
+            return earlier
+    else:
+        await db[SYNC_CONFLICTS].insert_one(doc)
     doc.pop("_id", None)
     await audit.record(
         action="sync_conflict.opened", user=user, barn_id=barn_id,
@@ -158,6 +181,42 @@ async def open_sync_conflict(
                   "differences": doc["differences"], "incoming_written": bool(incoming_written_id)},
     )
     return doc
+
+
+def _held_key(barn_id: str, kind: str, client_write_id: str) -> str:
+    return "held_" + hashlib.sha256(f"{barn_id}|{kind}|{client_write_id}".encode()).hexdigest()
+
+
+async def _held_conflict(db, *, kind: str, barn_id: str, client_write_id: str) -> Optional[Dict[str, Any]]:
+    # The oldest row wins if rows from before the one-row key exist.
+    return await db[SYNC_CONFLICTS].find_one(
+        {"barn_id": barn_id, "kind": kind, "incoming_client_write_id": client_write_id}, {"_id": 0},
+        sort=[("created_at", 1)])
+
+
+async def held_repeat(db, *, kind: str, barn_id: str, client_write_id: Optional[str],
+                      user: Dict[str, Any]) -> Optional[Tuple[int, Dict[str, Any]]]:
+    """The answer for a queued write whose earlier attempt was held for review.
+
+    A held write is never stored, so the record repeat lookup misses it. Run
+    this in the same repeat step, before any match logic, so a retry after a
+    lost reply always meets its own conflict even if the original match has
+    since changed. Only its author gets an answer. Returns (status, body) or
+    None when no conflict was opened for this client id."""
+    if not client_write_id:
+        return None
+    earlier = await _held_conflict(db, kind=kind, barn_id=barn_id, client_write_id=client_write_id)
+    if not earlier:
+        return None
+    require_replay_author(earlier, "queued_by_user_id", user)
+    if earlier.get("status") == "open":
+        return 202, conflict_response(earlier)
+    if earlier.get("decision") == "keep_existing":
+        return 409, {"detail": {"code": "sync_conflict_resolved", "decision": "keep_existing",
+                                "sync_conflict_id": earlier["id"],
+                                "message": "Staff reviewed this entry and kept the existing record; it was not added."}}
+    return 200, {"ok": True, "duplicate": True, "id": earlier.get("written_id"),
+                 "sync_conflict_id": earlier["id"], "decision": earlier.get("decision")}
 
 
 def conflict_response(conflict: Dict[str, Any]) -> Dict[str, Any]:
