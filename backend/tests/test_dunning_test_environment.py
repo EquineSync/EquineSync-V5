@@ -209,7 +209,9 @@ class _Probe:
         core = SimpleNamespace(audit=self.audit, runtime_state=runtime,
                                fcm_push=SimpleNamespace(fcm_configured=lambda: False),
                                horse_ledger_grants=SimpleNamespace(
-                                   ensure_horse_ledger_grant_indexes=ensure("horse_ledger_grants")))
+                                   ensure_horse_ledger_grant_indexes=ensure("horse_ledger_grants")),
+                               identity_duplicates=SimpleNamespace(
+                                   ensure_indexes=ensure("identity_duplicates")))
         imports = {
             "asyncio": SimpleNamespace(sleep=self.timer.sleep, create_task=self.create_task),
             "os": SimpleNamespace(environ=self.env), "logging": logging, "core": core,

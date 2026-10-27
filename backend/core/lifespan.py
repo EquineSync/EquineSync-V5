@@ -23,6 +23,7 @@ from core.db import client, db
 from core.analytics import _track
 from core import runtime_state
 from core import horse_ledger_grants
+from core import identity_duplicates
 from seed_data import run_seed
 from task_engine import TaskEngine, seed_starter_templates
 from auth_security import ensure_refresh_indexes
@@ -393,6 +394,8 @@ def register_lifecycle(app, *, send_nudges):
             await db.horse_access_grants.create_index([("grantee_email", 1), ("status", 1)])
             # FD-27 — horse-ledger access grants and custodian removal (core/horse_ledger_grants.py).
             await horse_ledger_grants.ensure_horse_ledger_grant_indexes(db)
+            # FF-02-R008 — duplicate-identity review cases (core/identity_duplicates.py).
+            await identity_duplicates.ensure_indexes(db)
 
             await db.horse_provider_assignments.create_index("horse_id")
             await db.horse_provider_assignments.create_index(

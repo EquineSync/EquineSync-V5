@@ -121,6 +121,7 @@ from routes.service_provider_center import build_router as build_service_provide
 from routes.provider_documents import build_router as build_provider_documents_router
 from routes.provider_messaging import build_router as build_provider_messaging_router
 from routes.provider_client_requests import build_router as build_provider_client_requests_router
+from routes.service_openings import build_router as build_service_openings_router
 from routes.provider_care_reminders import build_router as build_provider_care_reminders_router
 from routes.horse_documents import build_router as build_horse_documents_router
 from routes.delegations import build_router as build_delegations_router
@@ -137,6 +138,7 @@ from routes.safeguarding import build_router as build_safeguarding_router
 from routes.service_provider_payments import build_router as build_service_provider_payments_router
 from routes.provider_practices import build_router as build_provider_practices_router
 from routes.provider_credentials import build_router as build_provider_credentials_router
+from routes.identity_duplicates import build_router as build_identity_duplicates_router
 from routes.trainer_billing_packages import build_router as build_trainer_billing_packages_router
 from routes.barn_invoice_payments import build_router as build_barn_invoice_payments_router
 from routes.manager_intake import build_router as build_manager_intake_router
@@ -242,6 +244,14 @@ api_router.include_router(build_provider_client_requests_router(
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-46-R003 / FF-46-R004 — service-specific openings, interest queues and
+# accountable offers (core/service_openings.py), behind
+# PROVIDER_FEATURES=service_openings (every route is 404 while it is off).
+api_router.include_router(build_service_openings_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
 # Care reminders under the provider's name (FD-2026-09-28-38 item 4;
 # core/provider_care_reminders.py): schedules per granted horse, a daily pass
 # reminds the owner seven days before and on the day, owner may mute.
@@ -295,6 +305,13 @@ api_router.include_router(build_horse_moves_router(
     db=db,
     get_current_user=get_current_user,
 ))
+
+# FF-13: training programs and horse enrollment, behind TRAINING_FEATURES=programs.
+from routes.training_programs import build_router as build_training_programs_router  # noqa: E402
+api_router.include_router(build_training_programs_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
 
 # FF-17-R011: actual results, review and publication, behind TRAINING_FEATURES=events,results.
 from routes.training_event_results import build_router as build_training_event_results_router  # noqa: E402
@@ -738,6 +755,15 @@ api_router.include_router(build_provider_credentials_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-02-R008 — controlled duplicate-identity review (core/identity_duplicates.py),
+# behind IDENTITY_FEATURES=duplicate_review (every route is 404 while it is off).
+# Platform reviewers record decisions; nothing merges or rewrites an account.
+# Platform-only routes: no facility subscription gate (PRODUCT_FACILITY_DEPS) applies.
+api_router.include_router(build_identity_duplicates_router(
+    db=db,
+    get_current_user=get_current_user,
+))
 
 # G1 — barn invoice collection: the anonymous Stripe webhook that confirms
 # an owner's Checkout payment of a barn invoice and syncs the barn's Connect

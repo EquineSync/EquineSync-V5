@@ -589,6 +589,94 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 row.pop("editor_proofs", None)
         return rows
 
+    @router.get("/horses/{horse_id}/lesson-impact", dependencies=[Depends(require_capability("training:write", get_current_user))])
+    async def horse_lesson_impact(horse_id: str, start: str, end: Optional[str] = None, user=Depends(get_current_user)):
+        """FF-15-R006: the recorded lessons and training a horse is planned for in a day or period.
+
+        Read only, behind TRAINING_FEATURES=lessons. A trainer sees their own
+        and covered sessions, as on /lessons. It lists only what is recorded:
+        a session with no horse yet cannot be found, and nothing here judges
+        another horse suitable or changes any booking.
+        """
+        from datetime import date as _date, timedelta as _timedelta
+        from core import training_features
+        if not training_features.enabled(training_features.LESSONS):
+            raise HTTPException(404, "Not found")
+        # training:write can be delegated; only barn staff read the whole roster's sessions.
+        barn_scope.require_barn_staff(user, "Permission denied")
+        try:
+            first = _date.fromisoformat(start)
+            last = _date.fromisoformat(end) if end else first
+        except (TypeError, ValueError):
+            raise HTTPException(422, "start and end must be dates (YYYY-MM-DD).") from None
+        if last < first or (last - first).days > 31:
+            raise HTTPException(422, "Choose a period of one day up to 32 days.")
+        if not isinstance(horse_id, str) or not horse_id or len(horse_id) > 100:
+            raise HTTPException(422, "horse_id is required.")
+        # The removed-custodian fence applies, as on every horse read here.
+        horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0, "id": 1, "name": 1})
+        if not horse:
+            raise HTTPException(404, "Horse not found")
+        from core import barn_clock
+        zone = await barn_clock.barn_zone(db, resolve_barn_id(user))
+        after = (last + _timedelta(days=1)).isoformat()
+        uses = {"$or": [{"horse_id": horse_id}, {"substitute_horse_id": horse_id}]}
+        # Stored times may be UTC ("Z"), offset or naive: read a day either side, then keep the barn's local days.
+        lesson_q = barn_filter(user, {"$and": [uses, {"start_time": {"$gte": (first - _timedelta(days=1)).isoformat(),
+                                                                     "$lt": (last + _timedelta(days=2)).isoformat()}}]})
+        training_q = barn_filter(user, {"$and": [uses, {"date": {"$gte": first.isoformat(), "$lt": after}}]})
+        if _is_trainer(user):
+            ids = await _trainer_ids_for(user)  # own, plus the trainers they cover
+            mine = {"$or": [{"trainer_id": {"$in": ids}}, {"trainer_user_id": {"$in": ids}}]}
+            lesson_q["$and"].append(mine)
+            training_q["$and"].append(mine)
+
+        def _role(row):
+            if row.get("substitute_horse_id") == horse_id:
+                return "substitute"
+            if row.get("substitute_horse_id"):
+                return "replaced_by_substitute"
+            return "planned"
+
+        def _live(row):
+            return not (row.get("cancelled") or row.get("status") == "cancelled" or row.get("completed"))
+
+        def _local_day(value):
+            if not isinstance(value, str) or len(value) < 10:
+                return None
+            try:
+                moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError:
+                return value[:10]
+            return moment.astimezone(zone).date().isoformat() if moment.tzinfo else value[:10]
+
+        def _in_period(row):
+            day = _local_day(row.get("start_time"))
+            return day is not None and first.isoformat() <= day <= last.isoformat()
+
+        def _rider(row):
+            return row.get("substitute_rider_id") or row.get("rider_id")
+
+        lessons = await db.lessons.find(lesson_q, {"_id": 0}).sort([("start_time", 1), ("id", 1)]).to_list(500)
+        training = await db.training.find(training_q, {"_id": 0}).sort([("date", 1), ("id", 1)]).to_list(500)
+        lessons = [l for l in lessons if _live(l) and _in_period(l)]
+        riders = {r["id"]: r.get("full_name") for r in await db.riders.find(
+            barn_filter(user, {"id": {"$in": sorted({_rider(l) for l in lessons if _rider(l)})}}),
+            {"_id": 0, "id": 1, "full_name": 1}).to_list(500)}
+        return {
+            "horse": {"id": horse["id"], "name": horse.get("name")},
+            "period": {"start": first.isoformat(), "end": last.isoformat()},
+            "lessons": [{"id": l.get("id"), "start_time": l.get("start_time"), "duration_min": l.get("duration_min"),
+                         "rider_name": riders.get(_rider(l)), "trainer_name": l.get("trainer_name"),
+                         "horse_role": _role(l), "local_day": _local_day(l.get("start_time"))} for l in lessons],
+            "training": [{"id": t.get("id"), "date": t.get("date"), "discipline": t.get("discipline"),
+                          "trainer_name": t.get("trainer_name"), "horse_role": _role(t)} for t in training if _live(t)],
+            "barn_timezone": str(zone),
+            "limits": ["Only sessions with this horse recorded are listed; a session with no horse yet cannot be found.",
+                       "Standing weekly commitments are not recorded yet, so future weeks may hold more.",
+                       "Choosing another horse is a person's judgement of suitability, and any approvals still apply."],
+        }
+
     @router.post("/lessons", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def create_lesson(body: LessonIn, request: Request, user=Depends(get_current_user)):
         doc = body.model_dump()
