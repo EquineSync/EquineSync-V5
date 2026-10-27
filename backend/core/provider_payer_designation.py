@@ -76,9 +76,12 @@ async def lapse_if_owner_changed(db, row: Optional[Dict[str, Any]], horse: Optio
     """A designation belongs to the owner who made it. Once the horse has a
     different owner it ends for good: it frees the open slot for the new owner
     and cannot revive if ownership later returns."""
-    if not row or not horse or row.get('status') not in ('pending', 'active') or row.get('owner_id') == horse.get('owner_id'):
+    if (not row or not horse or not horse.get('owner_id') or row.get('status') not in ('pending', 'active')
+            or row.get('horse_id') != horse.get('id') or row.get('barn_id') != horse.get('barn_id')
+            or row.get('owner_id') == horse.get('owner_id')):
         return False
-    await db[COLLECTION].update_one({'id': row['id'], 'version': row['version'], 'status': row['status']},
+    # Not pinned to the read status: an accept racing this still ends.
+    await db[COLLECTION].update_one({'id': row['id'], 'owner_id': row['owner_id'], 'status': {'$in': ['pending', 'active']}},
         {'$set': {'status': 'lapsed', 'lapsed_at': br.now(), 'lapse_reason': 'horse_owner_changed'},
          '$unset': {'open_key': ''}, '$inc': {'version': 1}})
     return True
