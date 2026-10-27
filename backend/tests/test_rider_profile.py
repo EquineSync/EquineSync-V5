@@ -12,7 +12,8 @@ from core.auth import create_token
 
 BARN = "barn_rp"
 ROLES = {"trainer_rp": "trainer", "manager_rp": "barn_manager", "rider_rp": "rider", "minor_rp": "rider", "guardian_rp": "parent",
-         "payer_rp": "horse_owner", "stranger_rp": "parent", "other_bm": "barn_manager"}
+         "payer_rp": "horse_owner", "stranger_rp": "parent", "other_bm": "barn_manager", "groom_rp": "groom",
+         "ws_rp": "working_student", "farrier_rp": "farrier"}
 NOW = datetime.now(timezone.utc)
 
 
@@ -113,16 +114,23 @@ def test_an_account_holder_reads_the_adult_they_pay_for(client, db):
     assert ok(get(client, "r_paid", "payer_rp"))["relationship"] == "account_holder"
 
 
-def test_a_minor_reached_by_an_account_link_on_a_record_that_wrongly_says_adult_is_treated_as_themself(client, db):
+def test_a_payer_never_reaches_a_minor_through_an_account_link_even_on_a_record_that_wrongly_says_adult(client, db):
     db.student_profiles.insert_one({"id": "s_mis", "barn_id": BARN, "minor_status": "minor_13_to_17"})
     db.riders.insert_one({"id": "r_mis", "barn_id": BARN, "full_name": "Mo", "student_profile_id": "s_mis", "minor_status": "adult",
-                          "account_user_id": "minor_rp"})
-    view = ok(get(client, "r_mis", "minor_rp"))
-    assert view["relationship"] == "self" and "practice" not in view
+                          "account_user_id": "payer_rp"})
+    refused = get(client, "r_mis", "payer_rp")
+    assert refused.status_code == 404 and "Mo" not in refused.text
+
+
+def test_a_guardian_who_is_also_the_account_holder_is_still_the_guardian(client, db):
+    db.riders.update_one({"id": "r_minor"}, {"$set": {"account_user_id": "guardian_rp"}})
+    view = ok(get(client, "r_minor", "guardian_rp"))
+    assert view["relationship"] == "guardian" and "practice" in view
 
 
 @pytest.mark.parametrize("user,rider", [("stranger_rp", "r_minor"), ("guardian_rp", "r_adult"), ("payer_rp", "r_adult"),
-                                        ("other_bm", "r_adult"), ("rider_rp", "r_minor")])
+                                        ("other_bm", "r_adult"), ("rider_rp", "r_minor"), ("farrier_rp", "r_adult"),
+                                        ("trainer_rp", "r_nobody")])
 def test_anyone_else_gets_404(client, db, user, rider):
     assert get(client, rider, user).status_code == 404
 
@@ -154,3 +162,71 @@ def test_reading_writes_nothing_and_the_switch_hides_it(client, db, monkeypatch)
     assert {c: list(db[c].find({}, {"_id": 0})) for c in before} == before
     monkeypatch.delenv("TRAINING_FEATURES")
     assert get(client, "r_adult").status_code == 404
+
+
+def test_a_deleted_rider_is_gone_for_staff_too(client, db):
+    db.riders.update_one({"id": "r_adult"}, {"$set": {"deleted_at": "2026-10-01T00:00:00+00:00"}})
+    assert get(client, "r_adult").status_code == 404
+
+
+@pytest.mark.parametrize("user", ["groom_rp", "ws_rp"])
+def test_other_staff_get_the_profile_without_birthdate_or_guardians(client, db, user):
+    view = ok(get(client, "r_minor", user))
+    assert view["relationship"] == "staff" and "birthdate" not in view["rider"] and "guardians" not in view
+
+
+def test_only_current_guardians_under_the_central_rule_are_listed(client, db):
+    base = {"barn_id": BARN, "student_profile_id": "s_minor", "status": "active", "consent_status": "granted",
+            "authority_scopes": ["EVENT_SIGNUP"]}
+    for uid in ("g_exp", "g_sus", "g_dis", "g_rev", "g_other", "g_legacy", "g_gone"):
+        db.users.insert_one({"id": uid, "full_name": f"Name {uid}", "role": "parent", "barn_id": BARN,
+                             "account_status": "disabled" if uid == "g_gone" else "active"})
+    db.guardian_links.insert_many([
+        {**base, "id": "gl_exp", "guardian_user_id": "g_exp", "expires_at": "2020-01-01T00:00:00+00:00"},
+        {**base, "id": "gl_sus", "guardian_user_id": "g_sus", "suspended": True},
+        {**base, "id": "gl_dis", "guardian_user_id": "g_dis", "disputed": True},
+        {**base, "id": "gl_rev", "guardian_user_id": "g_rev", "status": "revoked"},
+        {**base, "id": "gl_other", "guardian_user_id": "g_other", "barn_id": "barn_rp_other"},
+        {**{k: v for k, v in base.items() if k != "barn_id"}, "id": "gl_legacy", "guardian_user_id": "g_legacy",
+         "migration_verified_barn_id": BARN},
+        {**base, "id": "gl_gone", "guardian_user_id": "g_gone"}])
+    names = [g["name"] for g in ok(get(client, "r_minor"))["guardians"]]
+    assert names == ["Name guardian_rp", "Name g_legacy"]
+
+
+def test_the_trainer_is_named_only_when_current_and_in_the_barn(client, db):
+    db.users.update_one({"id": "trainer_rp"}, {"$set": {"account_status": "disabled"}})
+    assert ok(get(client, "r_adult", "manager_rp"))["trainer"] is None
+    db.users.insert_one({"id": "t_far", "full_name": "Far Trainer", "role": "trainer", "barn_id": "barn_rp_other", "account_status": "active"})
+    db.riders.update_one({"id": "r_adult"}, {"$set": {"trainer_id": "t_far"}})
+    assert ok(get(client, "r_adult", "manager_rp"))["trainer"] is None
+
+
+def test_the_practice_count_is_this_riders_active_items_only(client, db):
+    db.practice_items.insert_many([
+        {"id": "p1", "create_request_id": "rq-p1", "barn_id": BARN, "rider_id": "r_adult", "status": "active"},
+        {"id": "p2", "create_request_id": "rq-p2", "barn_id": BARN, "rider_id": "r_adult", "status": "archived"},
+        {"id": "p3", "create_request_id": "rq-p3", "barn_id": BARN, "rider_id": "r_minor", "status": "active"},
+        {"id": "p4", "create_request_id": "rq-p4", "barn_id": "barn_rp_other", "rider_id": "r_adult", "status": "active"}])
+    assert ok(get(client, "r_adult", "rider_rp"))["practice"] == {"active_items": 1}
+
+
+def test_what_was_ridden_counts_not_what_was_planned(client, db):
+    db.lessons.update_one({"id": "l_recent"}, {"$set": {"actual_horse_id": "h5"}})
+    db.lessons.insert_many([
+        {"id": "l_noshow", "barn_id": BARN, "rider_id": "r_adult", "start_time": at(-2), "horse_id": "h6", "horse_name": "No Show",
+         "attendance": "no_show"},
+        {"id": "l_late", "barn_id": BARN, "rider_id": "r_adult", "start_time": at(-1), "horse_id": "h6", "horse_name": "No Show",
+         "attendance": "late_cancel"},
+        {"id": "l_future_done", "barn_id": BARN, "rider_id": "r_adult", "start_time": at(1), "horse_id": "h1", "completed": True}])
+    view = ok(get(client, "r_adult"))
+    ids = {x["id"]: x for x in view["horses"]}
+    assert "h6" not in ids and ids["h5"]["name"] is None and ids["h1"]["lessons"] == 1
+    assert view["lessons"]["recent"] == 2 and view["lessons"]["upcoming"] == 2
+
+
+def test_the_next_start_time_carries_its_zone(client, db):
+    db.barns.update_one({"id": BARN}, {"$set": {"timezone": "America/Chicago"}})
+    lessons_view = ok(get(client, "r_adult"))
+    assert lessons_view["barn_timezone"] == "America/Chicago"
+    assert datetime.fromisoformat(lessons_view["lessons"]["next_start_time"]).tzinfo is not None
