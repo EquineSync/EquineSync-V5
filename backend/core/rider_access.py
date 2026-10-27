@@ -46,8 +46,9 @@ async def adult_on_every_record(db, rider: Dict[str, Any]) -> bool:
     """Whether a rider may be reached through a paying account link.
 
     Adult only when every recorded fact agrees, and at least one says so:
-    the row's ``minor_status`` (if recorded) is adult, its ``age`` (if
-    recorded) is 18 or over, its date of birth (if recorded) gives adult, and
+    the row's ``minor_status`` (if recorded; "unknown" is unrecorded) is
+    adult; its date of birth, if recorded, gives adult, and then decides over
+    any typed ``age``; with no date of birth, a typed age is 18 or over; and
     its linked student profile (if any) is a single, current, adult profile in
     the rider's barn. Anything missing, contradictory, duplicated, ended or
     unscoped fails closed: a minor is reached only through a verified guardian
@@ -56,19 +57,27 @@ async def adult_on_every_record(db, rider: Dict[str, Any]) -> bool:
     ``db`` may be the database or a transaction ``Store``.
     """
     status = str(rider.get("minor_status") or "").strip().lower()
+    if status == MINOR_STATUS_UNKNOWN:
+        status = ""                       # "unknown" is unrecorded, as every other module reads it
     if status and status != MINOR_STATUS_ADULT:
         return False
-    age = rider.get("age")
-    if age is not None:
-        try:
-            if int(age) < 18:
-                return False
-        except (TypeError, ValueError):
+    birthdate = rider.get("birthdate")
+    if birthdate:
+        # A date of birth wins over a typed age (minor_status_for_rider_fields):
+        # it stays right as the rider gets older, so an aged-out adult's old
+        # typed age does not hide them. An unreadable one fails closed.
+        if minor_status_from_birthdate(birthdate) != MINOR_STATUS_ADULT:
             return False
-    if rider.get("birthdate") and minor_status_from_birthdate(rider["birthdate"]) != MINOR_STATUS_ADULT:
-        return False
-    if not (status == MINOR_STATUS_ADULT or age is not None or rider.get("birthdate")):
-        return False
+    else:
+        age = rider.get("age")
+        if age is not None:
+            try:
+                if int(age) < 18:
+                    return False
+            except (TypeError, ValueError):
+                return False
+        if not (status == MINOR_STATUS_ADULT or age is not None):
+            return False
     profile_id = rider.get("student_profile_id")
     if not profile_id:
         return True

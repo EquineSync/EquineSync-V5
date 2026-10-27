@@ -45,6 +45,9 @@ async def _seed(db):
     ({"minor_status": "under_13", "age": 18}, False),
     ({"minor_status": "adult", "age": 12}, False),
     ({"minor_status": "adult", "age": "unknown"}, False),
+    ({"minor_status": "adult", "age": 17, "birthdate": "2008-01-01"}, True),   # aged out: the birthdate wins
+    ({"minor_status": "unknown", "age": 30}, True),                          # "unknown" is unrecorded
+    ({"minor_status": "adult", "birthdate": "not-a-date"}, False),            # unreadable birthdate fails closed
     ({"age": 30, "birthdate": "2012-05-01"}, False),
     ({}, False),                                                 # nothing recorded
     ({"minor_status": "adult"}, True),
