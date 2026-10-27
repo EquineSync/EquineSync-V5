@@ -180,7 +180,7 @@ function Unavailable({ caps }) {
 // ------------------------------------------------------------------ report
 
 const emptyReport = (preset) => ({ kind: preset?.kind || "place", target_id: preset?.id || "", label: preset?.label || "",
-  description: "", observed_at: "", observed_unknown: false, potential_hazard: false });
+  description: "", observed_at: "", observed_unknown: false, potential_hazard: false, utility_kind: "", action_taken: "" });
 
 export function ReportForm({ caps, preset, onReported }) {
   const { user } = useAuth();
@@ -209,6 +209,11 @@ export function ReportForm({ caps, preset, onReported }) {
     let observed = null;
     if (!form.observed_unknown && form.observed_at) observed = new Date(form.observed_at).toISOString();
     const body = { target, description: form.description, observed_at: observed, potential_hazard: form.potential_hazard };
+    // FF-18-R007 (utility_failures): a named utility failure is escalated to the barn's leads at once.
+    if ((caps.utility_kinds || []).length && form.utility_kind) {
+      body.utility_kind = form.utility_kind;
+      if ((form.action_taken || "").trim()) body.action_taken = form.action_taken.trim();
+    }
     try {
       const result = await send("report", "post", `${API}/issues`, body);
       store.remove(draftKey);
@@ -251,6 +256,22 @@ export function ReportForm({ caps, preset, onReported }) {
       </label>
       <label className="block"><input type="checkbox" checked={form.observed_unknown} onChange={set("observed_unknown")} /> I don't know when</label>
       <label className="block"><input type="checkbox" checked={form.potential_hazard} onChange={set("potential_hazard")} /> This could be a hazard to people or horses</label>
+      {(caps.utility_kinds || []).length > 0 && (
+        <>
+          <label className="block">Is a utility out?
+            <select value={form.utility_kind || ""} onChange={set("utility_kind")} data-testid="report-utility-kind">
+              <option value="">No</option>
+              {caps.utility_kinds.map((kind) => <option key={kind} value={kind}>{kind.replace(/_/g, " ")}</option>)}
+            </select>
+          </label>
+          {form.utility_kind && (
+            <>
+              <p className="text-[12px] text-equine-inkMuted">The barn's managers are told at once. If horses or people are at risk, also reach a manager in person or by phone now.</p>
+              <label className="block">What did you do about it?<textarea value={form.action_taken || ""} onChange={set("action_taken")} maxLength={1000} rows={2} data-testid="report-action-taken" /></label>
+            </>
+          )}
+        </>
+      )}
       <p className="text-[12px] text-equine-inkMuted">{caps.unavailable?.photos}</p>
       <button type="submit" className="btn-primary" disabled={busy}>{busy ? "Sending…" : "Send report"}</button>
       {outcome?.kind === "reported" && (

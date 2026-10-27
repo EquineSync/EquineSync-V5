@@ -215,3 +215,18 @@ test("capabilities are asked again for a different person", async () => {
   await screen.findByRole("heading", { name: "My reports" });
   expect(screen.queryByRole("heading", { name: "Teams" })).not.toBeInTheDocument();
 });
+
+test("with utility failures on, a report can name the failed utility and what was done (FF-18-R007)", async () => {
+  serve({ caps: { ...CAPS, utility_kinds: ["water", "electrical"] } });
+  api.post.mockResolvedValue({ data: { receipt: { issue_id: "fmi_10", entered_at: "2026-10-25T14:00:00Z", routed_to_team: false }, issue: issue() } });
+  renderAt("/maintenance");
+  await screen.findByRole("form", { name: "Report a problem" });
+  fireEvent.change(screen.getByLabelText("Where"), { target: { value: "Barn aisle" } });
+  fireEvent.change(screen.getByLabelText("What did you see"), { target: { value: "No water at any tap" } });
+  fireEvent.change(screen.getByTestId("report-utility-kind"), { target: { value: "water" } });
+  expect(screen.getByText(/managers are told at once/)).toBeInTheDocument();
+  fireEvent.change(screen.getByTestId("report-action-taken"), { target: { value: "Filled buckets from the wash rack" } });
+  fireEvent.click(screen.getByText("Send report"));
+  await screen.findByTestId("report-receipt");
+  expect(api.post.mock.calls[0][1]).toMatchObject({ utility_kind: "water", action_taken: "Filled buckets from the wash rack" });
+});
