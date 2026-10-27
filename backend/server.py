@@ -50,6 +50,7 @@ from core.constants import ROLES, ROLE_LABELS
 from core.lifespan import register_lifecycle
 from core.logging_config import configure_logging
 from core.middleware import RequestContextMiddleware
+from core.client_ip import ClientIpMiddleware
 
 from auth_security import (
     JWT_EXP_HOURS,
@@ -68,6 +69,7 @@ from notifications import (
 from routes.notification_reads import build_router as build_notification_reads_router
 from routes.broadcast_audiences import build_router as build_broadcast_audiences_router
 from routes.broadcasts import build_router as build_broadcasts_router
+from routes.public_leads import build_router as build_public_leads_router
 from routes.auth import build_router as build_auth_router
 from routes.dashboard import build_router as build_dashboard_router
 from routes.pulse import build_router as build_pulse_router
@@ -223,6 +225,9 @@ api_router.include_router(
 
 # Auth (routes/auth.py)
 api_router.include_router(build_auth_router(db))
+# FF-45-R004: the website demo-request form posts leads to Attio; public,
+# rate-limited, dormant behind EXPERIENCE_FEATURES=lead_form.
+api_router.include_router(build_public_leads_router(db))
 
 # Build-Next-3B — read-only account context contract.
 # Intentionally not attached to the product facility dependency list: this endpoint is a
@@ -1183,9 +1188,12 @@ app.add_middleware(SecurityHeadersMiddleware)
 # Siri voice actions: refused unless VOICE_FEATURES names siri (core/voice_features.py).
 from core.voice_features import VoiceOriginGate  # noqa: E402
 app.add_middleware(VoiceOriginGate)
-# Phase 10A: outermost — assigns request_id + emits the request-completion log.
+# Phase 10A: assigns request_id + emits the request-completion log.
 # Pure ASGI (contextvar-safe); additive X-Request-ID header only.
 app.add_middleware(RequestContextMiddleware)
+# The trusted client address for rate limits and audit rows, once per request
+# (core/client_ip.py: X-Forwarded-For's first entry is client-controlled).
+app.add_middleware(ClientIpMiddleware)
 
 # ---------------- Lifecycle (startup/shutdown + background loops) ----------------
 register_lifecycle(app, send_nudges=_send_nudges)
