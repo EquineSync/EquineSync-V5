@@ -47,7 +47,7 @@ blank. It is not filled with an assumed default.
 | Access | Production keeps no standing read user. The custodian creates a temporary one for each dump and deletes it by hand afterwards; `rehearsal_restore.sh backup` reminds, it does not delete | Practice, not policy | Custodian |
 | Isolation | Restore targets the Financial Assurance cluster or a local process, never `ESProduction` (script guards) | Bound in tooling | Custodian |
 | RPO / RTO | **RPO 15 minutes, RTO 4 hours.** Founder decision, 27 Oct 2026: "Adopt the PIA's RPO 15 min / RTO 4 h." Source: BPF PIA V0.2 BPF-METRIC-012. Elapsed tool time is still not a measurement of either (runbook §2) | Adopted. Not yet met: M0 cannot capture to a 15-minute point | Founder (adopted) |
-| Atlas snapshots | `ESProduction` is M0: no Cloud Backup snapshots. Founder decision, 27 Oct 2026: "The tier change to M10 with continuous backup goes on the Promotion 75 checklist for your approval (it is a production change)." To be added to that checklist by the lead session | Chosen for the checklist; awaits the founder's approval at Promotion 75 | Founder |
+| Atlas snapshots | `ESProduction` is M0: no Cloud Backup snapshots. Founder decision, 27 Oct 2026: "The tier change to M10 with continuous backup goes on the Promotion 75 checklist for your approval (it is a production change)." It is item P1 on that checklist | Chosen for the checklist; awaits the founder's approval at Promotion 75 | Founder |
 | Object store backup | No capture of `STORAGE_*` or `AI_STORAGE_*` buckets recorded | Missing | Custodian |
 
 Readiness is not claimed while any row is Missing, Not bound, not yet met
