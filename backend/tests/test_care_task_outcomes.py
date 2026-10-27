@@ -254,3 +254,60 @@ def test_a_partial_carries_no_claim_and_off_writes_none(honest, monkeypatch):
     monkeypatch.delenv(outcomes.ENV)
     off = _complete(db, "task-water", "groom-claim-off", "done")
     assert outcomes.CLAIM_FIELD not in off["completion"]
+
+
+def test_a_queued_retry_racing_its_original_is_a_replay_not_a_duplicate(honest, monkeypatch):
+    """Same client_completion_id twice past the idempotency read: the older
+    (task_id, client_completion_id) index refuses the second insert."""
+    db = _seeded_db()
+    coll = type(db.task_completions)
+    claimed_insert = coll.insert_one
+
+    async def ccid_unique(self, doc):
+        if self.name == "task_completions" and any(
+                r.get("task_id") == doc.get("task_id") and r.get("client_completion_id") == doc.get("client_completion_id")
+                for r in self.rows):
+            raise DuplicateKeyError("E11000 duplicate key: task_id_1_client_completion_id_1",
+                                    details={"keyPattern": {"task_id": 1, "client_completion_id": 1}})
+        return await claimed_insert(self, doc)
+
+    real_find = coll.find_one
+    blind = {"n": 0}
+
+    async def stale_idempotency_read(self, query, *args, **kwargs):
+        if self.name == "task_completions" and "client_completion_id" in query and blind["n"] < 2:
+            blind["n"] += 1
+            return None
+        return await real_find(self, query, *args, **kwargs)
+
+    monkeypatch.setattr(coll, "insert_one", ccid_unique)
+    monkeypatch.setattr(coll, "find_one", stale_idempotency_read)
+    first = _complete(db, "task-feed", "groom-retry-1", "done")
+    second = _complete(db, "task-feed", "groom-retry-1", "done")
+    assert first["deduped"] is False
+    assert second["deduped"] is True and second["completion"]["id"] == first["completion"]["id"]
+    assert len(db.task_completions.rows) == 1
+
+
+def test_an_index_that_cannot_be_built_never_blocks_recording_care(honest, monkeypatch):
+    db = _seeded_db()
+
+    async def broken(self, keys, **kwargs):
+        raise RuntimeError("not authorized to create index")
+
+    monkeypatch.setattr(type(db.task_completions), "create_index", broken, raising=False)
+    outcomes._claim_index_ready.clear()
+    result = _complete(db, "task-feed", "groom-noindex-1", "done")
+    assert result["task"]["status"] == "completed"
+    assert outcomes._claim_index_ready == set()  # retried on the next claimed write
+    with pytest.raises(RuntimeError):  # startup bootstrap still reports it
+        asyncio.run(outcomes.ensure_claim_index(db, strict=True))
+
+
+def test_claim_conflicts_are_told_apart_from_other_unique_indexes():
+    claim = DuplicateKeyError("E11000 duplicate key error index: " + outcomes.CLAIM_INDEX)
+    ccid = DuplicateKeyError("E11000", details={"keyPattern": {"task_id": 1, "client_completion_id": 1}})
+    by_pattern = DuplicateKeyError("E11000", details={"keyPattern": {"tenant_id": 1, "barn_id": 1,
+                                                                     outcomes.CLAIM_FIELD: 1}})
+    assert outcomes.is_claim_conflict(claim) and outcomes.is_claim_conflict(by_pattern)
+    assert not outcomes.is_claim_conflict(ccid)

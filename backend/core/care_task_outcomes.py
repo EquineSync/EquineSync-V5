@@ -28,6 +28,7 @@ Off unless ``CARE_TASK_OUTCOMES_ENABLED`` is true for the environment.
 """
 from __future__ import annotations
 
+import logging
 import os
 from typing import Any, Dict, Mapping, Optional
 
@@ -74,17 +75,36 @@ def canonical_filter() -> Dict[str, Any]:
 
 
 _claim_index_ready: set = set()
+_log = logging.getLogger(__name__)
 
 
-async def ensure_claim_index(db) -> None:
+async def ensure_claim_index(db, *, strict: bool = False) -> None:
     """The partial unique index behind one closing completion per task.
 
     Only rows that carry the claim are indexed, so rows written before this
-    lane never conflict. Created once per process and database."""
+    lane never conflict. Built at startup (``strict``: a failure surfaces in
+    the index bootstrap) and checked again before a claimed write; there a
+    failure is logged and the completion still goes through, unguarded until
+    the index exists, rather than failing the person recording care."""
     key = id(db)
     if key in _claim_index_ready:
         return
-    await db.task_completions.create_index(
-        [("tenant_id", 1), ("barn_id", 1), (CLAIM_FIELD, 1)], unique=True, name=CLAIM_INDEX,
-        partialFilterExpression={CLAIM_FIELD: {"$exists": True}})
+    try:
+        await db.task_completions.create_index(
+            [("tenant_id", 1), ("barn_id", 1), (CLAIM_FIELD, 1)], unique=True, name=CLAIM_INDEX,
+            partialFilterExpression={CLAIM_FIELD: {"$exists": True}})
+    except Exception:
+        if strict:
+            raise
+        _log.warning("care: could not ensure index %s; closing completions are unguarded", CLAIM_INDEX,
+                     exc_info=True)
+        return
     _claim_index_ready.add(key)
+
+
+def is_claim_conflict(error) -> bool:
+    """Whether a DuplicateKeyError came from the closing-claim index."""
+    details = getattr(error, "details", None) or {}
+    if CLAIM_FIELD in (details.get("keyPattern") or {}):
+        return True
+    return CLAIM_INDEX in str(error)

@@ -285,6 +285,9 @@ class TaskEngine:
             [("task_id", 1), ("client_completion_id", 1)], unique=True,
         )
         await self.db.task_completions.create_index([("tenant_id", 1), ("completed_at", -1)])
+        # FF-09-R010: one closing completion per task (partial; empty until the lane writes claims).
+        from core import care_task_outcomes
+        await care_task_outcomes.ensure_claim_index(self.db, strict=True)
         await self.db.task_events.create_index([("tenant_id", 1), ("subject_horse_ids", 1), ("occurred_at", -1)])
         await self.db.task_events.create_index([("tenant_id", 1), ("actor_user_id", 1), ("occurred_at", -1)])
         await self.db.task_events.create_index([("tenant_id", 1), ("event_type", 1), ("occurred_at", -1)])
@@ -751,12 +754,30 @@ class TaskEngine:
         if stays_open:
             completion[care_task_outcomes.PROGRESS_FIELD] = True
 
+        async def _replay_same_key():
+            # The same client_completion_id raced in (a queued retry): replay it.
+            existing = await self.db.task_completions.find_one(
+                {"task_id": task_id, "tenant_id": tenant_id, "barn_id": barn_id,
+                 "client_completion_id": body.client_completion_id}, {"_id": 0})
+            if not existing:
+                return None
+            if not server_minted_key:
+                from core.field_reliability import require_replay_author
+                require_replay_author(existing, "completed_by_user_id", user)
+            return {"task": task, "completion": existing, "deduped": True}
+
         async def _as_duplicate(canonical_row):
             completion["voided"] = True
             completion["voided_reason"] = "duplicate_concurrent_completion"
             completion.pop(care_task_outcomes.CLAIM_FIELD, None)
             completion.pop("_id", None)
-            await self.db.task_completions.insert_one(completion)
+            try:
+                await self.db.task_completions.insert_one(completion)
+            except DuplicateKeyError:
+                replay = await _replay_same_key()
+                if replay is None:
+                    raise
+                return replay
             completion.pop("_id", None)
             await self._append_duplicate_note(canonical_row, body, user)
             return {"task": task, "completion": canonical_row, "deduped": False,
@@ -772,11 +793,16 @@ class TaskEngine:
             completion[care_task_outcomes.CLAIM_FIELD] = task_id
         try:
             await self.db.task_completions.insert_one(completion)
-        except DuplicateKeyError:
+        except DuplicateKeyError as error:
+            if not care_task_outcomes.is_claim_conflict(error):
+                replay = await _replay_same_key()
+                if replay is None:
+                    raise
+                return replay
             # Another completion id closed this task between our read and write.
             winner = await self.db.task_completions.find_one(
-                {"task_id": task_id, "tenant_id": tenant_id, "barn_id": barn_id,
-                 care_task_outcomes.CLAIM_FIELD: task_id}, {"_id": 0})
+                {"task_id": task_id, "tenant_id": tenant_id, "barn_id": barn_id, "voided": {"$ne": True},
+                 care_task_outcomes.CLAIM_FIELD: task_id, **care_task_outcomes.canonical_filter()}, {"_id": 0})
             if not winner:
                 raise
             return await _as_duplicate(winner)
