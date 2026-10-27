@@ -41,8 +41,11 @@ OPERATOR_ROLE = "super_admin"
 GRANT_MINUTES = 60
 REVIEW_DAYS = 7
 NOTICE_LEASE_MINUTES = 5
+# A grant still waiting for its audit row after this long was abandoned (crash).
+PENDING_ABANDON_MINUTES = 2
 MANAGEMENT_ROLES = ("admin", "barn_owner", "barn_manager")
 
+PENDING = "pending_audit"
 OPEN = "open"
 CLOSED = "closed"
 REVIEW_PENDING = "pending"
@@ -84,7 +87,9 @@ async def ensure_indexes(db) -> None:
 
 
 async def open_grant(db, user: Dict[str, Any], *, barn_id: str, reason: str) -> Dict[str, Any]:
-    """Open one grant for one barn. One open grant per operator at a time."""
+    """Create one grant for one barn, not yet usable. One open grant per
+    operator at a time. The route activates it only after the required audit
+    row is acknowledged, so a grant that was never audited is never usable."""
     if not _session_id(user):
         raise HTTPException(403, "Emergency access needs a privileged session.")
     await ensure_indexes(db)
@@ -96,7 +101,7 @@ async def open_grant(db, user: Dict[str, Any], *, barn_id: str, reason: str) -> 
     row = {
         "id": f"bgg_{uuid.uuid4().hex[:16]}", "operator_user_id": user["id"], "sid": _session_id(user),
         "open_key": user["id"], "barn_id": barn_id, "barn_name": barn.get("name"), "reason": reason,
-        "status": OPEN, "opened_at": iso(now), "expires_at": iso(now + timedelta(minutes=GRANT_MINUTES)),
+        "status": PENDING, "opened_at": iso(now), "expires_at": iso(now + timedelta(minutes=GRANT_MINUTES)),
         "closed_at": None, "closed_reason": None, "owner_notified_at": None, "notice_claimed_at": None,
         "notice_recipient_count": 0,
         "review_status": REVIEW_PENDING, "review_due_at": iso(now + timedelta(days=REVIEW_DAYS)),
@@ -107,6 +112,24 @@ async def open_grant(db, user: Dict[str, Any], *, barn_id: str, reason: str) -> 
     except DuplicateKeyError:
         raise HTTPException(409, "You already have an open emergency access grant. Close it first.") from None
     return view(row)
+
+
+async def activate_grant(db, grant_id: str) -> Dict[str, Any]:
+    result = await db[COLLECTION].update_one({"id": grant_id, "status": PENDING}, {"$set": {"status": OPEN}})
+    if result.modified_count != 1:
+        raise HTTPException(409, "This emergency access grant could not be opened. Try again.")
+    return view(await db[COLLECTION].find_one({"id": grant_id}, {"_id": 0}))
+
+
+async def abandon_pending(db, grant_id: str, *, reason: str = "open_not_audited") -> bool:
+    """Close a grant that never became usable. Nothing was read through it, so
+    the barn is not told; the review still sees it."""
+    now = iso(now_utc())
+    result = await db[COLLECTION].update_one(
+        {"id": grant_id, "status": PENDING},
+        {"$set": {"status": CLOSED, "closed_at": now, "closed_reason": reason, "owner_notified_at": now,
+                  "notice_skipped": "never_active"}, "$unset": {"open_key": ""}})
+    return result.modified_count == 1
 
 
 async def active_grant_for(db, user: Dict[str, Any], barn_id: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -148,6 +171,16 @@ async def _barn_management_ids(db, barn_id: str) -> List[str]:
     return sorted(p["id"] for p in people if principal_is_current(p))
 
 
+async def _store_notice(db, grant_id: str, uid: str, summary: str, now: str) -> None:
+    await db.notifications.update_one(
+        {"event_id": grant_id, "event_type": "break_glass_used", "user_id": uid},
+        {"$setOnInsert": {
+            "id": str(uuid.uuid4()), "user_id": uid, "event_id": grant_id, "event_type": "break_glass_used",
+            "category": "break_glass", "title": "Emergency access to your barn's records", "summary": summary,
+            "task_id": None, "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now,
+        }}, upsert=True)
+
+
 async def _notify_barn(db, row: Dict[str, Any]) -> int:
     """Tell the barn's owner and managers, once, after the grant closes.
 
@@ -171,14 +204,7 @@ async def _notify_barn(db, row: Dict[str, Any]) -> int:
                    f"on {opened} UTC for up to one hour, read-only. Reason given: {row.get('reason')}")
         now = iso(now_utc())
         for uid in recipients:
-            await db.notifications.update_one(
-                {"event_id": row["id"], "event_type": "break_glass_used", "user_id": uid},
-                {"$setOnInsert": {
-                    "id": str(uuid.uuid4()), "user_id": uid, "event_id": row["id"],
-                    "event_type": "break_glass_used", "category": "break_glass",
-                    "title": "Emergency access to your barn's records", "summary": summary, "task_id": None,
-                    "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now,
-                }}, upsert=True)
+            await _store_notice(db, row["id"], uid, summary, now)
     except Exception:
         # Release the claim so the next pass retries straight away.
         await db[COLLECTION].update_one({"id": row["id"]}, {"$set": {"notice_claimed_at": None}})
@@ -207,26 +233,16 @@ async def close_grant(db, row: Dict[str, Any], *, reason: str, notify: bool = Tr
     return view(await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0}))
 
 
-async def abort_unaudited_open(db, grant_id: str) -> None:
-    """The opening's required audit row was not acknowledged: close the grant at
-    once. A grant nothing was read through needs no notice; one that was read
-    through (a concurrent request) is notified like any other."""
-    row = await db[COLLECTION].find_one({"id": grant_id}, {"_id": 0})
-    if not row or not await close_grant(db, row, reason="open_not_audited", notify=False):
-        return
-    fresh = await db[COLLECTION].find_one({"id": grant_id}, {"_id": 0})
-    if fresh.get("reads"):
-        try:
-            await _notify_barn(db, fresh)
-        except Exception:
-            logger.exception("Break-glass notice for grant %s failed; it will be retried", grant_id)
-    else:
-        await db[COLLECTION].update_one({"id": grant_id, "owner_notified_at": None},
-                                        {"$set": {"owner_notified_at": iso(now_utc()), "notice_skipped": "no_reads"}})
+class NoticeFailures(RuntimeError):
+    """One or more barn notices failed this pass; each is retried on the next."""
 
 
-async def close_expired(db) -> int:
-    closed = 0
+async def _close_expired(db) -> tuple:
+    closed, failures = 0, []
+    stale = iso(now_utc() - timedelta(minutes=PENDING_ABANDON_MINUTES))
+    for row in await db[COLLECTION].find({"status": PENDING, "opened_at": {"$lte": stale}},
+                                         {"_id": 0, "id": 1}).to_list(200):
+        await abandon_pending(db, row["id"], reason="abandoned_before_audit")
     for row in await db[COLLECTION].find({"status": OPEN, "expires_at": {"$lte": iso(now_utc())}},
                                          {"_id": 0}).to_list(200):
         if await close_grant(db, row, reason="expired"):
@@ -238,6 +254,13 @@ async def close_expired(db) -> int:
             await _notify_barn(db, row)
         except Exception:
             logger.exception("Break-glass notice for grant %s failed; it will be retried", row["id"])
+            failures.append(row["id"])
+    return closed, failures
+
+
+async def close_expired(db) -> int:
+    """For the routes: close what is due; notice failures wait for the sweep."""
+    closed, _failures = await _close_expired(db)
     return closed
 
 
@@ -282,8 +305,11 @@ async def sweep(db) -> Dict[str, int]:
     if not enabled():
         return counts
     await ensure_indexes(db)
-    counts["closed"] = await close_expired(db)
+    counts["closed"], failures = await _close_expired(db)
     counts["overdue"] = await flag_overdue_reviews(db)
+    if failures:
+        # Raised after the whole pass so the job shows as failed on readiness.
+        raise NoticeFailures(f"{len(failures)} barn notice(s) failed: {', '.join(failures)}")
     return counts
 
 

@@ -70,11 +70,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                         resource_type="barn", resource_id=row["barn_id"], outcome="success",
                                         status_code=200, metadata={"grant_id": row["id"], "reason": reason,
                                                                    "expires_at": row["expires_at"]})
-        except Exception:
-            # An opening the audit store did not acknowledge does not stay open.
-            await bg.abort_unaudited_open(db, row["id"])
+        except BaseException:
+            # The grant was never usable; close it. If this fails too, the sweep
+            # abandons it within PENDING_ABANDON_MINUTES. The original error stands.
+            try:
+                await bg.abandon_pending(db, row["id"])
+            except Exception:
+                bg.logger.exception("Could not close unaudited break-glass grant %s", row["id"])
             raise
-        return row
+        return await bg.activate_grant(db, row["id"])
 
     @router.post(BASE + "/{grant_id}/close")
     async def close(grant_id: str, request: Request, user=Depends(get_current_user)):
