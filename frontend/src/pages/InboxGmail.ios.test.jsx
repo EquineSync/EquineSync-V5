@@ -1,7 +1,7 @@
 import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import InboxGmail from "./InboxGmail";
 import NativeGmailReturn from "../components/NativeGmailReturn";
 import { api } from "../lib/api";
@@ -9,13 +9,14 @@ import { api } from "../lib/api";
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn(), put: jest.fn(), delete: jest.fn() } }));
 let mockClient = "ios";
 let mockReturn = null;
+let mockListens = 0;
 const mockOpen = jest.fn(async () => true);
 const SCHEME = "com.googleusercontent.apps.488320470089-v6a14mf2h2gnovra3677e6o305tnbc1b";
 jest.mock("../native/gmailSignIn", () => ({
   IOS_RETURN_SCHEME: "com.googleusercontent.apps.488320470089-v6a14mf2h2gnovra3677e6o305tnbc1b",
   gmailSignInClient: () => mockClient,
   openGoogleSignIn: (...a) => mockOpen(...a),
-  listenForGmailReturn: async (fn) => { mockReturn = fn; return () => { mockReturn = null; }; },
+  listenForGmailReturn: async (fn) => { mockListens += 1; mockReturn = fn; return () => { mockReturn = null; }; },
 }));
 
 const CAPS = { available: true, can_connect: true, recurrence_job_enabled: false, connection: null, limits: {} };
@@ -25,7 +26,7 @@ const serve = (caps) => api.get.mockImplementation(async (url) => {
 });
 function Where() { const l = useLocation(); return <p data-testid="where">{l.pathname}{l.search}</p>; }
 
-beforeEach(() => { jest.clearAllMocks(); mockClient = "ios"; mockReturn = null; });
+beforeEach(() => { jest.clearAllMocks(); mockClient = "ios"; mockReturn = null; mockListens = 0; });
 
 test("in the iOS app, sign-in starts with the iOS client and opens Google in the system browser sheet", async () => {
   serve({ ...CAPS, clients: { web: true, ios: true }, ios_return_scheme: SCHEME });
@@ -83,4 +84,18 @@ test("Google's return to the app goes to the in-app callback with code and state
   await waitFor(() => expect(mockReturn).toBeTruthy());
   act(() => mockReturn({ code: "c1", state: "s1", error: null }));
   await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/settings/inbox/gmail/callback?code=c1&state=s1"));
+});
+
+test("the return listener is registered once, not again on every page change", async () => {
+  let go = null;
+  function Nav() { go = useNavigate(); return null; }
+  render(<MemoryRouter initialEntries={["/dashboard"]}><Nav /><NativeGmailReturn />
+    <Routes><Route path="*" element={<Where />} /></Routes></MemoryRouter>);
+  await waitFor(() => expect(mockReturn).toBeTruthy());
+  act(() => go("/horses"));
+  act(() => go("/settings"));
+  await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/settings"));
+  expect(mockListens).toBe(1);
+  act(() => mockReturn({ code: "c9", state: "s9", error: null }));
+  await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/settings/inbox/gmail/callback?code=c9&state=s9"));
 });

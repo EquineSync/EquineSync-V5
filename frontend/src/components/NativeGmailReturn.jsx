@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { listenForGmailReturn } from "../native/gmailSignIn";
 import { INBOX_CALLBACK } from "../lib/inboxGmail";
@@ -9,6 +9,10 @@ import { INBOX_CALLBACK } from "../lib/inboxGmail";
 // no-op outside the native shell.
 export default function NativeGmailReturn() {
   const navigate = useNavigate();
+  // useNavigate returns a new function on every route change; the native listener is
+  // registered once and always calls the latest one.
+  const navigateRef = useRef(navigate);
+  navigateRef.current = navigate;
   useEffect(() => {
     let stop = () => {};
     let live = true;
@@ -17,10 +21,10 @@ export default function NativeGmailReturn() {
       if (code) params.set("code", code);
       if (state) params.set("state", state);
       if (error) params.set("error", error);
-      navigate(`${INBOX_CALLBACK}?${params.toString()}`, { replace: true });
+      navigateRef.current(`${INBOX_CALLBACK}?${params.toString()}`, { replace: true });
     }).then((fn) => { if (live) stop = fn; else fn(); })
       .catch(() => { /* no return listener in this build (plugin not synced): nothing to hand over */ });
     return () => { live = false; stop(); };
-  }, [navigate]);
+  }, []);
   return null;
 }
