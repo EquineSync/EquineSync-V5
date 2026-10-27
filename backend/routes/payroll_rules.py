@@ -33,7 +33,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def get_rules(user=Depends(get_current_user)):
         _require_on()
         require_permission(user, "staff:read")
-        return pr.view(await pr.rules_for(db, resolve_barn_id(user)))
+        barn_id = resolve_barn_id(user)
+        return pr.view(await pr.rules_for(db, barn_id), await pr.barn_today(db, barn_id))
 
     @router.put(root)
     async def put_rules(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
@@ -41,8 +42,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         rules = await pr.set_rules(db, user, resolve_barn_id(user), body)
         await audit.record(action="payroll_rules.changed", user=user, request=request, resource_type="payroll_rules",
                            resource_id=resolve_barn_id(user), outcome="success", status_code=200,
-                           metadata={k: rules[k] for k in ("breaks", "rounding_minutes", "overtime_weekly_hours",
-                                                           "workweek_starts", "version")}, _db=db)
+                           metadata={"version": rules["version"], "scheduled": rules["scheduled"][-1:] or None,
+                                     **{k: rules[k] for k in pr.RULE_FIELDS}}, _db=db)
         return rules
 
     @router.post(f"{root}/summary")

@@ -7,7 +7,8 @@ import { api } from "../lib/api";
 import PayrollRulesCard from "./PayrollRulesCard";
 
 beforeEach(() => jest.resetAllMocks());
-const RULES = { breaks: "unpaid", rounding_minutes: 0, overtime_weekly_hours: null, workweek_starts: "monday", version: 2 };
+const RULES = { breaks: "unpaid", rounding_minutes: 0, overtime_weekly_hours: null, workweek_starts: "monday", version: 2,
+  effective_from: "0001-01-01", scheduled: [] };
 const caps = (extra) => (url) => Promise.resolve({ data: url.endsWith("/capabilities") ? { enabled: true, can_set: true, unavailable: {}, ...extra } : RULES });
 
 test("renders nothing with the switch off", async () => {
@@ -24,15 +25,17 @@ test("management saves rounding, paid breaks and a weekly overtime threshold", a
   fireEvent.change(await screen.findByLabelText("Breaks"), { target: { value: "paid" } });
   fireEvent.change(screen.getByLabelText("Rounding"), { target: { value: "15" } });
   fireEvent.change(screen.getByLabelText("Overtime after (hours a week)"), { target: { value: "40" } });
+  fireEvent.change(screen.getByLabelText("From (start of a workweek)"), { target: { value: "2026-11-02" } });
   fireEvent.click(screen.getByText("Save pay rules"));
   await waitFor(() => expect(api.put).toHaveBeenCalledWith("/payroll-rules", { version: 2, breaks: "paid", rounding_minutes: 15,
-    overtime_weekly_hours: 40, workweek_starts: "monday" }));
+    overtime_weekly_hours: 40, workweek_starts: "monday", effective_from: "2026-11-02" }));
 });
 
 test("shows regular and overtime hours per person per week", async () => {
   api.get.mockImplementation(caps({ can_set: false }));
   api.post.mockResolvedValue({ data: { weeks_cover: { start_date: "2026-10-05", end_date: "2026-10-11" }, timezone: "UTC",
-    weeks: [{ staff_user_id: "g1", staff_name: "Gail", week_start: "2026-10-05", regular_hours: 40, overtime_hours: 1.25,
+    estimate_label: "Estimate for your payroll provider",
+    weeks: [{ staff_user_id: "g1", staff_name: "Gail", week_start: "2026-10-05", regular_hours: 40, overtime_hours: 1.25, recorded_minutes: 2475,
       entries_open: 1, entries_needing_review: 0 }], entries_unattributed: 0, basis_note: "Computed under this barn's pay settings." } });
   render(<PayrollRulesCard />);
   expect(await screen.findByLabelText("Breaks")).toBeDisabled();
@@ -41,4 +44,6 @@ test("shows regular and overtime hours per person per week", async () => {
   expect(await screen.findByTestId("payroll-week-g1-2026-10-05")).toHaveTextContent("40.00");
   expect(screen.getByTestId("payroll-week-g1-2026-10-05")).toHaveTextContent("1.25");
   expect(screen.getByTestId("payroll-week-g1-2026-10-05")).toHaveTextContent("1 open, 0 need review");
+  expect(screen.getByTestId("payroll-week-g1-2026-10-05")).toHaveTextContent("2475");
+  expect(screen.getByTestId("payroll-estimate-label")).toHaveTextContent("Estimate for your payroll provider");
 });

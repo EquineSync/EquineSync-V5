@@ -1,31 +1,31 @@
-"""Per-barn pay rules and the regular and overtime hours they give (FF-22-R003).
+"""Per-barn pay rules and the regular and overtime estimate they give (FF-22-R003).
 
 Behind ``FACILITY_FEATURES=payroll_rules``.
 
-Founder decision, 27 Oct (FOUNDER_ROW_DECISIONS_2026-10-27 row 5): "Each barn
-sets paid or unpaid breaks, rounding (none, or to 5 or 15 minutes) and an
-overtime threshold (for example 40 hours a week). EquineSync computes regular
-and overtime hours."
+Founder decisions, 27 Oct (FOUNDER_ROW_DECISIONS_2026-10-27):
+* Part C, final: "Keep #634's per-barn breaks, rounding and overtime threshold,
+  but label the regular/overtime split 'estimate for your payroll provider'.
+  Exports always carry the raw exact minutes as well, so the provider can
+  recompute."
+* B15: "Split a shift at the boundary, so each part counts toward the week it
+  was worked in. A past week is always computed under the rules that were in
+  force that week; a rule change applies from its effective date forward."
 
-* Barn management sets the rules; each change keeps the previous rules in
-  history. The workweek start day is part of the rules, because a weekly
-  threshold needs a week; weeks follow the barn's time zone.
+* Barn management sets the rules with an effective date: the start of a
+  workweek (under the new rules), today or later. The rules form a timeline;
+  every day is computed under the rules in force that day, so changing the
+  rules never changes a week already worked. A week cut short by a change of
+  workweek start day ends at the new rules' effective date.
 * Rounding moves each clock-in and clock-out to the nearest 5 or 15 minutes
-  (half rounds up). An unpaid break is subtracted; a paid one is not.
-* Overtime is the hours past the weekly threshold, per person per workweek.
-  A shift belongs to the week of its clock-in (a shift running past the week's
-  end is not split). A requested period widens to whole workweeks so no
-  week's overtime is undercounted. Hours are elapsed time, so a shift across
-  a daylight-saving change counts what was worked.
-* Every summary applies the barn's current rules; the rules version is in
-  the response.
-* Open entries and entries that cannot be read are counted and left out,
-  never added as zero. Nothing here runs payroll, pays anyone or changes a
-  time entry: payroll stays with an approved provider (BPF), and AI never
-  runs payroll (BPF-FD-025).
-
-Not decided (the founder did not choose that option): pay periods and the
-export columns. The payroll export is unchanged.
+  (half rounds up), on UTC instants, which equals rounding the barn's clock
+  for every time zone in use. An unpaid break is subtracted, a paid one is
+  not; a shift split at a week boundary shares its break by time.
+* Overtime is the hours past the weekly threshold in force for that week, per
+  person. The split is an estimate for the payroll provider, alongside the
+  recorded (unrounded) minutes it can recompute from.
+* Open entries and entries that cannot be read are counted, never added as
+  zero. Nothing here runs payroll, pays anyone or changes a time entry
+  (BPF; BPF-FD-025: AI never runs payroll).
 """
 from __future__ import annotations
 
@@ -42,11 +42,13 @@ ROUNDING = (0, 5, 15)
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 MAX_PERIOD_DAYS = 93
 MAX_HISTORY = 100
+BEGINNING = "0001-01-01"
+ESTIMATE_LABEL = "Estimate for your payroll provider"
+RULE_FIELDS = ("breaks", "rounding_minutes", "overtime_weekly_hours", "workweek_starts")
 UNAVAILABLE = {
     "pay_periods": "Pay periods are not set here yet; choose the dates to total.",
-    "export_columns": "The payroll export is unchanged: regular and overtime hours are shown here, not added to it yet.",
     "daily_overtime": "Daily overtime thresholds are not available; overtime is weekly.",
-    "approval": "Hours are computed under this barn's settings, not approved or paid here.",
+    "approval": "Hours are an estimate under this barn's settings, not approved or paid here.",
 }
 
 
@@ -63,61 +65,123 @@ def _role(user: Dict[str, Any]) -> str:
     return str((user or {}).get("role") or "").strip().lower()
 
 
-def default_rules(barn_id: str) -> Dict[str, Any]:
-    return {"barn_id": barn_id, "breaks": "unpaid", "rounding_minutes": 0, "overtime_weekly_hours": None,
-            "workweek_starts": "monday", "version": 0, "history": []}
+DEFAULT_RULES = {"breaks": "unpaid", "rounding_minutes": 0, "overtime_weekly_hours": None, "workweek_starts": "monday"}
+
+
+def default_doc(barn_id: str) -> Dict[str, Any]:
+    return {"barn_id": barn_id, "timeline": [{"effective_from": BEGINNING, **DEFAULT_RULES}], "version": 0, "history": []}
+
+
+def timeline(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
+    rows = doc.get("timeline")
+    if not rows:  # a document from before rules had effective dates: in force from the beginning
+        rows = [{"effective_from": BEGINNING, **{k: doc.get(k, DEFAULT_RULES[k]) for k in RULE_FIELDS}}]
+    return sorted(rows, key=lambda r: r["effective_from"])
+
+
+def in_force(rows: List[Dict[str, Any]], day: date) -> Dict[str, Any]:
+    key = day.isoformat()
+    current = rows[0]
+    for row in rows:
+        if row["effective_from"] <= key:
+            current = row
+    return current
 
 
 async def rules_for(db, barn_id: str) -> Dict[str, Any]:
-    return await db[COLLECTION].find_one({"barn_id": barn_id}, {"_id": 0}) or default_rules(barn_id)
+    return await db[COLLECTION].find_one({"barn_id": barn_id}, {"_id": 0}) or default_doc(barn_id)
 
 
-def view(rules: Dict[str, Any]) -> Dict[str, Any]:
-    return {k: rules.get(k) for k in ("breaks", "rounding_minutes", "overtime_weekly_hours", "workweek_starts",
-                                      "version", "updated_at", "updated_by")}
+async def barn_today(db, barn_id: str) -> date:
+    from core.barn_clock import barn_zone
+    return datetime.now(timezone.utc).astimezone(await barn_zone(db, barn_id)).date()
+
+
+def view(doc: Dict[str, Any], today: date) -> Dict[str, Any]:
+    rows = timeline(doc)
+    current = in_force(rows, today)
+    return {**{k: current.get(k) for k in RULE_FIELDS}, "effective_from": current["effective_from"],
+            "scheduled": [r for r in rows if r["effective_from"] > today.isoformat()],
+            "version": doc.get("version", 0), "updated_at": doc.get("updated_at"), "updated_by": doc.get("updated_by")}
+
+
+def week_start(day: date, starts: str) -> date:
+    return day - timedelta(days=(day.weekday() - WEEKDAYS.index(starts)) % 7)
+
+
+def week_bounds(rows: List[Dict[str, Any]], day: date) -> Tuple[date, date, Dict[str, Any]]:
+    """The workweek containing ``day`` under the rules in force then: [start, end) and those rules.
+    A week never reaches back before its rules took effect, nor past the next change."""
+    rules = in_force(rows, day)
+    start = week_start(day, rules["workweek_starts"])
+    if rules["effective_from"] != BEGINNING:
+        start = max(start, date.fromisoformat(rules["effective_from"]))
+    end = start + timedelta(days=7)
+    later = [date.fromisoformat(r["effective_from"]) for r in rows if r["effective_from"] > day.isoformat()]
+    if later:
+        end = min(end, min(later))
+    return start, end, rules
 
 
 async def set_rules(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
     if _role(user) not in MANAGERS:
         raise HTTPException(403, "Only barn management sets pay rules.")
-    current = await rules_for(db, barn_id)
+    doc = await rules_for(db, barn_id)
     version = body.get("version")
-    if type(version) is not int or version != current.get("version", 0):
+    today = await barn_today(db, barn_id)
+    if type(version) is not int or version != doc.get("version", 0):
         raise HTTPException(409, {"code": "rules_changed", "message": "These pay rules changed. Review them first.",
-                                  "current": view(current)})
-    breaks = body.get("breaks", current["breaks"])
-    if breaks not in BREAKS:
+                                  "current": view(doc, today)})
+    rows = timeline(doc)
+    base = in_force(rows, today)
+    rules = {k: body.get(k, base[k]) for k in RULE_FIELDS}
+    if rules["breaks"] not in BREAKS:
         raise HTTPException(422, "breaks must be paid or unpaid.")
-    rounding = body.get("rounding_minutes", current["rounding_minutes"])
-    if type(rounding) is not int or rounding not in ROUNDING:
+    if type(rules["rounding_minutes"]) is not int or rules["rounding_minutes"] not in ROUNDING:
         raise HTTPException(422, "rounding_minutes must be 0 (none), 5 or 15.")
-    threshold = body.get("overtime_weekly_hours", current["overtime_weekly_hours"])
+    threshold = rules["overtime_weekly_hours"]
     if threshold is not None and (isinstance(threshold, bool) or not isinstance(threshold, (int, float))
                                   or not 1 <= threshold <= 168):
         raise HTTPException(422, "overtime_weekly_hours is a number of hours from 1 to 168, or null for none.")
-    starts = body.get("workweek_starts", current["workweek_starts"])
-    if starts not in WEEKDAYS:
+    if rules["workweek_starts"] not in WEEKDAYS:
         raise HTTPException(422, "workweek_starts is a day of the week.")
+    raw = body.get("effective_from")
+    if raw is None:  # the next start of a workweek under the new rules (today if today is one)
+        effective = today + timedelta(days=(WEEKDAYS.index(rules["workweek_starts"]) - today.weekday()) % 7)
+    else:
+        try:
+            effective = date.fromisoformat(raw) if isinstance(raw, str) and len(raw) == 10 else None
+        except ValueError:
+            effective = None
+        if effective is None:
+            raise HTTPException(422, "effective_from is a date, YYYY-MM-DD.")
+    if effective < today:
+        raise HTTPException(422, "A rule change applies from today or later; a past week keeps the rules it had.")
+    if WEEKDAYS[effective.weekday()] != rules["workweek_starts"]:
+        raise HTTPException(422, "Rules take effect at the start of a workweek: choose a "
+                                 f"{rules['workweek_starts'].title()}.")
+    key = effective.isoformat()
+    # Replace a change already scheduled for that date; keep everything in force before it.
+    rows = [r for r in rows if r["effective_from"] != key] + [{"effective_from": key, **rules}]
     now = _now()
-    entry = {"at": now, "by": user.get("id"), "breaks": breaks, "rounding_minutes": rounding,
-             "overtime_weekly_hours": threshold, "workweek_starts": starts}
-    doc = {"barn_id": barn_id, "breaks": breaks, "rounding_minutes": rounding, "overtime_weekly_hours": threshold,
-           "workweek_starts": starts, "version": current.get("version", 0) + 1, "updated_at": now,
-           "updated_by": user.get("id"), "history": [*(current.get("history") or []), entry][-MAX_HISTORY:]}
+    entry = {"at": now, "by": user.get("id"), "effective_from": key, **rules}
+    new = {"barn_id": barn_id, "timeline": sorted(rows, key=lambda r: r["effective_from"]),
+           "version": doc.get("version", 0) + 1, "updated_at": now, "updated_by": user.get("id"),
+           "history": [*(doc.get("history") or []), entry][-MAX_HISTORY:]}
     from pymongo.errors import DuplicateKeyError
     await db[COLLECTION].create_index("barn_id", unique=True, name="payroll_rules_barn")
     try:
-        if current.get("version"):
-            result = await db[COLLECTION].update_one({"barn_id": barn_id, "version": current["version"]}, {"$set": doc})
+        if doc.get("version"):
+            result = await db[COLLECTION].update_one({"barn_id": barn_id, "version": doc["version"]}, {"$set": new})
             saved = result.matched_count == 1
         else:
-            await db[COLLECTION].insert_one(dict(doc))
+            await db[COLLECTION].insert_one(dict(new))
             saved = True
     except DuplicateKeyError:
         saved = False
     if not saved:
         raise HTTPException(409, {"code": "rules_changed", "message": "These pay rules changed. Review them first."})
-    return view(doc)
+    return view(new, today)
 
 
 # ---------------- computing hours ----------------
@@ -133,10 +197,9 @@ def _instant(value: Any) -> Optional[datetime]:
 
 
 def round_instant(at: datetime, minutes: int) -> datetime:
-    """Nearest multiple of ``minutes`` (half rounds up), on UTC instants. Every
-    time zone offset in use is a whole number of 15 minutes, so this is the same
-    as rounding the barn's own clock, and it never trips over a daylight-saving
-    change (local wall-clock arithmetic does)."""
+    """Nearest multiple of ``minutes`` (half rounds up), on UTC instants. Every time zone offset in
+    use is a whole number of 15 minutes, so this is the same as rounding the barn's clock, and it
+    never trips over a daylight-saving change (local wall-clock arithmetic does)."""
     at = at.astimezone(timezone.utc)
     if not minutes:
         return at
@@ -145,33 +208,64 @@ def round_instant(at: datetime, minutes: int) -> datetime:
     return floor + timedelta(minutes=minutes) if offset >= minutes * 30 else floor
 
 
-def entry_minutes(data: Dict[str, Any], rules: Dict[str, Any]) -> Tuple[str, Optional[float]]:
-    """("complete", minutes) under the rules, or ("open" | "invalid", None)."""
-    start = _instant(data.get("clock_in"))
-    if not data.get("clock_out"):
-        return ("open" if start else "invalid", None)
-    end = _instant(data.get("clock_out"))
-    if not start or not end or end <= start:
-        return "invalid", None
+def _break(data: Dict[str, Any]) -> Optional[float]:
     raw = data.get("break_minutes")
     try:
-        break_minutes = float(raw) if raw not in (None, "") else 0.0
+        value = float(raw) if raw not in (None, "") else 0.0
     except (TypeError, ValueError):
-        return "invalid", None
-    if break_minutes < 0:
-        return "invalid", None
+        return None
+    return value if value >= 0 else None
+
+
+def recorded_minutes(data: Dict[str, Any]) -> Optional[float]:
+    """The raw exact minutes: clock-out minus clock-in minus the recorded break, no rule applied.
+    None when the entry is open or cannot be read."""
+    start, end, brk = _instant(data.get("clock_in")), _instant(data.get("clock_out")), _break(data)
+    if not data.get("clock_out") or not start or not end or end <= start or brk is None:
+        return None
+    worked = (end - start).total_seconds() / 60 - brk
+    return round(worked, 2) if worked >= 0 else None
+
+
+def entry_minutes(data: Dict[str, Any], rules: Dict[str, Any]) -> Tuple[str, Optional[float]]:
+    """("complete", minutes) under one set of rules, or ("open" | "invalid", None)."""
+    parts = entry_segments(data, [{"effective_from": BEGINNING, **{**DEFAULT_RULES, **rules}}], timezone.utc)
+    if isinstance(parts, str):
+        return parts, None
+    return "complete", round(sum(minutes for _, minutes, _ in parts), 6)
+
+
+def entry_segments(data: Dict[str, Any], rows: List[Dict[str, Any]], zone) -> Any:
+    """The entry split at workweek boundaries: [(week_start, minutes, rules)], or "open" / "invalid".
+    The rules for rounding and breaks are those in force on the clock-in day; each part counts
+    toward the week it was worked in, and an unpaid break is shared between parts by time."""
+    start = _instant(data.get("clock_in"))
+    if not data.get("clock_out"):
+        return "open" if start else "invalid"
+    end = _instant(data.get("clock_out"))
+    brk = _break(data)
+    if not start or not end or end <= start or brk is None:
+        return "invalid"
+    rules = in_force(rows, start.astimezone(zone).date())
     rounding = rules.get("rounding_minutes") or 0
-    # Elapsed time between UTC instants: a shift across a daylight-saving change counts the hours worked.
-    worked = (round_instant(end, rounding) - round_instant(start, rounding)).total_seconds() / 60
-    if rules.get("breaks", "unpaid") == "unpaid":
-        worked -= break_minutes
-    if worked < 0:
-        return "invalid", None
-    return "complete", worked
-
-
-def week_start(day: date, starts: str) -> date:
-    return day - timedelta(days=(day.weekday() - WEEKDAYS.index(starts)) % 7)
+    begin, finish = round_instant(start, rounding), round_instant(end, rounding)
+    elapsed = (finish - begin).total_seconds() / 60
+    unpaid = brk if rules.get("breaks", "unpaid") == "unpaid" else 0.0
+    if elapsed - unpaid < 0:
+        return "invalid"
+    if elapsed == 0:
+        week, _, week_rules = week_bounds(rows, begin.astimezone(zone).date())
+        return [(week, 0.0, week_rules)]
+    parts = []
+    cursor = begin
+    while cursor < finish:
+        week, week_end, week_rules = week_bounds(rows, cursor.astimezone(zone).date())
+        boundary = datetime.combine(week_end, time.min, tzinfo=zone).astimezone(timezone.utc)
+        upto = min(finish, boundary)
+        minutes = (upto - cursor).total_seconds() / 60
+        parts.append((week, minutes - unpaid * minutes / elapsed, week_rules))
+        cursor = upto
+    return parts
 
 
 def _date(value: Any, field: str) -> date:
@@ -192,57 +286,74 @@ async def summary(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any]) 
     staff_filter = body.get("staff_user_id")
     if staff_filter is not None and (not isinstance(staff_filter, str) or len(staff_filter) > 100):
         raise HTTPException(422, "staff_user_id must be an id.")
-    rules = await rules_for(db, barn_id)
+    doc = await rules_for(db, barn_id)
+    rows = timeline(doc)
     zone = await barn_zone(db, barn_id)
-    first = week_start(start_day, rules["workweek_starts"])
-    last = week_start(end_day, rules["workweek_starts"]) + timedelta(days=6)
-    lo = datetime.combine(first, time.min, tzinfo=zone)
-    hi = datetime.combine(last + timedelta(days=1), time.min, tzinfo=zone)
+    first, _, _ = week_bounds(rows, start_day)
+    last_start, last_end, _ = week_bounds(rows, end_day)
     query: Dict[str, Any] = {"barn_id": barn_id, "archived_at": {"$exists": False}}
     if staff_filter:
         query["$or"] = [{"data.staff_user_id": staff_filter}, {"staff_user_id": staff_filter}]
-    rows = await db.time_clock_entries.find(query, {"_id": 0}).to_list(None)
-    threshold = rules.get("overtime_weekly_hours")
+    entries = await db.time_clock_entries.find(query, {"_id": 0}).to_list(None)
     weeks: Dict[Tuple[str, str], Dict[str, Any]] = {}
-    unattributed = 0
-    unreadable = 0
-    for row in rows:
+    unattributed = unreadable = 0
+    lo = datetime.combine(first, time.min, tzinfo=zone)
+    hi = datetime.combine(last_end, time.min, tzinfo=zone)
+
+    def week_row(person: str, name: str, week: date) -> Dict[str, Any]:
+        key = (person, week.isoformat())
+        return weeks.setdefault(key, {"staff_user_id": person, "staff_name": name, "week_start": key[1], "minutes": 0.0,
+                                      "recorded_minutes": 0.0, "entries": 0, "entries_open": 0,
+                                      "entries_needing_review": 0, "rules": None})
+
+    for row in entries:
         data = row.get("data") or {}
         clock_in = _instant(data.get("clock_in"))
         if not clock_in:
-            # Its week cannot be known: counted for review, never silently dropped or added as zero.
-            unreadable += 1
+            unreadable += 1  # its week cannot be known: counted for review, never dropped or added as zero
             continue
-        if not lo <= clock_in < hi:
+        clock_out = _instant(data.get("clock_out"))
+        if clock_in >= hi or (clock_out or clock_in) < lo:
             continue
         person = data.get("staff_user_id") or row.get("staff_user_id")
         if not person:
             unattributed += 1
             continue
-        local_day = clock_in.astimezone(zone).date()
-        key = (person, week_start(local_day, rules["workweek_starts"]).isoformat())
-        week = weeks.setdefault(key, {"staff_user_id": person, "staff_name": data.get("staff_name") or "",
-                                      "week_start": key[1], "minutes": 0.0, "entries": 0,
-                                      "entries_open": 0, "entries_needing_review": 0})
-        state, minutes = entry_minutes(data, rules)
-        if state == "complete":
-            week["minutes"] += minutes
-            week["entries"] += 1
-        elif state == "open":
-            week["entries_open"] += 1
-        else:
-            week["entries_needing_review"] += 1
+        name = data.get("staff_name") or ""
+        parts = entry_segments(data, rows, zone)
+        if isinstance(parts, str):
+            week, _, _ = week_bounds(rows, clock_in.astimezone(zone).date())
+            if first <= week <= last_start:
+                target = week_row(person, name, week)
+                target["entries_open" if parts == "open" else "entries_needing_review"] += 1
+            continue
+        recorded = recorded_minutes(data) or 0.0
+        total = sum(minutes for _, minutes, _ in parts) or 1.0
+        for week, minutes, week_rules in parts:
+            if not first <= week <= last_start:
+                continue  # a part worked in a week outside the requested ones
+            target = week_row(person, name, week)
+            target["minutes"] += minutes
+            target["recorded_minutes"] += recorded * minutes / total if total else 0.0
+            target["entries"] += 1
+            target["rules"] = {k: week_rules.get(k) for k in ("effective_from", *RULE_FIELDS)}
     out: List[Dict[str, Any]] = []
     for week in sorted(weeks.values(), key=lambda w: (w["week_start"], w["staff_name"].lower(), w["staff_user_id"])):
+        rules = week["rules"] or {k: v for k, v in week_bounds(rows, date.fromisoformat(week["week_start"]))[2].items()}
+        threshold = rules.get("overtime_weekly_hours")
         total = week.pop("minutes") / 60
         overtime = max(0.0, total - threshold) if threshold is not None else 0.0
-        out.append({**week, "total_hours": round(total, 2), "regular_hours": round(total - overtime, 2),
+        out.append({**week, "rules": {k: rules.get(k) for k in ("effective_from", *RULE_FIELDS)},
+                    "recorded_minutes": round(week["recorded_minutes"], 2),
+                    "total_hours": round(total, 2), "regular_hours": round(total - overtime, 2),
                     "overtime_hours": round(overtime, 2)})
-    return {"rules": view(rules), "timezone": zone.key, "period": {"start_date": start_day.isoformat(),
-                                                                   "end_date": end_day.isoformat()},
-            "weeks_cover": {"start_date": first.isoformat(), "end_date": last.isoformat()},
+    return {"rules": view(doc, await barn_today(db, barn_id)), "timezone": zone.key,
+            "period": {"start_date": start_day.isoformat(), "end_date": end_day.isoformat()},
+            "weeks_cover": {"start_date": first.isoformat(), "end_date": (last_end - timedelta(days=1)).isoformat()},
             "weeks": out, "entries_unattributed": unattributed, "entries_unreadable_clock_in": unreadable,
-            "basis": "computed_under_barn_rules",
-            "basis_note": "Computed under this barn's pay settings from recorded clock-in, clock-out and break. "
-                          "Not approved or paid here; payroll runs through the barn's payroll provider.",
+            "estimate_label": ESTIMATE_LABEL,
+            "basis": "estimate_for_payroll_provider",
+            "basis_note": "Regular and overtime hours are an estimate for your payroll provider, computed under the "
+                          "rules in force each week. Recorded minutes are the exact clock-in to clock-out time less "
+                          "the recorded break, with no rounding, so the provider can recompute.",
             "unavailable": dict(UNAVAILABLE)}
