@@ -3,58 +3,72 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import {
-  INBOX_HOME, IMPORT_TYPES, PAUSE_REASONS, draftKey, errorText, formatSize, importRequestId,
-  inboxCapabilities, parseSenders,
+  FAILED_DRAFT, INBOX_HOME, IMPORT_TYPES, PAUSE_REASONS, draftKey, errorText, formatSize, importRequestId,
+  inboxCapabilities, parseSenders, typeLabel,
 } from "../lib/inboxGmail";
 
 const button = "btn-secondary";
 
-function PartRow({ messageId, part, onImported }) {
+function PartRow({ messageId, subject, part, onImported }) {
   const [type, setType] = useState(IMPORT_TYPES[0][0]);
-  const [state, setState] = useState(part.imported_source_id ? { sourceId: part.imported_source_id } : null);
+  // An already-imported part keeps its source; its type is fetched again before a draft is made.
+  const [state, setState] = useState(part.imported_source_id ? { sourceId: part.imported_source_id, already: true } : null);
+  const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const label = part.kind === "body" ? "Email text" : part.filename || "Attachment";
-  const doImport = async () => {
-    setBusy(true); setError("");
-    try {
-      const { data } = await api.post("/inbox/gmail/import", {
-        request_id: importRequestId(messageId, part.part_id), message_id: messageId, part_id: part.part_id, source_type: type,
-      });
-      setState({ sourceId: data.source.id, sourceType: data.source.source_type, already: data.already_imported });
-      onImported?.(messageId);
-    } catch (e) {
-      setError(errorText(e, "The import could not be confirmed. Nothing was saved as an official record; try again."));
-    } finally { setBusy(false); }
+  const inFlight = useRef(false);
+  const label = part.kind === "body" ? "email text" : part.filename || "attachment";
+  const named = `${label} (${subject || "no subject"})`;
+
+  const runOnce = async (work) => {
+    if (inFlight.current) return;
+    inFlight.current = true; setBusy(true); setError("");
+    try { await work(); } finally { inFlight.current = false; setBusy(false); }
   };
-  const createDraft = async () => {
-    setBusy(true); setError("");
+  const importPart = async (sourceType) => {
+    const { data } = await api.post("/inbox/gmail/import", {
+      request_id: importRequestId(messageId, part.part_id), message_id: messageId, part_id: part.part_id, source_type: sourceType,
+    });
+    return { sourceId: data.source.id, sourceType: data.source.source_type, already: data.already_imported };
+  };
+  const doImport = () => runOnce(async () => {
+    try { setState(await importPart(type)); onImported?.(messageId); }
+    catch (e) { setError(errorText(e, "The import could not be confirmed. Nothing was saved as an official record; try again.")); }
+  });
+  const createDraft = () => runOnce(async () => {
     try {
-      await api.post("/ai/draft-jobs", { idempotency_key: draftKey(state.sourceId), source_type: state.sourceType || type, source_id: state.sourceId });
-      setState((s) => ({ ...s, drafted: true }));
+      const source = state.sourceType ? state : { ...state, ...(await importPart(type)) };
+      setState(source);
+      const { data } = await api.post("/ai/draft-jobs", { idempotency_key: draftKey(source.sourceId, attempt), source_type: source.sourceType, source_id: source.sourceId });
+      if (FAILED_DRAFT.has(data?.job?.status)) {
+        setAttempt((n) => n + 1);
+        setError("That draft attempt did not finish. The imported file is kept; Create AI draft again to start a new attempt.");
+        return;
+      }
+      setState({ ...source, drafted: true, replayed: Boolean(data?.create_replayed) });
     } catch (e) {
       setError(errorText(e, "The draft could not be started. The imported file is kept; try again from here."));
-    } finally { setBusy(false); }
-  };
+    }
+  });
+
   return (
     <li className="border rounded p-3" data-testid={`inbox-part-${messageId}-${part.part_id || "body"}`}>
-      <p className="font-medium">{label} <span className="text-sm opacity-70">{part.mime_type} · {formatSize(part.size)}</span></p>
+      <p className="font-medium">{part.kind === "body" ? "Email text" : part.filename || "Attachment"} <span className="text-sm opacity-70">{part.mime_type} · {formatSize(part.size)}</span></p>
       {!part.importable ? <p className="text-sm">{part.reason || "This part can't be imported."}</p>
         : !state ? (
           <div className="flex flex-wrap gap-2 items-center mt-2">
             <label className="text-sm">Import as{" "}
-              <select value={type} onChange={(e) => setType(e.target.value)} disabled={busy} aria-label={`Import ${label} as`}>
+              <select value={type} onChange={(e) => setType(e.target.value)} disabled={busy} aria-label={`Import ${named} as`}>
                 {IMPORT_TYPES.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
               </select>
             </label>
-            <button className={button} disabled={busy} onClick={doImport}>Import {label}</button>
+            <button className={button} disabled={busy} onClick={doImport} aria-label={`Import ${named}`}>Import</button>
           </div>
         ) : (
           <div className="mt-2 text-sm space-y-2">
-            <p>{state.already ? "Already imported." : "Imported as a private AI source."} Nothing is an official record until you review it.</p>
-            {!state.drafted && state.sourceType && <button className={button} disabled={busy} onClick={createDraft}>Create AI draft</button>}
-            {state.drafted && <p>Draft started. <Link className="underline" to="/ai-automation">Review it in AI drafts</Link>.</p>}
-            {!state.sourceType && <p><Link className="underline" to="/ai-automation">Open AI drafts</Link></p>}
+            <p>{state.already ? `Already imported${state.sourceType ? ` as ${typeLabel(state.sourceType)}` : ""}.` : "Imported as a private AI source."} Nothing is an official record until you review it.</p>
+            {!state.drafted && <button className={button} disabled={busy} onClick={createDraft} aria-label={`Create AI draft from ${named}`}>Create AI draft</button>}
+            {state.drafted && <p>{state.replayed ? "A draft for this file was already started." : "Draft started."} <Link className="underline" to="/ai-automation">Review it in AI drafts</Link>.</p>}
           </div>
         )}
       {error && <p role="alert" className="text-sm mt-2">{error}</p>}
@@ -62,8 +76,10 @@ function PartRow({ messageId, part, onImported }) {
   );
 }
 
-function MessageList({ messages, emptyText, onImported, onDismiss }) {
+function MessageList({ messages, emptyText, onDismiss }) {
+  const [imported, setImported] = useState(() => new Set());
   if (!messages.length) return <p className="text-sm">{emptyText}</p>;
+  const markImported = (messageId) => setImported((prev) => new Set(prev).add(messageId));
   return (
     <ul className="space-y-3">
       {messages.map((m) => (
@@ -72,10 +88,12 @@ function MessageList({ messages, emptyText, onImported, onDismiss }) {
             <p className="font-medium">{m.subject || "(no subject)"}</p>
             <p className="text-sm opacity-80">{m.sender || "unknown sender"}{m.date ? ` · ${new Date(m.date).toLocaleDateString()}` : ""}</p>
             <ul className="space-y-2 mt-3">
-              {(m.parts || []).map((p) => <PartRow key={p.part_id} messageId={m.message_id} part={p} onImported={onImported} />)}
+              {(m.parts || []).map((p) => <PartRow key={p.part_id} messageId={m.message_id} subject={m.subject} part={p} onImported={markImported} />)}
               {!(m.parts || []).length && <li className="text-sm">No attachment or plain text to import.</li>}
             </ul>
-            {onDismiss && <button className={`${button} mt-3`} onClick={() => onDismiss(m.id)}>Dismiss</button>}
+            {onDismiss && !imported.has(m.message_id) && (
+              <button className={`${button} mt-3`} onClick={() => onDismiss(m.id)} aria-label={`Dismiss ${m.subject || "message"}`}>Dismiss</button>
+            )}
           </Card>
         </li>
       ))}
@@ -83,22 +101,52 @@ function MessageList({ messages, emptyText, onImported, onDismiss }) {
   );
 }
 
+function DailyCheck({ caps, conn, busy, onSave }) {
+  const rec = conn.recurrence || {};
+  const [senders, setSenders] = useState((rec.filters?.senders || []).join(", "));
+  const [subject, setSubject] = useState(rec.filters?.subject_contains || "");
+  const active = conn.status === "active";
+  return (
+    <Card className="mt-4" hover={false}>
+      <h2 className="font-display text-xl">Daily check (optional)</h2>
+      <p className="text-sm mt-1">Once a day, EquineSync looks for new messages with attachments from these senders and lists them below. It never imports on its own.</p>
+      {!caps.recurrence_job_enabled && <p className="text-sm mt-1">The daily check is not running in this environment yet; your choice is saved.</p>}
+      <p className="mt-2">Status: {rec.state === "on" ? "On" : rec.state === "paused" ? `Paused because ${PAUSE_REASONS[rec.paused_reason] || "it could not run"}` : "Off"}
+        {rec.last_run_at ? ` · last checked ${new Date(rec.last_run_at).toLocaleString()}` : ""}</p>
+      {rec.last_truncated && <p className="text-sm">More messages matched than the daily check lists. Use search above to see them all.</p>}
+      <div className="grid gap-2 mt-2">
+        {active && <>
+          <label>Senders to watch<input className="block w-full" value={senders} onChange={(e) => setSenders(e.target.value)} /></label>
+          <label>Subject words (optional)<input className="block w-full" value={subject} onChange={(e) => setSubject(e.target.value)} /></label>
+        </>}
+        <div className="flex gap-2">
+          {active && <button className="btn-primary" disabled={busy || !parseSenders(senders).length}
+            onClick={() => onSave(true, senders, subject)}>{rec.state === "on" ? "Save daily check" : "Turn on daily check"}</button>}
+          {rec.enabled && <button className={button} disabled={busy} onClick={() => onSave(false, senders, subject)}>Turn off daily check</button>}
+        </div>
+      </div>
+    </Card>
+  );
+}
+
 export default function InboxGmail() {
   const location = useLocation();
+  const navigate = useNavigate();
   const [caps, setCaps] = useState(undefined);
   const [notice, setNotice] = useState(location.state?.notice || "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [filters, setFilters] = useState({ senders: "", after: "", before: "", subject: "", attachment: true });
   const [results, setResults] = useState(null);
-  const [recur, setRecur] = useState({ senders: "", subject: "" });
   const [candidates, setCandidates] = useState([]);
+
+  useEffect(() => {  // a one-time notice should not come back on reload
+    if (location.state?.notice) navigate(location.pathname, { replace: true, state: null });
+  }, [location.pathname, location.state, navigate]);
 
   const load = useCallback(async () => {
     const data = await inboxCapabilities();
     setCaps(data);
-    const rec = data?.connection?.recurrence;
-    if (rec?.filters) setRecur({ senders: (rec.filters.senders || []).join(", "), subject: rec.filters.subject_contains || "" });
     if (data?.available && data?.connection?.status === "active") {
       try { const { data: c } = await api.get("/inbox/gmail/candidates"); setCandidates(c?.candidates || []); }
       catch (_) { setCandidates([]); }
@@ -110,11 +158,13 @@ export default function InboxGmail() {
     setBusy(true); setError("");
     try {
       const { data } = await api.post("/inbox/gmail/connect/start");
-      window.location.assign(data.authorization_url);
+      const target = String(data?.authorization_url || "");
+      if (!target.startsWith("https://accounts.google.com/")) throw new Error("unexpected sign-in address");
+      window.location.assign(target);
     } catch (e) { setError(errorText(e, "Gmail sign-in could not be started.")); setBusy(false); }
   };
   const disconnect = async () => {
-    if (!window.confirm("Disconnect Gmail? EquineSync will ask Google to remove its access. Files you already imported stay.")) return;
+    if (!window.confirm("Disconnect Gmail? EquineSync will ask Google to remove its access and delete messages the daily check found. Files you already imported stay.")) return;
     setBusy(true); setError("");
     try {
       const { data } = await api.delete("/inbox/gmail/connection");
@@ -136,10 +186,10 @@ export default function InboxGmail() {
     } catch (e) { setError(errorText(e, "The search could not be completed.")); }
     finally { setBusy(false); }
   };
-  const saveRecurrence = async (enabled) => {
+  const saveRecurrence = async (enabled, senders, subject) => {
     setBusy(true); setError("");
     try {
-      await api.put("/inbox/gmail/recurrence", { enabled, senders: parseSenders(recur.senders), subject_contains: recur.subject || null, has_attachment: true });
+      await api.put("/inbox/gmail/recurrence", { enabled, senders: parseSenders(senders), subject_contains: subject || null, has_attachment: true });
       setNotice(enabled ? "Daily check is on. New matching messages will be listed here for you to import." : "Daily check is off.");
       await load();
     } catch (e) { setError(errorText(e, "The daily check could not be changed.")); }
@@ -152,19 +202,21 @@ export default function InboxGmail() {
 
   const header = <PageHeader eyebrow="Imports" title="Import from Gmail" subtitle="Read-only. EquineSync never sends, changes or deletes your mail, and nothing you import becomes an official record until you review it." />;
   if (caps === undefined) return <div>{header}<p role="status">Loading…</p></div>;
+  const conn = caps?.connection;
+  const messages = <>{notice && <p role="status" className="mt-3">{notice}</p>}{error && <p role="alert" className="mt-3">{error}</p>}</>;
   if (!caps || !caps.available) {
-    return <div>{header}<Card className="mt-4" hover={false}>
+    return <div>{header}{messages}<Card className="mt-4" hover={false}>
       <p>{caps?.reason || "Gmail import is unavailable here."}</p>
       <p className="mt-2">You can still upload a file or paste email text on the <Link className="underline" to="/ai-automation">AI drafts</Link> page.</p>
+      {/* A connection made earlier can always be removed, even while the feature is unavailable. */}
+      {conn && <p className="mt-2">Gmail ({conn.account_email}) is still connected.{" "}
+        <button className={button} disabled={busy} onClick={disconnect}>Disconnect Gmail</button></p>}
     </Card></div>;
   }
-  const conn = caps.connection;
-  const rec = conn?.recurrence;
   return (
     <div>
       {header}
-      {notice && <p role="status" className="mt-3">{notice}</p>}
-      {error && <p role="alert" className="mt-3">{error}</p>}
+      {messages}
       <Card className="mt-4" hover={false}>
         <h2 className="font-display text-xl">Connection</h2>
         {!conn ? (
@@ -182,42 +234,30 @@ export default function InboxGmail() {
         )}
       </Card>
       {conn?.status === "active" && (
-        <>
-          <Card className="mt-4" hover={false}>
-            <h2 className="font-display text-xl">Search your inbox</h2>
-            <form className="grid gap-2 mt-2" onSubmit={search}>
-              <label>Senders (addresses or @domain, comma separated)<input className="block w-full" value={filters.senders} onChange={(e) => setFilters({ ...filters, senders: e.target.value })} /></label>
-              <label>From date<input type="date" className="block" value={filters.after} onChange={(e) => setFilters({ ...filters, after: e.target.value })} /></label>
-              <label>Before date<input type="date" className="block" value={filters.before} onChange={(e) => setFilters({ ...filters, before: e.target.value })} /></label>
-              <label>Subject words<input className="block w-full" value={filters.subject} onChange={(e) => setFilters({ ...filters, subject: e.target.value })} /></label>
-              <label className="flex gap-2"><input type="checkbox" checked={filters.attachment} onChange={(e) => setFilters({ ...filters, attachment: e.target.checked })} />Only messages with attachments</label>
-              <button className="btn-primary" type="submit" disabled={busy}>Search Gmail</button>
-            </form>
-            {results && <div className="mt-4"><p className="text-sm mb-2">Showing up to {caps.limits?.max_results || 25} messages.</p>
-              <MessageList messages={results} emptyText="No messages matched." /></div>}
-          </Card>
-          <Card className="mt-4" hover={false}>
-            <h2 className="font-display text-xl">Daily check (optional)</h2>
-            <p className="text-sm mt-1">Once a day, EquineSync looks for new messages from these senders and lists them below. It never imports on its own.</p>
-            {!caps.recurrence_job_enabled && <p className="text-sm mt-1">The daily check is not running in this environment yet; your choice is saved.</p>}
-            <p className="mt-2">Status: {rec?.state === "on" ? "On" : rec?.state === "paused" ? `Paused because ${PAUSE_REASONS[rec.paused_reason] || "it could not run"}` : "Off"}
-              {rec?.last_run_at ? ` · last checked ${new Date(rec.last_run_at).toLocaleString()}` : ""}</p>
-            {rec?.last_truncated && <p className="text-sm">More messages matched than the daily check lists. Use search above to see them all.</p>}
-            <div className="grid gap-2 mt-2">
-              <label>Senders to watch<input className="block w-full" value={recur.senders} onChange={(e) => setRecur({ ...recur, senders: e.target.value })} /></label>
-              <label>Subject words (optional)<input className="block w-full" value={recur.subject} onChange={(e) => setRecur({ ...recur, subject: e.target.value })} /></label>
-              <div className="flex gap-2">
-                <button className="btn-primary" disabled={busy || !parseSenders(recur.senders).length} onClick={() => saveRecurrence(true)}>{rec?.state === "on" ? "Save daily check" : "Turn on daily check"}</button>
-                {rec?.enabled && <button className={button} disabled={busy} onClick={() => saveRecurrence(false)}>Turn off daily check</button>}
-              </div>
-            </div>
-          </Card>
-          <Card className="mt-4" hover={false}>
-            <h2 className="font-display text-xl">Found by the daily check</h2>
-            {/* An imported message stays until the next load, so its "Create AI draft" step stays reachable. */}
-            <MessageList messages={candidates} emptyText="Nothing waiting." onDismiss={dismiss} />
-          </Card>
-        </>
+        <Card className="mt-4" hover={false}>
+          <h2 className="font-display text-xl">Search your inbox</h2>
+          <form className="grid gap-2 mt-2" onSubmit={search}>
+            <label>Senders (addresses or @domain, comma separated)<input className="block w-full" value={filters.senders} onChange={(e) => setFilters({ ...filters, senders: e.target.value })} /></label>
+            <label>From date<input type="date" className="block" value={filters.after} onChange={(e) => setFilters({ ...filters, after: e.target.value })} /></label>
+            <label>Before date<input type="date" className="block" value={filters.before} onChange={(e) => setFilters({ ...filters, before: e.target.value })} /></label>
+            <label>Subject words<input className="block w-full" value={filters.subject} onChange={(e) => setFilters({ ...filters, subject: e.target.value })} /></label>
+            <label className="flex gap-2"><input type="checkbox" checked={filters.attachment} onChange={(e) => setFilters({ ...filters, attachment: e.target.checked })} />Only messages with attachments</label>
+            <button className="btn-primary" type="submit" disabled={busy}>Search Gmail</button>
+          </form>
+          {results && <div className="mt-4"><p className="text-sm mb-2">Showing up to {caps.limits?.max_results || 25} messages.</p>
+            <MessageList messages={results} emptyText="No messages matched." /></div>}
+        </Card>
+      )}
+      {/* Shown for an inactive connection too, so a daily check that is on can always be turned off. */}
+      {conn && (conn.status === "active" || conn.recurrence?.enabled) && (
+        <DailyCheck key={`${conn.id}-${conn.recurrence?.state}`} caps={caps} conn={conn} busy={busy} onSave={saveRecurrence} />
+      )}
+      {conn?.status === "active" && (
+        <Card className="mt-4" hover={false}>
+          <h2 className="font-display text-xl">Found by the daily check</h2>
+          {/* An imported message stays until the next load, so its "Create AI draft" step stays reachable. */}
+          <MessageList messages={candidates} emptyText="Nothing waiting." onDismiss={dismiss} />
+        </Card>
       )}
     </div>
   );
@@ -233,8 +273,8 @@ export function InboxGmailCallback() {
     started.current = true;
     const params = new URLSearchParams(location.search);
     const code = params.get("code"), state = params.get("state"), denied = params.get("error");
-    // The code is single-use and must not stay in the address bar or history.
-    window.history.replaceState(null, "", location.pathname);
+    // The code is single-use and must not stay in the address bar, history or the router's location.
+    navigate(location.pathname, { replace: true });
     if (denied || !code || !state) {
       setMessage(denied === "access_denied" ? "You didn't allow access, so nothing was connected." : "Gmail sign-in didn't finish, so nothing was connected.");
       return;

@@ -23,6 +23,17 @@ const scrub = (value) => {
   );
 };
 
+// FF-05-R009: the Gmail sign-in callback carries a one-time code and state in its
+// address; they never leave in events, breadcrumbs or transactions.
+export const redactOAuthUrl = (value) => (typeof value === "string" && value.includes("/inbox/gmail/callback")
+  ? value.split("?")[0] : value);
+const redactCrumb = (crumb) => {
+  if (crumb?.data) {
+    ["from", "to", "url"].forEach((key) => { if (key in crumb.data) crumb.data[key] = redactOAuthUrl(crumb.data[key]); });
+  }
+  return crumb;
+};
+
 const sampleTrace = (context) => {
   const name = context?.name || "";
   if (name.includes("/health")) return 0;
@@ -58,6 +69,13 @@ if (sentryEnabled) {
     beforeSend(event) {
       event.extra = scrub(event.extra || {});
       event.contexts = scrub(event.contexts || {});
+      if (event.request?.url) event.request.url = redactOAuthUrl(event.request.url);
+      (event.breadcrumbs || []).forEach(redactCrumb);
+      return event;
+    },
+    beforeBreadcrumb: redactCrumb,
+    beforeSendTransaction(event) {
+      if (event.request?.url) event.request.url = redactOAuthUrl(event.request.url);
       return event;
     },
   });

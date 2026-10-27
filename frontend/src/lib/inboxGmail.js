@@ -39,7 +39,10 @@ export async function inboxCapabilities() {
 
 // Stable per part and per source, so a retried request is recognised by the server as the same attempt.
 export const importRequestId = (messageId, partId) => `imp-${messageId}-${partId || "body"}`.slice(0, 128);
-export const draftKey = (sourceId) => `inbox-${sourceId}`.replace(/[^A-Za-z0-9_-]/g, "-").slice(0, 100);
+// A new attempt number gives a new key, so a draft that failed can be tried again.
+export const draftKey = (sourceId, attempt = 0) => `inbox-${attempt}-${sourceId}`.replace(/[^A-Za-z0-9_-]/g, "-").slice(0, 100);
+export const FAILED_DRAFT = new Set(["extraction_failed", "extraction_outcome_unknown"]);
+export const typeLabel = (value) => (IMPORT_TYPES.find(([v]) => v === value) || [value, value])[1];
 
 export function errorText(error, fallback) {
   const detail = error?.response?.data?.detail;

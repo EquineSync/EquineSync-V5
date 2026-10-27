@@ -464,7 +464,8 @@ function App() {
               <Route path="/settings" element={permit(<Settings />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings/import" element={permit(<BulkImport />, BN17D_DIRECT_ROUTE_ROLES.inventoryWorkflow)} />
               <Route path="/settings/inbox/gmail" element={permit(<InboxGmail />, BN17D_DIRECT_ROUTE_ROLES.aiDraftWorkflow)} />
-              <Route path="/settings/inbox/gmail/callback" element={permit(<InboxGmailCallback />, BN17D_DIRECT_ROUTE_ROLES.aiDraftWorkflow)} />
+              {/* Not role-gated: the page must always mount to clear the sign-in code from the address; the API checks the role. */}
+              <Route path="/settings/inbox/gmail/callback" element={<InboxGmailCallback />} />
               <Route path="/support" element={<Support />} />
               <Route path="/barn-access" element={<BarnAccess />} />
               <Route path="/horse-moves" element={permit(<HorseMoves />, ["admin", "barn_owner", "barn_manager", "trainer", "horse_owner"])} />
