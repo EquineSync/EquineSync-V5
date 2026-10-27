@@ -63,6 +63,8 @@ def test_a_concurrent_retry_that_lands_first_makes_this_one_a_no_op(client, worl
     db, cwid = world["db"], _cwid()
     real = _fr.valid_client_write_id
 
+    # Relies on the route validating the id after reading the check and
+    # before writing it, which is where a concurrent retry can land.
     def other_retry_commits_first(value):
         db.horse_daily_check_logs.update_one({"id": check_id}, {"$set": {"notes": "the other retry"},
                                                                 "$push": {"applied_amend_client_write_ids": cwid}})
@@ -85,4 +87,7 @@ def test_a_row_from_before_the_list_still_recognises_its_last_amendment(client, 
     assert client.patch(url, json={"notes": "x", "client_write_id": old}, headers=world["groom"]).json().get("duplicate")
     fresh = client.patch(url, json={"notes": "new", "client_write_id": _cwid()}, headers=world["groom"])
     assert fresh.status_code == 200 and not fresh.json().get("duplicate")
-    assert len(world["db"].horse_daily_check_logs.find_one({"id": check_id})["applied_amend_client_write_ids"]) == 1
+    # The old id is kept in the new list, so its late retry still cannot apply.
+    late = client.patch(url, json={"notes": "late", "client_write_id": old}, headers=world["groom"])
+    assert late.json().get("duplicate") is True
+    assert world["db"].horse_daily_check_logs.find_one({"id": check_id})["notes"] == "new"

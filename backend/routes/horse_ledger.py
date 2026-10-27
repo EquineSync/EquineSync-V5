@@ -2080,9 +2080,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
             # Conditional on the id not already applied, so two concurrent
             # retries cannot both apply. The list keeps the last 50 ids, so
             # a retry arriving after 50 later amendments would apply again.
+            applied = [client_write_id]
+            legacy = existing.get("last_amend_client_write_id")
+            if legacy and legacy != client_write_id and "applied_amend_client_write_ids" not in existing:
+                applied.insert(0, legacy)   # a row from before the list keeps its last id
             written = await db.horse_daily_check_logs.update_one(
                 {"id": check_id, "applied_amend_client_write_ids": {"$ne": client_write_id}},
-                {"$set": updates, "$push": {"applied_amend_client_write_ids": {"$each": [client_write_id], "$slice": -50}}},
+                {"$set": updates, "$push": {"applied_amend_client_write_ids": {"$each": applied, "$slice": -50}}},
             )
             if not written.modified_count:
                 return {"ok": True, "duplicate": True}
