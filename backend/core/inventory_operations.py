@@ -242,6 +242,9 @@ async def record_usage(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[s
         raise HTTPException(422, "A manual usage entry says what the stock was used for.")
     await _ensure_indexes(db)
     item_id = _id(body.get("item_id"), "item_id")
+    prior = await db[USAGE_LEDGER].find_one({"barn_id": barn_id, "request_id": request_id}, {"_id": 0})
+    if prior and (prior.get("item_id"), prior.get("quantity")) != (item_id, quantity):
+        raise _conflict("request_id_reused", "That request id was already used for a different use.")
     event = await apply_stock_change(db, user, barn_id, item_id, -quantity, "usage", ref, f"use:{request_id}",
                                      effective_at=used_at)
     # The forecast's ledger; written again on a replay, so a crash between the two writes heals on retry.
@@ -292,6 +295,9 @@ async def create_lot(db, user: Dict[str, Any], body: Dict[str, Any], *, source: 
     request_id = _request_id(body.get("request_id"))
     prior = await db[LOT_COLLECTION].find_one({"barn_id": barn_id, "create_request_id": request_id}, {"_id": 0})
     if prior:
+        if (prior.get("item_id"), prior.get("label"), prior.get("expires_on")) != (
+                body.get("item_id"), _text(body.get("label"), "label", 80), _date(body.get("expires_on"), "expires_on")):
+            raise _conflict("request_id_reused", "That request id was already used for a different lot.")
         return _lot_view(prior, await barn_today(db, barn_id))
     item = await _item(db, barn_id, body.get("item_id"))
     quantity = body.get("quantity")

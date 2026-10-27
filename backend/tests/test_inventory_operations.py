@@ -64,6 +64,9 @@ def test_usage_needs_a_completed_task_or_a_manual_entry(client, db, on):
     assert done.json()["quantity"] == 8 and done.json()["previous"] == 10
     assert use(client, task_id="task_done").json()["replayed"] is True  # same request once
     assert use(client, task_id="task_done", quantity=3).status_code == 409  # reused id
+    other = client.post(f"{ROOT}/usage", headers=h("groom_o"),
+                        json={"request_id": "use-0001", "item_id": "inv_spray", "quantity": 2, "task_id": "task_done"})
+    assert other.status_code == 409  # the same id for another item
     manual = use(client, rid="use-0002", note="Spilled on the aisle")
     assert manual.json()["quantity"] == 6
     item = db.inventory.find_one({"id": "inv_grain"})
@@ -131,6 +134,8 @@ def test_expired_or_suspect_lots_wait_for_the_owner_or_manager(client, db, on):
     fresh = client.post(f"{ROOT}/lots", headers=h("groom_o"), json={"request_id": "lot-0002", "item_id": "inv_grain", "label": "New"}).json()
     again = client.post(f"{ROOT}/lots", headers=h("groom_o"), json={"request_id": "lot-0002", "item_id": "inv_grain", "label": "New"})
     assert again.json()["id"] == fresh["id"]  # a double submit makes one lot
+    assert client.post(f"{ROOT}/lots", headers=h("groom_o"),
+                       json={"request_id": "lot-0002", "item_id": "inv_grain", "label": "Other"}).status_code == 409
     flagged = client.post(f"{ROOT}/lots/{fresh['id']}/actions", headers=h("groom_o"),
                           json={"version": 1, "action": "flag", "reason": "Bag torn"})
     assert flagged.json()["needs_review"] is True
