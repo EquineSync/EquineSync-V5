@@ -254,7 +254,6 @@ def test_a_co_guardian_is_still_exempt_from_a_barn_wide_restriction(monkeypatch)
     assert hits == [], "family stays exempt from a barn-wide restriction"
 
 
-
 def test_the_named_co_guardian_cannot_withdraw_the_restriction_on_them(monkeypatch):
     _capture(monkeypatch)
     db = _seed(_db())
