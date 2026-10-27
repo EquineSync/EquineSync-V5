@@ -551,8 +551,11 @@ async def _ledgered_email(db, event: dict, delivery: dict, mailer) -> str:
         # _deliver_email catches the mailer's own errors, so whatever escapes
         # came before anything was handed over: record a failure, which the
         # event's retry may send again.
-        await db[DELIVERY_COLLECTION].update_one(
-            {"_id": key, "attempt_token": token}, {"$set": {"state": EMAIL_FAILED, "updated_at": _iso(_now())}})
+        try:
+            await db[DELIVERY_COLLECTION].update_one(
+                {"_id": key, "attempt_token": token}, {"$set": {"state": EMAIL_FAILED, "updated_at": _iso(_now())}})
+        except Exception:
+            logger.exception("could not record a failed delivery for event=%s", event.get("id"))
         raise
     if outcome not in EMAIL_OUTCOMES:
         outcome = EMAIL_FAILED

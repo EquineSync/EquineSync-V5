@@ -232,7 +232,7 @@ def test_a_mailer_outcome_that_is_not_a_known_value_is_recorded_as_failed():
     _custom(check, fake)
 
 
-def test_a_quiet_hours_release_sends_the_held_email_once_under_the_ledger():
+def test_a_released_quiet_hours_hold_sends_the_email_once_under_the_ledger():
     async def check(db, tag, sent):
         from datetime import timedelta
         ev = _event(tag, inbox_delivered_at=datetime.now(timezone.utc).isoformat(), dispatched_channels=["inbox"],
