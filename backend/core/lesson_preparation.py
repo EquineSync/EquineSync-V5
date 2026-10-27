@@ -104,17 +104,6 @@ DRAFT_ITEMS = 5
 FEEDBACK_ITEMS = 10
 
 
-async def _own_minor_login(db, user, rider):
-    """True when the reader is the minor rider themself (the refusal practice gives them)."""
-    from core import practice_assignments as practice
-    if not await practice._is_minor(db, user, rider):
-        return False
-    own = {str(user['student_profile_id'])} if user.get('student_profile_id') else set()
-    own |= {str(sp['id']) for sp in await db.student_profiles.find(
-        barn_filter(user, {'linked_user_id': user.get('id')}), {'_id': 0, 'id': 1}).to_list(50)}
-    return str(rider.get('student_profile_id') or '') in own
-
-
 async def _shared_sources(db, user, rider, facts, questions):
     """FF-16-R004: what the trainer shared for this rider, each with its source and version.
 
@@ -127,7 +116,7 @@ async def _shared_sources(db, user, rider, facts, questions):
     try:
         view = await practice.family_view(db, user, rider['id'])
     except HTTPException as exc:
-        if exc.status_code != 403 or not await _own_minor_login(db, user, rider):
+        if exc.status_code != 403 or not await practice.minor_without_guardian(db, user, rider):
             raise
         return {'shared_sources': {'homework': [], 'feedback': [], 'gaps': [
             'Your guardian keeps your practice list and asks your trainer for you.', *gaps]},
