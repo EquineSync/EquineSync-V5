@@ -1334,6 +1334,9 @@ def _arena_schedule_payload(*, share: Dict[str, Any], records: List[Dict[str, An
         else:
             row["owner_name"] = data.get("owner_name") or ""
             row["notes"] = data.get("notes") or ""
+            from core import arena_requests
+            if arena_requests.enabled():
+                row["lesson_id"] = data.get("lesson_id") or ""  # FF-19-R005: staff see which lesson a booking is for
         blocks.append(row)
     blocks = sorted(blocks, key=lambda item: (str(item.get("date") or ""), str(item.get("start_time") or ""), str(item.get("arena_name") or "")))
     return {
@@ -2168,7 +2171,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     @router.get("/arena-schedule-share")
     async def arena_schedule_share(user=Depends(get_current_user)):
         role = user.get("role")
-        if role not in STAFF_ROLES and role not in ("horse_owner", "parent"):
+        # FF-19-R009: a barn owner sees their own facility's schedule.
+        if role not in STAFF_ROLES and role not in ADMIN_ROLES and role not in ("horse_owner", "parent"):
             raise HTTPException(403, "Permission denied")
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
         share = await db[BACKLOG_ARENA_SHARE_COLLECTION].find_one({"barn_id": barn_id}, {"_id": 0})
@@ -2193,6 +2197,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         q = {"barn_id": barn_id, "archived_at": {"$exists": False}}
         records = await db.arena_schedule_blocks.find(q, {"_id": 0}).sort([("data.date", 1), ("data.start_time", 1)]).to_list(500)
         payload = _arena_schedule_payload(share=share, records=records, owner_view=owner_view)
+        from core import arena_requests
+        if arena_requests.enabled() and not owner_view:
+            payload["lesson_links"] = True  # FF-19-R005: the page shows booking-to-lesson links
         from core import arena_resources
         if arena_resources.enabled():
             # FF-19-R002: each arena's mode and limit, and the zone its times are in.
