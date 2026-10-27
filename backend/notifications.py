@@ -6,7 +6,9 @@ Phase 1 design (per /app/memory/TASK_ENGINE_ARCHITECTURE.md §5):
 - A polling loop in this module picks up un-dispatched events and fans them
   out to registered channel handlers (in-app inbox, email; push deferred).
 - Per-user `notification_preferences` document gates each channel × category.
-- Marks each event row with `dispatched_at` so we never double-send.
+- Marks each event row with `dispatched_at` so we never double-send, and
+  claims each row before sending so two drains (the loop, the manual drain,
+  or a second worker) never deliver the same event twice.
 
 When MongoDB change streams become available (replica set), swap the poll
 for `db.task_events.watch()` without touching the route layer.
@@ -22,6 +24,7 @@ import inspect
 import os
 import re
 from datetime import datetime, timezone, timedelta
+from pymongo import ReturnDocument
 from typing import Optional
 
 import httpx
@@ -37,6 +40,9 @@ logger = logging.getLogger(__name__)
 POLL_INTERVAL_SECONDS = int(os.environ.get("NOTIFY_POLL_SECONDS", "10"))
 BATCH_SIZE = int(os.environ.get("NOTIFY_BATCH_SIZE", "50"))
 MAX_DISPATCH_ATTEMPTS = int(os.environ.get("NOTIFY_MAX_ATTEMPTS", "3"))
+# A claim outlives one event's dispatch; a drain that dies mid-send frees its
+# events for another pass once the lease ends.
+CLAIM_LEASE_SECONDS = int(os.environ.get("NOTIFY_CLAIM_LEASE_SECONDS", "300"))
 EXPO_PUSH_SEND_URL = "https://exp.host/--/api/v2/push/send"
 PUSH_TOKEN_COLLECTION = "push_device_tokens"
 PUSH_SEND_COLLECTION = "push_send_attempts"
@@ -552,7 +558,8 @@ async def _dispatch_event(db, event: dict, mailer):
             # the inbox went out; the email waits for morning
             await db.task_events.update_one({"id": event["id"]}, {"$set": {
                 "inbox_delivered_at": _iso(_now()), "dispatched_channels": list(set(channels_used)),
-                "hold_until": hold_until, "held_channels": ["email"], "recipient_count": len(recipients)}})
+                "hold_until": hold_until, "held_channels": ["email"], "recipient_count": len(recipients)},
+                "$unset": {"dispatch_claim": ""}})
             return
     delivery_policy = None
     if email_wanted:
@@ -585,11 +592,29 @@ async def _dispatch_event(db, event: dict, mailer):
         update["hold_until"] = None
     if delivery_policy is not None:
         update["delivery_recipient_policy"] = delivery_policy
-    await db.task_events.update_one({"id": event["id"]}, {"$set": update})
+    await db.task_events.update_one({"id": event["id"]}, {"$set": update, "$unset": {"dispatch_claim": ""}})
+
+
+def _due_filter(now_iso: str) -> dict:
+    return {"dispatched_at": {"$exists": False},
+            "$or": [{"hold_until": {"$exists": False}}, {"hold_until": None}, {"hold_until": {"$lte": now_iso}}]}
+
+
+async def _claim(db, event_id: str) -> Optional[dict]:
+    """Atomically take one due event for this pass, or None when another
+    drain holds it (or already sent it). Returns the event as claimed."""
+    now = _now()
+    return await db.task_events.find_one_and_update(
+        {"$and": [{"id": event_id}, _due_filter(_iso(now)),
+                  {"$or": [{"dispatch_claim": {"$exists": False}}, {"dispatch_claim.until": {"$lte": _iso(now)}}]}]},
+        {"$set": {"dispatch_claim": {"token": _new_id(), "until": _iso(now + timedelta(seconds=CLAIM_LEASE_SECONDS))}}},
+        projection={"_id": 0}, return_document=ReturnDocument.AFTER,
+    )
 
 
 async def drain_once(db, mailer=None) -> int:
-    """One pass: dispatch up to BATCH_SIZE undispatched events. Returns count.
+    """One pass: dispatch up to BATCH_SIZE undispatched events this pass claims.
+    Returns how many it claimed.
 
     Transient-error tolerance (Batch C, Feb 2026): events that raise during
     dispatch are retried up to MAX_DISPATCH_ATTEMPTS times across polling
@@ -597,13 +622,14 @@ async def drain_once(db, mailer=None) -> int:
     momentary DB hiccup or email-provider blip no longer permanently drops
     an in-app notification.
     """
-    cursor = db.task_events.find(
-        {"dispatched_at": {"$exists": False},
-         "$or": [{"hold_until": {"$exists": False}}, {"hold_until": None}, {"hold_until": {"$lte": _iso(_now())}}]},
-        {"_id": 0},
-    ).sort("occurred_at", 1).limit(BATCH_SIZE)
+    cursor = db.task_events.find(_due_filter(_iso(_now())), {"_id": 0}).sort("occurred_at", 1).limit(BATCH_SIZE)
     events = await cursor.to_list(BATCH_SIZE)
-    for ev in events:
+    claimed = 0
+    for listed in events:
+        ev = await _claim(db, listed["id"])
+        if ev is None:
+            continue
+        claimed += 1
         try:
             await _dispatch_event(db, ev, mailer)
         except Exception:
@@ -620,7 +646,7 @@ async def drain_once(db, mailer=None) -> int:
                         "dispatched_at": _iso(_now()),
                         "dispatched_channels": ["error"],
                         "dispatch_attempts": attempts,
-                    }},
+                    }, "$unset": {"dispatch_claim": ""}},
                 )
             else:
                 # Leave dispatched_at unset so the next poll picks it up again.
@@ -629,9 +655,9 @@ async def drain_once(db, mailer=None) -> int:
                     {"$set": {
                         "dispatch_attempts": attempts,
                         "last_attempt_at": _iso(_now()),
-                    }},
+                    }, "$unset": {"dispatch_claim": ""}},
                 )
-    return len(events)
+    return claimed
 
 
 async def start_dispatcher(db, mailer=None):

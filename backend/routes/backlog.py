@@ -23,7 +23,7 @@ from core.permissions import ADMIN_ROLES, STAFF_ROLES, STAFF_ASSIGNMENT_TARGET_R
 from core import launch_migrations
 from pymongo.errors import DuplicateKeyError
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
-from core import barn_scope, billing_access, facility_locations, invoice_aging, turnout_plans
+from core import barn_scope, billing_access, facility_locations, invoice_aging, payroll_rules, turnout_plans
 from core.training_projection import owner_plan_summary, owner_ride_summary, owner_show_summary, owner_training_summary
 from storage import build_key, get_provider, validate_upload
 
@@ -3248,6 +3248,12 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             if end_at and clock_in > end_at:
                 continue
             derived = _entry_hours(data)
+            if payroll_rules.enabled():
+                # FF-22-R003 (founder, 27 Oct, final): the export always carries the raw exact minutes.
+                exact = payroll_rules.recorded_minutes(data)
+                extra = {"recorded_minutes": "" if exact is None else f"{exact:.2f}"}
+            else:
+                extra = {}
             rows.append({
                 "staff_user_id": data.get("staff_user_id") or "",
                 "staff_name": data.get("staff_name") or "",
@@ -3257,6 +3263,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "hours": "" if derived["hours"] is None else f"{derived['hours']:.2f}",
                 "hours_state": derived["state"],
                 "entry_id": record.get("id"),
+                **extra,
             })
 
         filename = f"equinesync-payroll-export-{_now_iso()[:10]}.csv"
@@ -3273,7 +3280,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "staff_name_filter": "retired" if staff_name_filter_retired else "legacy_until_backfill_verified",
             },
             # Free-text notes stay out of the export (FF-22-R009 privacy).
-            "columns": ["staff_user_id", "staff_name", "clock_in", "clock_out", "break_minutes", "hours", "hours_state", "entry_id"],
+            "columns": ["staff_user_id", "staff_name", "clock_in", "clock_out", "break_minutes", "hours", "hours_state", "entry_id",
+                        *(["recorded_minutes"] if payroll_rules.enabled() else [])],
             "row_count": len(rows),
             # Complete entries only; open and unreadable ones are counted, never added as zero.
             "total_hours": round(sum(float(row["hours"]) for row in rows if row["hours"]), 2),

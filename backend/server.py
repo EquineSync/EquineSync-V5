@@ -65,6 +65,7 @@ from notifications import (
     build_router as build_notifications_router,
     build_sms_webhook_router,
 )
+from routes.notification_reads import build_router as build_notification_reads_router
 from routes.auth import build_router as build_auth_router
 from routes.dashboard import build_router as build_dashboard_router
 from routes.pulse import build_router as build_pulse_router
@@ -137,6 +138,7 @@ from routes.training_event_duties import build_router as build_training_event_du
 from routes.facility_maintenance import build_router as build_facility_maintenance_router
 from routes.turnout_plans import build_router as build_turnout_plans_router
 from routes.tack_setups import build_router as build_tack_setups_router
+from routes.payroll_rules import build_router as build_payroll_rules_router
 from routes.inventory_operations import build_router as build_inventory_operations_router
 from routes.restock_requests import build_router as build_restock_requests_router
 from routes.arena_resources import build_router as build_arena_resources_router
@@ -144,6 +146,7 @@ from routes.facility_locations import build_router as build_facility_locations_r
 from routes.safeguarding import build_router as build_safeguarding_router
 from routes.service_provider_payments import build_router as build_service_provider_payments_router
 from routes.provider_practices import build_router as build_provider_practices_router
+from routes.provider_service_menu import build_router as build_provider_service_menu_router
 from routes.dispute_cases import build_router as build_dispute_cases_router
 from routes.provider_directory import build_router as build_provider_directory_router
 from routes.provider_visit_prep import build_router as build_provider_visit_prep_router
@@ -416,6 +419,11 @@ api_router.include_router(build_tack_setups_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
+# FF-22-R003: per-barn pay rules and regular/overtime hours, behind FACILITY_FEATURES=payroll_rules.
+api_router.include_router(build_payroll_rules_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
 # FF-24-R002/R003/R004/R005/R007: lots, purchase orders and receiving, usage and forecast, each behind its token.
 api_router.include_router(build_inventory_operations_router(
     db=db,
@@ -504,6 +512,11 @@ api_router.include_router(build_staff_intake_router(
 api_router.include_router(build_sms_webhook_router(db))
 api_router.include_router(
     build_notifications_router(db, get_current_user, include_sms_webhooks=False),
+    dependencies=PRODUCT_FACILITY_DEPS,
+)
+# FF-29-R001: the bell marks only the notifications it displayed.
+api_router.include_router(
+    build_notification_reads_router(db, get_current_user),
     dependencies=PRODUCT_FACILITY_DEPS,
 )
 
@@ -848,6 +861,15 @@ api_router.include_router(build_provider_visit_prep_router(
 # (core/provider_credentials.py, FD-2026-09-20-01 D-V3/D-V10), behind
 # PROVIDER_FEATURES=credentials (every route is 404 while it is off).
 api_router.include_router(build_provider_credentials_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-46-R002 — a provider's offered-service menu and client service requests
+# (core/provider_service_menu.py; founder decision 27 Oct 2026, Part C), behind
+# PROVIDER_FEATURES=service_menu (every route is 404 while it is off). A
+# request never books or charges by itself.
+api_router.include_router(build_provider_service_menu_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
