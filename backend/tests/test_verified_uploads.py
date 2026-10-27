@@ -296,3 +296,32 @@ def test_with_the_switch_on_the_upload_link_signs_the_exact_length(monkeypatch):
     assert "content-length" not in signed(other)
     monkeypatch.delenv("COMMS_FEATURES")
     assert upload_verification.signed_length_kwargs(2048) == {}
+
+
+def test_a_failure_between_fulfilling_the_request_and_recording_it_is_repaired_by_the_retry(on_mongo, monkeypatch):
+    async def scenario(db):
+        await _horse_world(db)
+        real = hdocs._coll
+        state = {"fail": True}
+
+        class Coll:
+            def __init__(self, coll):
+                self.coll = coll
+
+            async def update_one(self, query, update, *a, **k):
+                if state["fail"] and "request_id" in (update.get("$set") or {}):
+                    state["fail"] = False
+                    raise RuntimeError("died before the link was written")
+                return await self.coll.update_one(query, update, *a, **k)
+
+            def __getattr__(self, name):
+                return getattr(self.coll, name)
+        monkeypatch.setattr(hdocs, "_coll", lambda db_: Coll(real(db_)))
+        with pytest.raises(RuntimeError):
+            await hdocs.confirm_upload(db, OWNER, HORSE, "hdoc-1", byte_size=4096)
+        assert "request_id" not in await db[hdocs.COLLECTION].find_one({"id": "hdoc-1"})
+        out = await hdocs.confirm_upload(db, OWNER, HORSE, "hdoc-1", byte_size=4096)
+        assert out.get("request_id") == "req-1"
+        row = await db[hdocs.COLLECTION].find_one({"id": "hdoc-1"})
+        assert row["request_id"] == "req-1" and "side_effects_pending" not in row
+    on_mongo(scenario, Store({"exists": True, "size": 4096, "content_type": "application/pdf"}))

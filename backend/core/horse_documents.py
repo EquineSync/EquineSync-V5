@@ -308,6 +308,12 @@ async def _after_upload(db, user: Dict[str, Any], horse: Dict[str, Any], row: Di
             await notify_users(db, await manager_user_ids(db, row.get("barn_id")), event_type="document.request_fulfilled",
                                title=f"{KIND_LABELS.get(row.get('kind'), 'Document')} received for {horse.get('name')}",
                                summary=f"{user.get('full_name') or 'The owner'} uploaded the document the barn asked for.", resource_id=document_id, horse_ids=[horse.get("id")])
+    elif not row.get("request_id"):
+        # A request this document already fulfilled (a failure struck before
+        # the link was written): record it, so a later decline can reopen it.
+        done = await db[REQUESTS_COLLECTION].find_one({"fulfilled_by_document_id": document_id}, {"_id": 0, "id": 1})
+        if done:
+            await _coll(db).update_one({"id": document_id}, {"$set": {"request_id": done["id"]}})
     await _coll(db).update_one({"id": document_id}, {"$unset": {"side_effects_pending": ""}})
 
 
