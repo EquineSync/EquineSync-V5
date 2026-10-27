@@ -20,13 +20,14 @@ from __future__ import annotations
 
 from core import care_editor_commands
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 
 from core import audit
 from core import community_help as ch
+from core import community_help_programs as programs
 from core import community_help_v2 as v2
 from core.permissions import require, require_capability
 from core.tenancy import resolve_barn_id
@@ -106,7 +107,9 @@ def _safe_report(row: Dict[str, Any]) -> Dict[str, Any]:
             # FD-2026-10-09-52: staff recorded the task done first
             "superseded_at", "superseded_by_name",
             # FF-23 (community_help_v2): when the work was done; the member left the program
-            "performed_at", "member_withdrawn_at")
+            "performed_at", "member_withdrawn_at",
+            # FF-23-R006 (help_completion_gate): accepted as a factual report, not a completion
+            "accepted_as", "accepted_as_reason")
     return {k: row.get(k) for k in keys}
 
 
@@ -129,6 +132,8 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         if not ch.is_member_role(user):
             _deny(user, what, "Community help is for rider, owner, and guardian accounts", request)
         scope = await _member_scope(user)
+        if scope.get("mode") == "not_admitted":
+            _deny(user, what, "This community help program admits members by invitation or request; you are not admitted yet", request)
         if scope["mode"] == "off":
             _deny(user, what, "Community help is not enabled for you at this facility", request,
                   mode=scope["mode"])
@@ -233,6 +238,155 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         return {"membership": {"opted_in": bool(doc.get("opted_in")), "opted_in_at": doc.get("opted_in_at")},
                 "scope": {"mode": scope["mode"], "horse_ids": scope.get("horse_ids")}}
 
+    # -- programs: join modes and qualifications (FF-23-R001, QR-080) -----------
+
+    def _programs_on() -> None:
+        if not programs.enabled():
+            raise HTTPException(404, "Not found")
+
+    async def _program_keys(barn_id: str) -> List[Dict[str, Any]]:
+        rows = await db[ch.SETTINGS_COLLECTION].find({"barn_id": barn_id, "scope": "trainer"}, {"_id": 0, "trainer_user_id": 1}).to_list(500)
+        return [programs.program_key("facility", None)] + [programs.program_key("trainer", r["trainer_user_id"]) for r in rows if r.get("trainer_user_id")]
+
+    @router.get("/programs")
+    async def list_programs(user=Depends(get_current_user)):
+        _programs_on()
+        barn_id = resolve_barn_id(user)
+        facility_on = bool((await ch.facility_settings(db, barn_id)).get("enabled"))
+        settings_rows = await db[ch.SETTINGS_COLLECTION].find({"barn_id": barn_id, "scope": "trainer"}, {"_id": 0}).to_list(500)
+        trainer_names = {r.get("trainer_user_id"): r.get("trainer_name") for r in settings_rows}
+        out = []
+        for key in await _program_keys(barn_id):
+            rules = await programs.rules_for(db, barn_id, key)
+            row = {**key, "join_mode": rules["join_mode"], "qualifications": rules["qualifications"],
+                   "task_requirements": rules["task_requirements"], "version": rules.get("version", 0),
+                   "can_operate": programs.may_operate(user, key),
+                   "name": "Facility program" if key["scope"] == "facility" else f"{trainer_names.get(key['trainer_user_id']) or 'Trainer'}'s program",
+                   # While the facility-wide program is on, it governs; trainer programs wait.
+                   "governs": key["scope"] == "facility" or not facility_on}
+            if row["can_operate"]:
+                row["admissions"] = await db[programs.ADMISSIONS].find({"barn_id": barn_id, **key}, {"_id": 0, "history": 0}).to_list(500)
+            elif ch.is_member_role(user) and await _covers(barn_id, user, key):
+                mine = await programs.admission_for(db, barn_id, key, user["id"])
+                row["my_admission"] = {k: (mine or {}).get(k) for k in ("state", "qualifications")}
+            else:
+                continue
+            out.append(row)
+        members = []
+        if any(row["can_operate"] for row in out):
+            # Who an operator can invite or admit: the barn's rider, owner and guardian accounts.
+            rows = await db.users.find({"barn_id": barn_id, "role": {"$in": sorted(ch.MEMBER_ROLES)}},
+                                       {"_id": 0, "id": 1, "full_name": 1, "role": 1}).to_list(1000)
+            linked = await db.account_memberships.find({"membership_status": "active", "account_type": "facility",
+                                                        "role": {"$in": sorted(ch.MEMBER_ROLES)},
+                                                        "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]},
+                                                       {"_id": 0, "user_id": 1}).to_list(1000)
+            extra_ids = sorted({r["user_id"] for r in linked if r.get("user_id")} - {r["id"] for r in rows})
+            if extra_ids:
+                rows += await db.users.find({"id": {"$in": extra_ids}}, {"_id": 0, "id": 1, "full_name": 1, "role": 1}).to_list(1000)
+            members = [{"id": r["id"], "name": r.get("full_name") or "Member", "role": r.get("role")} for r in rows]
+        return {"programs": out, "members": members, "join_modes": list(programs.JOIN_MODES),
+                "unavailable": dict(programs.UNAVAILABLE)}
+
+    @router.put("/programs/rules")
+    async def put_program_rules(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _programs_on()
+        key = programs.program_key(body.get("scope"), body.get("trainer_user_id"))
+        doc = await programs.set_rules(db, user, resolve_barn_id(user), key, body)
+        await audit.record(action="community_help.program.rules_changed", user=user, request=request, barn_id=resolve_barn_id(user),
+                           resource_type="community_help_program", resource_id=f"{key['scope']}:{key['trainer_user_id'] or ''}",
+                           metadata={"join_mode": doc["join_mode"], "qualifications": len(doc["qualifications"])})
+        return doc
+
+    async def _barn_member(barn_id: str, user_id: Any) -> Optional[Dict[str, Any]]:
+        """A rider, owner or guardian account of this barn: home barn, or an
+        active facility membership here."""
+        if not isinstance(user_id, str) or len(user_id) > 100:
+            return None
+        member = await db.users.find_one({"id": user_id}, {"_id": 0, "id": 1, "role": 1, "barn_id": 1})
+        if not member:
+            return None
+        if member.get("barn_id") != barn_id:
+            link = await db.account_memberships.find_one({"user_id": user_id, "membership_status": "active", "account_type": "facility",
+                                                          "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]}, {"_id": 0, "role": 1})
+            if not link:
+                return None
+            member = {**member, "barn_id": barn_id, "role": link.get("role") or member.get("role")}
+        return member if ch.is_member_role(member) else None
+
+    async def _covers(barn_id: str, member: Dict[str, Any], key: Dict[str, Any]) -> bool:
+        base = await ch._program_scope(db, barn_id, member)
+        if key["scope"] == "facility":
+            return base.get("covered_by") == "facility"
+        return base.get("covered_by") == "trainer" and key["trainer_user_id"] in (base.get("trainer_user_ids") or [])
+
+    @router.post("/programs/admissions")
+    async def program_admission(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        """Operator: invite, approve a request, decline, remove, or set a member's
+        qualifications. Member: ask to join, accept an invitation, withdraw."""
+        _programs_on()
+        barn_id = resolve_barn_id(user)
+        key = programs.program_key(body.get("scope"), body.get("trainer_user_id"))
+        action = body.get("action")
+        rules = await programs.rules_for(db, barn_id, key)
+        open_mode = rules["join_mode"] == "open"
+        target = body.get("user_id") if isinstance(body.get("user_id"), str) else None
+        current = await programs.admission_for(db, barn_id, key, target) if target else None
+        state = (current or {}).get("state")
+        closed = (None, "declined", "revoked", "withdrawn")
+        qualifications = None
+        if action in ("request", "accept", "withdraw"):
+            if target != user["id"] or not ch.is_member_role(user):
+                _deny(user, "program.admission", "Only the member can do that", request)
+            if action == "request":
+                if rules["join_mode"] != "request" or state not in closed or not await _covers(barn_id, user, key):
+                    raise HTTPException(409, "This program does not take a join request from you now.")
+            if action == "accept" and state != "invited":
+                raise HTTPException(409, "There is no invitation to accept.")
+            if action == "withdraw" and not (state in ("approved", "requested", "invited") or (open_mode and state is None)):
+                raise HTTPException(409, "You are not taking part in this program.")
+            new_state = {"request": "requested", "accept": "approved", "withdraw": "withdrawn"}[action]
+        elif action in ("invite", "approve", "decline", "revoke", "qualify"):
+            if not programs.may_operate(user, key):
+                _deny(user, "program.admission", "Only the program's operator can do that", request)
+            if not await _barn_member(barn_id, target):
+                raise HTTPException(422, "Choose a rider, owner or guardian of this barn.")
+            if action == "invite" and (rules["join_mode"] != "invitation" or state not in closed):
+                raise HTTPException(409, "This member cannot be invited now.")
+            if action == "approve" and state != "requested":
+                # Admission follows the member's own request; an invitation needs their acceptance.
+                raise HTTPException(409, "Only a member's request can be approved.")
+            if action == "decline" and state != "requested":
+                raise HTTPException(409, "There is no request to decline.")
+            if action == "revoke" and not (state == "approved" or (open_mode and state is None)):
+                raise HTTPException(409, "This member is not taking part.")
+            if action == "qualify" and not (state == "approved" or (open_mode and state is None)):
+                raise HTTPException(409, "Give qualifications to a member who is taking part.")
+            known = {q.lower(): q for q in rules["qualifications"]}
+            if action in ("approve", "qualify") and body.get("qualifications") is not None:
+                asked = programs._labels(body.get("qualifications"), "qualifications")
+                if any(q.lower() not in known for q in asked):
+                    raise HTTPException(422, "Give only this program's own qualifications.")
+                qualifications = [known[q.lower()] for q in asked]
+            new_state = {"invite": "invited", "approve": "approved", "decline": "declined", "revoke": "revoked",
+                         "qualify": "approved"}[action]
+        else:
+            raise HTTPException(422, "Unknown action.")
+        await programs.ensure_admission_index(db)
+        doc = await programs.record_admission(db, user, barn_id, key, target, new_state, qualifications, body.get("note"),
+                                              expected=state)
+        if v2.enabled():
+            member = await _barn_member(barn_id, target) or {"id": target}
+            if new_state in ("withdrawn", "revoked") and not ch.scope_is_active(await ch.resolve_member_scope(db, barn_id, member)):
+                # Only when no program still covers the member are their waiting reports flagged.
+                await v2.flag_withdrawn_reports(db, barn_id, {"id": target}, doc["updated_at"])
+            if new_state == "approved" and action != "qualify":
+                await v2.flag_withdrawn_reports(db, barn_id, {"id": target}, doc["updated_at"], opted_in=True)
+        await audit.record(action=f"community_help.program.{action}", user=user, request=request, barn_id=barn_id,
+                           resource_type="community_help_admission", resource_id=doc["id"],
+                           metadata={"scope": key["scope"], "member_user_id": target, "state": new_state})
+        return {k: v for k, v in doc.items() if k != "history"}
+
     # -- member board ---------------------------------------------------------
 
     @router.get("/board")
@@ -241,6 +395,9 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         scope = await _member_scope(user)
         await ch.reconcile_stale_pending_reports(db, barn_id)
         tasks = await ch.board_tasks(db, barn_id, scope)
+        if programs.enabled():
+            # FF-22-R007 / QR-080: tasks needing a qualification the member lacks are not offered.
+            tasks = [t for t in tasks if programs.task_allowed(scope, t)]
         if v2.enabled():
             tasks = [v2.trim_board_task(t, scope) for t in tasks]
         horse_ids = sorted({h for t in tasks for h in t.get("linked_horse_ids") or []})
@@ -279,6 +436,8 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         task = await db.tasks.find_one({"id": task_id, "barn_id": barn_id}, {"_id": 0})
         if not task or not ch.task_in_scope(scope, task):
             raise HTTPException(404, "Task not found")
+        if programs.enabled() and not programs.task_allowed(scope, task):
+            _deny(user, "report", "This task needs a qualification your program has not given you", request, task_id=task_id)
         if not ch.is_community_help_eligible(task):
             _deny(user, "report", "This task is not routine husbandry and cannot be reported through community help",
                   request, task_id=task_id, category=task.get("category"))
@@ -545,7 +704,8 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         report = await db[ch.REPORTS_COLLECTION].find_one({"id": report_id, "barn_id": barn_id}, {"_id": 0})
         if not report:
             raise HTTPException(404, "Report not found")
-        task_kind = await db.tasks.find_one({"id": report["task_id"], "barn_id": barn_id}, {"category": 1})
+        task_kind = await db.tasks.find_one({"id": report["task_id"], "barn_id": barn_id},
+                                            {"category": 1, "care_instruction_binding_id": 1, "payload.instruction_version_id": 1})
         is_turnout = (task_kind or {}).get("category") in {"turnout_out", "turnout_in"}
         note = ((body.note if body else None) or "").strip() or None
         exact_approved_retry = is_turnout and report.get("status") == ch.REPORT_APPROVED and report.get("reviewed_by_user_id") == user["id"] and report.get("review_note") == note
@@ -594,6 +754,13 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             notes=completion_notes[:2000],
         )
         review = {"source": care_editor_commands.guarded_source(ch.REPORTS_COLLECTION, report), "note": note, "request": request} if is_turnout else None
+        gate = None
+        if v2.gate_enabled() and not is_turnout and report.get("status") == ch.REPORT_PENDING:
+            # FF-23-R006 / QR-081: the report satisfies the task only when the
+            # performer, the instructions and the evidence support it.
+            gate = await v2.completion_gate(db, barn_id, report, task_kind)
+        if gate is not None:
+            return await _accept_as_factual(report, user, request, note, gate)
         result = await engine.complete_task(report["task_id"], comp, user, server_minted_key=True,
                                             **({"turnout_review": review} if is_turnout else {}))
         if result.get("turnout_report"):
@@ -605,7 +772,8 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
                   "completion_id": completion.get("id"),
                   "superseded_by_staff_completion": bool(result.get("duplicate_note_appended")),
                   "updated_at": ts}
-        await care_editor_commands.update_one(db, ch.REPORTS_COLLECTION, {"id": report_id, "barn_id": barn_id}, {"$set": update})
+        await care_editor_commands.update_one(db, ch.REPORTS_COLLECTION, {"id": report_id, "barn_id": barn_id},
+                                              {"$set": update, "$unset": {"accepted_as": "", "accepted_as_reason": ""}})
         await db.tasks.update_one(
             {"id": report["task_id"], "barn_id": barn_id},
             {"$set": {"community_review_state": "approved", "updated_at": ts}},
@@ -624,6 +792,45 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
                       "superseded_by_staff_completion": update["superseded_by_staff_completion"]},
         )
         return {"report": _safe_report({**report, **update}), "task": result.get("task")}
+
+    async def _accept_as_factual(report, user, request, note, reason):
+        """QR-081: accepted, but not a completion. The task goes back to the
+        board for staff to record; nothing is written to the official record."""
+        barn_id = resolve_barn_id(user)
+        task = await db.tasks.find_one({"id": report["task_id"], "barn_id": barn_id}, {"_id": 0, "status": 1})
+        if task and task.get("status") in ch.TERMINAL_TASK_STATUSES:
+            # FD-52: staff already recorded the task; the report closes as superseded, not accepted.
+            raise HTTPException(409, {"code": "task_already_recorded",
+                                      "message": "Staff already recorded this task. Refresh the queue; the report closes as recorded by staff."})
+        ts = ch.iso(ch.now_utc())
+        update = {"status": ch.REPORT_APPROVED, "accepted_as": v2.FACTUAL, "accepted_as_reason": reason,
+                  "reviewed_at": ts, "reviewed_by_user_id": user["id"], "reviewed_by_name": ch._name(user),
+                  "review_note": note, "completion_id": None, "updated_at": ts}
+        changed = await care_editor_commands.update_one(
+            db, ch.REPORTS_COLLECTION, {"id": report["id"], "barn_id": barn_id, "status": ch.REPORT_PENDING}, {"$set": update})
+        if getattr(changed, "matched_count", 1) != 1:
+            raise HTTPException(409, "The report changed before it was accepted")
+        # Release the task's review hold. An appealed report no longer carries the
+        # task's community_report_id, so a missing id is this report's hold too.
+        await db.tasks.update_one(
+            {"id": report["task_id"], "barn_id": barn_id,
+             "$or": [{"community_report_id": report["id"]}, {"community_report_id": {"$exists": False}}]},
+            {"$set": {"updated_at": ts}, "$unset": {"community_review_state": "", "community_report_id": ""}},
+        )
+        await ch.notify_users(
+            db, [report.get("reported_by_user_id")], event_type="community_help.report_accepted_factual",
+            title=f"Accepted as a report: {report.get('task_title')}",
+            summary=f"{ch._name(user)} accepted your report as a record of what you did. {v2.GATE_REASONS[reason]} Staff will record the task.",
+            resource_id=report["id"], task_id=report["task_id"], horse_ids=report.get("linked_horse_ids"),
+        )
+        await audit.record(
+            action="community_help.report.accepted_factual", user=user, request=request, barn_id=barn_id,
+            resource_type="community_help_report", resource_id=report["id"],
+            metadata={"task_id": report["task_id"], "reason": reason, "outcome": report.get("outcome"),
+                      "reported_by_user_id": report.get("reported_by_user_id")},
+        )
+        return {"report": _safe_report({**report, **update}), "task": None, "accepted_as": v2.FACTUAL,
+                "reason": v2.GATE_REASONS[reason]}
 
     @router.post("/reports/{report_id}/reject")
     async def reject_report(report_id: str, request: Request, body: Optional[ReviewIn] = None,
@@ -689,7 +896,9 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
     for action, handler in (("approve", approve_report), ("reject", reject_report), ("recuse", recuse_from_report)):
         editors.bind(router, db, get_current_user, "community_review", action, handler, arguments={"report_id": lambda body, ctx: body.get("record_id")},
                      body_transform=lambda body, ctx: ReviewIn(note=body.get("note")),
-                     project_result=lambda row: {"ok": True, "id": (row.get("report") or row).get("id"), "status": (row.get("report") or row).get("status")})
+                     project_result=lambda row: {"ok": True, "id": (row.get("report") or row).get("id"), "status": (row.get("report") or row).get("status"),
+                                                 # FF-23-R006: the reviewer is told when approval did not record the task.
+                                                 **({"accepted_as": row["accepted_as"]} if row.get("accepted_as") else {})})
     editors.bind(router, db, get_current_user, "community_review", "acknowledge", acknowledge_alert, arguments={"alert_id": lambda body, ctx: body.get("record_id")},
                  project_result=lambda row: {"ok": True, "id": (row.get("alert") or row).get("id")})
 
