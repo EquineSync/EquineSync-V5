@@ -69,11 +69,12 @@ None of these is changed by the queue PR. Each is a server or domain change.
    read (`operations.py:1798-1802`). Domain owner decides who may file.
 3. No readback route for non-turnout tasks, bulk, daily checks, amendments,
    incidents or medication logs. Unknown outcomes rely on replay idempotency.
-4. An amendment replay is skipped only when it matches the last amendment
-   (`horse_ledger.py:2044`); a later amendment by someone else lets a lost-reply
-   retry apply again. Care owner.
-5. A replayed held conflict opens a second `sync_conflicts` row
-   (`field_reliability.py:90-134`).
+4. Closed by #648: a daily-check amendment replay is checked against the last
+   50 applied ids and applied conditionally, so a lost-reply retry never
+   reapplies over a later edit, even when two retries race.
+5. Closed by #647: a replayed held write meets its own conflict (202 while
+   open, a final 409 after keep_existing), only for its author, with one row
+   per held client id even under racing replays.
 6. No unique index on `client_write_id` for daily checks, incidents or
    `client_log_id` for medication logs; two racing retries can both insert.
 7. Non-turnout `complete_task` does not apply `horse_read_filter` to linked
