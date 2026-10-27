@@ -105,20 +105,26 @@ async def barn_today(db, barn_id: str) -> date:
     return datetime.now(timezone.utc).astimezone(await barn_zone(db, barn_id)).date() if db is not None else _today()
 
 
-def held_labels(admission: Optional[Dict[str, Any]], today: Optional[date] = None) -> List[str]:
-    """Labels that make a member eligible: a confirmed record not past its
-    expiry, or (from before records existed) a label given directly with no
-    record for it. A claim waiting for review, a declined one or an expired
-    one never counts, and a record always outranks an old direct grant
-    (founder, 27 Oct)."""
+def held_labels(admission: Optional[Dict[str, Any]], today: Optional[date] = None,
+                rules: Optional[Dict[str, Any]] = None) -> List[str]:
+    """Labels that make a member eligible: a confirmed record, not past its
+    expiry, confirmed since the program last added that label. A claim
+    waiting for review, a declined one or an expired one never counts
+    (founder, 27 Oct); nor does a confirmation from before a label was
+    retired and added again."""
     row = admission or {}
     today = today or _today()
-    records = row.get("qualification_records") or []
-    recorded = {r["label"].lower() for r in records}
-    out = [label for label in row.get("qualifications") or [] if label.lower() not in recorded]
-    for record in records:
+    since = (rules or {}).get("label_since") or {}
+    current = {q.lower() for q in program_labels(rules)} if rules is not None else None
+    out: List[str] = []
+    for record in row.get("qualification_records") or []:
         confirmed = record.get("confirmed")
         if not confirmed:
+            continue
+        key = record["label"].lower()
+        if current is not None and key not in current:
+            continue
+        if (confirmed.get("at") or "") < since.get(key, ""):
             continue
         expires = confirmed.get("expires_on")
         if expires and date.fromisoformat(expires) < today:
@@ -170,8 +176,14 @@ async def set_rules(db, user, barn_id: str, key: Dict[str, Any], body: Dict[str,
             raise HTTPException(422, "A task can only require this program's own qualifications.")
         if labels:
             requirements[task_type.strip()] = labels
+    # When each label (re)joined the program: a confirmation from before that never counts.
+    stamp = _now()
+    old_since = current.get("label_since") or {}
+    label_since = {q.lower(): old_since.get(q.lower()) or stamp
+                   for q in program_labels({"qualifications": qualifications, "starter_list": starter_list})}
     doc = {**current, "id": current.get("id") or "chp_" + uuid.uuid4().hex[:20], "join_mode": join_mode,
            "qualifications": qualifications, "starter_list": starter_list, "task_requirements": requirements,
+           "label_since": label_since,
            "version": current.get("version", 0) + 1, "updated_at": _now(), "updated_by": user.get("id")}
     from pymongo.errors import DuplicateKeyError
     if hasattr(db[RULES], "create_index"):
@@ -301,7 +313,7 @@ async def apply_admission(db, barn_id: str, user: Dict[str, Any], scope: Dict[st
         row = await admission_for(db, barn_id, key, user.get("id"))
         roster = None if key["scope"] == "facility" else sorted(await ch.trainer_roster_horse_ids(db, barn_id, key["trainer_user_id"]))
         admitted_programs.append({**key, "roster": roster, "requirements": rules.get("task_requirements") or {},
-                                  "qualifications": held_labels(row, today)})
+                                  "qualifications": held_labels(row, today, rules)})
     out["programs"] = admitted_programs
     if not admitted_programs:
         out.update(mode="not_admitted", horse_ids=None if covered_by == "facility" else [], trainer_user_ids=[])
@@ -369,7 +381,6 @@ async def update_qualification(db, actor: Dict[str, Any], barn_id: str, key: Dic
     if body.get("qualifications_version", version) != version:
         raise HTTPException(409, {"code": "qualifications_changed", "message": "This member's qualifications changed. Refresh."})
     records = [dict(r) for r in (row or {}).get("qualification_records") or []]
-    legacy = list((row or {}).get("qualifications") or [])
     current = next((r for r in records if r["label"].lower() == wanted), None)
     labels = {q.lower(): q for q in program_labels(rules)}
     if action in ("claim_qualification", "confirm_qualification"):
@@ -379,7 +390,7 @@ async def update_qualification(db, actor: Dict[str, Any], barn_id: str, key: Dic
             raise HTTPException(422, "Choose one of this program's qualifications.")
         label = labels[wanted]
     else:
-        label = (current or {}).get("label") or next((q for q in legacy if q.lower() == wanted), None) or raw.strip()
+        label = (current or {}).get("label") or raw.strip()
     today = await barn_today(db, barn_id)
     now = _now()
     who = {"id": actor.get("id"), "name": actor.get("full_name") or "Barn member"}
@@ -395,6 +406,8 @@ async def update_qualification(db, actor: Dict[str, Any], barn_id: str, key: Dic
         if not pending:
             raise HTTPException(409, "There is no claim waiting for review.")
         current["pending"] = None
+        if not current.get("confirmed") and not current.get("declined"):
+            records = [r for r in records if r is not current]
     elif action == "confirm_qualification":
         from_claim = body.get("from_claim") is True
         if from_claim and not pending:
@@ -402,7 +415,8 @@ async def update_qualification(db, actor: Dict[str, Any], barn_id: str, key: Dic
         if pending and not from_claim:
             raise HTTPException(409, {"code": "claim_waiting",
                                       "message": "This member has a claim waiting for this label. Confirm or decline it."})
-        base = pending or {}
+        # A claim's details, or (recording again) the label's current confirmation.
+        base = pending or (current or {}).get("confirmed") or {}
         # A blank expiry keeps the claim's; the operator may set one, never silently drop it.
         expires = _expiry(body.get("expires_on"), today) if body.get("expires_on") else base.get("expires_on")
         evidence = _evidence(body.get("evidence")) if body.get("evidence") else base.get("evidence")
@@ -410,7 +424,7 @@ async def update_qualification(db, actor: Dict[str, Any], barn_id: str, key: Dic
             current = {"label": label, "confirmed": None, "pending": None, "declined": None}
             records.append(current)
         current["confirmed"] = {"expires_on": expires, "evidence": evidence, "by": who, "at": now,
-                                "claimed_by": base.get("by")}
+                                "claimed_by": (pending or {}).get("by")}
         current["pending"], current["declined"] = None, None
     elif action == "decline_qualification":
         if not pending:
@@ -420,25 +434,24 @@ async def update_qualification(db, actor: Dict[str, Any], barn_id: str, key: Dic
             raise HTTPException(422, "Say why this claim is declined (at most 300 characters).")
         current["declined"] = {"by": who, "at": now, "note": note.strip(), "claim": pending}
         current["pending"] = None
-    else:  # remove_qualification: the record and any older direct grant of the same label
-        if not current and not any(q.lower() == wanted for q in legacy):
+    else:  # remove_qualification
+        if not current:
             raise HTTPException(409, "This member does not hold that qualification.")
         records = [r for r in records if r is not current]
-        legacy = [q for q in legacy if q.lower() != wanted]
     if row is None:
         # An open program's member takes part without a stored admission until now.
         row = await record_admission(db, actor, barn_id, key, member_id, "approved", None,
                                      "Taking part (recorded with a qualification).")
     entry = {"state": row.get("state"), "at": now, "by_user_id": actor.get("id"), "note": f"{action}: {label}"}
-    await _write_qualifications(db, aid, version, records, legacy, now, entry)
+    await _write_qualifications(db, aid, version, records, now, entry)
     return await db[ADMISSIONS].find_one({"id": aid}, {"_id": 0})
 
 
-async def _write_qualifications(db, aid: str, version: int, records: List[Dict[str, Any]], legacy: List[str], now: str,
+async def _write_qualifications(db, aid: str, version: int, records: List[Dict[str, Any]], now: str,
                                 entry: Dict[str, Any]) -> None:
     fence = {"id": aid, "qualifications_version": version} if version else {
         "id": aid, "qualifications_version": {"$exists": False}}
-    result = await db[ADMISSIONS].update_one(fence, {"$set": {"qualification_records": records, "qualifications": legacy,
+    result = await db[ADMISSIONS].update_one(fence, {"$set": {"qualification_records": records,
                                                               "qualifications_version": version + 1, "updated_at": now},
                                                      "$push": {"history": {"$each": [entry], "$slice": -200}}})
     if getattr(result, "matched_count", 1) != 1:
@@ -447,23 +460,26 @@ async def _write_qualifications(db, aid: str, version: int, records: List[Dict[s
 
 async def drop_retired_labels(db, actor: Dict[str, Any], barn_id: str, key: Dict[str, Any], before: List[str],
                               after: List[str]) -> int:
-    """A label the program no longer has is removed from every member's records, so it cannot
-    come back confirmed if the label is added again later."""
+    """Tidy-up: a label the program no longer has is removed from members' records. Eligibility
+    does not depend on this finishing (``label_since`` already discounts an old confirmation)."""
     gone = {q.lower() for q in before} - {q.lower() for q in after}
     if not gone:
         return 0
     changed = 0
-    now = _now()
-    for row in await db[ADMISSIONS].find({"barn_id": barn_id, **key}, {"_id": 0, "history": 0}).to_list(5000):
-        records = [r for r in row.get("qualification_records") or [] if r["label"].lower() not in gone]
-        legacy = [q for q in row.get("qualifications") or [] if q.lower() not in gone]
-        if len(records) == len(row.get("qualification_records") or []) and len(legacy) == len(row.get("qualifications") or []):
-            continue
-        entry = {"state": row.get("state"), "at": now, "by_user_id": actor.get("id"),
-                 "note": "Labels the program no longer has were removed: " + ", ".join(sorted(gone))}
-        try:
-            await _write_qualifications(db, row["id"], row.get("qualifications_version", 0), records, legacy, now, entry)
-            changed += 1
-        except HTTPException:
-            pass  # changed meanwhile; the label no longer counts there anyway, it is not in the program
+    for row in await db[ADMISSIONS].find({"barn_id": barn_id, **key}, {"_id": 0, "id": 1}).to_list(5000):
+        for _ in range(3):  # a concurrent qualification change: read again and retry
+            current = await db[ADMISSIONS].find_one({"id": row["id"]}, {"_id": 0, "history": 0})
+            records = (current or {}).get("qualification_records") or []
+            kept = [r for r in records if r["label"].lower() not in gone]
+            if len(kept) == len(records):
+                break
+            now = _now()
+            entry = {"state": current.get("state"), "at": now, "by_user_id": actor.get("id"),
+                     "note": "Labels the program no longer has were removed: " + ", ".join(sorted(gone))}
+            try:
+                await _write_qualifications(db, row["id"], current.get("qualifications_version", 0), kept, now, entry)
+                changed += 1
+                break
+            except HTTPException:
+                continue
     return changed

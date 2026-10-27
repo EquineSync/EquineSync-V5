@@ -267,13 +267,13 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
                    # While the facility-wide program is on, it governs; trainer programs wait.
                    "governs": key["scope"] == "facility" or not facility_on}
             if row["can_operate"]:
-                row["admissions"] = [{**a, "eligible_labels": programs.held_labels(a, today)} for a in await db[programs.ADMISSIONS].find(
+                row["admissions"] = [{**a, "eligible_labels": programs.held_labels(a, today, rules)} for a in await db[programs.ADMISSIONS].find(
                     {"barn_id": barn_id, **key}, {"_id": 0, "history": 0}).to_list(500)]
             elif ch.is_member_role(user) and await _covers(barn_id, user, key):
                 mine = await programs.admission_for(db, barn_id, key, user["id"])
-                row["my_admission"] = {**{k: (mine or {}).get(k) for k in ("state", "qualifications", "qualification_records",
+                row["my_admission"] = {**{k: (mine or {}).get(k) for k in ("state", "qualification_records",
                                                                             "qualifications_version")},
-                                       "eligible_labels": programs.held_labels(mine, today)}
+                                       "eligible_labels": programs.held_labels(mine, today, rules)}
             else:
                 continue
             out.append(row)
@@ -369,7 +369,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
                                resource_type="community_help_admission", resource_id=doc["id"],
                                metadata={"scope": key["scope"], "member_user_id": target, "label": body.get("label")})
             return {**{k: v for k, v in doc.items() if k != "history"},
-                    "eligible_labels": programs.held_labels(doc, await programs.barn_today(db, barn_id))}
+                    "eligible_labels": programs.held_labels(doc, await programs.barn_today(db, barn_id), rules)}
         if action in ("request", "accept", "withdraw"):
             if target != user["id"] or not ch.is_member_role(user):
                 _deny(user, "program.admission", "Only the member can do that", request)
@@ -381,7 +381,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             if action == "withdraw" and not (state in ("approved", "requested", "invited") or (open_mode and state is None)):
                 raise HTTPException(409, "You are not taking part in this program.")
             new_state = {"request": "requested", "accept": "approved", "withdraw": "withdrawn"}[action]
-        elif action in ("invite", "approve", "decline", "revoke", "qualify"):
+        elif action in ("invite", "approve", "decline", "revoke"):
             if not programs.may_operate(user, key):
                 _deny(user, "program.admission", "Only the program's operator can do that", request)
             if not await _barn_member(barn_id, target):
@@ -395,16 +395,8 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
                 raise HTTPException(409, "There is no request to decline.")
             if action == "revoke" and not (state == "approved" or (open_mode and state is None)):
                 raise HTTPException(409, "This member is not taking part.")
-            if action == "qualify" and not (state == "approved" or (open_mode and state is None)):
-                raise HTTPException(409, "Give qualifications to a member who is taking part.")
-            known = {q.lower(): q for q in programs.program_labels(rules)}
-            if action in ("approve", "qualify") and body.get("qualifications") is not None:
-                asked = programs._labels(body.get("qualifications"), "qualifications")
-                if any(q.lower() not in known for q in asked):
-                    raise HTTPException(422, "Give only this program's own qualifications.")
-                qualifications = [known[q.lower()] for q in asked]
-            new_state = {"invite": "invited", "approve": "approved", "decline": "declined", "revoke": "revoked",
-                         "qualify": "approved"}[action]
+            # Qualifications are recorded one label at a time (claim, confirm), never in bulk here.
+            new_state = {"invite": "invited", "approve": "approved", "decline": "declined", "revoke": "revoked"}[action]
         else:
             raise HTTPException(422, "Unknown action.")
         await programs.ensure_admission_index(db)
@@ -415,7 +407,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             if new_state in ("withdrawn", "revoked") and not ch.scope_is_active(await ch.resolve_member_scope(db, barn_id, member)):
                 # Only when no program still covers the member are their waiting reports flagged.
                 await v2.flag_withdrawn_reports(db, barn_id, {"id": target}, doc["updated_at"])
-            if new_state == "approved" and action != "qualify":
+            if new_state == "approved":
                 await v2.flag_withdrawn_reports(db, barn_id, {"id": target}, doc["updated_at"], opted_in=True)
         await audit.record(action=f"community_help.program.{action}", user=user, request=request, barn_id=barn_id,
                            resource_type="community_help_admission", resource_id=doc["id"],

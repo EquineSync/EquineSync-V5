@@ -81,9 +81,10 @@ def test_a_task_type_can_require_a_program_qualification(monkeypatch, on):
     _opt_in(db, OWNER)
     assert "task-water" not in board_ids(db, OWNER)
     assert _report(db, OWNER, "task-water").status_code == 403
-    assert admit(db, MANAGER, OWNER["id"], "qualify", qualifications=["Safe around hoses"]).status_code == 200
+    assert admit(db, MANAGER, OWNER["id"], "confirm_qualification", label="Safe around hoses").status_code == 200
     assert "task-water" in board_ids(db, OWNER)
     assert _report(db, OWNER, "task-water").status_code == 200
+    assert admit(db, MANAGER, OWNER["id"], "qualify", qualifications=["Safe around hoses"]).status_code == 422  # retired
 
 
 def test_only_the_program_operator_changes_its_rules(monkeypatch, on):
@@ -136,8 +137,8 @@ def test_each_trainer_program_keeps_its_own_qualifications(monkeypatch, on):
     put = lambda t, **b: _client(t, db).put(f"{P}/rules", json={**tr(t), "version": 0, **b})
     assert put(TRAINER, qualifications=["Safe around hoses"], task_requirements={"water_refill": ["Safe around hoses"]}).status_code == 200
     assert put(TRAINER_2, qualifications=["Safe around hoses"]).status_code == 200
-    give = _client(TRAINER_2, db).post(f"{P}/admissions", json={**tr(TRAINER_2), "user_id": OWNER["id"], "action": "qualify",
-                                                                  "qualifications": ["Safe around hoses"]})
+    give = _client(TRAINER_2, db).post(f"{P}/admissions", json={**tr(TRAINER_2), "user_id": OWNER["id"],
+                                                                  "action": "confirm_qualification", "label": "Safe around hoses"})
     assert give.status_code == 200
     db.tasks.rows.append({**next(t for t in db.tasks.rows if t["id"] == "task-water"), "id": "task-water-comet", "linked_horse_ids": ["horse-1"]})
     ids = board_ids(db, OWNER)
@@ -218,26 +219,23 @@ def test_the_starter_list_can_be_switched_on(monkeypatch, on):
     assert "task-water" in board_ids(db, OWNER)
 
 
-def test_an_old_direct_grant_never_outlives_its_record(monkeypatch, on):
-    from datetime import date
-    from core import community_help_programs as programs
+def test_a_withdrawn_or_waiting_claim_never_cancels_a_confirmed_label(monkeypatch, on):
     _capture_audit(monkeypatch)
     db = _seeded_db()
     _enable_facility(db)
     rules(db, qualifications=["Safe around hoses"], task_requirements={"water_refill": ["Safe around hoses"]})
     _opt_in(db, OWNER)
-    assert admit(db, MANAGER, OWNER["id"], "qualify", qualifications=["Safe around hoses"]).status_code == 200
-    assert qual(db, MANAGER, OWNER["id"], "confirm_qualification", "Safe around hoses", expires_on="2030-06-30").status_code == 200
-
-    async def later(db, barn_id):
-        return date(2030, 7, 1)
-    monkeypatch.setattr(programs, "barn_today", later)
-    assert "task-water" not in board_ids(db, OWNER)  # the record's expiry wins over the old grant
-    monkeypatch.undo()
-    monkeypatch.setenv("FACILITY_FEATURES", "help_programs")
-    _capture_audit(monkeypatch)
-    removed = qual(db, MANAGER, OWNER["id"], "remove_qualification", "Safe around hoses")
-    assert removed.json()["eligible_labels"] == [] and removed.json()["qualifications"] == []
+    assert qual(db, MANAGER, OWNER["id"], "confirm_qualification", "Safe around hoses", expires_on="2099-01-01").status_code == 200
+    renewal = qual(db, OWNER, OWNER["id"], "claim_qualification", "Safe around hoses", expires_on="2100-01-01")
+    assert renewal.json()["eligible_labels"] == ["Safe around hoses"]
+    assert qual(db, OWNER, OWNER["id"], "withdraw_claim", "Safe around hoses").json()["eligible_labels"] == ["Safe around hoses"]
+    # Recording again with a blank expiry keeps the label's expiry rather than dropping it.
+    again = qual(db, MANAGER, OWNER["id"], "confirm_qualification", "Safe around hoses")
+    assert again.json()["qualification_records"][0]["confirmed"]["expires_on"] == "2099-01-01"
+    # A claim withdrawn before any confirmation leaves nothing behind.
+    _opt_in(db, RIDER)
+    qual(db, RIDER, RIDER["id"], "claim_qualification", "Safe around hoses")
+    assert qual(db, RIDER, RIDER["id"], "withdraw_claim", "Safe around hoses").json()["qualification_records"] == []
 
 
 def test_a_retired_label_is_cleared_and_does_not_return(monkeypatch, on):
@@ -252,6 +250,23 @@ def test_a_retired_label_is_cleared_and_does_not_return(monkeypatch, on):
     assert rules(db, starter_list=False).json()["labels_retired_from"] == 2
     assert rules(db, starter_list=True, task_requirements={"water_refill": ["Trailer driving"]}).status_code == 200
     assert "task-water" not in board_ids(db, OWNER)  # needs confirming again
+
+
+def test_a_confirmation_from_before_a_label_returned_does_not_count(monkeypatch, on):
+    from core import community_help_programs as programs
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    rules(db, qualifications=["Safe around hoses"])
+    _opt_in(db, OWNER)
+    qual(db, MANAGER, OWNER["id"], "confirm_qualification", "Safe around hoses")
+
+    async def skipped(*args, **kwargs):  # the tidy-up did not reach this member
+        return 0
+    monkeypatch.setattr(programs, "drop_retired_labels", skipped)
+    rules(db, qualifications=[])
+    rules(db, qualifications=["Safe around hoses"], task_requirements={"water_refill": ["Safe around hoses"]})
+    assert "task-water" not in board_ids(db, OWNER)
 
 
 def test_nothing_is_written_for_a_refused_request(monkeypatch, on):

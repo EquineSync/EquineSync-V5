@@ -98,7 +98,6 @@ function OperatorProgram({ program, members, starterLabels, onChange }) {
         {(program.admissions || []).map((a) => (
           <div key={a.id} className="flex items-center gap-2 flex-wrap text-[13px]" data-testid={`admission-${a.user_id}`}>
             <span>{name(a.user_id)}</span><StatusPill tone={a.state === "approved" ? "success" : "neutral"}>{a.state}</StatusPill>
-            {a.qualifications?.length > 0 && <span className="text-equine-inkMuted">{a.qualifications.join(", ")}</span>}
             <QualificationRecords records={a.qualification_records} eligible={a.eligible_labels || []} operator={a.state === "approved"}
               onAct={(action, label, extra = {}) => admit(a.user_id, action, { label, qualifications_version: a.qualifications_version || 0, ...extra })} />
             {a.state === "requested" && <><button type="button" className="btn-secondary text-[12px]" onClick={() => admit(a.user_id, "approve")}>Approve</button>
