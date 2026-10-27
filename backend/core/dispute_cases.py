@@ -55,8 +55,10 @@ it back to the provider with the record kept. The hold stays on until then,
 so an accepted refund that was never issued never reads resolved. A treatment
 the invoice cannot take (a refund on an unpaid invoice, a void on a paid one)
 is refused when it is proposed and when it is accepted; if it becomes
-impossible later, either party returns the outcome to review, kept in the
-outcome history. A billing action closes at most one case: the claim is a
+impossible later, the outcome goes back to review, kept in the outcome
+history. The payer may reopen an accepted outcome at any time (they could
+withdraw anyway); the provider only once the invoice can no longer take it,
+so the provider never backs out of what the payer accepted. A billing action closes at most one case: the claim is a
 unique index, so concurrent corrections cannot share it.
 
 Open for the founder or Finance (not built): a deadline or escalation to
@@ -283,10 +285,9 @@ async def open_case(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
 
 def _replay(earlier: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
     """The same operation_id returns the case it made, but only for the same request."""
-    asked = sorted((line.get("index"), line.get("amount")) for line in body.get("lines") or []
-                   if isinstance(line, dict))
-    held = sorted((line.get("index"), line.get("disputed_amount")) for line in earlier.get("lines") or [])
-    same_lines = [i for i, _ in asked] == [i for i, _ in held]
+    asked = sorted(line.get("index") for line in body.get("lines") or [] if isinstance(line, dict))
+    held = sorted(line.get("index") for line in earlier.get("lines") or [] if isinstance(line, dict))
+    same_lines = asked == held
     if earlier.get("invoice_id") != body.get("invoice_id") or earlier.get("kind") != body.get("kind") \
             or not same_lines:
         raise HTTPException(409, "This operation_id was used for a different dispute.")
@@ -605,13 +606,19 @@ async def record_correction(db, user, case_id: str, *, links: Any, note: Any) ->
 
 
 async def reopen_outcome(db, user, case_id: str, reason: Any) -> Dict[str, Any]:
-    """Either party: an accepted outcome the invoice can no longer take (paid after a void was
-    accepted, say) goes back to review, kept in the outcome history; the hold stays on."""
+    """An accepted outcome goes back to review, kept in the outcome history; the hold stays on.
+    The payer may do this at any time. The provider only when the invoice can no longer take the
+    treatment (paid after a void was accepted, say): it never backs out of what the payer accepted."""
     text = _text(reason, 2000)
     if not text:
         raise HTTPException(422, "Say why the accepted outcome cannot be carried out.")
     row = await get(db, user, case_id)
     who = _party(row, user.get("id"))
+    if who == "respondent":
+        invoice = await db.provider_invoices.find_one({"id": row.get("invoice_id")}, {"_id": 0, "status": 1}) or {}
+        if not _feasible((row.get("treatment") or {}).get("kind"), invoice):
+            raise HTTPException(409, "The invoice can still take the accepted outcome; carry it out, "
+                                     "or the payer may reopen it.")
 
     def change(r):
         if (r.get("treatment") or {}).get("state") != "awaiting_correction":

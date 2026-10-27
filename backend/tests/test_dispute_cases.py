@@ -548,6 +548,10 @@ def test_an_outcome_the_invoice_can_no_longer_take_goes_back_to_review(client, i
     assert back["outcome_history"][-1]["state"] == "reopened"
     assert step(client, OWNER, cid, "outcome/reopen", {"text": "again"}).status_code == 409
     assert step(client, VET, cid, "outcome", PARTIAL).status_code == 200                  # a refund now fits
+    step(client, OWNER, cid, "outcome/accept")
+    # Feasible: the provider cannot back out of what the payer accepted; the payer can.
+    assert step(client, VET, cid, "outcome/reopen", {"text": "changed my mind"}).status_code == 409
+    assert step(client, OWNER, cid, "outcome/reopen", {"text": "I would rather a credit"}).status_code == 200
 
 
 def test_line_less_holds_do_not_collide(client, isolated_app_database, enabled):
