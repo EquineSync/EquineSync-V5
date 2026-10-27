@@ -227,6 +227,13 @@ OUTSIDE_P01E_ROUTERS = frozenset({
     ("POST", "/api/admin/provider-directory/listings/{listing_id}/restrict"),
     ("POST", "/api/admin/provider-directory/listings/{listing_id}/lift"),
     ("GET", "/api/admin/provider-directory/listings/{listing_id}/reviews"),
+    # routes/pilot_close_scorecard.py (FF-45-R006), behind PROVIDER_FEATURES=pilot_scorecard.
+    # A read-only scorecard for super_admin and platform_admin over the FD-2026-09-20-19
+    # close-of-pilot criteria; it lists open support tickets (admin_ref, scrubbed subject,
+    # severity, never their bodies). Nothing is written but its audit row, the plain
+    # fail-open audit.record (counts only). The D-02 role set awaits a Founder
+    # classification.
+    ("GET", "/api/admin/pilot-close-scorecard"),
     # routes/testimonial_consents.py (FF-45-R005), behind PROVIDER_FEATURES=testimonial_consents.
     # Super_admin and platform_admin record a testimonial consent request for one person,
     # read them, check whether a use is covered, withdraw an unsigned request and record a

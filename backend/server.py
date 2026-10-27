@@ -155,6 +155,7 @@ from routes.provider_practices import build_router as build_provider_practices_r
 from routes.provider_service_menu import build_router as build_provider_service_menu_router
 from routes.dispute_cases import build_router as build_dispute_cases_router
 from routes.provider_directory import build_router as build_provider_directory_router
+from routes.pilot_close_scorecard import build_router as build_pilot_close_scorecard_router
 from routes.testimonial_consents import build_router as build_testimonial_consents_router
 from routes.provider_visit_prep import build_router as build_provider_visit_prep_router
 from routes.temporary_requests import build_router as build_temporary_requests_router
@@ -349,6 +350,13 @@ api_router.include_router(build_training_event_results_router(
 # FF-16: rider practice checklists, self-reports and trainer responses, behind TRAINING_FEATURES=practice.
 from routes.practice_assignments import build_router as build_practice_router  # noqa: E402
 api_router.include_router(build_practice_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-15-R001: trainer-published lesson openings and standing commitments, behind TRAINING_FEATURES=lessons.
+from routes.lesson_openings import build_router as build_lesson_openings_router  # noqa: E402
+api_router.include_router(build_lesson_openings_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
@@ -923,6 +931,13 @@ api_router.include_router(build_provider_directory_router(
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-45-R006 — the read-only pilot-close scorecard (core/pilot_close_scorecard.py;
+# founder decisions 27 Oct 2026, A12 = B11), behind PROVIDER_FEATURES=pilot_scorecard
+# (404 while it is off).
+api_router.include_router(build_pilot_close_scorecard_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
 # FF-45-R005 — testimonial consent records (core/testimonial_consents.py; founder
 # decisions 27 Oct 2026, A11 + B10 "Build consent in-app"), behind
 # PROVIDER_FEATURES=testimonial_consents (every route is 404 while it is off). Not
