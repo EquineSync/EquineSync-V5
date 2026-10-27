@@ -3,7 +3,7 @@ founder decision QR-077). See core/temporary_requests.py.
 
 All routes 404 unless ``PROVIDER_FEATURES`` names ``temporary_requests``.
 
-Horse side (the owner; the barn's staff with health:read; the horse's trainer):
+Horse side (the owner; the barn's management and the horse's trainer; staff with health:read):
   POST /horses/{horse_id}/temporary-requests                       the owner asks
   GET  /horses/{horse_id}/temporary-requests
   POST /horses/{horse_id}/temporary-requests/{request_id}/decision  manager or trainer
@@ -21,7 +21,8 @@ from pydantic import BaseModel, Field
 
 from core import audit
 from core import temporary_requests as tr
-from core.leasee_grants import is_assigned_trainer, is_owner_of
+from core.horse_ledger_grants import is_removed_custodian
+from core.leasee_grants import is_owner_of
 from core.permissions import require_permission
 from core.provider_access import is_provider_user
 from core.tenancy import resolve_barn_id
@@ -66,11 +67,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if is_provider_user(user):
             raise HTTPException(403, "Providers read temporary requests through /service-provider/temporary-requests")
         horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
-        if horse and (is_owner_of(user, horse) or is_assigned_trainer(user, horse)):
+        if horse and is_owner_of(user, horse):
             return horse
-        if not horse or horse.get("barn_id") != resolve_barn_id(user):
+        # FD-27: a custodian the owner removed gets the same 404 as another barn's horse.
+        if not horse or horse.get("barn_id") != resolve_barn_id(user) or is_removed_custodian(user, horse):
             raise HTTPException(404, "Horse not found")
-        require_permission(user, HEALTH_READ)
+        if not tr.may_decide(user, horse):  # deciders (barn owners included) read what they decide
+            require_permission(user, HEALTH_READ)
         return horse
 
     async def _audit(action: str, user, request: Request, row: Dict[str, Any], **metadata: Any) -> None:

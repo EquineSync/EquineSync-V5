@@ -48,6 +48,8 @@ def seed(db):
     db.horse_documents.insert_many([
         {"id": "tr-doc", "horse_id": "tr-h1", "barn_id": BARN, "status": "uploaded", "title": "Rehab plan"},
         {"id": "tr-doc-other", "horse_id": "tr-h-mgr", "barn_id": BARN, "status": "uploaded", "title": "Other"},
+        {"id": "tr-doc-archived", "horse_id": "tr-h1", "barn_id": BARN, "status": "uploaded", "title": "Old",
+         "archived_at": "2030-01-01T00:00:00+00:00"},
     ])
     return db
 
@@ -93,6 +95,8 @@ def test_the_owner_asks_and_the_manager_makes_the_arrangement_clear(client, isol
     assert out["requested_dates"]["end_date"] == "2030-03-14"   # the request itself is kept as asked
     seen = client.get("/api/service-provider/temporary-requests", headers=h(VET)).json()["items"]
     assert [x["id"] for x in seen] == [row["id"]]
+    assert "decision" not in seen[0] and MANAGER not in str(seen[0])     # who decided stays in the barn
+    assert seen[0]["approved_arrangement"].startswith("Walking to 21 March")
     db.horse_provider_assignments.update_one({"id": "tr-hpa"}, {"$set": {"status": "revoked"}})
     assert client.get("/api/service-provider/temporary-requests", headers=h(VET)).json()["items"] == []
     assert db.audit_log.count_documents({"action": {"$regex": "^temporary_request\\."}}) == 2
@@ -101,12 +105,14 @@ def test_the_owner_asks_and_the_manager_makes_the_arrangement_clear(client, isol
 def test_reaching_the_end_date_restores_nothing_and_completes_nothing(client, isolated_app_database, enabled):
     db = seed(isolated_app_database)
     before = db.horses.find_one({"id": "tr-h1"}, {"_id": 0})
-    rid = create(client, start_date="2020-01-01", end_date="2020-01-10").json()["id"]
-    out = decide(client, TRAINER, rid, decision="approve", approved_arrangement="Walking, then turnout").json()
+    rid = create(client).json()["id"]
+    r = decide(client, TRAINER, rid, decision="approve", approved_arrangement="Walking, then turnout")
+    assert r.status_code == 200
+    db.temporary_requests.update_one({"id": rid}, {"$set": {"decision.approved_dates": {
+        "start_date": "2020-01-01", "end_date": "2020-01-10"}}})       # time passes
+    out = client.get("/api/horses/tr-h1/temporary-requests", headers=h(OWNER)).json()["items"][0]
     assert out["phase"] == "ended" and "Nothing was restored or marked done" in out["note"]
     assert "completed" not in out and out["status"] == "approved"
-    listed = client.get("/api/horses/tr-h1/temporary-requests", headers=h(OWNER)).json()["items"]
-    assert listed[0]["phase"] == "ended"
     assert db.horses.find_one({"id": "tr-h1"}, {"_id": 0}) == before
     for name in CARE_COLLECTIONS:
         assert db[name].count_documents({}) == 0, name
@@ -119,6 +125,7 @@ def test_a_care_change_goes_to_care_approval_and_is_never_approved_here(client, 
     assert r.status_code == 422 and "care approval" in r.json()["detail"]
     out = decide(client, MANAGER, rid, decision="send_to_care_approval").json()
     assert out["status"] == "care_approval_needed" and out["phase"] is None
+    assert "care plan" in out["note"]
     for name in CARE_COLLECTIONS:
         assert db[name].count_documents({}) == 0, name
 
@@ -192,6 +199,7 @@ def test_only_the_requester_withdraws_and_only_while_pending(client, isolated_ap
     {"provider_user_id": "tr-nobody"},                              # no grant for this horse
     {"kind": "care_change", "provider_user_id": VET},
     {"document_ids": ["tr-doc-other"]},                             # another horse's document
+    {"document_ids": ["tr-doc-archived"]},                          # archived, though still "uploaded"
 ])
 def test_what_a_request_must_carry(client, isolated_app_database, enabled, over):
     db = seed(isolated_app_database)
@@ -223,3 +231,72 @@ def test_staff_read_the_horse_list_and_providers_do_not(client, isolated_app_dat
     assert len(client.get("/api/horses/tr-h1/temporary-requests", headers=h(GROOM)).json()["items"]) == 1
     assert client.get("/api/horses/tr-h1/temporary-requests", headers=h(VET)).status_code == 403
     assert client.get("/api/service-provider/temporary-requests", headers=h(OWNER)).status_code == 403
+
+
+def test_a_custodian_the_owner_removed_cannot_read_or_decide(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    rid = create(client).json()["id"]
+    db.horses.update_one({"id": "tr-h1"}, {"$set": {"removed_custodian_user_ids": [MANAGER, TRAINER]}})
+    for who in (MANAGER, TRAINER):
+        assert client.get("/api/horses/tr-h1/temporary-requests", headers=h(who)).status_code == 404
+        assert decide(client, who, rid, decision="approve", approved_arrangement="x").status_code == 404
+
+
+def test_the_barn_owner_reads_and_decides(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.users.insert_one({"id": "tr-bo", "barn_id": BARN, "role": "barn_owner", "account_status": "active",
+                         "role_status": "active"})
+    rid = create(client).json()["id"]
+    bo = headers("tr-bo", "barn_owner")
+    assert len(client.get("/api/horses/tr-h1/temporary-requests", headers=bo).json()["items"]) == 1
+    r = client.post(f"/api/horses/tr-h1/temporary-requests/{rid}/decision", headers=bo,
+                    json={"decision": "approve", "approved_arrangement": "Walking, then turnout"})
+    assert r.status_code == 200, r.text
+
+
+def test_the_horses_trainer_decides_only_from_the_horses_barn(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    rid = create(client).json()["id"]
+    db.users.update_one({"id": TRAINER}, {"$set": {"barn_id": "tr-elsewhere"}})
+    r = client.post(f"/api/horses/tr-h1/temporary-requests/{rid}/decision",
+                    headers=headers(TRAINER, "trainer", "tr-elsewhere"),
+                    json={"decision": "approve", "approved_arrangement": "x"})
+    assert r.status_code == 404
+
+
+def test_approving_after_the_end_date_has_passed_is_refused(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    rid = create(client, start_date="2020-01-01", end_date="2020-01-10").json()["id"]
+    assert decide(client, MANAGER, rid, decision="approve", approved_arrangement="x").status_code == 422
+    assert decide(client, MANAGER, rid, decision="approve", approved_arrangement="x",
+                  start_date="2030-01-01", end_date="2030-01-10").status_code == 200
+
+
+def test_a_ledger_granted_provider_can_be_named_and_reads_it(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.horse_provider_assignments.delete_one({"id": "tr-hpa"})
+    db.horse_access_grants.insert_one({"id": "tr-lg", "horse_id": "tr-h1", "barn_id": BARN,
+                                       "grant_type": "ledger_view", "category": "provider",
+                                       "grantee_user_id": VET, "status": "active"})
+    rid = create(client, provider_user_id=VET).json()["id"]
+    decide(client, MANAGER, rid, decision="approve", approved_arrangement="ok")
+    assert [x["id"] for x in client.get("/api/service-provider/temporary-requests",
+                                        headers=h(VET)).json()["items"]] == [rid]
+
+
+def test_a_disabled_barn_hides_requests_from_the_provider(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    rid = create(client, provider_user_id=VET).json()["id"]
+    decide(client, MANAGER, rid, decision="approve", approved_arrangement="ok")
+    db.users.update_one({"id": VET}, {"$set": {"barn_id": "tr-vet-home"}})
+    db.barns.update_one({"id": BARN}, {"$set": {"status": "disabled"}})
+    r = client.get("/api/service-provider/temporary-requests", headers=headers(VET, "veterinarian", "tr-vet-home"))
+    assert r.status_code in (200, 403) and (r.status_code == 403 or r.json()["items"] == [])
+
+
+def test_a_badly_formed_stored_decision_is_not_a_500(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    rid = create(client).json()["id"]
+    db.temporary_requests.update_one({"id": rid}, {"$set": {"status": "approved", "decision": "junk"}})
+    r = client.get("/api/horses/tr-h1/temporary-requests", headers=h(OWNER))
+    assert r.status_code == 200 and r.json()["items"][0]["phase"] is None

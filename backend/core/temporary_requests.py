@@ -17,11 +17,17 @@ So:
   documents, and either the arrangement wanted afterwards or a request that
   staff review what happens afterwards.
 * The barn's management (admin, barn owner, barn manager) or the horse's
-  assigned trainer decides it; never the requester. Approving a service needs
-  the approved arrangement written out, and may adjust the dates.
-* A ``care_change`` is never approved here: it is declined or sent to care
-  approval, and nothing in this module writes care instructions, tasks or
-  medication records.
+  assigned trainer, each acting from the horse's barn, decides it; never the
+  requester, and never a custodian the owner removed from the horse (FD-27).
+  Approving a service needs the approved arrangement written out, and may
+  adjust the dates, but not to an end date already past.
+* A ``care_change`` is never approved here: it is declined or marked
+  ``care_approval_needed``, which tells staff to record the change through the
+  horse's care plan. Nothing in this module writes care instructions, tasks
+  or medication records.
+* A named provider must currently be granted the horse (``provider_grants``:
+  every assignment shape, FD-27 ledger grants, categories, disabled barns),
+  and reads only approved requests naming them while that grant lasts.
 * Once approved, the request is ``upcoming``, ``in_effect`` or ``ended`` by the
   barn's local date. Ending changes nothing: it restores no instruction and
   marks no work done. The view says so.
@@ -43,6 +49,7 @@ from core.barn_clock import barn_zone
 from core.barn_scope import BARN_MANAGEMENT_ROLES
 from core.leasee_grants import is_assigned_trainer, is_owner_of
 from core.minor_communication import resolve_minor_recipients
+from core.provider_access import is_provider_user, provider_grants
 from core.tenancy import resolve_barn_id
 
 FEATURE = "temporary_requests"
@@ -52,6 +59,8 @@ AFTERWARD_MODES = ("arrangement", "staff_review")
 MAX_DOCUMENTS = 10
 ENDED_NOTE = ("This request has ended. Nothing was restored or marked done automatically; "
               "check the horse's current instructions and the approved arrangement afterward.")
+CARE_NOTE = ("Care-instruction changes follow care approval: record this change through the horse's care plan. "
+             "Nothing here changed the horse's instructions.")
 _PRINCIPAL = {"_id": 0, "id": 1, "role": 1, "barn_id": 1, "account_status": 1, "status": 1,
               "role_status": 1, "disabled": 1}
 
@@ -91,11 +100,11 @@ async def _current(db, uid: str) -> Optional[Dict[str, Any]]:
 
 
 def may_decide(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
-    """The authorized manager (of the horse's barn) or the horse's trainer."""
-    if is_assigned_trainer(user, horse):
-        return True
-    return (user.get("role") in BARN_MANAGEMENT_ROLES
-            and resolve_barn_id(user) == horse.get("barn_id"))
+    """The authorized manager or the horse's trainer, acting from the horse's
+    barn. The route refuses a custodian the owner removed before this runs."""
+    if resolve_barn_id(user) != horse.get("barn_id"):
+        return False
+    return is_assigned_trainer(user, horse) or user.get("role") in BARN_MANAGEMENT_ROLES
 
 
 async def _documents(db, horse: Dict[str, Any], ids: List[str]) -> List[Dict[str, Any]]:
@@ -106,7 +115,7 @@ async def _documents(db, horse: Dict[str, Any], ids: List[str]) -> List[Dict[str
         return []
     rows = await db.horse_documents.find(
         {"id": {"$in": wanted}, "horse_id": horse.get("id"), "barn_id": horse.get("barn_id"),
-         "status": "uploaded"}, {"_id": 0, "id": 1, "title": 1}).to_list(len(wanted))
+         "status": "uploaded", "archived_at": None}, {"_id": 0, "id": 1, "title": 1}).to_list(len(wanted))
     if len(rows) != len(wanted):
         raise HTTPException(422, "Each document must be an uploaded document on this horse.")
     return [{"id": r["id"], "title": r.get("title")} for r in rows]
@@ -115,9 +124,10 @@ async def _documents(db, horse: Dict[str, Any], ids: List[str]) -> List[Dict[str
 async def _provider(db, horse: Dict[str, Any], provider_user_id: Optional[str]) -> Optional[str]:
     if not provider_user_id:
         return None
-    grant = await db.horse_provider_assignments.find_one(
-        {"horse_id": horse.get("id"), "provider_user_id": provider_user_id, "status": "active"}, {"_id": 1})
-    if not grant:
+    provider = await _current(db, str(provider_user_id))
+    full = provider and await db.users.find_one({"id": provider["id"]}, {"_id": 0})
+    if not (full and is_provider_user(full)
+            and any(g.get("horse_id") == horse.get("id") for g in await provider_grants(db, full))):
         raise HTTPException(422, "That provider does not hold an active grant for this horse.")
     return provider_user_id
 
@@ -190,9 +200,10 @@ async def decide(db, user, horse: Dict[str, Any], request_id: str, body: Dict[st
         if not arrangement:
             raise HTTPException(422, "Write out the approved arrangement, including what happens afterward.")
         dates = row["requested_dates"]
-        record.update({"approved_arrangement": arrangement,
-                       "approved_dates": _dates(body.get("start_date") or dates["start_date"],
-                                                body.get("end_date") or dates["end_date"])})
+        approved = _dates(body.get("start_date") or dates["start_date"], body.get("end_date") or dates["end_date"])
+        if approved["end_date"] < await _today(db, horse.get("barn_id")):
+            raise HTTPException(422, "The end date has passed; approve it with current dates or decline it.")
+        record.update({"approved_arrangement": arrangement, "approved_dates": approved})
         status = "approved"
     elif decision == "decline":
         if not record["reason"]:
@@ -218,9 +229,10 @@ async def withdraw(db, user, horse: Dict[str, Any], request_id: str) -> Dict[str
 
 
 def phase(row: Dict[str, Any], today: str) -> Optional[str]:
-    if row.get("status") != "approved":
+    decision = row.get("decision")
+    if row.get("status") != "approved" or not isinstance(decision, dict):
         return None
-    dates = ((row.get("decision") or {}).get("approved_dates")) or {}
+    dates = decision.get("approved_dates") if isinstance(decision.get("approved_dates"), dict) else {}
     start, end = dates.get("start_date"), dates.get("end_date")
     if not start or not end:
         return None
@@ -237,7 +249,8 @@ async def view(db, row: Dict[str, Any], today: Optional[str] = None) -> Dict[str
     today = today or await _today(db, row.get("barn_id"))
     out = {k: v for k, v in row.items() if k != "_id"}
     out["phase"] = phase(row, today)
-    out["note"] = ENDED_NOTE if out["phase"] == "ended" else None
+    out["note"] = (ENDED_NOTE if out["phase"] == "ended"
+                   else CARE_NOTE if row.get("status") == "care_approval_needed" else None)
     return out
 
 
@@ -251,12 +264,15 @@ async def for_horse(db, horse: Dict[str, Any]) -> List[Dict[str, Any]]:
 async def for_provider(db, user) -> List[Dict[str, Any]]:
     """Approved service requests naming this provider, on horses they still hold a grant for."""
     uid = user.get("id")
-    granted = await db.horse_provider_assignments.distinct("horse_id", {"provider_user_id": uid, "status": "active"})
+    granted = sorted({g["horse_id"] for g in await provider_grants(db, user)})
     rows = await db[COLLECTION].find({"provider_user_id": uid, "status": "approved",
                                       "horse_id": {"$in": granted}}, {"_id": 0}).sort("created_at", -1).to_list(200)
     out = []
     for r in rows:
         v = await view(db, r)
-        out.append({k: v.get(k) for k in ("id", "horse_id", "horse_name", "kind", "requested", "instructions",
-                                          "decision", "phase", "note")})
+        decision = v.get("decision") or {}
+        out.append({**{k: v.get(k) for k in ("id", "horse_id", "horse_name", "kind", "requested", "instructions",
+                                             "phase", "note")},
+                    "approved_arrangement": decision.get("approved_arrangement"),
+                    "approved_dates": decision.get("approved_dates")})
     return out
