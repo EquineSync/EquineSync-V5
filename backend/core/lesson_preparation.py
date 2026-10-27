@@ -92,39 +92,73 @@ async def preparation(db, user, lesson_id):
     return result
 
 
+# The participant checklist questions, asked of the trainer instead.
+TRAINER_QUESTIONS = {
+    'start_time': 'What time is the lesson?',
+    'duration_min': 'How long is the lesson?',
+    'trainer_name': 'Who is teaching the lesson?',
+    'horse_name': 'Which horse will be ridden?',
+    'location_name': 'Where should we meet you?',
+}
+DRAFT_ITEMS = 5
+FEEDBACK_ITEMS = 10
+
+
+async def _own_minor_login(db, user, rider):
+    """True when the reader is the minor rider themself (the refusal practice gives them)."""
+    from core import practice_assignments as practice
+    if not await practice._is_minor(db, user, rider):
+        return False
+    own = {str(user['student_profile_id'])} if user.get('student_profile_id') else set()
+    own |= {str(sp['id']) for sp in await db.student_profiles.find(
+        barn_filter(user, {'linked_user_id': user.get('id')}), {'_id': 0, 'id': 1}).to_list(50)}
+    return str(rider.get('student_profile_id') or '') in own
+
+
 async def _shared_sources(db, user, rider, facts, questions):
     """FF-16-R004: what the trainer shared for this rider, each with its source and version.
 
     The practice family view decides access, so a minor's own login gets no trainer
-    text here either: their guardian keeps the practice list (FF-16-R007).
+    text here either: their guardian keeps the practice list (FF-16-R007). Any other
+    refusal is not ours to soften and propagates.
     """
     from core import practice_assignments as practice
     gaps = ['No lesson goals are recorded for riders in EquineSync. Ask your trainer what this lesson will work on.']
     try:
         view = await practice.family_view(db, user, rider['id'])
     except HTTPException as exc:
-        if exc.status_code != 403:
+        if exc.status_code != 403 or not await _own_minor_login(db, user, rider):
             raise
         return {'shared_sources': {'homework': [], 'feedback': [], 'gaps': [
             'Your guardian keeps your practice list and asks your trainer for you.', *gaps]},
             'ask_trainer': {'available': False, 'reason': 'guardian_asks'}}
     homework = [{'text': item['text'],
-                 'source': {'kind': 'practice_item', 'id': item['id'], 'text_version': item['text_version'],
+                 'source': {'kind': 'practice_item', 'id': item['id'], 'text_version': item.get('text_version'),
                             'updated_at': item.get('updated_at')}} for item in view['items']]
+    answered = [report for report in view['self_reports'] if report.get('response')]
     feedback = [{'text': report['response']['text'], 'responded_at': report['response'].get('responded_at'),
                  'source': {'kind': 'practice_response', 'report_id': report['id'], 'item_id': report['item_id'],
                             'item_version': report['item_version'], 'item_changed_since': report['item_changed_since']}}
-                for report in view['self_reports'] if report.get('response')][:10]
+                for report in answered[:FEEDBACK_ITEMS]]
     if not homework:
         gaps.append('Your trainer has not added practice items for this rider.')
     if not feedback:
         gaps.append('There is no shared trainer feedback on practice reports yet.')
-    lines = [f"Questions before my lesson{' on ' + facts['start_time'][:10] if facts.get('start_time') else ''}:"]
-    lines += [f"- {q['text']}" for q in questions]
-    lines += [f"- About my practice item \"{h['text']}\" (version {h['source']['text_version']}):" for h in homework[:5]]
+    if len(answered) > FEEDBACK_ITEMS:
+        gaps.append(f'Only the {FEEDBACK_ITEMS} most recent shared responses are listed.')
     guardian = await practice._is_minor(db, user, rider)
+    whose = f"{facts['rider_name']}'s" if guardian else 'my'
+    day = f" on {facts['start_time'][:10]}" if facts.get('start_time') else ''
+    lines = [f'Questions about {whose} lesson{day}:']
+    lines += [f"- {TRAINER_QUESTIONS[q['field']]}" for q in questions if q['field'] in TRAINER_QUESTIONS]
+    for item in homework[:DRAFT_ITEMS]:
+        version = item['source']['text_version']
+        lines.append(f"- About {whose} practice item \"{item['text']}\"" + (f' (version {version})' if version else '') + ':')
+    if len(homework) > DRAFT_ITEMS:
+        lines.append(f'- ({len(homework) - DRAFT_ITEMS} more practice items are not listed here.)')
     return {'shared_sources': {'homework': homework, 'feedback': feedback, 'gaps': gaps},
             'ask_trainer': {'available': True, 'draft': '\n'.join(lines), 'sent': False,
+                            # A label for the Messages screen: the thread itself is chosen and checked there.
                             'thread': 'guardian' if guardian else 'rider',
-                            'note': ('Review this and send it from Messages, where your guardian is included. '
+                            'note': (f"Review this and send it from Messages, in {facts['rider_name']}'s guardian thread. "
                                      if guardian else 'Review this and send it from Messages. ') + 'Nothing is sent from here.'}}

@@ -70,11 +70,19 @@ def prep(client, lesson="l_adult", user="rider_ps"):
     return ok(client.get(f"/api/my-lessons/{lesson}/preparation", headers=h(user)))["preparation"]
 
 
+def _stable(view):
+    return {**view, "source": {k: v for k, v in view["source"].items() if k != "checked_at"}}
+
+
 def test_switch_off_leaves_preparation_exactly_as_before(client, db, monkeypatch):
-    item = add(client, "r_adult", "ps-add-1", "Two-point, 3 x 1 minute")
     monkeypatch.delenv("TRAINING_FEATURES")
-    view = prep(client)
-    assert "shared_sources" not in view and "ask_trainer" not in view and item["text"] not in str(view)
+    baseline = _stable(prep(client))
+    monkeypatch.setenv("TRAINING_FEATURES", "practice")
+    add(client, "r_adult", "ps-add-1", "Two-point, 3 x 1 minute")
+    on = _stable(prep(client))
+    monkeypatch.delenv("TRAINING_FEATURES")
+    assert _stable(prep(client)) == baseline
+    assert {k: v for k, v in on.items() if k not in ("shared_sources", "ask_trainer")} == baseline
 
 
 def test_an_adult_rider_sees_their_homework_and_only_shared_feedback_with_sources(client, db):
@@ -117,7 +125,9 @@ def test_a_guardian_prepares_for_their_ward_in_the_guardian_thread(client, db):
     add(client, "r_minor", "ps-add-m", "Heels down at the walk")
     view = prep(client, "l_minor", "guardian_ps")
     assert [x["text"] for x in view["shared_sources"]["homework"]] == ["Heels down at the walk"]
-    assert view["ask_trainer"]["thread"] == "guardian" and "guardian is included" in view["ask_trainer"]["note"]
+    ask = view["ask_trainer"]
+    assert ask["thread"] == "guardian" and "Tia's guardian thread" in ask["note"]
+    assert ask["draft"].startswith(f"Questions about Tia's lesson on {SOON}:") and "Tia's practice item" in ask["draft"]
 
 
 def test_a_minors_own_login_gets_no_trainer_text_and_no_ask(client, db):
@@ -137,8 +147,8 @@ def test_a_completed_lesson_has_no_shared_sources(client, db):
 def test_missing_facts_become_questions_in_the_draft(client, db):
     db.lessons.update_one({"id": "l_adult"}, {"$unset": {"horse_name": "", "location_name": ""}})
     ask = prep(client)["ask_trainer"]
-    assert "Confirm your horse with your trainer" in ask["draft"] and "Confirm where to meet your trainer" in ask["draft"]
-    assert ask["draft"].startswith(f"Questions before my lesson on {SOON}:")
+    assert "- Which horse will be ridden?" in ask["draft"] and "- Where should we meet you?" in ask["draft"]
+    assert "Confirm" not in ask["draft"] and ask["draft"].startswith(f"Questions about my lesson on {SOON}:")
 
 
 def test_preparing_writes_nothing(client, db):
@@ -153,3 +163,31 @@ def test_a_revoked_guardian_link_ends_the_preparation(client, db):
     add(client, "r_minor", "ps-add-m", "Heels down at the walk")
     db.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "revoked"}})
     assert client.get("/api/my-lessons/l_minor/preparation", headers=h("guardian_ps")).status_code == 404
+
+
+def test_a_guardian_whose_consent_is_pending_gets_nothing(client, db):
+    add(client, "r_minor", "ps-add-m", "Heels down at the walk")
+    db.guardian_links.update_one({"id": "gl"}, {"$set": {"consent_status": "pending"}})
+    assert client.get("/api/my-lessons/l_minor/preparation", headers=h("guardian_ps")).status_code == 404
+
+
+def test_shared_feedback_on_an_archived_item_stays_and_long_lists_say_so(client, db):
+    items = [add(client, "r_adult", f"ps-add-{n}", f"Exercise {n}") for n in range(7)]
+    respond(client, report(client, items[0], "ps-rep-0", "rider_ps"), "Kept after archiving", shared=True)
+    ok(client.patch(f"/api/practice-items/{items[0]['id']}", headers=h(), json={"request_id": "ps-arch", "version": items[0]["version"], "status": "archived"}))
+    view = prep(client)
+    assert [f["text"] for f in view["shared_sources"]["feedback"]] == ["Kept after archiving"]
+    assert len(view["shared_sources"]["homework"]) == 6 and "(1 more practice items are not listed here.)" in view["ask_trainer"]["draft"]
+
+
+@pytest.mark.parametrize("user,lesson,status", [("rider_ps", "l_adult", 403), ("rider_ps", "l_adult", 404),
+                                                 ("guardian_ps", "l_minor", 403), ("minor_ps", "l_minor", 404)])
+def test_any_other_refusal_from_the_practice_view_propagates(client, db, monkeypatch, user, lesson, status):
+    """Only the minor's own login turns a 403 into guardian_asks; a guardian's 403 or any 404 propagates."""
+    from fastapi import HTTPException
+    from core import practice_assignments
+
+    async def refuse(*args, **kwargs):
+        raise HTTPException(status, "Refused")
+    monkeypatch.setattr(practice_assignments, "family_view", refuse)
+    assert client.get(f"/api/my-lessons/{lesson}/preparation", headers=h(user)).status_code == status
