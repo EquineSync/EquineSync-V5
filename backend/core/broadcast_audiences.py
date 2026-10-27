@@ -2,9 +2,10 @@
 
 FF-28-R004 (client-wide audience review) and FF-28-R005 (reusable named and
 dynamic audiences), dormant behind ``COMMS_FEATURES=broadcasts``. Nothing here
-delivers a message: FD-2026-09-09-15 holds Group Messaging as "logged locally
-and held" until a delivery provider is proven, and whether a broadcast may be
-delivered in-app is a founder question (asked 27 Oct 2026).
+delivers a message; core/broadcasts.py sends. Founder row B37 (27 Oct 2026),
+"In-app now; email+SMS after proofs": a broadcast is delivered in-app at once
+when the switch is on; email and SMS each stay held until that channel's own
+staging proof and switch value.
 
 Who may address clients, and which clients (founder, 27 Oct 2026, row B36
 "Managers + own trainers"):
@@ -63,7 +64,7 @@ KIND_FACILITY_CLIENTS = "facility_clients"
 KIND_PROGRAM_CLIENTS = "program_clients"
 KIND_NAMED = "named"
 KINDS = (KIND_FACILITY_CLIENTS, KIND_PROGRAM_CLIENTS, KIND_NAMED)
-# Only in-app is offered; email and SMS stay held (FD-2026-09-09-15, FD-2026-09-20-03).
+# In-app now; email and SMS stay held until each channel's staging proof (founder row B37).
 CHANNELS = ("in_app",)
 HELD_CHANNELS = ("email", "sms")
 MAX_NAMED = 500

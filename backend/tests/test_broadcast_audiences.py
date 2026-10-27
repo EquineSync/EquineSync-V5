@@ -75,8 +75,10 @@ def on_mongo(mongo_url, _require_mongo, monkeypatch):
                     await db[name].insert_many([dict(r) for r in rows])
                 acting = {"user": None}
                 from routes.broadcast_audiences import build_router
+                from routes.broadcasts import build_router as build_broadcasts
                 app = FastAPI()
                 app.include_router(build_router(db, lambda: acting["user"]), prefix="/api")
+                app.include_router(build_broadcasts(db, lambda: acting["user"]), prefix="/api")
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as api:
                     def as_(uid):
                         acting["user"] = next(u for u in seed["users"] if u["id"] == uid)

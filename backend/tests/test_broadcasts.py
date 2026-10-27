@@ -1,0 +1,166 @@
+"""FF-28-R004 to R007: broadcasts are sent in-app to a freshly reviewed audience,
+replies are private to one client and the current handlers, and handler
+changes are explicit, audited and end access without erasing what was written.
+
+Real MongoDB, behind COMMS_FEATURES=broadcasts (founder row B37: in-app now,
+email and SMS held until each channel's proof).
+"""
+import pytest
+
+from test_broadcast_audiences import BARN, ids, membership, on_mongo, review, user  # noqa: F401
+
+
+async def send(api, criteria, token, request_id="req-000001", subject="Arena closed Saturday", body="Footing work."):
+    return await api.post("/api/broadcasts", json={"subject": subject, "body": body, "criteria": criteria,
+                                                   "review_token": token, "request_id": request_id})
+
+
+async def sent_everyone(as_):
+    api = as_("mgr")
+    first = (await review(api, {"kind": "facility_clients"})).json()
+    r = await send(api, first["criteria"], first["review_token"])
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_a_send_delivers_in_app_to_the_reviewed_audience_and_holds_email_and_sms(on_mongo):
+    async def scenario(db, as_):
+        sent = await sent_everyone(as_)
+        assert sent["recipient_count"] == 5
+        assert sent["channels"] == {"in_app": "delivered", "email": "held_pending_proof", "sms": "held_pending_proof"}
+        assert sent["handler_user_ids"] == ["mgr"] and "recipients" not in sent
+        receipts = await db.broadcast_receipts.find({"broadcast_id": sent["id"]}).to_list(10)
+        assert sorted(r["user_id"] for r in receipts) == ["aunt-1", "mom-1", "owner-1", "owner-2", "teen-1"]
+        notes = await db.notifications.find({"event_type": "broadcast.received"}).to_list(10)
+        assert len(notes) == 5 and all(n["link"] == f"/broadcasts/received/{sent['id']}" for n in notes)
+    on_mongo(scenario)
+
+
+def test_a_repeated_request_returns_the_same_broadcast_and_a_reused_id_is_refused(on_mongo):
+    async def scenario(db, as_):
+        sent = await sent_everyone(as_)
+        api = as_("mgr")
+        again = await send(api, {"kind": "facility_clients"}, "0" * 64)
+        assert again.status_code == 200 and again.json()["id"] == sent["id"]
+        assert await db.broadcast_receipts.count_documents({}) == 5
+        other = await send(api, {"kind": "facility_clients"}, "0" * 64, body="Something else")
+        assert other.status_code == 409
+    on_mongo(scenario)
+
+
+def test_a_send_on_a_stale_review_is_refused_with_the_new_review(on_mongo):
+    async def scenario(db, as_):
+        api = as_("mgr")
+        first = (await review(api, {"kind": "facility_clients"})).json()
+        await db.users.insert_one(user("owner-4", "horse_owner"))
+        await db.account_memberships.insert_one(membership("owner-4", "horse_owner"))
+        r = await send(api, first["criteria"], first["review_token"])
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "audience_changed"
+        assert "owner-4" in ids(r.json()["detail"]["review"])
+        assert await db.broadcasts.count_documents({}) == 0 and await db.broadcast_receipts.count_documents({}) == 0
+    on_mongo(scenario)
+
+
+def test_a_recipient_reads_their_copy_without_seeing_who_else_received_it(on_mongo):
+    async def scenario(db, as_):
+        sent = await sent_everyone(as_)
+        mine = (await as_("owner-1").get("/api/broadcasts/received")).json()["broadcasts"]
+        assert [b["id"] for b in mine] == [sent["id"]] and mine[0]["read_at"] is None
+        assert set(mine[0]) == {"id", "subject", "body", "sender_name", "barn_id", "sent_at", "read_at", "can_reply"}
+        one = (await as_("owner-1").get(f"/api/broadcasts/received/{sent['id']}")).json()
+        assert one["read_at"]
+        assert (await as_("far-owner").get(f"/api/broadcasts/received/{sent['id']}")).status_code == 404
+        assert (await as_("trainer-1").get(f"/api/broadcasts/received/{sent['id']}")).status_code == 404
+    on_mongo(scenario)
+
+
+async def reply(api, bid, body="Is the round pen open?", request_id="rep-000001"):
+    return await api.post(f"/api/broadcasts/received/{bid}/replies", json={"body": body, "request_id": request_id})
+
+
+def test_a_reply_is_private_to_that_client_and_the_current_handlers(on_mongo):
+    async def scenario(db, as_):
+        sent = await sent_everyone(as_)
+        r = await reply(as_("owner-1"), sent["id"])
+        assert r.status_code == 200, r.text
+        thread = r.json()
+        assert thread["client_user_id"] == "owner-1" and [m["body"] for m in thread["messages"]] == ["Is the round pen open?"]
+        assert (await as_("mgr").get(f"/api/broadcast-threads/{thread['id']}")).status_code == 200
+        for outsider in ("trainer-1", "owner-2", "groom-1"):
+            assert (await as_(outsider).get(f"/api/broadcast-threads/{thread['id']}")).status_code == 404, outsider
+        assert await db.notifications.count_documents({"event_type": "broadcast.reply", "user_id": "mgr"}) == 1
+        # The same reply retried is one message; the manager answers in the thread.
+        await reply(as_("owner-1"), sent["id"])
+        answer = await as_("mgr").post(f"/api/broadcast-threads/{thread['id']}/messages",
+                                       json={"body": "Yes, until noon.", "request_id": "ans-000001"})
+        assert [m["body"] for m in answer.json()["messages"]] == ["Is the round pen open?", "Yes, until noon."]
+        assert [t["id"] for t in (await as_("owner-2").get("/api/broadcast-threads")).json()["threads"]] == []
+    on_mongo(scenario)
+
+
+def test_a_teens_reply_includes_their_guardian_only_while_they_are_still_the_guardian(on_mongo):
+    async def scenario(db, as_):
+        sent = await sent_everyone(as_)
+        thread = (await reply(as_("teen-1"), sent["id"])).json()
+        assert (await as_("aunt-1").get(f"/api/broadcast-threads/{thread['id']}")).status_code == 200
+        await db.guardian_links.update_one({"id": "gl-1"}, {"$set": {"status": "revoked"}})
+        assert (await as_("aunt-1").get(f"/api/broadcast-threads/{thread['id']}")).status_code == 404
+    on_mongo(scenario)
+
+
+def test_handlers_change_explicitly_with_a_reason_and_removal_ends_access_but_keeps_what_was_written(on_mongo):
+    async def scenario(db, as_):
+        sent = await sent_everyone(as_)
+        thread = (await reply(as_("owner-1"), sent["id"])).json()
+        mgr = as_("mgr")
+        path = f"/api/broadcasts/{sent['id']}/handlers"
+        assert (await mgr.post(path, json={"user_id": "owner-2", "action": "add", "reason": "x"})).status_code == 422
+        added = await mgr.post(path, json={"user_id": "trainer-1", "action": "add", "reason": "Covering lessons"})
+        assert added.status_code == 200 and added.json()["handler_user_ids"] == ["mgr", "trainer-1"]
+        trainer = as_("trainer-1")
+        assert (await trainer.post(path, json={"user_id": "mgr", "action": "remove", "reason": "x"})).status_code == 403
+        await trainer.post(f"/api/broadcast-threads/{thread['id']}/messages",
+                           json={"body": "I can help.", "request_id": "tr-0000001"})
+        mgr = as_("mgr")
+        removed = await mgr.post(path, json={"user_id": "trainer-1", "action": "remove", "reason": "Back from leave"})
+        assert removed.json()["handler_user_ids"] == ["mgr"]
+        assert [h["action"] for h in removed.json()["handler_history"]] == ["add", "add", "remove"]
+        assert (await as_("trainer-1").get(f"/api/broadcast-threads/{thread['id']}")).status_code == 404
+        kept = (await as_("mgr").get(f"/api/broadcast-threads/{thread['id']}")).json()
+        assert "I can help." in [m["body"] for m in kept["messages"]]
+        last = await as_("mgr").post(path, json={"user_id": "mgr", "action": "remove", "reason": "x"})
+        assert last.status_code == 422
+    on_mongo(scenario)
+
+
+def test_a_handler_named_in_a_stop_contact_request_cannot_write_to_that_minor(on_mongo):
+    restriction = {"id": "rx-1", "student_profile_id": "sp-teen", "guardian_user_id": "aunt-1", "scope": "adult",
+                   "adult_user_id": "trainer-1", "barn_id": BARN, "status": "active"}
+
+    async def scenario(db, as_):
+        sent = await sent_everyone(as_)
+        thread = (await reply(as_("teen-1"), sent["id"])).json()
+        await as_("mgr").post(f"/api/broadcasts/{sent['id']}/handlers",
+                              json={"user_id": "trainer-1", "action": "add", "reason": "Lessons"})
+        r = await as_("trainer-1").post(f"/api/broadcast-threads/{thread['id']}/messages",
+                                        json={"body": "Hi", "request_id": "tr-0000002"})
+        assert r.status_code == 403
+    on_mongo(scenario, extra={"minor_contact_restrictions": [restriction]})
+
+
+def test_a_client_whose_place_in_the_barn_ended_cannot_reply(on_mongo):
+    async def scenario(db, as_):
+        sent = await sent_everyone(as_)
+        await db.account_memberships.update_one({"user_id": "owner-1"}, {"$set": {"membership_status": "ended"}})
+        assert (await reply(as_("owner-1"), sent["id"])).status_code == 403
+    on_mongo(scenario)
+
+
+def test_the_switch_off_hides_every_broadcast_route(on_mongo, monkeypatch):
+    monkeypatch.delenv("COMMS_FEATURES")
+
+    async def scenario(db, as_):
+        api = as_("owner-1")
+        for path in ("/api/broadcasts/received", "/api/broadcast-threads", "/api/broadcasts/sent"):
+            assert (await api.get(path)).status_code == 404, path
+    on_mongo(scenario)
