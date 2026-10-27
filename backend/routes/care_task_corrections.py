@@ -27,7 +27,7 @@ def build_router(*, db, get_current_user, engine=None) -> APIRouter:
         barn_id = resolve_barn_id(user)
         result = await outcomes.correct(db, engine, user=user, barn_id=barn_id, task_id=task_id, body=body,
                                         is_lead=barn_scope.is_barn_lead(user))
-        if not result["replayed"]:
+        if result.get("applied_now"):  # once per correction, including one resumed after a failure
             row = result["correction"]
             await audit.record(action="care.task_outcome.corrected", user=user, barn_id=barn_id, request=request,
                                resource_type="task_completion", resource_id=row["completion_id"],

@@ -204,15 +204,16 @@ def test_a_failure_after_the_ledger_row_resumes_on_retry(honest, monkeypatch):
     db = _seeded_db()
     cid = _complete(db, "task-feed", "groom-done-7", "done")["completion"]["id"]
     calls = {"n": 0}
-    real_emit = TaskEngine.emit_event
+    real_settle = outcomes._settle_status
 
-    async def flaky_emit(self, **kwargs):
-        if kwargs.get("event_type") == outcomes.CORRECTED_EVENT and calls["n"] == 0:
+    async def flaky_settle(*args, **kwargs):
+        if calls["n"] == 0:
             calls["n"] += 1
             raise RuntimeError("process died")
-        return await real_emit(self, **kwargs)
+        return await real_settle(*args, **kwargs)
 
-    monkeypatch.setattr(TaskEngine, "emit_event", flaky_emit)
+    monkeypatch.setattr(outcomes, "_settle_status", flaky_settle)
+    captured = _capture_audit(monkeypatch)
     with pytest.raises(RuntimeError):
         _correct(db, GROOM, "task-feed", cid, "partial", reason="Only half the hay")
     assert db.task_outcome_corrections.rows[0]["state"] == "applying"
@@ -223,6 +224,32 @@ def test_a_failure_after_the_ledger_row_resumes_on_retry(honest, monkeypatch):
     stored = next(c for c in db.task_completions.rows if c["id"] == cid)
     assert stored["correction_ids"] == [db.task_outcome_corrections.rows[0]["id"]]
     assert len(db.task_outcome_corrections.rows) == 1
+    # The resumed correction is audited and its event emitted exactly once.
+    assert [c["action"] for c in captured].count("care.task_outcome.corrected") == 1
+    assert [e["event_type"] for e in db.task_events.rows].count(outcomes.CORRECTED_EVENT) == 1
+    again = _correct(db, GROOM, "task-feed", cid, "partial", reason="Only half the hay")
+    assert again.json()["applied_now"] is False
+    assert [c["action"] for c in captured].count("care.task_outcome.corrected") == 1
+
+
+def test_a_resend_that_loses_the_race_still_succeeds(honest, monkeypatch):
+    """Same key twice: the slower request finds its own correction applied."""
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    cid = _complete(db, "task-feed", "groom-done-9", "done")["completion"]["id"]
+    real_update = type(db.task_completions).update_one
+    state = {"raced": False}
+
+    async def race_first(self, query, update, upsert=False):
+        if self.name == "task_completions" and not state["raced"] and "correction_ids" in (update.get("$set") or {}):
+            state["raced"] = True  # the first request's write lands just before this one's
+            await real_update(self, query, update, upsert)
+        return await real_update(self, query, update, upsert)
+
+    monkeypatch.setattr(type(db.task_completions), "update_one", race_first)
+    r = _correct(db, GROOM, "task-feed", cid, "skipped", reason="Away")
+    assert r.status_code == 200, r.text
+    assert db.task_outcome_corrections.rows[0]["state"] == "applied"
 
 
 def test_a_concurrent_change_marks_the_correction_as_a_conflict(honest, monkeypatch):

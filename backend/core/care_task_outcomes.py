@@ -201,7 +201,7 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
         raise HTTPException(409, {"code": "care_correction_operation_reused",
                                   "message": "That correction id was already used for a different change."})
     if row["state"] == "applied":
-        return {"correction": _public(row), "replayed": True}
+        return {"correction": _public(row), "replayed": True, "applied_now": False}
     if row["state"] == "conflict":
         raise HTTPException(409, {"code": "care_correction_conflict",
                                   "message": "This outcome changed while you were correcting it. Reload and try again."})
@@ -219,19 +219,28 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
             {"id": row["completion_id"], "barn_id": barn_id, "outcome": row["before"]["outcome"],
              "voided": {"$ne": True}}, {"$set": update})
         if not moved.matched_count:
-            await db[CORRECTIONS].update_one({"_id": key}, {"$set": {"state": "conflict"}})
-            raise HTTPException(409, {"code": "care_correction_conflict",
-                                      "message": "This outcome changed while you were correcting it. Reload and try again."})
+            # A resend of this same correction may have applied it first.
+            current = await db.task_completions.find_one({"id": row["completion_id"], "barn_id": barn_id},
+                                                         {"_id": 0, "correction_ids": 1}) or {}
+            if key not in (current.get("correction_ids") or []):
+                await db[CORRECTIONS].update_one({"_id": key, "state": "applying"}, {"$set": {"state": "conflict"}})
+                raise HTTPException(409, {"code": "care_correction_conflict",
+                                          "message": "This outcome changed while you were correcting it. "
+                                                     "Reload and try again."})
     status = await _settle_status(db, engine, task, barn_id, stamp)
     task["status"] = status
-    await engine.emit_event(tenant_id=task.get("tenant_id") or "default", event_type=CORRECTED_EVENT, task=task,
-                            actor_user_id=user["id"],
-                            extra={"completion_id": row["completion_id"], "correction_id": key,
-                                   "before": row["before"]["outcome"], "after": row["after"]["outcome"],
-                                   "reason": row["reason"]})
-    await db[CORRECTIONS].update_one({"_id": key}, {"$set": {"state": "applied", "task_status": status}})
+    # Exactly one call turns the row applied; that call emits the event and is audited.
+    marked = await db[CORRECTIONS].update_one({"_id": key, "state": "applying"},
+                                              {"$set": {"state": "applied", "task_status": status}})
+    applied_now = bool(marked.matched_count)
+    if applied_now:
+        await engine.emit_event(tenant_id=task.get("tenant_id") or "default", event_type=CORRECTED_EVENT, task=task,
+                                actor_user_id=user["id"],
+                                extra={"completion_id": row["completion_id"], "correction_id": key,
+                                       "before": row["before"]["outcome"], "after": row["after"]["outcome"],
+                                       "reason": row["reason"]})
     row = {**row, "state": "applied", "task_status": status}
-    return {"correction": _public(row), "replayed": replayed, "task_status": status}
+    return {"correction": _public(row), "replayed": replayed, "applied_now": applied_now, "task_status": status}
 
 
 async def history(db, *, barn_id: str, task_id: str) -> List[Dict[str, Any]]:
