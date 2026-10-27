@@ -24,7 +24,7 @@ import os
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
-from typing import Optional, Literal
+from typing import Optional, Literal, Any, Dict
 
 logger = logging.getLogger(__name__)
 
@@ -112,6 +112,13 @@ class StorageProvider:
         documents are read this way rather than through ``public_url_for``,
         so a document URL is never a durable public link."""
         raise NotImplementedError
+
+    async def stat(self, key: str) -> Optional[Dict[str, Any]]:
+        """What the store holds at ``key``: ``{"exists": False}``, or
+        ``{"exists": True, "size": int, "content_type": str}``. None means this
+        store cannot tell (FF-31-R001: a confirmation must not trust the
+        client's claimed size and type)."""
+        return None
 
 
 # ---------- LocalDev (no-op) provider — used when no env credentials set ----
@@ -203,6 +210,19 @@ class S3CompatibleStorage(StorageProvider):
             Params={"Bucket": self.bucket, "Key": key},
             ExpiresIn=ttl_minutes * 60,
         )
+
+    async def stat(self, key: str) -> Optional[Dict[str, Any]]:
+        import asyncio
+        from botocore.exceptions import ClientError
+        try:
+            head = await asyncio.to_thread(self._client.head_object, Bucket=self.bucket, Key=key)
+        except ClientError as exc:
+            code = str((exc.response or {}).get("Error", {}).get("Code") or "")
+            if code in ("404", "NoSuchKey", "NotFound"):
+                return {"exists": False}
+            raise
+        return {"exists": True, "size": int(head.get("ContentLength") or 0),
+                "content_type": head.get("ContentType") or ""}
 
 
 # ---------- Factory ---------------------------------------------------------

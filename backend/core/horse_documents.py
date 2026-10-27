@@ -254,7 +254,14 @@ async def confirm_upload(db, user: Dict[str, Any], horse: Dict[str, Any], docume
         raise HTTPException(409, "This upload is no longer pending")
     if byte_size is not None and int(byte_size) != int(row.get("byte_size") or 0):
         raise HTTPException(409, "Uploaded size does not match the intent")
+    # FF-31-R001 (COMMS_FEATURES=verified_uploads): the store, not the client, says what arrived.
+    from core import upload_verification
+    from storage import get_provider
+    stored = await upload_verification.require_stored_object(
+        get_provider(), row.get("storage_key"), byte_size=row.get("byte_size"), mime=row.get("mime_type"))
     update = {"status": STATUS_UPLOADED, "uploaded_at": _now_iso()}
+    if stored is not None:
+        update["storage_verified_at"] = update["uploaded_at"]
     if sha256:
         update["sha256"] = sha256.strip().lower()
     # a correction retires the document it replaces
