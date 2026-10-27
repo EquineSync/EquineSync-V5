@@ -100,7 +100,7 @@ async def _family_rider(db, user, rider_id: Any) -> Dict[str, Any]:
         own |= {str(sp["id"]) for sp in await db.student_profiles.find(
             barn_filter(user, {"linked_user_id": user.get("id")}), {"_id": 0, "id": 1}).to_list(50)}
         if str(rider.get("student_profile_id") or "") in own:
-            raise HTTPException(403, "A guardian keeps a minor's practice list and reports.")
+            raise HTTPException(403, "A guardian keeps the practice list and reports for a rider who is a minor, or whose age is not recorded.")
     return rider
 
 
@@ -254,7 +254,7 @@ async def report(db, user, item_id: str, body: Dict[str, Any]) -> Dict[str, Any]
         raise HTTPException(422, "practiced_on must be the date you practised (YYYY-MM-DD).")
     if practiced_on.isoformat() > await _barn_today(db, row["barn_id"]):
         raise HTTPException(422, "practiced_on cannot be in the future.")
-    if practiced_on.isoformat() < str(row.get("created_at") or "")[:10]:
+    if practiced_on.isoformat() < await _barn_day(db, row["barn_id"], row.get("created_at")):
         raise HTTPException(422, "practiced_on cannot be before this item was added.")
     note = te._text(body.get("note"), "note", TEXT_LIMIT)
     if body.get("evidence") is not None:
@@ -277,6 +277,17 @@ async def report(db, user, item_id: str, body: Dict[str, Any]) -> Dict[str, Any]
 async def _barn_today(db, barn_id: str) -> str:
     from core import barn_clock
     return datetime.now(timezone.utc).astimezone(await barn_clock.barn_zone(db, barn_id)).date().isoformat()
+
+
+async def _barn_day(db, barn_id: str, stamp: Any) -> str:
+    """The barn-local date of a stored UTC timestamp, so it compares with a barn-local practice date."""
+    from core import barn_clock
+    try:
+        moment = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    moment = moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(await barn_clock.barn_zone(db, barn_id)).date().isoformat()
 
 
 # ---------------------------------------------------------------- staff: responses

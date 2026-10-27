@@ -238,3 +238,25 @@ def test_observed_lessons_are_only_lessons_the_rider_actually_rode(client, db):
     ids = [l["id"] for l in ok(client.get("/api/riders/r_minor/practice", headers=h()))["observed_lessons"]]
     assert ids == ["l_minor"]
     assert "l_swapped" in [l["id"] for l in ok(client.get("/api/riders/r_adult/practice", headers=h()))["observed_lessons"]]
+
+
+
+def test_the_restriction_also_covers_text_edits_and_shared_responses_but_not_private_ones(client, db):
+    from core import minor_contact_restrictions as mcr
+    item = ok(add(client, rider="r_minor", rid="pa-add-m"))
+    rep = ok(report(client, item, rid="pa-rep-g", user="guardian_pa"))
+    db[mcr.COLLECTION].insert_one({"id": "mcr2", "barn_id": BARN, "student_profile_id": "s_minor", "guardian_user_id": "guardian_pa",
+                                   "scope": "adult", "adult_user_id": "trainer_pa", "status": "active", "created_at": "2026-10-01T00:00:00+00:00"})
+    assert change(client, item, "pa-chg-r", text="New words").status_code == 403
+    respond = lambda rid, **b: client.put(f"/api/practice-reports/{rep['id']}/response", headers=h(), json={"request_id": rid, **b})  # noqa: E731
+    assert respond("pa-res-r1", text="Well done", shared=True).status_code == 403
+    assert ok(respond("pa-res-r2", text="Internal note", shared=False))["response"]["shared"] is False
+    assert ok(change(client, item, "pa-chg-o", order=3))["order"] == 3  # no new text reaches the minor
+
+
+def test_practice_is_judged_against_the_items_barn_local_day(client, db):
+    db.barns.update_one({"id": BARN}, {"$set": {"timezone": "Pacific/Kiritimati"}})  # UTC+14
+    item = ok(add(client))
+    db.practice_items.update_one({"id": item["id"]}, {"$set": {"created_at": "2026-10-01T12:00:00+00:00"}})  # 2 Oct locally
+    assert report(client, item, rid="pa-rep-early", practiced_on="2026-10-01").status_code == 422
+    assert ok(report(client, item, rid="pa-rep-ok", practiced_on="2026-10-02"))["practiced_on"] == "2026-10-02"
