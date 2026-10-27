@@ -27,8 +27,8 @@ Connect and Play and the RevenueCat credentials.
 One receipt per referral and side (``referral_credit_receipts``). A held
 receipt is kept and a retry with the same ``referral_id`` updates it; a
 granted one is returned as it is. Each referrer credit gets its ordinal from
-a per-referrer counter that moves only when a credit is claimed, so two
-trigger passes can never both hold the 10th. One call at a time works on a
+a per-referrer counter, assigned once per referral in one atomic update, so
+two trigger passes can never both hold the 10th and a retry keeps its number. One call at a time works on a
 receipt: it takes a short lease first, and any other call for the same
 referral side gets the receipt as it stands.
 """
@@ -55,7 +55,9 @@ TERMS = {
 ROLES = frozenset({'referrer', 'referee'})
 REFERRED_KINDS = frozenset({'barn', 'trainer'})
 EXCLUDED_ROLES = frozenset({'veterinarian'})
-LEASE_SECONDS = 120
+# Longer than a Stripe call can run with the client's default timeout and
+# retries, so a lease does not lapse mid-call.
+LEASE_SECONDS = 600
 CURRENT_STATUSES = ('active', 'trialing', 'past_due')
 LIVE_FLAG = 'STRIPE_LIVE_REFERRAL_CREDIT_ENABLED'
 TEST_KEY_MODES = frozenset({'restricted_test', 'secret_test'})
@@ -64,7 +66,7 @@ STATE_OFF = 'off'
 STATE_GRANTED = 'granted'
 STATE_STORE_OFFER_OWED = 'store_offer_owed'
 HELD = ('held_no_billing_source', 'held_excluded_role', 'held_ordinal_mismatch', 'held_live_not_enabled',
-        'held_no_plan_price', 'held_provider_error', 'held_milestone_pending')
+        'held_no_plan_price', 'held_provider_error')
 STATE_IN_FLIGHT = 'in_flight'
 FINAL = (STATE_GRANTED, STATE_STORE_OFFER_OWED)
 
@@ -128,28 +130,33 @@ async def _settle(db, rid: str, token: str, state: str, fields: Dict[str, Any]) 
     return await db[RECEIPTS].find_one({'_id': rid}, {'_id': 0, 'lease_token': 0})
 
 
-async def _claim_ordinal(db, rid: str, token: str, referrer_id: str, normal_months: int) -> int:
-    """A stable ordinal for this referral (reused on retry), written with its
-    normal months in one update so the milestone can always count them."""
-    existing = await db[RECEIPTS].find_one({'_id': rid}, {'_id': 0, 'ordinal': 1})
-    if existing and existing.get('ordinal'):
-        return int(existing['ordinal'])
-    counter = await db[COUNTERS].find_one_and_update({'_id': referrer_id}, {'$inc': {'claimed': 1}},
-                                                     upsert=True, return_document=ReturnDocument.AFTER)
-    ordinal = int(counter['claimed'])
-    await db[RECEIPTS].update_one({'_id': rid, 'lease_token': token},
-                                  {'$set': {'ordinal': ordinal, 'normal_months': normal_months}})
-    return ordinal
+def _counter_key(rid: str) -> str:
+    return rid.replace('.', '_').replace('$', '_')
 
 
-async def _earned_before(db, referrer_id: str, ordinal: int) -> Optional[int]:
-    """Months earned by this referrer's lower ordinals, or None while any of
-    them has not been claimed yet (another pass is between counter and write)."""
-    rows = await db[RECEIPTS].find({'beneficiary_user_id': referrer_id, 'beneficiary_role': 'referrer',
-                                    'ordinal': {'$lt': ordinal}}, {'_id': 0, 'normal_months': 1}).to_list(length=None)
-    if len(rows) < ordinal - 1 or any(r.get('normal_months') is None for r in rows):
-        return None
-    return sum(int(r['normal_months']) for r in rows)
+async def _claim_ordinal(db, referrer_id: str, rid: str, normal_months: int) -> Dict[str, Any]:
+    """This referral's ordinal and normal months, assigned once in the
+    referrer's counter (one atomic update keyed by referral), so a retry gets
+    the same ordinal and no value is ever lost. Returns the counter row."""
+    key = _counter_key(rid)
+    for _ in range(2):
+        try:
+            await db[COUNTERS].update_one(
+                {'_id': referrer_id, f'by_referral.{key}': {'$exists': False}},
+                [{'$set': {'claimed': {'$add': [{'$ifNull': ['$claimed', 0]}, 1]}}},
+                 {'$set': {f'by_referral.{key}': {'ordinal': '$claimed', 'normal_months': normal_months}}}],
+                upsert=True)
+        except DuplicateKeyError:
+            pass  # the row exists: either this referral is already assigned, or a first claim raced
+        counter = await db[COUNTERS].find_one({'_id': referrer_id})
+        if key in ((counter or {}).get('by_referral') or {}):
+            return counter
+    raise RuntimeError('referral ordinal could not be assigned')
+
+
+def _earned_before(counter: Dict[str, Any], ordinal: int) -> int:
+    return sum(int(v.get('normal_months') or 0) for v in (counter.get('by_referral') or {}).values()
+               if int(v.get('ordinal') or 0) < ordinal)
 
 
 def _client():
@@ -214,15 +221,13 @@ async def _grant_leased(db, rid, token, base, expected_ordinal):
     normal = TERMS['referrer_months'][base['referred_kind']] if referrer else TERMS['referee_months']
     months, ordinal, milestone = normal, None, None
     if referrer:
-        ordinal = await _claim_ordinal(db, rid, token, base['beneficiary_user_id'], normal)
+        counter = await _claim_ordinal(db, base['beneficiary_user_id'], rid, normal)
+        ordinal = int(counter['by_referral'][_counter_key(rid)]['ordinal'])
         if expected_ordinal is not None and expected_ordinal != ordinal:
             return await _settle(db, rid, token, 'held_ordinal_mismatch',
                                  {**base, 'ordinal': ordinal, 'expected_ordinal': expected_ordinal})
         if ordinal == TERMS['milestone_ordinal']:
-            earned = await _earned_before(db, base['beneficiary_user_id'], ordinal)
-            if earned is None:
-                return await _settle(db, rid, token, 'held_milestone_pending', {**base, 'ordinal': ordinal})
-            months = max(normal, TERMS['milestone_total_months'] - earned)
+            months = max(normal, TERMS['milestone_total_months'] - _earned_before(counter, ordinal))
             milestone = TERMS['milestone_ordinal']
     claim = {**base, 'months': months, 'ordinal': ordinal, 'milestone': milestone, 'subscription_id': source.get('id')}
 
@@ -244,9 +249,11 @@ async def _grant_leased(db, rid, token, base, expected_ordinal):
     await db[RECEIPTS].update_one({'_id': rid, 'lease_token': token},
                                   {'$set': {**claim, 'attempt_amount_cents': amount, 'monthly_price_cents': monthly}})
     txn = None
-    if current.get('state') == 'held_provider_error':
+    if current.get('attempt_amount_cents'):  # an earlier attempt may have landed, whatever its recorded state
         txn = _existing_credit(source['stripe_customer_id'], rid)
     if txn is None:
+        if not await db[RECEIPTS].find_one({'_id': rid, 'lease_token': token}, {'_id': 1}):
+            return await db[RECEIPTS].find_one({'_id': rid}, {'_id': 0, 'lease_token': 0})  # lease lost; leave it to its holder
         try:
             txn = _stripe_credit(source['stripe_customer_id'], amount, source.get('currency') or 'usd', rid, months)
         except Exception as exc:  # retried on the trigger's next pass

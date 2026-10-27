@@ -182,17 +182,17 @@ def test_concurrent_calls_for_one_referral_take_one_ordinal_and_pay_once(monkeyp
     _scenario(monkeypatch, check)
 
 
-def test_the_tenth_waits_while_a_lower_ordinal_is_unclaimed(monkeypatch):
+def test_ordinals_are_assigned_once_per_referral_with_no_gaps(monkeypatch):
     async def check(db, calls):
-        await _member(db, "r1")
-        for n in range(1, 10):
-            await rc.grant(db, referral_id=f"ref{n}", beneficiary_user_id="r1", beneficiary_role="referrer", referred_kind="barn")
-        await db[rc.RECEIPTS].update_one({"_id": "ref9:referrer"}, {"$unset": {"normal_months": ""}})  # mid-claim elsewhere
-        pending = await rc.grant(db, referral_id="ref10", beneficiary_user_id="r1", beneficiary_role="referrer", referred_kind="barn")
-        assert pending["state"] == "held_milestone_pending" and pending["ordinal"] == 10
-        await db[rc.RECEIPTS].update_one({"_id": "ref9:referrer"}, {"$set": {"normal_months": 1}})
-        tenth = await rc.grant(db, referral_id="ref10", beneficiary_user_id="r1", beneficiary_role="referrer", referred_kind="barn")
-        assert tenth["state"] == rc.STATE_GRANTED and tenth["ordinal"] == 10 and tenth["months"] == 3
+        first = await rc._claim_ordinal(db, "r9", "refA:referrer", 1)
+        again = await rc._claim_ordinal(db, "r9", "refA:referrer", 1)   # a retry after a lost receipt write
+        other = await rc._claim_ordinal(db, "r9", "refB:referrer", 2)
+        assert first["by_referral"]["refA:referrer"]["ordinal"] == again["by_referral"]["refA:referrer"]["ordinal"] == 1
+        assert other["by_referral"]["refB:referrer"] == {"ordinal": 2, "normal_months": 2} and other["claimed"] == 2
+        await asyncio.gather(*[rc._claim_ordinal(db, "r8", f"ref{n}:referrer", 1) for n in range(6)])
+        counter = await db[rc.COUNTERS].find_one({"_id": "r8"})
+        assert sorted(v["ordinal"] for v in counter["by_referral"].values()) == [1, 2, 3, 4, 5, 6] and counter["claimed"] == 6
+        assert rc._earned_before(counter, 4) == 3
     _scenario(monkeypatch, check)
 
 
@@ -210,6 +210,19 @@ def test_a_lost_answer_is_found_on_retry_not_paid_twice(monkeypatch):
         assert held["state"] == "held_provider_error" and len(calls) == 1
         done = await rc.grant(db, referral_id="ref1", beneficiary_user_id="r1", beneficiary_role="referrer", referred_kind="barn")
         assert done["state"] == rc.STATE_GRANTED and done["stripe_customer_balance_transaction_id"] == "cbtxn_found_ref1:referrer"
+        assert len(calls) == 1
+    _scenario(monkeypatch, check)
+
+
+def test_a_crash_mid_call_is_found_on_the_next_pass(monkeypatch):
+    async def check(db, calls):
+        await _member(db, "r1")
+        rid = "ref1:referrer"
+        calls.append({"customer": "cus_r1", "amount": 6999, "rid": rid, "months": 1})  # Stripe made it; the worker died
+        await db[rc.RECEIPTS].insert_one({"_id": rid, "state": rc.STATE_IN_FLIGHT, "attempt_amount_cents": 6999,
+                                          "lease_token": "dead", "lease_until": "2000-01-01T00:00:00+00:00"})
+        done = await rc.grant(db, referral_id="ref1", beneficiary_user_id="r1", beneficiary_role="referrer", referred_kind="barn")
+        assert done["state"] == rc.STATE_GRANTED and done["stripe_customer_balance_transaction_id"] == f"cbtxn_found_{rid}"
         assert len(calls) == 1
     _scenario(monkeypatch, check)
 
