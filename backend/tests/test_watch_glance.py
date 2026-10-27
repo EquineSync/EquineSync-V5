@@ -14,11 +14,19 @@ from test_ai_day_plan import DB
 NOW = datetime.now(timezone.utc)
 
 
+def _clock():
+    """The clock as each test builds its data, not as the module was imported:
+    the CI gate reaches a test 20 to 30 minutes after collection."""
+    global NOW
+    NOW = datetime.now(timezone.utc)
+
+
 def at(delta_hours):
     return (NOW + timedelta(hours=delta_hours)).isoformat()
 
 
 def setup(role="barn_manager", user_id="reader"):
+    _clock()
     db = DB()
     actor = {"id": user_id, "barn_id": "barn", "role": role, "email_verified": True}
     db.users.rows = [deepcopy(actor)]
