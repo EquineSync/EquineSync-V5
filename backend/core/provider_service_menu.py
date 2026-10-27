@@ -77,8 +77,9 @@ def _text(value: Any, limit: int, field: str, *, required: bool = False) -> Opti
 
 
 def _amount_cents(value: Any) -> int:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) \
-            or value > 1_000_000:
+    # The range check comes first: math.isfinite overflows on an int too large for a float.
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value > 1_000_000 \
+            or not math.isfinite(value):
         raise HTTPException(422, "price is an amount above zero.")
     cents = int(round(float(value) * 100))
     if cents < 1:   # checked after rounding, so 0.001 is not stored as a zero price
@@ -302,17 +303,18 @@ def _replay(earlier: Dict[str, Any], provider_user_id: str, body: Dict[str, Any]
     same = (earlier.get("provider_user_id") == provider_user_id and earlier.get("horse_id") == body.get("horse_id")
             and (earlier.get("service_id") or None) == (body.get("service_id") or None)
             and (earlier.get("custom_title") or None) == (None if body.get("service_id") else
-                                                          _text(body.get("custom_title"), 200, "custom_title")))
+                                                          _text(body.get("custom_title"), 200, "custom_title"))
+            and (earlier.get("details") or None) == _text(body.get("details"), 4000, "details"))
     if not same:
         raise HTTPException(409, "This operation_id was used for a different request.")
     return {**earlier, "_created": False}
 
 
 def _owns(user, horse: Dict[str, Any]) -> bool:
-    # A stored owner list that is not a list is not ownership (a string would match a substring).
-    if any(horse.get(f) is not None and not isinstance(horse.get(f), list) for f in OWNER_LIST_FIELDS):
-        return False
-    return is_owner_of(user, horse)
+    # A stored owner list that is not a list is ignored (a string would match a substring); the
+    # scalar owner fields still count.
+    clean = {k: v for k, v in horse.items() if k not in OWNER_LIST_FIELDS or isinstance(v, list)}
+    return is_owner_of(user, clean)
 
 
 def provider_view(row: Dict[str, Any]) -> Dict[str, Any]:

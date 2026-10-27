@@ -205,6 +205,11 @@ def test_a_price_must_be_a_finite_amount_of_at_least_a_cent(client, isolated_app
     assert add(client, price=0.01).json()["price_cents"] == 1
 
 
+def test_a_huge_whole_number_price_is_refused_not_a_500(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    assert add(client, price=10 ** 400).status_code == 422
+
+
 def test_a_stale_form_is_refused_by_its_revision(client, isolated_app_database, enabled):
     seed(isolated_app_database)
     row = add(client).json()
@@ -223,6 +228,7 @@ def test_a_replayed_id_must_ask_for_the_same_service(client, isolated_app_databa
     first = ask(client, custom_title="One", operation_id="op-y").json()["id"]
     assert ask(client, service_id=sid, operation_id="op-y").status_code == 409
     assert ask(client, custom_title="Another", operation_id="op-y").status_code == 409
+    assert ask(client, custom_title="One", details="Something else", operation_id="op-y").status_code == 409
     assert ask(client, custom_title="One", operation_id="op-y").json()["id"] == first
     assert db.provider_service_requests.count_documents({}) == 1
     other = add(client, name="Shoeing").json()["id"]
@@ -235,6 +241,7 @@ def test_a_stored_owner_list_that_is_not_a_list_is_not_ownership(client, isolate
     db = seed(isolated_app_database)
     db.horses.update_one({"id": "psm-h1"}, {"$set": {field: f"xx-{OUTSIDER}-yy"}})
     assert ask(client, uid=OUTSIDER, custom_title="x").status_code == 404
+    assert ask(client, custom_title="y").status_code == 201   # the primary owner still owns it
     db.horses.update_one({"id": "psm-h1"}, {"$set": {field: [OUTSIDER]}})
     assert ask(client, uid=OUTSIDER, custom_title="x").status_code == 201
 
