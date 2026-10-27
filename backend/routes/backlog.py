@@ -3538,6 +3538,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             target = next((row for row in rows if row["id"] == parsed.target_id), None)
             if not target: raise HTTPException(404, "Current record not found.")
             stalls = context["subject_id"] == "stall-map" and facility_locations.enabled()
+            if action != "update":  # FF-25-R004: refused before the receipt is claimed
+                await tack_loans.check_archive(db, target["barn_id"], context["subject_id"], target["id"])
             if action == "update":
                 mod = _module_for(context["subject_id"])
                 allowed = {field["key"] for field in mod["fields"]}

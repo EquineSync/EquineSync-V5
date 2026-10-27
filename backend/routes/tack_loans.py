@@ -77,4 +77,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                metadata={"condition": row["return"]["condition"]}, _db=db)
         return row
 
+    @router.post(f"{root}/{{loan_id}}/review")
+    async def record_review(loan_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _require_on()
+        row = await tl.record_review(db, user, loan_id, body)
+        await audit.record(action="tack_loan.reviewed", user=user, request=request, resource_type="tack_loan",
+                           resource_id=row["id"], outcome="success", status_code=200, metadata={"outcome": "ready"}, _db=db)
+        return row
+
     return router

@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn(), put: jest.fn() }, fmtDate: (v) => (v ? "27 Oct" : "") }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+jest.mock("../lib/maintenanceCapability", () => ({ useMaintenanceCapabilities: () => ({ enabled: true, can_report: true }) }));
 import { api } from "../lib/api";
 import TackLoansCard from "./TackLoansCard";
 
@@ -45,7 +46,7 @@ test("records a return with its condition and points a damaged one to Report a p
   const out = { id: "l1", item_id: "eq1", item_name: "Spare bridle", holder: { name: "Rae" }, lender: { name: "Mo" },
     checked_out_at: "2026-10-27T10:00:00+00:00", state: "out", may_record_return: true };
   api.get.mockImplementation(reply({ items: [], loans: [out, { ...out, id: "l2", state: "returned", may_record_return: false,
-    review_needed: true, return: { returned_at: "2026-10-27T11:00:00+00:00", condition: "damaged", notes: "Torn" } }] }));
+    review_needed: true, may_review: true, return: { returned_at: "2026-10-27T11:00:00+00:00", condition: "damaged", notes: "Torn" } }] }));
   api.post.mockResolvedValue({ data: {} });
   ui();
   expect(await screen.findByTestId("tack-loan-l2")).toHaveTextContent("Damaged");
@@ -53,5 +54,15 @@ test("records a return with its condition and points a damaged one to Report a p
   fireEvent.click(screen.getByText("Record return"));
   fireEvent.change(screen.getByLabelText("Condition"), { target: { value: "damaged" } });
   fireEvent.click(screen.getAllByText("Record return").at(-1));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/tack-loans/l1/return", expect.objectContaining({ condition: "damaged" })));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/tack-loans/l1/return", expect.objectContaining({ condition: "damaged", returned_at: null })));
+  window.confirm = jest.fn(() => true);
+  fireEvent.click(screen.getByText("Ready to lend"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/tack-loans/l2/review", { outcome: "ready" }));
+});
+
+test("does not offer Lend for an item waiting for review", async () => {
+  api.get.mockImplementation(reply({ items: [{ ...ITEM, lend_blocked: "waiting for a review after its last return" }], loans: [] }));
+  ui();
+  expect(await screen.findByTestId("tack-loan-item-eq1")).toHaveTextContent("Lendable, but waiting for a review");
+  expect(screen.queryByText("Lend")).toBeNull();
 });

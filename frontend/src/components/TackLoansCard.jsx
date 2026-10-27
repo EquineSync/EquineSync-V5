@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
+import { useMaintenanceCapabilities } from "../lib/maintenanceCapability";
 
 // FF-25-R004/R005 (FACILITY_FEATURES=tack_loans), QR-085: lending needs the
 // item owner's or a named custodian's permission; one item is out to one
@@ -29,6 +30,9 @@ export default function TackLoansCard({ className = "mb-6" }) {
   const attempt = useRef({ key: "", id: "" });
   const live = useRef(true);
   useEffect(() => () => { live.current = false; }, []);
+  // "Report a problem" only for people who can open maintenance (riders cannot).
+  const maintenance = useMaintenanceCapabilities();
+  const canReport = Boolean(maintenance?.enabled && maintenance?.can_report);
   const load = useCallback(async () => {
     try {
       const [i, l] = await Promise.all([api.get("/tack-loans/items"), api.get("/tack-loans")]);
@@ -71,11 +75,13 @@ export default function TackLoansCard({ className = "mb-6" }) {
     } catch (err) {
       if (err?.response?.status >= 400 && err?.response?.status < 500) attempt.current = { key: "", id: "" };
       toast.error(refusal(err, "The loan could not be recorded."));
+      if (err?.response?.status === 409) load();
     }
   };
   const giveBack = async (event) => {
     event.preventDefault();
-    const body = { returned_at: new Date(ret.returned_at || Date.now()).toISOString(), condition: ret.condition, notes: ret.notes || null };
+    // Blank means now, stamped by the server (a device clock ahead of it is never "in the future").
+    const body = { returned_at: ret.returned_at ? new Date(ret.returned_at).toISOString() : null, condition: ret.condition, notes: ret.notes || null };
     const key = JSON.stringify([returning.id, body]);
     if (attempt.current.key !== key) attempt.current = { key, id: newId("tlr") };
     try {
@@ -86,7 +92,17 @@ export default function TackLoansCard({ className = "mb-6" }) {
     } catch (err) {
       if (err?.response?.status >= 400 && err?.response?.status < 500) attempt.current = { key: "", id: "" };
       toast.error(refusal(err, "The return could not be recorded."));
+      if (err?.response?.status === 409) { setReturning(null); load(); }
     }
+  };
+
+  const markReady = async (loan) => {
+    if (busy || !window.confirm(`Record ${loan.item_name} as checked and ready to lend again?`)) return;
+    setBusy(true);
+    try { await api.post(`/tack-loans/${loan.id}/review`, { outcome: "ready" }); }
+    catch (err) { toast.error(refusal(err, "The review could not be recorded.")); }
+    finally { if (live.current) setBusy(false); }
+    load();
   };
 
   return (
@@ -101,7 +117,9 @@ export default function TackLoansCard({ className = "mb-6" }) {
               <span className="text-equine-ink font-medium">{item.item_name}</span>
               <StatusPill tone="neutral">{item.ownership === "client" ? `Owned by ${item.owner?.name || "a client"}` : "Barn item"}</StatusPill>
               {item.active_loan ? <StatusPill tone="info">Out with {item.active_loan.holder?.name}</StatusPill>
-                : item.loanable ? <span className="text-equine-inkMuted">Lendable</span> : <span className="text-equine-inkMuted">Not lent</span>}
+                : !item.loanable ? <span className="text-equine-inkMuted">Not lent</span>
+                : item.lend_blocked ? <span className="text-equine-inkMuted">Lendable, but {item.lend_blocked}</span>
+                : <span className="text-equine-inkMuted">Lendable</span>}
               {item.may_edit && (
                 <button type="button" className="btn-secondary text-[12px]" disabled={busy}
                   onClick={() => saveProfile(item, { loanable: !item.loanable })}>{item.loanable ? "Stop lending" : "Allow lending"}</button>
@@ -135,7 +153,7 @@ export default function TackLoansCard({ className = "mb-6" }) {
                   )}
                 </span>
               ))}
-              {item.may_lend && !item.active_loan && (
+              {item.may_lend && !item.active_loan && !item.lend_blocked && (
                 <button type="button" className="btn-primary text-[12px]" onClick={() => setLending(item)}>Lend</button>
               )}
             </div>
@@ -181,7 +199,11 @@ export default function TackLoansCard({ className = "mb-6" }) {
                 {loan.may_record_return && (
                   <button type="button" className="btn-secondary text-[12px]" onClick={() => setReturning(loan)}>Record return</button>
                 )}
-                {loan.review_needed && (
+                {loan.may_review && (
+                  <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={() => markReady(loan)}>Ready to lend</button>
+                )}
+                {loan.review?.outcome === "ready" && <span className="text-equine-inkMuted">· checked by {loan.review.by?.name}</span>}
+                {loan.review_needed && canReport && (
                   <Link className="underline text-[12px]" to={`/maintenance?kind=equipment_item&target=${encodeURIComponent(loan.item_id)}&label=${encodeURIComponent(loan.item_name || "")}`}>
                     Report a problem
                   </Link>
@@ -211,7 +233,7 @@ export default function TackLoansCard({ className = "mb-6" }) {
         </form>
       )}
       <div className="text-[12px] text-equine-inkMuted mt-3">
-        A return does not change the item's condition or clear a repair hold. {Object.values(caps.unavailable || {}).join(" ")}
+        A return does not change the item's condition or clear a repair hold. An item back in any condition but "as lent" is not lent again until it is checked. {Object.values(caps.unavailable || {}).join(" ")}
       </div>
     </Card>
   );

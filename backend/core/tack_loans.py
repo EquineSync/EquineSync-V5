@@ -25,8 +25,11 @@ conflicting active loans".
   not lent. One active loan per item (a unique index).
 * Return: recorded by the lender or a current lending authority, with the
   actual time and condition. It never changes the item's condition, a
-  maintenance restriction or any charge; anything but "as lent" is flagged
-  for review and points to Report a problem.
+  maintenance restriction or any charge. Anything but "as lent" needs a
+  review: the item is not lent again until its owner side records it ready
+  (TE-R07: return and review for safe reuse are distinct outcomes).
+* An item with no loan settings counts as barn-owned. Client property is
+  protected only once management records its owner.
 
 TE-R06 leaves exact state names, recipient rules and correction paths to be
 finalized: only out and returned are built; corrections and notices are not.
@@ -136,6 +139,8 @@ async def _ensure_indexes(db) -> None:
     await db[LOANS].create_index([("barn_id", 1), ("item_id", 1)], unique=True, name="tack_loan_one_active",
                                  partialFilterExpression={"state": "out"})
     await db[LOANS].create_index([("barn_id", 1), ("checked_out_at", -1)], name="tack_loan_recent")
+    await db[LOANS].create_index([("barn_id", 1), ("item_id", 1)], name="tack_loan_review_pending",
+                                 partialFilterExpression={"review_pending": True})
     _indexed.add(id(db))
 
 
@@ -219,7 +224,9 @@ def loan_view(row: Dict[str, Any]) -> Dict[str, Any]:
     ret = row.get("return")
     out["return"] = None if not ret else {k: ret.get(k) for k in ("returned_at", "condition", "notes", "recorded_by",
                                                                   "recorded_at")}
-    out["review_needed"] = bool(ret and ret.get("condition") != "as_lent")
+    review = row.get("review")
+    out["review_needed"] = bool(row.get("review_pending"))
+    out["review"] = None if not review else {k: review.get(k) for k in ("outcome", "notes", "by", "at")}
     return out
 
 
@@ -253,24 +260,25 @@ async def set_profile(db, user: Dict[str, Any], item_id: str, body: Dict[str, An
         raise _conflict("on_loan", "Record the return before changing who owns this item.")
     raw = body.get("custodian_user_ids", [c["id"] for c in current.get("custodians") or []])
     loanable = body.get("loanable", current.get("loanable", False))
-    if changing_owner and ownership == "client":
-        # The owner decides: a newly recorded client item starts not lendable, with no custodians.
+    if changing_owner:
+        # A new owner side decides afresh: no custodians carried over, not lendable until it says so.
         raw, loanable = [], False
     if not isinstance(raw, list) or len(raw) > MAX_CUSTODIANS:
         raise HTTPException(422, f"custodian_user_ids is a list of at most {MAX_CUSTODIANS} people.")
     if type(loanable) is not bool:
         raise HTTPException(422, "loanable is true or false.")
-    custodians = [await _member(db, barn_id, uid, "custodian_user_ids") for uid in dict.fromkeys(raw)]
+    # Only newly named custodians must be current members: removing someone who left always works.
+    kept = {c["id"]: c for c in current.get("custodians") or []}
+    custodians = [kept[uid] if uid in kept else await _member(db, barn_id, uid, "custodian_user_ids")
+                  for uid in dict.fromkeys(_id(v, "custodian_user_ids") for v in raw)]
     if owner and owner["id"] in {c["id"] for c in custodians}:
         raise HTTPException(422, "The owner already decides; do not name them as a custodian.")
-    if len(current.get("history") or []) >= MAX_HISTORY:
-        raise HTTPException(422, "This item's loan settings history is full.")
     now = _now()
     entry = {"at": now, "by": _actor(user), "ownership": ownership, "owner_id": (owner or {}).get("id"),
              "custodian_ids": [c["id"] for c in custodians], "loanable": loanable}
     doc = {"barn_id": barn_id, "item_id": item["id"], "item_name": _item_name(item), "ownership": ownership,
            "owner": owner, "custodians": custodians, "loanable": loanable, "version": current.get("version", 0) + 1,
-           "updated_at": now, "history": [*(current.get("history") or []), entry]}
+           "updated_at": now, "history": [*(current.get("history") or []), entry][-MAX_HISTORY:]}
     try:
         if current.get("version"):
             saved = await db[PROFILES].find_one_and_update(
@@ -299,14 +307,24 @@ async def lendable_items(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
                 if (p.get("owner") or {}).get("id") == uid or uid in {c.get("id") for c in p.get("custodians") or []}]
         items = await db.equipment_items.find({"barn_id": barn_id, "id": {"$in": mine}, "archived_at": {"$exists": False}},
                                               {"_id": 0, "id": 1, "data": 1}).to_list(1000)
+    ids = [i["id"] for i in items]
     active = {r["item_id"]: r for r in await db[LOANS].find(
-        {"barn_id": barn_id, "state": "out", "item_id": {"$in": [i["id"] for i in items]}}, {"_id": 0}).to_list(1000)}
+        {"barn_id": barn_id, "state": "out", "item_id": {"$in": ids}}, {"_id": 0}).to_list(1000)}
+    restricted = {r["target"]["id"] for r in await db.maintenance_issues.find(
+        {"barn_id": barn_id, "target.kind": "equipment_item", "target.id": {"$in": ids}, "service.restricted": True},
+        {"_id": 0, "target.id": 1}).to_list(1000)}
+    pending = {r["item_id"] for r in await db[LOANS].find(
+        {"barn_id": barn_id, "item_id": {"$in": ids}, "review_pending": True}, {"_id": 0, "item_id": 1}).to_list(1000)}
     out = []
     for item in sorted(items, key=lambda i: _item_name(i).lower()):
         profile = profiles.get(item["id"]) or _default_profile(barn_id, item)
-        out.append({**_profile_view(profile), "item_name": _item_name(item),
-                    "condition": (item.get("data") or {}).get("condition"),
+        condition = (item.get("data") or {}).get("condition")
+        blocked = ("in repair or retired" if condition in NOT_LENT_CONDITIONS
+                   else "out of service on a maintenance issue" if item["id"] in restricted
+                   else "waiting for a review after its last return" if item["id"] in pending else None)
+        out.append({**_profile_view(profile), "item_name": _item_name(item), "condition": condition,
                     "may_edit": may_edit_profile(user, profile), "may_lend": may_lend(user, profile),
+                    "lend_blocked": blocked,
                     "active_loan": loan_view(active[item["id"]]) if item["id"] in active else None})
     return out
 
@@ -336,15 +354,24 @@ async def checkout(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, 
         raise _conflict("not_lendable_condition", "This item is in repair or retired.")
     if await _restricted(db, barn_id, item["id"]):
         raise _conflict("out_of_service", "This item is out of service on a maintenance issue. Verify it safe first.")
+    if await db[LOANS].find_one({"barn_id": barn_id, "item_id": item["id"], "review_pending": True}, {"_id": 0, "id": 1}):
+        raise _conflict("review_pending", "This item came back needing review. Record it ready before lending it again.")
     expected = body.get("expected_return_at")
+    expected = None if expected is None else _instant(expected, "expected_return_at", future=True)
+    use_location = _text(body.get("use_location"), "use_location", 120)
+    context = _text(body.get("context"), "context", 300)
+    # Fence on the settings read: a concurrent "stop lending", custodian removal or owner
+    # change wins or loses as a whole, never overtaken by this checkout.
+    fenced = await db[PROFILES].update_one({"barn_id": barn_id, "item_id": item["id"], "version": profile["version"]},
+                                           {"$inc": {"version": 1}})
+    if not fenced.modified_count:
+        raise _conflict("profile_changed", "This item's loan settings changed. Review them first.")
     now = _now()
     doc = {"id": f"tln_{uuid.uuid4().hex}", "barn_id": barn_id, "item_id": item["id"], "item_name": _item_name(item),
            "ownership": profile["ownership"], "owner_id": (profile.get("owner") or {}).get("id"),
            "lender": _actor(user), "holder": holder,
-           "use_location": _text(body.get("use_location"), "use_location", 120),
-           "context": _text(body.get("context"), "context", 300),
-           "expected_return_at": None if expected is None else _instant(expected, "expected_return_at", future=True),
-           "checked_out_at": now, "state": "out", "return": None, "version": 1,
+           "use_location": use_location, "context": context, "expected_return_at": expected,
+           "checked_out_at": now, "state": "out", "return": None, "review": None, "review_pending": False, "version": 1,
            "create_request_id": request_id, "create_body_hash": body_hash,
            "history": [{"event": "checked_out", "at": now, "by": _actor(user)}]}
     try:
@@ -358,6 +385,11 @@ async def checkout(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, 
         current = await active_loan(db, barn_id, item["id"])
         raise _conflict("on_loan", "This item is already out on loan. Record its return first.",
                         current=loan_view(current) if current else None)
+    if not await db.equipment_items.find_one({"id": item["id"], "barn_id": barn_id, "archived_at": {"$exists": False}},
+                                             {"_id": 0, "id": 1}):
+        # Archived while this loan was being recorded: take the loan back out.
+        await db[LOANS].delete_one({"id": doc["id"], "barn_id": barn_id, "state": "out"})
+        raise HTTPException(404, "Equipment item not found")
     return {**loan_view(doc), "replayed": False}
 
 
@@ -383,18 +415,18 @@ async def record_return(db, user: Dict[str, Any], loan_id: str, body: Dict[str, 
         if ret.get("request_id") == request_id and ret.get("body_hash") == body_hash:
             return {**loan_view(loan), "replayed": True}
         raise _conflict("already_returned", "This loan's return is already recorded.", current=loan_view(loan))
-    returned_at = _instant(body.get("returned_at"), "returned_at", future=False)
+    now = _now()
+    returned_at = now if body.get("returned_at") is None else _instant(body.get("returned_at"), "returned_at", future=False)
     if returned_at < loan["checked_out_at"]:
         raise HTTPException(422, "returned_at cannot be before the checkout.")
     condition = body.get("condition")
     if condition not in RETURN_CONDITIONS:
         raise HTTPException(422, "condition must be as_lent, needs_review, damaged, incomplete or unknown.")
-    now = _now()
     ret = {"returned_at": returned_at, "condition": condition, "notes": _text(body.get("notes"), "notes", 1000),
            "recorded_by": _actor(user), "recorded_at": now, "request_id": request_id, "body_hash": body_hash}
     updated = await db[LOANS].find_one_and_update(
         {"id": loan["id"], "barn_id": barn_id, "state": "out"},
-        {"$set": {"state": "returned", "return": ret}, "$inc": {"version": 1},
+        {"$set": {"state": "returned", "return": ret, "review_pending": condition != "as_lent"}, "$inc": {"version": 1},
          "$push": {"history": {"event": "returned", "at": now, "by": _actor(user), "condition": condition}}},
         projection={"_id": 0}, return_document=ReturnDocument.AFTER)
     if updated is None:
@@ -405,6 +437,30 @@ async def record_return(db, user: Dict[str, Any], loan_id: str, body: Dict[str, 
         raise _conflict("already_returned", "This loan's return is already recorded.",
                         current=loan_view(latest) if latest else None)
     return {**loan_view(updated), "replayed": False}
+
+
+async def record_review(db, user: Dict[str, Any], loan_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    """The owner side records a returned item ready to lend again (TE-R07). Not ready stays
+    pending: put the item in repair or report a problem instead."""
+    barn_id = resolve_barn_id(user)
+    loan = await db[LOANS].find_one({"id": _id(loan_id, "loan_id"), "barn_id": barn_id}, {"_id": 0})
+    profile = loan and await db[PROFILES].find_one({"barn_id": barn_id, "item_id": loan["item_id"]}, {"_id": 0})
+    if not loan or not profile or not may_edit_profile(user, profile):
+        raise HTTPException(404, "Loan not found")
+    if not loan.get("review_pending"):
+        raise _conflict("no_review_pending", "This return does not need a review.", current=loan_view(loan))
+    if body.get("outcome") != "ready":
+        raise HTTPException(422, "outcome must be ready. If it is not ready, put the item in repair or report a problem.")
+    now = _now()
+    review = {"outcome": "ready", "notes": _text(body.get("notes"), "notes", 1000), "by": _actor(user), "at": now}
+    updated = await db[LOANS].find_one_and_update(
+        {"id": loan["id"], "barn_id": barn_id, "review_pending": True},
+        {"$set": {"review": review, "review_pending": False}, "$inc": {"version": 1},
+         "$push": {"history": {"event": "reviewed", "at": now, "by": _actor(user), "outcome": "ready"}}},
+        projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+    if updated is None:
+        raise _conflict("no_review_pending", "This return was already reviewed.")
+    return loan_view(updated)
 
 
 async def list_loans(db, user: Dict[str, Any], state: str = "all") -> List[Dict[str, Any]]:
@@ -419,7 +475,12 @@ async def list_loans(db, user: Dict[str, Any], state: str = "all") -> List[Dict[
         kept: Set[str] = {p["item_id"] for p in await db[PROFILES].find(
             {"barn_id": barn_id, "$or": [{"owner.id": uid}, {"custodians.id": uid}]}, {"_id": 0, "item_id": 1}).to_list(2000)}
         query["$or"] = [{"lender.id": uid}, {"holder.id": uid}, {"item_id": {"$in": sorted(kept)}}]
-    rows = await db[LOANS].find(query, {"_id": 0}).sort("checked_out_at", -1).to_list(200)
+    # Every loan still out is listed (its return must stay recordable), then the latest others.
+    out_rows = [] if state == "returned" else await db[LOANS].find({**query, "state": "out"}, {"_id": 0}).sort(
+        "checked_out_at", -1).to_list(1000)
+    done_rows = [] if state == "out" else await db[LOANS].find({**query, "state": "returned"}, {"_id": 0}).sort(
+        "checked_out_at", -1).to_list(200)
+    rows = out_rows + done_rows
     profiles = {p["item_id"]: p for p in await db[PROFILES].find(
         {"barn_id": barn_id, "item_id": {"$in": sorted({r["item_id"] for r in rows})}}, {"_id": 0, "history": 0}).to_list(500)}
     out = []
@@ -427,7 +488,8 @@ async def list_loans(db, user: Dict[str, Any], state: str = "all") -> List[Dict[
         profile = profiles.get(row["item_id"])
         receive = (row.get("lender") or {}).get("id") == user.get("id") or (
             bool(profile) and may_lend(user, {**profile, "loanable": True}))
-        out.append({**loan_view(row), "may_record_return": row["state"] == "out" and receive})
+        out.append({**loan_view(row), "may_record_return": row["state"] == "out" and receive,
+                    "may_review": bool(row.get("review_pending") and profile and may_edit_profile(user, profile))})
     return out
 
 

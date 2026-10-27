@@ -94,8 +94,29 @@ def test_client_owned_items_need_the_owner(client, db, on):
     assert lend(client, item="eq_saddle").status_code == 403  # still not management's to lend
     assert lend(client, user="owner_l", item="eq_saddle", rid="loan-own1").status_code == 200
     # The owner cannot hand ownership to someone else, and nobody changes owners mid-loan.
-    assert profile(client, "eq_saddle", user="owner_l", version=2, owner_user_id="rider_l").status_code == 403
-    assert profile(client, "eq_saddle", user="owner_l", version=2, ownership="barn").status_code == 409
+    # A checkout moves the settings version on (it fences against a concurrent change).
+    assert profile(client, "eq_saddle", user="owner_l", version=2, loanable=False).json()["detail"]["code"] == "profile_changed"
+    assert profile(client, "eq_saddle", user="owner_l", version=3, owner_user_id="rider_l").status_code == 403
+    assert profile(client, "eq_saddle", user="owner_l", version=3, ownership="barn").status_code == 409
+
+
+def test_releasing_to_the_barn_carries_no_lenders_over(client, db, on):
+    profile(client, "eq_saddle", ownership="client", owner_user_id="owner_l")
+    profile(client, "eq_saddle", user="owner_l", version=1, loanable=True, custodian_user_ids=["rider_l"])
+    released = profile(client, "eq_saddle", user="owner_l", version=2, ownership="barn", loanable=True,
+                       custodian_user_ids=["groom_l"])
+    assert released.status_code == 200, released.text
+    assert released.json()["loanable"] is False and released.json()["custodians"] == []  # management decides afresh
+
+
+def test_a_departed_custodian_never_blocks_narrowing(client, db, on):
+    profile(client, "eq_bridle", loanable=True, custodian_user_ids=["groom_l", "trainer_l"])
+    db.users.update_many({"id": {"$in": ["groom_l", "trainer_l"]}}, {"$set": {"account_status": "disabled"}})
+    stop = profile(client, "eq_bridle", version=1, loanable=False)
+    assert stop.status_code == 200, stop.text
+    gone = profile(client, "eq_bridle", version=2, custodian_user_ids=["trainer_l"])
+    assert gone.status_code == 200 and [c["id"] for c in gone.json()["custodians"]] == ["trainer_l"]
+    assert profile(client, "eq_bridle", version=3, custodian_user_ids=["trainer_l", "groom_l"]).status_code == 422
 
 
 def test_one_item_one_active_loan_and_restrictions(client, db, on):
@@ -138,8 +159,24 @@ def test_a_return_is_its_own_fact(client, db, on):
     replay = give_back(client, loan["id"], returned_at=when, condition="damaged", notes="Cheek piece torn")
     assert replay.status_code == 200 and replay.json()["state"] == "returned"
     assert give_back(client, loan["id"], rid="ret-0002").json()["detail"]["code"] == "already_returned"
-    # Now it can go out again.
-    assert lend(client, rid="loan-0009").status_code == 200
+    # Damaged: not lent again until the owner side records it ready (TE-R07).
+    assert lend(client, rid="loan-0009").json()["detail"]["code"] == "review_pending"
+    items = client.get(f"{ROOT}/items", headers=h("mgr_l")).json()
+    assert next(i for i in items if i["item_id"] == "eq_bridle")["lend_blocked"] == "waiting for a review after its last return"
+    assert client.post(f"{ROOT}/{loan['id']}/review", headers=h("groom_l"), json={"outcome": "ready"}).status_code == 404
+    assert client.post(f"{ROOT}/{loan['id']}/review", headers=h("mgr_l"), json={"outcome": "broken"}).status_code == 422
+    reviewed = client.post(f"{ROOT}/{loan['id']}/review", headers=h("mgr_l"), json={"outcome": "ready", "notes": "Stitched"})
+    assert reviewed.status_code == 200 and reviewed.json()["review"]["outcome"] == "ready"
+    assert reviewed.json()["review_needed"] is False
+    assert lend(client, rid="loan-0010").status_code == 200
+
+
+def test_a_blank_return_time_is_stamped_by_the_server(client, db, on):
+    profile(client, "eq_bridle", loanable=True)
+    loan = lend(client).json()
+    done = give_back(client, loan["id"], returned_at=None)
+    assert done.status_code == 200 and done.json()["return"]["returned_at"] >= loan["checked_out_at"]
+    assert done.json()["review_needed"] is False and lend(client, rid="loan-0011").status_code == 200
 
 
 def test_who_sees_which_loans(client, db, on):
@@ -154,3 +191,15 @@ def test_who_sees_which_loans(client, db, on):
     assert client.get(f"{ROOT}/members", headers=h("trainer_l")).json() == []
     assert {m["id"] for m in client.get(f"{ROOT}/members", headers=h("groom_l")).json()} == set(USERS)
     assert client.get(f"{ROOT}/items", headers=h("trainer_l")).json() == []
+
+
+def test_a_long_running_loan_stays_listed(client, db, on):
+    profile(client, "eq_bridle", loanable=True)
+    old = lend(client).json()
+    db.tack_loans.update_one({"id": old["id"]}, {"$set": {"checked_out_at": "2026-01-01T00:00:00+00:00"}})
+    db.tack_loans.insert_many([{"id": f"tln_old{n}", "barn_id": BARN, "item_id": f"eq_x{n}", "item_name": "x",
+                                "state": "returned", "create_request_id": f"old-{n}", "lender": {"id": "mgr_l"},
+                                "holder": {"id": "rider_l"}, "checked_out_at": f"2026-06-01T00:{n % 60:02d}:00+00:00",
+                                "return": {"condition": "as_lent"}} for n in range(210)])
+    rows = client.get(ROOT, headers=h("mgr_l")).json()
+    assert rows[0]["id"] == old["id"] and rows[0]["may_record_return"] is True and len(rows) == 201
