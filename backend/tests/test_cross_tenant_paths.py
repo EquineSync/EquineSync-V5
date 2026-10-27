@@ -7,8 +7,11 @@ plus one in-process provider read.
 """
 from __future__ import annotations
 
-import re
+import ast
 from pathlib import Path
+
+import httpx
+import pytest
 
 from core import cross_tenant_paths as ctp
 from core import provider_access
@@ -16,17 +19,28 @@ from core import provider_access
 BACKEND = Path(__file__).resolve().parents[1]
 
 
+def _uses(tree: ast.AST, helper: str) -> bool:
+    """A reference to the helper: an import of it (aliased or not), a bare
+    name, or an attribute. Definitions, strings and comments do not count."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and any(a.name == helper for a in node.names):
+            return True
+        if isinstance(node, ast.Name) and node.id == helper:
+            return True
+        if isinstance(node, ast.Attribute) and node.attr == helper:
+            return True
+    return False
+
+
+def _modules():
+    paths = [p for folder in ("core", "routes") for p in (BACKEND / folder).rglob("*.py")]
+    paths += sorted(BACKEND.glob("*.py")) + sorted((BACKEND / "scripts").rglob("*.py"))
+    for path in paths:
+        yield path.relative_to(BACKEND).as_posix(), ast.parse(path.read_text(encoding="utf-8"))
+
+
 def _callers(helper: str) -> set:
-    pattern = re.compile(rf"(?<![\w.]){helper}\(|\.{helper}\(")
-    found = set()
-    for folder in ("core", "routes"):
-        for path in (BACKEND / folder).rglob("*.py"):
-            text = path.read_text(encoding="utf-8")
-            if pattern.search(text):
-                found.add(path.relative_to(BACKEND).as_posix())
-    if pattern.search((BACKEND / "server.py").read_text(encoding="utf-8")):
-        found.add("server.py")
-    return found
+    return {name for name, tree in _modules() if _uses(tree, helper)}
 
 
 def test_every_module_that_reaches_another_tenant_is_registered():
@@ -74,10 +88,35 @@ def test_a_provider_receives_the_horse_without_the_barns_access_bookkeeping():
     assert unredacted["insurance"] == "policy" and "lessee_user_ids" not in unredacted
 
 
-def test_both_provider_horse_routes_return_the_provider_view():
-    src = (BACKEND / "routes" / "horses.py").read_text(encoding="utf-8")
-    for name in ("async def list_horses(", "async def get_horse("):
-        body = src[src.index(name):]
-        body = body[:body.index("\n    @router.")]
-        provider_branch = body[:body.index("# BN3C pilot")]
-        assert "provider_horse_view(" in provider_branch and "redact_for_grants(" not in provider_branch, name
+def test_the_aliased_import_and_the_string_cases_are_judged_correctly():
+    aliased = ast.parse("from core.provider_access import provider_grants as pg\nasync def f(db, u):\n    return await pg(db, u)\n")
+    probe = ast.parse("SOURCE = 'provider_grants(db, user)'\n")
+    assert _uses(aliased, "provider_grants") and not _uses(probe, "provider_grants")
+
+
+@pytest.mark.parametrize("path", ["/horses", "/horses/h1"])
+def test_a_provider_horse_read_returns_the_provider_view(path, monkeypatch):
+    from test_care_editor_recovery import run_db, make_app
+
+    vet = {"id": "vet-1", "role": "veterinarian", "barn_id": "acct_owner_vet", "email": "vet@example.com"}
+
+    async def check(db):
+        await db.barns.insert_one({"id": "barn-1", "status": "active"})
+        await db.horses.insert_one({"id": "h1", "barn_id": "barn-1", "owner_id": "o1", "name": "Synthetic",
+                                    "lessee_user_ids": ["l1"], "ledger_viewer_user_ids": ["p9"],
+                                    "removed_custodian_user_ids": ["x"], "member_sharing": {"feeding": True}})
+        assignment = {"id": "a1", "horse_id": "h1", "barn_id": "barn-1", "provider_user_id": "vet-1",
+                      "category": "vet", "status": "active"}
+        await db.horse_provider_assignments.insert_one(assignment)
+        app = make_app(db, vet)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            r = await client.get(path)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        horse = body[0] if isinstance(body, list) else body
+        assert horse["id"] == "h1" and horse["name"] == "Synthetic"
+        for field in provider_access.BARN_ACCESS_FIELDS:
+            assert field not in horse, field
+        stored = await db.horses.find_one({"id": "h1"})
+        assert stored["lessee_user_ids"] == ["l1"]
+    run_db(check)

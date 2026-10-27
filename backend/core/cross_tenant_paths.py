@@ -9,11 +9,14 @@ and only approved managed sharing continues.
 No projection contract exists yet; what each kind of outside recipient may
 see is a Founder product rule (and FD-27 forbids narrowing the ledger's
 material sections). So this register does not change what any path returns.
-It names every path that exists today, the approved sharing it rests on,
-how it chooses fields, and whether it records a purpose, so that:
+It names every path that reaches another tenant through ENTRY_HELPERS, the
+approved sharing it rests on, how it chooses fields, and whether it records a
+purpose, so that:
 
-- no new cross-tenant path appears unnoticed: tests/test_cross_tenant_paths.py
-  fails when a module outside this register calls one of ENTRY_HELPERS;
+- no new path through those helpers appears unnoticed:
+  tests/test_cross_tenant_paths.py fails when a module outside this register
+  references one of ENTRY_HELPERS (an AST scan, so aliases count and strings
+  do not);
 - the projection contract, when it is decided, has a complete list to bind.
 
 Paths are relative to backend/. Field selection: "allowlist", "denylist",
@@ -58,8 +61,7 @@ PATHS: Tuple[Dict[str, object], ...] = (
      "fields": "whole horse minus FD-27 redactions and the barn's access bookkeeping (BARN_ACCESS_FIELDS)",
      "purpose_recorded": "assignment category (filters which grants count)",
      "standing": APPROVED_MANAGED_SHARING},
-    {"id": "provider_care_lists", "modules": ("routes/care.py", "routes/service_provider_center.py",
-                                              "core/rf10_service_provider_care_partner.py"),
+    {"id": "provider_care_lists", "modules": ("routes/care.py", "routes/service_provider_center.py"),
      "recipient": "a provider user in any barn",
      "authority": "as provider_horse_reads",
      "fields": "whole care documents; not tied to the provider's category",
@@ -110,6 +112,19 @@ PATHS: Tuple[Dict[str, object], ...] = (
      "fields": "user inclusion projections; other records whole after the scrub denylist",
      "purpose_recorded": "required reason, audited",
      "standing": APPROVED_MANAGED_SHARING},
+)
+
+
+# Paths that carry records outside a barn without going through
+# ENTRY_HELPERS, so the guard cannot see them. Listed so the projection
+# contract binds them too; each needs its own guard when it is decided.
+UNGUARDED_PATHS: Tuple[Dict[str, str], ...] = (
+    {"id": "lessee_reads", "modules": "routes/horse_ledger.py, core/leasee_grants.py",
+     "note": "a lessee named in lessee_user_ids reads the horse ledger; FD-08 grants are issued in the barn"},
+    {"id": "document_share_link", "modules": "routes/horse_documents.py",
+     "note": "a 15-minute bearer link to one document; no recipient is recorded"},
+    {"id": "owner_digest", "modules": "owner_digest.py",
+     "note": "composed phrases to horses.owner_id, wherever the owner's account lives"},
 )
 
 
