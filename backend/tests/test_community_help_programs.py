@@ -311,6 +311,29 @@ def test_an_opted_in_member_not_yet_admitted_can_still_raise_an_alert(monkeypatc
     assert alert.status_code == 200, alert.text
 
 
+
+def test_the_page_alert_editor_admits_an_opted_in_member_not_yet_admitted(monkeypatch, on):
+    """The page sends alerts through the care editor; its authorize step must use the alert scope (B31)."""
+    import asyncio
+    from fastapi import HTTPException
+    from core import recovery_care_editors as editors
+    db = _seeded_db()
+    _enable_facility(db)
+    rules(db, join_mode="request")
+    _opt_in(db, OWNER)
+
+    def authorize(name, subject):
+        context = {"adapter": f"care_editor_{name}", "source_version": editors.SOURCE_VERSION,
+                   "subject_id": subject, "record_id": None}
+        try:
+            asyncio.run(editors.authorize(db, OWNER, context))
+            return 200
+        except HTTPException as exc:
+            return exc.status_code
+
+    assert authorize("community_alert", OWNER["barn_id"]) == 200  # alerts need only opting in
+    assert authorize("community_task", "task-water") == 403  # tasks still need admission
+
 def test_an_alert_also_tells_the_program_operator(monkeypatch, on):
     _capture_audit(monkeypatch)
     db = _seeded_db()

@@ -133,7 +133,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         if not ch.is_member_role(user):
             _deny(user, what, "Community help is for rider, owner, and guardian accounts", request)
         # B31 (founder, 27 Oct): an alert needs only opting in, admitted to a program or not.
-        scope = await _member_scope(user) if admitted_only else await ch._program_scope(db, resolve_barn_id(user), user)
+        scope = await _member_scope(user) if admitted_only else await ch.resolve_alert_scope(db, resolve_barn_id(user), user)
         if scope.get("mode") == "not_admitted":
             _deny(user, what, "This community help program admits members by invitation or request; you are not admitted yet", request)
         if scope["mode"] == "off":
@@ -437,7 +437,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         scope_horses = []
         # B31 (founder, 27 Oct): alerts need only opting in, so they are offered from the scope
         # before admission narrows it; tasks above still need admission.
-        alert_scope = await ch._program_scope(db, barn_id, user) if programs.enabled() else scope
+        alert_scope = await ch.resolve_alert_scope(db, barn_id, user)
         if ch.scope_is_active(alert_scope):
             q: Dict[str, Any] = {"barn_id": barn_id}
             if alert_scope.get("horse_ids") is not None:
@@ -537,7 +537,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         a program or not (B31). It goes where alerts always went, and also to the operator of the
         program it came from (B32)."""
         barn_id = resolve_barn_id(user)
-        scope = await _require_active_member(user, request, "alert", admitted_only=not programs.enabled())
+        scope = await _require_active_member(user, request, "alert", admitted_only=False)
         horse = await db.horses.find_one({"id": body.horse_id, "barn_id": barn_id}, {"_id": 0})
         if not horse or not ch.horse_in_scope(scope, body.horse_id):
             raise HTTPException(404, "Horse not found")
