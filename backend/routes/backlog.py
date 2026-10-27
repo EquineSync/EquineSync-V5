@@ -3415,7 +3415,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             "filename": filename,
             "content_type": "text/csv" if download_format == "csv" else "application/json",
             "generated_at": _now_iso(),
-            "module_keys": body.module_keys,
+            "module_keys": [mod["key"] for mod in selected],
             "filters": body.filters,
             "columns": ["module_key", "module_label", "collection", "id", "created_at", "updated_at", "created_by", "updated_by", "data"],
             "row_count": len(rows),
@@ -3431,7 +3431,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             collection=BACKLOG_AUDIT_COLLECTION,
             metadata={
                 "format": export_format,
-                "module_keys": body.module_keys,
+                "module_keys": [mod["key"] for mod in selected],
                 "row_count": len(rows),
                 "complete": complete,
                 "filename": filename,

@@ -105,7 +105,7 @@ def test_a_repeated_source_is_read_once(on_mongo):
         r = await api.post("/api/reports/export", json={"name": "Holds", "module_keys": ["stall-map"] * 4,
                                                          "format": "xlsx", "filters": {"status": "hold"}})
         body = r.json()
-        assert body["row_count"] == 3 and len(body["sources"]) == 1
+        assert body["row_count"] == 3 and len(body["sources"]) == 1 and body["module_keys"] == ["stall-map"]
     on_mongo(scenario)
 
 
