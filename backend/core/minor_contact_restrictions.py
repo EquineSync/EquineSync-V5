@@ -10,8 +10,9 @@ platform enforces it on every guarded channel until the guardian withdraws
 it: a message whose sender is the restricted adult (or any adult in a
 restricted barn) and whose recipients include the minor is refused before
 the minor recipient rule runs, so guardian copying can never become a
-workaround. Non-conversational system notices and the guardian's own
-messages are unaffected. Emergency communication (canon §31) is not built
+workaround. Non-conversational system notices are unaffected, and a
+guardian's own messages are exempt from barn-wide restrictions but not from
+one that names them (a co-guardian named by the other guardian). Emergency communication (canon §31) is not built
 in pilot; the refusal text says to reach the guardian or Barn Admin
 off-platform. Rows are never deleted; withdrawal is a state change, and the
 retention job treats the collection as safeguarding evidence.
@@ -158,6 +159,9 @@ async def withdraw_restriction(db, *, guardian_user: Dict[str, Any], restriction
         row = await _find_one(store[COLLECTION], {"id": str(restriction_id), "student_profile_id": student["id"]})
         if not row:
             raise HTTPException(404, "Restriction not found.")
+        if str(row.get("adult_user_id") or "") == gid:
+            # A co-guardian named by a restriction cannot lift it themselves.
+            raise HTTPException(403, "A restriction that names you can only be withdrawn by another guardian.")
         await _fence_current_guardian(store, gid, row["student_profile_id"])
         if row.get("status") == STATUS_WITHDRAWN:
             return await acknowledge_noop(store, COLLECTION, row), False

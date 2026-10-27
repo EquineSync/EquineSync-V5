@@ -5,7 +5,8 @@ before the minor recipient rule runs.
 Acceptance (the directive): guardian creates and withdraws; non-guardian
 create refused; restricted adult's message refused with the reason code and
 an audit entry; organization-scope refusal covers every adult in the barn;
-the guardian's own messages are unaffected.
+the guardian's own messages are exempt from barn-wide restrictions, but not
+from one that names them.
 """
 from __future__ import annotations
 
@@ -247,6 +248,32 @@ def test_a_co_guardian_is_still_exempt_from_a_barn_wide_restriction(monkeypatch)
     db.guardian_links.rows.append({"id": "gl-trainer", "barn_id": "barn-1", "student_profile_id": "sp-teen",
                                    "guardian_user_id": "trainer-1", "status": "active", "relationship": "parent"})
     _restrict(db, scope="organization")
-    hits = __import__("asyncio").run(mcr.find_violations(
+    import asyncio
+    hits = asyncio.run(mcr.find_violations(
         db, actor_user=dict(TRAINER), resolved=[{"student_profile_id": "sp-teen", "user_id": "teen-1"}]))
     assert hits == [], "family stays exempt from a barn-wide restriction"
+
+
+
+def test_the_named_co_guardian_cannot_withdraw_the_restriction_on_them(monkeypatch):
+    _capture(monkeypatch)
+    db = _seed(_db())
+    db.guardian_links.rows.append({"id": "gl-trainer", "barn_id": "barn-1", "student_profile_id": "sp-teen",
+                                   "guardian_user_id": "trainer-1", "status": "active", "relationship": "parent"})
+    created = _restrict(db, scope="adult", adult_user_id="trainer-1")
+    r = _client(db, TRAINER).post(f"/api/minor-contact-restrictions/{created['id']}/withdraw", json={})
+    assert r.status_code == 403, r.text
+    assert db.minor_contact_restrictions.rows[0]["status"] == "active"
+
+
+def test_a_named_restriction_with_no_recorded_guardian_still_binds_a_guardian_sender(monkeypatch):
+    import asyncio
+    _capture(monkeypatch)
+    db = _seed(_db())
+    db.guardian_links.rows.append({"id": "gl-trainer", "barn_id": "barn-1", "student_profile_id": "sp-teen",
+                                   "guardian_user_id": "trainer-1", "status": "active", "relationship": "parent"})
+    db.minor_contact_restrictions.rows.append({"id": "legacy-1", "student_profile_id": "sp-teen", "scope": "adult",
+                                               "adult_user_id": "trainer-1", "barn_id": "barn-1", "status": "active"})
+    hits = asyncio.run(mcr.find_violations(
+        db, actor_user=dict(TRAINER), resolved=[{"student_profile_id": "sp-teen", "user_id": "teen-1"}]))
+    assert [h["id"] for h in hits] == ["legacy-1"], "fails closed when the requesting guardian is unknown"
