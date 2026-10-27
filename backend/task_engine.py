@@ -727,14 +727,23 @@ class TaskEngine:
                 require_replay_author(existing, "completed_by_user_id", user)
             return {"task": task, "completion": existing, "deduped": True}
 
+        # FF-21-R004 (CARE_TASK_OUTCOMES_ENABLED): partial is not done.
+        from core import care_task_outcomes
+        honest = care_task_outcomes.enabled()
+        if honest:
+            care_task_outcomes.require_reason(body.outcome, body.payload_actual, body.notes)
+
         from core.recovery_attachments import validate_task_references
         await validate_task_references(self.db, user, task_id, body.evidence_attachments)
 
         canonical = await self.db.task_completions.find_one(
             {"task_id": task_id, "tenant_id": tenant_id, "barn_id": barn_id,
-             "voided": {"$ne": True}}, {"_id": 0},
+             "voided": {"$ne": True}, **care_task_outcomes.canonical_filter()}, {"_id": 0},
         )
         completion = self._build_completion_doc(task_id, body, user, tenant_id, barn_id)
+        stays_open = honest and care_task_outcomes.leaves_open(body.outcome)
+        if stays_open:
+            completion[care_task_outcomes.PROGRESS_FIELD] = True
 
         # Concurrency: a different completion already canonicalized this task.
         if canonical:
@@ -750,22 +759,30 @@ class TaskEngine:
         completion.pop("_id", None)
         await self._record_task_evidence(task, completion, body, user, tenant_id, barn_id)
 
-        new_status = self._outcome_to_status(body.outcome)
-        await self.db.tasks.update_one(
-            {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id},
-            {"$set": {
-                "status": new_status,
-                "updated_at": iso(now_utc()),
-                "client_completion_id": body.client_completion_id,
-            }},
-        )
+        new_status = care_task_outcomes.OPEN_STATUS if stays_open else self._outcome_to_status(body.outcome)
+        task_set = {"status": new_status, "updated_at": iso(now_utc())}
+        task_scope = {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id}
+        if stays_open:
+            # A progress record never reopens a task another outcome just closed.
+            moved = await self.db.tasks.update_one(
+                {**task_scope, "status": {"$nin": sorted(TERMINAL_TASK_STATUSES)}}, {"$set": task_set})
+            if not moved.matched_count:
+                current = await self.db.tasks.find_one(task_scope, {"_id": 0, "status": 1}) or {}
+                new_status = current.get("status") or new_status
+        else:
+            task_set["client_completion_id"] = body.client_completion_id
+            await self.db.tasks.update_one(task_scope, {"$set": task_set})
         task["status"] = new_status
 
         # Phase-B post-completion hooks (vet → vet_record; farrier → farrier_history;
         # follow-up auto-scheduling). Side-effect outputs ride along on the event.
-        side_effects = await self._post_complete_hooks(task, body, completion, user, tenant_id)
+        # A partial progress record runs none: they run once, when the task closes.
+        side_effects = {} if stays_open else await self._post_complete_hooks(task, body, completion, user, tenant_id)
 
-        event_type = "task.skipped" if new_status == "skipped" else "task.completed"
+        if stays_open:
+            event_type = care_task_outcomes.PARTIAL_EVENT
+        else:
+            event_type = "task.skipped" if new_status == "skipped" else "task.completed"
         await self.emit_event(
             tenant_id=tenant_id,
             event_type=event_type,
@@ -804,11 +821,16 @@ class TaskEngine:
         if (category_row or {}).get("category") in {"turnout_out", "turnout_in"}:
             from core.turnout_recording import void
             return await void(self, task_id, reason, user, tenant_id, client_void_id=client_void_id, expected_completion_id=expected_completion_id)
+        from core import care_task_outcomes  # a partial progress record is not what closed the task
+        live = {"task_id": task_id, "voided": {"$ne": True}, "tenant_id": tenant_id, "barn_id": barn_id}
         canonical = await self.db.task_completions.find_one(
-            {"task_id": task_id, "voided": {"$ne": True},
-             "tenant_id": tenant_id, "barn_id": barn_id},
-            {"_id": 0},
+            {**live, **care_task_outcomes.canonical_filter()}, {"_id": 0},
         )
+        if not canonical:
+            # Nothing closed the task; a partial recorded by mistake can still be voided.
+            canonical = await self.db.task_completions.find_one(
+                {**live, care_task_outcomes.PROGRESS_FIELD: True}, {"_id": 0},
+            )
         if not canonical:
             raise HTTPException(404, "No active completion to void")
         await self.db.task_completions.update_one(
@@ -824,6 +846,9 @@ class TaskEngine:
             {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id}, {"_id": 0})
         if task:
             new_status = self._derive_status({**task, "status": "scheduled"})
+            if await self.db.task_completions.find_one(
+                    {**live, care_task_outcomes.PROGRESS_FIELD: True}, {"_id": 0, "id": 1}):
+                new_status = care_task_outcomes.OPEN_STATUS  # another partial still stands
             await self.db.tasks.update_one(
                 {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id},
                 {"$set": {"status": new_status, "updated_at": iso(now_utc())}},
@@ -1103,6 +1128,9 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                 groups["informational"].append(t)
             elif st in ("completed", "skipped"):
                 groups["completed_today"].append(t)
+            elif st == "in_progress":
+                # Partly done (FF-21-R004): still work in hand, never "upcoming".
+                groups["due_now"].append(t)
             elif st == "overdue" and prio == "critical":
                 groups["overdue_critical"].append(t)
             elif st == "overdue":

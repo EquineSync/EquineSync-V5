@@ -302,6 +302,13 @@ api_router.include_router(build_training_programs_router(
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-17-R011: actual results, review and publication, behind TRAINING_FEATURES=events,results.
+from routes.training_event_results import build_router as build_training_event_results_router  # noqa: E402
+api_router.include_router(build_training_event_results_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
 # FF-17-R007: group and personal event itineraries, behind TRAINING_FEATURES=events.
 from routes.training_event_itinerary import build_router as build_training_event_itinerary_router  # noqa: E402
 api_router.include_router(build_training_event_itinerary_router(
