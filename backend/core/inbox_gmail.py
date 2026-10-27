@@ -59,7 +59,7 @@ MAX_PART_BYTES = 20 * 1024 * 1024  # the AI source limit (services.ai_draft_extr
 # Parts a person may import; the AI source rules (type, size) apply again on import.
 IMPORTABLE_MIME = {"application/pdf", "image/jpeg", "image/png", "image/webp", "text/plain", "text/csv"}
 # Source types an inbox part may become; owning-workspace types are excluded as in the upload route.
-EXCLUDED_SOURCE_TYPES = {"billing_context", "care_checklist", "shift_briefing", "agreement_explanation"}
+EXCLUDED_SOURCE_TYPES = {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation"}
 
 _SENDER = re.compile(r"^(?:[A-Za-z0-9._%+\-]+)?@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
 MESSAGE_ID = re.compile(r"^[A-Za-z0-9]{1,64}$")
@@ -103,13 +103,23 @@ def _canonical(value: Dict[str, Any]) -> bytes:
 
 # --- configuration -----------------------------------------------------------
 
-class InboxConfig:
-    """The OAuth client and token keyring. Its repr never shows a value."""
-    __slots__ = ("client_id", "client_secret", "redirect_uri", "active_key", "keys")
+GOOGLE_CLIENT_SUFFIX = ".apps.googleusercontent.com"
+CLIENTS = ("web", "ios")
 
-    def __init__(self, client_id, client_secret, redirect_uri, active_key, keys):
+
+class InboxConfig:
+    """The OAuth clients and token keyring. Its repr never shows a value.
+
+    ``web`` is the confidential web client (with a secret). ``ios`` is the optional
+    installed-app client for the iOS app: it has no secret, relies on PKCE, and
+    returns through the reversed-client-id URL scheme Google assigns to it.
+    """
+    __slots__ = ("client_id", "client_secret", "redirect_uri", "active_key", "keys", "ios_client_id")
+
+    def __init__(self, client_id, client_secret, redirect_uri, active_key, keys, ios_client_id=None):
         self.client_id, self.client_secret, self.redirect_uri = client_id, client_secret, redirect_uri
         self.active_key, self.keys = active_key, keys
+        self.ios_client_id = ios_client_id
 
     def __repr__(self) -> str:
         return "<InboxConfig>"
@@ -131,7 +141,24 @@ def config(env: Optional[Mapping[str, str]] = None) -> Optional[InboxConfig]:
         return None
     if any(len(value) != 32 for value in keys.values()):
         return None
-    return InboxConfig(client_id, secret, redirect, active, keys)
+    ios = (env.get("GOOGLE_INBOX_IOS_CLIENT_ID") or "").strip()
+    return InboxConfig(client_id, secret, redirect, active, keys,
+                       ios if ios.endswith(GOOGLE_CLIENT_SUFFIX) and ios != GOOGLE_CLIENT_SUFFIX else None)
+
+
+def ios_redirect_uri(ios_client_id: str) -> str:
+    """Google's redirect for an iOS client: its reversed client id as a URL scheme."""
+    return "com.googleusercontent.apps." + ios_client_id[: -len(GOOGLE_CLIENT_SUFFIX)] + ":/oauth2redirect"
+
+
+def client_fields(cfg: InboxConfig, client: str) -> Dict[str, str]:
+    """client_id (and the secret, for the web client only) plus the redirect for that client."""
+    if client == "ios":
+        if not cfg.ios_client_id:
+            raise HTTPException(409, {"code": "inbox_ios_not_configured",
+                                      "message": "Gmail sign-in from the iOS app is not configured here."})
+        return {"client_id": cfg.ios_client_id, "redirect_uri": ios_redirect_uri(cfg.ios_client_id)}
+    return {"client_id": cfg.client_id, "client_secret": cfg.client_secret, "redirect_uri": cfg.redirect_uri}
 
 
 def availability(env: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
@@ -244,8 +271,15 @@ async def revoke(token: str) -> bool:
 async def access_token(db, cfg: InboxConfig, conn: Dict[str, Any]) -> str:
     """A fresh access token; a refused refresh or a missing scope marks the connection for reconnect."""
     try:
-        body = await _token_request({"grant_type": "refresh_token", "refresh_token": open_token(cfg, conn),
-                                     "client_id": cfg.client_id, "client_secret": cfg.client_secret})
+        # A refresh token only refreshes through the client that issued it.
+        try:
+            fields = client_fields(cfg, conn.get("client") or "web")
+        except HTTPException:  # that client is no longer configured here
+            await db[CONNECTIONS].update_one({"id": conn["id"], "status": "active"}, {"$set": {
+                "status": "needs_reconnect", "status_reason": "client_unconfigured", "updated_at": _iso(_now())}})
+            raise _reconnect("This connection was made from the iOS app, which can't sign in here now. Connect Gmail again.")
+        fields.pop("redirect_uri")
+        body = await _token_request({"grant_type": "refresh_token", "refresh_token": open_token(cfg, conn), **fields})
     except GoogleRefused as exc:
         refused = exc.error in {"invalid_grant", "unauthorized_client"}
     else:
@@ -287,14 +321,17 @@ async def ensure_indexes(db) -> None:
     await db[CANDIDATES].create_index("expires_at_dt", expireAfterSeconds=0)
 
 
-async def start(db, cfg: InboxConfig, user: Dict[str, Any], barn_id: str) -> Dict[str, Any]:
+async def start(db, cfg: InboxConfig, user: Dict[str, Any], barn_id: str, client: str = "web") -> Dict[str, Any]:
+    if client not in CLIENTS:
+        raise HTTPException(422, "Unknown sign-in client")
+    fields = client_fields(cfg, client)
     state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(64)
     now = _now()
-    await db[STATES].insert_one({"id": _sha(state), "user_id": user["id"], "barn_id": barn_id,
+    await db[STATES].insert_one({"id": _sha(state), "user_id": user["id"], "barn_id": barn_id, "client": client,
                                  "verifier": verifier, "created_at": _iso(now),
                                  "expires_at": _iso(now + STATE_TTL), "expires_at_dt": now + STATE_TTL,
                                  "used": False})
-    params = {"client_id": cfg.client_id, "redirect_uri": cfg.redirect_uri, "response_type": "code",
+    params = {"client_id": fields["client_id"], "redirect_uri": fields["redirect_uri"], "response_type": "code",
               "scope": SCOPE, "access_type": "offline", "prompt": "consent", "include_granted_scopes": "false",
               "state": state, "code_challenge": _b64url(hashlib.sha256(verifier.encode("ascii")).digest()),
               "code_challenge_method": "S256"}
@@ -311,10 +348,11 @@ async def complete(db, cfg: InboxConfig, user: Dict[str, Any], code: str, state:
     if not row:
         raise HTTPException(400, {"code": "inbox_state_invalid",
                                   "message": "This Gmail sign-in has expired or belongs to another session. Start again."})
+    client = row.get("client") or "web"
+    fields = client_fields(cfg, client)  # the client that started this sign-in exchanges its code
     try:
-        body = await _token_request({"grant_type": "authorization_code", "code": code,
-                                     "client_id": cfg.client_id, "client_secret": cfg.client_secret,
-                                     "redirect_uri": cfg.redirect_uri, "code_verifier": row["verifier"]})
+        body = await _token_request({"grant_type": "authorization_code", "code": code, **fields,
+                                     "code_verifier": row["verifier"]})
         refused = None
     except GoogleRefused as exc:
         refused = exc.status
@@ -336,7 +374,7 @@ async def complete(db, cfg: InboxConfig, user: Dict[str, Any], code: str, state:
         raise _provider_down("Gmail did not answer. Nothing was connected; try again.")
     previous = await db[CONNECTIONS].find_one({"user_id": user["id"]}, {"_id": 0})
     conn = {"id": f"inbox_{uuid.uuid4().hex}", "user_id": user["id"], "provider": "gmail",
-            "account_email": str(profile.get("emailAddress") or "").lower(), "scope": SCOPE,
+            "account_email": str(profile.get("emailAddress") or "").lower(), "scope": SCOPE, "client": client,
             "status": "active", "status_reason": None, "connected_at": _iso(now), "updated_at": _iso(now),
             "connected_barn_id": row["barn_id"], "recurrence": {"enabled": False, "state": "off"}}
     conn["refresh_token_envelope"] = seal_token(cfg, conn, body["refresh_token"])

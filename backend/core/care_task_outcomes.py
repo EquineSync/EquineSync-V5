@@ -14,6 +14,11 @@ and an outcome other than done needs no reason. With this lane on:
   ``payload_actual.reason`` or the completion notes.
 - Category side effects (vet record, farrier history, follow-up scheduling)
   run once, when the task actually closes, not on a partial.
+- One closing completion per task (FF-09-R010): a closing row carries a
+  ``canonical_claim`` under a partial unique index, so two different
+  completion ids racing on one task cannot both close it; the loser is kept
+  as a voided duplicate with a note, exactly as a later duplicate is today.
+  A void releases the claim.
 - Every completion states its outcome (FF-09-R003, FF-21-R005): a single or
   bulk completion with no explicit outcome is refused instead of defaulting
   to done, and each bulk row is validated on its own.
@@ -32,6 +37,7 @@ Off unless ``CARE_TASK_OUTCOMES_ENABLED`` is true for the environment.
 """
 from __future__ import annotations
 
+import logging
 import os
 import hashlib
 import json
@@ -47,6 +53,8 @@ OPEN_OUTCOMES = frozenset({"partial"})
 REASON_REQUIRED = frozenset({"partial", "skipped", "refused", "issue"})
 OPEN_STATUS = "in_progress"
 PROGRESS_FIELD = "progress_record"
+CLAIM_FIELD = "canonical_claim"
+CLAIM_INDEX = "care_one_closing_completion"
 PARTIAL_EVENT = "task.partial_recorded"
 CORRECTED_EVENT = "task.outcome_corrected"
 CORRECTIONS = "task_outcome_corrections"
@@ -81,6 +89,42 @@ def canonical_filter() -> Dict[str, Any]:
     Applied whether or not the switch is on: rows written before this lane
     carry no marker, so the filter changes nothing for them."""
     return {PROGRESS_FIELD: {"$ne": True}}
+
+
+_claim_index_ready: set = set()
+_log = logging.getLogger(__name__)
+
+
+async def ensure_claim_index(db, *, strict: bool = False) -> None:
+    """The partial unique index behind one closing completion per task.
+
+    Only rows that carry the claim are indexed, so rows written before this
+    lane never conflict. Built at startup (``strict``: a failure surfaces in
+    the index bootstrap) and checked again before a claimed write; there a
+    failure is logged and the completion still goes through, unguarded until
+    the index exists, rather than failing the person recording care."""
+    key = id(db)
+    if key in _claim_index_ready:
+        return
+    try:
+        await db.task_completions.create_index(
+            [("tenant_id", 1), ("barn_id", 1), (CLAIM_FIELD, 1)], unique=True, name=CLAIM_INDEX,
+            partialFilterExpression={CLAIM_FIELD: {"$exists": True}})
+    except Exception:
+        if strict:
+            raise
+        _log.warning("care: could not ensure index %s; closing completions are unguarded", CLAIM_INDEX,
+                     exc_info=True)
+        return
+    _claim_index_ready.add(key)
+
+
+def is_claim_conflict(error) -> bool:
+    """Whether a DuplicateKeyError came from the closing-claim index."""
+    details = getattr(error, "details", None) or {}
+    if CLAIM_FIELD in (details.get("keyPattern") or {}):
+        return True
+    return CLAIM_INDEX in str(error)
 
 
 def require_explicit_outcome(fields_set) -> None:
@@ -215,9 +259,22 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
             "correction_ids": [*(completion.get("correction_ids") or []), key]}
         if "original_outcome" not in completion:
             update["original_outcome"] = row["before"]["outcome"]
-        moved = await db.task_completions.update_one(
-            {"id": row["completion_id"], "barn_id": barn_id, "outcome": row["before"]["outcome"],
-             "voided": {"$ne": True}}, {"$set": update})
+        change: Dict[str, Any] = {"$set": update}
+        # FF-09-R010: a row that stops closing the task releases its claim;
+        # a partial that now closes it takes the claim, under the same index.
+        if row["after"][PROGRESS_FIELD]:
+            change["$unset"] = {CLAIM_FIELD: ""}
+        elif row["before"][PROGRESS_FIELD]:
+            await ensure_claim_index(db)
+            update[CLAIM_FIELD] = task_id
+        try:
+            moved = await db.task_completions.update_one(
+                {"id": row["completion_id"], "barn_id": barn_id, "outcome": row["before"]["outcome"],
+                 "voided": {"$ne": True}}, change)
+        except DuplicateKeyError:
+            await db[CORRECTIONS].update_one({"_id": key, "state": "applying"}, {"$set": {"state": "conflict"}})
+            raise HTTPException(409, {"code": "care_correction_task_closed",
+                                      "message": "Another recorded outcome already closed this task; correct that one."})
         if not moved.matched_count:
             # A resend of this same correction may have applied it first.
             current = await db.task_completions.find_one({"id": row["completion_id"], "barn_id": barn_id},

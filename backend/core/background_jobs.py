@@ -98,6 +98,10 @@ JOBS: Tuple[JobSpec, ...] = (
             "Closes emergency access grants at 60 minutes, tells the barn, flags overdue reviews; "
             "no-op unless IDENTITY_FEATURES names break_glass.",
             "Identity owner", (DATA_WRITE,), "every 5 minutes after a 2 min warm-up"),
+    JobSpec("tack_loan_overdue", "_tack_loan_overdue_loop", "ENABLE_TACK_LOAN_OVERDUE_NOTICES", False,
+            "Overdue tack loan notices, once per loan (in-app; email per notification settings); "
+            "no-op unless FACILITY_FEATURES names tack_loans.", "Facilities owner", (OUTBOUND_MESSAGE, DATA_WRITE),
+            "hourly after a 5 min warm-up"),
     JobSpec("retention_job", "_retention_loop", "DISABLE_RETENTION_JOB", True,
             "Data retention pass; removes records only when RETENTION_JOB_APPLY is true.",
             "Operational backup/restore custodian", (DATA_WRITE,), "every RETENTION_JOB_INTERVAL_SECONDS (default 86400)"),
