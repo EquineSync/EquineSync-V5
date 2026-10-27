@@ -101,6 +101,10 @@ JOBS: Tuple[JobSpec, ...] = (
     JobSpec("retention_job", "_retention_loop", "DISABLE_RETENTION_JOB", True,
             "Data retention pass; removes records only when RETENTION_JOB_APPLY is true.",
             "Operational backup/restore custodian", (DATA_WRITE,), "every RETENTION_JOB_INTERVAL_SECONDS (default 86400)"),
+    JobSpec("inbox_recurrence", "_inbox_recurrence_loop", "ENABLE_INBOX_RECURRENCE", False,
+            "Opted-in Gmail recurring checks: rechecks each connection, then lists new matching messages as "
+            "candidates (metadata only, never imports); no-op unless HLC_FEATURES names inbox_gmail.",
+            "Onboarding and imports owner", (DATA_WRITE, PROVIDER_CALL), "daily after a 40 min warm-up"),
 )
 
 # Switches that are not jobs but change what a job or request can do outside
@@ -122,6 +126,7 @@ PROVIDER_CREDENTIALS: Tuple[Tuple[str, str], ...] = (
     ("TWILIO_API_KEY_SECRET", OUTBOUND_MESSAGE),
     ("FCM_SERVICE_ACCOUNT_FILE", OUTBOUND_MESSAGE),
     ("OPENAI_API_KEY", PROVIDER_CALL),
+    ("GOOGLE_INBOX_CLIENT_SECRET", PROVIDER_CALL),
 )
 
 

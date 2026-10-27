@@ -38,6 +38,9 @@ def capabilities(counts_enabled: bool) -> Dict[str, Any]:
     unavailable = dict(UNAVAILABLE)
     if restock_requests.enabled():
         unavailable.pop("restock_requests", None)  # FF-24-R008 is on: requests live beside the inventory list
+    from core import inventory_operations
+    for key in inventory_operations.unavailable_for_counts():  # FF-24-R002/R003/R004/R005/R007 lanes that are on
+        unavailable.pop(key, None)
     return {"counts": counts_enabled, "restock_requests": restock_requests.enabled(), "unavailable": unavailable}
 
 

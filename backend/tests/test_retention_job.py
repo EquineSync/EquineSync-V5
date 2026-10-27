@@ -166,7 +166,8 @@ def test_dry_run_reports_every_window_and_removes_nothing(monkeypatch, storage):
     assert "expenses" not in soft  # legal record, seven-year window
     accounts = run["phases"]["deleted_accounts"]
     assert accounts["candidates"] == 1 and accounts["purged"] == 1
-    assert accounts["rows_removed"] == {"refresh_tokens": 2, "notifications": 1, "notification_preferences": 1}
+    assert accounts["rows_removed"] == {"refresh_tokens": 2, "notifications": 1, "notification_preferences": 1,
+                                        "inbox_connections": 0, "inbox_oauth_states": 0, "inbox_candidates": 0, "inbox_imports": 0}
     legal = run["phases"]["legal_records_expired"]["collections"]
     assert legal["audit_log"]["purged"] == 1 and legal["billing_actions"]["purged"] == 1
     assert legal["expenses"]["purged"] == 0  # archived 400 days ago is well inside seven years
@@ -220,7 +221,7 @@ def test_apply_removes_expired_rows_objects_first_and_audits_ids_not_content(mon
     account = next(c for c in captured if c["action"] == "retention.account_purged")
     assert account["resource_id"] == "u-gone" and account["user"] == SUPER
     assert account["metadata"]["rows_removed"] == {
-        "refresh_tokens": 2, "notifications": 1, "notification_preferences": 1}
+        "refresh_tokens": 2, "notifications": 1, "notification_preferences": 1, "inbox_connections": 0, "inbox_oauth_states": 0, "inbox_candidates": 0, "inbox_imports": 0}
 
     # A second run finds nothing: the job is idempotent.
     again = _run(db, apply=True, actor=SUPER)
