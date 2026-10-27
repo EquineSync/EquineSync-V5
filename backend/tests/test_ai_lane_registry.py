@@ -40,7 +40,8 @@ def lanes_for(role, *, extractor=None, env=ON, usage_env=None):
 def test_registry_matches_the_constants_that_enforce_each_lane():
     by_id = {lane["id"]: lane for lane in ai_lanes.registry()["lanes"]}
     assert set(by_id) == {"draft_extraction", "inventory_supply", "work_task_repair", "billing_invoice_preparation", "care_checklist",
-                          "shift_briefing", "day_plan_summary", "lesson_prep_summary", "horse_week_summary", "agreement_explanation"}
+                          "shift_briefing", "day_plan_summary", "lesson_prep_summary", "horse_week_summary", "agreement_explanation",
+                          "equipment_comparison"}
     assert set(by_id["horse_week_summary"]["roles"]) == {"horse_owner"}  # O1: owners, paid owner plans (B26)
     assert set(by_id["lesson_prep_summary"]["roles"]) == {"trainer"}  # T1: the lesson's own trainer only
     # FF-38-R011 B1 (founder B23): barn owners and managers, and grooms for their own tasks.
@@ -79,9 +80,9 @@ def test_no_admitted_effect_is_a_reserved_decision_and_retained_designs_have_no_
                    "platform_assistant", "founder_executive", "search_assistant", "safety_assistant"):
         assert family in names
     assert registry["role_experiences"] == {
-        "trainer": ["draft_extraction", "inventory_supply", "work_task_repair", "lesson_prep_summary"],
+        "trainer": ["draft_extraction", "inventory_supply", "work_task_repair", "lesson_prep_summary", "equipment_comparison"],
         "barn": ["draft_extraction", "inventory_supply", "work_task_repair", "billing_invoice_preparation", "care_checklist",
-                 "shift_briefing", "day_plan_summary", "agreement_explanation"],
+                 "shift_briefing", "day_plan_summary", "agreement_explanation", "equipment_comparison"],
         "rider": [], "document": [],
     }
 
@@ -106,7 +107,8 @@ def test_each_role_sees_only_its_eligible_lanes_with_truthful_states():
     states = {lane["id"]: lane["state"] for lane in manager.json()["lanes"]}
     assert states == {"draft_extraction": "available", "inventory_supply": "available", "work_task_repair": "available",
                       "billing_invoice_preparation": "not_activated", "care_checklist": "available",
-                      "shift_briefing": "not_activated", "day_plan_summary": "not_activated", "agreement_explanation": "not_activated"}
+                      "shift_briefing": "not_activated", "day_plan_summary": "not_activated", "agreement_explanation": "not_activated",
+                      "equipment_comparison": "not_activated"}
     groom = {lane["id"] for lane in lanes_for("groom").json()["lanes"]}
     assert groom == {"draft_extraction", "inventory_supply", "work_task_repair", "day_plan_summary"}
     on = {lane["id"]: lane["state"] for lane in lanes_for("groom", env={**ON, "AI_FEATURES": "lane_registry,assistant_day_plan"}).json()["lanes"]}
@@ -114,7 +116,8 @@ def test_each_role_sees_only_its_eligible_lanes_with_truthful_states():
     owner = {lane["id"] for lane in lanes_for("horse_owner").json()["lanes"]}
     # The backend refuses official saves for horse owners. An owner may ask for an
     # agreement explanation only of a version a request of theirs carried.
-    assert owner == {"draft_extraction", "agreement_explanation", "horse_week_summary"}
+    # FF-25-R007: an owner compares equipment for their own horse's setups.
+    assert owner == {"draft_extraction", "agreement_explanation", "horse_week_summary", "equipment_comparison"}
     assert lanes_for("rider").json()["lanes"] == []
     text = manager.text.lower()
     for historical in ("trainer assistant", "horse intelligence", "founder executive", "guardian assistant", "scheduling"):

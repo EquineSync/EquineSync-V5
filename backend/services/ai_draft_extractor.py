@@ -33,6 +33,7 @@ AI_SOURCE_TYPES = {
     "shift_briefing",
     "cited_summary",
     "agreement_explanation",
+    "equipment_comparison",
     "invoice",
     "service_invoice",
     "ride_data",
@@ -290,6 +291,12 @@ def output_schema_hint(source_type: str) -> str:
                 "questions": ["Anything unclear that the reader should check"]}],
             "missing_information": [], "tasks_changed": False, "assignments_changed": False, "message_sent": False},
             "instructions": "Each point cites the selected source IDs it summarizes. Keep open items open; never say work was done unless a source says so. Do not assign, change tasks or send anything."})
+    if source_type == "equipment_comparison":
+        return json.dumps({"draft_only": True, "review_required": True, **COMMON_REVIEW_FIELDS, "blocked_actions": [*AI_BLOCKED_ACTIONS, "reservation", "purchase_order", "setup_change", "loan"], "equipment_comparison": {
+            "points": [{"source_ids": ["Copy exact selected item source IDs"], "text": "How these items compare for the stated need, with reasons drawn only from their records",
+                "fit_checks": ["What the person must check by hand for fit"]}],
+            "missing_information": [], "reserved": False, "ordered": False, "setup_changed": False},
+            "instructions": "Each point cites the item source IDs it compares. Weigh condition, location and loan status as recorded. Never say an item fits; say what to check. Do not reserve, order, lend or change a setup, and never name who holds an item."})
     if source_type == "agreement_explanation":
         return json.dumps({"draft_only": True, "review_required": True, **COMMON_REVIEW_FIELDS, "blocked_actions": [*AI_BLOCKED_ACTIONS, "legal_advice", "acceptance", "signature", "amendment", "waiver", "message_send"], "agreement_explanation": {
             "points": [{"paragraph_ids": ["Copy exact paragraph IDs"], "text": "A plain-language point saying only what those paragraphs say",
@@ -599,6 +606,21 @@ def normalize_draft_payload(parsed: Dict[str, Any], *, source_type: str) -> Dict
             "missing_information": texts(raw.get("missing_information"), 10, 300),
             "tasks_changed": False, "assignments_changed": False, "message_sent": False}
         for action in ("task_change", "assignment", "notification", "message_send"):
+            if action not in parsed["blocked_actions"]: parsed["blocked_actions"].append(action)
+    if source_type == "equipment_comparison":
+        # FF-25-R007: points cite items; nothing here can reserve, order, lend or change a setup.
+        def texts(value, limit=20, size=1000):
+            return [v[:size] for v in value[:limit] if isinstance(v, str)] if isinstance(value, list) else []
+        raw = parsed.get(source_type)
+        raw = raw if isinstance(raw, dict) else {}
+        points = raw.get("points")
+        points = points if isinstance(points, list) else []
+        parsed[source_type] = {"points": [{"source_ids": texts(row.get("source_ids"), 8, 140), "text": row["text"][:600],
+            "fit_checks": texts(row.get("fit_checks"), 5, 300)} for row in points[:20]
+            if isinstance(row, dict) and isinstance(row.get("text"), str) and row["text"].strip()],
+            "missing_information": texts(raw.get("missing_information"), 10, 300),
+            "reserved": False, "ordered": False, "setup_changed": False}
+        for action in ("reservation", "purchase_order", "setup_change", "loan"):
             if action not in parsed["blocked_actions"]: parsed["blocked_actions"].append(action)
     if source_type == "agreement_explanation":
         # FF-30-R012: points cite paragraphs; nothing here can become advice, acceptance or a signature.
