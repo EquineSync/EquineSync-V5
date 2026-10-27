@@ -25,6 +25,7 @@ from core.barn_scope import role_of
 FEATURE = ASSISTANT_LESSON_PREP
 ROLES = frozenset({"trainer"})
 HISTORY = 5
+MAX_RIDERS = 5000
 THE_RIDER = "the rider"
 
 
@@ -77,9 +78,13 @@ async def _barn_minor_names(db, reader):
     name in any note, reason or title cannot slip through)."""
     from core.tenancy import barn_filter
     from core.training_event_guardians import adult_rider_ids
-    riders = await db.riders.find(barn_filter(reader, {}), {"_id": 0, "id": 1, "full_name": 1, "preferred_name": 1, "name": 1,
-                                                            "barn_id": 1, "student_profile_id": 1, "minor_status": 1,
-                                                            "age": 1, "birthdate": 1}).to_list(5000)
+    everyone = barn_filter(reader, {})
+    if await db.riders.count_documents(everyone) > MAX_RIDERS:
+        # Never a partial list: a name the check could not cover must not be sent.
+        fail("This barn has too many riders to check names safely. Use the lesson records directly.", 422)
+    riders = await db.riders.find(everyone, {"_id": 0, "id": 1, "full_name": 1, "preferred_name": 1, "name": 1,
+                                             "barn_id": 1, "student_profile_id": 1, "minor_status": 1,
+                                             "age": 1, "birthdate": 1}).to_list(MAX_RIDERS)
     adults = await adult_rider_ids(db, reader, [r["id"] for r in riders if r.get("id")])
     return [r for r in riders if r.get("id") not in adults]
 
@@ -188,7 +193,21 @@ async def sources(db, reader, lesson_id):
 
     scope = {"lesson_id": lesson["id"], "start_time": lesson.get("start_time"), "horse": horse_name, "rider": rider_label,
              "rider_name_withheld": minor}
-    return {"scope": scope, "sources": rows, "omitted": omitted}
+    # Last pass over everything sent: dates, times and names are stored as free
+    # text, so every string except record ids and kinds goes through clean.
+    return {"scope": _scrub(scope, clean), "sources": [_scrub(row, clean) for row in rows], "omitted": omitted}
+
+
+def _scrub(value, clean, key=None):
+    if key in ("id", "kind", "lesson_id"):
+        return value
+    if isinstance(value, dict):
+        return {k: _scrub(v, clean, k) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_scrub(v, clean) for v in value]
+    if isinstance(value, str):
+        return clean(value, max(len(value), 1))
+    return value
 
 
 SPEC = Spec(

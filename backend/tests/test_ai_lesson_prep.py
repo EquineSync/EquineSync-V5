@@ -269,3 +269,20 @@ def test_training_follows_the_ridden_horse_and_skips_cancelled_sessions(on):
     ]
     ids = [s["id"] for s in client.get(ROOT + "/context?subject=l1").json()["sources"]]
     assert "training:t-sub" in ids and "training:t-cancel" not in ids and "training:t1" not in ids
+
+
+def test_free_text_in_date_and_name_fields_is_withheld_too(on):
+    db, _, client = setup(rider_age=34)
+    db.riders.rows.append({"id": "r-mia", "barn_id": "barn", "full_name": "Mia Lowe", "age": 11})
+    db.stall_rest_orders.rows[0]["review_date"] = "after Mia's lesson"
+    db.horses.rows[0]["barn_name"] = "Mia's June"
+    text = json.dumps(client.get(ROOT + "/context?subject=l1").json())
+    assert "Mia" not in text
+
+
+def test_too_many_riders_to_check_fails_closed(on, monkeypatch):
+    from core import ai_lesson_prep
+    db, _, client = setup()
+    monkeypatch.setattr(ai_lesson_prep, "MAX_RIDERS", 1)
+    db.riders.rows.append({"id": "r-x", "barn_id": "barn", "full_name": "Extra Rider", "age": 30})
+    assert client.get(ROOT + "/context?subject=l1").status_code == 422
