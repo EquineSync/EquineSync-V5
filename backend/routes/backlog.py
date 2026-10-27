@@ -2042,6 +2042,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             archived = await arena_admission.update(db, existing, fields)
         else:
             await commands.cas_fields(db[mod["collection"]], write_scope, existing, fields)
+            await tack_loans.undo_archive_if_on_loan(db, existing, fields, module_key)
             archived = await db[mod["collection"]].find_one({"id": record_id}, {"_id": 0})
         await write_audit(
             action="record_archived",

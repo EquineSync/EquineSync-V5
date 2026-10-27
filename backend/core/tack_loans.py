@@ -385,11 +385,16 @@ async def checkout(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, 
         current = await active_loan(db, barn_id, item["id"])
         raise _conflict("on_loan", "This item is already out on loan. Record its return first.",
                         current=loan_view(current) if current else None)
+    # Written first, checked after: a racing archive (which also checks after writing) or a
+    # damaged return of the previous loan (which sets returned and pending in one write, so
+    # this insert could only succeed after it) is always seen by one side.
     if not await db.equipment_items.find_one({"id": item["id"], "barn_id": barn_id, "archived_at": {"$exists": False}},
                                              {"_id": 0, "id": 1}):
-        # Archived while this loan was being recorded: take the loan back out.
         await db[LOANS].delete_one({"id": doc["id"], "barn_id": barn_id, "state": "out"})
         raise HTTPException(404, "Equipment item not found")
+    if await db[LOANS].find_one({"barn_id": barn_id, "item_id": item["id"], "review_pending": True}, {"_id": 0, "id": 1}):
+        await db[LOANS].delete_one({"id": doc["id"], "barn_id": barn_id, "state": "out"})
+        raise _conflict("review_pending", "This item came back needing review. Record it ready before lending it again.")
     return {**loan_view(doc), "replayed": False}
 
 
@@ -481,8 +486,9 @@ async def list_loans(db, user: Dict[str, Any], state: str = "all") -> List[Dict[
     done_rows = [] if state == "out" else await db[LOANS].find({**query, "state": "returned"}, {"_id": 0}).sort(
         "checked_out_at", -1).to_list(200)
     rows = out_rows + done_rows
+    item_ids = sorted({r["item_id"] for r in rows})
     profiles = {p["item_id"]: p for p in await db[PROFILES].find(
-        {"barn_id": barn_id, "item_id": {"$in": sorted({r["item_id"] for r in rows})}}, {"_id": 0, "history": 0}).to_list(500)}
+        {"barn_id": barn_id, "item_id": {"$in": item_ids}}, {"_id": 0, "history": 0}).to_list(len(item_ids) or 1)}
     out = []
     for row in rows:
         profile = profiles.get(row["item_id"])
@@ -501,6 +507,22 @@ async def may_pick_members(db, user: Dict[str, Any]) -> bool:
     uid = user.get("id")
     return bool(await db[PROFILES].find_one({"barn_id": barn_id, "$or": [{"owner.id": uid}, {"custodians.id": uid}]},
                                             {"_id": 0, "item_id": 1}))
+
+
+async def undo_archive_if_on_loan(db, existing: Dict[str, Any], fields: Dict[str, Any], module_key: str) -> None:
+    """After archiving: a checkout that raced the archive wins, and the archive is undone
+    exactly (the record's version is a hash of its fields)."""
+    if module_key != "equipment" or not enabled() or not await active_loan(db, existing["barn_id"], existing["id"]):
+        return
+    restore: Dict[str, Any] = {"$unset": {"archived_at": ""}}
+    keep = {k: existing[k] for k in fields if k != "archived_at" and k in existing}
+    gone = {k: "" for k in fields if k != "archived_at" and k not in existing}
+    if keep:
+        restore["$set"] = keep
+    restore["$unset"].update(gone)
+    await db.equipment_items.update_one({"id": existing["id"], "barn_id": existing["barn_id"],
+                                         "archived_at": fields["archived_at"]}, restore)
+    raise HTTPException(409, "This item is out on loan. Record its return before archiving it.")
 
 
 async def check_archive(db, barn_id: str, module_key: str, record_id: str) -> None:

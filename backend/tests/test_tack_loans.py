@@ -203,3 +203,16 @@ def test_a_long_running_loan_stays_listed(client, db, on):
                                 "return": {"condition": "as_lent"}} for n in range(210)])
     rows = client.get(ROOT, headers=h("mgr_l")).json()
     assert rows[0]["id"] == old["id"] and rows[0]["may_record_return"] is True and len(rows) == 201
+
+
+def test_an_archive_that_races_a_checkout_is_undone_exactly(client, db, on, monkeypatch):
+    from core import tack_loans as tl
+
+    async def missed(*args, **kwargs):  # the archive's pre-check ran before the loan was recorded
+        return None
+    profile(client, "eq_bridle", loanable=True)
+    lend(client)
+    before = db.equipment_items.find_one({"id": "eq_bridle"}, {"_id": 0})
+    monkeypatch.setattr(tl, "check_archive", missed)
+    assert client.delete("/api/feature-modules/equipment/records/eq_bridle", headers=h("mgr_l")).status_code == 409
+    assert db.equipment_items.find_one({"id": "eq_bridle"}, {"_id": 0}) == before
