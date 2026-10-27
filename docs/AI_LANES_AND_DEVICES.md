@@ -13,6 +13,7 @@ Each lane binds a task, source types, tools, output schema, reviewer, permitted 
 | `work_task_repair` | open work tickets (never proof work was done) | official-save roles | none |
 | `billing_invoice_preparation` | unsent invoice drafts only | adult facility issuers | `AI_BILLING_DRAFTS_ENABLED`, provider, budget; recovery reported separately (`docs/AI_BILLING_RECOVERY.md`) |
 | `care_checklist` | private proposal only | care editors (admin, barn manager) | provider + budget |
+| `shift_briefing` | private briefing points, each citing its handoffs; no task or message effect | handoff readers (admin, barn owner, barn manager) | `FACILITY_FEATURES=shift_briefing` + provider + budget |
 
 `GET /api/ai/lanes` returns only the lanes the current person is eligible for. Each lane comes with its actual state: `available`, `not_configured`, `not_activated` or `budget_exhausted`, plus a reason and a manual path. `budget_exhausted` means an enforced daily job, token or byte allowance is fully used. One request can still be refused because it is larger than what remains; only the server can judge that. No lane gives the model a tool.
 

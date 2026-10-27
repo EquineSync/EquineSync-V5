@@ -739,7 +739,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         if not re.fullmatch(r"[A-Za-z0-9_-]{8,100}", request_id):
             raise HTTPException(422, "Invalid extraction request identifier")
         job = await _create_receipt(user, request_id)
-        if not job or job.get("source_type") in {"billing_context", "care_checklist"}:
+        if not job or job.get("source_type") in {"billing_context", "care_checklist", "shift_briefing"}:
             # Absence is not proof that an earlier network request cannot
             # still arrive. The client must retain its unresolved command.
             raise HTTPException(404, "Extraction receipt is not available; keep this request for reconciliation")
@@ -752,7 +752,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         user=Depends(get_current_user),
     ):
         _require_ai_draft_role(user)
-        if body.source_type in {"billing_context", "care_checklist"}:
+        if body.source_type in {"billing_context", "care_checklist", "shift_briefing"}:
             raise HTTPException(403, "Use the owning preparation workspace")
         try:
             mime_type = validate_ai_source(
@@ -852,7 +852,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             {"id": source_id, "barn_id": resolve_barn_id(user), "user_id": user.get("id")},
             {"_id": 0},
         )
-        if not source or source.get("source_type") in {"billing_context", "care_checklist"}:
+        if not source or source.get("source_type") in {"billing_context", "care_checklist", "shift_briefing"}:
             raise HTTPException(404, "AI source not found")
         if source.get("status") != "upload_pending":
             if source.get("status") == "uploaded" and (not body.sha256 or source.get("sha256") == body.sha256.lower()) and (not body.byte_size or source.get("confirmed_byte_size") == body.byte_size):
@@ -897,7 +897,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         body: DraftJobCreateIn,
         request: Request,
         user,
-        *, workflow_context=None, billing_context=None, care_context=None,
+        *, workflow_context=None, billing_context=None, care_context=None, briefing_context=None,
     ):
         _require_ai_draft_role(user)
         if body.source_type == "billing_context":
@@ -914,6 +914,13 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             user = await current_care_actor(db, user, care_context.get("horse_id"))
         elif care_context:
             raise HTTPException(400, "Invalid care extraction context")
+        if body.source_type == "shift_briefing":
+            from core.ai_shift_briefings import OUTPUT, current_briefing_actor
+            if not briefing_context or body.source_id or body.requested_output != OUTPUT:
+                raise HTTPException(403, "Use the shift briefing on the handoff reports page")
+            user = await current_briefing_actor(db, user)
+        elif briefing_context:
+            raise HTTPException(400, "Invalid shift briefing context")
         if bool(body.source_id) == bool(body.source_text):
             raise HTTPException(400, "Provide exactly one of source_id or source_text")
         barn_id = resolve_barn_id(user)
@@ -997,6 +1004,8 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         }
         if care_context:
             job["care_checklist_context"] = dict(care_context)
+        if briefing_context:
+            job["shift_briefing_context"] = dict(briefing_context)
         if body.idempotency_key:
             job.update({"_id": _create_receipt_id(user, body.idempotency_key),
                         "create_request_sha256": fingerprint})
@@ -1297,7 +1306,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             query["review_status"] = review_status.strip()
         cursor = db[AI_JOB_COLLECTION].find(query, {"_id": 0, "prompt": 0}).sort("created_at", -1).limit(limit)
         jobs = await cursor.to_list(length=limit)
-        return {"jobs": [await _with_source(job) for job in jobs if job.get("source_type") not in {"billing_context", "care_checklist"}]}
+        return {"jobs": [await _with_source(job) for job in jobs if job.get("source_type") not in {"billing_context", "care_checklist", "shift_briefing"}]}
 
     async def _with_source(job: Dict[str, Any]) -> Dict[str, Any]:
         """G1 A15 (V5F-137): the job carries its source's provenance (type,
@@ -1353,7 +1362,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             {"id": job_id, "barn_id": resolve_barn_id(user), "user_id": user.get("id")},
             {"_id": 0, "prompt": 0},
         )
-        if not job or job.get("source_type") in {"billing_context", "care_checklist"}:
+        if not job or job.get("source_type") in {"billing_context", "care_checklist", "shift_briefing"}:
             raise HTTPException(404, "AI draft job not found")
         return {"job": await _with_source(job)}
 
@@ -1369,7 +1378,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
 
         async def review_transaction(session):
             job = await db[AI_JOB_COLLECTION].find_one(query, {"_id": 0}, session=session)
-            if not job or job.get("source_type") in {"billing_context", "care_checklist"}:
+            if not job or job.get("source_type") in {"billing_context", "care_checklist", "shift_briefing"}:
                 raise HTTPException(404, "AI draft job not found")
             if job.get("workflow_id"):
                 raise HTTPException(409, {"code": "workflow_review_required", "message": "Review this job through its private workflow."})
@@ -1433,7 +1442,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         job = await db[AI_JOB_COLLECTION].find_one({
             "id": job_id, "barn_id": resolve_barn_id(user), "user_id": user.get("id"),
         }, {"_id": 0})
-        if not job or job.get("source_type") in {"billing_context", "care_checklist"}:
+        if not job or job.get("source_type") in {"billing_context", "care_checklist", "shift_briefing"}:
             raise HTTPException(404, "AI draft job not found")
         if job.get("workflow_id"):
             raise HTTPException(409, {"code": "workflow_cleanup_required", "message": "This File is governed by its workflow cleanup journal."})
@@ -1470,7 +1479,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
 
         async def save_transaction(session):
             job = await db[AI_JOB_COLLECTION].find_one(query, {"_id": 0}, session=session)
-            if not job or job.get("source_type") in {"billing_context", "care_checklist"}:
+            if not job or job.get("source_type") in {"billing_context", "care_checklist", "shift_briefing"}:
                 raise HTTPException(404, "AI draft job not found")
             if job.get("workflow_id"):
                 raise HTTPException(409, {"code": "workflow_review_required", "message": "Review this job through its private workflow."})
@@ -1655,6 +1664,9 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         provider_configured=extractor.configured() if callable(getattr(extractor, "configured", None)) else not isinstance(extractor, OpenAIDraftExtractor),
         # Instance metadata only: never a provider attribute lookup.
         model=vars(extractor).get("model") if hasattr(extractor, "__dict__") else None, load_usage=_lane_usage))
+    from routes.ai_shift_briefings import build_router as build_briefing_router
+    combined.include_router(build_briefing_router(db=db, get_current_user=get_current_user, create_job=_create_draft_job,
+        configured=extractor.configured() if callable(getattr(extractor, "configured", None)) else not isinstance(extractor, OpenAIDraftExtractor)))
     from routes.ai_care_checklists import build_router as build_care_router
     combined.include_router(build_care_router(db=db, get_current_user=get_current_user, create_job=_create_draft_job,
         configured=extractor.configured() if callable(getattr(extractor, "configured", None)) else not isinstance(extractor, OpenAIDraftExtractor)))
