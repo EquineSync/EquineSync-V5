@@ -67,6 +67,30 @@ provider), and notifications to the other party.
 
 A case restricts nothing: no service, record or welfare information is
 withheld because a case is open (BPF-FD-018).
+
+**Service complaints and remedies (FF-46-R010; founder decision 27 Oct 2026,
+"Separate remedies", BPF-FD-016 and BPF-FD-015).** A client files a service
+complaint linked to the visit or the invoice (a visit-linked complaint is
+filed by an owner of a horse on that visit). The provider responds and may
+offer one or more remedies, each recorded and accepted or declined separately
+by the client:
+
+* **rework**: a new visit. The provider links a visit it planned for the
+  complaint's horse after the client accepted (not cancelled, not already
+  used for another remedy), and the client confirms the rework was done;
+* **apology**: the message itself, delivered when the client accepts it;
+* **financial correction**: only through the normal paths (BPF-FD-015): a
+  refund, checked against ``provider_billing_actions`` as for any case, or a
+  credit, which the client confirms. Only on an invoice-linked complaint.
+
+A complaint is settled by remedies, not by an outcome, so the outcome steps
+do not apply to it. Financial remedies together never exceed the invoice
+total, and each refund settles one remedy only. The client may release an
+accepted remedy the provider cannot carry out, closes the complaint once
+nothing accepted is still owed, and withdrawing marks every open remedy
+withdrawn.
+EquineSync records and never adjudicates. Nothing here reads or writes the
+care record: a complaint never hides or withholds it.
 """
 from __future__ import annotations
 
@@ -78,6 +102,7 @@ from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
 
 from core import provider_features
+from core.leasee_grants import is_owner_of
 from core.minor_communication import resolve_minor_recipients
 from core.provider_access import is_provider_user
 
@@ -99,6 +124,11 @@ MAX_LINKS = 20            # per request
 MAX_CASE_LINKS = 100      # per case
 MAX_EVIDENCE = 50         # per case
 MAX_EXCHANGES = 25        # responses, information requests or outcome proposals per case
+REMEDY_KINDS = ("rework", "apology", "financial_correction")
+FINANCIAL_METHODS = ("refund", "credit")
+MAX_REMEDIES = 10
+OWED = ("accepted", "awaiting_confirmation")   # remedy states still owed to the client
+LIVE = ("offered",) + OWED                     # remedy states a withdrawal ends
 
 
 def enabled(env=None) -> bool:
@@ -243,28 +273,24 @@ async def open_case(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
         earlier = await db[COLLECTION].find_one({"opened_by": uid, "operation_id": operation_id}, {"_id": 0})
         if earlier:
             return _replay(earlier, body)
-    invoice = await db.provider_invoices.find_one({"id": body.get("invoice_id"), "owner_id": uid}, {"_id": 0})
-    if not invoice:
-        raise HTTPException(404, "Invoice not found")
-    if invoice.get("provider_user_id") in (None, uid):
-        raise HTTPException(422, "This invoice has no other party to answer a dispute.")
-    if invoice.get("status") == "void":
-        raise HTTPException(409, "This invoice was voided; nothing on it is owed.")
+    if body.get("visit_id") and body.get("invoice_id"):
+        raise HTTPException(422, "A complaint is about a visit or an invoice, not both.")
+    if kind == "service_complaint" and body.get("visit_id"):
+        subject = await _visit_subject(db, user, body)
+    else:
+        subject = await _invoice_subject(db, uid, body)
     summary = _text(body.get("summary"), 2000)
     if not summary:
         raise HTTPException(422, "Describe what is disputed.")
-    lines = _lines(invoice, body.get("lines"), kind) if kind in LINE_KINDS else []
-    links = [{"type": "invoice", "id": invoice["id"], "verified": True, "asserted_by": None}] + \
-        _links(body.get("links"), uid)
+    invoice = subject.pop("_invoice", None)
+    lines = _lines(invoice, body.get("lines"), kind) if invoice and kind in LINE_KINDS else []
+    links = subject.pop("_links") + _links(body.get("links"), uid)
     row = {
-        "id": f"dsp_{uuid.uuid4().hex[:24]}", "kind": kind, "source": "provider_invoice",
-        "status": "draft", "version": 1, "operation_id": operation_id,
-        "barn_id": invoice.get("barn_id"), "horse_id": invoice.get("horse_id"),
-        "invoice_id": invoice["id"], "opened_by": uid, "respondent_user_id": invoice.get("provider_user_id"),
-        "respondent_name": invoice.get("provider_name"), "summary": summary, "lines": lines,
+        "id": f"dsp_{uuid.uuid4().hex[:24]}", "kind": kind, "status": "draft", "version": 1,
+        "operation_id": operation_id, **subject, "opened_by": uid, "summary": summary, "lines": lines,
         "disputed_amount": round(sum(line["disputed_amount"] for line in lines), 2),
         "protective_hold": False, "links": links, "evidence": [], "responses": [], "information_requests": [],
-        "outcome": None, "outcome_history": [], "treatment": None,
+        "outcome": None, "outcome_history": [], "treatment": None, "remedies": [],
         "events": [_event("intake", uid, kind=kind)], "created_at": _now(), "closed_at": None,
     }
     if not body.get("draft"):
@@ -283,12 +309,54 @@ async def open_case(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
     return {**row, "_created": True}
 
 
+async def _invoice_subject(db, uid: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    invoice = await db.provider_invoices.find_one({"id": body.get("invoice_id"), "owner_id": uid}, {"_id": 0})
+    if not invoice:
+        raise HTTPException(404, "Invoice not found")
+    if invoice.get("provider_user_id") in (None, uid):
+        raise HTTPException(422, "This invoice has no other party to answer a dispute.")
+    if invoice.get("status") == "void":
+        raise HTTPException(409, "This invoice was voided; nothing on it is owed.")
+    return {"source": "provider_invoice", "barn_id": invoice.get("barn_id"), "horse_id": invoice.get("horse_id"),
+            "invoice_id": invoice["id"], "visit_id": None, "respondent_user_id": invoice.get("provider_user_id"),
+            "respondent_name": invoice.get("provider_name"), "_invoice": invoice,
+            "_links": [{"type": "invoice", "id": invoice["id"], "verified": True, "asserted_by": None}]}
+
+
+async def _visit_subject(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
+    """A service complaint about a visit, filed by an owner of a horse on it."""
+    visit = await db.provider_visits.find_one({"id": body.get("visit_id")}, {"_id": 0})
+    if not visit:
+        raise HTTPException(404, "Visit not found")
+    wanted = body.get("horse_id")
+    ids = [h for h in visit.get("horse_ids") or [] if not wanted or h == wanted]
+    horses = await db.horses.find({"id": {"$in": ids}}, {"_id": 0}).to_list(len(ids) or 1) if ids else []
+    horse = next((h for h in horses if _owns(user, h)), None)
+    if not horse:
+        raise HTTPException(404, "Visit not found")
+    if visit.get("provider_user_id") in (None, user.get("id")):
+        raise HTTPException(422, "This visit has no other party to answer a complaint.")
+    return {"source": "provider_visit", "barn_id": visit.get("barn_id"), "horse_id": horse["id"],
+            "invoice_id": None, "visit_id": visit["id"], "respondent_user_id": visit.get("provider_user_id"),
+            "respondent_name": visit.get("provider_name"),
+            "_links": [{"type": "provider_visit", "id": visit["id"], "verified": True, "asserted_by": None}]}
+
+
+def _owns(user, horse: Dict[str, Any]) -> bool:
+    try:
+        return is_owner_of(user, horse)
+    except TypeError:   # a malformed stored owner list is not ownership
+        return False
+
+
 def _replay(earlier: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
     """The same operation_id returns the case it made, but only for the same request."""
     asked = sorted(line.get("index") for line in body.get("lines") or [] if isinstance(line, dict))
     held = sorted(line.get("index") for line in earlier.get("lines") or [] if isinstance(line, dict))
     same_lines = asked == held
     if earlier.get("invoice_id") != body.get("invoice_id") or earlier.get("kind") != body.get("kind") \
+            or (earlier.get("visit_id") or None) != (body.get("visit_id") or None) \
+            or (earlier.get("visit_id") and body.get("horse_id") and earlier.get("horse_id") != body.get("horse_id")) \
             or not same_lines:
         raise HTTPException(409, "This operation_id was used for a different dispute.")
     return {**earlier, "_created": False}
@@ -479,6 +547,8 @@ async def propose_outcome(db, user, case_id: str, body: Dict[str, Any]) -> Dict[
     if treatment not in AMOUNT_TREATMENTS and body.get("amount") is not None:
         raise HTTPException(422, "Only a refund or credit outcome carries an amount.")
     current = await get(db, user, case_id)
+    if current.get("kind") == "service_complaint":
+        raise HTTPException(409, "A service complaint is settled by remedies, each accepted separately.")
     invoice = await db.provider_invoices.find_one({"id": current.get("invoice_id")},
                                                   {"_id": 0, "status": 1, "total": 1}) or {}
     why = _feasible(treatment, invoice)
@@ -672,6 +742,12 @@ async def withdraw(db, user, case_id: str) -> Dict[str, Any]:
         treatment = row.get("treatment")
         if isinstance(treatment, dict) and treatment.get("state") in ("awaiting_correction", "awaiting_confirmation"):
             updates["treatment"] = {**treatment, "state": "withdrawn"}
+        remedies = [dict(r) for r in _list(row, "remedies") if isinstance(r, dict)]
+        if any(r.get("state") in LIVE for r in remedies):
+            for r in remedies:
+                if r.get("state") in LIVE:
+                    r.update({"state": "withdrawn", "withdrawn_at": updates["closed_at"]})
+            updates["remedies"] = remedies
         return updates, _event("close", user["id"], status="withdrawn")
     return await _act(db, user, case_id, who="opener", statuses=("draft",) + OPEN, change=change)
 
@@ -697,3 +773,229 @@ async def held_invoice_ids(db, invoice_ids: List[str]) -> Set[str]:
     rows = await db[COLLECTION].find({"invoice_id": {"$in": list(invoice_ids)}, "protective_hold": True},
                                      {"_id": 0, "invoice_id": 1}).to_list(None)
     return {row.get("invoice_id") for row in rows}
+
+
+# --- service complaint remedies (FF-46-R010) ---------------------------------------------------
+
+def _remedy(row: Dict[str, Any], remedy_id: str) -> tuple:
+    remedies = [dict(r) for r in _list(row, "remedies") if isinstance(r, dict)]
+    found = next((r for r in remedies if r.get("id") == remedy_id), None)
+    if not found:
+        raise HTTPException(404, "Remedy not found")
+    return remedies, found
+
+
+def _complaint_only(row: Dict[str, Any]) -> None:
+    if row.get("kind") != "service_complaint":
+        raise HTTPException(409, "Remedies belong to service complaints.")
+
+
+async def offer_remedy(db, user, case_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    kind = body.get("kind")
+    if kind not in REMEDY_KINDS:
+        raise HTTPException(422, f"kind must be one of: {', '.join(REMEDY_KINDS)}")
+    detail = _text(body.get("detail"), 2000)
+    if not detail:
+        raise HTTPException(422, "Describe the remedy (for an apology, the apology itself).")
+    current = await get(db, user, case_id)
+    remedy: Dict[str, Any] = {"id": f"rmd_{uuid.uuid4().hex[:16]}", "kind": kind, "detail": detail,
+                              "state": "offered", "offered_by": user.get("id"), "offered_at": _now()}
+    if kind == "financial_correction":
+        method, amount = body.get("method"), _money(body.get("amount"))
+        if method not in FINANCIAL_METHODS:
+            raise HTTPException(422, f"method must be one of: {', '.join(FINANCIAL_METHODS)}")
+        if not (amount and amount > 0):
+            raise HTTPException(422, "A financial correction names its amount.")
+        if not current.get("invoice_id"):
+            raise HTTPException(409, "A financial correction needs an invoice-linked complaint.")
+        invoice = await db.provider_invoices.find_one({"id": current["invoice_id"]},
+                                                      {"_id": 0, "status": 1, "total": 1}) or {}
+        why = _feasible(method, invoice) or (
+            "This invoice was voided; nothing on it is owed." if invoice.get("status") == "void" else None)
+        if why:
+            raise HTTPException(409, why)
+        remedy.update({"method": method, "amount": amount, "_total": _money(invoice.get("total")) or 0})
+    elif kind == "rework" and not current.get("horse_id"):
+        raise HTTPException(409, "A rework needs the complaint's horse.")
+    elif body.get("method") is not None or body.get("amount") is not None:
+        raise HTTPException(422, "Only a financial correction carries a method and an amount.")
+
+    total = remedy.pop("_total", None)
+
+    def change(row):
+        _complaint_only(row)
+        remedies = [r for r in _list(row, "remedies") if isinstance(r, dict)]
+        _cap(remedies, MAX_REMEDIES, "remedies")
+        if total is not None:   # inside the version fence, so concurrent offers cannot pass the total together
+            offered = sum(_money(r.get("amount")) or 0 for r in remedies
+                          if r.get("kind") == "financial_correction"
+                          and r.get("state") not in ("declined", "withdrawn", "released"))
+            if round(offered + remedy["amount"], 2) > total:
+                raise HTTPException(422, "Financial remedies together would exceed the invoice total.")
+        return ({"status": "under_review", "remedies": remedies + [remedy]},
+                _event("remedy_offered", user["id"], remedy=remedy["id"], kind=kind))
+    return await _act(db, user, case_id, who="respondent", statuses=("received", "under_review"), change=change)
+
+
+async def decide_remedy(db, user, case_id: str, remedy_id: str, *, decision: str, reason: Any) -> Dict[str, Any]:
+    """The client accepts or declines an offered remedy, or releases an accepted one the
+    provider cannot carry out (the record says so; nothing is judged)."""
+    if decision not in ("accept", "decline", "release"):
+        raise HTTPException(422, "decision is accept, decline or release.")
+    why = _text(reason, 1000)
+    if decision == "release" and not why:
+        raise HTTPException(422, "Say why the remedy is released.")
+    current = await get(db, user, case_id)
+    _, wanted = _remedy(current, remedy_id) if current.get("kind") == "service_complaint" else (None, {})
+    if decision == "accept" and wanted.get("kind") == "financial_correction":
+        invoice = await db.provider_invoices.find_one({"id": current.get("invoice_id")}, {"_id": 0, "status": 1}) or {}
+        why_not = _feasible(wanted.get("method"), invoice) or (
+            "This invoice was voided; nothing on it is owed." if invoice.get("status") == "void" else None)
+        if why_not:
+            raise HTTPException(409, "The invoice can no longer take this remedy: " + why_not)
+
+    def change(row):
+        _complaint_only(row)
+        remedies, found = _remedy(row, remedy_id)
+        ts = _now()
+        if decision == "release":
+            if found.get("state") not in OWED:
+                raise HTTPException(409, "Only an accepted remedy that is still owed can be released.")
+            found.update({"state": "released", "released_at": ts, "reason": why})
+            return {"remedies": remedies}, _event("remedy_released", user["id"], remedy=remedy_id)
+        if found.get("state") != "offered":
+            raise HTTPException(409, "This remedy has already been decided.")
+        if decision == "decline":
+            found.update({"state": "declined", "decided_at": ts, "reason": why})
+        else:
+            # An apology is delivered by being accepted; the rest are owed until fulfilled.
+            found.update({"state": "done" if found.get("kind") == "apology" else "accepted", "decided_at": ts})
+        step = "remedy_accepted" if decision == "accept" else "remedy_declined"
+        return {"remedies": remedies}, _event(step, user["id"], remedy=remedy_id)
+    return await _act(db, user, case_id, who="opener", statuses=("under_review",), change=change)
+
+
+async def fulfil_remedy(db, user, case_id: str, remedy_id: str, *, links: Any, note: Any) -> Dict[str, Any]:
+    """The provider records doing what the client accepted. Rework links a visit it planned for
+    the complaint's horse after acceptance; a refund links that refund (checked); a credit waits
+    for the client to confirm it."""
+    extra = _links(links, user.get("id"))
+    text = _text(note, 2000)
+    row = await get(db, user, case_id)
+    _complaint_only(row)
+    _, found = _remedy(row, remedy_id)
+    if found.get("state") != "accepted":
+        raise HTTPException(409, "Only an accepted remedy is fulfilled.")
+    accepted_at = _instant(found.get("decided_at"))
+    verified: List[Dict[str, Any]] = []
+    if found.get("kind") == "rework":
+        ids = [link["id"] for link in extra if link["type"] == "provider_visit"]
+        visits = await db.provider_visits.find(
+            {"id": {"$in": ids}, "provider_user_id": user.get("id"), "horse_ids": row.get("horse_id"),
+             "status": {"$ne": "cancelled"}}, {"_id": 0, "id": 1, "created_at": 1}).to_list(len(ids)) if ids else []
+        fit = [v for v in visits if accepted_at and _instant(v.get("created_at"))
+               and _instant(v.get("created_at")) >= accepted_at]
+        used = set(await db[COLLECTION].distinct("remedies.links.id", {
+            "remedies": {"$elemMatch": {"kind": "rework", "links.id": {"$in": [v["id"] for v in fit]},
+                                        "state": {"$in": ["awaiting_confirmation", "fulfilled"]}}}})) if fit else set()
+        fit = [v for v in fit if v["id"] not in used]
+        if not fit:
+            raise HTTPException(422, "Link a new visit planned for this horse after the rework was accepted, "
+                                     "not one already used for another remedy.")
+        verified = [{"type": "provider_visit", "id": fit[0]["id"], "verified": True, "asserted_by": None}]
+        state = "awaiting_confirmation"   # the client confirms the rework was actually done
+    elif found.get("method") == "refund":
+        ids = [link["id"] for link in extra if link["type"] == "billing_action"]
+        actions = await db.provider_billing_actions.find(
+            {"id": {"$in": ids}, "invoice_id": row.get("invoice_id"), "action": "refund"},
+            {"_id": 0, "id": 1, "amount_cents": 1, "created_at": 1}).to_list(len(ids)) if ids else []
+        need = round((found.get("amount") or 0) * 100)
+        fit = [a for a in actions if accepted_at and _instant(a.get("created_at"))
+               and _instant(a.get("created_at")) >= accepted_at
+               and isinstance(a.get("amount_cents"), int) and a["amount_cents"] >= need]
+        if not fit:
+            raise HTTPException(422, "Link the refund made on this invoice after the remedy was accepted, "
+                                     "for at least its amount, not one used for another case.")
+        verified = [{"type": "billing_action", "id": fit[0]["id"], "verified": True, "asserted_by": None}]
+        state = "fulfilled"
+    else:   # a credit: the client confirms it
+        if not text:
+            raise HTTPException(422, "Say how the credit was given.")
+        state = "awaiting_confirmation"
+
+    def change(r):
+        remedies, current = _remedy(r, remedy_id)
+        if current.get("state") != "accepted":
+            raise HTTPException(409, "Only an accepted remedy is fulfilled.")
+        taken = set(_list(r, "verified_action_ids")) | {
+            x.get("id") for other in remedies if other is not current for x in other.get("links") or []
+            if isinstance(x, dict) and x.get("verified")}
+        if any(v["id"] in taken for v in verified):
+            raise HTTPException(422, "That refund or visit already settles another remedy.")
+        current.update({"state": state, "fulfilled_by": user["id"], "fulfilled_at": _now(), "note": text,
+                        "links": verified + [x for x in extra if (x["type"], x["id"]) not in
+                                             {(v["type"], v["id"]) for v in verified}]})
+        asserted = [x for x in extra if (x["type"], x["id"]) not in {(v["type"], v["id"]) for v in verified}]
+        updates: Dict[str, Any] = {"remedies": remedies,
+                                   "links": _merge_links(_list(r, "links"), verified + asserted)}
+        actions = [v["id"] for v in verified if v["type"] == "billing_action"]
+        if actions:   # the unique index on verified_action_ids: an action settles at most one case
+            updates["verified_action_ids"] = _list(r, "verified_action_ids") + actions
+        return updates, _event("remedy_fulfilled" if state == "fulfilled" else "remedy_recorded", user["id"],
+                               remedy=remedy_id)
+    await ensure_indexes(db)
+    try:
+        return await _act(db, user, case_id, who="respondent", statuses=("under_review",), change=change)
+    except DuplicateKeyError:
+        raise HTTPException(422, "That billing action already settled another case.") from None
+
+
+async def confirm_remedy(db, user, case_id: str, remedy_id: str, *, confirmed: bool, reason: Any) -> Dict[str, Any]:
+    """The client confirms a credit or a rework was done, or says it was not (back to
+    accepted, record kept). A rework whose visit has since been cancelled cannot be confirmed."""
+    why = _text(reason, 1000)
+    if not confirmed and not why:
+        raise HTTPException(422, "Say what was not done.")
+    current = await get(db, user, case_id)
+    linked = [x.get("id") for r in _list(current, "remedies") if isinstance(r, dict) and r.get("id") == remedy_id
+              for x in r.get("links") or [] if isinstance(x, dict) and x.get("type") == "provider_visit"]
+    cancelled = bool(linked) and bool(await db.provider_visits.find_one(
+        {"id": {"$in": linked}, "status": "cancelled"}, {"_id": 1}))
+
+    def change(row):
+        _complaint_only(row)
+        remedies, found = _remedy(row, remedy_id)
+        if found.get("state") != "awaiting_confirmation":
+            raise HTTPException(409, "Nothing on this remedy is waiting for your confirmation.")
+        ts = _now()
+        if confirmed:
+            if found.get("kind") == "rework" and cancelled:
+                raise HTTPException(409, "The rework visit was cancelled; say it was not done, or release it.")
+            found.update({"state": "fulfilled", "confirmed_at": ts})
+        else:
+            history = list(found.get("history") or [])
+            _cap(history, MAX_EXCHANGES, "correction rounds")
+            found.update({"state": "accepted", "history": history + [
+                {k: found.get(k) for k in ("fulfilled_by", "fulfilled_at", "note")} | {"rejected_at": ts,
+                                                                                       "reason": why}]})
+        return {"remedies": remedies}, _event("remedy_confirmed" if confirmed else "remedy_disputed", user["id"],
+                                              remedy=remedy_id)
+    return await _act(db, user, case_id, who="opener", statuses=("under_review",), change=change)
+
+
+async def close_complaint(db, user, case_id: str) -> Dict[str, Any]:
+    """The client closes the complaint once nothing accepted is still owed. EquineSync does not
+    judge it; the record says which remedies were offered, accepted, declined and done."""
+    def change(row):
+        _complaint_only(row)
+        remedies = [r for r in _list(row, "remedies") if isinstance(r, dict)]
+        if any(r.get("state") in OWED for r in remedies):
+            raise HTTPException(409, "An accepted remedy is still owed: it is fulfilled, or you release it.")
+        if any(r.get("state") == "offered" for r in remedies):
+            raise HTTPException(409, "Accept or decline each offered remedy first.")
+        ts = _now()
+        summary = {state: sum(1 for r in remedies if r.get("state") == state)
+                   for state in ("fulfilled", "done", "declined", "released")}
+        return ({"status": "resolved", "protective_hold": False, "closed_at": ts},
+                _event("close", user["id"], status="resolved", remedies=summary))
+    return await _act(db, user, case_id, who="opener", statuses=("received", "under_review"), change=change)
