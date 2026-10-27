@@ -445,6 +445,12 @@ def register_lifecycle(app, *, send_nudges):
                 name="hdcl_task_id",
                 sparse=True,
             )
+            # WS-D4 replay of a held write (field_reliability.held_repeat).
+            # Not unique: rows opened before the replay fix may repeat.
+            await db.sync_conflicts.create_index(
+                [("barn_id", 1), ("kind", 1), ("incoming_client_write_id", 1)],
+                name="sc_barn_kind_incoming_cwid",
+            )
 
             await db.horse_ledger_alerts.create_index(
                 [("horse_id", 1), ("opened_at", -1)]
