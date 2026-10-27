@@ -345,21 +345,6 @@ class TaskEngine:
             "updated_at": now_iso,
         }
 
-    async def _existing_occurrence_times(self, tenant_id: str, template_id: str, barn_id: str) -> set:
-        existing = await self.db.tasks.find(
-            {
-                "tenant_id": tenant_id,
-                "barn_id": barn_id,
-                "template_id": template_id,
-                "scheduled_at": {"$gte": iso(now_utc() - timedelta(days=1))},
-            },
-            {"_id": 0, "scheduled_at": 1, "occurrence_key": 1},
-        ).to_list(2000)
-        from core import care_recurrence
-        if care_recurrence.enabled():  # FF-21-R002: a moved occurrence's original slot stays taken
-            return care_recurrence.taken_slots(existing)
-        return {row["scheduled_at"] for row in existing}
-
     async def materialize_template(self, template: dict) -> int:
         """Create future Task occurrences for this template up to the horizon.
         Idempotent: existing tasks at the same scheduled_at are kept untouched.
@@ -370,9 +355,6 @@ class TaskEngine:
             return 0
         horizon = now_utc() + timedelta(days=MATERIALIZE_HORIZON_DAYS)
         tz = await barn_zone(self.db, template.get("barn_id") or PRIMARY_BARN_ID)
-        occurrences = [o.astimezone(timezone.utc) for o in self._expand_rrule(template, horizon, tz)]
-        if not occurrences:
-            return 0
 
         tenant_id = template.get("tenant_id", DEFAULT_TENANT_ID)
         # `or`, not a two-arg .get(): a template carrying an explicit
@@ -380,19 +362,21 @@ class TaskEngine:
         # materialized from it (the backfill only ever stamps null ->
         # primary, so primary is the one value it can legitimately mean).
         barn_id = template.get("barn_id") or PRIMARY_BARN_ID
-        existing_times = await self._existing_occurrence_times(tenant_id, template["id"], barn_id)
-
-        new_docs = [
-            self._build_task_doc(template, occ, tenant_id, barn_id)
-            for occ in occurrences
-            if iso(occ) not in existing_times
-        ]
+        # FF-21-R002: an occurrence's original time and slot stay taken once
+        # recorded (switch on or off); only the stamping below is switched.
+        from core import care_recurrence
+        rows = await self.db.tasks.find(
+            care_recurrence.existing_query(tenant_id, barn_id, template["id"], iso(now_utc() - timedelta(days=1))),
+            {"_id": 0, "scheduled_at": 1, care_recurrence.KEY_FIELD: 1, care_recurrence.SLOT_FIELD: 1},
+        ).to_list(2000)
+        planned = await care_recurrence.plan(self, self.db, template, tenant_id=tenant_id, barn_id=barn_id,
+                                             tz=tz, rows=rows, horizon=horizon)
+        new_docs = [self._build_task_doc(template, occ, tenant_id, barn_id) for occ, _ in planned]
         if not new_docs:
             return 0
-        from core import care_recurrence
         if care_recurrence.enabled():
-            for doc in new_docs:
-                care_recurrence.stamp_occurrence(doc, template)
+            for doc, (_, slot) in zip(new_docs, planned):
+                care_recurrence.stamp_occurrence(doc, template, slot)
         await self.db.tasks.insert_many(new_docs)
         for doc in new_docs:
             await self.emit_event(
@@ -977,10 +961,14 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         updates = body.model_dump()
         updates["updated_at"] = iso(now_utc())
         from core import care_recurrence
-        recurrence = care_recurrence.enabled()
-        if recurrence:  # FF-21-R002: each edit is a new template revision
-            updates["revision"] = int(existing.get("revision") or 0) + 1
-        await db.task_templates.update_one(scope, {"$set": updates})
+        op: Dict[str, Any] = {"$set": updates}
+        if care_recurrence.enabled():
+            # FF-21-R002: each edit is a new revision, and an edit that names no
+            # start keeps the stored one, as the preview shows.
+            op["$inc"] = {"revision": 1}
+            if not updates.get("dtstart"):
+                updates["dtstart"] = existing.get("dtstart")
+        await db.task_templates.update_one(scope, op)
         # Re-materialize future, untouched occurrences.
         # Delete future scheduled (not yet started) tasks; preserve any that
         # are in_progress/completed/skipped/cancelled or have a completion.
@@ -991,8 +979,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             "template_id": tpl_id,
             "status": "scheduled",
             "scheduled_at": {"$gt": future_cutoff},
-            # ...and an occurrence someone moved on its own keeps its date.
-            **(care_recurrence.replaceable_filter() if recurrence else {}),
+            # ...and an occurrence moved on its own keeps its date (switch on or off).
+            **care_recurrence.replaceable_filter(),
         })
         refreshed = await db.task_templates.find_one(scope, {"_id": 0})
         new_count = await engine.materialize_template(refreshed)
@@ -1259,10 +1247,17 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             updates["window_start"] = iso(window_start)
             updates["window_end"] = iso(window_end)
             from core import care_recurrence
-            if care_recurrence.enabled() and existing.get("template_id") and updates["scheduled_at"] != existing.get("scheduled_at"):
+            if (care_recurrence.enabled() and existing.get("template_id")
+                    and "care_instruction_binding_id" not in existing
+                    and updates["scheduled_at"] != existing.get("scheduled_at")):
                 # FF-21-R002: one occurrence moved; the rest of the series is untouched.
-                updates[care_recurrence.EXCEPTION_FIELD] = True
-                updates[care_recurrence.KEY_FIELD] = existing.get(care_recurrence.KEY_FIELD) or existing.get("scheduled_at")
+                barn_scope.require_barn_lead(user, "Barn management or a trainer moves one occurrence of a recurring task")
+                original = existing.get(care_recurrence.KEY_FIELD) or existing.get("scheduled_at")
+                updates[care_recurrence.KEY_FIELD] = original
+                if updates["scheduled_at"] == original:
+                    updates[care_recurrence.EXCEPTION_FIELD] = False  # back where the series put it
+                else:
+                    updates[care_recurrence.EXCEPTION_FIELD] = True
             if conflict["state"] != "clear":
                 updates["schedule_conflict_state"] = conflict["state"]
                 updates["schedule_conflict_details"] = conflict

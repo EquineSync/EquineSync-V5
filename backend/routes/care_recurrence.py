@@ -37,6 +37,8 @@ def build_router(*, db, get_current_user, engine=None) -> APIRouter:
                 {"id": body.template_id, "tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id}, {"_id": 0})
             if not existing:
                 raise HTTPException(404, "Template not found")
+            if "care_instruction_binding_id" in existing:
+                raise HTTPException(409, "Care instruction templates require a participating revision writer")
         return await recurrence.preview(engine, db, barn_id=barn_id, body=body.template, existing=existing)
 
     return router
