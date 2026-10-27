@@ -75,8 +75,15 @@ SOURCE_CHECKS: tuple[SourceCheck, ...] = (
         "ios_storyboards",
         "iOS bridge storyboards",
         "frontend/ios/App/App/Base.lproj/Main.storyboard",
-        ("CAPBridgeViewController", "Capacitor", "initialViewController"),
-        "iOS bridge storyboard exists and points at Capacitor's bridge controller.",
+        ("MainViewController", 'customModule="App"', "initialViewController"),
+        "iOS bridge storyboard exists and points at the app's bridge controller.",
+    ),
+    SourceCheck(
+        "ios_bridge_controller",
+        "iOS bridge controller",
+        "frontend/ios/App/App/Voice/EquineSyncSessionPlugin.swift",
+        ("class MainViewController: CAPBridgeViewController", "registerPluginInstance"),
+        "The storyboard's controller is Capacitor's bridge controller, subclassed only to register the app's own plugin.",
     ),
     SourceCheck(
         "ios_launch_assets",

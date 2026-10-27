@@ -1,0 +1,65 @@
+"""Rider practice checklists, self-reports and trainer responses (FF-16). See core/practice_assignments.py.
+
+Every route answers 404 unless ``TRAINING_FEATURES`` names ``practice``.
+"""
+from __future__ import annotations
+
+from typing import Any, Dict
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
+
+from core import audit, training_features
+from core import practice_assignments as pa
+
+
+def build_router(*, db, get_current_user) -> APIRouter:
+    router = APIRouter(tags=["practice"])
+
+    def _on() -> None:
+        if not training_features.enabled(training_features.PRACTICE):
+            raise HTTPException(404, "Not found")
+
+    async def _audit(action: str, user, request: Request, kind: str, resource_id: str, metadata: Dict[str, Any]) -> None:
+        await audit.record(action=action, user=user, request=request, resource_type=kind, resource_id=resource_id,
+                           outcome="success", status_code=200, metadata=metadata, _db=db)
+
+    @router.get("/riders/{rider_id}/practice")
+    async def staff_view(rider_id: str, user=Depends(get_current_user)):
+        _on()
+        return await pa.staff_view(db, user, rider_id)
+
+    @router.post("/riders/{rider_id}/practice-items")
+    async def add_item(rider_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        view = await pa.add_item(db, user, rider_id, body)
+        await _audit("practice_item.added", user, request, "practice_item", view["id"], {"rider_id": rider_id})
+        return view
+
+    @router.patch("/practice-items/{item_id}")
+    async def change_item(item_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        view = await pa.change_item(db, user, item_id, body)
+        await _audit("practice_item.changed", user, request, "practice_item", item_id, {"version": view["version"], "status": view["status"]})
+        return view
+
+    @router.get("/my-practice/{rider_id}")
+    async def family_view(rider_id: str, user=Depends(get_current_user)):
+        _on()
+        return await pa.family_view(db, user, rider_id)
+
+    @router.post("/practice-items/{item_id}/reports")
+    async def report(item_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        view = await pa.report(db, user, item_id, body)
+        await _audit("practice_report.submitted", user, request, "practice_report", view["id"], {"item_id": item_id})
+        return view
+
+    @router.put("/practice-reports/{report_id}/response")
+    async def respond(report_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        view = await pa.respond(db, user, report_id, body)
+        await _audit("practice_report.responded", user, request, "practice_report", report_id,
+                     {"shared": (view.get("response") or {}).get("shared")})
+        return view
+
+    return router
