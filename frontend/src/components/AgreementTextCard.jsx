@@ -7,6 +7,8 @@ import { api } from "../lib/api";
 // versions read is 404 and the card renders nothing.
 export const LABEL = "A review aid, not legal advice";
 const ready = (job) => ["draft_ready", "draft_needs_manual_review"].includes(job?.status);
+// Only a job still running may be asked about again under the same request id.
+const settled = (job) => job?.status !== "running";
 const refusalText = (err, fallback) => {
   const detail = err?.response?.data?.detail;
   return typeof detail === "string" ? detail : detail?.message || fallback;
@@ -22,11 +24,16 @@ export default function AgreementTextCard({ template }) {
   const [explanation, setExplanation] = useState(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
-  // The same version asked again after a lost answer keeps its request id.
-  const attempt = useRef({ key: "", id: "" });
+  // Each version asked again after a lost answer keeps its own request id.
+  const attempts = useRef({});
 
   const load = useCallback(() => api.get(`/document-signatures/templates/${encodeURIComponent(template.id)}/texts`)
-    .then(({ data }) => setHistory(data)).catch(() => setHistory(null)), [template.id]);
+    .then(({ data }) => setHistory(data))
+    .catch((err) => {
+      // Off (404) or not a manager (403) hides the panel; a passing failure keeps what is shown.
+      if ([403, 404].includes(err?.response?.status)) setHistory(null);
+      else setMessage("The stored versions could not be refreshed. Try again shortly.");
+    }), [template.id]);
   useEffect(() => { load(); }, [load]);
   if (!history) return null;
 
@@ -58,17 +65,18 @@ export default function AgreementTextCard({ template }) {
   const explain = async (version) => {
     setBusy(true); setMessage(""); setExplanation(null);
     const key = `${version.id}:${version.sha256}`;
-    if (attempt.current.key !== key) attempt.current = { key, id: newId() };
-    const requestId = attempt.current.id;
+    if (!attempts.current[key]) attempts.current[key] = newId();
+    const requestId = attempts.current[key];
     try {
       await api.post("/ai/agreement-explanations/prepare", { request_id: requestId, version_id: version.id, sha256: version.sha256 });
       const { data } = await api.get(`/ai/agreement-explanations/create-receipts/${encodeURIComponent(requestId)}`);
+      if (settled(data.job)) delete attempts.current[key];  // a finished answer: the next ask is new
       if (!ready(data.job)) {
-        if (String(data.job?.status || "").includes("failed")) attempt.current = { key: "", id: "" };
-        setMessage("The explanation is not ready, or could not be prepared. The stored text is the agreement.");
+        setMessage(settled(data.job)
+          ? "The explanation could not be prepared. You can ask again; the stored text is the agreement."
+          : "The explanation is still being prepared. Ask again shortly; the stored text is the agreement.");
         return;
       }
-      attempt.current = { key: "", id: "" };
       setExplanation(data);
     } catch (err) {
       setMessage(refusalText(err, "No explanation was prepared. The stored text is the agreement."));
@@ -77,7 +85,7 @@ export default function AgreementTextCard({ template }) {
 
   return (
     <div className="mt-2 border-t border-equine-hairline pt-2" data-testid={`agreement-text-${template.id}`}>
-      <button type="button" className="text-[12.5px] underline text-equine-ink" onClick={() => setOpen(!open)}
+      <button type="button" className="text-[12.5px] underline text-equine-ink" onClick={() => setOpen(!open)} aria-expanded={open}
         data-testid="agreement-text-toggle">
         Agreement text · {versions.length ? `version ${history.latest_version}` : "none stored"}
       </button>
@@ -94,8 +102,10 @@ export default function AgreementTextCard({ template }) {
               <span>{version.hash_verified ? "hash verified" : "fails its check"}</span>
               {version.hash_verified && (
                 <>
-                  <button type="button" className="underline" onClick={() => read(version)}>Read</button>
+                  <button type="button" className="underline" onClick={() => read(version)}
+                    aria-label={`Read version ${version.version} of ${template.display_name || "this template"}`}>Read</button>
                   <button type="button" className="underline" disabled={busy} onClick={() => explain(version)}
+                    aria-label={`Explain version ${version.version}: ${LABEL.toLowerCase()}`}
                     data-testid={`agreement-explain-${version.version}`}>Explain ({LABEL.toLowerCase()})</button>
                 </>
               )}
@@ -109,10 +119,11 @@ export default function AgreementTextCard({ template }) {
           )}
           {explanation && (
             <div className="rounded-lg border border-equine-hairline p-2" data-testid="agreement-explanation">
-              <div className="font-medium" data-testid="agreement-explanation-label">{explanation.label}</div>
+              <div className="font-medium" data-testid="agreement-explanation-label">{LABEL}</div>
               <div className="text-equine-inkMuted">
-                Explains stored version {explanation.cites.version} ({short(explanation.cites.sha256)}). It is not legal advice and
-                does not accept, sign, amend or waive anything; the stored text is the agreement.
+                Explains stored version {explanation.cites.version} (<code title={explanation.cites.sha256}>{short(explanation.cites.sha256)}</code>,
+                id {explanation.cites.version_id}). It is not legal advice and does not accept, sign, amend or waive anything; the
+                stored text is the agreement.
               </div>
               <ol className="list-decimal pl-5 mt-1 space-y-1">
                 {explanation.explanation.points.map((point, n) => (
@@ -130,7 +141,7 @@ export default function AgreementTextCard({ template }) {
               )}
             </div>
           )}
-          <textarea className="w-full rounded-lg border border-equine-hairline p-2" rows={4} value={draft}
+          <textarea aria-label={`New agreement text for ${template.display_name || "this template"}`} className="w-full rounded-lg border border-equine-hairline p-2" rows={4} value={draft}
             onChange={(e) => setDraft(e.target.value)} placeholder="The exact agreement text this template sends for signature"
             data-testid="agreement-text-draft" />
           <button type="button" className="btn-secondary" disabled={busy || !draft.trim()} onClick={save} data-testid="agreement-text-save">
