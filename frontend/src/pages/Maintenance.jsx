@@ -159,6 +159,7 @@ function IssueRow({ issue, from }) {
           {issue.setup_needed && <span data-testid="unassigned">Unassigned: no responsible team</span>}
           {issue.team && <span>Team: {issue.team.name}</span>}
           {issue.potential_hazard && <span>Possible hazard reported</span>}
+          {issue.utility_kind && <span data-testid={`utility-${issue.id}`}>Utility failure: {issue.utility_kind.replace(/_/g, " ")}</span>}
           {issue.service?.restricted && <span>Out of service</span>}
           {issue.awaiting_your_answer && <span>Waiting for your answer</span>}
           <span>Entered {fmtDate(issue.entered_at)}</span>
@@ -218,7 +219,7 @@ export function ReportForm({ caps, preset, onReported }) {
       const result = await send("report", "post", `${API}/issues`, body);
       store.remove(draftKey);
       setForm(emptyReport(null));
-      setOutcome({ kind: "reported", receipt: result.receipt });
+      setOutcome({ kind: "reported", receipt: result.receipt, escalation: result.issue?.escalation });
       onReported?.();
     } catch (err) {
       setOutcome(uncertain(err)
@@ -278,6 +279,9 @@ export function ReportForm({ caps, preset, onReported }) {
         <p role="status" data-testid="report-receipt">
           Reported. Reference {outcome.receipt.issue_id}, entered {fmtDate(outcome.receipt.entered_at)}.
           {outcome.receipt.routed_to_team ? " It is on the responsible team's list." : " No team is set up for it yet, so it is listed as unassigned."}
+          {outcome.escalation && (outcome.escalation.anyone_told || outcome.escalation.notified
+            ? " The barn's managers have been told."
+            : " No manager could be told in the app. Reach one in person or by phone now.")}
         </p>
       )}
       {outcome && outcome.kind !== "reported" && <p role="alert" data-testid={`report-${outcome.kind}`}>{outcome.text}</p>}
@@ -442,6 +446,8 @@ export function MaintenanceIssueDetail() {
         <span>Seen {issue.observed_at ? fmtDate(issue.observed_at) : "at an unknown time"}</span>
         <span>Entered {fmtDate(issue.entered_at)} by {issue.reporter?.name}</span>
         {issue.potential_hazard && <span>Reported as a possible hazard</span>}
+        {issue.utility_kind && <span data-testid="issue-utility">Utility failure: {issue.utility_kind.replace(/_/g, " ")}{issue.escalation?.notified != null ? ` · ${issue.escalation.notified} lead${issue.escalation.notified === 1 ? "" : "s"} told` : ""}</span>}
+        {issue.action_taken && <span data-testid="issue-action-taken">Done on the spot: {issue.action_taken}</span>}
         {issue.service?.restricted && <span data-testid="out-of-service">Out of service{issue.service.restriction?.reason ? `: ${issue.service.restriction.reason}` : ""}</span>}
         {(issue.service?.verification || issue.service?.returned_to_service_at) && <span>Verified safe to use again</span>}
       </div>
