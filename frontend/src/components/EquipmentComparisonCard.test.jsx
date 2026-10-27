@@ -1,6 +1,6 @@
 // FF-25-R007: a private AI comparison of equipment you may use; it reserves and orders nothing.
 import React from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() } }));
 import { api } from "../lib/api";
 import EquipmentComparisonCard from "./EquipmentComparisonCard";
@@ -21,15 +21,27 @@ const VIEW = { job: { status: "draft_ready" }, source_current: true, comparison:
 const reply = (caps) => (url) => Promise.resolve({ data: url.endsWith("/capabilities") ? caps
   : url.endsWith("/context") ? CONTEXT : VIEW });
 
-test("renders nothing with the switch off", async () => {
-  api.get.mockImplementation(reply({ enabled: false, configured: false }));
+test.each([
+  ["the switch is off", { enabled: false, configured: false, may_compare: false }],
+  ["the person may not compare for this horse", { enabled: true, configured: true, may_compare: false }],
+])("renders nothing when %s", async (_label, caps) => {
+  api.get.mockImplementation(reply(caps));
   const { container } = render(<EquipmentComparisonCard horseId="h1" />);
-  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/ai/equipment-comparison/capabilities"));
+  await act(async () => {});  // let the capabilities answer land
+  expect(api.get).toHaveBeenCalledWith("/ai/equipment-comparison/capabilities", { params: { horse_id: "h1" } });
   expect(container).toBeEmptyDOMElement();
 });
 
+test("says when the list of equipment is cut", async () => {
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/capabilities") ? { enabled: true, configured: true, may_compare: true }
+    : { ...CONTEXT, total: 700, truncated: true } }));
+  render(<EquipmentComparisonCard horseId="h1" />);
+  fireEvent.click(await screen.findByTestId("comparison-open"));
+  expect(await screen.findByTestId("comparison-truncated")).toHaveTextContent("Showing 2 of 700 items");
+});
+
 test("compares chosen items for a stated need and shows today's facts beside each point", async () => {
-  api.get.mockImplementation(reply({ enabled: true, configured: true }));
+  api.get.mockImplementation(reply({ enabled: true, configured: true, may_compare: true }));
   api.post.mockResolvedValue({ data: { job: { status: "draft_ready" } } });
   render(<EquipmentComparisonCard horseId="h1" />);
   fireEvent.click(await screen.findByTestId("comparison-open"));
@@ -52,7 +64,7 @@ test("compares chosen items for a stated need and shows today's facts beside eac
 });
 
 test("says so when AI drafting is not configured", async () => {
-  api.get.mockImplementation(reply({ enabled: true, configured: false }));
+  api.get.mockImplementation(reply({ enabled: true, configured: false, may_compare: true }));
   render(<EquipmentComparisonCard horseId="h1" />);
   fireEvent.click(await screen.findByTestId("comparison-open"));
   expect(await screen.findByText("AI drafting is not configured here.")).toBeInTheDocument();

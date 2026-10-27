@@ -29,6 +29,7 @@ export default function EquipmentComparisonCard({ horseId }) {
   const [context, setContext] = useState(null);
   const [chosen, setChosen] = useState([]);
   const [need, setNeed] = useState("");
+  const [filter, setFilter] = useState("");
   const [view, setView] = useState(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
@@ -38,11 +39,11 @@ export default function EquipmentComparisonCard({ horseId }) {
 
   useEffect(() => {
     live.current = true;
-    api.get("/ai/equipment-comparison/capabilities")
+    api.get("/ai/equipment-comparison/capabilities", { params: { horse_id: horseId } })
       .then(({ data }) => { if (live.current) setCaps(data); })
       .catch(() => { if (live.current) setCaps(null); });
     return () => { live.current = false; };
-  }, []);
+  }, [horseId]);
 
   const load = async () => {
     try {
@@ -55,7 +56,8 @@ export default function EquipmentComparisonCard({ horseId }) {
       return null;
     }
   };
-  if (!caps?.enabled) return null;
+  // Only for the people who may compare equipment for this horse.
+  if (!caps?.enabled || !caps?.may_compare) return null;
 
   const start = async () => {
     setOpen(true);
@@ -116,6 +118,9 @@ export default function EquipmentComparisonCard({ horseId }) {
   };
 
   const sources = context?.sources || [];
+  const q = filter.trim().toLowerCase();
+  // Chosen items stay listed whatever the filter, so nothing is compared unseen.
+  const shown = q ? sources.filter((s) => chosen.includes(s.id) || s.label.toLowerCase().includes(q)) : sources;
   return (
     <Card hover={false} className="mt-4" data-testid="equipment-comparison">
       <div className="label-eyebrow-muted mb-1">Compare equipment (AI, optional)</div>
@@ -132,9 +137,18 @@ export default function EquipmentComparisonCard({ horseId }) {
               placeholder="A saddle for Saturday's jumping lesson" aria-label="What the equipment is for" />
           </label>
           {context && sources.length === 0 && <div className="text-[13px] text-equine-inkMuted">No equipment you may use is recorded.</div>}
-          {sources.length > 0 && (
+          {sources.length > 8 && (
+            <input className="input w-full mb-2" value={filter} onChange={(e) => setFilter(e.target.value)}
+              placeholder="Filter by name" aria-label="Filter equipment by name" />
+          )}
+          {context?.truncated && (
+            <div className="text-[12px] text-equine-inkMuted mb-2" data-testid="comparison-truncated">
+              Showing {sources.length} of {context.total} items, by name. Items further down the list are not offered here.
+            </div>
+          )}
+          {shown.length > 0 && (
             <div className="space-y-1 mb-3">
-              {sources.map((s) => (
+              {shown.map((s) => (
                 <label key={s.id} className="flex items-center gap-2 text-[13px] flex-wrap">
                   <input type="checkbox" checked={chosen.includes(s.id)} onChange={() => toggle(s.id)} data-testid={`comparison-source-${s.item_id}`} />
                   <span className="text-equine-ink">{s.label}</span>

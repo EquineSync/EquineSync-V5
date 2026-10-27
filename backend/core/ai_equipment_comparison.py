@@ -7,10 +7,12 @@ QR-113 (accepted): find and compare authorized equipment while building a setup,
 with reasons, location, condition and loan status; a human verifies fit; no
 reservation or order authority.
 
-* Who: the people who keep a horse's setups (tack_setups.may_manage_horse).
-* Which items: current equipment in this barn that the person may use: barn
-  property, and client-owned items only when that client is the person asking.
-  Another client's tack is never offered, and retired items are left out.
+* Who: the people who keep a horse's setups (tack_setups.may_manage_horse) and
+  may use AI drafts: barn management, the horse's trainer, its owner.
+* Which items: barn staff see current barn property and their own client items;
+  anyone else sees only the items they own or keep (as core/tack_loans does), so
+  the barn's inventory stays staff-only (core/barn_scope.py). Another client's
+  tack is never offered, and retired items are left out.
 * What the model sees: each item's name, category, condition, location and notes,
   and its loan status (on loan and when it is due back, out of service, waiting
   for a review after a return). It never sees who holds an item.
@@ -39,11 +41,12 @@ CONTEXT_KEY = "equipment_comparison_context"
 PRIVATE = {"Cache-Control": "private, no-store", "Vary": "Authorization, X-Active-Barn"}
 ITEM_FIELDS = ("name", "category", "condition", "location", "notes")
 LEFT_OUT_CONDITIONS = {"retired"}
-MAX_CANDIDATES = 60
+MAX_CANDIDATES = 500
 MAX_SOURCES = 12
 BOUNDARY = {"reserved": False, "ordered": False, "setup_changed": False}
-# The people who keep a horse's setups (core/tack_setups.may_manage_horse).
-ROLES = frozenset({"admin", "barn_owner", "barn_manager", "trainer", "horse_owner", "parent"})
+# The people who keep a horse's setups (core/tack_setups.may_manage_horse) and may use AI drafts
+# (routes/ai_assistant.AI_DRAFT_ALLOWED_ROLES; a parent may not).
+ROLES = frozenset({"admin", "barn_owner", "barn_manager", "trainer", "horse_owner"})
 
 
 def enabled() -> bool:
@@ -73,6 +76,8 @@ async def current_comparison_actor(db, user, horse_id):
         fail("Equipment comparison is not available.", 404)
     from core import tack_setups
     actor = await current_actor(db, user)
+    if str(actor.get("role") or "").lower() not in ROLES:
+        fail("Equipment comparison is for the people who keep a horse's setups.", 403)
     barn_id = resolve_barn_id(actor)
     if not isinstance(horse_id, str) or not await db.horses.find_one(
             {"id": horse_id, "barn_id": barn_id, "archived_at": {"$exists": False}}, {"_id": 0, "id": 1}):
@@ -96,45 +101,57 @@ def _client_owner(item, profile):
     return None
 
 
-async def context(db, user, horse_id):
-    """The horse and the equipment this person may use, each item a citable source."""
-    actor = await current_comparison_actor(db, user, horse_id)
-    barn_id = resolve_barn_id(actor)
-    from core import tack_loans
-    horse = await db.horses.find_one({"id": horse_id, "barn_id": barn_id}, {"_id": 0, "id": 1, "name": 1})
-    items = await db.equipment_items.find({"barn_id": barn_id, "archived_at": {"$exists": False}}, {"_id": 0}).to_list(1000)
+async def _offered(db, actor, barn_id):
+    """Every item this person may use, each a citable source (no cap)."""
+    from core import barn_scope, tack_loans
+    staff = barn_scope.is_barn_staff(actor)
+    uid = actor.get("id")
+    items = await db.equipment_items.find({"barn_id": barn_id, "archived_at": {"$exists": False}}, {"_id": 0}).to_list(2000)
     ids = [i["id"] for i in items]
     profiles = {p["item_id"]: p for p in await db[tack_loans.PROFILES].find(
-        {"barn_id": barn_id, "item_id": {"$in": ids}}, {"_id": 0, "history": 0}).to_list(1000)}
+        {"barn_id": barn_id, "item_id": {"$in": ids}}, {"_id": 0, "history": 0}).to_list(2000)}
     out_on_loan = {r["item_id"]: r for r in await db[tack_loans.LOANS].find(
-        {"barn_id": barn_id, "item_id": {"$in": ids}, "state": "out"}, {"_id": 0, "item_id": 1, "expected_return_at": 1}).to_list(1000)}
+        {"barn_id": barn_id, "item_id": {"$in": ids}, "state": "out"}, {"_id": 0, "item_id": 1, "expected_return_at": 1}).to_list(2000)}
     review = {r["item_id"] for r in await db[tack_loans.LOANS].find(
-        {"barn_id": barn_id, "item_id": {"$in": ids}, "review_pending": True}, {"_id": 0, "item_id": 1}).to_list(1000)}
+        {"barn_id": barn_id, "item_id": {"$in": ids}, "review_pending": True}, {"_id": 0, "item_id": 1}).to_list(2000)}
     restricted = {r["target"]["id"] for r in await db.maintenance_issues.find(
         {"barn_id": barn_id, "target.kind": "equipment_item", "target.id": {"$in": ids}, "service.restricted": True},
-        {"_id": 0, "target.id": 1}).to_list(1000)}
+        {"_id": 0, "target.id": 1}).to_list(2000)}
     sources = []
     for item in sorted(items, key=lambda i: (str((i.get("data") or {}).get("name") or "").lower(), i["id"])):
         data = item.get("data") or {}
         if data.get("condition") in LEFT_OUT_CONDITIONS:
             continue
-        owner = _client_owner(item, profiles.get(item["id"]))
-        if owner is not None and owner != actor.get("id"):
+        profile = profiles.get(item["id"]) or {}
+        owner = _client_owner(item, profile)
+        if owner is not None and owner != uid:
             continue  # another client's tack is never offered
+        keeps = uid in {c.get("id") for c in profile.get("custodians") or []}
+        if not staff and owner != uid and not keeps:
+            continue  # the barn's inventory is staff-only; a client sees what they own or keep
         loan = out_on_loan.get(item["id"])
         status = {"on_loan": bool(loan), "due_back": (loan or {}).get("expected_return_at"),
                   "out_of_service": item["id"] in restricted, "waiting_for_review": item["id"] in review,
-                  "lendable": bool((profiles.get(item["id"]) or {}).get("loanable"))}
+                  "lendable": bool(profile.get("loanable"))}
+        fields = ITEM_FIELDS if staff else tuple(f for f in ITEM_FIELDS if f != "notes")  # staff notes stay with staff
         sources.append({"id": "item:" + item["id"], "kind": "equipment_item", "item_id": item["id"],
                         "label": str(data.get("name") or "Equipment item")[:120],
                         "owner": "you" if owner else "barn",
-                        "values": {key: _text(data.get(key), 300) for key in ITEM_FIELDS if data.get(key) not in (None, "")},
+                        "values": {key: _text(data.get(key), 300) for key in fields if data.get(key) not in (None, "")},
                         "loan_status": status, "as_of": item.get("updated_at") or item.get("created_at")})
-        if len(sources) >= MAX_CANDIDATES:
-            break
     for row in sources:
         row["sha256"] = digest(row)
-    result = {"horse": {"id": horse["id"], "name": horse.get("name")}, "sources": sources}
+    return sources
+
+
+async def context(db, user, horse_id):
+    """The horse and the equipment this person may use, each item a citable source."""
+    actor = await current_comparison_actor(db, user, horse_id)
+    barn_id = resolve_barn_id(actor)
+    horse = await db.horses.find_one({"id": horse_id, "barn_id": barn_id}, {"_id": 0, "id": 1, "name": 1})
+    offered = await _offered(db, actor, barn_id)
+    result = {"horse": {"id": horse["id"], "name": horse.get("name")}, "sources": offered[:MAX_CANDIDATES],
+              "total": len(offered), "truncated": len(offered) > MAX_CANDIDATES}
     return {**result, "source_version": digest(result)}
 
 
@@ -164,7 +181,7 @@ class Comparisons:
         if prior is not None:
             ctx = prior.get(CONTEXT_KEY) or {}
             if prior.get("source_type") != SOURCE_TYPE or ctx.get("selected_source_ids") != body.source_ids \
-                    or ctx.get("horse_id") != body.horse_id:
+                    or ctx.get("horse_id") != body.horse_id or ctx.get("need_sha256") != digest(body.need):
                 fail("That request id belongs to a different comparison.")
             return {"job": _private_projection(_job_projection(prior)), "request_id": body.request_id, "replayed": True}
         current = await context(self.db, user, body.horse_id)
@@ -180,7 +197,7 @@ class Comparisons:
         if len(text) > 16000:
             fail("The selected equipment is too large for one comparison. Select fewer.", 422)
         metadata = {"source_version": body.source_version, "request_id": body.request_id, "horse_id": body.horse_id,
-                    "selected_source_ids": body.source_ids, "schema": SCHEMA}
+                    "selected_source_ids": body.source_ids, "need_sha256": digest(body.need), "schema": SCHEMA}
         response = await self.create_job(DraftJobCreateIn(
             idempotency_key=body.request_id, source_type=SOURCE_TYPE, requested_output=OUTPUT, source_text=text,
             prompt=("Compare the separately identified equipment items for the stated need. Every point cites the item "
@@ -211,7 +228,8 @@ class Comparisons:
         if original.get("schema") != SCHEMA:
             fail("The comparison source could not be verified.")
         current = await context(self.db, actor, horse_id)
-        now = {row["id"]: row for row in current["sources"]}
+        # Whether an item is still offered is the per-item rule, not its place in the capped list.
+        now = {row["id"]: row for row in await _offered(self.db, actor, resolve_barn_id(actor))}
         allowed = {row["id"]: row for row in original["sources"]}
         raw = (job.get("draft_result") or {}).get(SOURCE_TYPE) or {}
         points, dropped = [], 0

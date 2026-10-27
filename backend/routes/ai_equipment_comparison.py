@@ -1,7 +1,9 @@
 """Optional AI equipment comparison (FF-25-R007). See core/ai_equipment_comparison.py."""
-from fastapi import APIRouter, Depends, Request, Response
+from typing import Optional
 
-from core.ai_equipment_comparison import PRIVATE, Comparisons, Prepare, context, enabled, fail
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+
+from core.ai_equipment_comparison import PRIVATE, Comparisons, Prepare, context, current_comparison_actor, enabled, fail
 
 
 def build_router(*, db, get_current_user, create_job, configured):
@@ -11,9 +13,17 @@ def build_router(*, db, get_current_user, create_job, configured):
     service = Comparisons(db, create_job)
 
     @router.get("/capabilities")
-    async def capabilities(user=Depends(get_current_user)):
+    async def capabilities(horse_id: Optional[str] = None, user=Depends(get_current_user)):
         on = enabled()
-        return {"enabled": on, "configured": bool(on and configured), "effect": "private_review_only" if on else None}
+        may = False
+        if on and horse_id:
+            try:
+                await current_comparison_actor(db, user, horse_id)
+                may = True
+            except HTTPException:
+                may = False
+        return {"enabled": on, "configured": bool(on and configured), "may_compare": may,
+                "effect": "private_review_only" if on else None}
 
     @router.get("/context")
     async def sources(horse_id: str, user=Depends(get_current_user)):
