@@ -10,6 +10,7 @@ import { api, fmtDate, fmtTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Card, PageHeader, SectionEyebrow, StatusPill } from "../components/Primitives";
+import CommunityHelpProgramsCard from "../components/CommunityHelpProgramsCard";
 
 /**
  * Community Help — founder decisions 4–5 Sep and 8 Sep 2026.
@@ -122,6 +123,7 @@ export default function CommunityHelp() {
       {settings && (
         <>
           <ProgramPanel settings={settings} onChange={load} isMember={isMember} />
+          <CommunityHelpProgramsCard userId={user?.id} />
           {isMember && board && <MemberBoard board={board} settings={settings} onChange={load} caps={caps} />}
           {isReviewer && queue && <ReviewQueue queue={queue} onChange={load} />}
           {caps.v2 && Object.keys(caps.unavailable || {}).length > 0 && (
