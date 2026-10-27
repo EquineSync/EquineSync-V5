@@ -232,3 +232,59 @@ def test_the_general_draft_list_and_create_route_never_carry_explanations(on_mon
                                                             "requested_output": ae.OUTPUT})
         assert direct.status_code in (400, 403)
     on_mongo(scenario)
+
+
+@pytest.mark.parametrize("change", [{"sha256": "0" * 64}, {"question": "A different question?"}])
+def test_a_resend_with_another_hash_or_question_is_not_a_replay(on_mongo, change):
+    async def scenario(db, api, extractor, version):
+        await explained(api, version)
+        response = await prepare(api, version, **change)
+        assert response.status_code == 409 and "different explanation" in response.json()["detail"]["message"]
+        assert len(extractor.calls) == 1
+    on_mongo(scenario)
+
+
+def test_the_general_ai_routes_never_open_an_explanation(on_mongo):
+    async def scenario(db, api, extractor, version):
+        made, _ = await explained(api, version)
+        job_id = made["job"]["id"]
+        assert (await api.get(f"/api/ai/draft-jobs/{job_id}")).status_code == 404
+        assert (await api.get("/api/ai/draft-jobs/create-receipts/explain-request-1")).status_code == 404
+        upload = await api.post("/api/ai/draft-jobs/upload-intents", json={
+            "source_type": "agreement_explanation", "mime_type": "text/plain", "byte_size": 10, "filename": "a.txt"})
+        assert upload.status_code in (403, 422) and "helmet" not in upload.text
+    on_mongo(scenario)
+
+
+def test_an_owner_removed_from_the_request_after_asking_can_no_longer_read_it(on_mongo):
+    async def scenario(db, api, extractor, version):
+        await db.document_requests.insert_one({
+            "id": "r-1", "barn_id": "barn", "template_id": "t-1", "subject_user_id": "owner",
+            ENVELOPE_FIELD: {"state": "recorded", **texts.reference(version)}})
+        made, _ = await explained(api, version, request_id="owner-request-1")
+        await db.document_requests.update_one({"id": "r-1"}, {"$set": {"subject_user_id": "someone-else"}})
+        job_id = made["job"]["id"]
+        assert (await api.get(ROOT + "/jobs/" + job_id)).status_code == 404
+        assert (await api.get(ROOT + "/create-receipts/owner-request-1")).status_code == 404
+        original = await api.get(f"/api/ai/draft-jobs/{job_id}/original-source")
+        assert original.status_code == 404 and "helmet" not in original.text
+    on_mongo(scenario, user=OWNER)
+
+
+def test_an_existing_explanation_cannot_be_read_once_the_switch_is_off(on_mongo, monkeypatch):
+    async def scenario(db, api, extractor, version):
+        made, _ = await explained(api, version)
+        monkeypatch.setenv("AI_FEATURES", "")
+        assert (await api.get(ROOT + "/jobs/" + made["job"]["id"])).status_code == 404
+        assert (await api.get(ROOT + "/create-receipts/explain-request-1")).status_code == 404
+    on_mongo(scenario)
+
+
+def test_a_repeated_citation_is_quoted_once_and_long_ids_are_refused(on_mongo):
+    async def scenario(db, api, extractor, version):
+        extractor.points = [{"paragraph_ids": ["p2", "p2"], "text": "Helmets."}]
+        _, view = await explained(api, version)
+        assert view["explanation"]["points"][0]["paragraph_ids"] == ["p2"]
+        assert len(view["explanation"]["points"][0]["quotes"]) == 1
+        assert (await prepare(api, version, request_id="explain-request-9", paragraph_ids=["p" * 40])).status_code == 422
+    on_mongo(scenario)
