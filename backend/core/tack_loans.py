@@ -632,7 +632,8 @@ async def notify(db, loan: Dict[str, Any], event: str, actor: Optional[Dict[str,
             outcome = "sent" if recipients else "no_current_recipient"
     except Exception:  # noqa: BLE001 - the loan change stands; the outcome below shows what is missing
         log.exception("tack loan notice %s for %s failed", event, loan.get("id"))
-        outcome, recipients, emailed = "failed", [], 0
+        final = (entry.get("attempts") or 0) + 1 >= NOTICE_MAX_ATTEMPTS
+        outcome, recipients, emailed = ("failed_final" if final else "failed"), [], 0
     try:
         await db[LOANS].update_one({"id": loan["id"], "barn_id": loan["barn_id"], "notices.event": event},
                                    {"$set": {"notices.$.outcome": outcome, "notices.$.recipients": len(recipients),
