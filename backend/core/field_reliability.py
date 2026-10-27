@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from fastapi import HTTPException
 
@@ -167,6 +167,31 @@ async def open_sync_conflict(
                   "differences": doc["differences"], "incoming_written": bool(incoming_written_id)},
     )
     return doc
+
+
+async def held_repeat(db, *, kind: str, barn_id: str, client_write_id: Optional[str],
+                      user: Dict[str, Any]) -> Optional[Tuple[int, Dict[str, Any]]]:
+    """The answer for a queued write whose earlier attempt was held for review.
+
+    A held write is never stored, so the record repeat lookup misses it. Run
+    this in the same repeat step, before any match logic, so a retry after a
+    lost reply always meets its own conflict even if the original match has
+    since changed. Only its author gets an answer. Returns (status, body) or
+    None when no conflict was opened for this client id."""
+    if not client_write_id:
+        return None
+    earlier = await db[SYNC_CONFLICTS].find_one(
+        {"barn_id": barn_id, "kind": kind, "incoming_client_write_id": client_write_id}, {"_id": 0})
+    if not earlier:
+        return None
+    require_replay_author(earlier, "queued_by_user_id", user)
+    if earlier.get("status") == "open":
+        return 202, conflict_response(earlier)
+    if earlier.get("decision") == "keep_existing":
+        return 409, {"detail": {"code": "sync_conflict_resolved", "decision": "keep_existing",
+                                "sync_conflict_id": earlier["id"],
+                                "message": "Staff reviewed this entry and kept the existing record; it was not added."}}
+    return 200, {"ok": True, "duplicate": True, "sync_conflict_id": earlier["id"], "decision": earlier.get("decision")}
 
 
 def conflict_response(conflict: Dict[str, Any]) -> Dict[str, Any]:
