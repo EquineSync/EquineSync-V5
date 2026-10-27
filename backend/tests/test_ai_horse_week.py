@@ -126,3 +126,24 @@ def test_points_from_health_records_are_marked_and_nothing_changes(on):
     assert view["summary"]["dropped_uncited_points"] == 1 and "Not medical advice" not in view["notice"]
     assert "Mia" not in extractor.calls[0]["text"]
     assert [db.training.rows, db.vet_records.rows, db.owner_updates.rows] == before
+
+
+def test_removed_custodians_and_owner_user_id_only_are_refused_as_the_ledger_does(on):
+    db, _, client = setup()
+    db.horses.rows[0]["removed_custodian_user_ids"] = ["owner-a"]
+    assert client.get(ROOT + "/context?subject=h1").status_code == 404
+    db.horses.rows[0].pop("removed_custodian_user_ids")
+    db.horses.rows[0]["owner_id"] = "someone-else"
+    db.horses.rows[0]["owner_user_id"] = "owner-a"
+    assert client.get(ROOT + "/context?subject=h1").status_code == 404
+    db.horses.rows[0]["secondary_owner_ids"] = ["owner-a"]
+    assert client.get(ROOT + "/context?subject=h1").status_code == 200
+
+
+def test_future_dated_records_are_not_this_week(on):
+    db, _, client = setup()
+    soon = (NOW + timedelta(days=3)).date().isoformat()
+    db.training.rows.append({"id": "t-future", "barn_id": "barn", "horse_id": "h1", "owner_visible": True, "date": soon})
+    db.vet_records.rows.append({"id": "v-booked", "horse_id": "h1", "date": soon, "title": "Booked dental"})
+    ids = [s["id"] for s in client.get(ROOT + "/context?subject=h1").json()["sources"]]
+    assert "training:t-future" not in ids and "vet:v-booked" not in ids

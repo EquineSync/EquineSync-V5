@@ -61,9 +61,10 @@ async def actor(db, user):
 def _owned(reader, horse_id):
     from core.tenancy import barn_filter
     uid = reader["id"]
-    # The owner-updates rule (routes/owner_updates.py _owner_horse_ids).
-    return barn_filter(reader, {"id": horse_id, "$or": [{"owner_id": uid}, {"primary_owner_id": uid},
-                                                         {"secondary_owner_ids": uid}, {"owner_user_id": uid}]})
+    # The horse ledger's owner rule (routes/horse_ledger.py _is_horse_owner_for), which
+    # guards the health sections read here, and its refusal of removed custodians.
+    return barn_filter(reader, {"id": horse_id, "removed_custodian_user_ids": {"$ne": uid},
+                                "$or": [{"primary_owner_id": uid}, {"owner_id": uid}, {"secondary_owner_ids": uid}]})
 
 
 async def sources(db, reader, horse_id):
@@ -88,8 +89,9 @@ async def sources(db, reader, horse_id):
         omitted += max(0, len(found) - CAP)
         return found[:CAP]
 
+    last = today.isoformat()  # booked, future-dated records are not "this week"
     training = await db.training.find(barn_filter(reader, {"horse_id": horse["id"], "owner_visible": True,
-                                                          "date": {"$gte": first}}), {"_id": 0}).sort([("date", -1), ("id", 1)]).to_list(100)
+                                                          "date": {"$gte": first, "$lte": last}}), {"_id": 0}).sort([("date", -1), ("id", 1)]).to_list(100)
     for row in take([r for r in training if not (r.get("cancelled") or r.get("status") == "cancelled")]):
         shared = owner_training_summary(row, horse)
         rows.append({"id": "training:" + row["id"], "kind": "shared_training", "label": clean(f"Training {str(shared.get('date') or '')[:10]}", 120),
@@ -104,7 +106,7 @@ async def sources(db, reader, horse_id):
                      "as_of": row.get("published_at")})
 
     # The horse ledger owner summary's health sections (owner-safe fields), within the week where dated.
-    vets = await db.vet_records.find({"horse_id": horse["id"], "date": {"$gte": first}}, {"_id": 0}).sort([("date", -1), ("id", 1)]).to_list(100)
+    vets = await db.vet_records.find({"horse_id": horse["id"], "date": {"$gte": first, "$lte": last}}, {"_id": 0}).sort([("date", -1), ("id", 1)]).to_list(100)
     for row in take(vets):
         rows.append({"id": "vet:" + row["id"], "kind": "vet_record", "label": clean(f"Vet record {str(row.get('date') or '')[:10]}", 120),
                      "values": {"title": clean(row.get("title"), 200), "date": row.get("date")}, "as_of": row.get("date")})

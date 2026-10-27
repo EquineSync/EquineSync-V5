@@ -34,3 +34,12 @@ test("shows the notice and marks only the points drawn from a health record", as
   expect(screen.queryByTestId("summary-horse-week-health-1")).toBeNull();
   expect(api.post.mock.calls[0][1]).toEqual(expect.objectContaining({ subject: "h1" }));
 });
+
+
+test("a horse this owner cannot summarise leaves no dead-end panel", async () => {
+  api.get.mockImplementation((url) => (url.endsWith("/offered") ? Promise.resolve({ data: { offered: true } })
+    : Promise.reject({ response: { status: 404, data: { detail: { message: "Horse not found." } } } })));
+  const { container } = render(<HorseWeek horseId="h-leased" />);
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/ai/summaries/horse-week/context", { params: { subject: "h-leased" } }));
+  await waitFor(() => expect(container).toBeEmptyDOMElement());
+});

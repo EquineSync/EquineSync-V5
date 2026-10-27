@@ -22,7 +22,7 @@ export function useSummaryOffered(kind, enabled = true) {
   return offered;
 }
 
-export default function CitedSummary({ kind, subject, prepareLabel = "Prepare", describe }) {
+export default function CitedSummary({ kind, subject, prepareLabel = "Prepare", describe, onUnavailable }) {
   const root = `/ai/summaries/${kind}`;
   const [context, setContext] = useState(null);
   const [view, setView] = useState(null);
@@ -35,9 +35,13 @@ export default function CitedSummary({ kind, subject, prepareLabel = "Prepare", 
   useEffect(() => {
     let live = true;
     api.get(`${root}/context`, { params: { subject } }).then(({ data }) => { if (live) setContext(data); })
-      .catch((err) => { if (live) setMessage(refusalText(err, "This summary is not available.")); });
+      .catch((err) => {
+        if (!live) return;
+        if (onUnavailable) onUnavailable(err);
+        else setMessage(refusalText(err, "This summary is not available."));
+      });
     return () => { live = false; };
-  }, [root, subject]);
+  }, [root, subject, onUnavailable]);
 
   const readReceipt = async (requestId) => {
     const { data } = await api.get(`${root}/create-receipts/${encodeURIComponent(requestId)}`);
