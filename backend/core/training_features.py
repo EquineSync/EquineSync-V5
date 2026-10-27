@@ -13,6 +13,7 @@ from typing import Mapping, Optional
 
 ENV_VAR = "TRAINING_FEATURES"
 EVENTS = "events"
+PROGRAMS = "programs"  # FF-13 training programs and enrollment
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
