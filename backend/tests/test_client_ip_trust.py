@@ -137,3 +137,10 @@ def test_without_the_middleware_the_audit_reads_the_peer():
         scope = {"type": "http"}
     assert audit._client_meta(Req()) == ("probe", "10.0.0.5")
     assert audit._client_meta(None) == (None, None)
+
+
+def test_the_app_installs_the_client_ip_middleware_outermost():
+    """Without it, rate limits still recompute the address, but audit rows
+    would quietly fall back to uvicorn's forged first entry."""
+    import server
+    assert server.app.user_middleware[0].cls is cip.ClientIpMiddleware

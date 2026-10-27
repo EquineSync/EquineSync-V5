@@ -1152,7 +1152,7 @@ app.add_middleware(SecurityHeadersMiddleware)
 # Siri voice actions: refused unless VOICE_FEATURES names siri (core/voice_features.py).
 from core.voice_features import VoiceOriginGate  # noqa: E402
 app.add_middleware(VoiceOriginGate)
-# Phase 10A: outermost — assigns request_id + emits the request-completion log.
+# Phase 10A: assigns request_id + emits the request-completion log.
 # Pure ASGI (contextvar-safe); additive X-Request-ID header only.
 app.add_middleware(RequestContextMiddleware)
 # The trusted client address for rate limits and audit rows, once per request
