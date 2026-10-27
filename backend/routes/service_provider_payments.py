@@ -58,6 +58,7 @@ from core import platform_service_fee as psf
 from core import provider_recurring_invoices as prec
 from core import dispute_cases
 from core import provider_payer_designation as ppd
+from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from core import provider_branding as branding
 from core.minor_communication import resolve_delivery_recipients
 from core.provider_entitlements import require_provider_capability, capability_granted, resolve_provider_entitlements
@@ -597,10 +598,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
         basis = await ppd.current_basis(db, invoice)
         if basis["payer_kind"] != "facility":
             return [basis["payer_id"]] if basis.get("payer_id") else []
+        # A barn payer: its current billing staff, home-barn or by an active facility membership
+        # (the roles acts_for_payer accepts), as core/facility_maintenance._barn_leads finds leads.
+        barn_id, roles = basis["payer_id"], list(ppd.FACILITY_PAYER_ROLES)
+        ids = {row["id"] for row in await db.users.find({"barn_id": barn_id, "role": {"$in": roles}},
+                                                         {"_id": 0, "id": 1}).to_list(500)}
         rows = await db.account_memberships.find(
-            {"barn_id": basis["payer_id"], "role": {"$in": list(ppd.FACILITY_PAYER_ROLES)},
-             "membership_status": "active"}, {"_id": 0, "user_id": 1}).to_list(50)
-        return sorted({row["user_id"] for row in rows if row.get("user_id")})
+            {"membership_status": "active", "account_type": "facility", "role": {"$in": roles},
+             "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]}, {"_id": 0, "user_id": 1}).to_list(500)
+        ids |= {row["user_id"] for row in rows if row.get("user_id")}
+        people = await db.users.find({"id": {"$in": sorted(ids)}},
+                                     {**PRINCIPAL_STATUS_PROJECTION, "id": 1}).to_list(1000)
+        return sorted(p["id"] for p in people if principal_is_current(p))
 
     async def _invoice_access(user, invoice: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         """FF-27-R010: the issuing provider, or whoever provider_invoice_access lets in (the payer
@@ -724,9 +733,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 doc["branding"] = branding.snapshot(await branding.get_branding(db, tpl["provider_user_id"]))
             if ppd.enabled():   # FF-27-R010: stamped at issue, like a one-off invoice
                 horse = await db.horses.find_one({"id": tpl.get("horse_id"), "barn_id": tpl.get("barn_id")},
-                                                 {"_id": 0, "id": 1, "barn_id": 1, "owner_id": 1}) or {}
-                payer = await ppd.provider_payer(db, provider, horse={**horse, "owner_id": tpl.get("owner_id")},
-                                                 provider_user_id=tpl["provider_user_id"])
+                                                 {"_id": 0, "id": 1, "barn_id": 1, "owner_id": 1})
+                if horse and horse.get("owner_id") == tpl.get("owner_id"):
+                    payer = await ppd.provider_payer(db, provider, horse=horse, provider_user_id=tpl["provider_user_id"])
+                else:
+                    # The template bills the owner it was made for. Never hand a horse that changed
+                    # hands to the designation lookup: it would lapse the new owner's designation.
+                    payer = {"payer_kind": "user", "payer_id": tpl.get("owner_id"), "payer_name": None,
+                             "payer_designation_id": None, "payer_designation_version": None}
                 doc.update({k: payer[k] for k in ppd.STAMP_FIELDS})
             await db.provider_invoices.insert_one(doc)
             await db[prec.COLLECTION].update_one({"id": tpl["id"]}, {"$set": {"last_run_period": key, "last_invoice_id": invoice_id, "updated_at": _iso(_now())}})
@@ -985,6 +999,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 # The account the money actually went to, for the refund path.
                 "payee_kind": payee_kind,
                 "payee_connect_account_id": connect_account_id,
+                # FF-27-R010: who opened this payment, so a returned transfer reaches them.
+                **({"checkout_payer": {"kind": payer_access["payer_kind"], "id": payer_access["payer_id"],
+                                       "basis_ref": payer_access["basis_ref"], "by": user.get("id")}}
+                   if payer_access else {}),
             }, provider_id=session_obj["id"])
         await audit.record(
             action="provider_invoice.checkout_created", user=user, request=request,
@@ -1054,7 +1072,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                       "stripe_payment_intent_id": obj.get("payment_intent") or existing.get("stripe_payment_intent_id")}},
         )
         if changed.matched_count != 1: return ledger.STATUS_FAILED, f"invoice_changed_during_return {invoice_id}", invoice_id
-        for payer_user_id in await _payer_recipients(existing):
+        paid_by = (existing.get("checkout_payer") or {}).get("by")
+        for payer_user_id in sorted({*(await _payer_recipients(existing)), *([paid_by] if paid_by else [])}):
             await db.notifications.insert_one({
                 "id": str(uuid.uuid4()), "user_id": payer_user_id, "event_id": invoice_id,
                 "event_type": "provider_invoice.payment_returned", "category": "billing",

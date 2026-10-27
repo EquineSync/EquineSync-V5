@@ -10,6 +10,7 @@ Stripe and the payee lookup are stubbed (money movement is not under test).
 import asyncio
 import os
 from types import SimpleNamespace
+from urllib.parse import urlparse
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -49,8 +50,12 @@ def run(callback, monkeypatch, features=ON):
     monkeypatch.setattr(spp.payee_rules, "checkout_block_reason", lambda row, kind: None)
     monkeypatch.setattr("routes.billing.audit.record", AsyncMock(), raising=False)
 
+    url = os.environ.get("MONGO_URL") or ""
+    if urlparse(url).hostname not in ("127.0.0.1", "localhost"):   # creates and drops its own database
+        raise RuntimeError("These cases need an isolated loopback Mongo")
+
     async def go():
-        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"], serverSelectionTimeoutMS=3000)
+        mongo = AsyncIOMotorClient(url, serverSelectionTimeoutMS=3000)
         db = mongo["equinesync_payer_side_" + uuid4().hex[:12]]
         actors = {n: {"id": n, "barn_id": "barn", "role": r, "minor_status": "adult", "full_name": n.title(),
                       "email": f"{n}@example.invalid", "account_status": "active"}
@@ -154,17 +159,65 @@ def test_when_the_designation_stops_holding_the_owner_pays_again(monkeypatch):
 
 def test_a_barn_payer_is_told_through_its_current_billing_staff(monkeypatch):
     async def case(c, db, actors, actor, sessions):
+        await db.users.insert_many([
+            {"id": "home-mgr", "barn_id": "barn", "role": "barn_manager", "account_status": "active"},
+            {"id": "susp-mgr", "barn_id": "other", "role": "barn_manager", "account_status": "suspended"},
+            {"id": "member-mgr", "barn_id": "other", "role": "barn_manager", "account_status": "active"},
+            {"id": "gone-mgr", "barn_id": "other", "role": "barn_manager", "account_status": "active"},
+        ])
         await db.account_memberships.insert_many([
-            {"id": "m-mgr", "user_id": "mgr", "barn_id": "barn", "role": "barn_manager", "membership_status": "active"},
-            {"id": "m-old", "user_id": "gone", "barn_id": "barn", "role": "barn_manager", "membership_status": "ended"},
-            {"id": "m-own", "user_id": "owner", "barn_id": "barn", "role": "horse_owner",
-             "membership_status": "active"},
+            {"id": "m1", "user_id": "member-mgr", "account_id": "barn", "account_type": "facility",
+             "role": "barn_manager", "membership_status": "active"},
+            {"id": "m2", "user_id": "susp-mgr", "barn_id": "barn", "account_type": "facility",
+             "role": "barn_manager", "membership_status": "active"},
+            {"id": "m3", "user_id": "gone-mgr", "barn_id": "barn", "account_type": "facility",
+             "role": "barn_manager", "membership_status": "ended"},
         ])
         monkeypatch.setattr(ppd, "current_basis", AsyncMock(return_value={
             "basis": "designated", "payer_kind": "facility", "payer_id": "barn", "payer_name": "Barn",
             "payer_designation_id": "d", "payer_designation_version": 1}))
         inv = await issue(c, actors, actor)
-        assert {n["user_id"] async for n in db.notifications.find({"event_id": inv["id"]})} == {"mgr"}
+        told = {n["user_id"] async for n in db.notifications.find({"event_id": inv["id"]})}
+        assert told == {"home-mgr", "member-mgr"}
+    run(case, monkeypatch)
+
+
+def test_a_returned_transfer_reaches_who_paid_and_who_pays_now(monkeypatch):
+    async def case(c, db, actors, actor, sessions):
+        monkeypatch.delenv("STRIPE_PROVIDER_WEBHOOK_SECRET", raising=False)
+        await db.provider_invoices.insert_one({
+            "id": "pinv-ach", "barn_id": "barn", "status": "open", "owner_id": "owner", "provider_user_id": "vet",
+            "provider_name": "Dr Vet", "horse_id": "horse", "total": 300.0, "payment_rail": "bank_transfer",
+            "settlement_status": "processing", "amount_charged_cents": 31164, "stripe_checkout_session_id": "cs_ach",
+            "currency": "USD", "checkout_payer": {"kind": "user", "id": "payer", "by": "payer",
+                                                  "basis_ref": "designated:x:1"}})
+        event = {"id": "evt_r1", "type": "checkout.session.async_payment_failed", "data": {"object": {
+            "id": "cs_ach", "object": "checkout.session", "amount_total": 31164, "currency": "usd",
+            "metadata": {"provider_invoice_id": "pinv-ach"}, "payment_intent": "pi_ach", "payment_status": "unpaid"}}}
+        assert (await c.post("/api/webhook/stripe-provider-payments", json=event)).status_code == 200
+        told = {n["user_id"] async for n in db.notifications.find({"event_type": "provider_invoice.payment_returned"})}
+        assert told == {"payer", "owner"}   # the designee who paid, and the owner who pays now (no designation)
+    run(case, monkeypatch)
+
+
+def test_a_template_whose_horse_was_sold_never_lapses_the_new_owners_designation(monkeypatch):
+    from datetime import date
+    from core import provider_recurring_invoices as prec
+
+    async def case(c, db, actors, actor, sessions):
+        await db.subscriptions.insert_one({"id": "sub", "owner_user_id": "vet", "status": "active",
+                                           "plan_tier_code": "service_provider_premium"})
+        await db[prec.COLLECTION].insert_one({
+            "id": "tpl-old", "provider_user_id": "vet", "provider_name": "Dr Vet", "barn_id": "barn",
+            "horse_id": "horse", "horse_name": "Bella", "owner_id": "former", "items": LINES, "cadence": "monthly",
+            "day_of_month": 5, "start_date": "2026-10-01", "due_days": 14, "active": True,
+            "payee": {"payee_kind": "individual", "payee_id": "vet"}})
+        d = await designate(c, actors, actor)          # the current owner's designation
+        router = spp.build_router(db=db, get_current_user=None)
+        assert (await router.run_invoice_automation(date(2026, 11, 5)))["recurring"]["generated"] == 1
+        assert (await db[ppd.COLLECTION].find_one({"id": d["id"]}))["status"] == "active"
+        stored = await db.provider_invoices.find_one({"recurring_invoice_id": "tpl-old"})
+        assert (stored["payer_kind"], stored["payer_id"], stored["payer_designation_id"]) == ("user", "former", None)
     run(case, monkeypatch)
 
 
