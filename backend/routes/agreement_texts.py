@@ -1,8 +1,9 @@
 """Stored agreement template text versions (FF-30-R012). See core/agreement_texts.py.
 
-Document managers of the barn only. Every route is 404 while
-``AI_FEATURES=agreement_explanation`` is off. The text itself is returned
-only by the single-version read, never in a list or a template row.
+Document managers of the barn only. For a signed-in caller every route is
+404 while ``AI_FEATURES=agreement_explanation`` is off (sign-in is checked
+first). The text itself is returned only by the single-version read, never
+in a list or a template row. Every answer, refusals included, is no-store.
 """
 from typing import Optional
 
@@ -17,12 +18,13 @@ from routes.document_signatures import DOCUMENT_MANAGER_ROLES
 
 PRIVATE = {"Cache-Control": "no-store, private", "Vary": "Authorization, X-Active-Barn"}
 STATUS = {"agreement_text_integrity_failed": 409, "agreement_text_changed": 409, "agreement_text_unchanged": 409,
-          "template_archived": 409, "agreement_text_empty": 422, "agreement_text_too_long": 422}
+          "template_archived": 409, "agreement_text_empty": 422, "agreement_text_too_long": 422,
+          "agreement_text_invalid": 422}
 
 
 class VersionCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    text: str = Field(max_length=texts.MAX_TEXT_CHARS)
+    text: str  # length is checked by core.agreement_texts, so a refusal never echoes the text
     # The latest version the author reviewed; 0 when the template had none.
     expected_latest_version: int = Field(ge=0)
 
@@ -34,16 +36,16 @@ def _refuse(exc: texts.AgreementTextError):
 def build_router(*, db, get_current_user) -> APIRouter:
     async def manager(response: Response, user=Depends(get_current_user)):
         if not texts.enabled():
-            raise HTTPException(404, "Not found")
+            raise HTTPException(404, "Not found", headers=PRIVATE)
         if (user or {}).get("role") not in DOCUMENT_MANAGER_ROLES:
-            raise HTTPException(403, "Admin/Manager only")
+            raise HTTPException(403, "Admin/Manager only", headers=PRIVATE)
         response.headers.update(PRIVATE)
         return user
 
     async def template_or_404(user, template_id: str):
         template = await db[DOCUMENT_TEMPLATES_COLLECTION].find_one(barn_filter(user, {"id": template_id}), {"_id": 0})
         if not template:
-            raise HTTPException(404, "Document template not found")
+            raise HTTPException(404, "Document template not found", headers=PRIVATE)
         return template
 
     router = APIRouter(prefix="/document-signatures", tags=["agreement-texts"])
@@ -65,7 +67,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await audit.record(
             action="agreement_text.version_added", user=user, request=request,
             resource_type="document_template", resource_id=template_id,
-            metadata={"version": row["version"], "sha256": row["sha256"], "text_length": row["text_length"]},
+            metadata={"version_id": row["id"], "version": row["version"], "sha256": row["sha256"],
+                      "text_length": row["text_length"],
+                      "supersedes_failed_version_id": row["supersedes_failed_version_id"]},
             _db=db,
         )
         return texts.summary(row)
@@ -77,7 +81,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         except texts.AgreementTextError as exc:
             _refuse(exc)
         if not row:
-            raise HTTPException(404, "Agreement text version not found")
+            raise HTTPException(404, "Agreement text version not found", headers=PRIVATE)
         return {**texts.summary(row), "text": row["text"]}
 
     return router

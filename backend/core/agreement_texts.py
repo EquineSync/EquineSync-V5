@@ -8,8 +8,19 @@ A version row is ``{id, template_id, barn_id, version, text, sha256,
 created_by, created_at}`` plus the template's document type and DocuSign
 template id when it was added. Rows are inserted and never updated or
 deleted: changing the text means adding the next version. ``sha256`` is the
-SHA-256 of the exact UTF-8 text, and every read recomputes it; a row whose
-text no longer matches its hash is never served as agreement text.
+SHA-256 of the exact UTF-8 text; ``record_sha256`` covers the whole row
+(barn, template, version number, text hash and authorship), so a row moved
+to another barn or template or renumbered also fails. Every read recomputes
+both; a row that fails is never served as agreement text.
+
+The hashes are not keyed: they catch a changed or partly changed row, not a
+deliberate rewrite of a row and its hashes together. The stronger anchor is
+the version id and hash each document request records when it is sent and
+signed (core/agreement_text_receipts.py), which an edit to this collection
+does not reach.
+
+If the newest version ever fails, the template is not stuck: the next
+version may be added on top of it, naming the failed version it supersedes.
 
 The text is the barn's own copy of what it sends for signature. EquineSync
 cannot read the DocuSign template, so it does not prove the two match; the
@@ -20,6 +31,7 @@ Behind ``AI_FEATURES=agreement_explanation`` (off unless named).
 from __future__ import annotations
 
 import hashlib
+import json
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -29,7 +41,9 @@ from pymongo.errors import DuplicateKeyError
 COLLECTION = "agreement_text_versions"
 MAX_TEXT_CHARS = 200_000
 SUMMARY_FIELDS = ("id", "template_id", "barn_id", "version", "sha256", "text_length", "document_type",
-                  "provider_template_id", "created_by", "created_at")
+                  "provider_template_id", "created_by", "created_at", "supersedes_failed_version_id")
+RECORD_FIELDS = ("id", "template_id", "barn_id", "version", "sha256", "text_length", "document_type",
+                 "provider_template_id", "created_by", "created_at", "supersedes_failed_version_id")
 
 _indexed: set = set()
 
@@ -51,18 +65,29 @@ def sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def record_sha256(row: Dict[str, Any]) -> str:
+    """SHA-256 of the row's identity and text hash, canonical JSON."""
+    fields = {key: row.get(key) for key in RECORD_FIELDS}
+    return hashlib.sha256(json.dumps(fields, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
 async def ensure_indexes(db) -> None:
     # The unique (template_id, version) pair is what makes two concurrent
     # additions unable to both become version N.
     await db[COLLECTION].create_index("id", unique=True)
     await db[COLLECTION].create_index([("template_id", 1), ("version", 1)], unique=True)
     await db[COLLECTION].create_index([("barn_id", 1), ("template_id", 1), ("version", -1)])
-    _indexed.add(id(db))
+    _indexed.add(db.name)
 
 
 def intact(row: Optional[Dict[str, Any]]) -> bool:
-    text = (row or {}).get("text")
-    return isinstance(text, str) and sha256_text(text) == (row or {}).get("sha256")
+    row = row or {}
+    text = row.get("text")
+    try:
+        return (isinstance(text, str) and sha256_text(text) == row.get("sha256")
+                and record_sha256(row) == row.get("record_sha256"))
+    except UnicodeEncodeError:
+        return False
 
 
 def verified(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -86,7 +111,7 @@ def reference(row: Dict[str, Any]) -> Dict[str, Any]:
 
 async def list_versions(db, *, barn_id: str, template_id: str) -> List[Dict[str, Any]]:
     rows = await db[COLLECTION].find({"barn_id": barn_id, "template_id": template_id},
-                                     {"_id": 0}).sort("version", -1).to_list(500)
+                                     {"_id": 0}).sort("version", -1).to_list(None)
     return [summary(row) for row in rows]
 
 
@@ -115,22 +140,29 @@ async def add_version(db, *, template: Dict[str, Any], text: str, created_by: st
     for none), so a second author's addition is never silently stacked on a
     text they did not see.
     """
-    if id(db) not in _indexed:
+    if db.name not in _indexed:
         await ensure_indexes(db)
     if not isinstance(text, str) or not text.strip():
         raise AgreementTextError("agreement_text_empty", "Agreement text is required.")
     if len(text) > MAX_TEXT_CHARS:
         raise AgreementTextError("agreement_text_too_long", f"Agreement text is limited to {MAX_TEXT_CHARS} characters.")
+    try:
+        digest = sha256_text(text)
+    except UnicodeEncodeError as exc:
+        raise AgreementTextError("agreement_text_invalid", "Agreement text contains characters that cannot be stored.") from exc
     if template.get("status") == "archived":
         raise AgreementTextError("template_archived", "An archived template cannot take new agreement text.")
     barn_id, template_id = template["barn_id"], template["id"]
-    current = await latest(db, barn_id=barn_id, template_id=template_id)
+    # The newest row as stored, checked here rather than through latest(),
+    # so a failed newest version can be superseded instead of blocking.
+    current = await db[COLLECTION].find_one({"barn_id": barn_id, "template_id": template_id},
+                                            {"_id": 0}, sort=[("version", -1)])
     current_version = int(current["version"]) if current else 0
     if expected_latest_version != current_version:
         raise AgreementTextError("agreement_text_changed",
                                  f"The latest stored version is {current_version}. Review it before adding another.")
-    digest = sha256_text(text)
-    if current and current["sha256"] == digest:
+    failed = current is not None and not intact(current)
+    if current and not failed and current["sha256"] == digest:
         raise AgreementTextError("agreement_text_unchanged", "This text is identical to the latest stored version.")
     row = {
         "id": f"agr_txt_{uuid.uuid4().hex}",
@@ -144,7 +176,9 @@ async def add_version(db, *, template: Dict[str, Any], text: str, created_by: st
         "provider_template_id": template.get("provider_template_id"),
         "created_by": created_by,
         "created_at": datetime.now(timezone.utc).isoformat(),
+        "supersedes_failed_version_id": current["id"] if failed else None,
     }
+    row["record_sha256"] = record_sha256(row)
     try:
         await db[COLLECTION].insert_one(dict(row))
     except DuplicateKeyError as exc:

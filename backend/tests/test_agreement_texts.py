@@ -30,7 +30,7 @@ def on_mongo(mongo_url, _require_mongo, monkeypatch):
         async def go():
             client = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=5000, **mongo_client_kwargs(mongo_url))
             db = client["es_agreement_texts_test_" + uuid.uuid4().hex]
-            texts._indexed.discard(id(db))
+            texts._indexed.discard(db.name)
             try:
                 await texts.ensure_indexes(db)
                 await db.document_templates.insert_many([template(), template("t-other", barn_id="other"),
@@ -108,7 +108,7 @@ def test_archived_template_takes_no_text(on_mongo):
     on_mongo(scenario)
 
 
-def test_a_tampered_version_is_never_served_and_blocks_stacking_on_it(on_mongo):
+def test_a_tampered_version_is_never_served(on_mongo):
     async def scenario(db, api):
         v1 = (await add(api, WAIVER, 0)).json()
         await db[texts.COLLECTION].update_one({"id": v1["id"]}, {"$set": {"text": WAIVER.replace("helmet", "hat")}})
@@ -119,8 +119,65 @@ def test_a_tampered_version_is_never_served_and_blocks_stacking_on_it(on_mongo):
         assert listed[0]["hash_verified"] is False and "text" not in listed[0]
         with pytest.raises(texts.AgreementTextError):
             await texts.latest(db, barn_id="barn", template_id="t-1")
-        stacked = await add(api, "New text", 1)
-        assert stacked.status_code == 409 and stacked.json()["detail"]["code"] == "agreement_text_integrity_failed"
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("field,value", [("barn_id", "other"), ("template_id", "t-2"), ("version", 7),
+                                         ("created_by", "someone-else"), ("provider_template_id", "ds-other")])
+def test_moving_renumbering_or_reattributing_a_version_also_fails_its_check(on_mongo, field, value):
+    async def scenario(db, api):
+        v1 = (await add(api, WAIVER, 0)).json()
+        await db[texts.COLLECTION].update_one({"id": v1["id"]}, {"$set": {field: value}})
+        row = await db[texts.COLLECTION].find_one({"id": v1["id"]}, {"_id": 0})
+        assert texts.intact(row) is False
+        with pytest.raises(texts.AgreementTextError):
+            await texts.get(db, barn_id=row["barn_id"], version_id=v1["id"])
+    on_mongo(scenario)
+
+
+def test_a_failed_newest_version_can_be_superseded_and_says_so(on_mongo):
+    async def scenario(db, api):
+        v1 = (await add(api, WAIVER, 0)).json()
+        await db[texts.COLLECTION].update_one({"id": v1["id"]}, {"$set": {"text": "changed"}})
+        assert (await add(api, "Replacement", 0)).status_code == 409  # still must name the version seen
+        v2 = await add(api, WAIVER, 1)  # the original text again is allowed: v1 no longer verifies
+        assert v2.status_code == 201, v2.text
+        assert v2.json()["version"] == 2 and v2.json()["supersedes_failed_version_id"] == v1["id"]
+        assert (await texts.latest(db, barn_id="barn", template_id="t-1"))["id"] == v2.json()["id"]
+        audit_row = await db.audit_log.find_one({"action": "agreement_text.version_added",
+                                                 "metadata.version_id": v2.json()["id"]})
+        assert audit_row["metadata"]["supersedes_failed_version_id"] == v1["id"]
+        assert WAIVER not in str(audit_row)
+    on_mongo(scenario)
+
+
+def test_text_that_cannot_be_encoded_is_refused_not_a_server_error(on_mongo):
+    async def scenario(db, api):
+        response = await api.post("/api/document-signatures/templates/t-1/texts",
+                                  content='{"text": "bad \\ud800 text", "expected_latest_version": 0}',
+                                  headers={"Content-Type": "application/json"})
+        assert response.status_code == 422 and response.json()["detail"]["code"] == "agreement_text_invalid"
+        assert response.headers["cache-control"] == "no-store, private"
+        assert await db[texts.COLLECTION].count_documents({}) == 0
+    on_mongo(scenario)
+
+
+def test_an_admin_may_add_and_read(on_mongo):
+    async def scenario(db, api):
+        row = (await add(api, WAIVER, 0)).json()
+        assert row["created_by"] == "admin-1"
+        assert (await api.get(f"/api/document-signatures/agreement-texts/{row['id']}")).json()["text"] == WAIVER
+    on_mongo(scenario, user={"id": "admin-1", "role": "admin", "barn_id": "barn"})
+
+
+def test_refusals_are_private_too(on_mongo):
+    async def scenario(db, api):
+        for response in (await api.get("/api/document-signatures/templates/nope/texts"),
+                         await api.get("/api/document-signatures/agreement-texts/nope"),
+                         await add(api, "x" * (texts.MAX_TEXT_CHARS + 1), 0)):
+            assert response.status_code in (404, 422)
+            assert response.headers["cache-control"] == "no-store, private"
+            assert "xxxx" not in response.text
     on_mongo(scenario)
 
 
@@ -166,7 +223,8 @@ def test_only_document_managers_reach_agreement_text(on_mongo, role):
     on_mongo(scenario, user={**MANAGER, "role": role})
 
 
-def test_every_route_is_404_while_the_switch_is_off(on_mongo, monkeypatch):
+@pytest.mark.parametrize("role", ["barn_manager", "rider"])
+def test_every_route_is_404_while_the_switch_is_off(on_mongo, monkeypatch, role):
     async def scenario(db, api):
         monkeypatch.setenv("AI_FEATURES", "lane_registry")
         assert (await add(api, WAIVER, 0)).status_code == 404
@@ -175,10 +233,11 @@ def test_every_route_is_404_while_the_switch_is_off(on_mongo, monkeypatch):
         monkeypatch.delenv("AI_FEATURES")
         assert (await add(api, WAIVER, 0)).status_code == 404
         assert await db[texts.COLLECTION].count_documents({}) == 0
-    on_mongo(scenario)
+    on_mongo(scenario, user={**MANAGER, "role": role})
 
 
-def test_the_store_never_updates_or_deletes_a_version():
-    source = (pathlib.Path(__file__).resolve().parents[1] / "core" / "agreement_texts.py").read_text()
+@pytest.mark.parametrize("path", ["core/agreement_texts.py", "routes/agreement_texts.py"])
+def test_the_store_never_updates_or_deletes_a_version(path):
+    source = (pathlib.Path(__file__).resolve().parents[1] / path).read_text()
     for verb in ("update_one", "update_many", "replace_one", "delete_one", "delete_many", "find_one_and", "bulk_write"):
         assert verb not in source
