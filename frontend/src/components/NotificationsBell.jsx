@@ -107,12 +107,20 @@ function NotificationsWorkspace() {
     return () => document.removeEventListener("mousedown", onClick);
   }, [open,guardLeave]);
 
-  const markAll = async () => {
+  // FF-29-R001: mark only what this page displayed. Other pages and anything
+  // that arrived after the list was fetched stay unread.
+  const shownUnreadIds = data.items.filter((n) => !n.read_at).map((n) => n.id);
+  const [readAnnouncement, setReadAnnouncement] = useState("");
+  const markShown = async () => {
+    if (shownUnreadIds.length === 0) return;
     try {
-      await api.post("/notifications/read-all",{},requestConfig);
+      const r = await api.post("/notifications/read-displayed",{ids:shownUnreadIds},requestConfig);
+      const marked = r?.data?.marked ?? 0;
+      setReadAnnouncement(`Marked ${marked} notification${marked === 1 ? "" : "s"} as read.`);
       refresh();
     } catch (err) {
-      console.warn("[notifications] mark-all failed", err);
+      setReadAnnouncement("Could not mark these notifications as read.");
+      console.warn("[notifications] mark-shown failed", err);
     }
   };
 
@@ -164,15 +172,16 @@ function NotificationsWorkspace() {
               </span>
             </div>
             <div className="flex items-center gap-2">
-              {data.unread > 0 && (
+              {shownUnreadIds.length > 0 && (
                 <button
-                  data-testid="notifications-mark-all"
-                  onClick={markAll}
+                  data-testid="notifications-mark-shown"
+                  onClick={markShown}
                   className="text-[11.5px] text-equine-navy hover:underline inline-flex items-center gap-1"
                 >
-                  <CheckCheck className="w-3 h-3" /> Mark all read
+                  <CheckCheck className="w-3 h-3" /> Mark these read
                 </button>
               )}
+              <span className="sr-only" role="status" aria-live="polite" data-testid="notifications-read-status">{readAnnouncement}</span>
             </div>
           </div>
 
@@ -305,8 +314,9 @@ function NotificationsWorkspace() {
                 >
                   <div className="flex items-start gap-2">
                     {!n.read_at && (
-                      <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-equine-lavender flex-shrink-0" />
+                      <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-equine-lavender flex-shrink-0" aria-hidden="true" />
                     )}
+                    {!n.read_at && <span className="sr-only">Unread: </span>}
                     <div className="flex-1 min-w-0">
                       <div className="text-[13px] text-equine-ink leading-snug">{n.summary}</div>
                       <div className="text-[11px] text-equine-inkSoft mt-1">
