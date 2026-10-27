@@ -2,6 +2,8 @@
 // the real AuthProvider, InputRecoveryProvider, ProfileMenu, useProtectedDraft
 // and protected draft journal (on the test IndexedDB), against a fake recovery
 // server that, like the real one, scopes every draft to the signed-in account.
+// The editor is mounted unconditionally: no test-side gate, so only product
+// code can keep it from opening a draft before the account is confirmed.
 import React from "react";
 import { webcrypto } from "crypto";
 import { TextEncoder, TextDecoder } from "util";
@@ -28,15 +30,17 @@ jest.mock("../native/voiceSession", () => ({ startVoiceSessionSync: () => () => 
 jest.mock("../lib/analytics", () => ({ EVENTS: {}, resetAnalytics: jest.fn(), setRoleContext: jest.fn(), track: jest.fn() }));
 jest.mock("sonner", () => ({ toast: { error: jest.fn() } }));
 
+// One barn for both, so only per-person scoping keeps their drafts apart.
 const USERS = {
-  "token-a": { id: "actor-a", full_name: "First Author", role: "barn_owner", barn_id: "barn-a" },
-  "token-b": { id: "actor-b", full_name: "Second Author", role: "barn_owner", barn_id: "barn-b" },
+  "token-a": { id: "actor-a", full_name: "First Author", role: "barn_owner", barn_id: "barn-shared" },
+  "token-b": { id: "actor-b", full_name: "Second Author", role: "barn_owner", barn_id: "barn-shared" },
 };
 const copy = (value) => (value == null ? value : JSON.parse(JSON.stringify(value)));
 let server, auth;
 
 function recoveryServer() {
-  const state = { token: null, drafts: new Map(), foreignAccess: [], recoveryBeforeIdentity: [], meResolved: false, me: null };
+  const state = { token: null, drafts: new Map(), foreignAccess: [], recoveryBeforeIdentity: [], openedFor: [],
+    meResolved: false, me: null };
   const signedIn = () => USERS[state.token] || null;
   const owned = (path) => {
     const id = path.split("/")[2];
@@ -58,8 +62,12 @@ function recoveryServer() {
     }
     recovery(path);
     if (path === "/recovery-drafts/open") {
+      // Like the real server: the token decides the account. The client's
+      // expected account is recorded so a stale one can be caught.
       const user = signedIn();
-      if (!user || config?._expectedUser !== user.id) throw { response: { status: 403 } };
+      state.openedFor.push(config?._expectedUser);
+      if (!user) throw { response: { status: 401 } };
+      if (config?._expectedUser !== user.id) state.foreignAccess.push(`open as ${config?._expectedUser}`);
       const scope = JSON.stringify([user.id, user.barn_id, body.adapter, body.subject_id, body.record_id, body.source_version]);
       if (!state.drafts.has(scope)) {
         const id = `draft-${state.drafts.size + 1}`;
@@ -111,9 +119,10 @@ function Editor() {
 }
 function Page() {
   auth = useAuth();
-  if (auth.loading) return <p>Loading account</p>;
-  if (!auth.user) return <h1>Sign in</h1>;
-  return <><ProfileMenu /><Editor /></>;
+  return <>
+    {auth.loading ? <p>Loading account</p> : auth.user ? <ProfileMenu /> : <h1>Sign in</h1>}
+    <Editor />
+  </>;
 }
 const app = () => <MemoryRouter initialEntries={["/billing"]}><AuthProvider><InputRecoveryProvider><Page /></InputRecoveryProvider></AuthProvider></MemoryRouter>;
 
@@ -127,17 +136,21 @@ async function typeAndMirror(text) {
   await waitFor(() => expect(screen.getByTestId("draft-status")).toHaveTextContent("account"), WAIT);
   expect(server.drafts.size).toBe(before);
 }
-async function signOutSaving() {
+async function signOut({ unsaved }) {
   const interaction = userEvent.setup();
   await interaction.click(await screen.findByRole("button", { name: "Open profile menu" }));
   await interaction.click(screen.getByRole("menuitem", { name: "Sign out" }));
-  const dialog = screen.queryByRole("alertdialog");
-  if (dialog) await interaction.click(screen.getByRole("button", { name: "Save draft", exact: true }));
+  if (unsaved) {
+    expect(await screen.findByRole("alertdialog")).toBeVisible();
+    await interaction.click(screen.getByRole("button", { name: "Save draft", exact: true }));
+  }
   expect(await screen.findByRole("heading", { name: "Sign in" }, WAIT)).toBeVisible();
+  expect(screen.getByRole("textbox", { name: "Private note" })).toHaveValue("");
 }
 // Generous waits: the real journal encrypts and commits per keystroke, which
 // is slow on a loaded CI runner.
 const WAIT = { timeout: 5000 };
+jest.setTimeout(30000);
 const signIn = (email) => act(async () => { await auth.login(email, "synthetic-password"); });
 
 beforeAll(() => {
@@ -163,14 +176,14 @@ test("case 4: A signs out, B signs in and sees nothing of A's, then A signs in a
   render(app());
   await ready();
   await typeAndMirror("A private 1.");
-  await signOutSaving();
+  await signOut({ unsaved: true });
 
-  await signIn("b@example.test");
+  await signIn("b@example.test");                          // the same mounted editor, now B
   await ready();
   expect(screen.getByRole("textbox", { name: "Private note" })).toHaveValue("");
   expect(screen.queryByDisplayValue(/A private/)).not.toBeInTheDocument();
   expect(server.drafts.size).toBe(2);                     // B opened its own scope, not A's
-  await signOutSaving();
+  await signOut({ unsaved: false });
 
   await signIn("a@example.test");
   await ready();
@@ -198,7 +211,7 @@ test("case 4 after remount: a cold start as B shows nothing of A's, and a cold s
   expect(server.foreignAccess).toEqual([]);
 });
 
-test("case 7: a cold start opens no draft and shows no editor until /auth/me confirms the account", async () => {
+test("case 7: a cold start opens no draft and leaves the mounted editor empty until /auth/me confirms the account", async () => {
   server.token = "token-a";
   const first = render(app());
   await ready();
@@ -211,28 +224,35 @@ test("case 7: a cold start opens no draft and shows no editor until /auth/me con
   render(app());
   await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
   expect(screen.getByText("Loading account")).toBeInTheDocument();
-  expect(screen.queryByRole("textbox", { name: "Private note" })).not.toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: "Private note" })).toHaveValue("");   // mounted, but empty
+  expect(screen.getByTestId("draft-ready")).toHaveTextContent("false");
   expect(server.recoveryBeforeIdentity).toEqual([]);
   await act(async () => { confirm(USERS["token-a"]); });
   expect(await screen.findByDisplayValue("Before reload", {}, WAIT)).toBeInTheDocument();
   expect(server.recoveryBeforeIdentity).toEqual([]);
 });
 
-test("case 7: when /auth/me names another account than the one stored, only that account's scope opens", async () => {
+test("case 7: when the session changes under a running tab, nothing reopens until /auth/me names the new account", async () => {
   server.token = "token-a";
-  const first = render(app());
-  await ready();
-  await typeAndMirror("Only for A");
-  first.unmount();
-  // The stored session still says A, but the token now belongs to B.
-  sessionIdentity.get.mockImplementation(() => ({ userId: "actor-a" }));
-  server.token = "token-b";
   render(app());
   await ready();
+  await typeAndMirror("Only for A");
+  // Another tab signs in as B: the stored token changes and a storage event fires.
+  let confirm;
+  server.me = new Promise((resolve) => { confirm = resolve; });
+  server.meResolved = false;
+  server.token = "token-b";
+  const before = server.openedFor.length;
+  act(() => { window.dispatchEvent(new StorageEvent("storage", { key: "equine_token" })); });
+  await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+  expect(screen.getByRole("textbox", { name: "Private note" })).toHaveValue("");        // A's input sealed away
+  expect(server.recoveryBeforeIdentity).toEqual([]);
+  expect(server.openedFor.slice(before)).toEqual([]);
+  await act(async () => { confirm(USERS["token-b"]); });
+  await ready();
   expect(screen.getByRole("textbox", { name: "Private note" })).toHaveValue("");
-  expect(screen.queryByDisplayValue("Only for A")).not.toBeInTheDocument();
-  const opens = api.post.mock.calls.filter(([path]) => path === "/recovery-drafts/open");
-  expect(opens.at(-1)[2]._expectedUser).toBe("actor-b");
+  expect(server.openedFor.slice(before)).toEqual(["actor-b"]);
+  expect(server.recoveryBeforeIdentity).toEqual([]);
   expect(server.foreignAccess).toEqual([]);
 });
 
