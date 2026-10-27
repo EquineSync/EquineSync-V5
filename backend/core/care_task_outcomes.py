@@ -1,0 +1,66 @@
+"""Honest task outcomes (FF-21-R004): partial is not done.
+
+Today every ``partial`` and ``issue`` completion marks the task ``completed``,
+and an outcome other than done needs no reason. With this lane on:
+
+- A ``partial`` outcome is a progress record. The task stays open
+  (``in_progress``), stays on the board, and a later done, skipped or refused
+  outcome still closes it. The partial record is kept, marked
+  ``progress_record``, and is never the canonical completion: every lookup
+  for the completion that closed a task skips it, with the switch on or off,
+  so turning the switch off later cannot strand a task. Its event is ``task.partial_recorded``, so owner
+  digests and notifications never read it as completed care.
+- Every outcome other than ``done`` needs a reason, from
+  ``payload_actual.reason`` or the completion notes.
+- Category side effects (vet record, farrier history, follow-up scheduling)
+  run once, when the task actually closes, not on a partial.
+
+The turnout recording path keeps its own outcome rules (FF-09-R004) and is not
+changed here. A worker's occurrence outcome never edits a standing care plan:
+this module only decides the task's status.
+
+Off unless ``CARE_TASK_OUTCOMES_ENABLED`` is true for the environment.
+"""
+from __future__ import annotations
+
+import os
+from typing import Any, Dict, Mapping, Optional
+
+from fastapi import HTTPException
+
+ENV = "CARE_TASK_OUTCOMES_ENABLED"
+OPEN_OUTCOMES = frozenset({"partial"})
+REASON_REQUIRED = frozenset({"partial", "skipped", "refused", "issue"})
+OPEN_STATUS = "in_progress"
+PROGRESS_FIELD = "progress_record"
+PARTIAL_EVENT = "task.partial_recorded"
+
+
+def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    value = (env if env is not None else os.environ).get(ENV) or ""
+    return value.strip().lower() in ("1", "true", "yes", "on")
+
+
+def reason_of(payload_actual: Optional[Dict[str, Any]], notes: Optional[str]) -> Optional[str]:
+    reason = (payload_actual or {}).get("reason")
+    if isinstance(reason, str) and reason.strip():
+        return reason.strip()
+    return (notes or "").strip() or None
+
+
+def require_reason(outcome: str, payload_actual: Optional[Dict[str, Any]], notes: Optional[str]) -> None:
+    if outcome in REASON_REQUIRED and not reason_of(payload_actual, notes):
+        raise HTTPException(422, {"code": "care_outcome_reason_required",
+                                  "message": f"Say why this was {outcome}: add a reason or a note."})
+
+
+def leaves_open(outcome: str) -> bool:
+    return outcome in OPEN_OUTCOMES
+
+
+def canonical_filter() -> Dict[str, Any]:
+    """Completions that can close a task. A progress record never does.
+
+    Applied whether or not the switch is on: rows written before this lane
+    carry no marker, so the filter changes nothing for them."""
+    return {PROGRESS_FIELD: {"$ne": True}}
