@@ -172,3 +172,72 @@ def test_no_change_blank_reason_voided_and_other_barn(honest, monkeypatch):
     assert _correct(db, other, "task-feed", cid, "skipped").status_code == 404
     asyncio.run(TaskEngine(db).void_completion("task-feed", "mistake", GROOM))
     assert _correct(db, GROOM, "task-feed", cid, "skipped").status_code == 404
+
+
+def test_turnout_and_vet_tasks_are_not_corrected_here(honest, monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    db.seed("task_completions", [
+        {"id": "c-turn", "task_id": "task-turnout", "barn_id": "barn-1", "tenant_id": "default", "outcome": "done",
+         "completed_by_user_id": "groom-1", "voided": False},
+        {"id": "c-vet", "task_id": "task-vet", "barn_id": "barn-1", "tenant_id": "default", "outcome": "done",
+         "completed_by_user_id": "groom-1", "voided": False},
+    ])
+    for task_id, cid in (("task-turnout", "c-turn"), ("task-vet", "c-vet")):
+        r = _correct(db, MANAGER, task_id, cid, "skipped")
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "care_correction_not_supported"
+    assert db.task_outcome_corrections.rows == []
+
+
+def test_skipped_and_done_move_both_ways(honest, monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    cid = _complete(db, "task-feed", "groom-skip-1", "skipped", notes="Horse away")["completion"]["id"]
+    assert _task(db, "task-feed")["status"] == "skipped"
+    assert _correct(db, GROOM, "task-feed", cid, "done", reason="He was back by noon").json()["task_status"] == "completed"
+    assert _correct(db, GROOM, "task-feed", cid, "refused", reason="He would not eat",
+                    ccid="fix-000009").json()["task_status"] == "skipped"
+
+
+def test_a_failure_after_the_ledger_row_resumes_on_retry(honest, monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    cid = _complete(db, "task-feed", "groom-done-7", "done")["completion"]["id"]
+    calls = {"n": 0}
+    real_emit = TaskEngine.emit_event
+
+    async def flaky_emit(self, **kwargs):
+        if kwargs.get("event_type") == outcomes.CORRECTED_EVENT and calls["n"] == 0:
+            calls["n"] += 1
+            raise RuntimeError("process died")
+        return await real_emit(self, **kwargs)
+
+    monkeypatch.setattr(TaskEngine, "emit_event", flaky_emit)
+    with pytest.raises(RuntimeError):
+        _correct(db, GROOM, "task-feed", cid, "partial", reason="Only half the hay")
+    assert db.task_outcome_corrections.rows[0]["state"] == "applying"
+    # The same correction, retried: it resumes instead of answering "no change".
+    r = _correct(db, GROOM, "task-feed", cid, "partial", reason="Only half the hay")
+    assert r.status_code == 200, r.text
+    assert r.json()["correction"]["state"] == "applied" and _task(db, "task-feed")["status"] == "in_progress"
+    stored = next(c for c in db.task_completions.rows if c["id"] == cid)
+    assert stored["correction_ids"] == [db.task_outcome_corrections.rows[0]["id"]]
+    assert len(db.task_outcome_corrections.rows) == 1
+
+
+def test_a_concurrent_change_marks_the_correction_as_a_conflict(honest, monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    cid = _complete(db, "task-feed", "groom-done-8", "done")["completion"]["id"]
+    real_insert = type(db.task_outcome_corrections).insert_one
+
+    async def insert_then_change(self, doc):
+        await real_insert(self, doc)
+        if self.name == outcomes.CORRECTIONS:  # someone else corrects the same row meanwhile
+            next(c for c in db.task_completions.rows if c["id"] == cid)["outcome"] = "issue"
+
+    monkeypatch.setattr(type(db.task_outcome_corrections), "insert_one", insert_then_change)
+    r = _correct(db, GROOM, "task-feed", cid, "skipped", reason="Away")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "care_correction_conflict"
+    assert db.task_outcome_corrections.rows[0]["state"] == "conflict"
+    assert _app(db, GROOM).get("/api/tasks/task-feed/outcome-corrections").json()["items"] == []
