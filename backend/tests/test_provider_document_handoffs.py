@@ -253,6 +253,17 @@ def test_a_recipient_later_recorded_as_a_minor_reads_nothing(client, isolated_ap
                       headers=headers(OWNER, "horse_owner")).status_code == 404
 
 
+def test_a_recipient_the_owner_removed_from_the_horse_reads_nothing(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    hid = handoff(client).json()["id"]
+    assert [x["id"] for x in received(client, MANAGER, "barn_manager")] == [hid]
+    db.horses.update_one({"id": "pdh-horse"}, {"$set": {"removed_custodian_user_ids": [MANAGER]}})
+    assert received(client, MANAGER, "barn_manager") == []
+    assert client.get(f"/api/me/document-handoffs/{hid}/documents/d-report/download",
+                      headers=headers(MANAGER, "barn_manager")).status_code == 404
+    assert [x["id"] for x in received(client, OWNER, "horse_owner")] == [hid]     # the owner still reads
+
+
 def test_a_protected_recovery_document_is_not_handed_off(client, isolated_app_database, enabled):
     db = seed(isolated_app_database)
     db.provider_documents.insert_one({k: v for k, v in doc("d-protected", storage_provider="protected_recovery").items()

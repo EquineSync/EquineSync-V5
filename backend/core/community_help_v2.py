@@ -49,6 +49,11 @@ def capabilities(user_is_member: bool, user_is_reviewer: bool) -> Dict[str, Any]
     unavailable = dict(UNAVAILABLE) if on else {}
     if on and gate_enabled():
         unavailable.pop("evidence_only_approval", None)  # QR-081 gate decides (help_completion_gate)
+    if on:
+        from core import community_help_programs as programs
+        if programs.enabled():  # FF-23-R001 / FF-22-R007: join modes and qualifications are on
+            unavailable.pop("join_modes", None)
+            unavailable.pop("qualifications", None)
     return {"v2": on, "views": ["available", "mine", "helped"] if on else ["available"],
             "is_member": user_is_member, "is_reviewer": user_is_reviewer,
             "unavailable": unavailable}

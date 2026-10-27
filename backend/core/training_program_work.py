@@ -110,7 +110,7 @@ def suggested_update(row: Dict[str, Any]) -> str:
 
 def work_view(row: Dict[str, Any]) -> Dict[str, Any]:
     keys = ("id", "version", "enrollment_id", "program_id", "horse_id", "trainer_user_id", "date", "slot", "planned_category",
-            "state", "completion", "exception", "corrections", "created_at", "created_by_user_id")
+            "state", "completion", "exception", "corrections", "goal_links", "goal_link_history", "created_at", "created_by_user_id")
     view = {k: row.get(k) for k in keys}
     if row.get("state") == COMPLETED:
         view["suggested_update"] = suggested_update(row)

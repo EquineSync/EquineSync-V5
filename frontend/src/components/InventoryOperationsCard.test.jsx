@@ -1,0 +1,66 @@
+// FF-24-R002/R003/R004/R005/R007 (founder, 27 Oct, final): expiry and holds, purchasing and receiving, usage and forecast.
+import React from "react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn(), put: jest.fn() } }));
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+import { api } from "../lib/api";
+import InventoryOperationsCard from "./InventoryOperationsCard";
+
+beforeEach(() => jest.resetAllMocks());
+const CAPS = { enabled: true, usage: true, purchasing: true, expiry: true, can_record: true, can_purchase: true, can_hold: true, unavailable: {} };
+const ITEMS = [{ id: "inv1", name: "Grain", unit: "bag", quantity: 2, expiry: "expiring", expires_on: "2026-11-01",
+  hold: { kind: "recall", reason: "Maker recall" },
+  forecast: { shown: true, average_daily_use: 0.5, days_of_supply: 4, note: "" } }];
+const ORDER = { id: "po1", vendor: { name: "Feed Co" }, status: "receiving", version: 4, currency: "usd", total: null,
+  lines: [{ id: "l1", label: "Grain", item_id: "inv1", quantity: 5, received: 3 }],
+  discrepancies: [{ id: "d1", label: "Grain", kind: "damaged", quantity: 1, state: "open" }] };
+const reply = (extra = {}) => (url) => Promise.resolve({ data: url.endsWith("/capabilities") ? { ...CAPS, ...extra.caps }
+  : url.endsWith("/items") ? ITEMS : url.endsWith("/vendors") ? [{ id: "v1", name: "Feed Co" }] : (extra.orders || [ORDER]) });
+
+test("renders nothing with every lane off", async () => {
+  api.get.mockResolvedValue({ data: { enabled: false } });
+  const { container } = render(<InventoryOperationsCard />);
+  await waitFor(() => expect(api.get).toHaveBeenCalled());
+  expect(container).toBeEmptyDOMElement();
+});
+
+test("shows holds, expiry warnings and the forecast as an estimate, and records a use", async () => {
+  api.get.mockImplementation(reply());
+  api.post.mockResolvedValue({ data: {} });
+  render(<InventoryOperationsCard />);
+  const row = await screen.findByTestId("stock-item-inv1");
+  expect(row).toHaveTextContent("held: recall · Maker recall");
+  expect(row).toHaveTextContent("expiring soon 2026-11-01");
+  expect(row).toHaveTextContent("roughly 4 days left (estimate)");
+  fireEvent.change(screen.getAllByLabelText("Item")[0], { target: { value: "inv1" } });
+  fireEvent.change(screen.getByLabelText("Amount used"), { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText("What it was used for"), { target: { value: "Feed" } });
+  fireEvent.click(screen.getByText("Record use"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/inventory-operations/usage", expect.objectContaining({ item_id: "inv1", quantity: 1 })));
+});
+
+test("a purchaser resolves a discrepancy; the order is marked received only by them", async () => {
+  api.get.mockImplementation(reply());
+  api.post.mockResolvedValue({ data: {} });
+  window.prompt = jest.fn(() => "Credit note");
+  render(<InventoryOperationsCard />);
+  expect(await screen.findByTestId("po-discrepancy-d1")).toHaveTextContent("damaged 1 · waiting for the purchaser");
+  fireEvent.click(screen.getByText("Resolve"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/inventory-operations/purchase-orders/po1/discrepancies",
+    { version: 4, discrepancy_id: "d1", resolution: "Credit note" }));
+  fireEvent.click(screen.getByText("Mark received"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/inventory-operations/purchase-orders/po1/actions", { action: "mark_received", version: 4 }));
+});
+
+test("records a delivery with good, damaged and wrong quantities", async () => {
+  api.get.mockImplementation(reply({ caps: { can_purchase: false } }));
+  api.post.mockResolvedValue({ data: {} });
+  render(<InventoryOperationsCard />);
+  fireEvent.click(await screen.findByText("Record delivery"));
+  fireEvent.change(screen.getByLabelText("quantity l1"), { target: { value: "2" } });
+  fireEvent.change(screen.getByLabelText("damaged l1"), { target: { value: "1" } });
+  fireEvent.click(screen.getAllByText("Record delivery").at(-1));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/inventory-operations/purchase-orders/po1/receive", expect.objectContaining({
+    version: 4, final: false, lines: [{ line_id: "l1", quantity: 2, damaged: 1, wrong: 0 }] })));
+  expect(screen.queryByText("Mark received")).toBeNull();  // only purchasers
+});
