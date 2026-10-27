@@ -23,7 +23,8 @@ PERMISSION_CALLS = {"can", "require", "require_permission", "has_capability"}
 
 # These endpoints intentionally cannot be represented as a single fixed
 # structural capability without changing behavior. They either emit custom audit
-# denial rows or choose capabilities from module/request data.
+# denial rows, choose capabilities from module/request data, or let the record's
+# owner through and require the capability only of everyone else.
 DYNAMIC_OR_CUSTOM_AUTH_EXCEPTIONS = {
     ("account.py", "delete_other_account"),
     ("audit.py", "list_audit_logs"),
@@ -36,6 +37,10 @@ DYNAMIC_OR_CUSTOM_AUTH_EXCEPTIONS = {
     ("owner_updates.py", "list_updates"),
     ("owner_updates.py", "get_update"),
     ("subscriptions.py", "create_customer_portal"),
+    # FF-26-R002/R005 (#596): the horse's own owner reads its provider visits
+    # without health:read; only a non-owner needs it. A structural
+    # Depends(require_capability('health:read')) would refuse the owner.
+    ("provider_visits.py", "horse_visits"),
 }
 
 
