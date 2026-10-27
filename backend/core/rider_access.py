@@ -17,7 +17,7 @@ from typing import Any, Dict, List
 
 from core.minor_safety import (
     MINOR_STATUS_ADULT, MINOR_STATUS_MINOR_13_TO_17, MINOR_STATUS_UNDER_13, MINOR_STATUS_UNKNOWN,
-    load_verified_guardian_linked_students, minor_status_from_birthdate,
+    load_verified_guardian_linked_students, minor_status_for_student, minor_status_from_birthdate,
 )
 from core.tenancy import barn_filter
 
@@ -39,6 +39,29 @@ def rider_is_adult(rider: Dict[str, Any]) -> bool:
         return False
 
 
+async def adult_on_every_record(db, rider: Dict[str, Any]) -> bool:
+    """Whether a rider may be reached through a paying account link.
+
+    Adult only when every record agrees: the rider row (``rider_is_adult``),
+    the rider's own date of birth if it has one, and the linked student
+    profile if there is one. A profile that is missing, unknown or minor fails
+    closed: a minor is reached only through a verified guardian link, never an
+    account link, even when the rider row wrongly says adult (27 Oct 2026).
+    """
+    if not rider_is_adult(rider):
+        return False
+    if rider.get("birthdate") and minor_status_from_birthdate(rider["birthdate"]) != MINOR_STATUS_ADULT:
+        return False
+    profile_id = rider.get("student_profile_id")
+    if not profile_id:
+        return True
+    query = {"id": profile_id}
+    if rider.get("barn_id"):
+        query["barn_id"] = rider["barn_id"]
+    profile = await db.student_profiles.find_one(query, {"_id": 0})
+    return bool(profile) and minor_status_for_student(profile) == MINOR_STATUS_ADULT
+
+
 async def riders_visible_to(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The riders a non-staff account may act for, newest first."""
     uid = str(user.get("id") or "")
@@ -55,7 +78,7 @@ async def riders_visible_to(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     for rider in rows:
         if rider.get("student_profile_id") and str(rider["student_profile_id"]) in student_ids:
             out.append(rider)
-        elif uid and rider.get("account_user_id") == uid and rider_is_adult(rider):
+        elif uid and rider.get("account_user_id") == uid and await adult_on_every_record(db, rider):
             out.append(rider)
     return out
 
