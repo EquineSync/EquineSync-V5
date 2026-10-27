@@ -29,6 +29,7 @@ from limits.strategies import MovingWindowRateLimiter
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from core import attio_leads, experience_features
+from core.client_ip import client_ip
 from core.config import JWT_SECRET, rate_limit_enabled
 
 ROLES = ("barn_owner_or_manager", "trainer", "horse_owner", "rider_or_parent", "service_provider", "other")
@@ -37,10 +38,10 @@ TOKEN_MAX_AGE_SECONDS = 2 * 60 * 60
 RECEIVED = {"received": True}
 
 def visitor_address(request: Request) -> str:
-    forwarded = [part.strip() for part in (request.headers.get("x-forwarded-for") or "").split(",") if part.strip()]
-    if forwarded:
-        return forwarded[-1]
-    return request.client.host if request.client else "unknown"
+    """The shared trusted-address rule (core/client_ip.py), the same key the
+    platform limiter uses. An unreadable trusted entry is one "unknown"
+    bucket, never the client-chosen first entry or the proxy's socket."""
+    return client_ip(request) or "unknown"
 
 
 def build_visitor_limiter(limit_str: str, *, enabled: bool = True):
