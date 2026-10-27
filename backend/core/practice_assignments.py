@@ -90,26 +90,30 @@ async def _family_rider(db, user, rider_id: Any) -> Dict[str, Any]:
     text reaches a minor outside the guardian's view (FD-2026-09-09-16, FF-16-R007).
     """
     from core.own_lessons import visible_riders
-    from core.tenancy import barn_filter
     wanted = _te()._id(rider_id, "rider_id")
     rider = next((r for r in await visible_riders(db, user) if r.get("id") == wanted), None)
     if not rider:
         raise HTTPException(404, "Rider not found")
     if await minor_without_guardian(db, user, rider):
-        raise HTTPException(403, "A guardian keeps the practice list and reports for a rider who is a minor, or whose age is not recorded.")
+        raise HTTPException(403, "A guardian keeps the practice list and reports for a rider who is a minor, or whose age is not "
+                                 "recorded on their student profile. Barn staff can record the age.")
     return rider
 
 
 async def minor_without_guardian(db, user, rider: Dict[str, Any]) -> bool:
     """True when the rider is a minor and the reader reaches them other than as their guardian.
 
-    That is the minor's own login (their own profile), or an account link, which
-    only ever belongs to an adult payer and never reaches a minor (core/rider_access.py),
-    even when the rider record's own label wrongly says adult. The profile and
-    birthdate decide the age (_is_minor), not the record's label.
+    A current, verified guardian is never refused, even when they are also the payer.
+    Otherwise it is the minor's own login (their own profile), or an account link, which
+    only ever belongs to an adult payer (core/rider_account_authority.set_account) and
+    never reaches a minor, even when the rider record's own label wrongly says adult. The
+    student profile and birthdate decide the age (_is_minor), not the record's label; an
+    age not recorded on the profile counts as a minor's, so this fails closed.
     """
     from core.tenancy import barn_filter
     if not await _is_minor(db, user, rider):
+        return False
+    if await verified_guardian(db, user, rider):
         return False
     if user.get("id") and rider.get("account_user_id") == user.get("id"):
         return True
@@ -117,6 +121,26 @@ async def minor_without_guardian(db, user, rider: Dict[str, Any]) -> bool:
     own |= {str(sp["id"]) for sp in await db.student_profiles.find(
         barn_filter(user, {"linked_user_id": user.get("id")}), {"_id": 0, "id": 1}).to_list(50)}
     return str(rider.get("student_profile_id") or "") in own
+
+
+async def verified_guardian(db, user, rider: Dict[str, Any]) -> bool:
+    """The reader's guardian link to this rider passes the lesson workspace's own rule (own_lessons.visible_riders)."""
+    from core.minor_safety import (AUTHORITY_SCOPE_LESSON_PARTICIPATION, WORKFLOW_LESSON_READY, _link_failure_reason,
+                                   load_verified_guardian_linked_students, minor_status_for_student)
+    from core.tenancy import resolve_barn_id
+    sid, barn = rider.get("student_profile_id"), resolve_barn_id(user)
+    if not sid or not user.get("id"):
+        return False
+    now = datetime.now(timezone.utc)
+    for pair in await load_verified_guardian_linked_students(db, barn_id=barn, guardian_user_id=user["id"]):
+        student, link = pair["student"], pair["guardian_link"]
+        if (student.get("id") == sid and not student.get("deleted_at")
+                and student.get("status") not in {"deleted", "inactive", "archived"}
+                and minor_status_for_student(student) != "adult" and link.get("consent_status") == "granted"
+                and not _link_failure_reason(link, student=student, barn_id=barn, workflow=WORKFLOW_LESSON_READY,
+                                             required_scope=AUTHORITY_SCOPE_LESSON_PARTICIPATION, as_of=now)):
+            return True
+    return False
 
 
 async def _guard_minor_contact(db, user, rider: Dict[str, Any]) -> None:

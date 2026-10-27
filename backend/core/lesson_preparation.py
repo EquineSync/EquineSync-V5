@@ -107,7 +107,8 @@ FEEDBACK_ITEMS = 10
 async def _shared_sources(db, user, rider, facts, questions):
     """FF-16-R004: what the trainer shared for this rider, each with its source and version.
 
-    The practice family view decides access, so a minor's own login gets no trainer
+    The practice family view decides access, so a minor reached other than through their
+    guardian (their own login, or an account link) gets no trainer
     text here either: their guardian keeps the practice list (FF-16-R007). Any other
     refusal is not ours to soften and propagates.
     """
@@ -119,7 +120,7 @@ async def _shared_sources(db, user, rider, facts, questions):
         if exc.status_code != 403 or not await practice.minor_without_guardian(db, user, rider):
             raise
         return {'shared_sources': {'homework': [], 'feedback': [], 'gaps': [
-            'Your guardian keeps your practice list and asks your trainer for you.', *gaps]},
+            'A guardian keeps this rider\'s practice list and asks the trainer for them.', *gaps]},
             'ask_trainer': {'available': False, 'reason': 'guardian_asks'}}
     homework = [{'text': item['text'],
                  'source': {'kind': 'practice_item', 'id': item['id'], 'text_version': item.get('text_version'),

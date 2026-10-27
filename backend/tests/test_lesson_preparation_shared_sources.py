@@ -183,7 +183,7 @@ def test_shared_feedback_on_an_archived_item_stays_and_long_lists_say_so(client,
 @pytest.mark.parametrize("user,lesson,status", [("rider_ps", "l_adult", 403), ("rider_ps", "l_adult", 404),
                                                  ("guardian_ps", "l_minor", 403), ("minor_ps", "l_minor", 404)])
 def test_any_other_refusal_from_the_practice_view_propagates(client, db, monkeypatch, user, lesson, status):
-    """Only the minor's own login turns a 403 into guardian_asks; a guardian's 403 or any 404 propagates."""
+    """Only a minor reached other than through their guardian turns a 403 into guardian_asks; a guardian's 403 or any 404 propagates."""
     from fastapi import HTTPException
     from core import practice_assignments
 
@@ -214,3 +214,29 @@ def test_only_the_ten_most_recent_shared_responses_are_listed(client, db):
         respond(client, report(client, item, f"ps-rep-{n}", "rider_ps"), f"Response {n}", shared=True)
     shared = prep(client)["shared_sources"]
     assert len(shared["feedback"]) == 10 and any("10 most recent" in g for g in shared["gaps"])
+
+
+
+def _mislabel(db, account):
+    db.riders.update_one({"id": "r_minor"}, {"$set": {"minor_status": "adult", "account_user_id": account}})
+
+
+def test_the_payer_of_a_minor_whose_record_wrongly_says_adult_gets_no_trainer_text(client, db):
+    db.users.insert_one({"id": "payer_ps", "email": "payer_ps@example.test", "full_name": "payer", "role": "horse_owner", "barn_id": BARN,
+                         "email_verified": True, "account_status": "active", "role_status": "active", "minor_status": "adult"})
+    ROLES["payer_ps"] = "horse_owner"
+    try:
+        add(client, "r_minor", "ps-add-m", "Heels down at the walk")
+        _mislabel(db, "payer_ps")
+        view = prep(client, "l_minor", "payer_ps")
+        assert view["ask_trainer"] == {"available": False, "reason": "guardian_asks"} and "Heels down" not in str(view)
+        assert view["shared_sources"]["gaps"][0] == "A guardian keeps this rider's practice list and asks the trainer for them."
+    finally:
+        ROLES.pop("payer_ps")
+
+
+def test_a_guardian_who_is_also_the_payer_still_prepares_with_the_homework(client, db):
+    add(client, "r_minor", "ps-add-m", "Heels down at the walk")
+    _mislabel(db, "guardian_ps")
+    view = prep(client, "l_minor", "guardian_ps")
+    assert [x["text"] for x in view["shared_sources"]["homework"]] == ["Heels down at the walk"] and view["ask_trainer"]["thread"] == "guardian"

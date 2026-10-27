@@ -280,3 +280,19 @@ def test_an_adult_linked_by_account_still_reads_their_own_list(client, db):
                           "account_user_id": "rider_pa", "trainer_id": "trainer_pa", "birthdate": "1990-01-01"})
     ok(add(client, rider="r_linked", rid="pa-add-ln", text="Adult item"))
     assert "Adult item" in client.get("/api/my-practice/r_linked", headers=h("rider_pa")).text
+
+
+
+def test_a_verified_guardian_who_is_also_the_payer_keeps_their_wards_list(client, db):
+    """Staff recorded an adult age on the rider record and linked the parent as payer; the profile still says minor."""
+    db.riders.update_one({"id": "r_minor"}, {"$set": {"minor_status": "adult", "account_user_id": "guardian_pa"}})
+    ok(add(client, rider="r_minor", rid="pa-add-gp", text="Heels down"))
+    assert "Heels down" in client.get("/api/my-practice/r_minor", headers=h("guardian_pa")).text
+
+
+def test_an_account_linked_rider_whose_profile_has_no_age_fails_closed_and_says_why(client, db):
+    db.student_profiles.insert_one({"id": "s_noage", "barn_id": BARN})
+    db.riders.insert_one({"id": "r_noage", "barn_id": BARN, "full_name": "Noa", "student_profile_id": "s_noage", "minor_status": "adult",
+                          "age": 30, "account_user_id": "stranger_pa", "trainer_id": "trainer_pa"})
+    refused = client.get("/api/my-practice/r_noage", headers=h("stranger_pa"))
+    assert refused.status_code == 403 and "Barn staff can record the age" in refused.text
