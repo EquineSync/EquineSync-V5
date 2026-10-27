@@ -611,8 +611,14 @@ def test_revoke_for_user_revokes_and_keeps_no_usable_token(monkeypatch):
         assert "refresh_token_envelope" not in conn and conn["recurrence"]["enabled"] is False
         assert await db[inbox.CANDIDATES].count_documents({}) == 0
         assert (await inbox.run_recurrence_once(db, AI_DRAFT_ALLOWED_ROLES))["checked"] == 0
-        await inbox.revoke_for_user(db, "mgr")  # a second call is harmless
+        await inbox.revoke_for_user(db, "mgr")  # a second call is harmless and keeps the recorded outcome
         assert google.revoked == ["rt-1"]
+        assert (await db[inbox.CONNECTIONS].find_one({"user_id": "mgr"}))["revocation_confirmed"] is True
+        for method, path, body in (("post", "/search", {"senders": ["@hayco.example"]}),
+                                   ("post", "/import", {"request_id": "imp-0001", "message_id": "m1", "part_id": "1", "source_type": "invoice"}),
+                                   ("put", "/recurrence", {"enabled": True, "senders": ["@hayco.example"]})):
+            resp = await getattr(as_user("mgr"), method)("/api/inbox/gmail" + path, json=body)
+            assert resp.status_code == 409, (path, resp.status_code)
     _run(check, monkeypatch)
 
 
@@ -638,4 +644,40 @@ def test_revoke_for_user_is_a_no_op_when_off_or_not_connected(monkeypatch):
         await inbox.revoke_for_user(db, "mgr")
         conn = await db[inbox.CONNECTIONS].find_one({"user_id": "mgr"}, {"_id": 0})
         assert conn["status"] == "active" and "refresh_token_envelope" in conn and google.revoked == []
+    _run(check, monkeypatch)
+
+
+def test_revoke_for_user_handles_an_unreadable_token_and_odd_errors_without_leaking(monkeypatch, caplog):
+    async def check(as_user, db, google, storage):
+        await _connect(as_user)
+        monkeypatch.setenv("INBOX_TOKEN_KEYRING_JSON", json.dumps({"k1": base64.b64encode(b"z" * 32).decode()}))
+        with caplog.at_level("WARNING"):
+            await inbox.revoke_for_user(db, "mgr")  # the key no longer opens the token
+        conn = await db[inbox.CONNECTIONS].find_one({"user_id": "mgr"}, {"_id": 0})
+        assert conn["status"] == "revoked" and conn["revocation_confirmed"] is False and google.revoked == []
+        assert "rt-1" not in caplog.text and "secret-1" not in caplog.text
+    _run(check, monkeypatch)
+
+
+def test_revoke_for_user_survives_a_non_network_error(monkeypatch):
+    async def check(as_user, db, google, storage):
+        await _connect(as_user)
+
+        async def boom(token):
+            raise ValueError("unexpected " + token)
+        monkeypatch.setattr(inbox, "revoke", boom)
+        await inbox.revoke_for_user(db, "mgr")
+        assert (await db[inbox.CONNECTIONS].find_one({"user_id": "mgr"}))["status"] == "revoked"
+    _run(check, monkeypatch)
+
+
+def test_a_refused_token_never_relabels_a_revoked_connection(monkeypatch):
+    async def check(as_user, db, google, storage):
+        await _connect(as_user)
+        conn = await db[inbox.CONNECTIONS].find_one({"user_id": "mgr"}, {"_id": 0})
+        await inbox.revoke_for_user(db, "mgr")
+        google.refresh_ok = False
+        with pytest.raises(inbox.HTTPException):
+            await inbox.access_token(db, inbox.config(), conn)  # a pass that loaded the row before revocation
+        assert (await db[inbox.CONNECTIONS].find_one({"user_id": "mgr"}))["status"] == "revoked"
     _run(check, monkeypatch)

@@ -251,13 +251,13 @@ async def access_token(db, cfg: InboxConfig, conn: Dict[str, Any]) -> str:
     else:
         refused = None
     if refused is True:
-        await db[CONNECTIONS].update_one({"id": conn["id"]}, {"$set": {
+        await db[CONNECTIONS].update_one({"id": conn["id"], "status": "active"}, {"$set": {
             "status": "needs_reconnect", "status_reason": "token_refused", "updated_at": _iso(_now())}})
         raise _reconnect("Google no longer accepts this connection. Connect Gmail again.")
     if refused is False:
         raise _provider_down("Gmail did not answer. Nothing was changed; try again.")
     if SCOPE not in set((body.get("scope") or "").split()):  # fails closed when Google omits the scope
-        await db[CONNECTIONS].update_one({"id": conn["id"]}, {"$set": {
+        await db[CONNECTIONS].update_one({"id": conn["id"], "status": "active"}, {"$set": {
             "status": "needs_reconnect", "status_reason": "scope_missing", "updated_at": _iso(_now())}})
         raise _reconnect("Read-only Gmail access is no longer granted. Connect Gmail again.")
     return body["access_token"]
@@ -389,8 +389,8 @@ async def revoke_for_user(db, user_id: str) -> None:
     if not hlc_features.enabled(FEATURE):
         return
     conn = await db[CONNECTIONS].find_one({"user_id": user_id}, {"_id": 0})
-    if not conn:
-        return
+    if not conn or (conn.get("status") == "revoked" and not conn.get("refresh_token_envelope")):
+        return  # nothing left to revoke; a repeat call keeps the recorded outcome
     confirmed, cfg = False, config()
     if cfg is not None and conn.get("refresh_token_envelope"):
         try:
@@ -641,8 +641,8 @@ async def _run_connection(db, cfg: InboxConfig, conn: Dict[str, Any], allowed_ro
                 continue
     except GoogleRefused:
         return "retry"
-    # A disconnect during this pass removes what the pass just added.
-    if not await db[CONNECTIONS].find_one({"id": conn["id"]}, {"_id": 1}):
+    # A disconnect or revocation during this pass removes what the pass just added.
+    if not await db[CONNECTIONS].find_one({"id": conn["id"], "status": "active"}, {"_id": 1}):
         await db[CANDIDATES].delete_many({"connection_id": conn["id"]})
         return "gone"
     await db[CONNECTIONS].update_one({"id": conn["id"]}, {"$set": {
