@@ -56,7 +56,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def list_versions(template_id: str, user=Depends(manager)):
         await template_or_404(user, template_id)
         return {"template_id": template_id,
-                "versions": await texts.list_versions(db, barn_id=resolve_barn_id(user), template_id=template_id)}
+                **await texts.history(db, barn_id=resolve_barn_id(user), template_id=template_id)}
 
     @router.post("/templates/{template_id}/texts", status_code=201)
     async def add_version(template_id: str, body: VersionCreate, request: Request, user=Depends(manager)):

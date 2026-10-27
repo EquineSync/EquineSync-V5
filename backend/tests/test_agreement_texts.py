@@ -193,6 +193,63 @@ def test_fields_tampered_to_other_types_fail_the_check_without_a_server_error(on
     on_mongo(scenario)
 
 
+async def history(api):
+    return (await api.get("/api/document-signatures/templates/t-1/texts")).json()
+
+
+@pytest.mark.parametrize("change", [{"version": "x"}, {"version": True}, {"version": -1}, {"version": 0.5}, "unset"])
+def test_no_tampered_version_number_hides_a_row_or_makes_an_older_one_newest(on_mongo, change):
+    async def scenario(db, api):
+        await add(api, WAIVER, 0)
+        v2 = (await add(api, WAIVER + "more", 1)).json()
+        update = {"$unset": {"version": ""}} if change == "unset" else {"$set": change}
+        await db[texts.COLLECTION].update_one({"id": v2["id"]}, update)
+        with pytest.raises(texts.AgreementTextError):  # never v1 in v2's place
+            await texts.latest(db, barn_id="barn", template_id="t-1")
+        state = await history(api)
+        assert state["failing_version_ids"] == [v2["id"]]
+        v3 = await add(api, "Fresh text", state["latest_version"], supersede=v2["id"])
+        assert v3.status_code == 201, v3.text
+        assert (await texts.latest(db, barn_id="barn", template_id="t-1"))["id"] == v3.json()["id"]
+        assert (await history(api))["failing_version_ids"] == []
+        follow = await add(api, "Later text", (await history(api))["latest_version"])
+        assert follow.status_code == 201, follow.text
+    on_mongo(scenario)
+
+
+def test_a_renumbered_row_cannot_make_the_next_number_collide(on_mongo):
+    async def scenario(db, api):
+        v1 = (await add(api, WAIVER, 0)).json()
+        v2 = (await add(api, WAIVER + "more", 1)).json()
+        await db[texts.COLLECTION].update_one({"id": v1["id"]}, {"$set": {"version": 3}})
+        await db[texts.COLLECTION].update_one({"id": v2["id"]}, {"$set": {"version": "x"}})
+        state = await history(api)
+        assert sorted(state["failing_version_ids"]) == sorted([v1["id"], v2["id"]])
+        first = await add(api, "Fresh", state["latest_version"], supersede=v1["id"])
+        assert first.status_code == 201 and first.json()["version"] == 4
+        with pytest.raises(texts.AgreementTextError):  # v2 still fails and is not yet superseded
+            await texts.latest(db, barn_id="barn", template_id="t-1")
+        second = await add(api, "Fresh again", (await history(api))["latest_version"], supersede=v2["id"])
+        assert second.status_code == 201 and second.json()["version"] == 5
+        assert (await texts.latest(db, barn_id="barn", template_id="t-1"))["id"] == second.json()["id"]
+    on_mongo(scenario)
+
+
+def test_an_older_failed_version_blocks_use_until_it_is_superseded(on_mongo):
+    async def scenario(db, api):
+        v1 = (await add(api, WAIVER, 0)).json()
+        v2 = (await add(api, WAIVER + "more", 1)).json()
+        await db[texts.COLLECTION].update_one({"id": v1["id"]}, {"$set": {"text": "changed"}})
+        with pytest.raises(texts.AgreementTextError):
+            await texts.latest(db, barn_id="barn", template_id="t-1")
+        # Superseding may restate the current text: the history is what was broken.
+        again = await add(api, WAIVER + "more", 2, supersede=v1["id"])
+        assert again.status_code == 201 and again.json()["supersedes_failed_version_id"] == v1["id"]
+        assert (await texts.latest(db, barn_id="barn", template_id="t-1"))["id"] == again.json()["id"]
+        assert (await api.get(f"/api/document-signatures/agreement-texts/{v2['id']}")).status_code == 200
+    on_mongo(scenario)
+
+
 def test_text_that_cannot_be_encoded_is_refused_not_a_server_error(on_mongo):
     async def scenario(db, api):
         response = await api.post("/api/document-signatures/templates/t-1/texts",
