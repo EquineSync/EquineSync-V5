@@ -340,6 +340,9 @@ async def release_adult_guardian_links(db, student: Dict[str, Any]) -> int:
     in this codebase): safe to call on every read of a student profile rather
     than needing a scheduled job. Returns the number of links revoked.
     """
+    from core import adulthood  # local: adulthood imports this module
+    if adulthood.enabled():
+        return 0  # FF-04-R013: the adulthood transition case ends or continues links
     if minor_status_for_student(student) != MINOR_STATUS_ADULT:
         return 0
     student_id = student.get("id")
