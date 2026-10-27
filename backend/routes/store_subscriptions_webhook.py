@@ -334,7 +334,7 @@ async def _record_ledger_fact(db, event: StoreEvent, *, account_id: str) -> None
         kind = (ledger.KIND_REFUNDED if event.cancel_reason == ev.CANCEL_REASON_REFUND
                 else ledger.KIND_PAYMENT_FAILED if event.cancel_reason == ev.CANCEL_REASON_BILLING
                 else ledger.KIND_CANCELED)
-    elif event.event_type == ev.EVENT_EXPIRATION:
+    elif event.event_type in (ev.EVENT_EXPIRATION, ev.EVENT_SUBSCRIPTION_PAUSED):
         kind = ledger.KIND_CANCELED
     elif event.event_type == ev.EVENT_BILLING_ISSUE:
         kind = ledger.KIND_PAYMENT_FAILED
@@ -342,7 +342,9 @@ async def _record_ledger_fact(db, event: StoreEvent, *, account_id: str) -> None
         await ledger.record(db, key=f"store:{event.event_id}", account_id=account_id, source=ledger.SOURCE_STORE,
                             kind=kind, at=event.event_at,
                             refs={"store": event.store, "environment": event.environment, "event_type": event.event_type,
-                                  "terminal": event.event_type == ev.EVENT_EXPIRATION})
+                                  # membership ended: expired, paused (no entitlement), or a refund that ends it now
+                                  "terminal": event.event_type in (ev.EVENT_EXPIRATION, ev.EVENT_SUBSCRIPTION_PAUSED)
+                                  or (event.event_type == ev.EVENT_CANCELLATION and event.cancel_reason == ev.CANCEL_REASON_REFUND)})
 
 
 async def _apply_state(db, event: StoreEvent, state, *, account_id: str, owner_user_id: Optional[str]):

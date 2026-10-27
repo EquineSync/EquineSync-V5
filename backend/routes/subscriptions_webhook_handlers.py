@@ -1295,10 +1295,14 @@ async def _record_cancellation(db, barn_id: str, stripe_subscription_id: str, ob
     """A scheduled or immediate cancellation is one ledger fact per
     cancellation date; the same cancellation re-sent records nothing."""
     state = _cancel_state(obj)
-    ended = (obj.get("status") or "").strip().lower() in {"canceled", "cancelled", "incomplete_expired"}
+    # unpaid and paused also break continuous paid membership
+    ended = (obj.get("status") or "").strip().lower() in {"canceled", "cancelled", "incomplete_expired", "unpaid", "paused"}
     if not (state["cancel_at_period_end"] or ended):
         return
+    status = (obj.get("status") or "").strip().lower()
     marker = state["cancel_at"] or state["canceled_at"] or "ended"
+    if ended and status in {"unpaid", "paused"}:
+        marker = f"{status}:{obj.get('current_period_start') or _now_iso()}"  # one fact per lapse
     await ledger.record(db, key=f"stripe:cancel:{stripe_subscription_id}:{marker}", account_id=barn_id,
                         source=ledger.SOURCE_STRIPE, kind=ledger.KIND_CANCELED,
                         at=state["canceled_at"] or _now_iso(),

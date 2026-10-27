@@ -78,7 +78,8 @@ async def retained_payment(db, *, account_id: str, min_days: int = DEFAULT_MIN_D
     """Whether ``account_id`` has paid continuously for ``min_days``.
 
     A membership run starts at its first payment after the subscription last
-    ended (a terminal cancellation: deleted or expired). A refund, dispute or
+    ended (a fact marked terminal: deleted, expired, paused, unpaid, or a
+    store refund that ends access). A refund, dispute or
     cancellation inside the run restarts it from that moment, while the
     membership carries on; a prepaid six-month or annual plan does not wait
     for its next renewal. Eligible needs the run to be at least ``min_days``
@@ -87,7 +88,9 @@ async def retained_payment(db, *, account_id: str, min_days: int = DEFAULT_MIN_D
     now = now or datetime.now(timezone.utc)
     rows = await getattr(db, COLLECTION).find({'account_id': account_id}, {'_id': 0, 'kind': 1, 'at': 1, 'source': 1, 'refs': 1}
                                               ).sort('at', 1).to_list(length=None)
-    ended = max((r['at'] for r in rows if r['kind'] == KIND_CANCELED and (r.get('refs') or {}).get('terminal')), default=None)
+    # Any fact that ended the membership: a deletion, an expiration, a pause,
+    # an unpaid lapse, or a store refund that ends access at once.
+    ended = max((r['at'] for r in rows if (r.get('refs') or {}).get('terminal')), default=None)
     first = next((r for r in rows if r['kind'] == KIND_PAID and (ended is None or r['at'] > ended)), None)
     last_disruption = max((r['at'] for r in rows if r['kind'] in DISRUPTIONS), default=None)
     settled_since = None

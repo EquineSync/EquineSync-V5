@@ -204,6 +204,28 @@ def _store(event_type, *, period="NORMAL", cancel_reason=None, event_id=None):
                       cancel_reason=cancel_reason, expiration_reason=None, transaction_id=None, original_transaction_id=None)
 
 
+def test_a_store_refund_ends_the_run_so_a_resubscription_starts_fresh():
+    async def check(db):
+        await _sub(db, account="acct_r")
+        await ledger.record(db, key="t:p0", account_id="acct_r", source=ledger.SOURCE_STORE, kind=ledger.KIND_PAID, at=_ago(70))
+        refund = _store("CANCELLATION", cancel_reason="CUSTOMER_SUPPORT")
+        refund = refund.__class__(**{**refund.__dict__, "event_at": _ago(60)})
+        await store_hook._record_ledger_fact(db, refund, account_id="acct_r")
+        await ledger.record(db, key="t:p1", account_id="acct_r", source=ledger.SOURCE_STORE, kind=ledger.KIND_PAID, at=_ago(20))
+        result = await ledger.retained_payment(db, account_id="acct_r", now=NOW)
+        assert result["settled_since"] == _ago(20) and not result["eligible"]
+    _scenario(check)
+
+
+def test_unpaid_or_paused_stripe_subscription_is_a_lapse():
+    async def check(db):
+        await H._record_cancellation(db, "barn_a", "sub_barn_a", {"id": "sub_barn_a", "status": "unpaid", "current_period_start": 1})
+        await H._record_cancellation(db, "barn_a", "sub_barn_a", {"id": "sub_barn_a", "status": "unpaid", "current_period_start": 1})
+        rows = await db[ledger.COLLECTION].find({"kind": ledger.KIND_CANCELED}).to_list(None)
+        assert len(rows) == 1 and rows[0]["refs"]["terminal"] is True
+    _scenario(check)
+
+
 def test_store_events_become_payment_facts():
     async def check(db):
         renewal = _store("RENEWAL", event_id="rc_1")
@@ -213,5 +235,8 @@ def test_store_events_become_payment_facts():
             await store_hook._record_ledger_fact(db, event, account_id="acct_t")
         kinds = sorted(r["kind"] for r in await db[ledger.COLLECTION].find({"account_id": "acct_t"}).to_list(None))
         assert kinds == ["canceled", "canceled", "paid", "payment_failed", "refunded"]
+        await store_hook._record_ledger_fact(db, _store("SUBSCRIPTION_PAUSED"), account_id="acct_t")
+        paused = await db[ledger.COLLECTION].find_one({"refs.event_type": "SUBSCRIPTION_PAUSED"})
+        assert paused["kind"] == ledger.KIND_CANCELED and paused["refs"]["terminal"] is True
         assert all(r["source"] == ledger.SOURCE_STORE for r in await db[ledger.COLLECTION].find().to_list(None))
     _scenario(check)
