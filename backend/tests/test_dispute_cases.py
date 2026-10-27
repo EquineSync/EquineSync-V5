@@ -768,6 +768,12 @@ def test_a_rework_visit_is_confirmed_by_the_client_and_used_once(client, isolate
     assert client.post(confirm, headers=h(OWNER), json={"confirmed": True}).status_code == 409
     back = client.post(confirm, headers=h(OWNER), json={"confirmed": False, "reason": "Visit was cancelled"})
     assert back.json()["remedies"][0]["state"] == "accepted"
+    # Said not done: the same remedy may link the same visit again once it happens, and it is claimed once.
+    db.provider_visits.update_one({"id": "pvis_redo"}, {"$set": {"status": "planned"}})
+    again = client.post(f"/api/disputes/{c1}/remedies/{r1}/fulfil", headers=h(VET), json=link)
+    assert again.status_code == 200 and again.json()["remedies"][0]["state"] == "awaiting_confirmation"
+    assert db.dispute_cases.find_one({"id": c1})["claimed_visit_ids"] == ["pvis_redo"]
+    assert client.post(f"/api/disputes/{c2}/remedies/{r2}/fulfil", headers=h(VET), json=link).status_code == 422
 
 
 def test_the_client_can_release_an_owed_remedy_and_withdrawal_marks_the_rest(client, isolated_app_database,
@@ -917,4 +923,6 @@ def test_each_remedy_step_refuses_the_other_party_first(client, isolated_app_dat
     assert client.post(f"/api/disputes/{cid}/remedies/{rid}/fulfil", headers=h(OWNER), json={}).status_code == 403
     db.provider_invoices.update_one({"id": "pinv_dc1"}, {"$set": {"status": "void"}})
     assert decide_r(client, cid, rid, uid=VET).status_code == 403
+    confirm = f"/api/disputes/{cid}/remedies/{rid}/confirm"
+    assert client.post(confirm, headers=h(VET), json={"confirmed": True}).status_code == 403
     assert decide_r(client, cid, rid, uid=OTHER_OWNER).status_code == 404

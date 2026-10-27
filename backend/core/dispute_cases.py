@@ -312,8 +312,10 @@ async def open_case(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
     try:
         await db[COLLECTION].insert_one(dict(row))
     except DuplicateKeyError as exc:
-        if operation_id and "dispute_cases_operation" in str(exc):     # a concurrent retry already wrote it
-            earlier = await db[COLLECTION].find_one({"opened_by": uid, "operation_id": operation_id}, {"_id": 0})
+        # A concurrent retry may have written it first, whichever unique index reported the clash.
+        earlier = await db[COLLECTION].find_one({"opened_by": uid, "operation_id": operation_id},
+                                                {"_id": 0}) if operation_id else None
+        if earlier:
             return _replay(earlier, body)
         if "dispute_cases_one_complaint_per_invoice" in str(exc):
             raise HTTPException(409, "A complaint about this invoice is already on record; add to it there.") \
@@ -914,9 +916,11 @@ async def fulfil_remedy(db, user, case_id: str, remedy_id: str, *, links: Any, n
              "status": {"$ne": "cancelled"}}, {"_id": 0, "id": 1, "created_at": 1}).to_list(len(ids)) if ids else []
         fit = [v for v in visits if accepted_at and _instant(v.get("created_at"))
                and _instant(v.get("created_at")) >= accepted_at]
-        # Only visits a remedy actually claimed count as used (an asserted link does not).
+        # Only visits another case's remedy claimed count as used (an asserted link does not). This
+        # case's own claims are left out so a rework the client said was not done yet can be re-linked
+        # to the same visit; another remedy in this case is refused by ``taken`` inside the fence.
         used = set(await db[COLLECTION].distinct("claimed_visit_ids", {
-            "claimed_visit_ids": {"$in": [v["id"] for v in fit]}})) if fit else set()
+            "id": {"$ne": case_id}, "claimed_visit_ids": {"$in": [v["id"] for v in fit]}})) if fit else set()
         fit = [v for v in fit if v["id"] not in used]
         if not fit:
             raise HTTPException(422, "Link a new visit planned for this horse after the rework was accepted, "
@@ -961,7 +965,8 @@ async def fulfil_remedy(db, user, case_id: str, remedy_id: str, *, links: Any, n
         actions = [v["id"] for v in verified if v["type"] == "billing_action"]
         if actions:   # the unique index on verified_action_ids: an action settles at most one case
             updates["verified_action_ids"] = _list(r, "verified_action_ids") + actions
-        claimed = [v["id"] for v in verified if v["type"] == "provider_visit"]
+        claimed = [v["id"] for v in verified if v["type"] == "provider_visit"
+                   and v["id"] not in _list(r, "claimed_visit_ids")]
         if claimed:   # the unique index on claimed_visit_ids: a visit settles at most one remedy
             updates["claimed_visit_ids"] = _list(r, "claimed_visit_ids") + claimed
         return updates, _event("remedy_fulfilled" if state == "fulfilled" else "remedy_recorded", user["id"],
@@ -986,6 +991,8 @@ async def confirm_remedy(db, user, case_id: str, remedy_id: str, *, confirmed: b
     if not confirmed and not why:
         raise HTTPException(422, "Say what was not done.")
     current = await get(db, user, case_id)
+    if _party(current, user.get("id")) != "opener":
+        raise HTTPException(403, "Only the payer can do that.")
     linked = [x.get("id") for r in _list(current, "remedies") if isinstance(r, dict) and r.get("id") == remedy_id
               for x in r.get("links") or [] if isinstance(x, dict) and x.get("type") == "provider_visit"]
     cancelled = bool(linked) and bool(await db.provider_visits.find_one(
