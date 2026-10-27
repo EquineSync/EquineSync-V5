@@ -38,8 +38,9 @@ def _admitted() -> List[Dict[str, Any]]:
     from core.permissions import CAPABILITIES
     from core import ai_day_plan, ai_lesson_prep
     from core import agreement_explanations as ae
+    from core import ai_equipment_comparison
 
-    draft_types = sorted(AI_SOURCE_TYPES - {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation"})
+    draft_types = sorted(AI_SOURCE_TYPES - {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison"})
     return [
         {"id": "draft_extraction", "label": "Draft extraction",
          "task": "Read one pasted text or uploaded source and propose draft fields with review questions.",
@@ -100,6 +101,12 @@ def _admitted() -> List[Dict[str, Any]]:
          "roles": sorted((ae.MANAGERS | ae.PARTY_ROLES) & policy.AI_DRAFT_ALLOWED_ROLES),
          "effect": "private_review_only", "release_stage": "staging", "activation": "AI_FEATURES=agreement_explanation",
          "manual_path": "/forms-signatures", "entry": "/forms-signatures"},
+        {"id": "equipment_comparison", "label": "Equipment comparison for a tack setup",
+         "task": "Compare equipment the person may use for a stated need while building a horse's setup; every point cites the items, with their location, condition and loan status. A person checks fit.",
+         "source_types": ["equipment_comparison"], "tools": [], "output_schema": "comparison points with item source IDs",
+         "reviewer": "the person building the setup, privately", "roles": sorted(ai_equipment_comparison.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
+         "effect": "private_review_only", "release_stage": "staging", "activation": "FACILITY_FEATURES=equipment_comparison,tack_setups",
+         "manual_path": "/equipment", "entry": "/horses"},
     ]
 
 
@@ -263,6 +270,10 @@ async def availability(db, user, *, provider_configured: bool, model: str | None
             from core import ai_day_plan, ai_features
             if not ai_features.enabled(ai_day_plan.FEATURE):
                 state, reason = "not_activated", "This optional lane is off here. The Today page remains available."
+        if lane["id"] == "equipment_comparison":
+            from core import ai_equipment_comparison
+            if not ai_equipment_comparison.enabled():
+                state, reason = "not_activated", "This optional lane is off here. Setups and the equipment list remain available."
         if lane["id"] == "agreement_explanation":
             from core import agreement_explanations
             if not agreement_explanations.enabled():

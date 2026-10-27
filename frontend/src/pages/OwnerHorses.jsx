@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { TackSetupsCard } from "../components/TackSetupsCard";
+import EquipmentComparisonCard from "../components/EquipmentComparisonCard";
 import TackLoansCard from "../components/TackLoansCard";
 import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
@@ -45,7 +46,7 @@ function OwnerHorseList({ care, purpose }) {
         <p className="text-sm text-equine-inkMuted mt-2">{[horse.breed, horse.color, horse.stall_location].filter(Boolean).join(" · ")}</p>
         <Link className="inline-block mt-4 text-equine-ink underline underline-offset-4 min-h-[44px] py-2" to={target(horse)}>{purpose?.action || "View care"} for {horse.name || "this horse"}</Link>
         {/* FF-25-R001 (tack_setups): an owner keeps their own setups for their horse. */}
-        {!care && !purpose && <div className="mt-4"><TackSetupsCard horseId={horse.id} /></div>}
+        {!care && !purpose && <div className="mt-4"><TackSetupsCard horseId={horse.id} /><EquipmentComparisonCard horseId={horse.id} /></div>}
       </li>)}</ul>}
   </div>;
 }
