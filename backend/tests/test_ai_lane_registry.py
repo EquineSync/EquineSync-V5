@@ -40,7 +40,8 @@ def lanes_for(role, *, extractor=None, env=ON, usage_env=None):
 def test_registry_matches_the_constants_that_enforce_each_lane():
     by_id = {lane["id"]: lane for lane in ai_lanes.registry()["lanes"]}
     assert set(by_id) == {"draft_extraction", "inventory_supply", "work_task_repair", "billing_invoice_preparation", "care_checklist",
-                          "shift_briefing", "day_plan_summary", "lesson_prep_summary", "agreement_explanation"}
+                          "shift_briefing", "day_plan_summary", "lesson_prep_summary", "horse_week_summary", "agreement_explanation"}
+    assert set(by_id["horse_week_summary"]["roles"]) == {"horse_owner"}  # O1: owners, paid owner plans (B26)
     assert set(by_id["lesson_prep_summary"]["roles"]) == {"trainer"}  # T1: the lesson's own trainer only
     # FF-38-R011 B1 (founder B23): barn owners and managers, and grooms for their own tasks.
     assert set(by_id["day_plan_summary"]["roles"]) == {"admin", "barn_owner", "barn_manager", "groom"}
@@ -113,7 +114,7 @@ def test_each_role_sees_only_its_eligible_lanes_with_truthful_states():
     owner = {lane["id"] for lane in lanes_for("horse_owner").json()["lanes"]}
     # The backend refuses official saves for horse owners. An owner may ask for an
     # agreement explanation only of a version a request of theirs carried.
-    assert owner == {"draft_extraction", "agreement_explanation"}
+    assert owner == {"draft_extraction", "agreement_explanation", "horse_week_summary"}
     assert lanes_for("rider").json()["lanes"] == []
     text = manager.text.lower()
     for historical in ("trainer assistant", "horse intelligence", "founder executive", "guardian assistant", "scheduling"):

@@ -98,6 +98,11 @@ export default function CitedSummary({ kind, subject, prepareLabel = "Prepare", 
             <div key={i} className="text-[13px]">
               <div className="text-equine-ink">{p.text}</div>
               <div className="text-[12px] text-equine-inkMuted">From: {p.sources.map((s) => s.label).join("; ")}</div>
+              {p.health_record && (
+                <div className="text-[12px] text-equine-clay" data-testid={`summary-${kind}-health-${i}`}>
+                  From a health record. This only restates it; it is not medical advice. Ask your vet.
+                </div>
+              )}
             </div>
           ))}
           {view.summary.points.length === 0 && <div className="text-[12.5px] text-equine-inkMuted">No point could be tied to a record.</div>}

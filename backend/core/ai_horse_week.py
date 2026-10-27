@@ -18,8 +18,9 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from core.ai_cited_summaries import Spec, fail, text
+from core.ai_cited_summaries import Spec, fail
 from core.ai_features import ASSISTANT_HORSE_WEEK
+from core.ai_minor_names import barn_minor_names, redactor, scrub
 from core.barn_scope import role_of
 
 FEATURE = ASSISTANT_HORSE_WEEK
@@ -73,6 +74,8 @@ async def sources(db, reader, horse_id):
     horse = await db.horses.find_one(_owned(reader, horse_id), {"_id": 0})
     if not horse:
         fail("Horse not found.", 404)
+    # The owner is not barn staff: no young rider's name is sent (package minors rule).
+    clean = redactor(await barn_minor_names(db, reader))
     name = horse.get("barn_name") or horse.get("name") or "Your horse"
     zone = await barn_zone(db, resolve_barn_id(reader))
     today = datetime.now(timezone.utc).astimezone(zone).date()
@@ -89,47 +92,50 @@ async def sources(db, reader, horse_id):
                                                           "date": {"$gte": first}}), {"_id": 0}).sort([("date", -1), ("id", 1)]).to_list(100)
     for row in take([r for r in training if not (r.get("cancelled") or r.get("status") == "cancelled")]):
         shared = owner_training_summary(row, horse)
-        rows.append({"id": "training:" + row["id"], "kind": "shared_training", "label": text(f"Training {str(shared.get('date') or '')[:10]}", 120),
-                     "values": {key: text(shared.get(key), 500) for key in ("date", "discipline", "exercises", "homework", "trainer_name")
+        rows.append({"id": "training:" + row["id"], "kind": "shared_training", "label": clean(f"Training {str(shared.get('date') or '')[:10]}", 120),
+                     "values": {key: clean(shared.get(key), 500) for key in ("date", "discipline", "exercises", "homework", "trainer_name")
                                 if shared.get(key) not in (None, "")}, "as_of": shared.get("shared_at")})
 
     updates = await db.owner_updates.find(barn_filter(reader, {"horse_id": horse["id"], "status": "published", "visibility": "owner_facing",
                                                               "published_at": {"$gte": since}}), {"_id": 0}).sort([("published_at", -1), ("id", 1)]).to_list(100)
     for row in take(updates):
-        rows.append({"id": "update:" + row["id"], "kind": "owner_update", "label": text(f"Update {str(row.get('published_at') or '')[:10]}", 120),
-                     "values": {"kind": text(row.get("kind"), 50), "body": text(row.get("body"), 1500), "published_at": row.get("published_at")},
+        rows.append({"id": "update:" + row["id"], "kind": "owner_update", "label": clean(f"Update {str(row.get('published_at') or '')[:10]}", 120),
+                     "values": {"kind": clean(row.get("kind"), 50), "body": clean(row.get("body"), 1500), "published_at": row.get("published_at")},
                      "as_of": row.get("published_at")})
 
     # The horse ledger owner summary's health sections (owner-safe fields), within the week where dated.
     vets = await db.vet_records.find({"horse_id": horse["id"], "date": {"$gte": first}}, {"_id": 0}).sort([("date", -1), ("id", 1)]).to_list(100)
     for row in take(vets):
-        rows.append({"id": "vet:" + row["id"], "kind": "vet_record", "label": text(f"Vet record {str(row.get('date') or '')[:10]}", 120),
-                     "values": {"title": text(row.get("title"), 200), "date": row.get("date")}, "as_of": row.get("date")})
+        rows.append({"id": "vet:" + row["id"], "kind": "vet_record", "label": clean(f"Vet record {str(row.get('date') or '')[:10]}", 120),
+                     "values": {"title": clean(row.get("title"), 200), "date": row.get("date")}, "as_of": row.get("date")})
     meds = await db.medications.find({"horse_id": horse["id"], "active": {"$ne": False}}, {"_id": 0}).sort([("name", 1), ("id", 1)]).to_list(100)
     for row in take(meds):
-        rows.append({"id": "medication:" + row["id"], "kind": "medication", "label": text(f"Medication: {row.get('name') or 'recorded'}", 120),
-                     "values": {"name": text(row.get("name"), 120), "dosage": text(row.get("dosage"), 120),
-                                "frequency": text(row.get("frequency"), 120)}, "as_of": row.get("updated_at")})
+        rows.append({"id": "medication:" + row["id"], "kind": "medication", "label": clean(f"Medication: {row.get('name') or 'recorded'}", 120),
+                     "values": {"name": clean(row.get("name"), 120), "dosage": clean(row.get("dosage"), 120),
+                                "frequency": clean(row.get("frequency"), 120)}, "as_of": row.get("updated_at")})
     injuries = await db.injuries.find({"horse_id": horse["id"], "status": {"$ne": "resolved"}}, {"_id": 0}).sort([("id", 1)]).to_list(100)
     for row in take(injuries):
-        rows.append({"id": "injury:" + row["id"], "kind": "injury", "label": text(f"Injury: {row.get('title') or 'recorded'}", 120),
-                     "values": {"title": text(row.get("title"), 200), "status": text(row.get("status"), 50)}, "as_of": row.get("updated_at")})
+        rows.append({"id": "injury:" + row["id"], "kind": "injury", "label": clean(f"Injury: {row.get('title') or 'recorded'}", 120),
+                     "values": {"title": clean(row.get("title"), 200), "status": clean(row.get("status"), 50)}, "as_of": row.get("updated_at")})
     wellness = await db.wellness.find({"horse_id": horse["id"], "created_at": {"$gte": since}}, {"_id": 0}).sort([("created_at", -1), ("id", 1)]).to_list(100)
     for row in take(wellness):
         # No score: a number that reads like a health score never reaches the AI.
-        rows.append({"id": "wellness:" + row["id"], "kind": "wellness", "label": text(f"Wellness check {str(row.get('created_at') or '')[:10]}", 120),
-                     "values": {"status": text(row.get("status"), 50), "summary": text(row.get("summary"), 500)}, "as_of": row.get("created_at")})
+        rows.append({"id": "wellness:" + row["id"], "kind": "wellness", "label": clean(f"Wellness check {str(row.get('created_at') or '')[:10]}", 120),
+                     "values": {"status": clean(row.get("status"), 50), "summary": clean(row.get("summary"), 500)}, "as_of": row.get("created_at")})
 
-    documents = await db.horse_documents.find({"horse_id": horse["id"], "status": "active", "created_at": {"$gte": since}},
-                                              {"_id": 0}).sort([("created_at", -1), ("id", 1)]).to_list(100)
+    from core import horse_documents as hdocs
+    # The documents the owner's list shows (core/horse_documents.list_for_horse), added this week.
+    documents = await hdocs._coll(db).find({"horse_id": horse["id"], "archived_at": {"$exists": False},
+                                            "status": {"$in": list(hdocs.LISTED_STATUSES)}, "created_at": {"$gte": since}},
+                                           {"_id": 0}).sort([("created_at", -1), ("id", 1)]).to_list(100)
     for row in take(documents):
         # The document's description only; the file itself is not read.
-        rows.append({"id": "document:" + row["id"], "kind": "horse_document", "label": text(f"Document: {row.get('title') or row.get('kind') or 'added'}", 120),
-                     "values": {"title": text(row.get("title"), 200), "kind": text(row.get("kind"), 60), "issuer": text(row.get("issuer"), 120),
+        rows.append({"id": "document:" + row["id"], "kind": "horse_document", "label": clean(f"Document: {row.get('title') or row.get('kind') or 'added'}", 120),
+                     "values": {"title": clean(row.get("title"), 200), "kind": clean(row.get("kind"), 60), "issuer": clean(row.get("issuer"), 120),
                                 "issued_at": row.get("issued_at"), "expires_at": row.get("expires_at")}, "as_of": row.get("created_at")})
 
     scope = {"horse_id": horse["id"], "horse": name, "from": first, "to": today.isoformat(), "days": DAYS}
-    return {"scope": scope, "sources": rows, "omitted": omitted}
+    return {"scope": scrub(scope, clean), "sources": [scrub(row, clean) for row in rows], "omitted": omitted}
 
 
 SPEC = Spec(

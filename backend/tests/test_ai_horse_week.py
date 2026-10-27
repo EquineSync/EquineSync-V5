@@ -1,0 +1,128 @@
+"""FF-38-R011, Owner O1: "How was my horse's week?" (AI_FEATURES=assistant_horse_week).
+
+Actual routes and parser with an in-memory DB; no provider, network or Mongo.
+"""
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from services.ai_draft_extractor import normalize_draft_payload
+from test_ai_care_checklists import environment  # noqa: F401  (autouse key setup)
+from test_ai_draft_pipeline import app_for
+from test_ai_lesson_prep import DB
+
+ROOT = "/api/ai/summaries/horse-week"
+NOW = datetime.now(timezone.utc)
+TODAY = NOW.date().isoformat()
+OLD = (NOW - timedelta(days=20)).date().isoformat()
+RECENT = (NOW - timedelta(days=1)).isoformat()
+
+
+class Extractor:
+    def __init__(self):
+        self.calls = []
+
+    async def extract(self, **kwargs):
+        self.calls.append(deepcopy(kwargs))
+        points = [{"source_ids": ["training:t1"], "text": "June did flatwork this week."},
+                  {"source_ids": ["vet:v1"], "text": "The vet's record is titled Lameness check."},
+                  {"source_ids": ["training:hidden"], "text": "Invented."}]
+        return normalize_draft_payload({"cited_summary": {"points": points}}, source_type="cited_summary")
+
+
+def setup(*, role="horse_owner", plan="individual_owner", status="active", owner="owner-a"):
+    db = DB()
+    actor = {"id": "owner-a", "barn_id": "barn", "role": role, "email_verified": True,
+             "subscription_plan_code": plan, "subscription_status": status}
+    db.users.rows = [deepcopy(actor)]
+    db.barns.rows = [{"id": "barn", "status": "active", "timezone": "UTC"}]
+    db.horses.rows = [{"id": "h1", "barn_id": "barn", "name": "Juniper", "barn_name": "June", "owner_id": owner},
+                      {"id": "h2", "barn_id": "barn", "name": "Not mine", "owner_id": "someone-else"}]
+    db.riders.rows = [{"id": "r-mia", "barn_id": "barn", "full_name": "Mia Lowe", "age": 11}]
+    db.training.rows = [
+        {"id": "t1", "barn_id": "barn", "horse_id": "h1", "owner_visible": True, "date": TODAY, "discipline": "flatwork",
+         "exercises": "Mia rode the serpentines", "notes": "internal staff note", "trainer_name": "Pat"},
+        {"id": "hidden", "barn_id": "barn", "horse_id": "h1", "owner_visible": False, "date": TODAY, "exercises": "not shared"},
+        {"id": "t-old", "barn_id": "barn", "horse_id": "h1", "owner_visible": True, "date": OLD, "exercises": "last month"},
+    ]
+    db.owner_updates.rows = [
+        {"id": "u1", "barn_id": "barn", "horse_id": "h1", "status": "published", "visibility": "owner_facing",
+         "published_at": RECENT, "kind": "routine", "body": "June was a star."},
+        {"id": "u-draft", "barn_id": "barn", "horse_id": "h1", "status": "draft", "visibility": "owner_facing",
+         "published_at": RECENT, "body": "draft text"},
+    ]
+    db.vet_records.rows = [{"id": "v1", "horse_id": "h1", "date": TODAY, "title": "Lameness check", "notes": "private clinical note"}]
+    db.medications.rows = [{"id": "m1", "horse_id": "h1", "name": "Bute", "dosage": "1 g", "frequency": "daily"}]
+    db.injuries.rows = [{"id": "i1", "horse_id": "h1", "title": "Heel bruise", "status": "open"},
+                        {"id": "i-old", "horse_id": "h1", "title": "Healed cut", "status": "resolved"}]
+    db.wellness.rows = [{"id": "w1", "horse_id": "h1", "created_at": RECENT, "status": "ok", "score": 3, "summary": "Bright and eating"}]
+    db.horse_documents.rows = [{"id": "d1", "horse_id": "h1", "status": "uploaded", "created_at": RECENT, "title": "Coggins 2026",
+                                "kind": "coggins", "storage_key": "secret/key"}]
+    extractor = Extractor()
+    return db, extractor, TestClient(app_for(db, actor, extractor=extractor))
+
+
+@pytest.fixture
+def on(monkeypatch):
+    monkeypatch.setenv("AI_FEATURES", "assistant_horse_week")
+
+
+def test_switch_off_refuses_every_route():
+    _, _, client = setup()
+    for path in ("/offered", "/context?subject=h1", "/jobs"):
+        assert client.get(ROOT + path).status_code == 404
+
+
+@pytest.mark.parametrize("role", ["barn_manager", "trainer", "groom", "rider"])
+def test_only_horse_owners_may_ask(on, role):
+    _, _, client = setup(role=role)
+    assert client.get(ROOT + "/offered").status_code == 403
+
+
+@pytest.mark.parametrize("plan,status", [("free", "active"), ("individual_owner", "canceled"), (None, None)])
+def test_only_paid_owner_plans_may_ask(on, plan, status):
+    _, _, client = setup(plan=plan, status=status)
+    assert client.get(ROOT + "/offered").status_code == 403
+
+
+def test_an_active_owner_subscription_row_also_counts(on):
+    db, _, client = setup(plan=None, status=None)
+    db.subscriptions.rows = [{"owner_user_id": "owner-a", "plan_tier_code": "private_owner_plus", "status": "active",
+                              "updated_at": RECENT}]
+    assert client.get(ROOT + "/offered").json()["offered"] is True
+
+
+def test_only_the_owners_own_horse(on):
+    _, _, client = setup()
+    assert client.get(ROOT + "/context?subject=h2").status_code == 404
+
+
+def test_the_week_reads_only_what_the_owner_sees_and_no_young_riders_name(on):
+    _, _, client = setup()
+    ctx = client.get(ROOT + "/context?subject=h1").json()
+    ids = [s["id"] for s in ctx["sources"]]
+    assert ids == ["training:t1", "update:u1", "vet:v1", "medication:m1", "injury:i1", "wellness:w1", "document:d1"]
+    text = json.dumps(ctx)
+    for hidden in ("Mia", "internal staff note", "not shared", "last month", "draft text", "private clinical note",
+                   "Healed cut", '"score"', "secret/key"):
+        assert hidden not in text, hidden
+    assert ctx["notice"].startswith("This summary only restates") and "not medical advice" in ctx["notice"]
+    assert ctx["scope"]["horse"] == "June" and ctx["scope"]["days"] == 7
+
+
+def test_points_from_health_records_are_marked_and_nothing_changes(on):
+    db, extractor, client = setup()
+    before = deepcopy([db.training.rows, db.vet_records.rows, db.owner_updates.rows])
+    ctx = client.get(ROOT + "/context?subject=h1").json()
+    made = client.post(ROOT + "/prepare", json={"request_id": "week-request-1", "source_version": ctx["source_version"], "subject": "h1"})
+    assert made.status_code == 201, made.text
+    view = client.get(ROOT + "/create-receipts/week-request-1").json()
+    points = view["summary"]["points"]
+    assert [(p["text"], p["health_record"]) for p in points] == [
+        ("June did flatwork this week.", False), ("The vet's record is titled Lameness check.", True)]
+    assert view["summary"]["dropped_uncited_points"] == 1 and "Not medical advice" not in view["notice"]
+    assert "Mia" not in extractor.calls[0]["text"]
+    assert [db.training.rows, db.vet_records.rows, db.owner_updates.rows] == before
