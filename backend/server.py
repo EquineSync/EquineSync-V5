@@ -146,6 +146,7 @@ from routes.provider_visit_prep import build_router as build_provider_visit_prep
 from routes.temporary_requests import build_router as build_temporary_requests_router
 from routes.provider_credentials import build_router as build_provider_credentials_router
 from routes.identity_duplicates import build_router as build_identity_duplicates_router
+from routes.break_glass import build_router as build_break_glass_router
 from routes.provider_visits import build_router as build_provider_visits_router
 from routes.trainer_billing_packages import build_router as build_trainer_billing_packages_router
 from routes.barn_invoice_payments import build_router as build_barn_invoice_payments_router
@@ -822,6 +823,13 @@ api_router.include_router(build_provider_credentials_router(
 # Platform reviewers record decisions; nothing merges or rewrites an account.
 # Platform-only routes: no facility subscription gate (PRODUCT_FACILITY_DEPS) applies.
 api_router.include_router(build_identity_duplicates_router(
+    db=db,
+    get_current_user=get_current_user,
+))
+
+# FF-42-R006 — emergency (break-glass) access grants (core/break_glass.py),
+# behind IDENTITY_FEATURES=break_glass (every route is 404 while it is off).
+api_router.include_router(build_break_glass_router(
     db=db,
     get_current_user=get_current_user,
 ))

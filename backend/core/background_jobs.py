@@ -94,6 +94,10 @@ JOBS: Tuple[JobSpec, ...] = (
             "Adulthood transition cases: notices at 30/15/3 days and completion at the age of majority; "
             "no-op unless IDENTITY_FEATURES names adulthood_transition.",
             "Identity owner", (DATA_WRITE,), "hourly after a 5 min warm-up"),
+    JobSpec("break_glass", "_break_glass_loop", "DISABLE_BREAK_GLASS", True,
+            "Closes emergency access grants at 60 minutes, tells the barn, flags overdue reviews; "
+            "no-op unless IDENTITY_FEATURES names break_glass.",
+            "Identity owner", (DATA_WRITE,), "every 5 minutes after a 2 min warm-up"),
     JobSpec("retention_job", "_retention_loop", "DISABLE_RETENTION_JOB", True,
             "Data retention pass; removes records only when RETENTION_JOB_APPLY is true.",
             "Operational backup/restore custodian", (DATA_WRITE,), "every RETENTION_JOB_INTERVAL_SECONDS (default 86400)"),

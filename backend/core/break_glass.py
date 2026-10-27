@@ -1,0 +1,238 @@
+"""Emergency (break-glass) access to one barn's records (FF-42-R006).
+
+Founder decisions, 27 Oct 2026 ("minimal policy now", canon Identity model
+V2.0 L507):
+- Only the super_admin, after step-up MFA.
+- A written reason, one barn, read-only.
+- Auto-expiry after 60 minutes.
+- The barn owner is notified afterwards, and the use is reviewed and logged
+  within 7 days.
+Design answers the same day:
+- Platform assist's deep reads (a horse's record and ledger, a barn's view)
+  need an open grant for that barn; account search and lookups stay for
+  support as they are.
+- The founder may review their own use; overdue reviews are flagged.
+- The barn's owner and managers get an in-app notice with the date, the
+  hour and the written reason; it does not name the staff member.
+
+Read-only holds by construction: a grant unlocks only platform assist's GET
+views for its barn, and no route writes through a grant. A grant is bound to
+the operator and to the privileged session that opened it, so signing out or
+a revoked session ends it.
+
+Behind ``IDENTITY_FEATURES=break_glass``. While it is off, the grant routes
+are 404 and platform assist works exactly as before.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Mapping, Optional
+
+from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError
+
+ENV_VAR = "IDENTITY_FEATURES"
+FEATURE = "break_glass"
+COLLECTION = "break_glass_grants"
+OPERATOR_ROLE = "super_admin"
+GRANT_MINUTES = 60
+REVIEW_DAYS = 7
+MANAGEMENT_ROLES = ("admin", "barn_owner", "barn_manager")
+
+OPEN = "open"
+CLOSED = "closed"
+REVIEW_PENDING = "pending"
+REVIEW_DONE = "reviewed"
+logger = logging.getLogger(__name__)
+_indexed = False
+
+
+def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = (env if env is not None else os.environ).get(ENV_VAR) or ""
+    return FEATURE in {part.strip().lower() for part in raw.split(",") if part.strip()}
+
+
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def iso(value: datetime) -> str:
+    return value.isoformat()
+
+
+def _session_id(user: Dict[str, Any]) -> Optional[str]:
+    return ((user or {}).get("_privileged_session") or {}).get("sid")
+
+
+def view(row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    return None if row is None else {k: v for k, v in row.items() if k not in ("_id", "sid", "open_key")}
+
+
+async def ensure_indexes(db) -> None:
+    global _indexed
+    if _indexed:
+        return
+    await db[COLLECTION].create_index("id", unique=True, name="bg_id_unique")
+    await db[COLLECTION].create_index("open_key", unique=True, sparse=True, name="bg_one_open_per_operator")
+    await db[COLLECTION].create_index([("status", 1), ("expires_at", 1)], name="bg_status_expiry")
+    await db[COLLECTION].create_index([("review_status", 1), ("review_due_at", 1)], name="bg_review_due")
+    _indexed = True
+
+
+async def open_grant(db, user: Dict[str, Any], *, barn_id: str, reason: str) -> Dict[str, Any]:
+    """Open one grant for one barn. One open grant per operator at a time."""
+    await ensure_indexes(db)
+    await close_expired(db)
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "id": 1, "name": 1})
+    if not barn:
+        raise HTTPException(404, "Barn not found")
+    now = now_utc()
+    row = {
+        "id": f"bgg_{uuid.uuid4().hex[:16]}", "operator_user_id": user["id"], "sid": _session_id(user),
+        "open_key": user["id"], "barn_id": barn_id, "barn_name": barn.get("name"), "reason": reason,
+        "status": OPEN, "opened_at": iso(now), "expires_at": iso(now + timedelta(minutes=GRANT_MINUTES)),
+        "closed_at": None, "closed_reason": None, "owner_notified_at": None, "notice_recipient_count": 0,
+        "review_status": REVIEW_PENDING, "review_due_at": iso(now + timedelta(days=REVIEW_DAYS)),
+        "reviewed_by": None, "reviewed_at": None, "review_summary": None, "reads": 0,
+    }
+    try:
+        await db[COLLECTION].insert_one(dict(row))
+    except DuplicateKeyError:
+        raise HTTPException(409, "You already have an open emergency access grant. Close it first.") from None
+    return view(row)
+
+
+async def active_grant_for(db, user: Dict[str, Any], barn_id: Optional[str]) -> Optional[Dict[str, Any]]:
+    """The caller's open, unexpired grant for this barn on this session, or None."""
+    if not barn_id or (user or {}).get("platform_role") != OPERATOR_ROLE:
+        return None
+    row = await db[COLLECTION].find_one(
+        {"operator_user_id": user.get("id"), "barn_id": barn_id, "status": OPEN,
+         "expires_at": {"$gt": iso(now_utc())}}, {"_id": 0})
+    if not row or not row.get("sid") or row.get("sid") != _session_id(user):
+        return None
+    return row
+
+
+async def require_grant(db, user: Dict[str, Any], barn_id: Optional[str]) -> Dict[str, Any]:
+    row = await active_grant_for(db, user, barn_id)
+    if row is None:
+        raise HTTPException(403, {"code": "break_glass_required",
+                                  "message": "This barn's records need an open emergency access grant for this barn."})
+    await db[COLLECTION].update_one({"id": row["id"]}, {"$inc": {"reads": 1}})
+    return row
+
+
+async def _barn_management_ids(db, barn_id: str) -> List[str]:
+    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
+    ids = set()
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "owner_user_id": 1})
+    if (barn or {}).get("owner_user_id"):
+        ids.add(barn["owner_user_id"])
+    for row in await db.users.find({"barn_id": barn_id, "role": {"$in": list(MANAGEMENT_ROLES)}},
+                                   {"_id": 0, "id": 1}).to_list(50):
+        ids.add(row["id"])
+    for row in await db.account_memberships.find(
+            {"barn_id": barn_id, "membership_status": "active", "role": {"$in": list(MANAGEMENT_ROLES)}},
+            {"_id": 0, "user_id": 1}).to_list(50):
+        if row.get("user_id"):
+            ids.add(row["user_id"])
+    people = await db.users.find({"id": {"$in": sorted(ids)}}, PRINCIPAL_STATUS_PROJECTION).to_list(len(ids) or 1)
+    return sorted(p["id"] for p in people if principal_is_current(p))
+
+
+async def _notify_barn(db, row: Dict[str, Any]) -> int:
+    """Tell the barn's owner and managers, once, after the grant closes."""
+    claimed = await db[COLLECTION].update_one({"id": row["id"], "owner_notified_at": None},
+                                              {"$set": {"owner_notified_at": iso(now_utc())}})
+    if claimed.modified_count != 1:
+        return 0
+    recipients = await _barn_management_ids(db, row["barn_id"])
+    opened = (row.get("opened_at") or "")[:16].replace("T", " ")
+    summary = (f"EquineSync support opened emergency access to {row.get('barn_name') or 'your barn'}'s records on "
+               f"{opened} UTC for up to one hour, read-only. Reason given: {row.get('reason')}")
+    now = iso(now_utc())
+    for uid in recipients:
+        await db.notifications.insert_one({
+            "id": str(uuid.uuid4()), "user_id": uid, "event_id": row["id"], "event_type": "break_glass_used",
+            "category": "break_glass", "title": "Emergency access to your barn's records", "summary": summary,
+            "task_id": None, "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now,
+        })
+    await db[COLLECTION].update_one({"id": row["id"]}, {"$set": {"notice_recipient_count": len(recipients)}})
+    return len(recipients)
+
+
+async def close_grant(db, row: Dict[str, Any], *, reason: str) -> Optional[Dict[str, Any]]:
+    result = await db[COLLECTION].update_one(
+        {"id": row["id"], "status": OPEN},
+        {"$set": {"status": CLOSED, "closed_at": iso(now_utc()), "closed_reason": reason}, "$unset": {"open_key": ""}})
+    if result.modified_count != 1:
+        return None
+    fresh = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
+    await _notify_barn(db, fresh)
+    return view(await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0}))
+
+
+async def close_expired(db) -> int:
+    closed = 0
+    for row in await db[COLLECTION].find({"status": OPEN, "expires_at": {"$lte": iso(now_utc())}},
+                                         {"_id": 0}).to_list(200):
+        if await close_grant(db, row, reason="expired"):
+            closed += 1
+    # A notice that failed after its grant closed is sent on the next pass.
+    for row in await db[COLLECTION].find({"status": CLOSED, "owner_notified_at": None}, {"_id": 0}).to_list(200):
+        await _notify_barn(db, row)
+    return closed
+
+
+async def record_review(db, row: Dict[str, Any], user: Dict[str, Any], *, summary: str) -> Dict[str, Any]:
+    if row.get("status") != CLOSED:
+        raise HTTPException(409, "Close the grant before reviewing it.")
+    result = await db[COLLECTION].update_one(
+        {"id": row["id"], "review_status": REVIEW_PENDING},
+        {"$set": {"review_status": REVIEW_DONE, "reviewed_by": user["id"], "reviewed_at": iso(now_utc()),
+                  "review_summary": summary}})
+    if result.modified_count != 1:
+        raise HTTPException(409, "This grant has already been reviewed.")
+    return view(await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0}))
+
+
+async def flag_overdue_reviews(db) -> int:
+    """Remind super_admins once about each review that is past its 7 days."""
+    flagged = 0
+    for row in await db[COLLECTION].find(
+            {"review_status": REVIEW_PENDING, "review_due_at": {"$lte": iso(now_utc())}, "overdue_flagged_at": None},
+            {"_id": 0}).to_list(200):
+        claimed = await db[COLLECTION].update_one({"id": row["id"], "overdue_flagged_at": None},
+                                                  {"$set": {"overdue_flagged_at": iso(now_utc())}})
+        if claimed.modified_count != 1:
+            continue
+        now = iso(now_utc())
+        for admin in await db.users.find({"platform_role": OPERATOR_ROLE}, {"_id": 0, "id": 1}).to_list(10):
+            await db.notifications.insert_one({
+                "id": str(uuid.uuid4()), "user_id": admin["id"], "event_id": row["id"],
+                "event_type": "break_glass_review_overdue", "category": "break_glass",
+                "title": "An emergency access review is overdue",
+                "summary": f"Review the emergency access to {row.get('barn_name') or row['barn_id']} opened on "
+                           f"{(row.get('opened_at') or '')[:10]}.",
+                "task_id": None, "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now,
+            })
+        flagged += 1
+    return flagged
+
+
+async def sweep(db) -> Dict[str, int]:
+    counts = {"closed": 0, "overdue": 0}
+    if not enabled():
+        return counts
+    await ensure_indexes(db)
+    try:
+        counts["closed"] = await close_expired(db)
+    except Exception:
+        logger.exception("Break-glass expiry pass failed")
+        raise
+    counts["overdue"] = await flag_overdue_reviews(db)
+    return counts
