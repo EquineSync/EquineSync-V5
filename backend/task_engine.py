@@ -727,12 +727,18 @@ class TaskEngine:
                 require_replay_author(existing, "completed_by_user_id", user)
             return {"task": task, "completion": existing, "deduped": True}
 
+        # FF-21-R004 (CARE_TASK_OUTCOMES_ENABLED): partial is not done.
+        from core import care_task_outcomes
+        honest = care_task_outcomes.enabled()
+        if honest:
+            care_task_outcomes.require_reason(body.outcome, body.payload_actual, body.notes)
+
         from core.recovery_attachments import validate_task_references
         await validate_task_references(self.db, user, task_id, body.evidence_attachments)
 
         canonical = await self.db.task_completions.find_one(
             {"task_id": task_id, "tenant_id": tenant_id, "barn_id": barn_id,
-             "voided": {"$ne": True}}, {"_id": 0},
+             "voided": {"$ne": True}, **(care_task_outcomes.canonical_filter() if honest else {})}, {"_id": 0},
         )
         completion = self._build_completion_doc(task_id, body, user, tenant_id, barn_id)
 
@@ -750,22 +756,26 @@ class TaskEngine:
         completion.pop("_id", None)
         await self._record_task_evidence(task, completion, body, user, tenant_id, barn_id)
 
-        new_status = self._outcome_to_status(body.outcome)
+        stays_open = honest and care_task_outcomes.leaves_open(body.outcome)
+        new_status = care_task_outcomes.OPEN_STATUS if stays_open else self._outcome_to_status(body.outcome)
+        task_set = {"status": new_status, "updated_at": iso(now_utc())}
+        if not stays_open:
+            task_set["client_completion_id"] = body.client_completion_id
         await self.db.tasks.update_one(
             {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id},
-            {"$set": {
-                "status": new_status,
-                "updated_at": iso(now_utc()),
-                "client_completion_id": body.client_completion_id,
-            }},
+            {"$set": task_set},
         )
         task["status"] = new_status
 
         # Phase-B post-completion hooks (vet → vet_record; farrier → farrier_history;
         # follow-up auto-scheduling). Side-effect outputs ride along on the event.
-        side_effects = await self._post_complete_hooks(task, body, completion, user, tenant_id)
+        # A partial progress record runs none: they run once, when the task closes.
+        side_effects = {} if stays_open else await self._post_complete_hooks(task, body, completion, user, tenant_id)
 
-        event_type = "task.skipped" if new_status == "skipped" else "task.completed"
+        if stays_open:
+            event_type = care_task_outcomes.PARTIAL_EVENT
+        else:
+            event_type = "task.skipped" if new_status == "skipped" else "task.completed"
         await self.emit_event(
             tenant_id=tenant_id,
             event_type=event_type,
