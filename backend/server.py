@@ -138,6 +138,7 @@ from routes.training_event_duties import build_router as build_training_event_du
 from routes.facility_maintenance import build_router as build_facility_maintenance_router
 from routes.turnout_plans import build_router as build_turnout_plans_router
 from routes.tack_setups import build_router as build_tack_setups_router
+from routes.payroll_rules import build_router as build_payroll_rules_router
 from routes.inventory_operations import build_router as build_inventory_operations_router
 from routes.restock_requests import build_router as build_restock_requests_router
 from routes.arena_resources import build_router as build_arena_resources_router
@@ -415,6 +416,11 @@ api_router.include_router(build_turnout_plans_router(
 ), dependencies=PRODUCT_FACILITY_DEPS)
 # FF-25-R001/R003: horse tack setups and sharing with riders, behind FACILITY_FEATURES=tack_setups.
 api_router.include_router(build_tack_setups_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# FF-22-R003: per-barn pay rules and regular/overtime hours, behind FACILITY_FEATURES=payroll_rules.
+api_router.include_router(build_payroll_rules_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
