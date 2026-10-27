@@ -318,6 +318,13 @@ async def resolve_member_scope(db, barn_id: str, user: Dict[str, Any]) -> Dict[s
     return scope
 
 
+async def resolve_alert_scope(db, barn_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
+    """Scope for raising an alert: B31 (founder, 27 Oct) needs only opting in, so
+    admission (help_programs) does not narrow it. Tasks and reports keep
+    ``resolve_member_scope``. The board, the alert route and the care editor all use this."""
+    return await _program_scope(db, barn_id, user)
+
+
 async def _program_scope(db, barn_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
     """What a member may see.
 
