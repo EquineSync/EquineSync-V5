@@ -391,8 +391,37 @@ async def _get_user_prefs(db, user_id: str) -> dict:
 
 # ---------- channel handlers ----------
 
-async def _deliver_inbox(db, recipient_user_id: str, event: dict):
-    """Append to per-user inbox."""
+# FF-29-R004 / FF-29-R011, dormant behind COMMS_FEATURES=dispatch_ledger:
+# each delivery has a stable identity (event, recipient, channel), so a
+# retried event cannot repeat a recipient, and each channel's outcome is kept
+# on its own. The per-event claim above stops two drains working one event at
+# once; this stops a drain that sent and then lost its lease (or failed part
+# way) from sending again.
+DISPATCH_LEDGER = "dispatch_ledger"
+DELIVERY_COLLECTION = "notification_deliveries"
+EMAIL_ACCEPTED = "accepted"
+EMAIL_SENDING = "sending"
+EMAIL_FAILED = "failed"
+EMAIL_UNKNOWN = "outcome_unknown"
+EMAIL_HELD = "held"
+EMAIL_NOT_CONFIGURED = "not_configured"
+EMAIL_OUTCOMES = (EMAIL_ACCEPTED, EMAIL_FAILED, EMAIL_NOT_CONFIGURED)
+
+
+def _ledger_on() -> bool:
+    from core import comms_features
+    return comms_features.enabled(DISPATCH_LEDGER)
+
+
+def _delivery_key(event_id: str, user_id: str, channel: str) -> str:
+    raw = f"{event_id}\x1f{user_id}\x1f{channel}"
+    return "ntf_" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
+
+async def _deliver_inbox(db, recipient_user_id: str, event: dict) -> bool:
+    """Append to per-user inbox. With the ledger on, the row's id is stable
+    per event and recipient and the write is an upsert: a retry finds the row
+    it made and adds nothing. Returns whether a row was created."""
     doc = {
         "id": _new_id(),
         "user_id": recipient_user_id,
@@ -407,7 +436,15 @@ async def _deliver_inbox(db, recipient_user_id: str, event: dict):
         "read_at": None,
         "created_at": _iso(_now()),
     }
+    if _ledger_on():
+        # Keyed by _id (unique by definition), so concurrent upserts cannot
+        # both insert; readers project _id away and use the same value as id.
+        key = _delivery_key(event["id"], recipient_user_id, "inbox")
+        doc["id"] = key
+        result = await db.notifications.update_one({"_id": key}, {"$setOnInsert": doc}, upsert=True)
+        return getattr(result, "upserted_id", None) is not None
     await db.notifications.insert_one(doc)
+    return True
 
 
 def _summarize(event: dict) -> str:
@@ -430,16 +467,18 @@ def _summarize(event: dict) -> str:
     return title
 
 
-async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_email: Optional[str] = None):
+async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_email: Optional[str] = None) -> str:
     """Send an email digest entry (very lightweight in P1). ``to_email`` is
     the address the delivery-resolution chokepoint returned
     (FD-2026-09-20-03); the account address is used only when no chokepoint
-    ran, which the source-scan test forbids for user-addressed sends."""
+    ran, which the source-scan test forbids for user-addressed sends.
+    Returns ``accepted`` (the mailer took it), ``failed``, or
+    ``not_configured``; it never raises."""
     if mailer is None:
-        return
+        return EMAIL_NOT_CONFIGURED
     user = await db.users.find_one({"id": recipient_user_id}, {"_id": 0, "email": 1, "full_name": 1})
     if not user:
-        return
+        return EMAIL_FAILED
     try:
         subject = f"EquineSync · {_summarize(event)}"
         body_text = f"Hi {user.get('full_name','there')},\n\n{_summarize(event)}\n\n— EquineSync"
@@ -463,6 +502,66 @@ async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_ema
             await result
     except Exception:
         logger.exception("notification email failed for user=%s", recipient_user_id)
+        return EMAIL_FAILED
+    return EMAIL_ACCEPTED
+
+
+async def _ledgered_email(db, event: dict, delivery: dict, mailer) -> str:
+    """One email under the delivery ledger. An email already accepted is not
+    sent again; one whose earlier attempt never recorded an outcome (a crash
+    or lost lease after handing it to the mailer) is marked outcome_unknown
+    and not sent again either, so a retry never repeats a recipient. That is
+    at-most-once: a crash after taking "sending" and before the mailer call
+    loses that email, and the record says outcome_unknown.
+
+    Each attempt carries its own token and records its outcome against that
+    token, so an attempt that outlived its lease still records what really
+    happened even if another drain marked the record unknown meanwhile."""
+    from pymongo.errors import DuplicateKeyError
+    key = _delivery_key(event["id"], delivery["user_id"], "email")
+    now = _iso(_now())
+    # Read the recipient before taking the delivery: a lookup error here
+    # leaves nothing marked "sending", so the event's retry can send it.
+    if not await db.users.find_one({"id": delivery["user_id"]}, {"_id": 0, "id": 1}):
+        return EMAIL_FAILED
+    existing = await db[DELIVERY_COLLECTION].find_one({"_id": key}, {"_id": 0, "state": 1})
+    state = (existing or {}).get("state")
+    if state in (EMAIL_ACCEPTED, EMAIL_UNKNOWN):
+        return state
+    if state == EMAIL_SENDING:
+        await db[DELIVERY_COLLECTION].update_one(
+            {"_id": key, "state": EMAIL_SENDING}, {"$set": {"state": EMAIL_UNKNOWN, "updated_at": now}})
+        return EMAIL_UNKNOWN
+    token = _new_id()
+    try:
+        taken = await db[DELIVERY_COLLECTION].update_one(
+            {"_id": key, "state": {"$nin": [EMAIL_ACCEPTED, EMAIL_SENDING, EMAIL_UNKNOWN]}},
+            {"$set": {"state": EMAIL_SENDING, "attempt_token": token, "updated_at": now},
+             "$setOnInsert": {"event_id": event["id"], "user_id": delivery["user_id"], "channel": "email",
+                              "delivery_kind": delivery.get("kind"), "created_at": now},
+             "$inc": {"attempts": 1}},
+            upsert=True)
+    except DuplicateKeyError:
+        return EMAIL_UNKNOWN  # another writer holds this delivery
+    if getattr(taken, "matched_count", 0) == 0 and getattr(taken, "upserted_id", None) is None:
+        return EMAIL_UNKNOWN
+    try:
+        outcome = await _deliver_email(db, delivery["user_id"], event, mailer, to_email=delivery["address"])
+    except Exception:
+        # _deliver_email catches the mailer's own errors, so whatever escapes
+        # came before anything was handed over: record a failure, which the
+        # event's retry may send again.
+        try:
+            await db[DELIVERY_COLLECTION].update_one(
+                {"_id": key, "attempt_token": token}, {"$set": {"state": EMAIL_FAILED, "updated_at": _iso(_now())}})
+        except Exception:
+            logger.exception("could not record a failed delivery for event=%s", event.get("id"))
+        raise
+    if outcome not in EMAIL_OUTCOMES:
+        outcome = EMAIL_FAILED
+    await db[DELIVERY_COLLECTION].update_one(
+        {"_id": key, "attempt_token": token}, {"$set": {"state": outcome, "updated_at": _iso(_now())}})
+    return outcome
 
 
 # ---------- core dispatch ----------
@@ -562,6 +661,7 @@ async def _dispatch_event(db, event: dict, mailer):
                 "$unset": {"dispatch_claim": ""}})
             return
     delivery_policy = None
+    channel_outcomes = None
     if email_wanted:
         # FD-2026-09-20-03: every email with a user-addressed recipient goes
         # through the delivery-resolution chokepoint. The event summary is a
@@ -578,9 +678,26 @@ async def _dispatch_event(db, event: dict, mailer):
             db, channel="email", recipient_user_ids=email_wanted,
             source={"kind": "task_event", "id": event.get("id")}, template="task_event_notice", actor_user=actor,
         )
-        for delivery in resolution["deliveries"]:
-            await _deliver_email(db, delivery["user_id"], event, mailer, to_email=delivery["address"])
-            channels_used.append("email")
+        if _ledger_on():
+            # FF-29-R011: each channel's outcome stands on its own; an inbox
+            # row never certifies an email, and a held recipient is recorded.
+            email_outcomes: dict = {}
+            for delivery in resolution["deliveries"]:
+                outcome = await _ledgered_email(db, event, delivery, mailer)
+                email_outcomes[outcome] = email_outcomes.get(outcome, 0) + 1
+                if outcome == EMAIL_ACCEPTED:
+                    channels_used.append("email")
+            for held in resolution.get("held") or []:
+                key = _delivery_key(event["id"], str(held.get("user_id")), "email")
+                await db[DELIVERY_COLLECTION].update_one({"_id": key}, {"$setOnInsert": {
+                    "event_id": event["id"], "user_id": held.get("user_id"), "channel": "email",
+                    "state": EMAIL_HELD, "reason": held.get("reason"), "created_at": _iso(_now())}}, upsert=True)
+                email_outcomes[EMAIL_HELD] = email_outcomes.get(EMAIL_HELD, 0) + 1
+            channel_outcomes = {"email": email_outcomes}
+        else:
+            for delivery in resolution["deliveries"]:
+                await _deliver_email(db, delivery["user_id"], event, mailer, to_email=delivery["address"])
+                channels_used.append("email")
         delivery_policy = resolution["policy"]
     update = {
         "dispatched_at": _iso(_now()),
@@ -592,6 +709,8 @@ async def _dispatch_event(db, event: dict, mailer):
         update["hold_until"] = None
     if delivery_policy is not None:
         update["delivery_recipient_policy"] = delivery_policy
+    if channel_outcomes is not None:
+        update["channel_outcomes"] = channel_outcomes
     await db.task_events.update_one({"id": event["id"]}, {"$set": update, "$unset": {"dispatch_claim": ""}})
 
 
