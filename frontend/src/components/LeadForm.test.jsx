@@ -7,12 +7,13 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() } }));
 import { api } from "../lib/api";
-import LeadForm from "./LeadForm";
+import LeadForm, { leadFormTiming } from "./LeadForm";
 
 const ON = { data: { enabled: true, form_token: "123.abc", roles: ["barn_owner_or_manager", "trainer"] } };
 const mount = () => render(<MemoryRouter><LeadForm /></MemoryRouter>);
 
-beforeEach(() => { jest.clearAllMocks(); });
+// The form waits until its token is old enough before posting; most tests skip the wait.
+beforeEach(() => { jest.clearAllMocks(); leadFormTiming.minTokenAgeMs = 0; });
 
 async function fill() {
   await userEvent.type(await screen.findByLabelText("Your name"), "Dana Rivers");
@@ -82,4 +83,29 @@ test("the honeypot is hidden from assistive technology and the keyboard", async 
   const trap = await screen.findByText("Company website", { exact: false });
   expect(trap.closest("[aria-hidden='true']")).not.toBeNull();
   expect(trap.querySelector("input")).toHaveAttribute("tabindex", "-1");
+});
+
+test("a send right after the token arrives waits until the token is old enough", async () => {
+  leadFormTiming.minTokenAgeMs = 600;
+  api.get.mockResolvedValue(ON);
+  api.post.mockResolvedValue({ data: { received: true } });
+  mount();
+  await screen.findByLabelText("Your name");
+  const loaded = Date.now();
+  await fill();
+  await userEvent.click(screen.getByTestId("lead-form-consent"));
+  await userEvent.click(screen.getByTestId("lead-form-submit"));
+  await screen.findByTestId("lead-form-sent");
+  expect(Date.now() - loaded).toBeGreaterThanOrEqual(550);
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("if the fresh token cannot be fetched the visitor is asked to reload", async () => {
+  api.get.mockResolvedValueOnce(ON).mockRejectedValue(new Error("offline"));
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "form_expired" } } } });
+  mount();
+  await fill();
+  await userEvent.click(screen.getByTestId("lead-form-consent"));
+  await userEvent.click(screen.getByTestId("lead-form-submit"));
+  expect(await screen.findByTestId("lead-form-error")).toHaveTextContent("reload the page");
 });

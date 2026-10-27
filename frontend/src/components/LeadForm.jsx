@@ -13,10 +13,16 @@ const ROLE_LABELS = {
   other: "Something else",
 };
 
+// The server ignores a token younger than 3 s (bots post instantly), so a
+// person's send waits until the token is at least this old.
+export const leadFormTiming = { minTokenAgeMs: 4000 };
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 const EMPTY = { name: "", email: "", phone: "", barn_name: "", role: "", horse_count: "", message: "", consent: false, company_website: "" };
 
 export default function LeadForm() {
   const [form, setForm] = useState(null);
+  const [tokenAt, setTokenAt] = useState(0);
   const [values, setValues] = useState(EMPTY);
   const [state, setState] = useState("idle");
   const [error, setError] = useState("");
@@ -25,7 +31,7 @@ export default function LeadForm() {
   useEffect(() => {
     let alive = true;
     const load = () => api.get("/public/lead-form")
-      .then((r) => { if (alive) setForm(r.data?.enabled ? r.data : null); }).catch(() => {});
+      .then((r) => { if (alive) { setForm(r.data?.enabled ? r.data : null); setTokenAt(Date.now()); } }).catch(() => {});
     load();
     const id = setInterval(load, 60 * 60 * 1000);
     return () => { alive = false; clearInterval(id); };
@@ -40,6 +46,8 @@ export default function LeadForm() {
     setError("");
     if (!values.consent) { setError("Please agree to be contacted about EquineSync."); return; }
     setState("sending");
+    const wait = tokenAt + leadFormTiming.minTokenAgeMs - Date.now();
+    if (wait > 0) await pause(wait);
     try {
       await api.post("/public/leads", {
         name: values.name, email: values.email, role: values.role, consent: true, form_token: form.form_token,
@@ -52,8 +60,15 @@ export default function LeadForm() {
       setState("idle");
       if (err?.response?.data?.detail?.code === "form_expired") {
         // Nothing was sent: fetch a fresh form token and ask again.
-        api.get("/public/lead-form").then((r) => { if (r.data?.enabled) setForm(r.data); }).catch(() => {});
-        setError("This form timed out. Please send it again.");
+        try {
+          const r = await api.get("/public/lead-form");
+          if (!r.data?.enabled) throw new Error("off");
+          setForm(r.data);
+          setTokenAt(Date.now());
+          setError("This form timed out. Please send it again.");
+        } catch {
+          setError("This form timed out. Please reload the page and send it again.");
+        }
         return;
       }
       setError(err?.response?.status === 429 ? "Too many requests. Please try again later."
