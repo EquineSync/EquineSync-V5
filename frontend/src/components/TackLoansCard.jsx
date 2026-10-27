@@ -18,6 +18,8 @@ const newId = (prefix) => `${prefix}-${Date.now().toString(36)}-${Math.random().
 
 export default function TackLoansCard({ className = "mb-6" }) {
   const [caps, setCaps] = useState(null);
+  // B7 (equipment_owner): the owner is recorded on the item itself, so these settings never record one.
+  const [ownerOnRecord, setOwnerOnRecord] = useState(false);
   const [items, setItems] = useState([]);
   const [loans, setLoans] = useState(null);
   const [members, setMembers] = useState([]);
@@ -52,6 +54,9 @@ export default function TackLoansCard({ className = "mb-6" }) {
       setCaps(r.data);
       if (r.data?.enabled) load();
     }).catch(() => { if (live.current) setCaps(null); });
+    api.get("/equipment-ownership/capabilities")
+      .then((r) => { if (live.current) setOwnerOnRecord(Boolean(r?.data?.enabled)); })
+      .catch(() => { if (live.current) setOwnerOnRecord(false); });
   }, [load]);
   if (!caps?.enabled || (loans !== null && !loadError && items.length === 0 && loans.length === 0)) return null;
 
@@ -139,6 +144,7 @@ export default function TackLoansCard({ className = "mb-6" }) {
             <div key={item.item_id} className="flex items-center gap-2 flex-wrap text-[13px]" data-testid={`tack-loan-item-${item.item_id}`}>
               <span className="text-equine-ink font-medium">{item.item_name}</span>
               <StatusPill tone="neutral">{item.ownership === "client" ? `Owned by ${item.owner?.name || "a client"}` : "Barn item"}</StatusPill>
+              {item.ownership_unresolved && <StatusPill tone="warning">Owner not recorded on the item</StatusPill>}
               {item.active_loan ? <StatusPill tone="info">Out with {item.active_loan.holder?.name}</StatusPill>
                 : !item.loanable ? <span className="text-equine-inkMuted">Not lent</span>
                 : item.lend_blocked ? <span className="text-equine-inkMuted">Lendable, but {item.lend_blocked}</span>
@@ -147,7 +153,7 @@ export default function TackLoansCard({ className = "mb-6" }) {
                 <button type="button" className="btn-secondary text-[12px]" disabled={busy}
                   onClick={() => saveProfile(item, { loanable: !item.loanable })}>{item.loanable ? "Stop lending" : "Allow lending"}</button>
               )}
-              {item.may_edit && item.ownership === "barn" && members.length > 0 && !item.active_loan && (
+              {item.may_edit && !ownerOnRecord && item.ownership === "barn" && members.length > 0 && !item.active_loan && (
                 <select className="input text-[12px]" value="" disabled={busy} aria-label={`Record owner of ${item.item_name}`}
                   onChange={(e) => e.target.value && window.confirm("Record this person as the item's owner? Only they will decide how it is lent.")
                     && saveProfile(item, { ownership: "client", owner_user_id: e.target.value })}>
@@ -155,7 +161,7 @@ export default function TackLoansCard({ className = "mb-6" }) {
                   {members.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
                 </select>
               )}
-              {item.may_edit && item.ownership === "client" && !item.active_loan && (
+              {item.may_edit && !ownerOnRecord && item.ownership === "client" && !item.active_loan && (
                 <button type="button" className="btn-secondary text-[12px]" disabled={busy}
                   onClick={() => window.confirm("Release this item to the barn? Barn management will decide how it is lent.")
                     && saveProfile(item, { ownership: "barn" })}>Release to barn</button>
