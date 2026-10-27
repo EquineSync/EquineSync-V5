@@ -39,7 +39,8 @@ def lanes_for(role, *, extractor=None, env=ON, usage_env=None):
 
 def test_registry_matches_the_constants_that_enforce_each_lane():
     by_id = {lane["id"]: lane for lane in ai_lanes.registry()["lanes"]}
-    assert set(by_id) == {"draft_extraction", "inventory_supply", "work_task_repair", "billing_invoice_preparation", "care_checklist"}
+    assert set(by_id) == {"draft_extraction", "inventory_supply", "work_task_repair", "billing_invoice_preparation", "care_checklist",
+                          "shift_briefing"}
     for lane in ("inventory_supply", "work_task_repair"):
         assert set(by_id[lane]["roles"]) == set(policy.AI_OFFICIAL_SAVE_LANE_ROLES[lane])
         assert set(by_id[lane]["source_types"]) == set(policy.AI_OFFICIAL_SAVE_SOURCE_TYPES[lane])
@@ -75,7 +76,8 @@ def test_no_admitted_effect_is_a_reserved_decision_and_retained_designs_have_no_
         assert family in names
     assert registry["role_experiences"] == {
         "trainer": ["draft_extraction", "inventory_supply", "work_task_repair"],
-        "barn": ["draft_extraction", "inventory_supply", "work_task_repair", "billing_invoice_preparation", "care_checklist"],
+        "barn": ["draft_extraction", "inventory_supply", "work_task_repair", "billing_invoice_preparation", "care_checklist",
+                 "shift_briefing"],
         "rider": [], "document": [],
     }
 
@@ -99,7 +101,8 @@ def test_each_role_sees_only_its_eligible_lanes_with_truthful_states():
     assert manager.status_code == 200 and manager.headers["cache-control"] == "no-store, private"
     states = {lane["id"]: lane["state"] for lane in manager.json()["lanes"]}
     assert states == {"draft_extraction": "available", "inventory_supply": "available", "work_task_repair": "available",
-                      "billing_invoice_preparation": "not_activated", "care_checklist": "available"}
+                      "billing_invoice_preparation": "not_activated", "care_checklist": "available",
+                      "shift_briefing": "not_activated"}
     groom = {lane["id"] for lane in lanes_for("groom").json()["lanes"]}
     assert groom == {"draft_extraction", "inventory_supply", "work_task_repair"}
     owner = {lane["id"] for lane in lanes_for("horse_owner").json()["lanes"]}

@@ -107,7 +107,9 @@ def _safe_report(row: Dict[str, Any]) -> Dict[str, Any]:
             # FD-2026-10-09-52: staff recorded the task done first
             "superseded_at", "superseded_by_name",
             # FF-23 (community_help_v2): when the work was done; the member left the program
-            "performed_at", "member_withdrawn_at")
+            "performed_at", "member_withdrawn_at",
+            # FF-23-R006 (help_completion_gate): accepted as a factual report, not a completion
+            "accepted_as", "accepted_as_reason")
     return {k: row.get(k) for k in keys}
 
 
@@ -702,7 +704,8 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         report = await db[ch.REPORTS_COLLECTION].find_one({"id": report_id, "barn_id": barn_id}, {"_id": 0})
         if not report:
             raise HTTPException(404, "Report not found")
-        task_kind = await db.tasks.find_one({"id": report["task_id"], "barn_id": barn_id}, {"category": 1})
+        task_kind = await db.tasks.find_one({"id": report["task_id"], "barn_id": barn_id},
+                                            {"category": 1, "care_instruction_binding_id": 1, "payload.instruction_version_id": 1})
         is_turnout = (task_kind or {}).get("category") in {"turnout_out", "turnout_in"}
         note = ((body.note if body else None) or "").strip() or None
         exact_approved_retry = is_turnout and report.get("status") == ch.REPORT_APPROVED and report.get("reviewed_by_user_id") == user["id"] and report.get("review_note") == note
@@ -751,6 +754,13 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             notes=completion_notes[:2000],
         )
         review = {"source": care_editor_commands.guarded_source(ch.REPORTS_COLLECTION, report), "note": note, "request": request} if is_turnout else None
+        gate = None
+        if v2.gate_enabled() and not is_turnout and report.get("status") == ch.REPORT_PENDING:
+            # FF-23-R006 / QR-081: the report satisfies the task only when the
+            # performer, the instructions and the evidence support it.
+            gate = await v2.completion_gate(db, barn_id, report, task_kind)
+        if gate is not None:
+            return await _accept_as_factual(report, user, request, note, gate)
         result = await engine.complete_task(report["task_id"], comp, user, server_minted_key=True,
                                             **({"turnout_review": review} if is_turnout else {}))
         if result.get("turnout_report"):
@@ -762,7 +772,8 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
                   "completion_id": completion.get("id"),
                   "superseded_by_staff_completion": bool(result.get("duplicate_note_appended")),
                   "updated_at": ts}
-        await care_editor_commands.update_one(db, ch.REPORTS_COLLECTION, {"id": report_id, "barn_id": barn_id}, {"$set": update})
+        await care_editor_commands.update_one(db, ch.REPORTS_COLLECTION, {"id": report_id, "barn_id": barn_id},
+                                              {"$set": update, "$unset": {"accepted_as": "", "accepted_as_reason": ""}})
         await db.tasks.update_one(
             {"id": report["task_id"], "barn_id": barn_id},
             {"$set": {"community_review_state": "approved", "updated_at": ts}},
@@ -781,6 +792,45 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
                       "superseded_by_staff_completion": update["superseded_by_staff_completion"]},
         )
         return {"report": _safe_report({**report, **update}), "task": result.get("task")}
+
+    async def _accept_as_factual(report, user, request, note, reason):
+        """QR-081: accepted, but not a completion. The task goes back to the
+        board for staff to record; nothing is written to the official record."""
+        barn_id = resolve_barn_id(user)
+        task = await db.tasks.find_one({"id": report["task_id"], "barn_id": barn_id}, {"_id": 0, "status": 1})
+        if task and task.get("status") in ch.TERMINAL_TASK_STATUSES:
+            # FD-52: staff already recorded the task; the report closes as superseded, not accepted.
+            raise HTTPException(409, {"code": "task_already_recorded",
+                                      "message": "Staff already recorded this task. Refresh the queue; the report closes as recorded by staff."})
+        ts = ch.iso(ch.now_utc())
+        update = {"status": ch.REPORT_APPROVED, "accepted_as": v2.FACTUAL, "accepted_as_reason": reason,
+                  "reviewed_at": ts, "reviewed_by_user_id": user["id"], "reviewed_by_name": ch._name(user),
+                  "review_note": note, "completion_id": None, "updated_at": ts}
+        changed = await care_editor_commands.update_one(
+            db, ch.REPORTS_COLLECTION, {"id": report["id"], "barn_id": barn_id, "status": ch.REPORT_PENDING}, {"$set": update})
+        if getattr(changed, "matched_count", 1) != 1:
+            raise HTTPException(409, "The report changed before it was accepted")
+        # Release the task's review hold. An appealed report no longer carries the
+        # task's community_report_id, so a missing id is this report's hold too.
+        await db.tasks.update_one(
+            {"id": report["task_id"], "barn_id": barn_id,
+             "$or": [{"community_report_id": report["id"]}, {"community_report_id": {"$exists": False}}]},
+            {"$set": {"updated_at": ts}, "$unset": {"community_review_state": "", "community_report_id": ""}},
+        )
+        await ch.notify_users(
+            db, [report.get("reported_by_user_id")], event_type="community_help.report_accepted_factual",
+            title=f"Accepted as a report: {report.get('task_title')}",
+            summary=f"{ch._name(user)} accepted your report as a record of what you did. {v2.GATE_REASONS[reason]} Staff will record the task.",
+            resource_id=report["id"], task_id=report["task_id"], horse_ids=report.get("linked_horse_ids"),
+        )
+        await audit.record(
+            action="community_help.report.accepted_factual", user=user, request=request, barn_id=barn_id,
+            resource_type="community_help_report", resource_id=report["id"],
+            metadata={"task_id": report["task_id"], "reason": reason, "outcome": report.get("outcome"),
+                      "reported_by_user_id": report.get("reported_by_user_id")},
+        )
+        return {"report": _safe_report({**report, **update}), "task": None, "accepted_as": v2.FACTUAL,
+                "reason": v2.GATE_REASONS[reason]}
 
     @router.post("/reports/{report_id}/reject")
     async def reject_report(report_id: str, request: Request, body: Optional[ReviewIn] = None,
@@ -846,7 +896,9 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
     for action, handler in (("approve", approve_report), ("reject", reject_report), ("recuse", recuse_from_report)):
         editors.bind(router, db, get_current_user, "community_review", action, handler, arguments={"report_id": lambda body, ctx: body.get("record_id")},
                      body_transform=lambda body, ctx: ReviewIn(note=body.get("note")),
-                     project_result=lambda row: {"ok": True, "id": (row.get("report") or row).get("id"), "status": (row.get("report") or row).get("status")})
+                     project_result=lambda row: {"ok": True, "id": (row.get("report") or row).get("id"), "status": (row.get("report") or row).get("status"),
+                                                 # FF-23-R006: the reviewer is told when approval did not record the task.
+                                                 **({"accepted_as": row["accepted_as"]} if row.get("accepted_as") else {})})
     editors.bind(router, db, get_current_user, "community_review", "acknowledge", acknowledge_alert, arguments={"alert_id": lambda body, ctx: body.get("record_id")},
                  project_result=lambda row: {"ok": True, "id": (row.get("alert") or row).get("id")})
 
