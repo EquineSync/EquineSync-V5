@@ -27,6 +27,9 @@ export const ROLE_GROUPS = {
   communication: STAFF_ROLES,
   operations: STAFF_ROLES,
   locationShare: [...STAFF_ROLES, ...OWNER_ROLES],
+  // FF-18-R009: the facility board is also the barn owner's own.
+  locationBoard: [...STAFF_ROLES, ...OWNER_ROLES, "barn_owner"],
+  stallMap: [...STAFF_ROLES, "barn_owner"],
   reporting: ["admin", "barn_manager", "trainer"],
   integrations: ADMIN_ROLES,
   ownerPortal: ["admin", "barn_manager", "trainer", ...OWNER_ROLES],

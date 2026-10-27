@@ -90,6 +90,10 @@ JOBS: Tuple[JobSpec, ...] = (
     JobSpec("community_help_escalation", "_community_help_escalation_loop", "DISABLE_COMMUNITY_HELP_ESCALATION", True,
             "Escalates unanswered community help requests.", "Communications owner", (OUTBOUND_MESSAGE, DATA_WRITE),
             "every COMMUNITY_HELP_ESCALATION_INTERVAL_SECONDS (default 900)"),
+    JobSpec("adulthood_transition", "_adulthood_loop", "DISABLE_ADULTHOOD_TRANSITION", True,
+            "Adulthood transition cases: notices at 30/15/3 days and completion at the age of majority; "
+            "no-op unless IDENTITY_FEATURES names adulthood_transition.",
+            "Identity owner", (DATA_WRITE,), "hourly after a 5 min warm-up"),
     JobSpec("retention_job", "_retention_loop", "DISABLE_RETENTION_JOB", True,
             "Data retention pass; removes records only when RETENTION_JOB_APPLY is true.",
             "Operational backup/restore custodian", (DATA_WRITE,), "every RETENTION_JOB_INTERVAL_SECONDS (default 86400)"),

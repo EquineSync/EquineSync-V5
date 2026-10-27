@@ -22,6 +22,8 @@ BILLING_RECOVERY = "billing_recovery"
 REVIEW_PROVENANCE = "review_provenance"
 # FF-38-R001: GET /ai/lanes and the registry-driven AI page.
 LANE_REGISTRY = "lane_registry"
+# FF-48-R005 (rider half): health consent ledger and observation store.
+RIDER_HEALTH = "rider_health"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

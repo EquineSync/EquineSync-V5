@@ -408,3 +408,14 @@ def test_a_structured_value_in_an_allowlisted_field_never_crosses(endpoint, role
     db.show_entries.rows = [{"id": "show", "barn_id": "B1", "data": {"horse_id": "H1", "results": {"route": [[41.9, -87.6]]}}}]
     body = client.get(PATH).json()
     assert body["rides"][0]["distance_miles"] is None and body["shows"][0]["results"] is None and "41.9" not in str(body)
+
+
+@pytest.mark.parametrize("flag", [True, "true", 1, [True], None])
+def test_plan_notes_cross_only_on_an_exact_true(endpoint, flag):
+    client, db, _ = endpoint("horse_owner")
+    row = {"id": "plan", "barn_id": "B1", "data": {"horse_id": "H1", "goal": "g", "plan_notes": "SHARED_NOTES"}, "updated_at": "2026-10-19"}
+    if flag is not None:
+        row["notes_owner_visible"] = flag
+    db.training_plans.rows = [row]
+    plans = client.get(PATH).json()["plans"]
+    assert ("SHARED_NOTES" in str(plans)) is (flag is True)

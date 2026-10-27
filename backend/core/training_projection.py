@@ -31,13 +31,16 @@ def owner_training_summary(row, horse=None):
 
 
 def owner_plan_summary(row, horse=None):
-    """The owner-facing part of a training plan: the same fields the horse ledger shows.
+    """The owner-facing part of a training plan: the horse ledger's plan fields, plus shared notes.
 
-    The trainer's plan notes and the record's staff metadata stay internal.
+    The record's staff metadata stays internal. The trainer's plan notes are
+    included only when the trainer chose to share them (core/training_plan_notes.py).
+    The horse ledger's owner summary lists only plans marked owner-visible, which
+    nothing sets today, so it shows no plans and no notes.
     """
     horse = horse or {}
     data = row.get("data") or {}
-    return {
+    summary = {
         "id": row.get("id"),
         "horse_id": data.get("horse_id") or row.get("horse_id"),
         "horse_name": data.get("horse_name") or horse.get("name"),
@@ -47,6 +50,10 @@ def owner_plan_summary(row, horse=None):
         "status": data.get("status") or "planned",
         "updated_at": row.get("updated_at"),
     }
+    # The trainer's choice (founder, 26 Oct 2026): notes are shared only when exactly True.
+    if row.get("notes_owner_visible") is True and isinstance(data.get("plan_notes"), str):
+        summary["plan_notes"] = data["plan_notes"]
+    return summary
 
 
 def _plain_text(value):

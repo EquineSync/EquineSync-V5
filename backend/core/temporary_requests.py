@@ -1,0 +1,278 @@
+"""Guided temporary requests (FF-46-R005, founder decision QR-077).
+Behind ``PROVIDER_FEATURES=temporary_requests``.
+
+QR-077 (accepted 5 Oct 2026): "Guide temporary requests through the requested
+service or change, start and end dates, relevant instructions or attachments,
+and the requested arrangement afterward or a request for staff review. The
+authorized manager or trainer reviews the details and makes the approved
+arrangement clear. Care-instruction changes follow existing care-approval
+rules. Reaching the end date does not silently restore outdated instructions
+or imply that requested work was completed."
+
+So:
+
+* A horse's adult owner asks for a temporary ``service`` (optionally naming a
+  provider who holds an active grant for the horse) or a temporary
+  ``care_change``, with start and end dates, instructions, optional horse
+  documents, and either the arrangement wanted afterwards or a request that
+  staff review what happens afterwards.
+* The barn's management (admin, barn owner, barn manager) or the horse's
+  assigned trainer, each acting from the horse's barn, decides it; never the
+  requester, and never a custodian the owner removed from the horse (FD-27).
+  Approving a service needs the approved arrangement written out, and may
+  adjust the dates, but not to an end date already past.
+* A ``care_change`` is never approved here: it is declined or marked
+  ``care_approval_needed``, which tells staff to record the change through the
+  horse's care plan. Nothing in this module writes care instructions, tasks
+  or medication records.
+* A named provider must currently be granted the horse (``provider_grants``:
+  every assignment shape, FD-27 ledger grants, categories, disabled barns),
+  and reads only approved requests naming them while that grant lasts.
+* Once approved, the request is ``upcoming``, ``in_effect`` or ``ended`` by the
+  barn's local date. Ending changes nothing: it restores no instruction and
+  marks no work done. The view says so.
+
+Recurring arrangements (the other half of FF-46-R005) are not covered by
+QR-077 and are not built here.
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import date, datetime, timezone
+from typing import Any, Dict, List, Optional
+
+from fastapi import HTTPException
+
+from core import provider_features
+from core.account_memberships import principal_is_current
+from core.barn_clock import barn_zone
+from core.barn_scope import BARN_MANAGEMENT_ROLES
+from core.leasee_grants import is_assigned_trainer, is_owner_of
+from core.minor_communication import resolve_minor_recipients
+from core.provider_access import is_provider_user, provider_grants
+from core.tenancy import resolve_barn_id
+
+FEATURE = "temporary_requests"
+COLLECTION = "temporary_requests"
+KINDS = ("service", "care_change")
+AFTERWARD_MODES = ("arrangement", "staff_review")
+MAX_DOCUMENTS = 10
+ENDED_NOTE = ("This request has ended. Nothing was restored or marked done automatically; "
+              "check the horse's current instructions and the approved arrangement afterward.")
+CARE_NOTE = ("Care-instruction changes follow care approval: record this change through the horse's care plan. "
+             "Nothing here changed the horse's instructions.")
+_PRINCIPAL = {"_id": 0, "id": 1, "role": 1, "barn_id": 1, "account_status": 1, "status": 1,
+              "role_status": 1, "disabled": 1}
+
+
+def enabled(env=None) -> bool:
+    return provider_features.enabled(FEATURE, env)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _day(value: Any, field: str) -> str:
+    try:
+        parsed = date.fromisoformat(str(value).strip())
+    except (ValueError, TypeError):
+        raise HTTPException(422, f"{field} must be a date (YYYY-MM-DD)") from None
+    if not 2000 <= parsed.year < 2100:
+        raise HTTPException(422, f"{field} must be between 2000 and 2099")
+    return parsed.isoformat()
+
+
+def _dates(start: Any, end: Any) -> Dict[str, str]:
+    s, e = _day(start, "start_date"), _day(end, "end_date")
+    if e < s:
+        raise HTTPException(422, "end_date is before start_date")
+    return {"start_date": s, "end_date": e}
+
+
+def _text(value: Any, limit: int) -> Optional[str]:
+    return (str(value or "").strip()[:limit]) or None
+
+
+async def _current(db, uid: str) -> Optional[Dict[str, Any]]:
+    me = await db.users.find_one({"id": uid}, _PRINCIPAL)
+    return me if principal_is_current(me) else None
+
+
+def may_decide(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    """The authorized manager or the horse's trainer, acting from the horse's
+    barn. The route refuses a custodian the owner removed before this runs."""
+    if resolve_barn_id(user) != horse.get("barn_id"):
+        return False
+    return is_assigned_trainer(user, horse) or user.get("role") in BARN_MANAGEMENT_ROLES
+
+
+async def _documents(db, horse: Dict[str, Any], ids: List[str]) -> List[Dict[str, Any]]:
+    wanted = list(dict.fromkeys(str(i) for i in (ids or [])))
+    if len(wanted) > MAX_DOCUMENTS:
+        raise HTTPException(422, f"At most {MAX_DOCUMENTS} documents.")
+    if not wanted:
+        return []
+    rows = await db.horse_documents.find(
+        {"id": {"$in": wanted}, "horse_id": horse.get("id"), "barn_id": horse.get("barn_id"),
+         "status": "uploaded", "archived_at": None}, {"_id": 0, "id": 1, "title": 1}).to_list(len(wanted))
+    if len(rows) != len(wanted):
+        raise HTTPException(422, "Each document must be an uploaded document on this horse.")
+    return [{"id": r["id"], "title": r.get("title")} for r in rows]
+
+
+async def _provider(db, horse: Dict[str, Any], provider_user_id: Optional[str]) -> Optional[str]:
+    if not provider_user_id:
+        return None
+    provider = await _current(db, str(provider_user_id))
+    full = provider and await db.users.find_one({"id": provider["id"]}, {"_id": 0})
+    if not (full and is_provider_user(full)
+            and any(g.get("horse_id") == horse.get("id") for g in await provider_grants(db, full))):
+        raise HTTPException(422, "That provider does not hold an active grant for this horse.")
+    return provider_user_id
+
+
+async def ensure_indexes(db) -> None:
+    """Idempotent; called before each write so lifespan.py needs no edit."""
+    await db[COLLECTION].create_index("id", unique=True, name="temporary_requests_id")
+    await db[COLLECTION].create_index([("horse_id", 1), ("barn_id", 1), ("created_at", -1)],
+                                      name="temporary_requests_by_horse")
+    await db[COLLECTION].create_index([("provider_user_id", 1), ("status", 1)], name="temporary_requests_by_provider")
+
+
+async def create(db, user, horse: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    uid = user.get("id")
+    if not is_owner_of(user, horse) or not await _current(db, uid):
+        raise HTTPException(403, "The horse's owner makes a temporary request.")
+    if await resolve_minor_recipients(db, barn_id=horse.get("barn_id"), user_ids=[uid]):
+        raise HTTPException(403, "A minor's temporary request is made by a guardian, which is not built yet.")
+    kind = body.get("kind")
+    if kind not in KINDS:
+        raise HTTPException(422, f"kind must be one of: {', '.join(KINDS)}")
+    what = _text(body.get("requested"), 300)
+    if not what:
+        raise HTTPException(422, "Say what service or change is requested.")
+    afterward = body.get("afterward") or {}
+    mode = afterward.get("mode")
+    if mode not in AFTERWARD_MODES:
+        raise HTTPException(422, f"afterward.mode must be one of: {', '.join(AFTERWARD_MODES)}")
+    after_text = _text(afterward.get("arrangement"), 1000)
+    if mode == "arrangement" and not after_text:
+        raise HTTPException(422, "Describe the arrangement wanted afterward, or ask for staff review.")
+    if body.get("provider_user_id") and kind != "service":
+        raise HTTPException(422, "Only a service request names a provider.")
+    provider_id = await _provider(db, horse, body.get("provider_user_id"))
+    ts = _now()
+    row = {
+        "id": f"tmpr_{uuid.uuid4().hex[:24]}", "horse_id": horse["id"], "horse_name": horse.get("name"),
+        "barn_id": horse.get("barn_id"), "kind": kind, "requested": what,
+        "provider_user_id": provider_id,
+        "requested_dates": _dates(body.get("start_date"), body.get("end_date")),
+        "instructions": _text(body.get("instructions"), 2000),
+        "documents": await _documents(db, horse, body.get("document_ids") or []),
+        "afterward_requested": {"mode": mode, "arrangement": after_text if mode == "arrangement" else None},
+        "requested_by": uid, "created_at": ts, "status": "pending", "decision": None,
+    }
+    await ensure_indexes(db)
+    await db[COLLECTION].insert_one(dict(row))
+    return await view(db, row)
+
+
+async def decide(db, user, horse: Dict[str, Any], request_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    row = await db[COLLECTION].find_one({"id": request_id, "horse_id": horse.get("id"),
+                                         "barn_id": horse.get("barn_id")}, {"_id": 0})
+    if not row:
+        raise HTTPException(404, "Request not found")
+    uid = user.get("id")
+    if not may_decide(user, horse) or not await _current(db, uid):
+        raise HTTPException(403, "The barn's manager or the horse's trainer decides this request.")
+    if row["requested_by"] == uid:
+        raise HTTPException(403, "The requester does not decide their own request.")
+    decision = body.get("decision")
+    allowed = ("approve", "decline") if row["kind"] == "service" else ("send_to_care_approval", "decline")
+    if decision not in allowed:
+        if row["kind"] == "care_change" and decision == "approve":
+            raise HTTPException(422, "Care-instruction changes follow care approval; send this to care approval.")
+        raise HTTPException(422, f"decision must be one of: {', '.join(allowed)}")
+    record: Dict[str, Any] = {"by": uid, "at": _now(), "reason": _text(body.get("reason"), 1000)}
+    if decision == "approve":
+        arrangement = _text(body.get("approved_arrangement"), 1000)
+        if not arrangement:
+            raise HTTPException(422, "Write out the approved arrangement, including what happens afterward.")
+        dates = row["requested_dates"]
+        approved = _dates(body.get("start_date") or dates["start_date"], body.get("end_date") or dates["end_date"])
+        if approved["end_date"] < await _today(db, horse.get("barn_id")):
+            raise HTTPException(422, "The end date has passed; approve it with current dates or decline it.")
+        record.update({"approved_arrangement": arrangement, "approved_dates": approved})
+        status = "approved"
+    elif decision == "decline":
+        if not record["reason"]:
+            raise HTTPException(422, "Give a reason for declining.")
+        status = "declined"
+    else:
+        status = "care_approval_needed"
+    # Only a pending request is decided, once: the status filter is the guard.
+    result = await db[COLLECTION].update_one({"id": request_id, "status": "pending"},
+                                             {"$set": {"status": status, "decision": record}})
+    if result.matched_count != 1:
+        raise HTTPException(409, "This request has already been decided.")
+    return await view(db, await db[COLLECTION].find_one({"id": request_id}, {"_id": 0}))
+
+
+async def withdraw(db, user, horse: Dict[str, Any], request_id: str) -> Dict[str, Any]:
+    result = await db[COLLECTION].update_one(
+        {"id": request_id, "horse_id": horse.get("id"), "requested_by": user.get("id"), "status": "pending"},
+        {"$set": {"status": "withdrawn", "withdrawn_at": _now()}})
+    if result.matched_count != 1:
+        raise HTTPException(409, "Only your own pending request can be withdrawn.")
+    return await view(db, await db[COLLECTION].find_one({"id": request_id}, {"_id": 0}))
+
+
+def phase(row: Dict[str, Any], today: str) -> Optional[str]:
+    decision = row.get("decision")
+    if row.get("status") != "approved" or not isinstance(decision, dict):
+        return None
+    dates = decision.get("approved_dates") if isinstance(decision.get("approved_dates"), dict) else {}
+    start, end = dates.get("start_date"), dates.get("end_date")
+    if not start or not end:
+        return None
+    if today < start:
+        return "upcoming"
+    return "in_effect" if today <= end else "ended"
+
+
+async def _today(db, barn_id: Optional[str]) -> str:
+    return datetime.now(await barn_zone(db, barn_id)).date().isoformat()
+
+
+async def view(db, row: Dict[str, Any], today: Optional[str] = None) -> Dict[str, Any]:
+    today = today or await _today(db, row.get("barn_id"))
+    out = {k: v for k, v in row.items() if k != "_id"}
+    out["phase"] = phase(row, today)
+    out["note"] = (ENDED_NOTE if out["phase"] == "ended"
+                   else CARE_NOTE if row.get("status") == "care_approval_needed" else None)
+    return out
+
+
+async def for_horse(db, horse: Dict[str, Any]) -> List[Dict[str, Any]]:
+    rows = await db[COLLECTION].find({"horse_id": horse.get("id"), "barn_id": horse.get("barn_id")},
+                                     {"_id": 0}).sort("created_at", -1).to_list(200)
+    today = await _today(db, horse.get("barn_id"))
+    return [await view(db, r, today) for r in rows]
+
+
+async def for_provider(db, user) -> List[Dict[str, Any]]:
+    """Approved service requests naming this provider, on horses they still hold a grant for."""
+    uid = user.get("id")
+    granted = sorted({g["horse_id"] for g in await provider_grants(db, user)})
+    rows = await db[COLLECTION].find({"provider_user_id": uid, "status": "approved",
+                                      "horse_id": {"$in": granted}}, {"_id": 0}).sort("created_at", -1).to_list(200)
+    out = []
+    for r in rows:
+        v = await view(db, r)
+        decision = v.get("decision") or {}
+        out.append({**{k: v.get(k) for k in ("id", "horse_id", "horse_name", "kind", "requested", "instructions",
+                                             "phase", "note")},
+                    "approved_arrangement": decision.get("approved_arrangement"),
+                    "approved_dates": decision.get("approved_dates")})
+    return out

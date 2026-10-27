@@ -149,6 +149,12 @@ def build_entry(
         # public signups share, where a barn-scoped audit reader would see
         # platform operations. It belongs to no barn.
         barn_id = PLATFORM_AUDIT_BARN_ID
+    # Voice actions say where they came from (core.voice_features.origin_of,
+    # same rule). Inline on purpose: this pure factory imports no other
+    # application module and calls only the helpers above it.
+    headers = getattr(request, "headers", None) if request is not None else None
+    origin = ((headers.get("x-client-origin") if headers is not None else None) or "").strip().lower()
+    metadata = {**(metadata or {}), "client_origin": "siri"} if origin == "siri" else (metadata or {})
     return {
         "id": str(uuid.uuid4()),
         "ts": datetime.now(timezone.utc).isoformat(),
@@ -163,7 +169,7 @@ def build_entry(
         "status_code": status_code,
         "ip": ip,
         "user_agent": ua,
-        "metadata": _redact(metadata or {}),
+        "metadata": _redact(metadata),
     }
 
 

@@ -23,7 +23,7 @@ from core.permissions import ADMIN_ROLES, STAFF_ROLES, STAFF_ASSIGNMENT_TARGET_R
 from core import launch_migrations
 from pymongo.errors import DuplicateKeyError
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
-from core import barn_scope, billing_access, invoice_aging
+from core import barn_scope, billing_access, facility_locations, invoice_aging, turnout_plans
 from core.training_projection import owner_plan_summary, owner_ride_summary, owner_show_summary, owner_training_summary
 from storage import build_key, get_provider, validate_upload
 
@@ -216,6 +216,8 @@ MODULES: Dict[str, Dict[str, Any]] = {
             {"key": "column", "label": "Column", "type": NUMBER},
             {"key": "status", "label": "Status", "type": SELECT, "options": ["occupied", "open", "hold", "maintenance"]},
             {"key": "notes", "label": "Notes", "type": TEXTAREA},
+            # FF-18-R006 (FACILITY_FEATURES=locations): why a restricted or quarantined place is still right.
+            {"key": "location_override_reason", "label": "Reason for a restricted place", "type": TEXTAREA},
         ],
         ["Drag-and-drop ready row/column positions", "Occupancy status", "Barn area grouping"],
     ),
@@ -960,7 +962,9 @@ def _versions_required(module_key: str) -> bool:
     edit or archive must name the version it read, so two people changing
     the same item cannot silently overwrite each other."""
     from core import facility_features
-    return module_key == "equipment" and facility_features.enabled("equipment_versions")
+    # FF-18-R010, behind FACILITY_FEATURES=locations: stall-map and pasture writes too.
+    return ((module_key == "equipment" and facility_features.enabled("equipment_versions"))
+            or (module_key in {"stall-map", "pasture-schedule"} and facility_features.enabled("locations")))
 
 
 def _expected_record_version(module_key: str, request: Request, existing: Dict[str, Any]) -> Optional[str]:
@@ -1330,6 +1334,9 @@ def _arena_schedule_payload(*, share: Dict[str, Any], records: List[Dict[str, An
         else:
             row["owner_name"] = data.get("owner_name") or ""
             row["notes"] = data.get("notes") or ""
+            from core import arena_requests
+            if arena_requests.enabled():
+                row["lesson_id"] = data.get("lesson_id") or ""  # FF-19-R005: staff see which lesson a booking is for
         blocks.append(row)
     blocks = sorted(blocks, key=lambda item: (str(item.get("date") or ""), str(item.get("start_time") or ""), str(item.get("arena_name") or "")))
     return {
@@ -1906,13 +1913,20 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if module_key == "handoff-reports":
             data = await _check_handoff_change(db, user, _normalize_handoff_report_data(data))
         _validate_record(mod, data)
+        # FF-18-R004 (turnout_plans): deciding turnout and living locations needs plan authority.
+        await turnout_plans.check(db, user, user.get("barn_id") or DEFAULT_BARN_ID, module_key, data)
         conflict = None
         doc = _base_doc(user=user, new_id=new_id, data=data)
+        if module_key == "pasture-schedule" and turnout_plans.enabled():
+            doc["move_history"] = [turnout_plans.move_entry(None, data, user)]
         if financial_automation:doc["financial_context"] = True
         if module_key == "arena-schedule":
             from core import arena_admission
             doc = await arena_admission.create(db, doc)
             conflict = doc["data"]["conflict_details"]
+        elif module_key == "stall-map" and facility_locations.enabled():
+            # FF-18-R006: place status, capacity and one place per horse, inside a fence.
+            doc = await facility_locations.save_assignment(db, doc["barn_id"], db[mod["collection"]], doc)
         else:
             await db[mod["collection"]].insert_one(doc)
         clean = _clean_doc(doc)
@@ -1955,16 +1969,26 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             data = await _check_handoff_change(db, user, _normalize_handoff_report_data(data),
                                                previous=_normalize_handoff_report_data(existing.get("data") or {}))
         _validate_record(mod, data)
+        await turnout_plans.check(db, user, existing["barn_id"], module_key, data, previous=existing.get("data") or {})
         conflict = None
         write_scope = {"id": record_id, "barn_id": existing["barn_id"]}
         if module_key == automation_access.MODULE:
             write_scope = automation_access.query(user, write_scope)
         fields = {"data": data, "updated_at": _now_iso(), "updated_by": user["id"],
                   **({"financial_context": True} if financial_automation else {})}
+        if module_key == "pasture-schedule" and turnout_plans.enabled():
+            move = turnout_plans.move_entry(existing.get("data") or {}, data, user)
+            if move:  # the actual location history of a carried-out plan
+                fields["move_history"] = [*(existing.get("move_history") or []), move][-200:]
+        if module_key == "training-plans":
+            from core.training_plan_notes import reassignment_reset
+            fields.update(reassignment_reset(existing, data, user))
         if module_key == "arena-schedule":
             from core import arena_admission
             updated = await arena_admission.update(db, existing, fields)
             conflict = updated["data"]["conflict_details"]
+        elif module_key == "stall-map" and facility_locations.enabled():
+            updated = await facility_locations.update_assignment(db, existing["barn_id"], db[mod["collection"]], existing, fields)
         else:
             await commands.cas_fields(db[mod["collection"]], write_scope, existing, fields)
             updated = await db[mod["collection"]].find_one(source_query, {"_id": 0})
@@ -2004,7 +2028,13 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         write_scope = {"id": record_id, "barn_id": existing["barn_id"]}
         if module_key == automation_access.MODULE:
             write_scope = automation_access.query(user, write_scope)
+        await turnout_plans.check(db, user, existing["barn_id"], module_key, existing.get("data") or {},
+                                  previous=existing.get("data") or {}, archive=True)
         fields = {"archived_at": _now_iso(), "updated_at": _now_iso(), "updated_by": user["id"]}
+        if module_key == "stall-map" and facility_locations.enabled():
+            # FF-18-R006: an assignment ends with a reason; it stays as history.
+            fields["ended_reason"] = (getattr(request.state, "editor_end_reason", None)
+                                      or facility_locations.end_reason(request))
         if module_key == "arena-schedule":
             from core import arena_admission
             archived = await arena_admission.update(db, existing, fields)
@@ -2060,7 +2090,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     @router.get("/barn-location-share")
     async def barn_location_share(user=Depends(get_current_user)):
         role = user.get("role")
-        if role not in STAFF_ROLES and role not in ("horse_owner", "parent"):
+        # FF-18-R009: a barn owner sees their own facility's board.
+        if role not in STAFF_ROLES and role not in ADMIN_ROLES and role not in ("horse_owner", "parent"):
             raise HTTPException(403, "Permission denied")
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
         share = await db[BACKLOG_LOCATION_SHARE_COLLECTION].find_one({"barn_id": barn_id}, {"_id": 0})
@@ -2140,7 +2171,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     @router.get("/arena-schedule-share")
     async def arena_schedule_share(user=Depends(get_current_user)):
         role = user.get("role")
-        if role not in STAFF_ROLES and role not in ("horse_owner", "parent"):
+        # FF-19-R009: a barn owner sees their own facility's schedule.
+        if role not in STAFF_ROLES and role not in ADMIN_ROLES and role not in ("horse_owner", "parent"):
             raise HTTPException(403, "Permission denied")
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
         share = await db[BACKLOG_ARENA_SHARE_COLLECTION].find_one({"barn_id": barn_id}, {"_id": 0})
@@ -2165,6 +2197,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         q = {"barn_id": barn_id, "archived_at": {"$exists": False}}
         records = await db.arena_schedule_blocks.find(q, {"_id": 0}).sort([("data.date", 1), ("data.start_time", 1)]).to_list(500)
         payload = _arena_schedule_payload(share=share, records=records, owner_view=owner_view)
+        from core import arena_requests
+        if arena_requests.enabled() and not owner_view:
+            payload["lesson_links"] = True  # FF-19-R005: the page shows booking-to-lesson links
         from core import arena_resources
         if arena_resources.enabled():
             # FF-19-R002: each arena's mode and limit, and the zone its times are in.
@@ -3394,6 +3429,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             _validate_record(mod, body.data)
             allowed = {field["key"] for field in mod["fields"]}
             if set(body.data) - allowed: raise HTTPException(422, "This setup editor cannot change those fields.")
+            if module_key == "stall-map" and facility_locations.enabled():
+                await facility_locations.check_assignment(db, user.get("barn_id") or DEFAULT_BARN_ID, body.data)
+            # Refused before the setup editor claims its receipt.
+            await turnout_plans.check(db, user, user.get("barn_id") or DEFAULT_BARN_ID, module_key, body.data)
         return check
 
     for module_key in ("stall-map", "pasture-schedule", "supply-inventory", "equipment"):
@@ -3499,11 +3538,17 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             if base != commands.version(rows): raise HTTPException(409, "The module changed. Review current records before acting.")
             target = next((row for row in rows if row["id"] == parsed.target_id), None)
             if not target: raise HTTPException(404, "Current record not found.")
+            stalls = context["subject_id"] == "stall-map" and facility_locations.enabled()
             if action == "update":
                 mod = _module_for(context["subject_id"])
                 allowed = {field["key"] for field in mod["fields"]}
                 if set(parsed.data) - allowed: raise HTTPException(422, "This editor cannot change those fields.")
                 _validate_record(mod, {**target.get("data", {}), **parsed.data})
+                if stalls:  # FF-18-R006 refusals come before the receipt is claimed
+                    await facility_locations.check_assignment(db, target["barn_id"], {**target.get("data", {}), **parsed.data}, existing=target)
+            elif stalls:
+                if set(parsed.data) - {"end_reason"} or not str(parsed.data.get("end_reason") or "").strip():
+                    raise HTTPException(422, {"code": "end_reason_required", "message": "Say why this assignment is ending."})
             elif parsed.data: raise HTTPException(422, "Archiving does not edit record fields.")
         async def execute(parsed, request, user, context, base, request_id):
             await preflight(parsed, user, context, base)
@@ -3511,6 +3556,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             if commands.version(rows) != base: raise HTTPException(409, "The current record changed.")
             target = next(row for row in rows if row["id"] == parsed.target_id)
             request.state.editor_record_version = commands.version(target)
+            if parsed.data.get("end_reason"): request.state.editor_end_reason = str(parsed.data["end_reason"]).strip()[:500]
             if action == "update": await update_record(context["subject_id"], parsed.target_id, FeatureRecordIn(data=parsed.data), request, user)
             else: await archive_record(context["subject_id"], parsed.target_id, request, user)
             return {"id": parsed.target_id, "ok": True}
