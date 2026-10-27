@@ -9,19 +9,21 @@ touched, so any action the notification asks for stays open in its own domain.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import List
+from typing import Annotated, List
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
 
 # The list route returns at most 200 notifications per page.
 MAX_DISPLAYED_IDS = 200
+MAX_ID_LENGTH = 128
 
 
 class DisplayedReadIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    ids: List[str] = Field(min_length=1, max_length=MAX_DISPLAYED_IDS)
+    ids: List[Annotated[str, Field(min_length=1, max_length=MAX_ID_LENGTH)]] = Field(
+        min_length=1, max_length=MAX_DISPLAYED_IDS)
 
 
 def build_router(db, get_current_user) -> APIRouter:
@@ -29,7 +31,7 @@ def build_router(db, get_current_user) -> APIRouter:
 
     @router.post("/notifications/read-displayed")
     async def mark_displayed_read(body: DisplayedReadIn, user=Depends(get_current_user)):
-        ids = list(dict.fromkeys(i for i in body.ids if i))
+        ids = list(dict.fromkeys(body.ids))
         result = await db.notifications.update_many(
             {"user_id": user["id"], "id": {"$in": ids}, "read_at": None},
             {"$set": {"read_at": datetime.now(timezone.utc).isoformat()}},

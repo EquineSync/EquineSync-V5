@@ -111,16 +111,24 @@ function NotificationsWorkspace() {
   // that arrived after the list was fetched stay unread.
   const shownUnreadIds = data.items.filter((n) => !n.read_at).map((n) => n.id);
   const [readAnnouncement, setReadAnnouncement] = useState("");
+  const [markingShown, setMarkingShown] = useState(false);
+  const statusRef = useRef(null);
+  // A repeated message is cleared first so the live region announces it again.
+  const announce = (text) => { setReadAnnouncement(""); setTimeout(() => setReadAnnouncement(text), 50); };
   const markShown = async () => {
-    if (shownUnreadIds.length === 0) return;
+    if (markingShown || shownUnreadIds.length === 0) return;
+    setMarkingShown(true);
+    // The button disappears once nothing shown is unread; keep keyboard focus in the panel.
+    statusRef.current?.focus();
     try {
-      const r = await api.post("/notifications/read-displayed",{ids:shownUnreadIds},requestConfig);
-      const marked = r?.data?.marked ?? 0;
-      setReadAnnouncement(`Marked ${marked} notification${marked === 1 ? "" : "s"} as read.`);
+      await api.post("/notifications/read-displayed",{ids:shownUnreadIds},requestConfig);
+      announce(shownUnreadIds.length === 1 ? "The notification shown is marked read." : "The notifications shown are marked read.");
       refresh();
     } catch (err) {
-      setReadAnnouncement("Could not mark these notifications as read.");
+      announce("Could not mark these notifications as read.");
       console.warn("[notifications] mark-shown failed", err);
+    } finally {
+      setMarkingShown(false);
     }
   };
 
@@ -144,7 +152,7 @@ function NotificationsWorkspace() {
     <div className="relative" ref={ref}>
       <button
         data-testid="notifications-btn"
-        onClick={() => open?guardLeave(()=>setOpen(false)):setOpen(true)}
+        onClick={() => open?guardLeave(()=>setOpen(false)):(setReadAnnouncement(""),setOpen(true))}
         aria-label="Notifications"
         className="p-2 rounded-lg hover:bg-equine-soft relative transition-colors tap-44"
       >
@@ -176,12 +184,13 @@ function NotificationsWorkspace() {
                 <button
                   data-testid="notifications-mark-shown"
                   onClick={markShown}
+                  disabled={markingShown}
                   className="text-[11.5px] text-equine-navy hover:underline inline-flex items-center gap-1"
                 >
                   <CheckCheck className="w-3 h-3" /> Mark these read
                 </button>
               )}
-              <span className="sr-only" role="status" aria-live="polite" data-testid="notifications-read-status">{readAnnouncement}</span>
+              <span className="sr-only" role="status" aria-live="polite" tabIndex={-1} ref={statusRef} data-testid="notifications-read-status">{readAnnouncement}</span>
             </div>
           </div>
 

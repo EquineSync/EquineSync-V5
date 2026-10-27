@@ -1,6 +1,6 @@
 // FF-29-R001: "Mark these read" sends only the unread notifications on screen.
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
@@ -30,7 +30,34 @@ test("marking read sends exactly the shown unread ids, never read-all, and annou
   expect(url).toBe("/notifications/read-displayed");
   expect(body).toEqual({ ids: ["a", "c"] });
   expect(api.post.mock.calls.some(([u]) => u === "/notifications/read-all")).toBe(false);
-  await waitFor(() => expect(screen.getByTestId("notifications-read-status")).toHaveTextContent("Marked 2 notifications as read."));
+  await waitFor(() => expect(screen.getByTestId("notifications-read-status")).toHaveTextContent("The notifications shown are marked read."));
+});
+
+test("a double activation sends one request, and focus stays inside the panel", async () => {
+  api.get.mockResolvedValue({ data: { unread: 2, items: [item("a"), item("b")] } });
+  let finish; api.post.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+  render(<MemoryRouter><NotificationsBell /></MemoryRouter>);
+  await userEvent.click(screen.getByLabelText("Notifications"));
+  const button = await screen.findByTestId("notifications-mark-shown");
+  await userEvent.click(button);
+  expect(screen.getByTestId("notifications-read-status")).toHaveFocus();
+  expect(button).toBeDisabled();
+  fireEvent.click(button);
+  expect(api.post).toHaveBeenCalledTimes(1);
+  finish({ data: { ok: true, marked: 2 } });
+  await waitFor(() => expect(screen.getByTestId("notifications-read-status")).toHaveTextContent("The notifications shown are marked read."));
+});
+
+test("an earlier announcement is cleared when the panel is opened again", async () => {
+  api.get.mockResolvedValue({ data: { unread: 1, items: [item("a")] } });
+  api.post.mockResolvedValue({ data: { ok: true, marked: 1 } });
+  render(<MemoryRouter><NotificationsBell /></MemoryRouter>);
+  const bell = screen.getByLabelText("Notifications");
+  await userEvent.click(bell);
+  await userEvent.click(await screen.findByTestId("notifications-mark-shown"));
+  await waitFor(() => expect(screen.getByTestId("notifications-read-status")).toHaveTextContent("The notification shown is marked read."));
+  await userEvent.click(bell); await userEvent.click(bell);
+  expect(screen.getByTestId("notifications-read-status")).toHaveTextContent("");
 });
 
 test("unread notices on other pages do not offer a bulk action for an all-read page", async () => {

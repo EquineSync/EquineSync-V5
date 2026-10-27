@@ -95,6 +95,8 @@ def test_reading_changes_only_the_read_marker_so_the_action_stays_open(on_mongo)
     {"ids": []},
     {"ids": [f"n{i}" for i in range(notification_reads.MAX_DISPLAYED_IDS + 1)]},
     {"ids": ["a"], "all": True},
+    {"ids": [""]},
+    {"ids": ["a" * (notification_reads.MAX_ID_LENGTH + 1)]},
     {},
 ])
 def test_an_empty_oversized_or_widened_request_is_refused_and_marks_nothing(on_mongo, body):
