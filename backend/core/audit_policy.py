@@ -234,6 +234,19 @@ OUTSIDE_P01E_ROUTERS = frozenset({
     # fail-open audit.record (counts only). The D-02 role set awaits a Founder
     # classification.
     ("GET", "/api/admin/pilot-close-scorecard"),
+    # routes/testimonial_consents.py (FF-45-R005), behind PROVIDER_FEATURES=testimonial_consents.
+    # Super_admin and platform_admin record a testimonial consent request for one person,
+    # read them, check whether a use is covered, withdraw an unsigned request and record a
+    # revocation given elsewhere. Reads name the person, the testimonial and a minor's
+    # guardians. No step-up (nothing changes access or standing). The D-02 role set and any
+    # D-03 entry await a Founder classification. Audit rows are the plain fail-open
+    # audit.record after each write.
+    ("POST", "/api/admin/testimonial-consents"),
+    ("GET", "/api/admin/testimonial-consents"),
+    ("GET", "/api/admin/testimonial-consents/{consent_id}"),
+    ("GET", "/api/admin/testimonial-consents/{consent_id}/usable"),
+    ("POST", "/api/admin/testimonial-consents/{consent_id}/withdraw"),
+    ("POST", "/api/admin/testimonial-consents/{consent_id}/revoke"),
 })
 
 ALL_CLASSIFIED = FAIL_CLOSED_READS | FAIL_CLOSED_ACTIONS | ROUTINE_READS | UNRESOLVED
