@@ -36,7 +36,7 @@ def _admitted() -> List[Dict[str, Any]]:
     from core import billing_responsibility as br
     from core.recovery_care_editors import MANAGERS
     from core.permissions import CAPABILITIES
-    from core import ai_day_plan
+    from core import ai_day_plan, ai_lesson_prep
     from core import agreement_explanations as ae
 
     draft_types = sorted(AI_SOURCE_TYPES - {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation"})
@@ -86,6 +86,13 @@ def _admitted() -> List[Dict[str, Any]]:
          "reviewer": "the reader, privately", "roles": sorted(ai_day_plan.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
          "effect": "private_review_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_day_plan.FEATURE,
          "manual_path": "/today", "entry": "/today"},
+        # FF-38-R011, Trainer package T1 (founder B20/B21, 27 Oct 2026).
+        {"id": "lesson_prep_summary", "label": "Lesson prep note",
+         "task": "Summarize one lesson's records (the lesson, the horse's care flags and recent work, the rider's goals and earlier lessons) into short points, each citing its records. A minor rider's name is withheld.",
+         "source_types": ["cited_summary"], "tools": [], "output_schema": "summary points with source IDs",
+         "reviewer": "the trainer who asked, privately", "roles": sorted(ai_lesson_prep.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
+         "effect": "private_review_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_lesson_prep.FEATURE,
+         "manual_path": "/lessons", "entry": "/lessons"},
         {"id": "agreement_explanation", "label": "Agreement explanation (a review aid, not legal advice)",
          "task": "Explain one stored agreement text version in plain language; every point cites its paragraphs and the version's id and hash.",
          "source_types": ["agreement_explanation"], "tools": [], "output_schema": "explanation points with paragraph IDs",
@@ -117,7 +124,7 @@ NOT_ADMITTED = (
     # FF-38-R011: the Trainer, Barn Operations and Owner packages are approved
     # (founder B20, 27 Oct 2026, docs/AI_ASSISTANT_PACKAGES.md). Each use case
     # becomes its own lane above as it is built; the family itself never does.
-    _family("trainer_assistant", "Trainer Assistant", _APPROVED + "T1 to T4"),
+    _family("trainer_assistant", "Trainer Assistant", _APPROVED + "T2 to T4 (T1 is lesson_prep_summary)"),
     _family("barn_operations_assistant", "Barn Operations Assistant", _APPROVED + "B2 to B4 (B1 is day_plan_summary)"),
     _family("staff_barn_walk_assistant", "Staff Barn Walk Assistant",
             "replaced by Barn Operations B2 (founder B24, 27 Oct 2026), not yet built; native voice capture (FF-48-R002)"),
@@ -248,6 +255,10 @@ async def availability(db, user, *, provider_configured: bool, model: str | None
             from core import ai_shift_briefings
             if not ai_shift_briefings.enabled():
                 state, reason = "not_activated", "This optional lane is off here. The handoff reports remain available."
+        if lane["id"] == "lesson_prep_summary":
+            from core import ai_features, ai_lesson_prep
+            if not ai_features.enabled(ai_lesson_prep.FEATURE):
+                state, reason = "not_activated", "This optional lane is off here. The lesson list remains available."
         if lane["id"] == "day_plan_summary":
             from core import ai_day_plan, ai_features
             if not ai_features.enabled(ai_day_plan.FEATURE):
