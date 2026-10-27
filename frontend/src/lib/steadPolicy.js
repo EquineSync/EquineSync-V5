@@ -21,21 +21,31 @@ export const DENIED_ROUTE_PREFIXES = Object.freeze([
   "/admin", "/status", "/outage", "/login", "/reset", "/verify",
 ]);
 
-// State keys that refuse Stead when truthy, a positive number, or a non-empty list.
+// State keys that refuse Stead when truthy, any number other than zero, a
+// non-empty list, or any other value that is not plainly empty. The serious
+// contexts are named as state too (FF-47-R005), so a page that embeds an
+// approved surface cannot show Stead beside them even when its route is
+// allowed: stale or conflicting data, held writes, an open incident or
+// injury, medication, safeguarding, payment approval, signature or security.
 export const DENIED_STATE_KEYS = Object.freeze([
   "loading", "error", "offline", "permissionDenied", "apiFailure", "failedWrite",
   "unsentWrites", "pending", "warning", "warnings", "degraded", "outage",
+  "stale", "conflict", "conflicts", "heldWrites", "incident", "injury", "medication",
+  "safeguarding", "paymentApproval", "signature", "security",
 ]);
 
 export function steadEnabled(env = process.env) {
   return String((env && env[STEAD_FLAG]) || "").trim().toLowerCase() === "true";
 }
 
+// Unknown is not zero (FF-47-R001): NaN, a negative or infinite count, or an
+// unexpected object refuses Stead like a positive count does.
 function truthyState(value) {
   if (value === true) return true;
-  if (typeof value === "number") return value > 0;
+  if (typeof value === "number") return value !== 0;
   if (Array.isArray(value)) return value.length > 0;
   if (typeof value === "string") return value.trim() !== "";
+  if (value !== null && typeof value === "object") return true;
   return false;
 }
 

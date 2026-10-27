@@ -4,6 +4,9 @@ import React from "react";
 import { render, screen } from "@testing-library/react";
 
 import SetupCompletePanel from "./SetupCompletePanel";
+jest.mock("../../hooks/useWriteQueueStatus", () => () => mockWrites());
+let mockWriteState = { unsent: 0, failed: 0, held: 0 };
+const mockWrites = () => mockWriteState;
 
 beforeEach(() => {
   process.env.REACT_APP_ENABLE_STEAD = "true";
@@ -44,4 +47,18 @@ test("with the flag off the completion panel is unchanged except that Stead is a
     expect(off.container.innerHTML).toBe(withoutBadge);
     off.unmount();
   }
+});
+
+// FF-47-R001/R005: unknown blockers and unsettled offline writes refuse Stead.
+test.each([
+  ["blockers that are not a list", { blockers: null }, {}],
+  ["an unsent write", {}, { unsent: 1 }],
+  ["a failed write", {}, { failed: 2 }],
+  ["a write held for review", {}, { held: 1 }],
+])("the completion panel shows without Stead when there are %s", (_name, props, writes) => {
+  mockWriteState = { unsent: 0, failed: 0, held: 0, ...writes };
+  render(<SetupCompletePanel progress={{ completed: true }} {...props} />);
+  expect(screen.getByTestId("onboarding-complete-panel")).toBeInTheDocument();
+  expect(screen.queryByTestId("stead-badge")).toBeNull();
+  mockWriteState = { unsent: 0, failed: 0, held: 0 };
 });
