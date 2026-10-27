@@ -55,6 +55,16 @@ def test_audit_rows_record_the_voice_origin_only_when_present():
     assert build_entry(action="a", request=None, metadata=None)["metadata"] == {}
 
 
+def test_audit_origin_rule_matches_the_voice_module():
+    # build_entry repeats origin_of's rule inline (it imports no application
+    # module, which the dunning and care harnesses pin); keep the two in step.
+    from core.audit import build_entry
+    for value in ("siri", " SIRI ", "Siri", "app", "siri-shortcut", "", None):
+        headers = {} if value is None else {"x-client-origin": value}
+        row = build_entry(action="a", request=SimpleNamespace(headers=headers, client=None))
+        assert ("client_origin" in row["metadata"]) == (vf.origin_of(headers) == "siri"), value
+
+
 def test_binding_changes_with_the_feed_plan():
     task = {"id": "t", "updated_at": "1", "template_id": "x", "linked_horse_ids": ["h"], "payload": {"a": 1}}
     plans = [{"horse_id": "h", "feed": {"meals": [{"id": "m", "on": True}]}}]
