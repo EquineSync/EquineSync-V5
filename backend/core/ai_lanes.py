@@ -134,20 +134,33 @@ DEVICE_CAPABILITIES = (
     _device("lock_screen_projection", "FF-48-R003",
             "non-sensitive notification/widget projection with unlock and current-authority checks"),
     _device("headset_interaction", "FF-48-R001", "headset control binding; depends on foreground capture"),
+    # Founder decision 26 Oct 2026: Apple Watch and iOS HealthKit are the
+    # initial-launch focus; other smartwatches and health sensors are deferred.
     _device("watch_glance_acknowledgment", "FF-48-R004",
-            "watch app target, urgent-alert/today-task glance and stable acknowledgment ids; "
+            "Apple Watch (watchOS) app target, urgent-alert/today-task glance and stable acknowledgment ids; "
             "acknowledgment is never completion, approval, signing, consent or a message"),
-    _device("watch_drafts", "FF-48-R004", "watch app target and private draft capture"),
+    _device("watch_drafts", "FF-48-R004", "Apple Watch app target and private draft capture"),
+    _device("other_smartwatch", "FF-48-R004",
+            "deferred by founder decision (26 Oct 2026): Wear OS and other smartwatches are out of initial launch",
+            state="deferred"),
     _device("ride_session_capture", "FF-48-R005",
             "sensor/session producer with start/stop, pauses, missing segments, corrections and units; "
             "observations are never clinical judgment or proof a ride happened"),
     _device("gps_location", "FF-48-R005", "location permission and capture plugin; RideGps.jsx is manual entry"),
     _device("health_connection", "FF-48-R005",
-            "rider health (the person's own data, possibly a minor's): HealthKit/Health Connect behind its own "
-            "consent, guardian consent for minors; in scope per founder decision 26 Oct 2026"),
+            "rider health (the person's own data, possibly a minor's) through iOS HealthKit and an Apple Watch "
+            "workout session, behind its own consent, guardian consent for minors; initial-launch focus per "
+            "founder decision 26 Oct 2026"),
+    _device("android_health_connection", "FF-48-R005",
+            "deferred by founder decision (26 Oct 2026): Android Health Connect is out of initial launch",
+            state="deferred"),
     # Founder decision 26 Oct 2026: no horse health data from sensors at this time.
     _device("horse_sensor_connection", "FF-48-R005",
-            "deferred by founder decision (26 Oct 2026); equine BLE heart-rate or motion sensors are out of scope",
+            "deferred by founder decision (26 Oct 2026): equine BLE heart-rate or motion sensors are out of scope",
+            state="deferred"),
+    _device("external_health_sensor", "FF-48-R005",
+            "deferred by founder decision (26 Oct 2026): rider chest straps and other external health sensors "
+            "are out of initial launch; Apple Watch is the only health sensor in scope",
             state="deferred"),
 )
 
