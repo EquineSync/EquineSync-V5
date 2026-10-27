@@ -636,14 +636,21 @@ def test_revoke_for_user_marks_revoked_even_when_google_is_unreachable(monkeypat
     _run(check, monkeypatch)
 
 
-def test_revoke_for_user_is_a_no_op_when_off_or_not_connected(monkeypatch):
+def test_revoke_for_user_runs_with_the_switch_off_but_not_without_configuration(monkeypatch):
     async def check(as_user, db, google, storage):
-        await inbox.revoke_for_user(db, "nobody")
+        await inbox.revoke_for_user(db, "nobody")  # no connection: nothing happens
         await _connect(as_user)
-        monkeypatch.setenv(hlc_features.ENV_VAR, "")
+        monkeypatch.setenv(hlc_features.ENV_VAR, "")  # the switch gates new connections, not clean-up
         await inbox.revoke_for_user(db, "mgr")
         conn = await db[inbox.CONNECTIONS].find_one({"user_id": "mgr"}, {"_id": 0})
-        assert conn["status"] == "active" and "refresh_token_envelope" in conn and google.revoked == []
+        assert google.revoked == ["rt-1"] and conn["status"] == "revoked" and conn["revocation_confirmed"] is True
+        assert "refresh_token_envelope" not in conn
+        await db.users.insert_one({"id": "other2", "role": "barn_manager", "barn_id": "barn-a"})
+        await db[inbox.CONNECTIONS].insert_one({**conn, "id": "inbox_x", "user_id": "other2", "status": "active",
+                                                "refresh_token_envelope": {"key_id": "k1", "nonce": "x", "ciphertext": "y"}})
+        monkeypatch.delenv("GOOGLE_INBOX_CLIENT_SECRET")  # nothing configured: nothing changes
+        await inbox.revoke_for_user(db, "other2")
+        assert (await db[inbox.CONNECTIONS].find_one({"user_id": "other2"}))["status"] == "active"
     _run(check, monkeypatch)
 
 
