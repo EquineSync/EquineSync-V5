@@ -146,6 +146,12 @@ DEVICE_CAPABILITIES = (
     _device("ride_session_capture", "FF-48-R005",
             "sensor/session producer with start/stop, pauses, missing segments, corrections and units; "
             "observations are never clinical judgment or proof a ride happened"),
+    # Founder approval 27 Oct 2026 (siri-build-plan.md): App Intents in the
+    # iOS app; server switch VOICE_FEATURES=siri. Not yet built or run on a device.
+    _device("siri_app_intents", "FF-48-R001",
+            "read intents and the session bridge are in frontend/ios/App/App/Voice but not yet built or run "
+            "on a device; write intents (tier B/C) not built; server side dormant behind VOICE_FEATURES=siri",
+            state="built_unverified"),
     _device("gps_location", "FF-48-R005", "location permission and capture plugin; RideGps.jsx is manual entry"),
     _device("health_connection", "FF-48-R005",
             "rider health (the person's own data, possibly a minor's) through iOS HealthKit and an Apple Watch "

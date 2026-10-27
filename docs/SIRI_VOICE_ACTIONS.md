@@ -34,15 +34,40 @@ Code: `backend/core/voice_features.py`, `backend/routes/voice.py`, and the hooks
     - Stall notes are left out, because Siri may read the reply aloud.
 - **Medication doses:** `POST /api/medication-logs` (`routes/care.py`) is exercised by the in-process field-reliability suite. Its live route suites need a deployed API.
 
+## Phases 2 and 3: native foundation and read intents (written, not yet built or run on a device)
+
+Swift in `frontend/ios/App/App/Voice/`. App Intents need iOS 16, and the app supports iOS 15, so the intents are `@available(iOS 16.0, *)` and are absent on iOS 15.
+
+- **`VoiceSession.swift`:** the session Siri uses, stored in the Keychain as `WhenUnlockedThisDeviceOnly`.
+  - Every Siri action therefore needs an unlocked iPhone (FF-48-R003).
+  - It holds the access token only, never the refresh token.
+  - It accepts HTTPS API hosts only, or a localhost development server.
+- **`EquineSyncSessionPlugin.swift`:** the Capacitor plugin `EquineSyncSession` (`setSession`, `clearSession`). It is registered by `MainViewController`, a subclass of Capacitor's `CAPBridgeViewController` that `Main.storyboard` now names. RF16's source checks require both.
+- **`frontend/src/native/voiceSession.js`:** started from `AuthContext`, on the iOS shell only.
+  - It copies the current session on every authority change: sign-in, barn switch, token refresh.
+  - It clears it on sign-out or when credentials are no longer current.
+- **`VoiceAPI.swift`:** calls `/api` with `Authorization`, `X-Active-Barn` and `X-Client-Origin: siri`.
+  - A 401 clears the stored session.
+  - Refusals are turned into short replies that are safe to speak aloud.
+- **`VoiceEntities.swift`:** `HorseEntity`, with spoken-name search over barn nickname and registered name.
+- **`VoiceReadIntents.swift` (tier A):**
+  - "What's on my list today?" (`/tasks/today`)
+  - "What's left for a horse?"
+  - "Where is a horse?" (`/voice/horses/{id}/location`)
+  - "Am I clocked in?" (`/staff-portal/my-work`)
+  - "What lessons do I have today?" (`/lessons`)
+- **`VoiceShortcuts.swift`:** App Shortcuts phrases. Each one names the app.
+
+**Verified:** every Swift file type-checks against the iOS 16 simulator SDK and the Capacitor 8.4.1 framework (`swiftc -typecheck`). The project file parses (`plutil -lint`).
+
+**Not verified:** a full `xcodebuild` and a run on a simulator or phone. A full build needs about 5 GB of free disk.
+
+**Known limit:** the web access token lasts `JWT_EXP_HOURS` (4 hours). After that, Siri asks the person to open EquineSync once. A longer-lived, voice-only device credential would need an Identity design decision.
+
 ## Next phases (not built)
 
-1. Native foundation in `frontend/ios/App`:
-   - a Keychain token bridge (cleared at sign-out and on token rejection);
-   - a Swift API client sending `X-Active-Barn`, the origin and per-route idempotency keys;
-   - deep-link routing;
-   - App entities (Horse, Task, Lesson, Medication);
-   - App Shortcuts phrases.
-2. Read intents.
+1. Remaining foundation: deep-link routing, and Task, Lesson and Medication entities.
+2. Device verification of phases 2 and 3.
 3. Daily care and time-clock writes. Each write gets one confirmation dialog and needs an unlocked device.
 4. Trainer writes.
 5. Apple Watch.
