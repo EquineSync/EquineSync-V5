@@ -158,7 +158,8 @@ UNGUARDED_PATHS: Tuple[Dict[str, str], ...] = (
     {"id": "dispute_cases", "modules": "core/dispute_cases.py, routes/dispute_cases.py",
      "note": ("the invoice's payer, or for a visit complaint an owner of a horse on the visit, and the "
               "provider (often in another barn) both read the whole case they are party to: each other's "
-              "evidence, ids, horse_id, barn_id, visit id and remedies")},
+              "evidence, ids, horse_id, barn_id, visit id and remedies; when a designated payer "
+              "(FF-27-R010) raised it, the horse owner reads it too")},
     {"id": "owner_digest", "modules": "owner_digest.py",
      "note": "composed phrases to horses.owner_id, wherever the owner's account lives"},
 )
