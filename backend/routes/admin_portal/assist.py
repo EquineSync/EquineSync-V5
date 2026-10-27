@@ -54,6 +54,9 @@ def register(router, ctx) -> None:
         view = await assist.account_view(db, user_id)
         if view is None:
             raise HTTPException(404, "Account not found.")
+        if break_glass.enabled():
+            # FF-42-R006: horse and invoice records are deep reads; the lookup names them only.
+            view = break_glass.limit_account_view(view)
         await assist.record_access(db, user, scope="account", target_kind="user", target_id=user_id, reason=why,
                                    request=request, includes_minor_data=view["includes_minor_data"], required=True)
         return view

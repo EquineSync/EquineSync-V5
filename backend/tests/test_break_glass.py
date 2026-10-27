@@ -31,13 +31,20 @@ REASON = "Owner reported a missing medication record, ticket T-77"
 
 
 @pytest.fixture(autouse=True)
-def _quiet_audit(monkeypatch):
+def audit_rows(monkeypatch):
+    """Required audit rows the routes wrote, in order (action, metadata)."""
+    rows = []
+
     async def noop(**kwargs):
         return None
+
+    async def required(**kwargs):
+        rows.append((kwargs.get("action"), kwargs.get("metadata") or {}))
     monkeypatch.setattr("core.audit.record", noop)
-    monkeypatch.setattr("core.audit.record_required", noop)
+    monkeypatch.setattr("core.audit.record_required", required)
     monkeypatch.setattr("core.audit.record_denial", lambda *a, **k: None)
     monkeypatch.setattr(bg, "_indexed", False)
+    return rows
 
 
 @pytest.fixture
@@ -66,7 +73,8 @@ async def _seed(db):
         {"id": "gone-1", "barn_id": "barn-1", "role": "barn_manager", "account_status": "deleted"},
         {"id": "sa-1", "platform_role": "super_admin", "role": "admin", "barn_id": "platform"},
     ])
-    await db.horses.insert_many([{"id": "h-1", "barn_id": "barn-1", "name": "Synthetic One", "owner_id": "own-1"},
+    await db.horses.insert_many([{"id": "h-1", "barn_id": "barn-1", "name": "Synthetic One", "owner_id": "own-1",
+                                  "status": "active", "medical_notes": "synthetic private note"},
                                  {"id": "h-2", "barn_id": "barn-2", "name": "Synthetic Two"}])
 
 
@@ -97,7 +105,24 @@ def test_with_the_switch_on_deep_reads_need_a_grant_but_account_lookups_stay(on)
             for path in ("/api/admin/portal/assist/horses/h-1", "/api/admin/portal/assist/facilities/barn-1"):
                 r = await _call(db, user, "GET", _q(path))
                 assert r.status_code == 403 and "break_glass_required" in r.text, (user["id"], path, r.text)
-        assert (await _call(db, SUP, "GET", _q("/api/admin/portal/assist/accounts/own-1"))).status_code == 200
+        r = await _call(db, SUP, "GET", _q("/api/admin/portal/assist/accounts/own-1"))
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["break_glass_limited"] is True
+        assert body["horses"]["owned"] == [{"id": "h-1", "name": "Synthetic One", "barn_id": "barn-1",
+                                            "status": "active"}], "the lookup names the horse, not its record"
+        assert "synthetic private note" not in r.text
+    run_db(check)
+
+
+def test_while_off_the_account_lookup_still_carries_the_full_horse_record(monkeypatch):
+    monkeypatch.delenv("IDENTITY_FEATURES", raising=False)
+
+    async def check(db):
+        await _seed(db)
+        body = (await _call(db, SUP, "GET", _q("/api/admin/portal/assist/accounts/own-1"))).json()
+        assert "break_glass_limited" not in body
+        assert body["horses"]["owned"][0]["medical_notes"] == "synthetic private note"
     run_db(check)
 
 
@@ -122,6 +147,40 @@ def test_only_a_super_admin_with_a_fresh_step_up_and_a_reason_opens_a_grant(on):
     run_db(check)
 
 
+def test_opening_is_audited_first_or_the_grant_does_not_stay_open(on, audit_rows, monkeypatch):
+    async def check(db):
+        await _seed(db)
+        grant = (await _open(db)).json()
+        assert audit_rows[-1] == ("admin.break_glass.opened",
+                                  {"grant_id": grant["id"], "reason": REASON, "expires_at": grant["expires_at"]})
+        assert (await _call(db, SA, "GET", _q("/api/admin/portal/assist/horses/h-1"))).status_code == 200
+        action, meta = audit_rows[-1]
+        assert action == "admin.assist.read.horse" and meta["break_glass_grant_id"] == grant["id"]
+        await _call(db, SA, "POST", f"/api/admin/break-glass/grants/{grant['id']}/close")
+
+        from core.audit import AuditUnavailable
+
+        async def unavailable(**kwargs):
+            raise AuditUnavailable(kwargs.get("action") or "")
+        monkeypatch.setattr("core.audit.record_required", unavailable)
+        r = await _open(db, barn="barn-2")
+        assert r.status_code == 503, r.text
+        stored = await db.break_glass_grants.find_one({"barn_id": "barn-2"})
+        assert stored["status"] == "closed" and stored["closed_reason"] == "open_not_audited"
+        assert "open_key" not in stored and stored["notice_skipped"] == "no_reads"
+        assert await db.notifications.count_documents({"event_id": stored["id"]}) == 0, "nothing was read"
+    run_db(check)
+
+
+def test_a_session_without_an_id_cannot_open_a_grant(on):
+    async def check(db):
+        await _seed(db)
+        no_sid = {**SA, "_privileged_session": {**proven_verdict(sid="sid-1"), "sid": None}}
+        assert (await _open(db, no_sid)).status_code == 403
+        assert await db.break_glass_grants.count_documents({}) == 0
+    run_db(check)
+
+
 def test_a_grant_unlocks_one_barn_read_only_for_its_operator_and_session(on):
     async def check(db):
         await _seed(db)
@@ -135,9 +194,23 @@ def test_a_grant_unlocks_one_barn_read_only_for_its_operator_and_session(on):
         assert (await _call(db, SUP, "GET", _q("/api/admin/portal/assist/horses/h-1"))).status_code == 403
         grant = await db.break_glass_grants.find_one({"operator_user_id": "sa-1"})
         assert grant["reads"] == 2
-        mounted = {(m, r.path) for r in bg_routes.build_router(db=db, get_current_user=None).routes for m in r.methods}
-        assert not any(path.endswith("/write") for _m, path in mounted), "no route writes through a grant"
     run_db(check)
+
+
+def test_every_route_a_grant_unlocks_is_a_get():
+    """Read-only by construction: each handler that consults a grant is a GET."""
+    import ast
+    import inspect
+    from routes.admin_portal import assist as assist_routes
+    tree = ast.parse(inspect.getsource(assist_routes))
+    gated = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.AsyncFunctionDef) and "break_glass.require_grant" in ast.unparse(node):
+            methods = {d.func.attr for d in node.decorator_list
+                       if isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute)}
+            gated.append((node.name, methods))
+    assert {name for name, _m in gated} == {"assist_horse", "assist_facility"}
+    assert all(methods == {"get"} for _n, methods in gated), gated
 
 
 def test_an_expired_grant_stops_working_closes_and_tells_the_owner_and_managers(on):
@@ -158,6 +231,53 @@ def test_an_expired_grant_stops_working_closes_and_tells_the_owner_and_managers(
         await bg.sweep(db)
         assert await db.notifications.count_documents({"event_type": "break_glass_used"}) == 2, "told once"
         assert (await _open(db, barn="barn-2")).status_code == 200, "a closed grant frees the operator"
+    run_db(check)
+
+
+def test_a_notice_that_fails_is_sent_on_the_next_pass_and_only_once(on, monkeypatch):
+    real = bg._barn_management_ids
+    calls = {"n": 0}
+
+    async def flaky(db, barn_id):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("synthetic notice failure")
+        return await real(db, barn_id)
+    monkeypatch.setattr(bg, "_barn_management_ids", flaky)
+
+    async def check(db):
+        await _seed(db)
+        grant = (await _open(db)).json()
+        r = await _call(db, SA, "POST", f"/api/admin/break-glass/grants/{grant['id']}/close")
+        assert r.status_code == 200 and r.json()["status"] == "closed", "a failed notice does not fail the close"
+        stored = await db.break_glass_grants.find_one({"id": grant["id"]})
+        assert stored["owner_notified_at"] is None and stored["notice_claimed_at"] is None
+        assert await db.notifications.count_documents({"event_type": "break_glass_used"}) == 0
+        await bg.sweep(db)
+        assert sorted(n["user_id"] for n in await db.notifications.find(
+            {"event_type": "break_glass_used"}).to_list(10)) == ["mgr-1", "own-1"]
+        await bg.sweep(db)
+        assert await db.notifications.count_documents({"event_type": "break_glass_used"}) == 2
+    run_db(check)
+
+
+def test_the_recorded_owner_and_member_managers_are_told_and_an_empty_barn_is_marked(on):
+    async def check(db):
+        await _seed(db)
+        await db.barns.insert_many([{"id": "barn-3", "name": "Third Barn", "owner_user_id": "rec-own"},
+                                    {"id": "barn-4", "name": "Empty Barn"}])
+        await db.users.insert_many([{"id": "rec-own", "barn_id": "barn-elsewhere", "role": "rider"},
+                                    {"id": "mem-mgr", "barn_id": "barn-elsewhere", "role": "rider"}])
+        await db.account_memberships.insert_one({"user_id": "mem-mgr", "barn_id": "barn-3", "role": "barn_manager",
+                                                 "membership_status": "active"})
+        grant = (await _open(db, barn="barn-3")).json()
+        await _call(db, SA, "POST", f"/api/admin/break-glass/grants/{grant['id']}/close")
+        told = await db.notifications.find({"event_id": grant["id"]}).to_list(10)
+        assert sorted(n["user_id"] for n in told) == ["mem-mgr", "rec-own"]
+        empty = (await _open(db, barn="barn-4")).json()
+        await _call(db, SA, "POST", f"/api/admin/break-glass/grants/{empty['id']}/close")
+        stored = await db.break_glass_grants.find_one({"id": empty["id"]})
+        assert stored["notice_gap"] is True and stored["notice_recipient_count"] == 0
     run_db(check)
 
 

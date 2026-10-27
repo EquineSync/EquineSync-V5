@@ -65,10 +65,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
         privileged_session.enforce_step_up(user)
         reason = require_reason(body.reason)
         row = await bg.open_grant(db, user, barn_id=body.barn_id.strip(), reason=reason)
-        await audit.record_required(action="admin.break_glass.opened", user=user, request=request,
-                                    resource_type="barn", resource_id=row["barn_id"], outcome="success",
-                                    status_code=200, metadata={"grant_id": row["id"], "reason": reason,
-                                                               "expires_at": row["expires_at"]})
+        try:
+            await audit.record_required(action="admin.break_glass.opened", user=user, request=request,
+                                        resource_type="barn", resource_id=row["barn_id"], outcome="success",
+                                        status_code=200, metadata={"grant_id": row["id"], "reason": reason,
+                                                                   "expires_at": row["expires_at"]})
+        except Exception:
+            # An opening the audit store did not acknowledge does not stay open.
+            await bg.abort_unaudited_open(db, row["id"])
+            raise
         return row
 
     @router.post(BASE + "/{grant_id}/close")
