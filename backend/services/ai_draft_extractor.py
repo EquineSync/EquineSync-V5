@@ -855,6 +855,12 @@ class AIStorageClient:
             ExpiresIn=ttl_seconds,
         )
 
+    def put_bytes(self, *, key: str, data: bytes, mime_type: str) -> None:
+        """Server-side write for sources EquineSync fetched itself (FF-05-R009 inbox import)."""
+        if not data or len(data) > AI_MAX_BYTES:
+            raise ValueError("AI source size out of bounds")
+        self._s3().put_object(Bucket=self.bucket, Key=key, Body=data, ContentType=mime_type)
+
     def read_bytes(self, *, key: str, mime_type: str, max_bytes: Optional[int] = None) -> StoredSourceBytes:
         limit = AI_MAX_BYTES if max_bytes is None else min(max_bytes, AI_MAX_BYTES)
         if limit <= 0:
