@@ -67,7 +67,7 @@ async def envelope_reference(db, *, barn_id: str, template_id: str, provider_tem
         return {"state": LOOKUP_FAILED, **base}
     if not row:
         return {"state": NO_STORED_TEXT, **base}
-    if (row.get("provider_template_id") or "").strip() != (provider_template_id or "").strip():
+    if str(row.get("provider_template_id") or "").strip() != str(provider_template_id or "").strip():
         # Added as a copy of another DocuSign template: not what this envelope sends.
         return {"state": PROVIDER_TEMPLATE_MISMATCH, "version_provider_template_id": row.get("provider_template_id"), **base}
     return {"state": RECORDED, **texts.reference(row), **base}
