@@ -124,6 +124,19 @@ def test_a_replay_after_staff_wrote_the_entry_returns_the_written_record_to_its_
     assert world["db"].medication_logs.count_documents({"medication_id": world["mid"]}) == 2
 
 
+def test_a_replay_after_the_written_entry_was_removed_gets_the_conflict_answer_with_its_id(client, world):
+    second, body = _held_medication(client, world)
+    resolved = client.post(f"/api/sync-conflicts/{body['sync_conflict_id']}/resolve",
+                           json={"decision": "write_incoming"}, headers=world["mgr"])
+    written_id = world["db"].sync_conflicts.find_one({"id": body["sync_conflict_id"]})["written_id"]
+    assert resolved.status_code == 200 and written_id
+    world["db"].medication_logs.delete_one({"id": written_id})      # the record path now misses
+    again = client.post("/api/medication-logs", json=second, headers=world["mgr"])
+    assert again.status_code == 200, again.text
+    assert again.json()["duplicate"] is True and again.json()["id"] == written_id
+    assert world["db"].medication_logs.count_documents({"medication_id": world["mid"]}) == 1
+
+
 class _Async:
     """Just enough of a Motor collection over the test's pymongo one."""
 
