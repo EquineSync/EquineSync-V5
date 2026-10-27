@@ -140,6 +140,7 @@ from routes.facility_locations import build_router as build_facility_locations_r
 from routes.safeguarding import build_router as build_safeguarding_router
 from routes.service_provider_payments import build_router as build_service_provider_payments_router
 from routes.provider_practices import build_router as build_provider_practices_router
+from routes.provider_visit_prep import build_router as build_provider_visit_prep_router
 from routes.temporary_requests import build_router as build_temporary_requests_router
 from routes.provider_credentials import build_router as build_provider_credentials_router
 from routes.identity_duplicates import build_router as build_identity_duplicates_router
@@ -776,6 +777,14 @@ api_router.include_router(build_trainer_billing_packages_router(
 # events arrive on the provider-payments webhook above and are routed to the
 # practice row by core/provider_kyc.py.
 api_router.include_router(build_provider_practices_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-26-R004 — "Visit prep", what happens before a provider's visit
+# (core/provider_visit_prep.py), behind PROVIDER_FEATURES=visit_prep. Kept
+# apart from Care's preparation records and care tasks by design.
+api_router.include_router(build_provider_visit_prep_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
