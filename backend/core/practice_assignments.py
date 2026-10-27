@@ -96,7 +96,7 @@ async def _family_rider(db, user, rider_id: Any) -> Dict[str, Any]:
         raise HTTPException(404, "Rider not found")
     if await minor_without_guardian(db, user, rider):
         raise HTTPException(403, "A guardian keeps the practice list and reports for a rider who is a minor, or whose age is not "
-                                 "recorded on their student profile. Barn staff can record the age.")
+                                 "recorded on their student profile. Ask the barn to check the rider's student profile.")
     return rider
 
 

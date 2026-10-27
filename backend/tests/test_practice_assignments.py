@@ -295,4 +295,4 @@ def test_an_account_linked_rider_whose_profile_has_no_age_fails_closed_and_says_
     db.riders.insert_one({"id": "r_noage", "barn_id": BARN, "full_name": "Noa", "student_profile_id": "s_noage", "minor_status": "adult",
                           "age": 30, "account_user_id": "stranger_pa", "trainer_id": "trainer_pa"})
     refused = client.get("/api/my-practice/r_noage", headers=h("stranger_pa"))
-    assert refused.status_code == 403 and "Barn staff can record the age" in refused.text
+    assert refused.status_code == 403 and "check the rider's student profile" in refused.text
