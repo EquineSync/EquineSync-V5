@@ -228,8 +228,33 @@ def test_a_failure_after_the_ledger_row_resumes_on_retry(honest, monkeypatch):
     assert [c["action"] for c in captured].count("care.task_outcome.corrected") == 1
     assert [e["event_type"] for e in db.task_events.rows].count(outcomes.CORRECTED_EVENT) == 1
     again = _correct(db, GROOM, "task-feed", cid, "partial", reason="Only half the hay")
-    assert again.json()["applied_now"] is False
+    assert again.json()["replayed"] is True
     assert [c["action"] for c in captured].count("care.task_outcome.corrected") == 1
+    assert [e["event_type"] for e in db.task_events.rows].count(outcomes.CORRECTED_EVENT) == 1
+
+
+def test_a_failure_after_the_applied_mark_still_records_the_audit(honest, monkeypatch):
+    captured = _capture_audit(monkeypatch)
+    db = _seeded_db()
+    cid = _complete(db, "task-feed", "groom-done-10", "done")["completion"]["id"]
+    real_mark = outcomes.mark_audited
+    calls = {"n": 0}
+
+    async def die_before_mark(db_, key):
+        if calls["n"] == 0:
+            calls["n"] += 1
+            raise RuntimeError("process died")
+        return await real_mark(db_, key)
+
+    monkeypatch.setattr(outcomes, "mark_audited", die_before_mark)
+    with pytest.raises(RuntimeError):
+        _correct(db, GROOM, "task-feed", cid, "skipped", reason="Away")
+    assert db.task_outcome_corrections.rows[0]["state"] == "applied"
+    r = _correct(db, GROOM, "task-feed", cid, "skipped", reason="Away")
+    assert r.status_code == 200 and db.task_outcome_corrections.rows[0]["audited"] is True
+    # Repeated rather than lost; the event was not repeated.
+    assert [c["action"] for c in captured].count("care.task_outcome.corrected") == 2
+    assert [e["event_type"] for e in db.task_events.rows].count(outcomes.CORRECTED_EVENT) == 1
 
 
 def test_a_resend_that_loses_the_race_still_succeeds(honest, monkeypatch):
