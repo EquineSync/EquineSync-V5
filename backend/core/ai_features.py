@@ -33,6 +33,7 @@ WATCH = "watch"
 # FF-38-R011, approved packages (founder B20, 27 Oct 2026): one name per use case.
 ASSISTANT_DAY_PLAN = "assistant_day_plan"  # B1, core/ai_day_plan.py
 ASSISTANT_LESSON_PREP = "assistant_lesson_prep"  # T1, core/ai_lesson_prep.py
+ASSISTANT_HORSE_WEEK = "assistant_horse_week"  # O1, core/ai_horse_week.py
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
