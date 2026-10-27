@@ -385,17 +385,17 @@ async def revoke_for_user(db, user_id: str) -> None:
     imports, not clean-up of a grant someone already gave. Best effort: if Google can't be
     reached or the token can't be opened, that is logged and the connection is still marked
     revoked, its sealed token deleted, its daily check turned off and its pending candidates
-    removed. A no-op when there is no connection or nothing is configured (no Google client
-    or keyring). Never raises for a Google or token failure; database errors propagate.
+    removed. Without a configured Google client and keyring the Google call is skipped
+    (revocation_confirmed stays False) but the row is still cleaned up, because a keyring
+    restored later would make a kept token readable again. A no-op only when there is no
+    connection. Never raises for a Google or token failure; database errors propagate.
     """
     conn = await db[CONNECTIONS].find_one({"user_id": user_id}, {"_id": 0})
     if not conn or (conn.get("status") == "revoked" and not conn.get("refresh_token_envelope")):
         return  # nothing left to revoke; a repeat call keeps the recorded outcome
     cfg = config()
-    if cfg is None:
-        return
     confirmed = False
-    if conn.get("refresh_token_envelope"):
+    if cfg is not None and conn.get("refresh_token_envelope"):
         try:
             confirmed = await revoke(open_token(cfg, conn))
         except Exception as exc:  # no traceback: it could carry the token

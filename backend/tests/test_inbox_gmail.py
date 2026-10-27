@@ -636,7 +636,7 @@ def test_revoke_for_user_marks_revoked_even_when_google_is_unreachable(monkeypat
     _run(check, monkeypatch)
 
 
-def test_revoke_for_user_runs_with_the_switch_off_but_not_without_configuration(monkeypatch):
+def test_revoke_for_user_runs_with_the_switch_off_and_cleans_up_without_configuration(monkeypatch):
     async def check(as_user, db, google, storage):
         await inbox.revoke_for_user(db, "nobody")  # no connection: nothing happens
         await _connect(as_user)
@@ -648,9 +648,15 @@ def test_revoke_for_user_runs_with_the_switch_off_but_not_without_configuration(
         await db.users.insert_one({"id": "other2", "role": "barn_manager", "barn_id": "barn-a"})
         await db[inbox.CONNECTIONS].insert_one({**conn, "id": "inbox_x", "user_id": "other2", "status": "active",
                                                 "refresh_token_envelope": {"key_id": "k1", "nonce": "x", "ciphertext": "y"}})
-        monkeypatch.delenv("GOOGLE_INBOX_CLIENT_SECRET")  # nothing configured: nothing changes
+        await db[inbox.CANDIDATES].insert_one({"id": "c-x", "connection_id": "inbox_x", "user_id": "other2",
+                                               "message_id": "m7", "status": "pending"})
+        monkeypatch.delenv("GOOGLE_INBOX_CLIENT_SECRET")  # unconfigured: no Google call, but the row is cleaned up
         await inbox.revoke_for_user(db, "other2")
-        assert (await db[inbox.CONNECTIONS].find_one({"user_id": "other2"}))["status"] == "active"
+        other = await db[inbox.CONNECTIONS].find_one({"user_id": "other2"}, {"_id": 0})
+        assert other["status"] == "revoked" and other["status_reason"] == "account_deleted"
+        assert other["revocation_confirmed"] is False and "refresh_token_envelope" not in other
+        assert await db[inbox.CANDIDATES].count_documents({"connection_id": "inbox_x"}) == 0
+        assert google.revoked == ["rt-1"]  # only the configured revocation above reached Google
     _run(check, monkeypatch)
 
 
@@ -687,4 +693,17 @@ def test_a_refused_token_never_relabels_a_revoked_connection(monkeypatch):
         with pytest.raises(inbox.HTTPException):
             await inbox.access_token(db, inbox.config(), conn)  # a pass that loaded the row before revocation
         assert (await db[inbox.CONNECTIONS].find_one({"user_id": "mgr"}))["status"] == "revoked"
+    _run(check, monkeypatch)
+
+
+def test_revoke_for_user_without_any_configuration_still_drops_the_token(monkeypatch):
+    async def check(as_user, db, google, storage):
+        await _connect(as_user)
+        for key in ("GOOGLE_INBOX_CLIENT_ID", "GOOGLE_INBOX_CLIENT_SECRET", "INBOX_TOKEN_KEYRING_JSON"):
+            monkeypatch.delenv(key)  # nothing configured, as after a config gap
+        await inbox.revoke_for_user(db, "mgr")
+        conn = await db[inbox.CONNECTIONS].find_one({"user_id": "mgr"}, {"_id": 0})
+        assert conn["status"] == "revoked" and conn["status_reason"] == "account_deleted"
+        assert conn["revocation_confirmed"] is False and "refresh_token_envelope" not in conn
+        assert google.revoked == []  # the Google call is skipped, nothing else is
     _run(check, monkeypatch)
