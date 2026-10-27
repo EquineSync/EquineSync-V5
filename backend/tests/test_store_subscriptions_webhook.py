@@ -57,6 +57,9 @@ class _Coll:
                 return {k: v for k, v in row.items() if k != "_id"}
         return None
 
+    async def create_index(self, *args, **kwargs):
+        return None
+
     async def insert_one(self, doc):
         if self.unique and any(r.get(self.unique) == doc.get(self.unique) for r in self.rows):
             raise DuplicateKeyError(f"dup {self.unique}")

@@ -21,7 +21,7 @@ def test_wave_e_report_covers_initial_live_event_scope_without_live_calls():
 
     assert report["overall_status"] == "pass"
     assert report["issue_counts"] == {}
-    assert report["webhooks"]["handled_event_count"] == 11
+    assert report["webhooks"]["handled_event_count"] == 15  # 11 + four payment-fact events (FF-27-R006)
     assert report["webhooks"]["initial_live_event_scope_covered"] is True
     assert set(report["webhooks"]["initial_live_event_scope"]) <= set(report["webhooks"]["handled_events"])
     assert report["owner_projection"]["subscription_endpoint"] == "/api/subscriptions/me"

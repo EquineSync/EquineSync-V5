@@ -1,0 +1,174 @@
+"""Subscription payment facts and the 60-day retained-payment check
+(FF-27-R006, founder row B19). Real Mongo, private database per test."""
+import asyncio
+import os
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import motor.motor_asyncio
+
+from core import subscription_payment_ledger as ledger
+from core.store_subscription_events import StoreEvent
+from routes import store_subscriptions_webhook as store_hook
+from routes import subscriptions_webhook_handlers as H
+
+NOW = datetime(2026, 10, 27, 12, 0, tzinfo=timezone.utc)
+
+
+def _ago(days):
+    return (NOW - timedelta(days=days)).isoformat()
+
+
+def _scenario(callback):
+    async def run():
+        client = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
+        db = client[f"{os.environ.get('DB_NAME', 'equinesync_test')}_ledger_{uuid.uuid4().hex[:8]}"]
+        try:
+            await callback(db)
+        finally:
+            await client.drop_database(db.name)
+            client.close()
+    asyncio.run(run())
+
+
+async def _sub(db, account="barn_a", **extra):
+    await db.subscriptions.insert_one({"id": f"sub_{account}", "barn_id": account, "stripe_subscription_id": f"sub_{account}",
+                                       "stripe_customer_id": f"cus_{account}", "status": "active", **extra})
+
+
+async def _fact(db, kind, days, account="barn_a"):
+    await ledger.record(db, key=f"t:{uuid.uuid4().hex}", account_id=account, source=ledger.SOURCE_STRIPE, kind=kind, at=_ago(days))
+
+
+def test_sixty_days_of_continuous_paid_membership():
+    async def check(db):
+        await _sub(db)
+        await _fact(db, ledger.KIND_PAID, 70)
+        await _fact(db, ledger.KIND_PAID, 40)
+        result = await ledger.retained_payment(db, account_id="barn_a", now=NOW)
+        assert result["eligible"] and result["settled_since"] == _ago(70) and not result["reversed"]
+        assert result["source"] == ledger.SOURCE_STRIPE
+        assert not (await ledger.retained_payment(db, account_id="barn_a", min_days=90, now=NOW))["eligible"]
+        assert not (await ledger.retained_payment(db, account_id="barn_b", now=NOW))["eligible"]
+    _scenario(check)
+
+
+def test_a_refund_dispute_or_cancellation_restarts_the_clock():
+    for kind in (ledger.KIND_REFUNDED, ledger.KIND_DISPUTED, ledger.KIND_CANCELED):
+        async def check(db, kind=kind):
+            await _sub(db)
+            await _fact(db, ledger.KIND_PAID, 100)
+            await _fact(db, kind, 20)
+            result = await ledger.retained_payment(db, account_id="barn_a", now=NOW)
+            assert not result["eligible"] and result["reversed"] and result["settled_since"] is None
+            await _fact(db, ledger.KIND_PAID, 10)
+            result = await ledger.retained_payment(db, account_id="barn_a", now=NOW)
+            assert result["settled_since"] == _ago(10) and not result["eligible"]
+        _scenario(check)
+
+
+def test_an_old_disruption_before_a_fresh_sixty_day_run_is_fine():
+    async def check(db):
+        await _sub(db)
+        await _fact(db, ledger.KIND_PAID, 200)
+        await _fact(db, ledger.KIND_REFUNDED, 150)
+        await _fact(db, ledger.KIND_PAID, 65)
+        result = await ledger.retained_payment(db, account_id="barn_a", now=NOW)
+        assert result["eligible"] and result["settled_since"] == _ago(65) and not result["reversed"]
+    _scenario(check)
+
+
+def test_membership_must_be_active_and_not_ending():
+    for extra in ({"status": "past_due"}, {"status": "trialing"}, {"cancel_at_period_end": True}, {"status": "canceled"}):
+        async def check(db, extra=extra):
+            await _sub(db, **extra)
+            await _fact(db, ledger.KIND_PAID, 90)
+            assert not (await ledger.retained_payment(db, account_id="barn_a", now=NOW))["eligible"]
+        _scenario(check)
+
+
+def _event(etype, obj, created=None):
+    return {"id": f"evt_{uuid.uuid4().hex[:12]}", "type": etype, "created": int((created or NOW).timestamp()),
+            "data": {"object": obj}}
+
+
+def test_stripe_paid_link_refund_and_dispute_are_recorded_once():
+    async def check(db):
+        await _sub(db)
+        invoice = {"id": "in_1", "customer": "cus_barn_a", "amount_paid": 4999, "amount_due": 4999, "status": "paid",
+                   "status_transitions": {"paid_at": int((NOW - timedelta(days=61)).timestamp())}}
+        paid = _event("invoice.paid", invoice)
+        assert (await H.process_event(db, paid))[0] == 200
+        link = _event("invoice_payment.paid", {"invoice": "in_1", "amount_paid": 4999, "payment": {"type": "payment_intent", "payment_intent": "pi_1"}})
+        assert (await H.process_event(db, link))[0] == 200
+        assert (await db.payments.find_one({"stripe_payment_intent_id": "pi_1"}))["barn_id"] == "barn_a"
+        assert (await ledger.retained_payment(db, account_id="barn_a", now=NOW))["eligible"]
+
+        refund = _event("charge.refunded", {"id": "ch_1", "payment_intent": "pi_1", "amount_refunded": 4999})
+        assert (await H.process_event(db, refund))[0] == 200
+        assert (await H.process_event(db, {**refund, "id": f"evt_{uuid.uuid4().hex[:12]}"}))[0] == 200  # a second delivery
+        dispute = _event("charge.dispute.created", {"id": "dp_1", "payment_intent": "pi_1", "amount": 4999, "status": "needs_response"})
+        assert (await H.process_event(db, dispute))[0] == 200
+        kinds = sorted(r["kind"] for r in await db[ledger.COLLECTION].find({"account_id": "barn_a"}).to_list(None))
+        assert kinds == ["disputed", "paid", "refunded"]
+        result = await ledger.retained_payment(db, account_id="barn_a", now=NOW)
+        assert not result["eligible"] and result["reversed"]
+        assert (await db.payments.find_one({"stripe_payment_intent_id": "pi_1"}))["dispute_status"] == "needs_response"
+    _scenario(check)
+
+
+def test_charges_that_did_not_pay_a_subscription_are_ignored():
+    async def check(db):
+        await db.payments.insert_one({"stripe_payment_intent_id": "pi_pkg", "barn_id": "barn_a", "subscription_id": None})
+        for etype, obj in [("charge.refunded", {"id": "ch_pkg", "payment_intent": "pi_pkg", "amount_refunded": 100}),
+                           ("charge.dispute.created", {"id": "dp_x", "payment_intent": "pi_other", "amount": 100})]:
+            status, body = await H.process_event(db, _event(etype, obj))
+            assert status == 200 and body["status"] == H.STATUS_NOT_SUBSCRIPTION
+        assert await db[ledger.COLLECTION].count_documents({}) == 0
+    _scenario(check)
+
+
+def test_a_free_invoice_is_not_a_payment_and_an_unsynced_link_retries():
+    async def check(db):
+        await _sub(db)
+        free = _event("invoice.paid", {"id": "in_trial", "customer": "cus_barn_a", "amount_paid": 0, "amount_due": 0, "status": "paid"})
+        assert (await H.process_event(db, free))[0] == 200
+        assert await db[ledger.COLLECTION].count_documents({}) == 0
+        early = _event("invoice_payment.paid", {"invoice": "in_unknown", "payment": {"payment_intent": "pi_9"}})
+        try:
+            await H.process_event(db, early)
+            raise AssertionError("expected a retry")
+        except H.HTTPException as exc:
+            assert exc.status_code == 503
+    _scenario(check)
+
+
+def test_cancellations_are_one_fact_per_date():
+    async def check(db):
+        obj = {"id": "sub_barn_a", "status": "active", "cancel_at_period_end": True,
+               "cancel_at": int((NOW + timedelta(days=20)).timestamp()), "canceled_at": int(NOW.timestamp())}
+        await H._record_cancellation(db, "barn_a", "sub_barn_a", obj)
+        await H._record_cancellation(db, "barn_a", "sub_barn_a", obj)
+        await H._record_cancellation(db, "barn_a", "sub_barn_a", {"id": "sub_barn_a", "status": "active"})
+        assert await db[ledger.COLLECTION].count_documents({"kind": ledger.KIND_CANCELED}) == 1
+    _scenario(check)
+
+
+def _store(event_type, *, period="NORMAL", cancel_reason=None, event_id=None):
+    return StoreEvent(event_id=event_id or uuid.uuid4().hex, event_type=event_type, app_user_id="u1", candidate_user_ids=("u1",),
+                      store="app_store", raw_store="APP_STORE", environment="production", product_id="p", new_product_id=None,
+                      period_type=period, event_at=_ago(5), event_at_ms=None, purchased_at=None, expiration_at=None,
+                      cancel_reason=cancel_reason, expiration_reason=None, transaction_id=None, original_transaction_id=None)
+
+
+def test_store_events_become_payment_facts():
+    async def check(db):
+        renewal = _store("RENEWAL", event_id="rc_1")
+        for event in (renewal, renewal, _store("INITIAL_PURCHASE", period="TRIAL"),
+                      _store("CANCELLATION", cancel_reason="CUSTOMER_SUPPORT"), _store("CANCELLATION", cancel_reason="UNSUBSCRIBE"),
+                      _store("EXPIRATION"), _store("BILLING_ISSUE"), _store("UNCANCELLATION")):
+            await store_hook._record_ledger_fact(db, event, account_id="acct_t")
+        kinds = sorted(r["kind"] for r in await db[ledger.COLLECTION].find({"account_id": "acct_t"}).to_list(None))
+        assert kinds == ["canceled", "canceled", "paid", "payment_failed", "refunded"]
+        assert all(r["source"] == ledger.SOURCE_STORE for r in await db[ledger.COLLECTION].find().to_list(None))
+    _scenario(check)
