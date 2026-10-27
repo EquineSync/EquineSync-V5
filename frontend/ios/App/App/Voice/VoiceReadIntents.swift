@@ -24,15 +24,17 @@ func voiceLessonDate(_ raw: String, zone: TimeZone) -> Date? {
     if text.count > 10, text[text.index(text.startIndex, offsetBy: 10)] == " " {
         text.replaceSubrange(text.index(text.startIndex, offsetBy: 10)...text.index(text.startIndex, offsetBy: 10), with: "T")
     }
-    for options: ISO8601DateFormatter.Options in [[.withInternetDateTime, .withFractionalSeconds], [.withInternetDateTime]] {
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = options
-        if let date = iso.date(from: text) { return date }
-    }
+    // Seconds' fractions never matter for a spoken time, and an hour-only
+    // offset ("+05") is written out ("+05:00") so one parser reads them all.
+    text = text.replacingOccurrences(of: #"(:\d{2})\.\d+"#, with: "$1", options: .regularExpression)
+    text = text.replacingOccurrences(of: #"([+-]\d{2})$"#, with: "$1:00", options: .regularExpression)
+    let iso = ISO8601DateFormatter()
+    iso.formatOptions = [.withInternetDateTime]
+    if let date = iso.date(from: text) { return date }
     let local = DateFormatter()
     local.locale = Locale(identifier: "en_US_POSIX")
     local.timeZone = zone
-    for format in ["yyyy-MM-dd'T'HH:mm:ss.SSSSSS", "yyyy-MM-dd'T'HH:mm:ss.SSS", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm"] {
+    for format in ["yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm"] {
         local.dateFormat = format
         if let date = local.date(from: text) { return date }
     }
@@ -197,10 +199,16 @@ struct MyLessonsIntent: AppIntent {
             fmt.timeStyle = .short
             fmt.dateStyle = .none
             fmt.timeZone = zone
-            var text = mine.isEmpty ? "You have no lessons today."
-                : "You have \(mine.count) today: \(voiceList(mine.sorted().map { fmt.string(from: $0) }, limit: 5))."
-            if others > 0 { text += " \(others) more today for other trainers." }
-            if unreadable > 0 { text += " I couldn't read the time of \(unreadable); check the app." }
+            var parts: [String] = []
+            if !mine.isEmpty {
+                parts.append("You have \(mine.count) today: \(voiceList(mine.sorted().map { fmt.string(from: $0) }, limit: 5)).")
+            } else if unreadable == 0 {
+                parts.append(others > 0 ? "You aren't the trainer on any lesson today." : "You have no lessons today.")
+            }
+            // A trainer also sees lessons they cover; a manager sees the barn's.
+            if others > 0 { parts.append("\(others) more on the schedule you can see today.") }
+            if unreadable > 0 { parts.append("I couldn't read the time of \(unreadable) today; check the app.") }
+            let text = parts.joined(separator: " ")
             return speak(text)
         } catch {
             return speak(spoken(error))

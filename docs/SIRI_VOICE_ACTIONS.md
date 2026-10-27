@@ -42,7 +42,8 @@ Swift in `frontend/ios/App/App/Voice/`. App Intents need iOS 16, and the app sup
   - Every intent also declares `authenticationPolicy = .requiresAuthentication`, so Siri asks for an unlock first (FF-48-R003). A locked Keychain is told apart from a missing session: "Unlock your iPhone" versus "sign in first".
   - It holds the access token only, never the refresh token.
   - It accepts only the known API bases: `https://api.equine-sync.com/api` and the two staging hosts, on the default port, with no user info, query or fragment. A localhost server is accepted in Debug builds only.
-  - A new session replaces the old one in place (update, then add if none exists), so a failed write never leaves the phone with no session.
+  - A new session replaces the old one in place (update, then add if none exists). If a write fails, the stored session stays only when it is the same person in the same barn (a failed token refresh); any other stored session is cleared.
+  - Saving, clearing and the 401 compare-and-clear share one lock, so a late rejection of an old token can't delete a session saved a moment before.
 - **`EquineSyncSessionPlugin.swift`:** the Capacitor plugin `EquineSyncSession` (`setSession`, `clearSession`). It is registered by `MainViewController`, a subclass of Capacitor's `CAPBridgeViewController` that `Main.storyboard` now names. RF16's source checks require both.
 - **`frontend/src/native/voiceSession.js`:** started from `AuthContext`, on the iOS shell only.
   - It copies the current session on every authority change: sign-in, barn switch, token refresh.
@@ -58,10 +59,10 @@ Swift in `frontend/ios/App/App/Voice/`. App Intents need iOS 16, and the app sup
   - "Where is a horse?" (`/voice/horses/{id}/location`). Where the horse is now is preferred over a planned turnout.
   - "Am I clocked in?" (`/staff-portal/my-work`)
   - "What lessons do I have today?" (`/lessons`)
-    - Reads the lessons the person teaches (`trainer_user_id` or `trainer_id` is theirs), and counts the others they can see ("3 more today for other trainers").
+    - Reads the lessons the person teaches (`trainer_user_id` or `trainer_id` is theirs), and counts the others they can see ("3 more on the schedule you can see today"). For a trainer, those are lessons they cover; for a manager, the rest of the barn.
     - Cancelled and completed lessons are left out, as the server leaves them out.
     - "Today" is the barn's day, from the `timezone` that `/tasks/today` returns, or the phone's zone if that call fails.
-    - Start times are read in every form the server accepts: fractional seconds, an offset or none, `T` or a space. A time with no offset is the barn's local time. A lesson today whose time still can't be read is counted aloud ("I couldn't read the time of 1; check the app") rather than dropped.
+    - Start times are read in the forms the server accepts: fractional seconds (ignored), an offset (`Z`, `+05:30`, `-0500`, `+05`) or none, `T` or a space. A time with no offset is the barn's local time. A lesson today whose time still can't be read is counted aloud ("I couldn't read the time of 1; check the app") rather than dropped, and Siri then doesn't claim there are no lessons.
 - **`VoiceShortcuts.swift`:** App Shortcuts phrases. Each one names the app.
 
 **Verified:** every Swift file type-checks against the iOS 16 simulator SDK and the Capacitor 8.4.1 framework (`swiftc -typecheck`). The project file parses (`plutil -lint`).

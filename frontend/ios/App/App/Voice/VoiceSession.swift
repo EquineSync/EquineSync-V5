@@ -18,6 +18,9 @@ struct VoiceSession: Codable, Equatable {
     enum Lookup { case session(VoiceSession), missing, locked }
 
     private static let service = "com.equinesync.app.voice-session"
+    /// The plugin and the intents run in the app's process; one lock keeps a
+    /// read-then-delete from removing a session saved in between.
+    private static let lock = NSLock()
     private static let account = "current"
 
     /// The only API hosts a session may point at: production, the canonical
@@ -48,6 +51,7 @@ struct VoiceSession: Codable, Equatable {
     /// Replaces the stored session in place, so a failed write never leaves
     /// the device without the previous one.
     static func save(_ session: VoiceSession) -> Bool {
+        lock.lock(); defer { lock.unlock() }
         guard isAllowedAPIBase(session.apiBase), !session.token.isEmpty, !session.userId.isEmpty,
               let data = try? JSONEncoder().encode(session) else { return false }
         let attributes: [String: Any] = [
@@ -81,6 +85,11 @@ struct VoiceSession: Codable, Equatable {
 
     @discardableResult
     static func clear() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return deleteItem()
+    }
+
+    private static func deleteItem() -> Bool {
         let status = SecItemDelete(baseQuery as CFDictionary)
         return status == errSecSuccess || status == errSecItemNotFound
     }
@@ -88,6 +97,7 @@ struct VoiceSession: Codable, Equatable {
     /// Clears only if the stored session still carries this token, so a late
     /// rejection of an old token never removes a newer sign-in.
     static func clear(ifToken token: String) {
-        if load()?.token == token { clear() }
+        lock.lock(); defer { lock.unlock() }
+        if load()?.token == token { _ = deleteItem() }
     }
 }

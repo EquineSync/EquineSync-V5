@@ -25,7 +25,12 @@ public class EquineSyncSessionPlugin: CAPPlugin, CAPBridgedPlugin {
         if VoiceSession.save(session) {
             call.resolve()
         } else {
-            VoiceSession.clear()
+            // A failed refresh keeps the same person's working session in the
+            // same barn (the server still rejects it once expired); a session
+            // for anyone or anywhere else never stays behind.
+            if let stored = VoiceSession.load(), stored.userId != userId || stored.barnId != session.barnId {
+                VoiceSession.clear()
+            }
             call.reject("The session could not be stored")
         }
     }
