@@ -5,20 +5,30 @@ in-app"): each testimonial needs the person's written consent naming the
 testimonial itself, the media (quote, photo, video), the channels (site,
 social, ads), the audience and an end date. It is revocable at any time. A
 minor's testimonial needs a guardian's authorization and the minor's own
-assent. No payment or credit is given in exchange for a testimonial; any other
-incentive is disclosed.
+assent ("affirmative parent or guardian permission for any marketing use",
+FD-2026-09-20-22). No payment or credit is given in exchange for a
+testimonial; any other incentive is disclosed.
 
 Flow:
 * platform staff record a request for one person (an EquineSync account);
 * the person signs it by typing their name against the exact terms shown
   (``terms_hash``), or declines;
-* for a minor (core.minor_communication.resolve_minor_recipients, which reads
-  the person's own records and only current guardians), the signature is the
-  minor's assent and a current guardian must also authorize; it is in force
-  only with both;
-* the person, a current guardian, or staff recording a revocation received
+* for a minor the signature is the minor's assent and an eligible guardian
+  must also authorize; it is in force only with both;
+* the person, an eligible guardian, or staff recording a revocation received
   elsewhere can revoke it at any time, and that is final;
 * ``usable`` answers whether a given medium and channel may be used on a date.
+
+Minor status and guardian eligibility are decided live at every step
+(``_live``), never from what was true when the request was recorded: the
+person is classified from their own records (core.minor_communication), and a
+guardian is eligible only through a link that passes the media-release check
+(core.minor_safety: active, not expired, suspended, disputed or restricted
+from media release, holding the MEDIA_RELEASE scope), whose own account is
+current and who is not named in an open protected report about the minor. So
+a guardian who loses that standing stops counting, even for an authorization
+they gave, and a person reclassified as a minor needs a guardian's
+authorization before the consent is in force or usable.
 
 The terms of a request are fixed once recorded; a change is a new request.
 EquineSync does not publish anything: this is the record marketing checks.
@@ -36,6 +46,8 @@ from fastapi import HTTPException
 from core import provider_features
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from core.minor_communication import resolve_minor_recipients
+from core.minor_safety import (AUTHORITY_SCOPE_MEDIA_RELEASE, WORKFLOW_MEDIA_RELEASE, _link_failure_reason,
+                               load_guardian_minor_authority_rows)
 
 FEATURE = "testimonial_consents"
 COLLECTION = "testimonial_consents"
@@ -46,6 +58,8 @@ INCENTIVES = ("none", "non_monetary")
 REFUSED_INCENTIVES = ("payment", "credit")   # founder: never in exchange for a testimonial
 MAX_TERM_DAYS = 5 * 366   # a sanity bound on the end date, not a policy
 REQUESTED, ACTIVE, DECLINED, REVOKED, WITHDRAWN = "requested", "active", "declined", "revoked", "withdrawn"
+STATUSES = (REQUESTED, ACTIVE, DECLINED, REVOKED, WITHDRAWN)
+_STUDENT_USER_FIELDS = ("user_id", "rider_user_id", "minor_user_id", "student_user_id")
 
 
 def enabled(env=None) -> bool:
@@ -54,6 +68,10 @@ def enabled(env=None) -> bool:
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _today() -> date:
+    return datetime.now(timezone.utc).date()
 
 
 def _text(value: Any, limit: int, field: str, *, required: bool = False) -> Optional[str]:
@@ -83,7 +101,7 @@ def _end_date(value: Any) -> str:
         day = date.fromisoformat(value) if isinstance(value, str) else None
     except ValueError:
         day = None
-    today = datetime.now(timezone.utc).date()
+    today = _today()
     if not day or day <= today:
         raise HTTPException(422, "ends_on is a date (YYYY-MM-DD) after today.")
     if day > today + timedelta(days=MAX_TERM_DAYS):
@@ -106,17 +124,14 @@ def _incentive(value: Any) -> Dict[str, Any]:
     return {"type": kind, "disclosure": disclosure}
 
 
-TERM_KEYS = ("subject_user_id", "testimonial", "media", "channels", "audience", "ends_on", "incentive")
+TERM_KEYS = ("subject_user_id", "subject_name", "testimonial", "media", "channels", "audience", "ends_on",
+             "incentive")
 
 
 def terms_hash(row: Dict[str, Any]) -> str:
     """The exact terms the person agrees to; signing names this hash."""
     terms = {k: row.get(k) for k in TERM_KEYS}
     return hashlib.sha256(json.dumps(terms, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
-def _view(row: Dict[str, Any]) -> Dict[str, Any]:
-    return {k: v for k, v in row.items() if k not in ("_id",)}
 
 
 async def _person(db, user_id: Any) -> Dict[str, Any]:
@@ -128,10 +143,44 @@ async def _person(db, user_id: Any) -> Dict[str, Any]:
     return person
 
 
-async def _minor(db, person: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """The person's minor classification and their current guardians, or None for an adult."""
+async def _live(db, subject_user_id: Any) -> Dict[str, Any]:
+    """Is the person a minor now, and which guardians may give media-release permission now."""
+    person = await db.users.find_one({"id": subject_user_id}, {"_id": 0, "id": 1, "barn_id": 1})
+    if not person:   # fail closed: no one can stand in for, or be, a person who is gone
+        return {"minor": True, "minor_status": "unknown", "guardians": []}
     found = await resolve_minor_recipients(db, barn_id=person.get("barn_id") or "", user_ids=[person["id"]])
-    return found[0] if found else None
+    if not found:
+        return {"minor": False, "minor_status": "adult", "guardians": []}
+    item = found[0]
+    # Current accounts, minus anyone named in an open protected report about the minor.
+    candidates = list(item.get("guardian_user_ids") or [])
+    spid = item.get("student_profile_id") or ""
+    student = (await db.student_profiles.find_one({"id": spid}, {"_id": 0}) if spid else None) \
+        or {"id": spid, "barn_id": person.get("barn_id")}
+    barn_id = student.get("barn_id") or person.get("barn_id") or ""
+    links, _ = await load_guardian_minor_authority_rows(db, barn_id=barn_id, student_profile_ids=[spid],
+                                                        workflow=WORKFLOW_MEDIA_RELEASE) if spid else ([], [])
+    now = datetime.now(timezone.utc)
+    eligible = {link.get("guardian_user_id") for link in links
+                if not _link_failure_reason(link, student=student, barn_id=barn_id, workflow=WORKFLOW_MEDIA_RELEASE,
+                                            required_scope=AUTHORITY_SCOPE_MEDIA_RELEASE, as_of=now)}
+    return {"minor": True, "minor_status": item.get("minor_status"),
+            "guardians": [g for g in candidates if g in eligible and g != subject_user_id]}
+
+
+def _missing(row: Dict[str, Any], live: Dict[str, Any]) -> List[str]:
+    """What the consent still lacks to be in force, judged against the live classification."""
+    out = []
+    if terms_hash(row) != row.get("terms_hash"):
+        out.append("the stored terms do not match what was signed")
+    mark = row.get("subject_signature") or {}
+    if mark.get("terms_hash") != row.get("terms_hash") or mark.get("by") != row.get("subject_user_id"):
+        out.append("the person's signature on these terms")
+    if live["minor"]:
+        auth = row.get("guardian_authorization") or {}
+        if auth.get("terms_hash") != row.get("terms_hash") or auth.get("by") not in live["guardians"]:
+            out.append("an eligible guardian's authorization on these terms")
+    return out
 
 
 async def request(db, staff: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
@@ -145,26 +194,39 @@ async def request(db, staff: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, 
         "ends_on": _end_date(body.get("ends_on")),
         "incentive": _incentive(body.get("incentive")),
     }
-    minor = await _minor(db, person)
+    live = await _live(db, person["id"])
     row.update({
-        "terms_hash": terms_hash(row), "status": REQUESTED,
-        "minor": bool(minor), "minor_status": minor.get("minor_status") if minor else "adult",
-        # Who may see and act as a guardian; checked again, live, at every guardian step.
-        "guardian_user_ids": list(minor.get("guardian_user_ids") or []) if minor else [],
+        "terms_hash": terms_hash(row), "status": REQUESTED, "minor_at_request": live["minor"],
         "subject_signature": None, "guardian_authorization": None, "decision": None, "revocation": None,
         "requested_by": staff.get("id"), "created_at": _now(), "updated_at": _now(), "version": 1,
     })
     await ensure_indexes(db)
     await db[COLLECTION].insert_one(dict(row))
-    return _view(row)
+    warnings = (["The person is a minor and has no guardian who can give media-release permission now; "
+                 "this consent cannot come into force until one can."]
+                if live["minor"] and not live["guardians"] else [])
+    return {**_staff_view(row), "warnings": warnings}
 
 
 async def ensure_indexes(db) -> None:
     await db[COLLECTION].create_index("id", unique=True, name="testimonial_consents_id")
     await db[COLLECTION].create_index([("subject_user_id", 1), ("created_at", -1)],
                                       name="testimonial_consents_by_subject")
-    await db[COLLECTION].create_index("guardian_user_ids", name="testimonial_consents_by_guardian")
     await db[COLLECTION].create_index([("status", 1), ("created_at", -1)], name="testimonial_consents_by_status")
+
+
+def _staff_view(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: v for k, v in row.items() if k != "_id"}
+
+
+def _party_view(row: Dict[str, Any], role: str, uid: str) -> Dict[str, Any]:
+    """What the person or a guardian sees: the terms, the state and their own mark, no one else's ids."""
+    keys = ("id", "subject_name", "testimonial", "media", "channels", "audience", "ends_on", "incentive",
+            "terms_hash", "status", "created_at")
+    mine = row.get("subject_signature") if role == "subject" else row.get("guardian_authorization")
+    other = row.get("guardian_authorization") if role == "subject" else row.get("subject_signature")
+    return {**{k: row.get(k) for k in keys}, "your_role": role,
+            "your_mark": mine if (mine or {}).get("by") == uid else None, "other_party_signed": bool(other)}
 
 
 async def _load(db, consent_id: str) -> Dict[str, Any]:
@@ -181,66 +243,87 @@ async def _write(db, row: Dict[str, Any], updates: Dict[str, Any]) -> Dict[str, 
         {"$set": {**updates, "updated_at": _now(), "version": (row.get("version") or 0) + 1}})
     if result.matched_count != 1:
         raise HTTPException(409, "The consent changed. Reload it and try again.")
-    return _view(await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0}))
+    return await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
 
 
-async def _role(db, user: Dict[str, Any], row: Dict[str, Any]) -> Optional[str]:
-    """'subject', 'guardian' (a guardian of a minor subject, current now) or None."""
+def _role(user: Dict[str, Any], row: Dict[str, Any], live: Dict[str, Any]) -> Optional[str]:
+    """'subject', 'guardian' (an eligible guardian of a minor subject, now) or None."""
     uid = user.get("id")
     if uid and uid == row.get("subject_user_id"):
         return "subject"
-    if row.get("minor") and uid in (row.get("guardian_user_ids") or []):
-        person = await db.users.find_one({"id": row["subject_user_id"]}, {"_id": 0, "id": 1, "barn_id": 1})
-        minor = await _minor(db, person) if person else None
-        if minor and uid in (minor.get("guardian_user_ids") or []):
-            return "guardian"
+    if uid and live["minor"] and uid in live["guardians"]:
+        return "guardian"
     return None
+
+
+async def _wards(db, uid: str) -> List[str]:
+    """User ids of the minors this user has any guardian link to (eligibility is checked per consent)."""
+    spids = [link.get("student_profile_id") for link in
+             await db.guardian_links.find({"guardian_user_id": uid}, {"_id": 0, "student_profile_id": 1}).to_list(200)
+             if link.get("student_profile_id")]
+    if not spids:
+        return []
+    ids = {u["id"] for u in await db.users.find({"student_profile_id": {"$in": spids}}, {"_id": 0, "id": 1})
+           .to_list(200)}
+    for profile in await db.student_profiles.find({"id": {"$in": spids}}, {"_id": 0}).to_list(200):
+        ids.update(profile.get(f) for f in _STUDENT_USER_FIELDS if profile.get(f))
+    ids.discard(uid)
+    return sorted(ids)
 
 
 async def mine(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     uid = user.get("id")
-    rows = await db[COLLECTION].find({"$or": [{"subject_user_id": uid}, {"guardian_user_ids": uid}]},
-                                     {"_id": 0}).sort("created_at", -1).to_list(200)
-    out = []
+    subjects = [uid] + await _wards(db, uid)
+    rows = await db[COLLECTION].find({"subject_user_id": {"$in": subjects}}, {"_id": 0}) \
+        .sort("created_at", -1).to_list(200)
+    out, lives = [], {}
     for row in rows:
-        role = await _role(db, user, row)
+        sid = row["subject_user_id"]
+        if sid not in lives:
+            lives[sid] = await _live(db, sid)
+        role = _role(user, row, lives[sid])
         if role:
-            out.append({**_view(row), "your_role": role})
+            out.append(_party_view(row, role, uid))
     return out
 
 
 async def _party_row(db, user: Dict[str, Any], consent_id: str) -> tuple:
     row = await db[COLLECTION].find_one({"id": consent_id}, {"_id": 0})
-    role = await _role(db, user, row) if row else None
+    live = await _live(db, row["subject_user_id"]) if row else None
+    role = _role(user, row, live) if row else None
     if not role:
         raise HTTPException(404, "Consent not found")
-    return row, role
+    return row, role, live
 
 
 async def sign(db, user: Dict[str, Any], consent_id: str, *, terms: Any, typed_name: Any) -> Dict[str, Any]:
-    """The person signs (for a minor, their assent) or a current guardian authorizes."""
-    row, role = await _party_row(db, user, consent_id)
+    """The person signs (for a minor, their assent) or an eligible guardian authorizes."""
+    row, role, live = await _party_row(db, user, consent_id)
     name = _text(typed_name, 200, "typed_name", required=True)
     if row.get("status") != REQUESTED:
         raise HTTPException(409, "Only a consent waiting for a signature can be signed.")
+    if row.get("ends_on") and _today().isoformat() > row["ends_on"]:
+        raise HTTPException(409, "This request's end date has passed; ask for a new one.")
     if terms != row.get("terms_hash") or terms_hash(row) != row.get("terms_hash"):
         raise HTTPException(409, "These are not the terms on record. Reload them and sign again.")
-    mark = {"by": user["id"], "typed_name": name, "terms_hash": row["terms_hash"], "at": _now()}
     key = "subject_signature" if role == "subject" else "guardian_authorization"
-    if row.get(key):
+    if (row.get(key) or {}).get("by") == user["id"]:
         raise HTTPException(409, "Already signed.")
+    mark = {"by": user["id"], "typed_name": name, "terms_hash": row["terms_hash"], "at": _now()}
     after = {**row, key: mark}
-    complete = bool(after.get("subject_signature")) and (
-        not row.get("minor") or bool(after.get("guardian_authorization")))
-    return await _write(db, row, {key: mark, **({"status": ACTIVE, "active_from": _now()} if complete else {})})
+    updates: Dict[str, Any] = {key: mark}
+    if not _missing(after, live):
+        updates.update({"status": ACTIVE, "active_from": _now()})
+    return _party_view(await _write(db, row, updates), role, user["id"])
 
 
 async def decline(db, user: Dict[str, Any], consent_id: str, *, reason: Any) -> Dict[str, Any]:
-    row, role = await _party_row(db, user, consent_id)
+    row, role, _ = await _party_row(db, user, consent_id)
     if row.get("status") != REQUESTED:
         raise HTTPException(409, "Only a consent waiting for a signature can be declined.")
-    return await _write(db, row, {"status": DECLINED, "decision": {
+    out = await _write(db, row, {"status": DECLINED, "decision": {
         "by": user["id"], "role": role, "reason": _text(reason, 1000, "reason"), "at": _now()}})
+    return _party_view(out, role, user["id"])
 
 
 def _revocation(user: Dict[str, Any], role: str, reason: Optional[str]) -> Dict[str, Any]:
@@ -248,12 +331,13 @@ def _revocation(user: Dict[str, Any], role: str, reason: Optional[str]) -> Dict[
 
 
 async def revoke(db, user: Dict[str, Any], consent_id: str, *, reason: Any) -> Dict[str, Any]:
-    """The person or a current guardian revokes, at any time, without a reason."""
-    row, role = await _party_row(db, user, consent_id)
+    """The person or an eligible guardian revokes, at any time, without a reason."""
+    row, role, _ = await _party_row(db, user, consent_id)
     if row.get("status") not in (REQUESTED, ACTIVE):
         raise HTTPException(409, "This consent is not in force or waiting.")
-    return await _write(db, row, {"status": REVOKED,
-                                  "revocation": _revocation(user, role, _text(reason, 1000, "reason"))})
+    out = await _write(db, row, {"status": REVOKED,
+                                 "revocation": _revocation(user, role, _text(reason, 1000, "reason"))})
+    return _party_view(out, role, user["id"])
 
 
 async def staff_revoke(db, staff: Dict[str, Any], consent_id: str, *, reason: Any) -> Dict[str, Any]:
@@ -262,7 +346,7 @@ async def staff_revoke(db, staff: Dict[str, Any], consent_id: str, *, reason: An
     text = _text(reason, 1000, "reason", required=True)
     if row.get("status") not in (REQUESTED, ACTIVE):
         raise HTTPException(409, "This consent is not in force or waiting.")
-    return await _write(db, row, {"status": REVOKED, "revocation": _revocation(staff, "staff", text)})
+    return _staff_view(await _write(db, row, {"status": REVOKED, "revocation": _revocation(staff, "staff", text)}))
 
 
 async def withdraw(db, staff: Dict[str, Any], consent_id: str) -> Dict[str, Any]:
@@ -270,29 +354,34 @@ async def withdraw(db, staff: Dict[str, Any], consent_id: str) -> Dict[str, Any]
     row = await _load(db, consent_id)
     if row.get("status") != REQUESTED or row.get("subject_signature") or row.get("guardian_authorization"):
         raise HTTPException(409, "Only an unsigned request can be withdrawn; revoke a signed one.")
-    return await _write(db, row, {"status": WITHDRAWN})
+    return _staff_view(await _write(db, row, {"status": WITHDRAWN}))
 
 
 async def get(db, consent_id: str) -> Dict[str, Any]:
-    return _view(await _load(db, consent_id))
+    return _staff_view(await _load(db, consent_id))
 
 
 async def listing(db, *, status: Optional[str] = None) -> List[Dict[str, Any]]:
+    if status is not None and status not in STATUSES:
+        raise HTTPException(422, f"status is one of: {', '.join(STATUSES)}.")
     query = {"status": status} if status else {}
-    return [_view(r) for r in await db[COLLECTION].find(query, {"_id": 0}).sort("created_at", -1).to_list(500)]
+    return [_staff_view(r) for r in await db[COLLECTION].find(query, {"_id": 0}).sort("created_at", -1).to_list(500)]
 
 
-def usable(row: Dict[str, Any], *, medium: Any, channel: Any, on: Any = None) -> Dict[str, Any]:
-    """Whether this medium may be used on this channel on a date (default today), and why not."""
+async def usable(db, row: Dict[str, Any], *, medium: Any, channel: Any, on: Any = None) -> Dict[str, Any]:
+    """Whether this medium may be used on this channel on a date (default today), and why not.
+    Signatures and the person's minor status are checked again now, not trusted from the status."""
     try:
-        day = date.fromisoformat(on) if isinstance(on, str) and on else datetime.now(timezone.utc).date()
+        day = date.fromisoformat(on) if isinstance(on, str) and on else _today()
     except ValueError:
         raise HTTPException(422, "on is a date (YYYY-MM-DD).") from None
     reasons = []
     if row.get("status") != ACTIVE:
         reasons.append(f"the consent is {row.get('status')}")
-    if terms_hash(row) != row.get("terms_hash"):
-        reasons.append("the stored terms do not match what was signed")
+    reasons += ["missing " + m if not m.startswith("the stored") else m
+                for m in _missing(row, await _live(db, row.get("subject_user_id")))]
+    if row.get("active_from") and day.isoformat() < row["active_from"][:10]:
+        reasons.append("the consent was not yet in force on " + day.isoformat())
     if row.get("ends_on") and day.isoformat() > row["ends_on"]:
         reasons.append("the consent ended on " + row["ends_on"])
     if medium not in (row.get("media") or []):

@@ -43,7 +43,8 @@ def seed(db):
     db.student_profiles.insert_one({"id": "tc-sp-kid", "barn_id": BARN, "minor_status": "minor_13_to_17",
                                     "user_id": KID})
     db.guardian_links.insert_one({"id": "tc-gl", "student_profile_id": "tc-sp-kid", "barn_id": BARN,
-                                  "guardian_user_id": PARENT, "status": "active"})
+                                  "guardian_user_id": PARENT, "status": "active",
+                                  "authority_scopes": ["MEDIA_RELEASE"]})
     return db
 
 
@@ -73,7 +74,14 @@ def test_every_route_is_404_while_the_switch_is_off(client, isolated_app_databas
     monkeypatch.delenv("PROVIDER_FEATURES", raising=False)
     seed(isolated_app_database)
     assert ask(client).status_code == 404
+    for path in ("", "/x", "/x/usable?medium=quote&channel=site"):
+        assert client.get(URL + path, headers=h(STAFF)).status_code == 404
+    for path in ("/x/withdraw", "/x/revoke"):
+        assert client.post(URL + path, headers=h(STAFF), json={}).status_code == 404
     assert client.get(MINE, headers=h(ADULT)).status_code == 404
+    for path in ("sign", "decline", "revoke"):
+        assert client.post(f"{MINE}/x/{path}", headers=h(ADULT), json={"terms_hash": "x", "typed_name": "x"}) \
+            .status_code == 404
 
 
 def test_staff_record_what_the_founder_listed(client, isolated_app_database, enabled):
@@ -82,7 +90,8 @@ def test_staff_record_what_the_founder_listed(client, isolated_app_database, ena
     assert r.status_code == 201, r.text
     row = r.json()
     assert (row["status"], row["media"], row["channels"]) == ("requested", ["photo", "quote"], ["site", "social"])
-    assert row["audience"].startswith("Prospective") and row["ends_on"] == later() and row["minor"] is False
+    assert row["audience"].startswith("Prospective") and row["ends_on"] == later() and row["minor_at_request"] is False
+    assert row["warnings"] == []
     assert row["incentive"] == {"type": "non_monetary", "disclosure": "A free EquineSync cap, disclosed in the post"}
     assert len(row["terms_hash"]) == 64
     assert db.audit_log.find_one({"action": "testimonial_consent.requested"})["resource_id"] == row["id"]
@@ -124,7 +133,7 @@ def test_an_adult_signs_the_exact_terms_and_the_use_is_covered(client, isolated_
     assert sign(client, row, ADULT, terms_hash="0" * 64).status_code == 409       # not the terms on record
     done = sign(client, row, ADULT)
     assert done.status_code == 200 and done.json()["status"] == "active"
-    assert done.json()["subject_signature"]["terms_hash"] == row["terms_hash"]
+    assert done.json()["your_mark"]["terms_hash"] == row["terms_hash"]
     assert sign(client, row, ADULT).status_code == 409                            # once
     assert usable(client, row["id"]).json() == {"usable": True, "reasons": [], "audience": row["audience"],
                                                 "incentive": row["incentive"], "ends_on": row["ends_on"]}
@@ -137,13 +146,13 @@ def test_an_adult_signs_the_exact_terms_and_the_use_is_covered(client, isolated_
 def test_a_minor_needs_their_own_assent_and_a_guardians_authorization(client, isolated_app_database, enabled):
     seed(isolated_app_database)
     row = ask(client, subject=KID).json()
-    assert row["minor"] is True and row["guardian_user_ids"] == [PARENT]
+    assert row["minor_at_request"] is True and row["warnings"] == []
     assert sign(client, row, KID).json()["status"] == "requested"                 # assent alone is not enough
     assert sign(client, row, KID).status_code == 409                              # assent is given once
     assert usable(client, row["id"]).json()["usable"] is False
     assert sign(client, row, OTHER).status_code == 404                            # not a guardian
     done = sign(client, row, PARENT)
-    assert done.json()["status"] == "active" and done.json()["guardian_authorization"]["by"] == PARENT
+    assert done.json()["status"] == "active" and done.json()["your_mark"]["by"] == PARENT
     # The other order works too.
     other = ask(client, subject=KID, testimonial="The app keeps my lessons straight.").json()
     assert sign(client, other, PARENT).json()["status"] == "requested"            # authorization alone is not enough
@@ -164,7 +173,7 @@ def test_a_consent_is_revocable_at_any_time_and_that_is_final(client, isolated_a
     sign(client, row, ADULT)
     gone = client.post(f"{MINE}/{row['id']}/revoke", headers=h(ADULT), json={})
     assert gone.status_code == 200 and gone.json()["status"] == "revoked"
-    assert gone.json()["revocation"]["role"] == "subject"
+    assert isolated_app_database.testimonial_consents.find_one({"id": row["id"]})["revocation"]["role"] == "subject"
     assert client.post(f"{MINE}/{row['id']}/revoke", headers=h(ADULT), json={}).status_code == 409
     assert usable(client, row["id"]).json()["usable"] is False
     assert sign(client, row, ADULT).status_code == 409
@@ -172,8 +181,8 @@ def test_a_consent_is_revocable_at_any_time_and_that_is_final(client, isolated_a
     kid = ask(client, subject=KID).json()
     sign(client, kid, KID)
     sign(client, kid, PARENT)
-    by_parent = client.post(f"{MINE}/{kid['id']}/revoke", headers=h(PARENT), json={})
-    assert by_parent.json()["revocation"]["role"] == "guardian"
+    assert client.post(f"{MINE}/{kid['id']}/revoke", headers=h(PARENT), json={}).status_code == 200
+    assert isolated_app_database.testimonial_consents.find_one({"id": kid["id"]})["revocation"]["role"] == "guardian"
     third = ask(client, testimonial="Third").json()
     assert client.post(f"{URL}/{third['id']}/revoke", headers=h(STAFF), json={}).status_code == 422
     by_staff = client.post(f"{URL}/{third['id']}/revoke", headers=h(STAFF), json={"reason": "Asked by email"})
@@ -200,8 +209,8 @@ def test_the_person_sees_their_own_and_their_role(client, isolated_app_database,
     seed(isolated_app_database)
     ask(client)
     ask(client, subject=KID)
-    assert [(i["subject_user_id"], i["your_role"]) for i in client.get(MINE, headers=h(ADULT)).json()["items"]] == [
-        (ADULT, "subject")]
+    assert [(i["subject_name"], i["your_role"]) for i in client.get(MINE, headers=h(ADULT)).json()["items"]] == [
+        (ADULT.title(), "subject")]
     assert [i["your_role"] for i in client.get(MINE, headers=h(PARENT)).json()["items"]] == ["guardian"]
     assert client.get(MINE, headers=h(OTHER)).json()["items"] == []
 
@@ -237,3 +246,136 @@ def test_a_stale_write_is_refused(isolated_app_database):
         asyncio.run(go())
     assert caught.value.status_code == 409
     assert db.testimonial_consents.find_one({"id": "tcs_x"})["status"] == "requested"
+
+
+# Review of 8e545152, 27 Oct 2026: minor status and guardian eligibility are live.
+
+def test_an_authorization_stops_counting_when_the_guardian_loses_standing(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    row = ask(client, subject=KID).json()
+    sign(client, row, PARENT)
+    db.guardian_links.update_one({"id": "tc-gl"}, {"$set": {"status": "revoked"}})
+    assert sign(client, row, KID).json()["status"] == "requested"                 # the authorization no longer counts
+    # After it came into force, a guardian losing standing makes the use uncovered.
+    db.guardian_links.update_one({"id": "tc-gl"}, {"$set": {"status": "active"}})
+    again = ask(client, subject=KID, testimonial="Second").json()
+    sign(client, again, KID)
+    assert sign(client, again, PARENT).json()["status"] == "active"
+    assert usable(client, again["id"]).json()["usable"] is True
+    db.guardian_links.update_one({"id": "tc-gl"}, {"$set": {"disputed": True}})
+    out = usable(client, again["id"]).json()
+    assert out["usable"] is False and "missing an eligible guardian's authorization on these terms" in out["reasons"]
+
+
+@pytest.mark.parametrize("change", [
+    {"disputed": True}, {"suspended": True}, {"restricted_workflows": ["media_release"]},
+    {"restricted_scopes": ["MEDIA_RELEASE"]}, {"authority_scopes": ["MESSAGING"]},
+    {"expires_at": "2020-01-01T00:00:00+00:00"},
+])
+def test_only_a_guardian_with_media_release_standing_counts(client, isolated_app_database, enabled, change):
+    db = seed(isolated_app_database)
+    db.guardian_links.update_one({"id": "tc-gl"}, {"$set": change})
+    row = ask(client, subject=KID).json()
+    assert row["warnings"] and sign(client, row, PARENT).status_code == 404
+
+
+def test_a_person_classified_as_a_minor_later_needs_a_guardian(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    row = ask(client, subject=OTHER).json()
+    assert row["minor_at_request"] is False
+    db.users.update_one({"id": OTHER}, {"$set": {"minor_status": "minor_13_to_17", "student_profile_id": "tc-sp-o"}})
+    db.student_profiles.insert_one({"id": "tc-sp-o", "barn_id": BARN, "minor_status": "minor_13_to_17"})
+    assert sign(client, row, OTHER).json()["status"] == "requested"               # assent alone, now a minor
+    adult = ask(client).json()
+    sign(client, adult, ADULT)
+    db.users.update_one({"id": ADULT}, {"$set": {"minor_status": "under_13"}})
+    assert usable(client, adult["id"]).json()["usable"] is False                  # reclassified after signing
+
+
+def test_usable_checks_the_signatures_against_the_terms(client, isolated_app_database, enabled):
+    from core import testimonial_consents as tc
+    db = seed(isolated_app_database)
+    row = ask(client).json()
+    sign(client, row, ADULT)
+    stored = db.testimonial_consents.find_one({"id": row["id"]}, {"_id": 0})
+    stored["channels"] = ["ads", "site", "social"]
+    db.testimonial_consents.update_one({"id": row["id"]}, {"$set": {"channels": stored["channels"],
+                                                                    "terms_hash": tc.terms_hash(stored)}})
+    out = usable(client, row["id"], channel="ads").json()
+    assert out["usable"] is False and "missing the person's signature on these terms" in out["reasons"]
+
+
+def test_a_guardian_linked_after_the_request_sees_and_revokes_it(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    row = ask(client, subject=KID).json()
+    db.guardian_links.insert_one({"id": "tc-gl2", "student_profile_id": "tc-sp-kid", "barn_id": BARN,
+                                  "guardian_user_id": OTHER, "status": "active", "authority_scopes": ["MEDIA_RELEASE"]})
+    assert [i["id"] for i in client.get(MINE, headers=h(OTHER)).json()["items"]] == [row["id"]]
+    assert client.post(f"{MINE}/{row['id']}/revoke", headers=h(OTHER), json={}).json()["status"] == "revoked"
+
+
+def test_a_disabled_barn_never_blocks_a_revocation(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    row = ask(client, subject=KID).json()
+    sign(client, row, KID)
+    sign(client, row, PARENT)
+    db.barns.update_one({"id": BARN}, {"$set": {"status": "disabled"}})
+    assert client.post(f"{MINE}/{row['id']}/revoke", headers=h(KID), json={}).status_code == 200
+
+
+def test_the_person_and_guardian_see_no_one_elses_ids(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    row = ask(client, subject=KID).json()
+    sign(client, row, KID)
+    for uid in (KID, PARENT):
+        item = client.get(MINE, headers=h(uid)).json()["items"][0]
+        assert not {"guardian_user_ids", "requested_by", "subject_user_id", "subject_signature",
+                    "guardian_authorization", "version"} & set(item)
+    assert client.get(MINE, headers=h(PARENT)).json()["items"][0]["other_party_signed"] is True
+
+
+def test_a_request_past_its_end_date_is_not_signed(client, isolated_app_database, enabled):
+    from core import testimonial_consents as tc
+    db = seed(isolated_app_database)
+    row = ask(client).json()
+    stored = db.testimonial_consents.find_one({"id": row["id"]}, {"_id": 0})
+    stored["ends_on"] = "2020-01-01"
+    fresh = tc.terms_hash(stored)
+    db.testimonial_consents.update_one({"id": row["id"]}, {"$set": {"ends_on": "2020-01-01", "terms_hash": fresh}})
+    r = sign(client, {**row, "terms_hash": fresh}, ADULT)
+    assert r.status_code == 409 and "end date has passed" in r.json()["detail"]
+
+
+def test_not_usable_before_it_came_into_force_or_once_the_person_is_gone(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    row = ask(client).json()
+    sign(client, row, ADULT)
+    yesterday = (datetime.now(timezone.utc).date() - timedelta(days=1)).isoformat()
+    assert usable(client, row["id"], on=yesterday).json()["usable"] is False
+    db.users.delete_one({"id": ADULT})
+    assert usable(client, row["id"]).json()["usable"] is False
+
+
+def test_each_guardian_sees_only_their_own_mark(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.guardian_links.insert_one({"id": "tc-gl2", "student_profile_id": "tc-sp-kid", "barn_id": BARN,
+                                  "guardian_user_id": OTHER, "status": "active", "authority_scopes": ["MEDIA_RELEASE"]})
+    row = ask(client, subject=KID).json()
+    sign(client, row, PARENT)
+    item = client.get(MINE, headers=h(OTHER)).json()["items"][0]
+    assert item["your_role"] == "guardian" and item["your_mark"] is None
+
+
+def test_other_platform_roles_and_bad_filters_are_refused(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.users.update_one({"id": STAFF}, {"$set": {"platform_role": "billing_admin"}})
+    assert ask(client).status_code == 403
+    db.users.update_one({"id": STAFF}, {"$set": {"platform_role": "platform_admin"}})
+    assert client.get(URL, headers=h(STAFF), params={"status": "bogus"}).status_code == 422
+
+
+def test_a_guardian_declines_and_staff_cannot_revoke_what_is_over(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    row = ask(client, subject=KID).json()
+    assert client.post(f"{MINE}/{row['id']}/decline", headers=h(PARENT), json={}).json()["status"] == "declined"
+    assert client.post(f"{URL}/{row['id']}/revoke", headers=h(STAFF), json={"reason": "x"}).status_code == 409

@@ -83,7 +83,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def usable(consent_id: str, medium: str = Query(..., max_length=20), channel: str = Query(..., max_length=20),
                      on: Optional[str] = Query(None, max_length=10), user=Depends(get_current_user)):
         require_platform_role(user, *tc.STAFF_ROLES)
-        return tc.usable(await tc.get(db, consent_id), medium=medium, channel=channel, on=on)
+        return await tc.usable(db, await tc.get(db, consent_id), medium=medium, channel=channel, on=on)
 
     @router.post("/admin/testimonial-consents/{consent_id}/withdraw", dependencies=gated)
     async def withdraw(consent_id: str, request: Request, user=Depends(get_current_user)):

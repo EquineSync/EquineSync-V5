@@ -893,11 +893,13 @@ api_router.include_router(build_provider_directory_router(
 
 # FF-45-R005 — testimonial consent records (core/testimonial_consents.py; founder
 # decisions 27 Oct 2026, A11 + B10 "Build consent in-app"), behind
-# PROVIDER_FEATURES=testimonial_consents (every route is 404 while it is off).
+# PROVIDER_FEATURES=testimonial_consents (every route is 404 while it is off). Not
+# behind the facility gate: a person's consent and its revocation are theirs, not
+# their barn's, so a disabled or restricted barn never blocks revoking it.
 api_router.include_router(build_testimonial_consents_router(
     db=db,
     get_current_user=get_current_user,
-), dependencies=PRODUCT_FACILITY_DEPS)
+))
 
 # FF-02-R008 — controlled duplicate-identity review (core/identity_duplicates.py),
 # behind IDENTITY_FEATURES=duplicate_review (every route is 404 while it is off).
