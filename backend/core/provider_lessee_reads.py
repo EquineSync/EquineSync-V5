@@ -13,11 +13,13 @@ active, unexpired lease grant for this horse. A lease that has ended, been
 revoked or whose account is suspended gets nothing. The FD-27 removed-custodian
 fence still applies in each route.
 
-Barn-scoped like the FD-08 lessee reads (horse_ledger loads the horse through
-barn_filter): only a lease issued in the horse's current barn counts. A lease is
-issued in the horse's barn (core/leasee_grants.py), and a horse move
-(core/horse_moves.py) leaves it in place, so after a move the old lease reads
-nothing, and the visits route keeps a leasee to the horse's current barn.
+Scoped to the lease's barn: only a lease issued in the horse's current barn
+counts. A lease is issued in the horse's barn (core/leasee_grants.py), and a
+horse move (core/horse_moves.py) leaves it in place, so after a move the old
+lease reads nothing, and the visits route keeps a leasee to the horse's current
+barn. Like the owner on these routes, and unlike the FD-08 ledger reads
+(routes/horse_ledger.py, which also require the active barn), the leasee is not
+required to be signed into that barn.
 """
 from __future__ import annotations
 

@@ -92,7 +92,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
         if horse and is_owner_of(user, horse):
             return horse
-        # Founder decision 27 Oct 2026 ("All three"): an active leasee reads, read-only, as the owner does.
+        # Founder decision 27 Oct 2026 ("All three"): an active leasee of the horse's current barn reads, read-only.
         if horse and not is_removed_custodian(user, horse) and await is_active_lessee(db, user, horse):
             return horse
         # FD-27: a custodian the owner removed gets the same 404 as another barn's horse.
