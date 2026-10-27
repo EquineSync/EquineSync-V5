@@ -11,18 +11,25 @@ from fastapi.testclient import TestClient
 
 from test_ai_day_plan import DB
 
-NOW = datetime.now(timezone.utc)
-
 
 def at(delta_hours):
-    return (NOW + timedelta(hours=delta_hours)).isoformat()
+    # Relative to when the test runs, not to when the module was imported: in CI the whole
+    # suite is collected first and this file runs 20-30 minutes later.
+    return (datetime.now(timezone.utc) + timedelta(hours=delta_hours)).isoformat()
+
+
+def noon_zone():
+    """A fixed-offset zone whose local time is about noon now, so the seeded -4 h to +1 h
+    always falls inside the barn's local day (the glance only looks to the end of today)."""
+    offset = 12 - datetime.now(timezone.utc).hour   # -11 .. +12
+    return "Etc/GMT%+d" % -offset if offset else "UTC"   # Etc/GMT-N is UTC+N
 
 
 def setup(role="barn_manager", user_id="reader"):
     db = DB()
     actor = {"id": user_id, "barn_id": "barn", "role": role, "email_verified": True}
     db.users.rows = [deepcopy(actor)]
-    db.barns.rows = [{"id": "barn", "status": "active", "timezone": "UTC"}]
+    db.barns.rows = [{"id": "barn", "status": "active", "timezone": noon_zone()}]
     base = {"tenant_id": "default", "barn_id": "barn", "status": "scheduled", "notes": "private note"}
     db.tasks.rows = [
         {**base, "id": "late", "title": "Hay row B", "scheduled_at": at(-3), "window_end": at(-2), "assignee_user_id": "reader"},
