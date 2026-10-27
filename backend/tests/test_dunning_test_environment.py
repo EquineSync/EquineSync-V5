@@ -211,7 +211,9 @@ class _Probe:
                                horse_ledger_grants=SimpleNamespace(
                                    ensure_horse_ledger_grant_indexes=ensure("horse_ledger_grants")),
                                identity_duplicates=SimpleNamespace(
-                                   ensure_indexes=ensure("identity_duplicates")))
+                                   ensure_indexes=ensure("identity_duplicates")),
+                               agreement_texts=SimpleNamespace(
+                                   ensure_indexes=ensure("agreement_texts")))
         imports = {
             "asyncio": SimpleNamespace(sleep=self.timer.sleep, create_task=self.create_task),
             "os": SimpleNamespace(environ=self.env), "logging": logging, "core": core,
