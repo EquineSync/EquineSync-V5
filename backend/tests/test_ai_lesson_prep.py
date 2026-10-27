@@ -33,7 +33,8 @@ def matches(row, query):
             for op, arg in want.items():
                 values = actual if isinstance(actual, list) else [actual]
                 ok = {"$in": lambda: any(v in arg for v in values), "$nin": lambda: not any(v in arg for v in values),
-                      "$ne": lambda: actual != arg, "$lt": lambda: actual is not None and actual < arg,
+                      "$ne": lambda: arg not in values, "$lt": lambda: actual is not None and actual < arg,
+                      "$lte": lambda: actual is not None and actual <= arg, "$gt": lambda: actual is not None and actual > arg,
                       "$gte": lambda: actual is not None and actual >= arg,
                       "$exists": lambda: (actual is not None) == arg}[op]()
                 if not ok:

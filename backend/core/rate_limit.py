@@ -25,6 +25,7 @@ from limits import parse
 from limits.storage import storage_from_string
 from limits.strategies import MovingWindowRateLimiter
 
+from core.client_ip import client_ip
 from core.config import auth_rate_limit, rate_limit_enabled
 
 
@@ -41,7 +42,7 @@ def build_rate_limiter(
     async def _dependency(request: Request) -> None:
         if not enabled:
             return
-        ip = request.client.host if request.client else "unknown"
+        ip = client_ip(request) or "unknown"
         if not limiter.hit(limit, "auth", request.url.path, ip):
             raise HTTPException(
                 status_code=429,

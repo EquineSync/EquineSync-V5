@@ -24,7 +24,7 @@ import os
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
-from typing import Optional, Literal
+from typing import Optional, Literal, Any, Dict
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +98,8 @@ class StorageProvider:
     def name(self) -> str:
         raise NotImplementedError
 
-    def prepare_upload(self, *, key: str, mime: str, byte_size: int, ttl_minutes: int = 15) -> UploadIntent:
+    def prepare_upload(self, *, key: str, mime: str, byte_size: int, ttl_minutes: int = 15,
+                       signed_length: Optional[int] = None) -> UploadIntent:
         raise NotImplementedError
 
     def public_url_for(self, key: str) -> str:
@@ -113,6 +114,13 @@ class StorageProvider:
         so a document URL is never a durable public link."""
         raise NotImplementedError
 
+    async def stat(self, key: str) -> Optional[Dict[str, Any]]:
+        """What the store holds at ``key``: ``{"exists": False}``, or
+        ``{"exists": True, "size": int, "content_type": str}``. None means this
+        store cannot tell (FF-31-R001: a confirmation must not trust the
+        client's claimed size and type)."""
+        return None
+
 
 # ---------- LocalDev (no-op) provider — used when no env credentials set ----
 
@@ -124,7 +132,8 @@ class LocalDevStorage(StorageProvider):
     def name(self) -> str:
         return "local_dev_stub"
 
-    def prepare_upload(self, *, key: str, mime: str, byte_size: int, ttl_minutes: int = 15) -> UploadIntent:
+    def prepare_upload(self, *, key: str, mime: str, byte_size: int, ttl_minutes: int = 15,
+                       signed_length: Optional[int] = None) -> UploadIntent:
         media_id = secrets.token_urlsafe(12)
         return UploadIntent(
             media_id=media_id,
@@ -164,23 +173,26 @@ class S3CompatibleStorage(StorageProvider):
                 "Add `boto3` to requirements.txt and reinstall."
             ) from e
         import boto3
+        from botocore.config import Config
         self._client = boto3.client(
             "s3",
             endpoint_url=endpoint_url,
             region_name=region,
             aws_access_key_id=access_key,
             aws_secret_access_key=secret_key,
+            # Bounded, so a slow store never holds a request (or a worker thread) for minutes.
+            config=Config(connect_timeout=5, read_timeout=20, retries={"max_attempts": 2}),
         )
 
     def name(self) -> str:
         return "s3_compatible"
 
-    def prepare_upload(self, *, key: str, mime: str, byte_size: int, ttl_minutes: int = 15) -> UploadIntent:
-        url = self._client.generate_presigned_url(
-            "put_object",
-            Params={"Bucket": self.bucket, "Key": key, "ContentType": mime},
-            ExpiresIn=ttl_minutes * 60,
-        )
+    def prepare_upload(self, *, key: str, mime: str, byte_size: int, ttl_minutes: int = 15,
+                       signed_length: Optional[int] = None) -> UploadIntent:
+        params = {"Bucket": self.bucket, "Key": key, "ContentType": mime}
+        if signed_length is not None:
+            params["ContentLength"] = int(signed_length)  # FF-31-R001: the store refuses any other size
+        url = self._client.generate_presigned_url("put_object", Params=params, ExpiresIn=ttl_minutes * 60)
         return UploadIntent(
             media_id=secrets.token_urlsafe(12),
             upload_url=url,
@@ -203,6 +215,19 @@ class S3CompatibleStorage(StorageProvider):
             Params={"Bucket": self.bucket, "Key": key},
             ExpiresIn=ttl_minutes * 60,
         )
+
+    async def stat(self, key: str) -> Optional[Dict[str, Any]]:
+        import asyncio
+        from botocore.exceptions import ClientError
+        try:
+            head = await asyncio.to_thread(self._client.head_object, Bucket=self.bucket, Key=key)
+        except ClientError as exc:
+            code = str((exc.response or {}).get("Error", {}).get("Code") or "")
+            if code in ("404", "NoSuchKey", "NotFound"):
+                return {"exists": False}
+            raise
+        return {"exists": True, "size": int(head.get("ContentLength") or 0),
+                "content_type": head.get("ContentType") or "", "etag": head.get("ETag")}
 
 
 # ---------- Factory ---------------------------------------------------------

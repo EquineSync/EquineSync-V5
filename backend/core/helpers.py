@@ -9,6 +9,7 @@ from typing import Optional
 
 from fastapi import Request
 
+from core.client_ip import client_ip
 from core.db import db
 
 
@@ -68,5 +69,5 @@ def _user_safe(user: dict) -> dict:
 
 async def _client_meta(request: Optional[Request]):
     ua = request.headers.get("user-agent") if request else None
-    ip = request.client.host if request and request.client else None
+    ip = client_ip(request)
     return ua, ip

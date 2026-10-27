@@ -6,6 +6,7 @@ import {
   FAILED_DRAFT, INBOX_HOME, IMPORT_TYPES, PAUSE_REASONS, draftKey, errorText, formatSize, importRequestId,
   inboxCapabilities, parseSenders, typeLabel,
 } from "../lib/inboxGmail";
+import { IOS_RETURN_SCHEME, gmailSignInClient, openGoogleSignIn } from "../native/gmailSignIn";
 
 const button = "btn-secondary";
 
@@ -155,11 +156,25 @@ export default function InboxGmail() {
   useEffect(() => { load(); }, [load]);
 
   const connect = async () => {
-    setBusy(true); setError("");
+    setError("");
+    // Google refuses sign-in inside an app's embedded web view: the iOS app signs in through the
+    // system browser sheet with its own client; the Android app can't sign in here yet.
+    const client = gmailSignInClient();
+    if (!client) { setError("On Android, connect Gmail from the EquineSync website for now."); return; }
+    if (client === "ios" && !caps?.clients?.ios) { setError("Gmail sign-in from the iOS app isn't set up here yet. Connect from the EquineSync website instead."); return; }
+    if (client === "ios" && caps?.ios_return_scheme !== IOS_RETURN_SCHEME) {
+      setError("This version of the app can't sign in to Gmail with this server. Update the app, or connect from the EquineSync website."); return;
+    }
+    setBusy(true);
     try {
-      const { data } = await api.post("/inbox/gmail/connect/start");
+      const { data } = await api.post("/inbox/gmail/connect/start", { client });
       const target = String(data?.authorization_url || "");
       if (!target.startsWith("https://accounts.google.com/")) throw new Error("unexpected sign-in address");
+      if (client === "ios") {
+        if (!(await openGoogleSignIn(target))) throw new Error("system browser unavailable");
+        setBusy(false);
+        return;
+      }
       window.location.assign(target);
     } catch (e) { setError(errorText(e, "Gmail sign-in could not be started.")); setBusy(false); }
   };
@@ -266,11 +281,14 @@ export default function InboxGmail() {
 export function InboxGmailCallback() {
   const navigate = useNavigate();
   const location = useLocation();
-  const started = useRef(false);
+  const handled = useRef(null);
   const [message, setMessage] = useState("Finishing Gmail sign-in…");
   useEffect(() => {
-    if (started.current) return;
-    started.current = true;
+    // Each return is handled once (StrictMode runs effects twice); clearing the code navigates to the bare
+    // path, which is not a new return. A later return to the page already on screen is handled too.
+    if (handled.current !== null && !location.search) return;
+    if (handled.current === location.search) return;
+    handled.current = location.search;
     const params = new URLSearchParams(location.search);
     const code = params.get("code"), state = params.get("state"), denied = params.get("error");
     // The code is single-use and must not stay in the address bar, history or the router's location.
@@ -279,6 +297,7 @@ export function InboxGmailCallback() {
       setMessage(denied === "access_denied" ? "You didn't allow access, so nothing was connected." : "Gmail sign-in didn't finish, so nothing was connected.");
       return;
     }
+    setMessage("Finishing Gmail sign-in…");
     api.post("/inbox/gmail/connect/complete", { code, state })
       .then(() => navigate(INBOX_HOME, { replace: true, state: { notice: "Gmail is connected (read-only)." } }))
       .catch((e) => setMessage(errorText(e, "Gmail sign-in could not be confirmed, so nothing was connected.")));
