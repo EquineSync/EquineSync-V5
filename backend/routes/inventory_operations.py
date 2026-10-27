@@ -1,12 +1,12 @@
-"""Inventory lots, purchase orders and receiving, usage and forecast
+"""Inventory expiry and holds, purchase orders and receiving, usage and forecast
 (FF-24-R002/R003/R004/R005/R007). See core/inventory_operations.py.
 
 Each lane answers 404 unless ``FACILITY_FEATURES`` names its token:
-``inventory_lots``, ``inventory_purchasing`` or ``inventory_usage``.
+``inventory_expiry``, ``inventory_purchasing`` or ``inventory_usage``.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
@@ -18,8 +18,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     router = APIRouter(tags=["inventory-operations"])
     root = "/inventory-operations"
 
-    def _on(token: str) -> None:
-        if not ops.enabled(token):
+    def _on(*tokens: str) -> None:
+        if not any(ops.enabled(t) for t in tokens):
             raise HTTPException(404, "Not found")
 
     async def _audit(action: str, user, request: Request, resource_type: str, resource_id: str, **metadata: Any) -> None:
@@ -28,43 +28,74 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get(f"{root}/capabilities")
     async def capabilities(user=Depends(get_current_user)):
-        return ops.capabilities(user)
+        return await ops.capabilities(db, user)
 
-    # -- usage and forecast (R005, R007) --
     @router.get(f"{root}/items")
     async def items(user=Depends(get_current_user)):
-        _on(ops.USAGE)
-        return await ops.items_with_forecast(db, user)
+        _on(ops.USAGE, ops.EXPIRY)
+        return await ops.items_overview(db, user)
 
+    # -- usage (R005) --
     @router.post(f"{root}/usage")
     async def usage(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         _on(ops.USAGE)
         event = await ops.record_usage(db, user, body)
         if not event["replayed"]:
             await _audit("inventory.usage_recorded", user, request, "inventory_item", body.get("item_id"),
-                         delta=event["delta"], task_id=(event.get("ref") or {}).get("task_id"))
+                         delta=event["delta"], task_id=(event.get("ref") or {}).get("task_id"),
+                         while_held=bool((event.get("ref") or {}).get("while_held")))
         return event
 
-    # -- lots (R002) --
-    @router.get(f"{root}/lots")
-    async def lots(item_id: Optional[str] = None, user=Depends(get_current_user)):
-        _on(ops.LOTS)
-        return await ops.list_lots(db, user, item_id)
+    # -- expiry and holds (R002) --
+    @router.put(f"{root}/items/{{item_id}}/expiry")
+    async def expiry(item_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on(ops.EXPIRY)
+        row = await ops.set_expiry(db, user, item_id, body)
+        await _audit("inventory.expiry_set", user, request, "inventory_item", item_id, expires_on=row["expires_on"])
+        return row
 
-    @router.post(f"{root}/lots")
-    async def create_lot(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
-        _on(ops.LOTS)
-        lot = await ops.create_lot(db, user, body)
-        await _audit("inventory.lot_recorded", user, request, "inventory_lot", lot["id"], item_id=lot["item_id"])
-        return lot
+    @router.post(f"{root}/items/{{item_id}}/hold")
+    async def hold(item_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on(ops.EXPIRY)
+        row = await ops.hold(db, user, item_id, body)
+        await _audit(f"inventory.{'held' if row['hold'] else 'released'}", user, request, "inventory_item", item_id,
+                     kind=(row["hold"] or {}).get("kind"))
+        return row
 
-    @router.post(f"{root}/lots/{{lot_id}}/actions")
-    async def lot_action(lot_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
-        _on(ops.LOTS)
-        lot = await ops.act_on_lot(db, user, lot_id, body)
-        await _audit(f"inventory.lot_{body.get('action')}", user, request, "inventory_lot", lot_id,
-                     outcome=(lot.get("review") or {}).get("outcome") if body.get("action") == "review" else None)
-        return lot
+    # -- purchasers and vendors (R003) --
+    @router.get(f"{root}/purchasers")
+    async def purchasers(user=Depends(get_current_user)):
+        _on(ops.PURCHASING)
+        from core.tenancy import resolve_barn_id
+        doc = await db[ops.PURCHASERS].find_one({"barn_id": resolve_barn_id(user)}, {"_id": 0}) or {"user_ids": [], "version": 0}
+        return {"user_ids": doc.get("user_ids") or [], "version": doc.get("version", 0)}
+
+    @router.put(f"{root}/purchasers")
+    async def set_purchasers(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on(ops.PURCHASING)
+        doc = await ops.set_purchasers(db, user, body)
+        await _audit("inventory.purchasers_set", user, request, "inventory_purchasers", doc["barn_id"], count=len(doc["user_ids"]))
+        return doc
+
+    @router.get(f"{root}/vendors")
+    async def vendors(user=Depends(get_current_user)):
+        _on(ops.PURCHASING)
+        return await ops.list_vendors(db, user)
+
+    @router.post(f"{root}/vendors")
+    async def create_vendor(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on(ops.PURCHASING)
+        vendor = await ops.save_vendor(db, user, body)
+        await _audit("inventory.vendor_created", user, request, "inventory_vendor", vendor["id"])
+        return vendor
+
+    @router.patch(f"{root}/vendors/{{vendor_id}}")
+    async def update_vendor(vendor_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on(ops.PURCHASING)
+        vendor = await ops.save_vendor(db, user, body, vendor_id)
+        await _audit("inventory.vendor_updated", user, request, "inventory_vendor", vendor_id,
+                     archived=bool(vendor.get("archived_at")))
+        return vendor
 
     # -- purchase orders and receiving (R003, R004) --
     @router.get(f"{root}/purchase-orders")
@@ -85,6 +116,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         _on(ops.PURCHASING)
         po = await ops.act_on_po(db, user, po_id, body)
         await _audit(f"inventory.purchase_order_{body.get('action')}", user, request, "purchase_order", po_id, status=po["status"])
+        return po
+
+    @router.post(f"{root}/purchase-orders/{{po_id}}/discrepancies")
+    async def resolve(po_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on(ops.PURCHASING)
+        po = await ops.resolve_discrepancy(db, user, po_id, body)
+        await _audit("inventory.discrepancy_resolved", user, request, "purchase_order", po_id,
+                     discrepancy_id=body.get("discrepancy_id"))
         return po
 
     @router.post(f"{root}/purchase-orders/{{po_id}}/receive")

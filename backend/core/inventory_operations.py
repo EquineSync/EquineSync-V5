@@ -1,36 +1,37 @@
-"""Inventory lots and expiry review, purchase orders and receiving, usage and
-a usage forecast (FF-24-R002/R003/R004/R005/R007).
+"""Inventory expiry and holds, purchase orders and receiving, usage and a
+usage forecast (FF-24-R002/R003/R004/R005/R007).
 
 Inventory is G9-deferred (FD-2026-09-18-03), so each lane ships dormant behind
-its own ``FACILITY_FEATURES`` token: ``inventory_lots``, ``inventory_purchasing``
+its own ``FACILITY_FEATURES`` token: ``inventory_expiry``, ``inventory_purchasing``
 and ``inventory_usage``.
 
-Founder decision, 27 Oct (FOUNDER_ROW_DECISIONS_2026-10-27 row 7, "Simple
-defaults, dormant"):
-  (1) The barn owner or manager reviews expired or suspect stock.
-  (2) The authorized purchaser from QR-059 approves purchase orders.
-  (3) Receiving records the quantity against each order line; a difference is
-      flagged to the purchaser, never auto-adjusted.
-  (4) Usage reduces stock only when recorded against a completed task or a
-      manual usage entry.
-  (5) The forecast is average daily use over the last 30 days, shown as an
-      estimate.
-  (6) The barn owns the equipment record.
+Founder decisions, 27 Oct, final (FOUNDER_ROW_DECISIONS_2026-10-27 Part C, B5, B6):
+  "Expiry date only with a warning (no lot model). The owner or manager can
+  mark suspect stock (recall, damage) as held. Usage reduces stock from a
+  completed care record or a manual usage entry. Forecast over 14 days, shown
+  after 7+ days, as an estimate."
+  "A barn owner, manager or designated purchaser approves POs. Vendor records
+  are kept per barn, in the barn's currency. Receiving records what actually
+  arrived on each line; only received quantity adds stock. Short, extra,
+  damaged or wrong items open a discrepancy the purchaser resolves. An order
+  never marks itself received."
 
 * Stock changes (a receipt, a usage) move the item's confirmed quantity and
   its count version together, in one write, so a counted correction made at
   the same time is refused as stale rather than overwritten. An unknown
-  quantity stays unknown: a receipt or usage is recorded against it, never
-  turned into a number. Stock never goes below zero by a usage: count first.
-* A lot is a label, an optional quantity and an optional expiry for one
-  item. Staff flag a lot as suspect; an expired or flagged lot waits for the
-  owner or manager to review it as usable or not usable. A review never
-  changes stock (waste reasons are not decided: FF-24-R006).
-* The purchaser (``barn:manage``, as for restock requests) approves, marks
-  ordered or cancels a purchase order. Staff record what arrived per line;
-  receiving adds it to stock; any difference from the order is flagged to the
-  purchaser when the receiving is marked complete, and nothing is adjusted.
-* No prices, currencies or vendor records: those are not decided.
+  quantity stays unknown. A usage never takes stock below zero: count first.
+* Expiry is one optional date per item, shown as a warning; nothing holds an
+  item because it expired. The owner or manager holds suspect stock (recall,
+  damage) and releases it; a use recorded while an item is held is kept and
+  marked, because it happened.
+* Purchasers: the barn owner and managers, plus anyone they designate. They
+  keep the barn's vendors, approve, mark ordered or cancel an order, resolve
+  its discrepancies and finally mark it received; receiving never does.
+* Receiving records, per line, what arrived in good order (only that adds
+  stock), what arrived damaged and what was the wrong item. Damaged, wrong,
+  extra and (once nothing more is coming) short each open a discrepancy.
+* The forecast is average recorded daily use over the last 14 days, shown
+  only once at least 7 days of use history exist, always as an estimate.
 """
 from __future__ import annotations
 
@@ -49,27 +50,32 @@ from core.inventory_stock import confirmed_quantity
 from core.permissions import can, require_permission
 from core.tenancy import resolve_barn_id
 
-LOTS, PURCHASING, USAGE = "inventory_lots", "inventory_purchasing", "inventory_usage"
-LOT_COLLECTION = "inventory_lots"
+EXPIRY, PURCHASING, USAGE = "inventory_expiry", "inventory_purchasing", "inventory_usage"
 PO_COLLECTION = "inventory_purchase_orders"
+VENDORS = "inventory_vendors"
+PURCHASERS = "inventory_purchasers"
 # Every recorded use, for the forecast (the item keeps only its latest stock changes).
 USAGE_LEDGER = "inventory_usage_entries"
 STAFF_CAP = "operations:write"
-PURCHASE_CAP = "barn:manage"
 REVIEWERS = {"admin", "barn_owner", "barn_manager"}
+HOLD_KINDS = ("recall", "damage", "other")
 MAX_EVENTS = 500
 MAX_LINES = 50
-FORECAST_DAYS = 30
+MAX_HOLD_HISTORY = 100
+FORECAST_DAYS = 14
+FORECAST_MIN_HISTORY_DAYS = 7
+EXPIRY_WARNING_DAYS = 14
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9_-]{6,128}$")
 _indexed: set = set()
 PO_MOVES = {
     "approve": (("awaiting_approval",), "approved"),
     "order": (("approved",), "ordered"),
     "cancel": (("awaiting_approval", "approved", "ordered"), "cancelled"),
+    "mark_received": (("receiving",), "received"),
 }
 UNAVAILABLE = {
-    "prices": "Prices, currencies and vendor records are not available yet.",
-    "waste": "Waste and spoilage records are not available yet: a lot reviewed as not usable changes no stock.",
+    "lots": "Lots are not tracked: each item has one optional expiry date, shown as a warning.",
+    "waste": "Waste and spoilage records are not available yet: releasing or keeping held stock changes no stock.",
 }
 
 
@@ -173,8 +179,8 @@ async def _ensure_indexes(db) -> None:
     await db[PO_COLLECTION].create_index([("barn_id", 1), ("create_request_id", 1)], unique=True, name="po_request_id")
     await db[USAGE_LEDGER].create_index([("barn_id", 1), ("request_id", 1)], unique=True, name="usage_request_id")
     await db[USAGE_LEDGER].create_index([("barn_id", 1), ("used_at", -1)], name="usage_recent")
-    await db[LOT_COLLECTION].create_index([("barn_id", 1), ("create_request_id", 1)], unique=True, name="lot_request_id",
-                                          partialFilterExpression={"create_request_id": {"$type": "string"}})
+    await db[VENDORS].create_index([("barn_id", 1), ("name_key", 1)], unique=True, name="vendor_name",
+                                   partialFilterExpression={"archived_at": None})
     _indexed.add(id(db))
 
 
@@ -245,6 +251,9 @@ async def record_usage(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[s
     prior = await db[USAGE_LEDGER].find_one({"barn_id": barn_id, "request_id": request_id}, {"_id": 0})
     if prior and (prior.get("item_id"), prior.get("quantity")) != (item_id, quantity):
         raise _conflict("request_id_reused", "That request id was already used for a different use.")
+    held = (await _item(db, barn_id, item_id)).get("hold")
+    if held:
+        ref["while_held"] = {"kind": held.get("kind"), "reason": held.get("reason")}  # it happened, so it is kept, marked
     event = await apply_stock_change(db, user, barn_id, item_id, -quantity, "usage", ref, f"use:{request_id}",
                                      effective_at=used_at)
     # The forecast's ledger; written again on a replay, so a crash between the two writes heals on retry.
@@ -256,126 +265,223 @@ async def record_usage(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[s
     return event
 
 
-def forecast(item: Dict[str, Any], entries: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Average daily use over the last 30 days, as an estimate beside confirmed stock (QR-058).
-    ``entries`` are the item's recorded uses in that window, from the usage ledger."""
-    used = sum(float(e.get("quantity") or 0) for e in entries)
-    events = len(entries)
-    average = used / FORECAST_DAYS
-    known = confirmed_quantity(item.get("quantity"))
-    days = round(known / average, 1) if known is not None and average > 0 else None
-    return {"estimate": True, "window_days": FORECAST_DAYS, "usage_entries": events,
+
+def forecast(entries: List[Dict[str, Any]], first_use_at: Optional[str], quantity: Optional[float],
+             now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Average recorded daily use over the last 14 days, beside confirmed stock (QR-058), shown only
+    once at least 7 days of use history exist. ``entries`` are the item's uses in that window."""
+    now = now or datetime.now(timezone.utc)
+    history_days = (now - datetime.fromisoformat(first_use_at)).total_seconds() / 86400 if first_use_at else 0
+    if history_days < FORECAST_MIN_HISTORY_DAYS:
+        return {"estimate": True, "shown": False, "window_days": FORECAST_DAYS, "usage_entries": len(entries),
+                "average_daily_use": None, "days_of_supply": None,
+                "note": f"A forecast shows once {FORECAST_MIN_HISTORY_DAYS} days of recorded use exist."}
+    window = min(FORECAST_DAYS, history_days)
+    average = sum(float(e.get("quantity") or 0) for e in entries) / window
+    days = round(quantity / average, 1) if quantity is not None and average > 0 else None
+    return {"estimate": True, "shown": True, "window_days": FORECAST_DAYS, "usage_entries": len(entries),
             "average_daily_use": round(average, 3), "days_of_supply": days,
-            "note": "Estimate from recorded use in the last 30 days." if events else "No use recorded in the last 30 days."}
+            "note": "Estimate from recorded use in the last 14 days. It never changes stock or places an order."}
 
 
-# ---------------- lots and expiry review (FF-24-R002) ----------------
+# ---------------- expiry and holds (FF-24-R002) ----------------
 
-def _lot_view(lot: Dict[str, Any], today: date) -> Dict[str, Any]:
-    expires = lot.get("expires_on")
-    expired = bool(expires and date.fromisoformat(expires) < today)
-    review = lot.get("review")
-    # A review counts for the condition it saw: one made before the lot expired or was flagged does not clear it.
-    reviewed_after = (review or {}).get("at") or ""
-    # Expiry is cleared only by a review on a barn day after the lot expired (it is first
-    # expired the day after its date); a flag only by a review made after the flag.
-    needs = (lot.get("flagged") and (lot["flagged"][-1]["at"] > reviewed_after)) or (
-        expired and (not review or (review.get("local_date") or "") <= expires))
-    return {**{k: lot.get(k) for k in ("id", "item_id", "item_name", "label", "quantity", "expires_on", "received_on",
-                                       "source", "flagged", "review", "version")},
-            "expired": expired, "needs_review": bool(needs),
-            "usable": None if needs else (review or {}).get("outcome", "usable") == "usable"}
+def expiry_state(expires_on: Optional[str], today: date) -> Optional[str]:
+    if not expires_on:
+        return None
+    day = date.fromisoformat(expires_on)
+    if day < today:
+        return "expired"
+    return "expiring" if (day - today).days <= EXPIRY_WARNING_DAYS else "ok"
 
 
-async def create_lot(db, user: Dict[str, Any], body: Dict[str, Any], *, source: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Once per request id (a lot from a receipt uses the receipt and line as its id)."""
+async def set_expiry(db, user: Dict[str, Any], item_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    """Staff record the item's expiry date (or clear it), naming the date they last saw."""
     require_permission(user, STAFF_CAP)
     barn_id = resolve_barn_id(user)
-    await _ensure_indexes(db)
-    request_id = _request_id(body.get("request_id"))
-    prior = await db[LOT_COLLECTION].find_one({"barn_id": barn_id, "create_request_id": request_id}, {"_id": 0})
-    if prior:
-        if (prior.get("item_id"), prior.get("label"), prior.get("expires_on")) != (
-                body.get("item_id"), _text(body.get("label"), "label", 80), _date(body.get("expires_on"), "expires_on")):
-            raise _conflict("request_id_reused", "That request id was already used for a different lot.")
-        return _lot_view(prior, await barn_today(db, barn_id))
-    item = await _item(db, barn_id, body.get("item_id"))
-    quantity = body.get("quantity")
-    doc = {"id": "lot_" + uuid.uuid4().hex[:20], "barn_id": barn_id, "item_id": item["id"], "item_name": item.get("name"),
-           "label": _text(body.get("label"), "label", 80), "expires_on": _date(body.get("expires_on"), "expires_on"),
-           "quantity": None if quantity is None else _positive(quantity, "quantity", zero=True),
-           "received_on": (await barn_today(db, barn_id)).isoformat(), "source": source, "flagged": [], "review": None,
-           "version": 1, "created_by": _actor(user), "created_at": _now(), "create_request_id": request_id}
-    if not doc["label"] and not doc["expires_on"]:
-        raise HTTPException(422, "A lot has a label, an expiry date, or both.")
-    try:
-        await db[LOT_COLLECTION].insert_one(dict(doc))
-    except DuplicateKeyError:
-        doc = await db[LOT_COLLECTION].find_one({"barn_id": barn_id, "create_request_id": request_id}, {"_id": 0})
-    return _lot_view(doc, await barn_today(db, barn_id))
-
-
-async def act_on_lot(db, user: Dict[str, Any], lot_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
-    barn_id = resolve_barn_id(user)
-    lot = await db[LOT_COLLECTION].find_one({"id": _id(lot_id, "lot_id"), "barn_id": barn_id}, {"_id": 0})
-    if not lot:
-        raise HTTPException(404, "Lot not found")
-    if body.get("version") != lot.get("version"):
-        raise _conflict("lot_changed", "This lot changed. Review it first.")
-    action = body.get("action")
-    now = _now()
-    if action == "flag":
-        require_permission(user, STAFF_CAP)
-        reason = _text(body.get("reason"), "reason", 300, required=True)
-        update = {"$push": {"flagged": {"by": _actor(user), "at": now, "reason": reason}}}
-    elif action == "review":
-        if _role(user) not in REVIEWERS:
-            raise HTTPException(403, "The barn owner or manager reviews expired or suspect stock.")
-        outcome = body.get("outcome")
-        if outcome not in ("usable", "not_usable"):
-            raise HTTPException(422, "outcome is usable or not_usable.")
-        note = _text(body.get("note"), "note", 300, required=outcome == "not_usable")
-        local_date = (await barn_today(db, barn_id)).isoformat()
-        update = {"$set": {"review": {"outcome": outcome, "note": note, "by": _actor(user), "at": now, "local_date": local_date}}}
-    else:
-        raise HTTPException(422, "action is flag or review.")
-    update["$inc"] = {"version": 1}
-    saved = await db[LOT_COLLECTION].find_one_and_update({"id": lot["id"], "barn_id": barn_id, "version": lot["version"]},
-                                                         update, projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+    item = await _item(db, barn_id, item_id)
+    expires = _date(body.get("expires_on"), "expires_on")
+    if body.get("previous") != item.get("expires_on"):
+        raise _conflict("expiry_changed", "This item's expiry date changed. Review it first.",
+                        current=item.get("expires_on"))
+    saved = await db.inventory.find_one_and_update(
+        {"id": item["id"], "barn_id": barn_id, "expires_on": item.get("expires_on")},
+        {"$set": {"expires_on": expires, "expiry_set_by": _actor(user), "expiry_set_at": _now()}},
+        projection={"_id": 0, "id": 1, "expires_on": 1}, return_document=ReturnDocument.AFTER)
     if saved is None:
-        raise _conflict("lot_changed", "This lot changed. Review it first.")
-    return _lot_view(saved, await barn_today(db, barn_id))
+        raise _conflict("expiry_changed", "This item's expiry date changed. Review it first.")
+    return {"id": saved["id"], "expires_on": saved.get("expires_on"),
+            "expiry": expiry_state(saved.get("expires_on"), await barn_today(db, barn_id))}
 
 
-async def list_lots(db, user: Dict[str, Any], item_id: Optional[str] = None) -> List[Dict[str, Any]]:
-    require_permission(user, STAFF_CAP)
+async def hold(db, user: Dict[str, Any], item_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    """The owner or manager holds suspect stock (recall, damage) or releases it. Stock is unchanged."""
+    if _role(user) not in REVIEWERS:
+        raise HTTPException(403, "The barn owner or manager holds or releases suspect stock.")
     barn_id = resolve_barn_id(user)
-    query: Dict[str, Any] = {"barn_id": barn_id}
-    if item_id:
-        query["item_id"] = _id(item_id, "item_id")
-    today = await barn_today(db, barn_id)
-    rows = await db[LOT_COLLECTION].find(query, {"_id": 0}).sort("received_on", -1).to_list(1000)
-    views = [_lot_view(r, today) for r in rows]
-    return sorted(views, key=lambda v: (not v["needs_review"], v.get("expires_on") or "9999"))
+    item = await _item(db, barn_id, item_id)
+    action = body.get("action")
+    current = item.get("hold")
+    now = _now()
+    if action == "hold":
+        if current:
+            raise _conflict("already_held", "This item is already held.")
+        kind = body.get("kind")
+        if kind not in HOLD_KINDS:
+            raise HTTPException(422, "kind is recall, damage or other.")
+        entry = {"action": "held", "kind": kind, "reason": _text(body.get("reason"), "reason", 300, required=True),
+                 "by": _actor(user), "at": now}
+        fence, update = {"hold": None}, {"$set": {"hold": entry}}
+    elif action == "release":
+        if not current:
+            raise _conflict("not_held", "This item is not held.")
+        entry = {"action": "released", "note": _text(body.get("note"), "note", 300, required=True), "by": _actor(user),
+                 "at": now}
+        fence, update = {"hold.at": current["at"]}, {"$set": {"hold": None}}
+    else:
+        raise HTTPException(422, "action is hold or release.")
+    update["$push"] = {"hold_history": {"$each": [entry], "$slice": -MAX_HOLD_HISTORY}}
+    saved = await db.inventory.find_one_and_update({"id": item["id"], "barn_id": barn_id, **fence}, update,
+                                                   projection={"_id": 0, "id": 1, "hold": 1},
+                                                   return_document=ReturnDocument.AFTER)
+    if saved is None:
+        raise _conflict("hold_changed", "This item's hold changed meanwhile. Review it first.")
+    return {"id": saved["id"], "hold": saved.get("hold")}
+
+
+# ---------------- purchasers and vendors (FF-24-R003) ----------------
+
+async def purchaser_ids(db, barn_id: str) -> List[str]:
+    """Current owners and managers of this barn (home or active membership) and designated purchasers."""
+    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
+    roles = sorted(REVIEWERS)
+    linked = {r["user_id"] for r in await db.account_memberships.find(
+        {"membership_status": "active", "account_type": "facility", "role": {"$in": roles},
+         "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]}, {"_id": 0, "user_id": 1}).to_list(500) if r.get("user_id")}
+    designated = set((await db[PURCHASERS].find_one({"barn_id": barn_id}, {"_id": 0}) or {}).get("user_ids") or [])
+    rows = await db.users.find({"$or": [{"barn_id": barn_id, "role": {"$in": roles}}, {"id": {"$in": sorted(linked | designated)}}]},
+                               {**PRINCIPAL_STATUS_PROJECTION, "id": 1, "role": 1, "barn_id": 1}).to_list(500)
+    out = []
+    for row in rows:
+        if not principal_is_current(row):
+            continue
+        if row["id"] in designated or row["id"] in linked or (row.get("barn_id") == barn_id and row.get("role") in roles):
+            out.append(row["id"])
+    return out
+
+
+async def may_purchase(db, user: Dict[str, Any]) -> bool:
+    return user.get("id") in await purchaser_ids(db, resolve_barn_id(user))
+
+
+async def require_purchaser(db, user: Dict[str, Any]) -> None:
+    if not await may_purchase(db, user):
+        raise HTTPException(403, "The barn owner, a manager or a designated purchaser does that.")
+
+
+async def set_purchasers(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    """The owner or a manager designates purchasers among current staff of this barn."""
+    if _role(user) not in REVIEWERS:
+        raise HTTPException(403, "The barn owner or a manager designates purchasers.")
+    barn_id = resolve_barn_id(user)
+    raw = body.get("user_ids")
+    if not isinstance(raw, list) or len(raw) > 20:
+        raise HTTPException(422, "user_ids is a list of at most 20 people.")
+    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
+    from core.permissions import STAFF_ROLES
+    ids = sorted({_id(v, "user_ids") for v in raw})
+    rows = await db.users.find({"id": {"$in": ids}}, {**PRINCIPAL_STATUS_PROJECTION, "id": 1, "role": 1, "barn_id": 1}).to_list(50)
+    linked = {r["user_id"] for r in await db.account_memberships.find(
+        {"user_id": {"$in": ids}, "membership_status": "active", "account_type": "facility",
+         "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]}, {"_id": 0, "user_id": 1}).to_list(50)}
+    staff = {r["id"] for r in rows if principal_is_current(r) and r.get("role") in STAFF_ROLES | REVIEWERS
+             and (r.get("barn_id") == barn_id or r["id"] in linked)}
+    if set(ids) - staff:
+        raise HTTPException(422, "Designate current staff of this barn.")
+    current = await db[PURCHASERS].find_one({"barn_id": barn_id}, {"_id": 0}) or {"version": 0}
+    if body.get("version") != current.get("version", 0):
+        raise _conflict("purchasers_changed", "The purchaser list changed. Review it first.")
+    doc = {"barn_id": barn_id, "user_ids": ids, "version": current.get("version", 0) + 1, "updated_at": _now(),
+           "updated_by": _actor(user)}
+    fence = {"barn_id": barn_id, "version": current["version"]} if current.get("version") else {
+        "barn_id": barn_id, "version": {"$exists": False}}
+    result = await db[PURCHASERS].update_one(fence, {"$set": doc}, upsert=not current.get("version"))
+    if getattr(result, "matched_count", 0) == 0 and not getattr(result, "upserted_id", None):
+        raise _conflict("purchasers_changed", "The purchaser list changed. Review it first.")
+    return doc
+
+
+async def barn_currency(db, barn_id: str) -> str:
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "currency": 1}) or {}
+    value = str(barn.get("currency") or "usd").lower()
+    return value if re.fullmatch(r"[a-z]{3}", value) else "usd"
+
+
+def _vendor_view(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: row.get(k) for k in ("id", "name", "contact", "notes", "currency", "archived_at", "version")}
+
+
+async def save_vendor(db, user: Dict[str, Any], body: Dict[str, Any], vendor_id: Optional[str] = None) -> Dict[str, Any]:
+    """Purchasers keep the barn's vendor records, in the barn's currency."""
+    await require_purchaser(db, user)
+    await _ensure_indexes(db)
+    barn_id = resolve_barn_id(user)
+    fields = {"name": _text(body.get("name"), "name", 120, required=True), "contact": _text(body.get("contact"), "contact", 200),
+              "notes": _text(body.get("notes"), "notes", 500)}
+    fields["name_key"] = " ".join(fields["name"].lower().split())
+    try:
+        if vendor_id is None:
+            doc = {"id": "vnd_" + uuid.uuid4().hex[:20], "barn_id": barn_id, **fields,
+                   "currency": await barn_currency(db, barn_id), "archived_at": None, "version": 1,
+                   "created_by": _actor(user), "created_at": _now()}
+            await db[VENDORS].insert_one(dict(doc))
+            return _vendor_view(doc)
+        current = await db[VENDORS].find_one({"id": _id(vendor_id, "vendor_id"), "barn_id": barn_id}, {"_id": 0})
+        if not current:
+            raise HTTPException(404, "Vendor not found")
+        if body.get("version") != current.get("version"):
+            raise _conflict("vendor_changed", "This vendor changed. Review it first.")
+        sets = {**fields}
+        if body.get("archive") is True:
+            sets["archived_at"] = _now()
+        saved = await db[VENDORS].find_one_and_update({"id": current["id"], "barn_id": barn_id, "version": current["version"]},
+                                                      {"$set": sets, "$inc": {"version": 1}}, projection={"_id": 0},
+                                                      return_document=ReturnDocument.AFTER)
+    except DuplicateKeyError:
+        raise _conflict("vendor_exists", "This barn already has a vendor with that name.")
+    if saved is None:
+        raise _conflict("vendor_changed", "This vendor changed. Review it first.")
+    return _vendor_view(saved)
+
+
+async def list_vendors(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
+    require_permission(user, STAFF_CAP)
+    rows = await db[VENDORS].find({"barn_id": resolve_barn_id(user)}, {"_id": 0}).sort("name_key", 1).to_list(500)
+    return [_vendor_view(r) for r in rows]
 
 
 # ---------------- purchase orders and receiving (FF-24-R003, R004) ----------------
 
 def _po_view(po: Dict[str, Any]) -> Dict[str, Any]:
     return {k: po.get(k) for k in ("id", "vendor", "lines", "status", "discrepancies", "note", "created_by", "created_at",
-                                   "version", "history", "receipts")}
+                                   "version", "history", "receipts", "currency", "total")}
 
 
 async def create_po(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
     require_permission(user, STAFF_CAP)
     barn_id = resolve_barn_id(user)
+    await _ensure_indexes(db)
     request_id = _request_id(body.get("request_id"))
-    fingerprint = _digest({k: body.get(k) for k in ("vendor", "lines", "note")})
+    fingerprint = _digest({k: body.get(k) for k in ("vendor_id", "lines", "note")})
     prior = await db[PO_COLLECTION].find_one({"barn_id": barn_id, "create_request_id": request_id}, {"_id": 0})
     if prior:
         if prior.get("create_fingerprint") != fingerprint:
             raise _conflict("request_id_reused", "That request id was used for a different order.")
         return {**_po_view(prior), "replayed": True}
+    vendor = await db[VENDORS].find_one({"id": _id(body.get("vendor_id"), "vendor_id"), "barn_id": barn_id,
+                                         "archived_at": None}, {"_id": 0})
+    if not vendor:
+        raise HTTPException(422, "Choose a current vendor of this barn.")
     raw = body.get("lines")
     if not isinstance(raw, list) or not raw or len(raw) > MAX_LINES:
         raise HTTPException(422, f"lines is a list of 1 to {MAX_LINES} order lines.")
@@ -385,16 +491,20 @@ async def create_po(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str,
             raise HTTPException(422, "Each line names an item and a quantity.")
         item = await _item(db, barn_id, row["item_id"]) if row.get("item_id") is not None else None
         label = _text(row.get("label"), "label", 120, required=item is None) or (item or {}).get("name")
+        price = row.get("unit_price")
         lines.append({"id": "pol_" + uuid.uuid4().hex[:12], "item_id": (item or {}).get("id"), "label": label,
                       "quantity": _positive(row.get("quantity"), "quantity"),
-                      "unit": _text(row.get("unit"), "unit", 30) or (item or {}).get("unit"), "received": 0.0})
+                      "unit": _text(row.get("unit"), "unit", 30) or (item or {}).get("unit"),
+                      "unit_price": None if price is None else _positive(price, "unit_price", zero=True),
+                      "received": 0.0, "damaged": 0.0, "wrong": 0.0})
+    total = sum(l["quantity"] * l["unit_price"] for l in lines if l["unit_price"] is not None)
     now = _now()
-    doc = {"id": "po_" + uuid.uuid4().hex[:20], "barn_id": barn_id, "vendor": _text(body.get("vendor"), "vendor", 120, required=True),
+    doc = {"id": "po_" + uuid.uuid4().hex[:20], "barn_id": barn_id, "vendor": _vendor_view(vendor),
+           "currency": vendor["currency"], "total": round(total, 2) if any(l["unit_price"] is not None for l in lines) else None,
            "note": _text(body.get("note"), "note", 1000), "lines": lines, "status": "awaiting_approval", "discrepancies": [],
            "receipts": [], "history": [{"action": "created", "by": _actor(user), "at": now}], "version": 1,
            "created_by": _actor(user), "created_at": now, "create_request_id": request_id,
            "create_fingerprint": fingerprint}
-    await _ensure_indexes(db)
     try:
         await db[PO_COLLECTION].insert_one(dict(doc))
     except DuplicateKeyError:
@@ -413,18 +523,22 @@ async def _po(db, barn_id: str, po_id: str) -> Dict[str, Any]:
 
 
 async def act_on_po(db, user: Dict[str, Any], po_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
-    """The purchaser approves, marks ordered or cancels an order, by version."""
-    require_permission(user, PURCHASE_CAP)
+    """A purchaser approves, marks ordered, cancels, or, once its discrepancies are resolved,
+    marks a received order received. Nothing else ever marks it received."""
+    await require_purchaser(db, user)
     barn_id = resolve_barn_id(user)
     po = await _po(db, barn_id, po_id)
     action = body.get("action")
     if action not in PO_MOVES:
-        raise HTTPException(422, "action is approve, order or cancel.")
+        raise HTTPException(422, "action is approve, order, cancel or mark_received.")
     if body.get("version") != po["version"]:
         raise _conflict("order_changed", "This order changed. Review it first.", current=_po_view(po))
     allowed, target = PO_MOVES[action]
     if po["status"] not in allowed:
-        raise _conflict("order_state", f"An order that is {po['status'].replace('_', ' ')} cannot be {action}d.")
+        raise _conflict("order_state", f"An order that is {po['status'].replace('_', ' ')} cannot be "
+                                       f"{action.replace('_', ' ')}{'' if action.endswith('ed') else 'd'}.")
+    if action == "mark_received" and any(d["state"] == "open" for d in po.get("discrepancies") or []):
+        raise _conflict("discrepancies_open", "Resolve this order's discrepancies before marking it received.")
     entry = {"action": action, "by": _actor(user), "at": _now()}
     if action == "cancel":
         entry["reason"] = _text(body.get("reason"), "reason", 300, required=True)
@@ -437,25 +551,68 @@ async def act_on_po(db, user: Dict[str, Any], po_id: str, body: Dict[str, Any]) 
     return _po_view(saved)
 
 
-def _discrepancies(lines: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    return [{"line_id": line["id"], "label": line["label"], "ordered": line["quantity"], "received": line["received"]}
-            for line in lines if round(line["received"], 6) != round(line["quantity"], 6)]
+async def resolve_discrepancy(db, user: Dict[str, Any], po_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    await require_purchaser(db, user)
+    barn_id = resolve_barn_id(user)
+    po = await _po(db, barn_id, po_id)
+    if body.get("version") != po["version"]:
+        raise _conflict("order_changed", "This order changed. Review it first.", current=_po_view(po))
+    did = body.get("discrepancy_id")
+    found = next((d for d in po.get("discrepancies") or [] if d["id"] == did), None)
+    if not found or found["state"] != "open":
+        raise _conflict("not_open", "That discrepancy is not open.")
+    resolution = _text(body.get("resolution"), "resolution", 500, required=True)
+    now = _now()
+    saved = await db[PO_COLLECTION].find_one_and_update(
+        {"id": po["id"], "barn_id": barn_id, "version": po["version"], "discrepancies.id": did},
+        {"$set": {"discrepancies.$.state": "resolved", "discrepancies.$.resolution": resolution,
+                  "discrepancies.$.resolved_by": _actor(user), "discrepancies.$.resolved_at": now},
+         "$inc": {"version": 1}, "$push": {"history": {"action": "discrepancy_resolved", "by": _actor(user), "at": now}}},
+        projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+    if saved is None:
+        raise _conflict("order_changed", "This order changed. Review it first.")
+    return _po_view(saved)
+
+
+def _new_discrepancies(lines: List[Dict[str, Any]], entries: List[Dict[str, Any]], receipt_id: str,
+                       final: bool, existing: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Damaged and wrong items in this delivery; extra once more than ordered has arrived in good
+    order; short once the receiver says nothing more is coming. Each opens once per line and kind."""
+    opened = {(d["line_id"], d["kind"]) for d in existing if d["kind"] in ("extra", "short")}
+    out = []
+    by_line = {line["id"]: line for line in lines}
+
+    def add(line, kind, quantity):
+        out.append({"id": "dsc_" + uuid.uuid4().hex[:12], "line_id": line["id"], "label": line["label"], "kind": kind,
+                    "quantity": round(quantity, 6), "ordered": line["quantity"], "receipt": receipt_id, "state": "open"})
+    for entry in entries:
+        line = by_line[entry["line_id"]]
+        if entry["damaged"] > 0:
+            add(line, "damaged", entry["damaged"])
+        if entry["wrong"] > 0:
+            add(line, "wrong", entry["wrong"])
+    for line in lines:
+        if line["received"] > line["quantity"] and (line["id"], "extra") not in opened:
+            add(line, "extra", line["received"] - line["quantity"])
+        if final and line["received"] < line["quantity"] and (line["id"], "short") not in opened:
+            add(line, "short", line["quantity"] - line["received"])
+    return out
 
 
 async def receive(db, user: Dict[str, Any], po_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
-    """Record what arrived against each line. Linked items gain the received quantity; a difference
-    from the order is flagged to the purchaser when receiving is marked complete, never adjusted."""
+    """Record what arrived on each line. Only what arrived in good order adds stock; damaged, wrong,
+    extra and short open discrepancies for a purchaser. Receiving never marks the order received."""
     require_permission(user, STAFF_CAP)
     barn_id = resolve_barn_id(user)
     request_id = _request_id(body.get("request_id"))
     po = await _po(db, barn_id, po_id)
     receipt = next((r for r in po.get("receipts") or [] if r["request_id"] == request_id), None)
-    fingerprint = _digest({k: body.get(k) for k in ("lines", "complete")})
+    fingerprint = _digest({k: body.get(k) for k in ("lines", "final")})
     if receipt is not None and body.get("lines") and receipt.get("fingerprint") not in (None, fingerprint):
         # Sending the same id again with no lines finishes posting; with different lines it is a different delivery.
         raise _conflict("request_id_reused", "That request id was used for a different delivery.")
     if receipt is None:
-        if po["status"] not in ("ordered", "partially_received"):
+        if po["status"] not in ("ordered", "receiving"):
             raise _conflict("order_state", "Only an ordered purchase order is received.")
         if body.get("version") != po["version"]:
             raise _conflict("order_changed", "This order changed. Review it first.", current=_po_view(po))
@@ -467,34 +624,33 @@ async def receive(db, user: Dict[str, Any], po_id: str, body: Dict[str, Any]) ->
         for row in raw:
             if not isinstance(row, dict) or row.get("line_id") not in by_id or row["line_id"] in {e["line_id"] for e in entries}:
                 raise HTTPException(422, "Each received line names one line of this order, once.")
-            entries.append({"line_id": row["line_id"], "quantity": _positive(row.get("quantity"), "quantity", zero=True),
-                            "lot_label": _text(row.get("lot_label"), "lot_label", 80),
-                            "expires_on": _date(row.get("expires_on"), "expires_on"), "stock_posted": False})
-        complete = body.get("complete") is True
+            entries.append({"line_id": row["line_id"],
+                            "quantity": _positive(row.get("quantity", 0), "quantity", zero=True),
+                            "damaged": _positive(row.get("damaged", 0), "damaged", zero=True),
+                            "wrong": _positive(row.get("wrong", 0), "wrong", zero=True),
+                            "note": _text(row.get("note"), "note", 300), "stock_posted": False})
+        final = body.get("final") is True
         lines = [dict(line) for line in po["lines"]]
         for entry in entries:
             line = next(x for x in lines if x["id"] == entry["line_id"])
-            line["received"] = round(line["received"] + entry["quantity"], 6)
-        discrepancies = _discrepancies(lines) if complete else [
-            d for d in _discrepancies(lines) if d["received"] > d["ordered"]]  # over-delivery shows at once
-        status = "received" if complete or not _discrepancies(lines) else "partially_received"
+            for key in ("received", "damaged", "wrong"):
+                line[key] = round(line.get(key, 0.0) + entry["quantity" if key == "received" else key], 6)
+        fresh = _new_discrepancies(lines, entries, request_id, final, po.get("discrepancies") or [])
         now = _now()
-        receipt = {"request_id": request_id, "by": _actor(user), "at": now, "lines": entries, "complete": complete,
+        receipt = {"request_id": request_id, "by": _actor(user), "at": now, "lines": entries, "final": final,
                    "fingerprint": fingerprint}
-        previous = {(d["line_id"], d["received"]) for d in po.get("discrepancies") or []}
         saved = await db[PO_COLLECTION].find_one_and_update(
             {"id": po["id"], "barn_id": barn_id, "version": po["version"]},
-            {"$set": {"lines": lines, "status": status, "discrepancies": discrepancies}, "$inc": {"version": 1},
-             "$push": {"receipts": receipt, "history": {"action": "received", "by": _actor(user), "at": now,
-                                                        "complete": complete}}},
+            {"$set": {"lines": lines, "status": "receiving"}, "$inc": {"version": 1},
+             "$push": {"receipts": receipt, "discrepancies": {"$each": fresh},
+                       "history": {"action": "received", "by": _actor(user), "at": now, "final": final}}},
             projection={"_id": 0}, return_document=ReturnDocument.AFTER)
         if saved is None:
             raise _conflict("order_changed", "This order changed. Review it first.")
         po = saved
-        fresh = [d for d in discrepancies if (d["line_id"], d["received"]) not in previous]
-        if fresh:  # each difference is told once, not again with every later delivery
+        if fresh:
             await _notify_purchasers(db, barn_id, po, fresh)
-    # Post stock for each received line; a retry with the same request id finishes any left unposted.
+    # Post stock for what arrived in good order; a retry with the same request id finishes any line left.
     problems = []
     for index, entry in enumerate(receipt["lines"]):
         if entry.get("stock_posted"):
@@ -508,11 +664,6 @@ async def receive(db, user: Dict[str, Any], po_id: str, body: Dict[str, Any]) ->
             except HTTPException as error:
                 posted = False
                 problems.append({"line_id": line["id"], "detail": error.detail})
-            if posted and enabled(LOTS) and (entry.get("lot_label") or entry.get("expires_on")):
-                await create_lot(db, user, {"item_id": line["item_id"], "label": entry.get("lot_label"),
-                                            "expires_on": entry.get("expires_on"), "quantity": entry["quantity"],
-                                            "request_id": f"lot-{_digest([request_id, line['id']])[:40]}"},
-                                 source={"order_id": po["id"], "line_id": line["id"], "receipt": request_id})
         if posted:
             await db[PO_COLLECTION].update_one({"id": po["id"], "barn_id": barn_id, "receipts.request_id": request_id},
                                                {"$set": {f"receipts.$.lines.{index}.stock_posted": True}})
@@ -520,26 +671,13 @@ async def receive(db, user: Dict[str, Any], po_id: str, body: Dict[str, Any]) ->
     return {**_po_view(latest), "stock_problems": problems}
 
 
-async def _purchaser_ids(db, barn_id: str) -> List[str]:
-    """Current owners and managers of this barn, by home barn or an active membership here."""
-    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
-    from core.permissions import SETUP_ROLES
-    roles = sorted(SETUP_ROLES)
-    linked = {r["user_id"] for r in await db.account_memberships.find(
-        {"membership_status": "active", "account_type": "facility", "role": {"$in": roles},
-         "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]}, {"_id": 0, "user_id": 1}).to_list(500) if r.get("user_id")}
-    rows = await db.users.find({"$or": [{"barn_id": barn_id, "role": {"$in": roles}}, {"id": {"$in": sorted(linked)}}]},
-                               {**PRINCIPAL_STATUS_PROJECTION, "id": 1}).to_list(500)
-    return [r["id"] for r in rows if principal_is_current(r)]
-
-
 async def _notify_purchasers(db, barn_id: str, po: Dict[str, Any], discrepancies: List[Dict[str, Any]]) -> None:
-    ids = await _purchaser_ids(db, barn_id)
-    summary = "; ".join(f"{d['label']}: ordered {d['ordered']:g}, received {d['received']:g}" for d in discrepancies[:5])
+    ids = await purchaser_ids(db, barn_id)
+    summary = "; ".join(f"{d['label']}: {d['kind']} {d['quantity']:g}" for d in discrepancies[:5])
     for uid in ids:
         await db.notifications.insert_one({
             "id": "ntf_" + uuid.uuid4().hex[:20], "user_id": uid, "event_id": po["id"], "event_type": "purchase_order_discrepancy",
-            "category": "inventory", "title": f"Order from {po['vendor']} arrived different from what was ordered",
+            "category": "inventory", "title": f"Delivery from {po['vendor']['name']} needs a decision",
             "summary": summary, "task_id": None, "subject_horse_ids": [], "occurred_at": _now(), "read_at": None,
             "created_at": _now()})
 
@@ -553,33 +691,42 @@ async def list_pos(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 # ---------------- reads ----------------
 
-def capabilities(user: Dict[str, Any]) -> Dict[str, Any]:
-    lanes = {"lots": enabled(LOTS), "purchasing": enabled(PURCHASING), "usage": enabled(USAGE)}
-    return {**lanes, "enabled": any(lanes.values()), "can_record": any(lanes.values()) and can(user, STAFF_CAP),
-            "can_purchase": lanes["purchasing"] and can(user, PURCHASE_CAP),
-            "can_review": lanes["lots"] and _role(user) in REVIEWERS,
-            "unavailable": dict(UNAVAILABLE) if any(lanes.values()) else {}}
+async def capabilities(db, user: Dict[str, Any]) -> Dict[str, Any]:
+    lanes = {"expiry": enabled(EXPIRY), "purchasing": enabled(PURCHASING), "usage": enabled(USAGE)}
+    on = any(lanes.values())
+    return {**lanes, "enabled": on, "can_record": on and can(user, STAFF_CAP),
+            "can_purchase": lanes["purchasing"] and await may_purchase(db, user),
+            "can_hold": lanes["expiry"] and _role(user) in REVIEWERS,
+            "can_designate": lanes["purchasing"] and _role(user) in REVIEWERS,
+            "unavailable": dict(UNAVAILABLE) if on else {}}
 
 
-async def items_with_forecast(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
+async def items_overview(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     require_permission(user, STAFF_CAP)
     barn_id = resolve_barn_id(user)
     rows = await db.inventory.find({"barn_id": barn_id, "archived_at": {"$exists": False}},
-                                   {"_id": 0, "id": 1, "name": 1, "unit": 1, "quantity": 1, "stock_events": 1}).to_list(1000)
+                                   {"_id": 0, "id": 1, "name": 1, "unit": 1, "quantity": 1, "stock_events": 1,
+                                    "expires_on": 1, "hold": 1}).to_list(1000)
     now = datetime.now(timezone.utc)
+    today = await barn_today(db, barn_id)
     window = await db[USAGE_LEDGER].find(
         {"barn_id": barn_id, "used_at": {"$gte": (now - timedelta(days=FORECAST_DAYS)).isoformat(), "$lte": now.isoformat()}},
         {"_id": 0, "item_id": 1, "quantity": 1}).to_list(None)
+    firsts = {r["_id"]: r["first"] for r in await db[USAGE_LEDGER].aggregate([
+        {"$match": {"barn_id": barn_id}}, {"$group": {"_id": "$item_id", "first": {"$min": "$used_at"}}}]).to_list(None)}
     by_item: Dict[str, List[Dict[str, Any]]] = {}
     for entry in window:
         by_item.setdefault(entry["item_id"], []).append(entry)
     out = []
     for row in sorted(rows, key=lambda r: str(r.get("name") or "").lower()):
         events = row.get("stock_events") or []
-        out.append({"id": row["id"], "name": row.get("name"), "unit": row.get("unit"),
-                    "quantity": confirmed_quantity(row.get("quantity")), "forecast": forecast(row, by_item.get(row["id"], [])),
+        quantity = confirmed_quantity(row.get("quantity"))
+        out.append({"id": row["id"], "name": row.get("name"), "unit": row.get("unit"), "quantity": quantity,
+                    "expires_on": row.get("expires_on"), "expiry": expiry_state(row.get("expires_on"), today),
+                    "hold": row.get("hold"),
+                    "forecast": forecast(by_item.get(row["id"], []), firsts.get(row["id"]), quantity, now),
                     "recent_changes": [{k: e.get(k) for k in ("kind", "delta", "quantity", "quantity_known", "counted_after",
-                                                              "at", "by", "ref")}
+                                                              "while_held", "at", "by", "ref")}
                                        for e in events[-5:]][::-1]})
     return out
 
@@ -587,7 +734,7 @@ async def items_with_forecast(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
 def unavailable_for_counts() -> Tuple[str, ...]:
     """The not-built notes on the inventory page that a switched-on lane replaces."""
     gone: List[str] = []
-    if enabled(LOTS):
+    if enabled(EXPIRY):
         gone.append("lots_and_expiry")
     if enabled(PURCHASING):
         gone += ["purchasing", "receiving"]
