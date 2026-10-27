@@ -1,0 +1,117 @@
+"""Register of the paths that carry one tenant's records to someone outside it
+(FF-04-R011).
+
+FF-04-R011: cross-tenant sharing uses an explicit purpose and field
+projection for independently authorized recipients, with no default
+all-record exchange; until a projection contract exists, exchange is held
+and only approved managed sharing continues.
+
+No projection contract exists yet; what each kind of outside recipient may
+see is a Founder product rule (and FD-27 forbids narrowing the ledger's
+material sections). So this register does not change what any path returns.
+It names every path that exists today, the approved sharing it rests on,
+how it chooses fields, and whether it records a purpose, so that:
+
+- no new cross-tenant path appears unnoticed: tests/test_cross_tenant_paths.py
+  fails when a module outside this register calls one of ENTRY_HELPERS;
+- the projection contract, when it is decided, has a complete list to bind.
+
+Paths are relative to backend/. Field selection: "allowlist", "denylist",
+"whole" (whole documents), or a combination.
+"""
+from __future__ import annotations
+
+from typing import Dict, FrozenSet, Tuple
+
+# The helpers through which a request reaches another tenant's records or
+# widens tenancy. A module that calls one must be registered below.
+ENTRY_HELPERS: Tuple[str, ...] = (
+    "provider_grants",                 # core/provider_access.py: a provider's grants on other barns' horses
+    "require_provider_horse_access",   # core/provider_access.py
+    "redact_for_grants",               # core/provider_access.py
+    "provider_horse_view",             # core/provider_access.py
+    "compose_granted_view",            # core/horse_ledger_grants.py: the FD-27 ledger view
+    "upsert_invite_membership",        # core/account_memberships.py: a membership in another barn
+    "grant_successor_access",          # core/horse_transfer_continuity.py
+)
+
+# Modules that define the helpers (their own calls are not new paths).
+DEFINING_MODULES: FrozenSet[str] = frozenset({
+    "core/provider_access.py", "core/horse_ledger_grants.py", "core/account_memberships.py",
+    "core/horse_transfer_continuity.py",
+})
+
+APPROVED_MANAGED_SHARING = "approved_managed_sharing"
+
+PATHS: Tuple[Dict[str, object], ...] = (
+    {"id": "ledger_grant_view", "modules": ("routes/horse_ledger_grants.py",),
+     "recipient": "a provider, prospective trainer, facility, buyer or lessee named on an FD-27 grant",
+     "authority": ("FD-27 horse-ledger access grant (owner, trainer or barn management grants it; an owner "
+                   "approving a provider's client request, core/provider_client_requests.py, creates one "
+                   "with no redactions). Every read goes through compose_granted_view."),
+     "fields": "identity allowlist plus the grantor's chosen redactions; material sections whole (FD-27 no-hide)",
+     "purpose_recorded": "grant category and note (not used to choose fields)",
+     "standing": APPROVED_MANAGED_SHARING},
+    {"id": "provider_horse_reads", "modules": ("routes/horses.py",),
+     "recipient": "a provider user in any barn",
+     "authority": "horse_provider_assignments or FD-27 provider grants",
+     "fields": "whole horse minus FD-27 redactions and the barn's access bookkeeping (BARN_ACCESS_FIELDS)",
+     "purpose_recorded": "assignment category (filters which grants count)",
+     "standing": APPROVED_MANAGED_SHARING},
+    {"id": "provider_care_lists", "modules": ("routes/care.py", "routes/service_provider_center.py",
+                                              "core/rf10_service_provider_care_partner.py"),
+     "recipient": "a provider user in any barn",
+     "authority": "as provider_horse_reads",
+     "fields": "whole care documents; not tied to the provider's category",
+     "purpose_recorded": "none",
+     "standing": APPROVED_MANAGED_SHARING},
+    {"id": "provider_reports", "modules": ("core/provider_reports.py",),
+     "recipient": "a provider user in any barn",
+     "authority": "as provider_horse_reads",
+     "fields": "allowlists (HORSE_COLUMNS, CARE_COLUMNS, VISIT_COLUMNS, INVOICE_COLUMNS, GRANT_COLUMNS)",
+     "purpose_recorded": "report family",
+     "standing": APPROVED_MANAGED_SHARING},
+    {"id": "provider_and_horse_documents",
+     "modules": ("core/horse_documents.py", "core/provider_documents.py", "routes/provider_documents.py"),
+     "recipient": "a provider with a grant, or the horse's owner",
+     "authority": "as provider_horse_reads; ownership",
+     "fields": "metadata allowlist (SAFE_FIELDS); the file whole",
+     "purpose_recorded": "none",
+     "standing": APPROVED_MANAGED_SHARING},
+    {"id": "provider_messaging", "modules": ("core/provider_messaging.py",),
+     "recipient": "a provider with a grant",
+     "authority": "as provider_horse_reads",
+     "fields": "recipient directory allowlist; message rows by denylist",
+     "purpose_recorded": "none",
+     "standing": APPROVED_MANAGED_SHARING},
+    {"id": "provider_editors_payments_reminders", "modules": (
+        "core/provider_editor_commands.py", "core/recovery_provider_editors.py",
+        "routes/service_provider_payments.py", "routes/provider_care_reminders.py"),
+     "recipient": "a provider with a grant; the owner they invoice or remind",
+     "authority": "as provider_horse_reads",
+     "fields": "the provider's own rows, whole",
+     "purpose_recorded": "none",
+     "standing": APPROVED_MANAGED_SHARING},
+    {"id": "facility_move", "modules": ("core/horse_moves.py",),
+     "recipient": "the destination barn's management, and the owner there",
+     "authority": "owner consent plus destination acceptance (horse moves)",
+     "fields": "health records by CARRIED_FIELDS allowlist; horse, passports, equipment re-tenanted whole",
+     "purpose_recorded": "move kind and note",
+     "standing": APPROVED_MANAGED_SHARING},
+    {"id": "ownership_transfer", "modules": ("routes/horse_transfers.py", "routes/invites.py"),
+     "recipient": "the new owner and destination barn; an invited member",
+     "authority": "transfer acceptance with barn approval; an accepted invite",
+     "fields": "transfer snapshot by category (SAFE_TRANSFER_CATEGORIES); horse re-tenanted whole; a membership",
+     "purpose_recorded": "transfer categories and policy_version",
+     "standing": APPROVED_MANAGED_SHARING},
+    {"id": "platform_assist", "modules": ("core/platform_assist.py",),
+     "recipient": "an EquineSync platform employee",
+     "authority": "platform role on a privileged session, with a required reason",
+     "fields": "user inclusion projections; other records whole after the scrub denylist",
+     "purpose_recorded": "required reason, audited",
+     "standing": APPROVED_MANAGED_SHARING},
+)
+
+
+def registered_modules() -> FrozenSet[str]:
+    return frozenset(m for path in PATHS for m in path["modules"]) | DEFINING_MODULES  # type: ignore[union-attr]
