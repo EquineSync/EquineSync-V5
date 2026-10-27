@@ -187,8 +187,9 @@ def test_ordinals_are_assigned_once_per_referral_with_no_gaps(monkeypatch):
         first = await rc._claim_ordinal(db, "r9", "refA:referrer", 1)
         again = await rc._claim_ordinal(db, "r9", "refA:referrer", 1)   # a retry after a lost receipt write
         other = await rc._claim_ordinal(db, "r9", "refB:referrer", 2)
-        assert first["by_referral"]["refA:referrer"]["ordinal"] == again["by_referral"]["refA:referrer"]["ordinal"] == 1
-        assert other["by_referral"]["refB:referrer"] == {"ordinal": 2, "normal_months": 2} and other["claimed"] == 2
+        assert first["by_referral"][rc._counter_key("refA:referrer")]["ordinal"] == again["by_referral"][rc._counter_key("refA:referrer")]["ordinal"] == 1
+        assert other["by_referral"][rc._counter_key("refB:referrer")] == {"ordinal": 2, "normal_months": 2} and other["claimed"] == 2
+        assert rc._counter_key("x.y:referrer") != rc._counter_key("x_y:referrer")
         await asyncio.gather(*[rc._claim_ordinal(db, "r8", f"ref{n}:referrer", 1) for n in range(6)])
         counter = await db[rc.COUNTERS].find_one({"_id": "r8"})
         assert sorted(v["ordinal"] for v in counter["by_referral"].values()) == [1, 2, 3, 4, 5, 6] and counter["claimed"] == 6

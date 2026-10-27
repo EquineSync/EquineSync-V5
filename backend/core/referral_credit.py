@@ -33,10 +33,10 @@ receipt: it takes a short lease first, and any other call for the same
 referral side gets the receipt as it stands.
 """
 from datetime import datetime, timedelta, timezone
+import hashlib
 from uuid import uuid4
 from typing import Any, Dict, Optional
 
-from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from core import finance_features
@@ -131,7 +131,8 @@ async def _settle(db, rid: str, token: str, state: str, fields: Dict[str, Any]) 
 
 
 def _counter_key(rid: str) -> str:
-    return rid.replace('.', '_').replace('$', '_')
+    """A field-safe key that never merges two referral ids."""
+    return hashlib.sha256(rid.encode()).hexdigest()
 
 
 async def _claim_ordinal(db, referrer_id: str, rid: str, normal_months: int) -> Dict[str, Any]:
