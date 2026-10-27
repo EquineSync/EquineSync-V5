@@ -107,6 +107,7 @@ from routes.horse_transfers import build_router as build_horse_transfers_router
 from routes.horse_life_facts import build_router as build_horse_life_facts_router
 from routes.account_context import build_router as build_account_context_router
 from routes.student_guardians import build_router as build_student_guardians_router
+from routes.adulthood import build_me_router as build_adulthood_me_router, build_router as build_adulthood_router
 from routes.minor_contact_restrictions import build_router as build_minor_contact_restrictions_router
 from routes.document_signatures import build_router as build_document_signatures_router
 from routes.paperwork_review import build_router as build_paperwork_review_router
@@ -137,6 +138,7 @@ from routes.arena_resources import build_router as build_arena_resources_router
 from routes.safeguarding import build_router as build_safeguarding_router
 from routes.service_provider_payments import build_router as build_service_provider_payments_router
 from routes.provider_practices import build_router as build_provider_practices_router
+from routes.temporary_requests import build_router as build_temporary_requests_router
 from routes.provider_credentials import build_router as build_provider_credentials_router
 from routes.identity_duplicates import build_router as build_identity_duplicates_router
 from routes.trainer_billing_packages import build_router as build_trainer_billing_packages_router
@@ -335,6 +337,11 @@ api_router.include_router(build_rider_health_router(
     get_current_user=get_current_user,
 ))
 
+# Siri voice actions: read-back helpers (core/voice_features.py).
+from routes.voice import build_router as build_voice_router  # noqa: E402
+api_router.include_router(build_voice_router(db=db, get_current_user=get_current_user),
+                          dependencies=PRODUCT_FACILITY_DEPS)
+
 # FF-12: arrival and departure checklists, behind HLC_FEATURES=arrivals.
 api_router.include_router(build_horse_stays_router(
     db=db,
@@ -526,6 +533,18 @@ api_router.include_router(build_student_guardians_router(
     base_url_from_request=_base_url,
     new_id=new_id,
 ), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-04-R013 — the adulthood transition (core/adulthood.py), behind
+# IDENTITY_FEATURES=adulthood_transition (every route is 404 while it is off).
+api_router.include_router(build_adulthood_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# The adult rider ends a guardian's continued access whatever the barn's billing state.
+api_router.include_router(build_adulthood_me_router(
+    db=db,
+    get_current_user=get_current_user,
+))
 
 api_router.include_router(build_own_lessons_router(
     db=db, get_current_user=get_current_user,
@@ -766,6 +785,14 @@ api_router.include_router(build_identity_duplicates_router(
     get_current_user=get_current_user,
 ))
 
+# FF-46-R005 — guided temporary requests (core/temporary_requests.py, founder
+# decision QR-077), behind PROVIDER_FEATURES=temporary_requests (every route is
+# 404 while it is off).
+api_router.include_router(build_temporary_requests_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
 # G1 — barn invoice collection: the anonymous Stripe webhook that confirms
 # an owner's Checkout payment of a barn invoice and syncs the barn's Connect
 # status (routes/barn_invoice_payments.py). The authenticated half (barn
@@ -978,6 +1005,9 @@ app.add_middleware(
     expose_headers=["X-Privileged-Session", "X-Request-ID"],
 )
 app.add_middleware(SecurityHeadersMiddleware)
+# Siri voice actions: refused unless VOICE_FEATURES names siri (core/voice_features.py).
+from core.voice_features import VoiceOriginGate  # noqa: E402
+app.add_middleware(VoiceOriginGate)
 # Phase 10A: outermost — assigns request_id + emits the request-completion log.
 # Pure ASGI (contextvar-safe); additive X-Request-ID header only.
 app.add_middleware(RequestContextMiddleware)
