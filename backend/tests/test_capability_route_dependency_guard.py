@@ -36,6 +36,10 @@ DYNAMIC_OR_CUSTOM_AUTH_EXCEPTIONS = {
     ("owner_updates.py", "list_updates"),
     ("owner_updates.py", "get_update"),
     ("subscriptions.py", "create_customer_portal"),
+    # FF-26-R002/R005 (#596): the horse's own owner reads its provider visits
+    # without health:read; only a non-owner needs it. A structural
+    # Depends(require_capability('health:read')) would refuse the owner.
+    ("provider_visits.py", "horse_visits"),
 }
 
 
