@@ -33,3 +33,12 @@ test("with the owner on the record, each item shows its owner and a client claim
   expect(await screen.findByTestId("equipment-card-e1")).toHaveTextContent("Barn property");
   expect(await screen.findByText("Claimed by Dana; not recorded on the item")).toBeInTheDocument();
 });
+
+test("when the claims cannot be read, no item is called barn property (B7)", async () => {
+  api.get.mockImplementation((url) => url === "/equipment-ownership/unresolved" ? Promise.reject(new Error("offline"))
+    : Promise.resolve({ data: url === "/equipment-ownership/capabilities" ? { enabled: true }
+      : { records: [{ id: "e1", data: { name: "Saddle", condition: "good" } }] } }));
+  render(<MemoryRouter><Equipment /></MemoryRouter>);
+  expect(await screen.findByTestId("equipment-card-e1")).toHaveTextContent("Owner unknown");
+  expect(screen.getByTestId("equipment-card-e1")).not.toHaveTextContent("Barn property");
+});

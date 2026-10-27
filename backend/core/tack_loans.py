@@ -231,6 +231,15 @@ def may_receive(user: Dict[str, Any], profile: Dict[str, Any]) -> bool:
     return may_lend(user, {**profile, "loanable": True})
 
 
+def may_correct_as_owner_side(user: Dict[str, Any], profile: Dict[str, Any]) -> bool:
+    """The item's owner side or a custodian corrects a return at any time. For an unresolved
+    item (B7) that includes the client its settings name; clearing a review stays the owner
+    side's (may_edit_profile)."""
+    uid = user.get("id")
+    return may_edit_profile(user, profile) or uid in {c.get("id") for c in profile.get("custodians") or []} or bool(
+        profile.get("ownership_unresolved") and uid == (profile.get("owner") or {}).get("id"))
+
+
 def may_edit_profile(user: Dict[str, Any], profile: Dict[str, Any]) -> bool:
     if profile.get("ownership_unresolved"):
         return False  # B7: the barn does not take over a client claim the item's record does not carry
@@ -550,7 +559,7 @@ async def list_loans(db, user: Dict[str, Any], state: str = "all") -> List[Dict[
         receive = (row.get("lender") or {}).get("id") == user.get("id") or (
             bool(profile) and may_receive(user, profile))
         ret = row.get("return") or {}
-        own = bool(profile) and (may_edit_profile(user, profile) or user.get("id") in {c.get("id") for c in profile.get("custodians") or []})
+        own = bool(profile) and may_correct_as_owner_side(user, profile)
         recorder = (ret.get("recorded_by") or {}).get("id") == user.get("id") and bool(ret.get("recorded_at")) and \
             datetime.now(timezone.utc) - datetime.fromisoformat(ret["recorded_at"]) <= RECORDER_CORRECTION_WINDOW
         view = loan_view(row)
@@ -782,10 +791,8 @@ async def correct_return(db, user: Dict[str, Any], loan_id: str, body: Dict[str,
         raise _conflict("not_returned", "Only a recorded return can be corrected.")
     request_id = _request_id(body.get("request_id"))
     profile = await _settings(db, barn_id, loan["item_id"]) or {}
-    # The client an unresolved item's settings name may still correct its returns (B7).
-    owner = may_edit_profile(user, profile) or bool(
-        profile.get("ownership_unresolved") and user.get("id") == (profile.get("owner") or {}).get("id"))
-    owner_side = owner or user.get("id") in {c.get("id") for c in profile.get("custodians") or []}
+    owner = may_edit_profile(user, profile)  # only the owner side clears a waiting review
+    owner_side = may_correct_as_owner_side(user, profile)
     recorded = datetime.fromisoformat(ret["recorded_at"])
     recorder = (ret.get("recorded_by") or {}).get("id") == user.get("id") and \
         datetime.now(timezone.utc) - recorded <= RECORDER_CORRECTION_WINDOW

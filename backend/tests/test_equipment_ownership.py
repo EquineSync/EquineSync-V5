@@ -126,6 +126,8 @@ def test_a_client_claim_only_in_loan_settings_fails_closed(client, db, monkeypat
     back = lambda user, rid: client.post(f"{LOANS}/{loan['id']}/return", headers=h(user), json={
         "request_id": rid, "returned_at": loan["checked_out_at"], "condition": "as_lent"})
     assert back("mgr_o", "ret-own-1").status_code == 404
+    seen = {l["id"]: l for l in client.get(LOANS, headers=h("owner_o")).json()}[loan["id"]]
+    assert seen["may_record_return"] is True  # the claimed client may take it back too
     done = back("groom_o", "ret-own-2")
     assert done.status_code == 200, done.text
     assert db.notifications.find_one({"user_id": "owner_o", "event_type": "tack_loan.returned"})
@@ -133,7 +135,17 @@ def test_a_client_claim_only_in_loan_settings_fails_closed(client, db, monkeypat
     fix = lambda user, rid: client.post(f"{LOANS}/{loan['id']}/corrections", headers=h(user), json={
         "request_id": rid, "version": done.json()["version"], "condition": "damaged", "reason": "Flap scuffed"})
     assert fix("mgr_o", "fix-own-1").status_code == 404  # no say over it: not shown
-    assert fix("owner_o", "fix-own-2").status_code == 200
+    listed = {l["id"]: l for l in client.get(LOANS, headers=h("owner_o")).json()}[loan["id"]]
+    assert listed["may_correct"] is True and listed["may_review"] is False
+    fixed = fix("owner_o", "fix-own-2")
+    assert fixed.status_code == 200 and fixed.json()["review_needed"] is True
+    # Correcting back to "as lent" does not clear the review: that stays the owner side's decision.
+    undo = client.post(f"{LOANS}/{loan['id']}/corrections", headers=h("owner_o"), json={
+        "request_id": "fix-own-3", "version": fixed.json()["version"], "condition": "as_lent", "reason": "Scuff was old"})
+    assert undo.status_code == 200 and undo.json()["review_needed"] is True
+    # Nobody lends it, the claimed client included.
+    assert client.post(LOANS, headers=h("owner_o"), json={"request_id": "loan-own-4", "item_id": "eq_saddle",
+                                                           "holder_user_id": "rider_o"}).status_code == 403
     # The client still sees it.
     mine = client.get(f"{LOANS}/items", headers=h("owner_o")).json()
     assert [i["item_id"] for i in mine] == ["eq_saddle"] and mine[0]["ownership_unresolved"] is True
