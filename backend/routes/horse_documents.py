@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field
 
 from core import audit
@@ -64,7 +64,32 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "history": await hdocs.list_history_for_horse(db, horse),
                 "can_request": staff_writer, "can_decline": staff_writer,
                 "can_revoke": viewer == hdocs.VIEWER_OWNER or staff_writer,
-                "can_correct": viewer in (hdocs.VIEWER_OWNER, hdocs.VIEWER_PROVIDER)}
+                "can_correct": viewer in (hdocs.VIEWER_OWNER, hdocs.VIEWER_PROVIDER),
+                # FF-31-R010: present only while the export is switched on.
+                **({"can_export": True} if _media_export_on() else {})}
+
+    def _media_export_on() -> bool:
+        from core import media_export
+        return media_export.enabled()
+
+    # FF-31-R010 (COMMS_FEATURES=media_export): every original this reader can
+    # download, with checksums and links, and every file left out with why.
+    @router.get("/horses/{horse_id}/documents/export-manifest")
+    async def export_manifest(horse_id: str, request: Request, response: Response, user=Depends(get_current_user)):
+        from core import media_export
+        if not media_export.enabled():
+            raise hdocs.HTTPException(404, "Not found")
+        manifest = await media_export.horse_manifest(db, user, horse_id)
+        # Which documents were handed out, so "who read document X" finds exports too.
+        await audit.record(
+            action="horse.documents.exported", user=user, request=request, barn_id=manifest.pop("barn_id", None),
+            resource_type="horse", resource_id=horse_id,
+            metadata={"viewer": manifest["viewer"], "included": manifest["counts"]["included"],
+                      "omitted": manifest["counts"]["omitted"], "complete": manifest["complete"],
+                      "document_ids": [e["id"] for e in manifest["included"]]}, _db=db,
+        )
+        response.headers["Cache-Control"] = "no-store, private"
+        return manifest
 
     @router.post("/horses/{horse_id}/documents/upload-intent", status_code=201)
     async def create_upload_intent(horse_id: str, body: UploadIntentIn, request: Request, user=Depends(get_current_user)):
