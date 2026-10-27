@@ -425,3 +425,34 @@ def test_a_sweep_with_a_failing_notice_finishes_the_pass_and_reports_failure(on,
         await bg.sweep(db)
         assert await db.notifications.count_documents({"event_id": first["id"]}) == 2
     run_db(check)
+
+
+def test_the_operator_can_close_a_pending_grant_and_a_never_active_grant_needs_no_review(on):
+    async def check(db):
+        await _seed(db)
+        from core.break_glass import open_grant
+        row = await open_grant(db, SA, barn_id="barn-1", reason=REASON)
+        r = await _call(db, SA, "POST", f"/api/admin/break-glass/grants/{row['id']}/close")
+        assert r.status_code == 200, r.text
+        assert r.json()["closed_reason"] == "closed_by_operator_before_open"
+        assert r.json()["review_status"] == "not_required"
+        assert await db.notifications.count_documents({"event_id": row["id"]}) == 0
+        assert (await _call(db, SA, "POST", f"/api/admin/break-glass/grants/{row['id']}/close")).status_code == 409
+        past = (datetime.now(timezone.utc) - timedelta(days=8)).isoformat()
+        await db.break_glass_grants.update_one({"id": row["id"]}, {"$set": {"review_due_at": past}})
+        assert (await bg.sweep(db))["overdue"] == 0, "nothing to review for a grant that never unlocked anything"
+        assert (await _open(db, barn="barn-2")).status_code == 200, "the slot is free"
+    run_db(check)
+
+
+def test_activation_loses_cleanly_to_an_abandoned_pending_grant(on):
+    async def check(db):
+        await _seed(db)
+        from core.break_glass import open_grant
+        row = await open_grant(db, SA, barn_id="barn-1", reason=REASON)
+        assert await bg.abandon_pending(db, row["id"], reason="abandoned_before_audit")
+        with pytest.raises(Exception) as exc:
+            await bg.activate_grant(db, row["id"])
+        assert getattr(exc.value, "status_code", None) == 409
+        assert (await db.break_glass_grants.find_one({"id": row["id"]}))["status"] == "closed"
+    run_db(check)

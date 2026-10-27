@@ -50,6 +50,7 @@ OPEN = "open"
 CLOSED = "closed"
 REVIEW_PENDING = "pending"
 REVIEW_DONE = "reviewed"
+REVIEW_NOT_REQUIRED = "not_required"
 logger = logging.getLogger(__name__)
 _indexed = False
 
@@ -123,12 +124,13 @@ async def activate_grant(db, grant_id: str) -> Dict[str, Any]:
 
 async def abandon_pending(db, grant_id: str, *, reason: str = "open_not_audited") -> bool:
     """Close a grant that never became usable. Nothing was read through it, so
-    the barn is not told; the review still sees it."""
+    the barn is not told and no review is due; it stays listed."""
     now = iso(now_utc())
     result = await db[COLLECTION].update_one(
         {"id": grant_id, "status": PENDING},
         {"$set": {"status": CLOSED, "closed_at": now, "closed_reason": reason, "owner_notified_at": now,
-                  "notice_skipped": "never_active"}, "$unset": {"open_key": ""}})
+                  "notice_skipped": "never_active", "review_status": REVIEW_NOT_REQUIRED},
+         "$unset": {"open_key": ""}})
     return result.modified_count == 1
 
 

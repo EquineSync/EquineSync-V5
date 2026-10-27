@@ -14,6 +14,7 @@ A grant unlocks only platform assist's horse and barn views for its barn
 """
 from __future__ import annotations
 
+import asyncio
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -70,7 +71,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                         resource_type="barn", resource_id=row["barn_id"], outcome="success",
                                         status_code=200, metadata={"grant_id": row["id"], "reason": reason,
                                                                    "expires_at": row["expires_at"]})
-        except BaseException:
+        except (Exception, asyncio.CancelledError):
             # The grant was never usable; close it. If this fails too, the sweep
             # abandons it within PENDING_ABANDON_MINUTES. The original error stands.
             try:
@@ -86,7 +87,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         row = await _load(grant_id)
         if row.get("operator_user_id") != user.get("id"):
             raise HTTPException(403, "Only the operator who opened a grant can close it.")
-        closed = await bg.close_grant(db, row, reason="closed_by_operator")
+        if row.get("status") == bg.PENDING:
+            # Still being opened (or its opening failed): it never unlocked anything.
+            won = await bg.abandon_pending(db, grant_id, reason="closed_by_operator_before_open")
+            closed = bg.view(await db[bg.COLLECTION].find_one({"id": grant_id}, {"_id": 0})) if won else None
+        else:
+            closed = await bg.close_grant(db, row, reason="closed_by_operator")
         if closed is None:
             raise HTTPException(409, "This grant is already closed.")
         await audit.record(action="admin.break_glass.closed", user=user, request=request, resource_type="barn",
