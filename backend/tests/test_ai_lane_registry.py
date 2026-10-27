@@ -40,7 +40,8 @@ def lanes_for(role, *, extractor=None, env=ON, usage_env=None):
 def test_registry_matches_the_constants_that_enforce_each_lane():
     by_id = {lane["id"]: lane for lane in ai_lanes.registry()["lanes"]}
     assert set(by_id) == {"draft_extraction", "inventory_supply", "work_task_repair", "billing_invoice_preparation", "care_checklist",
-                          "shift_briefing", "day_plan_summary", "agreement_explanation"}
+                          "shift_briefing", "day_plan_summary", "lesson_prep_summary", "agreement_explanation"}
+    assert set(by_id["lesson_prep_summary"]["roles"]) == {"trainer"}  # T1: the lesson's own trainer only
     # FF-38-R011 B1 (founder B23): barn owners and managers, and grooms for their own tasks.
     assert set(by_id["day_plan_summary"]["roles"]) == {"admin", "barn_owner", "barn_manager", "groom"}
     for lane in ("inventory_supply", "work_task_repair"):
@@ -77,7 +78,7 @@ def test_no_admitted_effect_is_a_reserved_decision_and_retained_designs_have_no_
                    "platform_assistant", "founder_executive", "search_assistant", "safety_assistant"):
         assert family in names
     assert registry["role_experiences"] == {
-        "trainer": ["draft_extraction", "inventory_supply", "work_task_repair"],
+        "trainer": ["draft_extraction", "inventory_supply", "work_task_repair", "lesson_prep_summary"],
         "barn": ["draft_extraction", "inventory_supply", "work_task_repair", "billing_invoice_preparation", "care_checklist",
                  "shift_briefing", "day_plan_summary", "agreement_explanation"],
         "rider": [], "document": [],

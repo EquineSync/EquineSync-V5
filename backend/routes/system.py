@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from typing import Any, Dict
 
 from fastapi import APIRouter
@@ -129,6 +130,21 @@ def build_router(db) -> APIRouter:
         _stripe_account_cache.update(snap)
         return dict(snap)
 
+    def _release_snapshot() -> Dict[str, Any]:
+        """Which code this process runs (FF-44-R001): the commit the platform
+        deployed. Render sets RENDER_GIT_COMMIT on every deploy, so it comes
+        first here on purpose (core.monitoring prefers SENTRY_RELEASE for the
+        Sentry release name); SENTRY_RELEASE is only the fallback. Only a full
+        40-character commit hash is echoed; anything else is reported as
+        unrecognised, never shown, and does not fall through to the fallback."""
+        for source in ("RENDER_GIT_COMMIT", "SENTRY_RELEASE"):
+            raw = (os.environ.get(source) or "").strip().lower()
+            if raw:
+                if re.fullmatch(r"[0-9a-f]{40}", raw):
+                    return {"commit": raw, "source": source}
+                return {"commit": None, "source": source, "unrecognised": True}
+        return {"commit": None, "source": None}
+
     @router.get("/health/ready")
     async def health_ready():
         """Readiness probe (Phase 10B). Same dependency check as /health, plus
@@ -144,6 +160,7 @@ def build_router(db) -> APIRouter:
         ready_body = dict(body)  # copy before extending — /health stays clean
         ready_body.update(runtime_state.snapshot())
         ready_body["stripe_account"] = await _stripe_account_snapshot()
+        ready_body["release"] = _release_snapshot()
         if ready_body["index_blocks_failed"]:
             ready_body["status"] = "degraded"
             status = 503
