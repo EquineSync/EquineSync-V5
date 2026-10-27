@@ -199,7 +199,16 @@ async def list_for_horse(db, user, horse_id: str) -> List[Dict[str, Any]]:
         # An owner's personal setups and a trainer's setups are each their own.
         query["created_by"] = user.get("id")
     rows = await db[COLLECTION].find(query, {"_id": 0}).sort("name", 1).to_list(200)
-    return [_view(r) for r in rows]
+    out = [_view(r) for r in rows]
+    from core import equipment_ownership
+    if equipment_ownership.enabled():
+        # B7: a linked row shows the equipment record's current name and owner beside its own label.
+        current = await equipment_ownership.current_items(
+            db, barn_id, [i.get("equipment_item_id") for r in out for i in r.get("items") or []])
+        for r in out:
+            r["items"] = [{**i, "equipment": equipment_ownership.linked_view(current.get(i.get("equipment_item_id")))}
+                          if i.get("equipment_item_id") else i for i in r.get("items") or []]
+    return out
 
 
 async def create(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
