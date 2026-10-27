@@ -196,3 +196,47 @@ def test_the_preview_counts_primary_barn_rows_with_no_barn_id(client, isolated_a
                           json={"arena_name": "Indoor", "start_time": "10:30", "end_time": "11:30", "weekdays": [1],
                                 "start_date": "2026-11-03", "until_date": "2026-11-03"}).json()
     assert preview["occurrences"][0]["would_save"] is False
+
+
+def test_a_shared_arena_needs_a_limit_and_a_used_name_cannot_be_renamed(client, db, on):
+    assert make(client, name="Open", booking_mode="shared_arena", capacity_limit=None).status_code == 422
+    first = make(client, name="Indoor", booking_mode="exclusive", capacity_limit=None).json()
+    assert client.patch(f"/api/arena-resources/{first['id']}", headers=h(), json={"version": 1, "booking_mode": "shared_arena"}).status_code == 422
+    client.post(BLOCKS, headers=h(), json={"data": booking()})
+    renamed = client.patch(f"/api/arena-resources/{first['id']}", headers=h(), json={"version": 1, "name": "Indoor Arena"})
+    assert renamed.status_code == 409 and renamed.json()["detail"]["code"] == "arena_in_use"
+    spare = make(client, name="Spare", booking_mode="exclusive", capacity_limit=None).json()
+    assert client.patch(f"/api/arena-resources/{spare['id']}", headers=h(), json={"version": 1, "name": "Spare Ring"}).status_code == 200
+
+
+def test_a_booking_that_runs_past_midnight_is_not_a_clock_change(client, db, monkeypatch):
+    monkeypatch.setenv("FACILITY_FEATURES", "arena_resources")
+    make(client, name="Indoor", booking_mode="exclusive", capacity_limit=None)
+    late = client.post(BLOCKS, headers=h(), json={"data": booking(start_time="23:30", end_time="00:30")})
+    assert late.status_code == 200, late.text
+
+
+def test_the_owner_approval_preflight_uses_the_arena_record(db, on):
+    # The notice/portal editor commands check availability before claiming a
+    # receipt; with the switch on that check is the admission's own.
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core.service_editor_commands import check_arena_availability
+
+    async def run():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        adb = mongo[os.environ["DB_NAME"]]
+        try:
+            await adb.arena_resources.insert_one({"id": "arena_x", "barn_id": BARN, "name": "Indoor", "name_key": "indoor",
+                                                  "booking_mode": "shared_arena", "capacity_limit": 4, "active": True, "version": 1})
+            await adb.arena_schedule_blocks.insert_one({"id": "b1", "barn_id": BARN, "data": booking(capacity_count=1)})
+            ok = await check_arena_availability(adb, BARN, {**booking(capacity_count=1), "source_request_id": "sr1"})
+            assert ok["conflict_state"] == "allowed_overlap" and ok["capacity_limit"] == 4
+            with pytest.raises(Exception) as held:
+                await check_arena_availability(adb, BARN, {**booking(date="2026-11-01", start_time="01:30", end_time="02:30"),
+                                                           "source_request_id": "sr2"})
+            assert held.value.status_code == 409
+        finally:
+            mongo.close()
+    asyncio.run(run())

@@ -36,13 +36,15 @@ export default function ArenaResourcesCard({ board, canManage, onSaved }) {
       await api.post("/arena-resources", { request_id: attempt.current.id, ...body });
       attempt.current = { body: "", id: "" };
       setForm({ name: "", booking_mode: "exclusive", capacity_limit: "" });
-      if (onSaved) await onSaved();
     } catch (err) {
       if (err?.response?.status >= 400 && err?.response?.status < 500) attempt.current = { body: "", id: "" };
       setError(detailText(err));
-    } finally {
       setSaving(false);
+      return;
     }
+    setSaving(false);
+    // Saved: a failed refresh is the page's to report, not a failed save.
+    if (onSaved) onSaved();
   };
 
   return (

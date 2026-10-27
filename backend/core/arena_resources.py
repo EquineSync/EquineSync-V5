@@ -95,6 +95,9 @@ def _fields(body: Dict[str, Any], partial: bool = False) -> Dict[str, Any]:
         if cap is not None and (type(cap) is not int or not 1 <= cap <= 200):
             raise HTTPException(422, "capacity_limit is a whole number from 1 to 200, or null when not set.")
         out["capacity_limit"] = cap
+    if out.get("booking_mode") == "shared_arena" and "capacity_limit" in out and out["capacity_limit"] is None:
+        # Shared with no limit would be unlimited overlap (FF-19-R001).
+        raise HTTPException(422, "A shared arena needs a capacity limit.")
     if "active" in body:
         if type(body["active"]) is not bool:
             raise HTTPException(422, "active must be true or false.")
@@ -116,6 +119,7 @@ async def create_resource(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
         raise HTTPException(422, "request_id must be 6 to 128 letters, digits, '-' or '_'.")
     barn_id = resolve_barn_id(user)
     fields = _fields(body)
+    fields.pop("active", None)  # a new arena is active
     fingerprint = _fingerprint(fields)
 
     async def replay() -> Optional[Dict[str, Any]]:
@@ -154,12 +158,23 @@ async def update_resource(db, user, resource_id: str, body: Dict[str, Any]) -> D
     if not current:
         raise HTTPException(404, "Arena not found")
     fields = _fields(body, partial=True)
+    merged = {**current, **fields}
+    if merged.get("booking_mode") == "shared_arena" and not merged.get("capacity_limit"):
+        raise HTTPException(422, "A shared arena needs a capacity limit.")
     await _ensure_indexes(db)
     from core import arena_admission
 
     async def apply(session):
         # The arena admission fence moves with the edit, so a booking admitted
         # concurrently either sees the new mode and limit or is retried.
+        if "name_key" in fields and fields["name_key"] != current["name_key"]:
+            # Bookings name their arena by text: a rename would split the arena
+            # from its own bookings, so it waits until none use the old name.
+            names = await db.arena_schedule_blocks.distinct(
+                "data.arena_name", {"barn_id": current["barn_id"], "archived_at": {"$exists": False}}, session=session)
+            if any(name_key(n) == current["name_key"] for n in names if n):
+                raise HTTPException(409, {"code": "arena_in_use",
+                                          "message": "Bookings use this arena's name. Retire it and add the new name instead."})
         try:
             return await db[COLLECTION].find_one_and_update(
                 {"id": resource_id, "barn_id": current["barn_id"], "version": version},
@@ -170,7 +185,8 @@ async def update_resource(db, user, resource_id: str, body: Dict[str, Any]) -> D
 
     updated = await arena_admission.transaction(db, current["barn_id"], apply)
     if updated is None:
-        raise HTTPException(409, {"code": "arena_changed", "message": "This arena changed. Review it first.", "current": _view(current)})
+        latest = await db[COLLECTION].find_one(barn_filter(user, {"id": resource_id}), {"_id": 0}) or current
+        raise HTTPException(409, {"code": "arena_changed", "message": "This arena changed. Review it first.", "current": _view(latest)})
     return _view(updated)
 
 
@@ -178,7 +194,7 @@ async def apply_resource(db, barn_id: str, data: Dict[str, Any], session=None) -
     """The arena's own record decides its booking mode and capacity limit."""
     options = {"session": session} if session is not None else {}
     resource = await db[COLLECTION].find_one({"barn_id": barn_id, "name_key": name_key(data.get("arena_name")),
-                                             "active": {"$ne": False}}, {"_id": 0}, **options)
+                                             "active": True}, {"_id": 0}, **options)
     out = dict(data)
     for key in ("capacity_limit", "arena_capacity", "overlap_policy", "booking_mode", "resource_id"):
         out.pop(key, None)
@@ -269,7 +285,8 @@ async def check_local_times(db, barn_id: str, data: Dict[str, Any]) -> Dict[str,
                         f"{value} happens twice on {data['date']} in {zone.key}. Say whether it is the earlier or later {value}.")
         if resolved["state"] == "ok":
             out[f"{edge}_instant"] = resolved["instant"]
-    if out.get("start_instant") and out.get("end_instant") and out["end_instant"] <= out["start_instant"]:
+    wall_ordered = str(data.get("start_time") or "") < str(data.get("end_time") or "")
+    if wall_ordered and out.get("start_instant") and out.get("end_instant") and out["end_instant"] <= out["start_instant"]:
         raise _held("local_time_order", "The booking ends before it starts once the clock change is counted.")
     out["timezone"] = zone.key
     out["timezone_configured"] = bool(tz_name)
@@ -314,10 +331,14 @@ async def recurrence_preview(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
                     await check_local_times(db, barn_id, data)
                 except HTTPException as error:
                     local["order"] = (error.detail or {}).get("code", "held") if isinstance(error.detail, dict) else "held"
-            rows = await db.arena_schedule_blocks.find(admission_query(barn_id, data["date"]), {"_id": 0}).to_list(2000)
+            rows = await db.arena_schedule_blocks.find(admission_query(barn_id, data["date"]), {"_id": 0}).to_list(10001)
+            if len(rows) > 10000:
+                raise HTTPException(409, "Arena inventory requires a bounded review before a preview")
             conflict = _classify_arena_conflicts(data, with_resource_limit(rows, data))
             occurrences.append({"date": data["date"], "local_time": local, "conflict": conflict,
                                 "would_save": all(v == "ok" for v in local.values()) and not conflict["requires_review"]})
+        if day == date.max:
+            break
         day += timedelta(days=1)
     return {"occurrences": occurrences, "count": len(occurrences), "truncated": truncated,
             "preview_limit": PREVIEW_LIMIT, "timezone": zone.key, "timezone_configured": bool(tz_name),
