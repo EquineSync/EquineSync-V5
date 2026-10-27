@@ -6,6 +6,7 @@ import { Card, PageHeader, StatusPill, Empty } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 import SoftWarning from "../components/SoftWarning";
 import RestockRequestsCard from "../components/RestockRequestsCard";
+import InventoryOperationsCard from "../components/InventoryOperationsCard";
 import { hasKnownStockQuantity, stockQuantityParts, hasLowStockEvidence, parseStockQuantityInput } from "../lib/inventoryStock";
 
 const CATEGORIES = ["grain", "hay", "bedding", "supplements", "medical", "blankets", "tack", "other"];
@@ -262,6 +263,7 @@ export default function Inventory() {
       )}
 
       <RestockRequestsCard items={items} />
+      <InventoryOperationsCard items={items} />
 
       {Object.keys(caps.unavailable).length > 0 && (
         <section aria-label="Not available yet" className="mt-6 text-[12.5px] text-equine-platinum/60" data-testid="inventory-unavailable">

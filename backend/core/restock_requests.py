@@ -115,7 +115,16 @@ async def _ensure_indexes(db) -> None:
 def capabilities(user) -> Dict[str, Any]:
     on = enabled()
     return {"enabled": on, "can_raise": on and can(user, RAISE_CAP), "can_purchase": on and can(user, PURCHASE_CAP),
-            "kinds": list(KINDS), "unavailable": dict(UNAVAILABLE) if on else {}}
+            "kinds": list(KINDS), "unavailable": _unavailable() if on else {}}
+
+
+def _unavailable() -> Dict[str, str]:
+    out = dict(UNAVAILABLE)
+    from core import inventory_operations
+    if inventory_operations.enabled(inventory_operations.PURCHASING):
+        # FF-24-R004 is on: stock posts when a purchase order is received, not from a request.
+        out["stock_posting"] = "A request's Received changes no stock; stock is added when a purchase order is received."
+    return out
 
 
 async def list_requests(db, user, scope: str = "open") -> List[Dict[str, Any]]:
