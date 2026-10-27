@@ -53,6 +53,14 @@ class ConfirmIn(BaseModel):
     byte_size: Optional[int] = Field(None, ge=1)
 
 
+class HandoffIn(BaseModel):
+    horse_id: str = Field(..., min_length=1, max_length=120)
+    document_ids: list[str] = Field(..., min_length=1, max_length=10)
+    recipient_user_ids: list[str] = Field(..., min_length=1, max_length=10)
+    purpose: str = Field(..., min_length=1, max_length=40)
+    purpose_note: Optional[str] = Field(None, max_length=500)
+
+
 def build_router(*, db, get_current_user) -> APIRouter:
     router = APIRouter(tags=["provider-documents"])
 
@@ -182,6 +190,64 @@ def build_router(*, db, get_current_user) -> APIRouter:
             resource_type="provider_document", resource_id=document_id,
             metadata={"horse_id": horse_id, "viewer": "owner" if is_owner_of(user, horse) else "facility"},
         )
+        return result
+
+    # ---- purpose/recipient handoff (FF-26-R006) -------------------------
+    # 404 unless PROVIDER_FEATURES names document_handoff. The switch runs as
+    # a route dependency, before body validation, so an off route reveals
+    # nothing.
+
+    def _handoff_enabled() -> None:
+        from core import provider_document_handoffs as handoffs
+        if not handoffs.enabled():
+            raise HTTPException(404, "Not found")
+
+    _handoff = [Depends(_handoff_enabled)]
+
+    @router.post("/service-provider/document-handoffs", status_code=201, dependencies=_handoff)
+    async def create_handoff(body: HandoffIn, request: Request, user=Depends(get_current_user)):
+        from core import provider_document_handoffs as handoffs
+        await _gate(user, request, resource_id=body.horse_id)
+        row = await handoffs.create(db, user, horse_id=body.horse_id, document_ids=body.document_ids,
+                                    recipient_user_ids=body.recipient_user_ids, purpose=body.purpose,
+                                    purpose_note=body.purpose_note)
+        await audit.record(
+            action="provider.document.handoff_created", user=user, request=request,
+            resource_type="provider_document_handoff", resource_id=row["id"], barn_id=row.get("barn_id"),
+            metadata={"horse_id": row["horse_id"], "purpose": row["purpose"], "document_ids": row["document_ids"],
+                      "recipient_user_ids": row["recipient_user_ids"]},
+        )
+        return handoffs.provider_view(row)
+
+    @router.get("/service-provider/document-handoffs", dependencies=_handoff)
+    async def list_own_handoffs(request: Request, user=Depends(get_current_user)):
+        from core import provider_document_handoffs as handoffs
+        await _gate(user, request)
+        return {"items": await handoffs.list_for_provider(db, user), "purposes": list(handoffs.PURPOSES)}
+
+    @router.post("/service-provider/document-handoffs/{handoff_id}/withdraw", dependencies=_handoff)
+    async def withdraw_handoff(handoff_id: str, request: Request, user=Depends(get_current_user)):
+        from core import provider_document_handoffs as handoffs
+        _require_provider(user)
+        row, changed = await handoffs.withdraw(db, user, handoff_id)
+        if changed:
+            await audit.record(action="provider.document.handoff_withdrawn", user=user, request=request,
+                               resource_type="provider_document_handoff", resource_id=handoff_id)
+        return row
+
+    @router.get("/me/document-handoffs", dependencies=_handoff)
+    async def my_handoffs(user=Depends(get_current_user)):
+        from core import provider_document_handoffs as handoffs
+        return {"items": await handoffs.list_for_recipient(db, user)}
+
+    @router.get("/me/document-handoffs/{handoff_id}/documents/{document_id}/download", dependencies=_handoff)
+    async def download_handed_off(handoff_id: str, document_id: str, request: Request,
+                                  user=Depends(get_current_user)):
+        from core import provider_document_handoffs as handoffs
+        result = await handoffs.recipient_download(db, user, handoff_id, document_id)
+        await audit.record(action="provider.document.read", user=user, request=request,
+                           resource_type="provider_document", resource_id=document_id,
+                           metadata={"viewer": "handoff_recipient", "handoff_id": handoff_id})
         return result
 
     from core.provider_editor_commands import register_documents

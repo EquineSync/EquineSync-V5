@@ -554,6 +554,9 @@ def test_provider_center_reports_invoicing_as_available_not_deferred():
     body = _center_client(_provider(FREE), _CenterDB()).get("/api/service-provider/operating-center").json()
     assert "provider_invoices" not in body["deferred"]
     assert body["available"]["provider_invoices"].startswith("/service-provider/invoices")
-    assert set(body["deferred"]) == {"provider_documents", "provider_messaging"}
+    # FF-26-R006: documents and messaging shipped as verified Premium
+    # capabilities, so they are reported as available, never deferred.
+    assert body["deferred"] == {}
+    assert {"provider_documents", "provider_messaging"} <= set(body["available"])
     src = (BACKEND / "routes" / "service_provider_center.py").read_text(encoding="utf-8")
     assert "RF12 billing/payment/provider invoice truth" not in src

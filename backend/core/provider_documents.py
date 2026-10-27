@@ -237,6 +237,8 @@ async def facility_document(db, user: Dict[str, Any], horse: Dict[str, Any], doc
 
 
 async def ensure_provider_document_indexes(db) -> None:
+    from core import provider_document_handoffs  # FF-26-R006, inert until its switch is on
+    await provider_document_handoffs.ensure_indexes(db)
     await _coll(db).create_index([("provider_user_id", 1), ("created_at", -1)])
     await _coll(db).create_index([("horse_id", 1), ("barn_id", 1), ("status", 1)])
     await _coll(db).create_index([("archived_at", 1)])
