@@ -117,15 +117,28 @@ async def _deliver(db, row: Dict[str, Any]) -> None:
     await db[BROADCASTS].update_one({"_id": bid}, {"$set": {"delivery_state": "delivered"}})
 
 
-async def _existing(db, bid: str, fingerprint: str) -> Optional[Dict[str, Any]]:
+async def _audit_sent(db, user: Dict[str, Any], row: Dict[str, Any]) -> None:
+    await audit.record(action="broadcast.sent", user=user, resource_type="broadcast", resource_id=row["id"], _db=db,
+                       metadata={"recipient_count": row["recipient_count"], "criteria_kind": row["criteria"]["kind"],
+                                 "minor_rule": row.get("minor_rule"),
+                                 "held_by_guardian_restriction": row.get("held_by_guardian_restriction")})
+
+
+async def _existing(db, user: Dict[str, Any], bid: str, fingerprint: str) -> Optional[Dict[str, Any]]:
     row = await db[BROADCASTS].find_one({"_id": bid})
     if not row:
         return None
     if row.get("fingerprint") != fingerprint:
         raise HTTPException(409, "This request id was already used for a different broadcast.")
     if row.get("delivery_state") != "delivered":
-        await _deliver(db, row)
+        # Finishing an interrupted send: only to stored recipients who are
+        # still in the audience now (a client who left, or a minor now under
+        # a stop-contact request, is not delivered to late).
+        current = await audiences.compute(db, user, row["barn_id"], row["criteria"])
+        still = {r["user_id"] for r in current["recipients"]}
+        await _deliver(db, {**row, "recipient_ids": [u for u in row.get("recipient_ids") or [] if u in still]})
         row["delivery_state"] = "delivered"
+        await _audit_sent(db, user, row)
     row.pop("_id", None)
     return _sender_view(row)
 
@@ -135,7 +148,7 @@ async def send(db, user: Dict[str, Any], barn_id: str, *, subject: Any, body: An
     criteria = audiences.normalize_criteria(criteria)
     bid = _key("bc", barn_id, user.get("id"), request_id)
     fingerprint = _fingerprint(barn_id, subject, body, criteria)
-    existing = await _existing(db, bid, fingerprint)
+    existing = await _existing(db, user, bid, fingerprint)
     if existing:
         return existing
     review = await audiences.compute(db, user, barn_id, criteria)
@@ -159,13 +172,10 @@ async def send(db, user: Dict[str, Any], barn_id: str, *, subject: Any, body: An
     try:
         await db[BROADCASTS].insert_one(dict(row))
     except DuplicateKeyError:
-        return await _existing(db, bid, fingerprint)
+        return await _existing(db, user, bid, fingerprint)
     await _deliver(db, row)
     row["delivery_state"] = "delivered"
-    await audit.record(action="broadcast.sent", user=user, resource_type="broadcast", resource_id=bid, _db=db,
-                       metadata={"recipient_count": len(recipients), "criteria_kind": criteria["kind"],
-                                 "minor_rule": review["minor_rule"],
-                                 "held_by_guardian_restriction": review["held_by_guardian_restriction"]})
+    await _audit_sent(db, user, row)
     row.pop("_id")
     return _sender_view(row)
 
@@ -319,7 +329,9 @@ async def _still_reachable(db, user_id: str, barn_id: str) -> bool:
     if not students:
         return False
     profiles = await db.student_profiles.find({"id": {"$in": students}}, {"_id": 0}).to_list(50)
-    student_users = audiences._ids(p.get(f) for p in profiles for f in ("user_id", *audiences.RIDER_USER_FIELDS))
+    linked = await db.users.find({"student_profile_id": {"$in": students}}, {"_id": 0, "id": 1}).to_list(50)
+    student_users = audiences._ids([*(p.get(f) for p in profiles for f in ("user_id", *audiences.RIDER_USER_FIELDS)),
+                                    *(u.get("id") for u in linked)])
     # The guardian is reachable through a student who is still a client here.
     return bool(student_users) and bool(await audiences._facility_clients(db, barn_id, only=student_users))
 
@@ -350,9 +362,9 @@ async def reply_as_recipient(db, user: Dict[str, Any], broadcast_id: str, *, bod
                          "client_user_id": client, "subject": broadcast["subject"], "created_at": now},
         "$set": {"guardian_user_ids": guardians, "updated_at": now}}, upsert=True)
     thread = await db[THREADS].find_one({"_id": tid}, {"_id": 0})
-    message, created = await _post(db, thread, user, body, request_id)
-    if created:
-        await _notify_reply(db, thread, broadcast, message, client)
+    message, _created = await _post(db, thread, user, body, request_id)
+    # Idempotent per message: a retry after a crash fills in any missing notice.
+    await _notify_reply(db, thread, broadcast, message, client)
     return await thread_detail(db, user, tid)
 
 
@@ -419,13 +431,13 @@ async def reply_in_thread(db, user: Dict[str, Any], thread_id: str, *, body: Any
         for item in resolved:
             if item.get("rule") == minors.RULE_GUARDIAN_ONLY or not item.get("guardian_user_ids"):
                 raise HTTPException(403, "This client can now be reached only through their guardians.")
-    elif uid in (thread.get("guardian_user_ids") or []) and uid != thread["client_user_id"]:
-        if uid not in await _guardians_for(db, broadcast["barn_id"], thread["client_user_id"]):
-            raise HTTPException(404, UNAVAILABLE)
+    elif uid != thread["client_user_id"]:
+        # In the audience and neither handler nor client: a current guardian (live check above).
+        pass
     elif not await _still_reachable(db, uid, broadcast["barn_id"]):
         raise HTTPException(403, "You can no longer reply to this broadcast.")
     message, created = await _post(db, thread, user, body, request_id)
     if created:
         await db[THREADS].update_one({"id": thread_id}, {"$set": {"updated_at": _now()}})
-        await _notify_reply(db, thread, broadcast, message, uid)
+    await _notify_reply(db, thread, broadcast, message, uid)
     return await thread_detail(db, user, thread_id)

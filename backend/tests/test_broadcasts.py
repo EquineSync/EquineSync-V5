@@ -255,3 +255,30 @@ def test_other_handlers_see_a_named_audience_only_as_a_count(on_mongo):
         assert mine["criteria"]["user_ids"] == ["owner-1", "owner-2"]
         assert theirs["criteria"]["user_ids"] is None and theirs["criteria"]["named_count"] == 2
     on_mongo(scenario)
+
+
+def test_finishing_an_interrupted_send_skips_anyone_who_left_meanwhile_and_records_the_audit(on_mongo, monkeypatch):
+    from core import broadcasts as core
+
+    async def scenario(db, as_):
+        api = as_("mgr")
+        first = (await review(api, {"kind": "facility_clients"})).json()
+        real = core._notify
+        audits = []
+
+        async def record(**kwargs):
+            audits.append(kwargs.get("action"))
+        monkeypatch.setattr("core.audit.record", record)
+
+        async def dying(db_, uid, **kw):
+            raise RuntimeError("process died after the broadcast row was written")
+        monkeypatch.setattr(core, "_notify", dying)
+        with pytest.raises(RuntimeError):
+            await send(api, first["criteria"], first["review_token"])
+        monkeypatch.setattr(core, "_notify", real)
+        await db.account_memberships.update_one({"user_id": "owner-2"}, {"$set": {"membership_status": "ended"}})
+        assert (await send(api, first["criteria"], first["review_token"])).status_code == 200
+        notified = {n["user_id"] for n in await db.notifications.find({"event_type": "broadcast.received"}).to_list(10)}
+        assert "owner-2" not in notified and "owner-1" in notified
+        assert audits.count("broadcast.sent") == 1
+    on_mongo(scenario)
