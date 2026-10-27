@@ -80,6 +80,14 @@ PATHS: Tuple[Dict[str, object], ...] = (
      "fields": "metadata allowlist (SAFE_FIELDS); the file whole",
      "purpose_recorded": "none",
      "standing": APPROVED_MANAGED_SHARING},
+    {"id": "temporary_requests", "modules": ("core/temporary_requests.py",),
+     "recipient": "a provider user in any barn, named on an approved service request",
+     "authority": ("as provider_horse_reads, while the grant is active "
+                   "(FF-46-R005; PROVIDER_FEATURES=temporary_requests)"),
+     "fields": ("allowlist: horse id and name, kind, requested service, instructions, phase, "
+                "approved arrangement and dates"),
+     "purpose_recorded": "the requested service",
+     "standing": APPROVED_MANAGED_SHARING},
     {"id": "provider_location_roster", "modules": ("core/provider_roster.py",),
      "recipient": "a provider user in any barn",
      "authority": "as provider_horse_reads (FF-26-R001; PROVIDER_FEATURES=location_roster)",
