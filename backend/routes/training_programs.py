@@ -11,6 +11,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from core import audit, training_features
 from core import training_program_work as work
 from core import training_program_updates as updates
+from core import training_program_week as program_week
 from core import training_programs as tp
 
 
@@ -141,5 +142,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/training-work/{work_id}/goals")
     async def link_goals(work_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         return await _work_step("training_work.goals_linked", updates.link_goals, work_id, request, body, user)
+
+    # FF-13-R002: a horse's week side by side, with no workload verdict.
+    @router.get("/horses/{horse_id}/training-week")
+    async def horse_week(horse_id: str, week_of: str, user=Depends(get_current_user)):
+        _on()
+        return await program_week.week(db, user, horse_id, week_of)
 
     return router
