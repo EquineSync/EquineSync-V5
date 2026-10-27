@@ -10,6 +10,7 @@ import { useAuth } from "../context/AuthContext";
 import { ADMIN_ROLES } from "../lib/permissions";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
+import ArenaResourcesCard from "../components/ArenaResourcesCard";
 
 const STATUSES = ["open", "requested", "reserved", "lesson", "maintenance", "private"];
 const STATUS_TONE = {
@@ -41,6 +42,14 @@ const ADD_FIELDS = [
   { key: "horse_name", label: "Horse", placeholder: "Horse name" },
   { key: "owner_name", label: "Owner", placeholder: "Owner name" },
   { key: "notes", label: "Notes", kind: "textarea", rows: 3, full: true },
+];
+
+// FF-19-R007 (arena_resources): on the night the clocks go back, a time in
+// the repeated hour needs to say which one.
+const FOLD_OPTS = [{ v: "earlier", l: "Earlier (before clocks go back)" }, { v: "later", l: "Later (after clocks go back)" }];
+const FOLD_FIELDS = [
+  { key: "start_fold", label: "Start, if the hour repeats", kind: "select", opts: FOLD_OPTS },
+  { key: "end_fold", label: "End, if the hour repeats", kind: "select", opts: FOLD_OPTS },
 ];
 
 const labelFor = (value) => String(value || "").replace(/_/g, " ");
@@ -234,6 +243,8 @@ export default function ArenaSchedule() {
             </Card>
           )}
 
+          <ArenaResourcesCard board={board} canManage={canManage} onSaved={load} />
+
           {rows.length === 0 ? (
             <Empty>
               <CalendarDays strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
@@ -298,7 +309,7 @@ export default function ArenaSchedule() {
         onClose={() => setAddOpen(false)}
         title="Add arena block"
         eyebrow="Operations"
-        fields={ADD_FIELDS}
+        fields={Array.isArray(board?.resources) ? [...ADD_FIELDS, ...FOLD_FIELDS] : ADD_FIELDS}
         endpoint="/feature-modules/arena-schedule/records"
         initialValues={{ status: "open", visibility: "shared_with_owners" }}
         transform={(form) => ({ data: form })}
