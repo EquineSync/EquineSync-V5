@@ -53,3 +53,25 @@ test("the denylists name every hard constraint", () => {
     expect(DENIED_STATE_KEYS).toContain(must);
   }
 });
+
+// FF-47-R001: unknown is not zero. Only a plain empty value allows Stead.
+test.each([
+  ["NaN", NaN], ["negative", -1], ["infinity", Infinity], ["object", {}], ["object count", { count: 0 }],
+])("an unknown %s value for a denied key refuses Stead", (_name, value) => {
+  expect(steadAllowed(ok("dashboard_empty_state", { warning: value }), ON)).toBe(false);
+  expect(steadAllowed(ok("onboarding_completion", { unsentWrites: value }), ON)).toBe(false);
+});
+
+test("null and undefined stay empty, as before", () => {
+  expect(steadAllowed(ok("dashboard_empty_state", { warning: null, heldWrites: undefined }), ON)).toBe(true);
+});
+
+// FF-47-R005: serious and conflicting contexts are named state, so an
+// embedding page on an allowed route can still refuse Stead.
+test("the state denylist names stale, conflict, held writes and every serious context", () => {
+  for (const must of ["stale", "conflict", "conflicts", "heldWrites", "incident", "injury", "medication",
+    "safeguarding", "paymentApproval", "signature", "security", "outage", "degraded", "failedWrite"]) {
+    expect(DENIED_STATE_KEYS).toContain(must);
+    expect(steadAllowed(ok("dashboard_empty_state", { [must]: true }), ON)).toBe(false);
+  }
+});
