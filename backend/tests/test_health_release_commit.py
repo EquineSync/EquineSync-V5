@@ -29,19 +29,24 @@ def _no_release(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
+SHA_A = "4ee937dd0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+SHA_B = "2b57d1260a1b2c3d4e5f60718293a4b5c6d7e8f9"
+
+
 def test_readiness_names_the_render_commit(monkeypatch):
-    monkeypatch.setenv("RENDER_GIT_COMMIT", "4EE937DD0A1B2C3D4E5F60718293A4B5C6D7E8F9")
-    monkeypatch.setenv("SENTRY_RELEASE", "2b57d126")
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "  " + SHA_A.upper() + "\n")
+    monkeypatch.setenv("SENTRY_RELEASE", SHA_B)
     assert _call("/health/ready")["release"] == {
-        "commit": "4ee937dd0a1b2c3d4e5f60718293a4b5c6d7e8f9", "source": "RENDER_GIT_COMMIT"}
+        "commit": SHA_A, "source": "RENDER_GIT_COMMIT"}
 
 
 def test_the_sentry_release_is_the_fallback(monkeypatch):
-    monkeypatch.setenv("SENTRY_RELEASE", "2b57d126")
-    assert _call("/health/ready")["release"] == {"commit": "2b57d126", "source": "SENTRY_RELEASE"}
+    monkeypatch.setenv("SENTRY_RELEASE", SHA_B)
+    assert _call("/health/ready")["release"] == {"commit": SHA_B, "source": "SENTRY_RELEASE"}
 
 
-@pytest.mark.parametrize("value", ["mongodb+srv://user:secret@cluster.example/db", "v1.2.3", "abc", "g" * 40, "a" * 41])
+@pytest.mark.parametrize("value", ["mongodb+srv://user:secret@cluster.example/db", "release-2026-10-27-candidate",
+                                   "2b57d126", "20261027", "g" * 40, "a" * 41])
 def test_a_value_that_is_not_a_commit_is_never_echoed(monkeypatch, value):
     monkeypatch.setenv("RENDER_GIT_COMMIT", value)
     body = _call("/health/ready")
@@ -49,10 +54,18 @@ def test_a_value_that_is_not_a_commit_is_never_echoed(monkeypatch, value):
     assert value not in json.dumps(body)
 
 
+def test_an_unrecognised_render_value_does_not_fall_back(monkeypatch):
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "not-a-commit-value")
+    monkeypatch.setenv("SENTRY_RELEASE", SHA_B)
+    body = _call("/health/ready")
+    assert body["release"] == {"commit": None, "source": "RENDER_GIT_COMMIT", "unrecognised": True}
+    assert SHA_B not in json.dumps(body)
+
+
 def test_no_release_variable_reports_none():
     assert _call("/health/ready")["release"] == {"commit": None, "source": None}
 
 
 def test_health_stays_byte_compatible(monkeypatch):
-    monkeypatch.setenv("RENDER_GIT_COMMIT", "4ee937dd")
+    monkeypatch.setenv("RENDER_GIT_COMMIT", SHA_A)
     assert set(_call("/health").keys()) == _HEALTH_KEYS

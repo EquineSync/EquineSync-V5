@@ -132,13 +132,15 @@ def build_router(db) -> APIRouter:
 
     def _release_snapshot() -> Dict[str, Any]:
         """Which code this process runs (FF-44-R001): the commit the platform
-        deployed. Render sets RENDER_GIT_COMMIT on every deploy; SENTRY_RELEASE
-        is the fallback core.monitoring already uses. Only a commit-shaped
-        value is ever echoed; anything else is reported as unrecognised."""
+        deployed. Render sets RENDER_GIT_COMMIT on every deploy, so it comes
+        first here on purpose (core.monitoring prefers SENTRY_RELEASE for the
+        Sentry release name); SENTRY_RELEASE is only the fallback. Only a full
+        40-character commit hash is echoed; anything else is reported as
+        unrecognised, never shown, and does not fall through to the fallback."""
         for source in ("RENDER_GIT_COMMIT", "SENTRY_RELEASE"):
             raw = (os.environ.get(source) or "").strip().lower()
             if raw:
-                if re.fullmatch(r"[0-9a-f]{7,40}", raw):
+                if re.fullmatch(r"[0-9a-f]{40}", raw):
                     return {"commit": raw, "source": source}
                 return {"commit": None, "source": source, "unrecognised": True}
         return {"commit": None, "source": None}
