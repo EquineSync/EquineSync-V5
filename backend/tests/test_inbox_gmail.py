@@ -722,7 +722,7 @@ IOS_ID = "488320470089-abcdef.apps.googleusercontent.com"
 def test_ios_sign_in_is_offered_only_when_its_client_is_configured(monkeypatch):
     async def check(as_user, db, google, storage):
         caps = (await as_user("mgr").get("/api/inbox/gmail/capabilities")).json()
-        assert caps["clients"] == {"web": True, "ios": False}
+        assert caps["clients"] == {"web": True, "ios": False} and caps["ios_return_scheme"] is None
         resp = await as_user("mgr").post("/api/inbox/gmail/connect/start", json={"client": "ios"})
         assert resp.status_code == 409 and resp.json()["detail"]["code"] == "inbox_ios_not_configured"
         assert (await as_user("mgr").post("/api/inbox/gmail/connect/start", json={"client": "android"})).status_code == 422
@@ -740,6 +740,7 @@ def test_ios_sign_in_uses_pkce_without_a_secret_and_refreshes_through_the_same_c
     async def check(as_user, db, google, storage):
         caps = (await as_user("mgr").get("/api/inbox/gmail/capabilities")).json()
         assert caps["clients"] == {"web": True, "ios": True}
+        assert caps["ios_return_scheme"] == "com.googleusercontent.apps.488320470089-abcdef"
         started = await as_user("mgr").post("/api/inbox/gmail/connect/start", json={"client": "ios"})
         query = parse_qs(urlparse(started.json()["authorization_url"]).query)
         assert query["client_id"] == [IOS_ID] and query["code_challenge_method"] == ["S256"]
@@ -767,3 +768,19 @@ def test_the_web_client_still_sends_its_secret(monkeypatch):
         await as_user("mgr").post("/api/inbox/gmail/search", json={"senders": ["@hayco.example"]})
         assert google.token_forms[-1]["client_secret"] == "secret-1" and google.token_forms[-1]["client_id"] == "client-1"
     _run(check, monkeypatch)
+
+
+def test_an_ios_connection_needs_reconnecting_once_the_ios_client_is_removed(monkeypatch):
+    async def check(as_user, db, google, storage):
+        started = await as_user("mgr").post("/api/inbox/gmail/connect/start", json={"client": "ios"})
+        state = parse_qs(urlparse(started.json()["authorization_url"]).query)["state"][0]
+        assert (await as_user("mgr").post("/api/inbox/gmail/connect/complete",
+                                          json={"code": "good-code", "state": state})).status_code == 200
+        monkeypatch.delenv("GOOGLE_INBOX_IOS_CLIENT_ID")
+        sent = len(google.token_forms)
+        resp = await as_user("mgr").post("/api/inbox/gmail/search", json={"senders": ["@hayco.example"]})
+        assert resp.status_code == 409 and resp.json()["detail"]["code"] == "inbox_reconnect_required"
+        assert len(google.token_forms) == sent  # never refreshed through the web client
+        conn = await db[inbox.CONNECTIONS].find_one({"user_id": "mgr"})
+        assert conn["status"] == "needs_reconnect" and conn["status_reason"] == "client_unconfigured"
+    _run(check, monkeypatch, env={**ENV, "GOOGLE_INBOX_IOS_CLIENT_ID": IOS_ID})

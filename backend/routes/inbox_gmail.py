@@ -118,6 +118,9 @@ def build_router(*, db, get_current_user, storage_client=None) -> APIRouter:
         cfg = inbox.config() if state["available"] else None
         return {**state, "provider": "gmail", "scope": inbox.SCOPE,
                 "clients": {"web": bool(cfg), "ios": bool(cfg and cfg.ios_client_id)},
+                # The iOS app compares this with the URL scheme it registered (Info.plist) before signing in.
+                "ios_return_scheme": (inbox.ios_redirect_uri(cfg.ios_client_id).split(":", 1)[0]
+                                      if cfg and cfg.ios_client_id else None),
                 "can_connect": (user or {}).get("role") in AI_DRAFT_ALLOWED_ROLES,
                 "connection": inbox.connection_view(conn),
                 "recurrence_job_enabled": (os.environ.get("ENABLE_INBOX_RECURRENCE") or "").lower() in ("1", "true", "yes"),

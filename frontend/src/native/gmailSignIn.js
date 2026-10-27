@@ -8,6 +8,10 @@
 import { isNativeShell, nativePlatform } from "../lib/nativeShell";
 
 const GOOGLE_SCHEME_PREFIX = "com.googleusercontent.apps.";
+// The URL scheme this build registers in ios/App/App/Info.plist (CFBundleURLSchemes). The server's
+// iOS client id must produce the same scheme, or Google would return to a scheme the app doesn't own.
+// A test pins this constant to Info.plist.
+export const IOS_RETURN_SCHEME = "com.googleusercontent.apps.488320470089-v6a14mf2h2gnovra3677e6o305tnbc1b";
 
 // The sign-in client this device should use: "ios" inside the iOS app, "web" in a
 // browser, null where Gmail sign-in is not supported (the Android app for now).

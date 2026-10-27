@@ -76,3 +76,12 @@ test("outside the app nothing listens", async () => {
   expect(mockListener).toBeNull();
   expect(typeof stop).toBe("function");
 });
+
+test("the return scheme matches the one Info.plist registers", () => {
+  const fs = require("fs");
+  const path = require("path");
+  const plist = fs.readFileSync(path.join(__dirname, "../../ios/App/App/Info.plist"), "utf8");
+  const schemes = [...plist.matchAll(/<string>(com\.googleusercontent\.apps\.[^<]+)<\/string>/g)].map((m) => m[1]);
+  const { IOS_RETURN_SCHEME } = require("./gmailSignIn");
+  expect(schemes).toEqual([IOS_RETURN_SCHEME]);
+});

@@ -18,7 +18,8 @@ export default function NativeGmailReturn() {
       if (state) params.set("state", state);
       if (error) params.set("error", error);
       navigate(`${INBOX_CALLBACK}?${params.toString()}`, { replace: true });
-    }).then((fn) => { if (live) stop = fn; else fn(); });
+    }).then((fn) => { if (live) stop = fn; else fn(); })
+      .catch(() => { /* no return listener in this build (plugin not synced): nothing to hand over */ });
     return () => { live = false; stop(); };
   }, [navigate]);
   return null;

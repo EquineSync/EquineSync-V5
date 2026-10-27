@@ -1,5 +1,5 @@
 import React from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import InboxGmail from "./InboxGmail";
@@ -10,7 +10,9 @@ jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn(), put: je
 let mockClient = "ios";
 let mockReturn = null;
 const mockOpen = jest.fn(async () => true);
+const SCHEME = "com.googleusercontent.apps.488320470089-v6a14mf2h2gnovra3677e6o305tnbc1b";
 jest.mock("../native/gmailSignIn", () => ({
+  IOS_RETURN_SCHEME: "com.googleusercontent.apps.488320470089-v6a14mf2h2gnovra3677e6o305tnbc1b",
   gmailSignInClient: () => mockClient,
   openGoogleSignIn: (...a) => mockOpen(...a),
   listenForGmailReturn: async (fn) => { mockReturn = fn; return () => { mockReturn = null; }; },
@@ -26,7 +28,7 @@ function Where() { const l = useLocation(); return <p data-testid="where">{l.pat
 beforeEach(() => { jest.clearAllMocks(); mockClient = "ios"; mockReturn = null; });
 
 test("in the iOS app, sign-in starts with the iOS client and opens Google in the system browser sheet", async () => {
-  serve({ ...CAPS, clients: { web: true, ios: true } });
+  serve({ ...CAPS, clients: { web: true, ios: true }, ios_return_scheme: SCHEME });
   api.post.mockResolvedValue({ data: { authorization_url: "https://accounts.google.com/o/oauth2/v2/auth?client_id=ios" } });
   const assign = jest.fn();
   const original = window.location;
@@ -48,9 +50,18 @@ test("in the iOS app without an iOS client configured, it says so and starts not
   expect(api.post).not.toHaveBeenCalled();
 });
 
+test("an iOS client whose return scheme this build doesn't register starts nothing", async () => {
+  serve({ ...CAPS, clients: { web: true, ios: true }, ios_return_scheme: "com.googleusercontent.apps.999-other" });
+  render(<MemoryRouter><InboxGmail /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole("button", { name: "Connect Gmail" }));
+  expect(await screen.findByText(/This version of the app can't sign in to Gmail/)).toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
+  expect(mockOpen).not.toHaveBeenCalled();
+});
+
 test("in the Android app, sign-in points to the website and starts nothing", async () => {
   mockClient = null;
-  serve({ ...CAPS, clients: { web: true, ios: true } });
+  serve({ ...CAPS, clients: { web: true, ios: true }, ios_return_scheme: SCHEME });
   render(<MemoryRouter><InboxGmail /></MemoryRouter>);
   fireEvent.click(await screen.findByRole("button", { name: "Connect Gmail" }));
   expect(await screen.findByText(/On Android, connect Gmail from the EquineSync website/)).toBeInTheDocument();
@@ -58,7 +69,7 @@ test("in the Android app, sign-in points to the website and starts nothing", asy
 });
 
 test("a system browser that can't open is reported", async () => {
-  serve({ ...CAPS, clients: { web: true, ios: true } });
+  serve({ ...CAPS, clients: { web: true, ios: true }, ios_return_scheme: SCHEME });
   api.post.mockResolvedValue({ data: { authorization_url: "https://accounts.google.com/o/oauth2/v2/auth" } });
   mockOpen.mockResolvedValueOnce(false);
   render(<MemoryRouter><InboxGmail /></MemoryRouter>);
@@ -70,6 +81,6 @@ test("Google's return to the app goes to the in-app callback with code and state
   render(<MemoryRouter initialEntries={["/dashboard"]}><NativeGmailReturn />
     <Routes><Route path="*" element={<Where />} /></Routes></MemoryRouter>);
   await waitFor(() => expect(mockReturn).toBeTruthy());
-  mockReturn({ code: "c1", state: "s1", error: null });
+  act(() => mockReturn({ code: "c1", state: "s1", error: null }));
   await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/settings/inbox/gmail/callback?code=c1&state=s1"));
 });

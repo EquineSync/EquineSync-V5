@@ -272,7 +272,12 @@ async def access_token(db, cfg: InboxConfig, conn: Dict[str, Any]) -> str:
     """A fresh access token; a refused refresh or a missing scope marks the connection for reconnect."""
     try:
         # A refresh token only refreshes through the client that issued it.
-        fields = client_fields(cfg, conn.get("client") or "web")
+        try:
+            fields = client_fields(cfg, conn.get("client") or "web")
+        except HTTPException:  # that client is no longer configured here
+            await db[CONNECTIONS].update_one({"id": conn["id"], "status": "active"}, {"$set": {
+                "status": "needs_reconnect", "status_reason": "client_unconfigured", "updated_at": _iso(_now())}})
+            raise _reconnect("This connection was made from the iOS app, which can't sign in here now. Connect Gmail again.")
         fields.pop("redirect_uri")
         body = await _token_request({"grant_type": "refresh_token", "refresh_token": open_token(cfg, conn), **fields})
     except GoogleRefused as exc:
