@@ -1,0 +1,152 @@
+"""Referral credits (FF-27-R006, founder row B19). Real Mongo, private
+database; the Stripe call is a recording fake, never a real account."""
+import asyncio
+import os
+import uuid
+
+import motor.motor_asyncio
+import pytest
+
+from core import referral_credit as rc
+
+
+def _scenario(monkeypatch, callback, *, features="referral_credit", key="sk_test_local"):
+    monkeypatch.setenv("FINANCE_FEATURES", features) if features is not None else monkeypatch.delenv("FINANCE_FEATURES", raising=False)
+    monkeypatch.setenv("STRIPE_API_KEY", key)
+    monkeypatch.delenv(rc.LIVE_FLAG, raising=False)
+    calls = []
+
+    def fake_credit(customer_id, amount_cents, currency, rid, months):
+        calls.append({"customer": customer_id, "amount": amount_cents, "rid": rid, "months": months})
+        return {"id": f"cbtxn_{len(calls)}", "amount": -amount_cents}
+    monkeypatch.setattr(rc, "_stripe_credit", fake_credit)
+
+    async def run():
+        client = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
+        db = client[f"{os.environ.get('DB_NAME', 'equinesync_test')}_referral_{uuid.uuid4().hex[:8]}"]
+        try:
+            await callback(db, calls)
+        finally:
+            await client.drop_database(db.name)
+            client.close()
+    asyncio.run(run())
+
+
+async def _member(db, uid, *, role="barn_owner", plan="starter_barn", store=False, status="active"):
+    await db.users.insert_one({"id": uid, "role": role})
+    row = {"id": f"store_{uid}" if store else f"sub_{uid}", "owner_user_id": uid, "barn_id": f"b_{uid}",
+           "plan_tier_code": plan, "status": status}
+    if not store:
+        row["stripe_customer_id"] = f"cus_{uid}"
+    await db.subscriptions.insert_one(row)
+
+
+def test_off_by_default_and_no_money_moves(monkeypatch):
+    async def check(db, calls):
+        await _member(db, "r1")
+        assert await rc.grant(db, referral_id="ref1", beneficiary_user_id="r1", beneficiary_role="referrer", referred_kind="barn") == {"state": "off"}
+        assert calls == [] and await db[rc.RECEIPTS].count_documents({}) == 0
+    _scenario(monkeypatch, check, features=None)
+
+
+def test_two_sided_credit_in_months_of_each_plan(monkeypatch):
+    async def check(db, calls):
+        await _member(db, "r1")                     # starter_barn, 6999 a month
+        await _member(db, "t1", role="trainer")
+        referrer = await rc.grant(db, referral_id="ref1", beneficiary_user_id="r1", beneficiary_role="referrer", referred_kind="trainer")
+        referee = await rc.grant(db, referral_id="ref1", beneficiary_user_id="t1", beneficiary_role="referee", referred_kind="trainer")
+        assert referrer["state"] == rc.STATE_GRANTED and referrer["months"] == 2 and referrer["amount_cents"] == 2 * 6999
+        assert referrer["ordinal"] == 1 and referrer["terms_version"] == rc.TERMS["version"]
+        assert referee["state"] == rc.STATE_GRANTED and referee["months"] == 1 and referee["ordinal"] is None
+        again = await rc.grant(db, referral_id="ref1", beneficiary_user_id="r1", beneficiary_role="referrer", referred_kind="trainer")
+        assert again["stripe_customer_balance_transaction_id"] == referrer["stripe_customer_balance_transaction_id"]
+        assert len(calls) == 2  # the replay paid nothing
+    _scenario(monkeypatch, check)
+
+
+def test_the_tenth_referral_tops_the_total_up_to_twelve_months_once(monkeypatch):
+    async def check(db, calls):
+        await _member(db, "r1")
+        for n in range(1, 10):
+            got = await rc.grant(db, referral_id=f"ref{n}", beneficiary_user_id="r1", beneficiary_role="referrer", referred_kind="barn")
+            assert got["months"] == 1 and got["ordinal"] == n
+        tenth = await rc.grant(db, referral_id="ref10", beneficiary_user_id="r1", beneficiary_role="referrer", referred_kind="barn")
+        assert tenth["ordinal"] == 10 and tenth["milestone"] == 10 and tenth["months"] == 3  # 9 earned + 3 = 12
+        eleventh = await rc.grant(db, referral_id="ref11", beneficiary_user_id="r1", beneficiary_role="referrer", referred_kind="trainer")
+        assert eleventh["months"] == 2 and eleventh["milestone"] is None
+    _scenario(monkeypatch, check)
+
+
+def test_a_referrer_already_past_twelve_months_keeps_the_normal_credit_at_ten(monkeypatch):
+    async def check(db, calls):
+        await _member(db, "r1")
+        for n in range(1, 10):
+            await rc.grant(db, referral_id=f"ref{n}", beneficiary_user_id="r1", beneficiary_role="referrer", referred_kind="trainer")
+        tenth = await rc.grant(db, referral_id="ref10", beneficiary_user_id="r1", beneficiary_role="referrer", referred_kind="trainer")
+        assert tenth["months"] == 2 and tenth["milestone"] == 10
+    _scenario(monkeypatch, check)
+
+
+def test_concurrent_trigger_passes_never_share_an_ordinal(monkeypatch):
+    async def check(db, calls):
+        await _member(db, "r1")
+        got = await asyncio.gather(*[rc.grant(db, referral_id=f"ref{n}", beneficiary_user_id="r1", beneficiary_role="referrer",
+                                              referred_kind="barn") for n in range(1, 6)])
+        assert sorted(g["ordinal"] for g in got) == [1, 2, 3, 4, 5]
+    _scenario(monkeypatch, check)
+
+
+def test_holds_keep_their_receipt_and_a_retry_completes_once(monkeypatch):
+    async def check(db, calls):
+        await db.users.insert_one({"id": "r1", "role": "barn_owner"})
+        held = await rc.grant(db, referral_id="ref1", beneficiary_user_id="r1", beneficiary_role="referrer", referred_kind="barn")
+        assert held["state"] == "held_no_billing_source" and held.get("ordinal") is None
+        await db.subscriptions.insert_one({"id": "sub_r1", "owner_user_id": "r1", "plan_tier_code": "starter_barn",
+                                           "status": "active", "stripe_customer_id": "cus_r1"})
+        done = await rc.grant(db, referral_id="ref1", beneficiary_user_id="r1", beneficiary_role="referrer", referred_kind="barn")
+        assert done["state"] == rc.STATE_GRANTED and done["ordinal"] == 1 and len(calls) == 1
+        assert await db[rc.RECEIPTS].count_documents({}) == 1
+    _scenario(monkeypatch, check)
+
+
+def test_mismatched_ordinal_vets_and_store_subscriptions(monkeypatch):
+    async def check(db, calls):
+        await _member(db, "r1")
+        await _member(db, "vet1", role="veterinarian")
+        await _member(db, "s1", store=True)
+        mismatch = await rc.grant(db, referral_id="ref1", beneficiary_user_id="r1", beneficiary_role="referrer",
+                                  referred_kind="barn", expected_ordinal=3)
+        assert mismatch["state"] == "held_ordinal_mismatch" and mismatch["ordinal"] == 1
+        vet = await rc.grant(db, referral_id="ref2", beneficiary_user_id="vet1", beneficiary_role="referrer", referred_kind="barn")
+        assert vet["state"] == "held_excluded_role"
+        store = await rc.grant(db, referral_id="ref3", beneficiary_user_id="s1", beneficiary_role="referee", referred_kind="barn")
+        assert store["state"] == rc.STATE_STORE_OFFER_OWED and store["months"] == 1
+        assert calls == []  # no account credit on an Apple or Google subscription, no money for a hold
+    _scenario(monkeypatch, check)
+
+
+def test_a_live_key_needs_its_own_switch_and_a_provider_error_retries(monkeypatch):
+    async def check(db, calls):
+        await _member(db, "r1")
+        held = await rc.grant(db, referral_id="ref1", beneficiary_user_id="r1", beneficiary_role="referrer", referred_kind="barn")
+        assert held["state"] == "held_live_not_enabled" and calls == []
+    _scenario(monkeypatch, check, key="rk_live_local")
+
+    async def flaky(db, calls):
+        await _member(db, "r1")
+
+        def boom(*_a, **_k):
+            raise RuntimeError("stripe down")
+        real = rc._stripe_credit
+        rc._stripe_credit = boom
+        held = await rc.grant(db, referral_id="ref1", beneficiary_user_id="r1", beneficiary_role="referrer", referred_kind="barn")
+        rc._stripe_credit = real
+        assert held["state"] == "held_provider_error"
+        done = await rc.grant(db, referral_id="ref1", beneficiary_user_id="r1", beneficiary_role="referrer", referred_kind="barn")
+        assert done["state"] == rc.STATE_GRANTED and done["ordinal"] == 1
+    _scenario(monkeypatch, flaky)
+
+
+def test_bad_arguments_are_refused():
+    with pytest.raises(ValueError):
+        asyncio.run(rc.grant(None, referral_id="x", beneficiary_user_id="u", beneficiary_role="friend", referred_kind="barn"))
