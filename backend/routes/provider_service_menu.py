@@ -37,6 +37,7 @@ class ServiceIn(BaseModel):
     price: Optional[Any] = None
     agreement_link: Optional[str] = Field(None, max_length=1000)
     terms: Optional[str] = Field(None, max_length=20_000)
+    revision: Optional[int] = None   # on an edit: the revision the form was loaded at
 
 
 class RequestIn(BaseModel):
@@ -86,7 +87,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/service-provider/service-menu/{service_id}/retire", dependencies=gated)
     async def retire(service_id: str, request: Request, user=Depends(get_current_user)):
         row = await menu.retire_service(db, user, service_id)
-        await _audit("service_retired", user, request, "provider_service", row)
+        if row.pop("_retired_now"):
+            await _audit("service_retired", user, request, "provider_service", row)
         return row
 
     @router.get("/service-provider/service-requests", dependencies=gated)
@@ -98,7 +100,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def decide(request_id: str, body: DecisionIn, request: Request, user=Depends(get_current_user)):
         row = await menu.decide(db, user, request_id, decision=body.decision, note=body.note)
         await _audit(f"request_{row['status']}", user, request, "provider_service_request", row)
-        return row
+        return menu.provider_view(row)
 
     @router.get("/provider-menus/{provider_user_id}", dependencies=gated)
     async def public(provider_user_id: str, user=Depends(get_current_user)):

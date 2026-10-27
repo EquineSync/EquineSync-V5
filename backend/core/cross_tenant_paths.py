@@ -152,7 +152,9 @@ UNGUARDED_PATHS: Tuple[Dict[str, str], ...] = (
      "note": "a 15-minute bearer link to one document; no recipient is recorded"},
     {"id": "provider_service_requests", "modules": "core/provider_service_menu.py, routes/provider_service_menu.py",
      "note": ("a horse's owner sends a provider (often in another barn) a service request carrying the horse's "
-              "id, name and barn_id and the owner's name; the provider's menu is shown to any signed-in user")},
+              "id and name and the owner's user id and name, with free-text details and a custom title (the "
+              "barn_id is stored but not shown to the provider); the provider's menu, with the provider's full "
+              "name, is shown to any signed-in user")},
     {"id": "owner_digest", "modules": "owner_digest.py",
      "note": "composed phrases to horses.owner_id, wherever the owner's account lives"},
 )

@@ -25,6 +25,7 @@ available, and a request never books or charges by itself."
 """
 from __future__ import annotations
 
+import math
 import re
 import uuid
 from datetime import datetime, timezone
@@ -35,7 +36,7 @@ from pymongo.errors import DuplicateKeyError
 
 from core import provider_features
 from core.account_memberships import principal_is_current
-from core.leasee_grants import is_owner_of
+from core.leasee_grants import OWNER_LIST_FIELDS, is_owner_of
 from core.minor_communication import resolve_minor_recipients
 from core.provider_access import is_provider_user
 
@@ -47,6 +48,7 @@ PRICE_TYPES = ("fixed", "estimate", "quote")
 PRICED = ("fixed", "estimate")
 MAX_SERVICES = 100
 MAX_TERMS_VERSIONS = 50
+MAX_OPEN_REQUESTS = 20   # waiting requests one client holds with one provider
 OPEN = "submitted"
 _URL = re.compile(r"^https?://[^\s/$.?#][^\s]*$", re.I)
 _PRINCIPAL = {"_id": 0, "id": 1, "role": 1, "barn_id": 1, "full_name": 1, "account_status": 1, "status": 1,
@@ -75,9 +77,13 @@ def _text(value: Any, limit: int, field: str, *, required: bool = False) -> Opti
 
 
 def _amount_cents(value: Any) -> int:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0 or value > 1_000_000:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) \
+            or value > 1_000_000:
         raise HTTPException(422, "price is an amount above zero.")
-    return int(round(float(value) * 100))
+    cents = int(round(float(value) * 100))
+    if cents < 1:   # checked after rounding, so 0.001 is not stored as a zero price
+        raise HTTPException(422, "price is an amount above zero.")
+    return cents
 
 
 async def ensure_indexes(db) -> None:
@@ -129,11 +135,16 @@ def _require_provider(user) -> None:
         raise HTTPException(403, "Service provider account required")
 
 
+def _versions(row: Dict[str, Any]) -> List[Dict[str, Any]]:
+    stored = row.get("terms_versions")
+    return [t for t in stored if isinstance(t, dict)] if isinstance(stored, list) else []
+
+
 def _view(row: Dict[str, Any]) -> Dict[str, Any]:
-    terms = [t for t in row.get("terms_versions") or [] if isinstance(t, dict)]
-    current = next((t for t in terms if t.get("version") == row.get("terms_version")), None)
+    current = next((t for t in _versions(row) if t.get("version") == row.get("terms_version")), None)
     keys = ("id", "provider_user_id", "seller_kind", "seller_id", "name", "description", "location_type",
-            "price_type", "price_cents", "agreement_link", "active", "terms_version", "created_at", "updated_at")
+            "price_type", "price_cents", "agreement_link", "active", "terms_version", "revision", "created_at",
+            "updated_at")
     return {**{k: row.get(k) for k in keys}, "terms": current.get("text") if current else None}
 
 
@@ -165,18 +176,25 @@ async def update_service(db, user, service_id: str, body: Dict[str, Any]) -> Dic
     row = await _own_service(db, user, service_id)
     if not row.get("active"):
         raise HTTPException(409, "A retired service is not edited; add a new one.")
+    if body.get("revision") is not None and body.get("revision") != row.get("revision"):
+        raise HTTPException(409, "The service changed. Reload it and try again.")
     updates = _fields({k: v for k, v in body.items() if k not in ("terms", "revision")}, partial=True)
     push: Dict[str, Any] = {}
     if "terms" in body:
         text = _text(body.get("terms"), 10_000, "terms", required=True)
-        versions = [t for t in row.get("terms_versions") or [] if isinstance(t, dict)]
+        versions = _versions(row)
         current = next((t for t in versions if t.get("version") == row.get("terms_version")), {})
         if text != current.get("text"):   # a new terms version only when the text changes; earlier ones are kept
             if len(versions) >= MAX_TERMS_VERSIONS:
                 raise HTTPException(409, f"A service keeps at most {MAX_TERMS_VERSIONS} terms versions.")
-            version = int(row.get("terms_version") or 0) + 1
+            version = max([row.get("terms_version") if isinstance(row.get("terms_version"), int) else 0]
+                          + [t.get("version") for t in versions if isinstance(t.get("version"), int)]) + 1
             updates["terms_version"] = version
-            push = {"terms_versions": {"version": version, "text": text, "at": _now()}}
+            entry = {"version": version, "text": text, "at": _now()}
+            if isinstance(row.get("terms_versions"), list):
+                push = {"terms_versions": entry}
+            else:   # a malformed stored value cannot take a $push; keep what is readable and add the new one
+                updates["terms_versions"] = versions + [entry]
     if not updates:
         return _view(row)
     updates["updated_at"] = _now()
@@ -190,16 +208,19 @@ async def update_service(db, user, service_id: str, body: Dict[str, Any]) -> Dic
 
 
 async def retire_service(db, user, service_id: str) -> Dict[str, Any]:
+    """Idempotent: ``_retired_now`` is false when the service was already retired, so it is audited once."""
     row = await _own_service(db, user, service_id)
-    await db[SERVICES].update_one({"id": service_id, "active": True},
-                                  {"$set": {"active": False, "retired_at": _now()}, "$inc": {"revision": 1}})
-    return _view(await db[SERVICES].find_one({"id": row["id"]}, {"_id": 0}))
+    result = await db[SERVICES].update_one({"id": service_id, "active": True},
+                                           {"$set": {"active": False, "retired_at": _now()},
+                                            "$inc": {"revision": 1}})
+    view = _view(await db[SERVICES].find_one({"id": row["id"]}, {"_id": 0}))
+    return {**view, "_retired_now": result.modified_count == 1}
 
 
 async def own_menu(db, user) -> List[Dict[str, Any]]:
     _require_provider(user)
-    rows = await db[SERVICES].find({"provider_user_id": user.get("id")}, {"_id": 0}).sort("created_at", 1) \
-        .to_list(MAX_SERVICES * 4)
+    rows = await db[SERVICES].find({"provider_user_id": user.get("id")}, {"_id": 0}) \
+        .sort([("active", -1), ("created_at", -1)]).to_list(MAX_SERVICES * 4)   # active, then newest, first
     return [_view(r) for r in rows]
 
 
@@ -238,9 +259,7 @@ async def request_service(db, user, provider_user_id: str, body: Dict[str, Any])
     if operation_id:
         earlier = await db[REQUESTS].find_one({"requester_user_id": uid, "operation_id": operation_id}, {"_id": 0})
         if earlier:
-            if earlier.get("provider_user_id") != provider_user_id or earlier.get("horse_id") != body.get("horse_id"):
-                raise HTTPException(409, "This operation_id was used for a different request.")
-            return {**earlier, "_created": False}
+            return _replay(earlier, provider_user_id, body)
     provider = await _current_provider(db, provider_user_id)
     horse = await db.horses.find_one({"id": body.get("horse_id")}, {"_id": 0})
     if not horse or not _owns(user, horse):
@@ -258,6 +277,10 @@ async def request_service(db, user, provider_user_id: str, body: Dict[str, Any])
         if not details:
             raise HTTPException(422, "Describe the custom request in details.")
         snapshot, custom = None, title
+    if await db[REQUESTS].count_documents({"requester_user_id": uid, "provider_user_id": provider["id"],
+                                           "status": OPEN}) >= MAX_OPEN_REQUESTS:
+        raise HTTPException(409, f"You have {MAX_OPEN_REQUESTS} requests waiting with this provider; "
+                                 "withdraw one or wait for a decision.")
     ts = _now()
     row = {"id": f"psr_{uuid.uuid4().hex[:24]}", "provider_user_id": provider["id"],
            "provider_name": provider.get("full_name"), "service_id": service_id or None, "service": snapshot,
@@ -270,19 +293,35 @@ async def request_service(db, user, provider_user_id: str, body: Dict[str, Any])
         await db[REQUESTS].insert_one(dict(row))
     except DuplicateKeyError:   # a concurrent retry with the same operation_id wrote it first
         earlier = await db[REQUESTS].find_one({"requester_user_id": uid, "operation_id": operation_id}, {"_id": 0})
-        return {**earlier, "_created": False}
+        return _replay(earlier, provider_user_id, body)
     return {**row, "_created": True}
 
 
+def _replay(earlier: Dict[str, Any], provider_user_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    """A retry returns the earlier request only when it asked for the same thing."""
+    same = (earlier.get("provider_user_id") == provider_user_id and earlier.get("horse_id") == body.get("horse_id")
+            and (earlier.get("service_id") or None) == (body.get("service_id") or None)
+            and (earlier.get("custom_title") or None) == (None if body.get("service_id") else
+                                                          _text(body.get("custom_title"), 200, "custom_title")))
+    if not same:
+        raise HTTPException(409, "This operation_id was used for a different request.")
+    return {**earlier, "_created": False}
+
+
 def _owns(user, horse: Dict[str, Any]) -> bool:
-    try:
-        return is_owner_of(user, horse)
-    except TypeError:   # a malformed stored owner list is not ownership
+    # A stored owner list that is not a list is not ownership (a string would match a substring).
+    if any(horse.get(f) is not None and not isinstance(horse.get(f), list) for f in OWNER_LIST_FIELDS):
         return False
+    return is_owner_of(user, horse)
 
 
-def _request_view(row: Dict[str, Any]) -> Dict[str, Any]:
-    return {k: v for k, v in row.items() if k not in ("_id", "operation_id")}
+def provider_view(row: Dict[str, Any]) -> Dict[str, Any]:
+    return _request_view(row, for_provider=True)
+
+
+def _request_view(row: Dict[str, Any], *, for_provider: bool = False) -> Dict[str, Any]:
+    hidden = ("_id", "operation_id", "barn_id") if for_provider else ("_id", "operation_id")
+    return {k: v for k, v in row.items() if k not in hidden}
 
 
 async def provider_requests(db, user, *, status: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -291,7 +330,7 @@ async def provider_requests(db, user, *, status: Optional[str] = None) -> List[D
     if status:
         query["status"] = status
     rows = await db[REQUESTS].find(query, {"_id": 0}).sort("created_at", -1).to_list(500)
-    return [_request_view(r) for r in rows]
+    return [_request_view(r, for_provider=True) for r in rows]
 
 
 async def my_requests(db, user) -> List[Dict[str, Any]]:
@@ -318,7 +357,7 @@ async def decide(db, user, request_id: str, *, decision: str, note: Any) -> Dict
                   "updated_at": _now()}, "$inc": {"revision": 1}})
     if result.matched_count != 1:
         raise HTTPException(409, "This request has already been decided or withdrawn.")
-    return _request_view(await db[REQUESTS].find_one({"id": request_id}, {"_id": 0}))
+    return _request_view(await db[REQUESTS].find_one({"id": request_id}, {"_id": 0}))   # the route trims it
 
 
 async def withdraw(db, user, request_id: str) -> Dict[str, Any]:

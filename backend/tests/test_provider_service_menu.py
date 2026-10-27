@@ -190,3 +190,129 @@ def test_a_replayed_id_for_another_request_is_refused(client, isolated_app_datab
     seed(isolated_app_database)
     ask(client, custom_title="One", operation_id="op-x")
     assert ask(client, provider=VET2, custom_title="Two", operation_id="op-x").status_code == 409
+
+
+# Review findings on df6a7f7e, 27 Oct 2026.
+
+@pytest.mark.parametrize("raw", [b"NaN", b"Infinity", b"0.001", b"0.004"])
+def test_a_price_must_be_a_finite_amount_of_at_least_a_cent(client, isolated_app_database, enabled, raw):
+    db = seed(isolated_app_database)
+    body = b'{"name": "Float", "location_type": "clinic", "price_type": "fixed", "terms": "T", "price": ' + raw + b"}"
+    r = client.post("/api/service-provider/service-menu", headers={**h(VET), "Content-Type": "application/json"},
+                    content=body)
+    assert r.status_code == 422, r.text
+    assert db.provider_services.count_documents({}) == 0
+    assert add(client, price=0.01).json()["price_cents"] == 1
+
+
+def test_a_stale_form_is_refused_by_its_revision(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    row = add(client).json()
+    url = f"/api/service-provider/service-menu/{row['id']}"
+    assert row["revision"] == 1
+    first = client.put(url, headers=h(VET), json={"name": "Tab one", "revision": 1})
+    assert first.status_code == 200 and first.json()["revision"] == 2
+    stale = client.put(url, headers=h(VET), json={"name": "Tab two", "revision": 1})
+    assert stale.status_code == 409
+    assert client.get("/api/service-provider/service-menu", headers=h(VET)).json()["items"][0]["name"] == "Tab one"
+
+
+def test_a_replayed_id_must_ask_for_the_same_service(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    sid = add(client).json()["id"]
+    first = ask(client, custom_title="One", operation_id="op-y").json()["id"]
+    assert ask(client, service_id=sid, operation_id="op-y").status_code == 409
+    assert ask(client, custom_title="Another", operation_id="op-y").status_code == 409
+    assert ask(client, custom_title="One", operation_id="op-y").json()["id"] == first
+    assert db.provider_service_requests.count_documents({}) == 1
+    other = add(client, name="Shoeing").json()["id"]
+    assert ask(client, service_id=sid, operation_id="op-z").status_code == 201
+    assert ask(client, service_id=other, operation_id="op-z").status_code == 409
+
+
+@pytest.mark.parametrize("field", ["owner_user_ids", "secondary_owner_ids"])
+def test_a_stored_owner_list_that_is_not_a_list_is_not_ownership(client, isolated_app_database, enabled, field):
+    db = seed(isolated_app_database)
+    db.horses.update_one({"id": "psm-h1"}, {"$set": {field: f"xx-{OUTSIDER}-yy"}})
+    assert ask(client, uid=OUTSIDER, custom_title="x").status_code == 404
+    db.horses.update_one({"id": "psm-h1"}, {"$set": {field: [OUTSIDER]}})
+    assert ask(client, uid=OUTSIDER, custom_title="x").status_code == 201
+
+
+def test_a_client_holds_a_bounded_number_of_waiting_requests(client, isolated_app_database, enabled, monkeypatch):
+    from core import provider_service_menu as menu
+    monkeypatch.setattr(menu, "MAX_OPEN_REQUESTS", 2)
+    seed(isolated_app_database)
+    first = ask(client, custom_title="1").json()["id"]
+    ask(client, custom_title="2")
+    assert ask(client, custom_title="3").status_code == 409
+    assert ask(client, provider=VET2, custom_title="3").status_code == 201   # per provider
+    client.post(f"/api/me/provider-service-requests/{first}/withdraw", headers=h(OWNER))
+    assert ask(client, custom_title="3").status_code == 201
+
+
+def test_terms_versions_are_capped(client, isolated_app_database, enabled, monkeypatch):
+    from core import provider_service_menu as menu
+    monkeypatch.setattr(menu, "MAX_TERMS_VERSIONS", 2)
+    seed(isolated_app_database)
+    url = f"/api/service-provider/service-menu/{add(client).json()['id']}"
+    assert client.put(url, headers=h(VET), json={"terms": "Second"}).status_code == 200
+    assert client.put(url, headers=h(VET), json={"terms": "Third"}).status_code == 409
+
+
+def test_retire_is_idempotent_and_audited_once(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    sid = add(client).json()["id"]
+    for _ in range(2):
+        r = client.post(f"/api/service-provider/service-menu/{sid}/retire", headers=h(VET))
+        assert r.status_code == 200 and r.json()["active"] is False and "_retired_now" not in r.json()
+    assert db.audit_log.count_documents({"action": "provider_service_menu.service_retired"}) == 1
+    assert client.post(f"/api/service-provider/service-menu/{sid}/retire", headers=h(VET2)).status_code == 404
+
+
+def test_requests_stay_with_their_provider_and_the_provider_sees_no_barn(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    rid = ask(client, custom_title="Teeth").json()["id"]
+    mine = client.get("/api/service-provider/service-requests", headers=h(VET)).json()["items"]
+    assert [r["id"] for r in mine] == [rid] and "barn_id" not in mine[0]
+    assert client.get("/api/service-provider/service-requests", headers=h(VET2)).json()["items"] == []
+    decided = client.post(f"/api/service-provider/service-requests/{rid}/decision", headers=h(VET),
+                          json={"decision": "accept"})
+    assert decided.status_code == 200 and "barn_id" not in decided.json()
+    assert client.post(f"/api/me/provider-service-requests/{rid}/withdraw", headers=h(OWNER)).status_code == 409
+
+
+def test_a_suspended_provider_has_no_menu(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    add(client)
+    db.users.update_one({"id": VET}, {"$set": {"account_status": "suspended"}})
+    assert client.get(f"/api/provider-menus/{VET}", headers=h(OWNER)).status_code == 404
+    assert ask(client, custom_title="x").status_code == 404
+
+
+def test_a_co_owner_requests_and_a_leasee_does_not(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.horses.update_one({"id": "psm-h1"}, {"$set": {"secondary_owner_ids": [OUTSIDER]}})
+    assert ask(client, uid=OUTSIDER, custom_title="x").status_code == 201
+    db.horses.update_one({"id": "psm-h1"}, {"$set": {"secondary_owner_ids": [], "lessee_user_ids": [OUTSIDER]}})
+    assert ask(client, uid=OUTSIDER, custom_title="y").status_code == 404
+
+
+def test_a_malformed_stored_service_does_not_break_the_menu(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    sid = add(client).json()["id"]
+    db.provider_services.update_one({"id": sid}, {"$set": {"terms_versions": 7, "terms_version": "abc"}})
+    menu = client.get(f"/api/provider-menus/{VET}", headers=h(OWNER))
+    assert menu.status_code == 200 and menu.json()["services"][0]["terms"] is None
+    r = client.put(f"/api/service-provider/service-menu/{sid}", headers=h(VET), json={"terms": "Fresh"})
+    assert r.status_code == 200 and r.json()["terms"] == "Fresh" and r.json()["terms_version"] == 1
+
+
+def test_the_providers_own_menu_lists_active_then_newest_first(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    old = add(client, name="Old").json()["id"]
+    mid = add(client, name="Mid").json()["id"]
+    new = add(client, name="New").json()["id"]
+    client.post(f"/api/service-provider/service-menu/{mid}/retire", headers=h(VET))
+    items = client.get("/api/service-provider/service-menu", headers=h(VET)).json()["items"]
+    assert [i["id"] for i in items] == [new, old, mid]
