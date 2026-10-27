@@ -524,6 +524,9 @@ async def anonymize_and_deactivate_user(
         {"guardian_user_id": uid, "status": {"$in": [GUARDIAN_LINK_ACTIVE, "continuing"]}},
         {"$set": {"status": "revoked", "revoked_at": now, "revoked_reason": "guardian_account_deleted"}},
     )
+    # A deleted guardian keeps no horse-care standing either.
+    await db.horses.update_many({"guardian_user_ids": uid}, {"$pull": {"guardian_user_ids": uid}})
+    await db.horses.update_many({"guardian_user_id": uid}, {"$set": {"guardian_user_id": None}})
     await db.horse_provider_assignments.update_many(
         {"provider_user_id": uid, "status": "active"},
         {"$set": {"status": "revoked", "revoked_at": now, "revoked_reason": "provider_account_deleted"}},

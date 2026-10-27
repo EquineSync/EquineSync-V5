@@ -35,6 +35,7 @@ runs and the older lazy release is unchanged.
 """
 from __future__ import annotations
 
+import logging
 import os
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -78,6 +79,7 @@ ENDED_AT_ADULTHOOD = "ended_at_adulthood"
 CONTINUATION_ENDED = "continuation_ended_by_rider"
 OWNER_FIELDS = ("owner_id", "primary_owner_id", "secondary_owner_ids", "owner_user_id", "owner_user_ids")
 _indexed = False
+logger = logging.getLogger(__name__)
 
 
 class ContinuationRefused(Exception):
@@ -364,7 +366,21 @@ async def complete(db, case_id: str, *, today: Optional[date] = None) -> Optiona
         else:
             await _end_link(db, link, reason="minor_reached_18", now=now)
             await _pull_horse_guardian(db, riders, link.get("guardian_user_id"))
+            if wants:
+                await _notify(db, link.get("guardian_user_id"), case_id=case["id"],
+                              event_type="adulthood_continuation_refused",
+                              title="Your continued access could not start",
+                              summary="Your guardian access ended at the rider's adulthood and could not continue.")
     links = await db[GUARDIAN_LINK_COLLECTION].find({"student_profile_id": pid}, {"_id": 0}).to_list(50)
+    # A retry after a crash between a link's status change and its follow-up
+    # writes no longer sees that link as active, so finish them here for every
+    # link: both writes are idempotent.
+    for link in links:
+        if link.get("status") == GUARDIAN_LINK_ACTIVE:
+            continue
+        await _revoke_consents(db, pid, link.get("guardian_user_id"), now)
+        if not (link.get("status") == LINK_CONTINUING and (link.get("continuation") or {}).get("horse_care")):
+            await _pull_horse_guardian(db, riders, link.get("guardian_user_id"))
     kept = [link["id"] for link in links if link.get("status") == LINK_CONTINUING]
     ended = [link["id"] for link in links if link.get("revoked_reason") == "minor_reached_18"]
 
@@ -464,11 +480,17 @@ async def sweep(db, *, today: Optional[date] = None) -> Dict[str, int]:
             case_ids.append(case["id"])
         except Exception:
             counts["failed"] += 1
-    stuck = await db[COLLECTION].find({"status": COMPLETING}, {"_id": 0, "id": 1}).to_list(200)
-    for case_id in dict.fromkeys(case_ids + [row["id"] for row in stuck]):
+            logger.exception("Adulthood transition: profile %s failed", profile.get("id"))
+    # Cases due or stuck whatever their profile now says (an edited birthdate or
+    # a status set by hand must not leave a scheduled case holding its links).
+    due = await db[COLLECTION].find(
+        {"$or": [{"status": COMPLETING}, {"status": SCHEDULED, "adult_on": {"$lte": today.isoformat()}}]},
+        {"_id": 0, "id": 1}).to_list(500)
+    for case_id in dict.fromkeys(case_ids + [row["id"] for row in due]):
         try:
             if await complete(db, case_id, today=today) is not None:
                 counts["completed"] += 1
         except Exception:
             counts["failed"] += 1
+            logger.exception("Adulthood transition: case %s failed to complete", case_id)
     return counts
