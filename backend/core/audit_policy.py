@@ -207,6 +207,14 @@ OUTSIDE_P01E_ROUTERS = frozenset({
     ("POST", "/api/admin/identity/duplicate-cases/{case_id}/decision"),
     ("POST", "/api/admin/identity/duplicate-cases/{case_id}/challenge"),
     ("POST", "/api/admin/identity/duplicate-cases/{case_id}/withdraw"),
+    # routes/break_glass.py (FF-42-R006), behind IDENTITY_FEATURES=break_glass. Super_admin
+    # only; opening a grant steps up in its handler and writes a required audit row
+    # (audit.record_required) before it returns. The D-02 class and a D-03 inventory
+    # entry await a Founder classification, as for the duplicate-review routes.
+    ("GET", "/api/admin/break-glass/grants"),
+    ("POST", "/api/admin/break-glass/grants"),
+    ("POST", "/api/admin/break-glass/grants/{grant_id}/close"),
+    ("POST", "/api/admin/break-glass/grants/{grant_id}/review"),
     # routes/provider_directory.py (FF-27-R003/R005/R011), behind PROVIDER_FEATURES=directory
     # (reviews also need directory_reviews); off through the pilot. The queue names
     # providers; held-review reads show review text and author ids; the decision,
