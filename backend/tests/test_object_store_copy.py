@@ -151,9 +151,76 @@ def test_many_young_copies_replaced_at_once_also_trip_the_guard():
     clock.advance(hours=1)                                  # every copy still locked
     for i in range(12):
         main.put(f"live-{i}", b"ransom")
-    with pytest.raises(SystemExit, match="12 of 30"):
-        _sync(main, copy, clock)
+    assert _sync(main, copy, clock)["changes_refused"] == 12
     assert not [k for k in copy.objects if k.startswith(osc.NEWER)]
+    # Accepted once, the parked changes never block a later run.
+    assert _sync(main, copy, clock, allow_changes=12)["newer_kept"] == 12
+    clock.advance(minutes=15)
+    later = _sync(main, copy, clock)
+    assert later["changes_refused"] == 0 and later["deferred_by_lock"] == 0 and later["failed"] == 0
+
+
+def test_a_newer_copy_of_a_deleted_file_lasts_the_full_window_after_the_deletion():
+    clock, main, copy = _pair(3)
+    _sync(main, copy, clock)
+    clock.advance(hours=1)
+    main.put("live-1", b"v2")
+    _sync(main, copy, clock)                                # v2 parked under newer/, copy still v1
+    clock.advance(days=6, hours=21)
+    del main.objects["live-1"]                              # deleted just before the copy unlocks
+    for _ in range(8):
+        clock.advance(days=1)
+        assert _reconcile(main, copy, clock)["failed"] == 0
+        newer = [k for k in copy.objects if k.startswith(osc.NEWER)]
+        assert len(newer) == 1 and copy.objects[newer[0]][0] == b"v2"
+    clock.advance(days=1)
+    _reconcile(main, copy, clock)
+    assert "live-1" not in copy.objects and not [k for k in copy.objects if k.startswith(osc.NEWER)]
+
+
+def test_a_failing_replacement_keeps_the_old_version_only_once():
+    clock, main, copy = _pair(3)
+    _sync(main, copy, clock)
+    clock.advance(days=8)
+    main.put("live-0", b"v2")
+    real_get = main.get_object
+
+    def broken_get(Bucket, Key):
+        if Key == "live-0":
+            raise OSError("read failed")
+        return real_get(Bucket=Bucket, Key=Key)
+
+    main.get_object = broken_get
+    first = _sync(main, copy, clock)
+    clock.advance(minutes=15)
+    second = _sync(main, copy, clock)
+    assert first["superseded_kept"] == 1 and second["superseded_kept"] == 0
+    assert first["failed"] == second["failed"] == 1
+    assert len([k for k in copy.objects if k.startswith(osc.SUPERSEDED)]) == 1
+    main.get_object = real_get
+    clock.advance(minutes=15)
+    assert _sync(main, copy, clock)["copied"] == 1 and copy.objects["live-0"][0] == b"v2"
+
+
+def test_a_file_back_and_gone_again_between_runs_gets_a_fresh_window():
+    clock, main, copy = _pair()
+    _sync(main, copy, clock)
+    clock.advance(days=30)
+    del main.objects["live-5"]
+    _reconcile(main, copy, clock)                           # day 30: missing
+    clock.advance(days=2)
+    main.put("live-5", b"v2")
+    _sync(main, copy, clock)                                # day 32: back, copy rewritten
+    clock.advance(hours=12)
+    del main.objects["live-5"]                              # gone again before the next reconcile
+    clock.advance(hours=12)
+    _reconcile(main, copy, clock)                           # day 33
+    for _ in range(7):
+        clock.advance(days=1)
+        result = _reconcile(main, copy, clock)
+        assert result["failed"] == 0 and "live-5" in copy.objects
+    clock.advance(hours=1)
+    assert _reconcile(main, copy, clock)["failed"] == 0 and "live-5" not in copy.objects
 
 
 def test_a_multipart_upload_is_not_recopied_forever():
@@ -173,9 +240,11 @@ def test_many_files_replaced_at_once_refuses_unless_expected():
     clock.advance(days=8)
     for i in range(12):
         main.put(f"live-{i}", b"ransom")
-    with pytest.raises(SystemExit, match="refusing"):
-        _sync(main, copy, clock)
-    assert copy.objects["live-0"][0] == b"x"
+    main.put("brand-new")
+    held = _sync(main, copy, clock)
+    # The changes are held back; the new file is still copied (B28's 15 minutes).
+    assert held["changes_refused"] == 12 and held["copied"] == 1 and "brand-new" in copy.objects
+    assert copy.objects["live-0"][0] == b"x" and not [k for k in copy.objects if k.startswith(osc.SUPERSEDED)]
     assert _sync(main, copy, clock, allow_changes=12)["copied"] == 12
 
 
@@ -297,12 +366,17 @@ def test_a_future_or_malformed_manifest_key_is_ignored():
     assert _reconcile(main, copy, clock)["deleted"] >= 1 and "live-3" not in copy.objects
 
 
-def test_a_corrupt_manifest_refuses_to_delete():
+def test_a_corrupt_latest_manifest_falls_back_to_the_one_before_and_is_reported():
     clock, main, copy = _pair()
     _sync(main, copy, clock)
-    copy.put(f"{osc.MANIFESTS}20261027T120000Z.json", b'["not", "a", "map"]')
-    with pytest.raises(ValueError):
-        _reconcile(main, copy, clock)
+    clock.advance(days=30)
+    del main.objects["live-3"]
+    _reconcile(main, copy, clock)                           # a good manifest records live-3
+    clock.advance(hours=1)
+    copy.put(f"{osc.MANIFESTS}{osc._stamp(clock())}.json", b'{"live-3": "not a time"}')
+    clock.advance(days=7)
+    result = _reconcile(main, copy, clock)
+    assert result["bad_manifests_skipped"] == 1 and "live-3" not in copy.objects
 
 
 def test_a_listing_without_a_continuation_token_stops():

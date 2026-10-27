@@ -16,18 +16,20 @@ deletes and overwrites for 7 days after each object is written):
     reconcile  daily. Records when each copy's key first went missing from
                the main bucket and deletes the copy once it has been missing
                for more than RECOVERY_DAYS. A key that comes back is
-               forgotten. Superseded copies and old manifests are removed
-               after the same window.
+               forgotten. Superseded copies, newer copies and old manifests
+               are removed after the same window; a newer copy whose file has
+               gone from main stays until that file's own window ends.
 
 The lock counts from when each object was written, not from a deletion, so
 reconcile keeps its own "missing since" record. Each run writes a new
 manifest object (never overwriting one the lock still protects), and writes
 it before deleting anything.
 
-Both jobs refuse implausibly large changes (most of the copy missing from
-main, or many files replaced at once), so a wrong setting or a mass overwrite
-cannot empty or replace the copy. `--allow-missing N` / `--allow-changes N`
-accept a known large change. Both default to a dry run that only counts;
+Both jobs refuse implausibly large changes, so a wrong setting or a mass
+overwrite cannot empty or replace the copy: reconcile refuses many files
+newly missing (or a main bucket that shares no file with the copy); sync
+holds back many replaced files but still copies new ones, and exits 1.
+`--allow-missing N` / `--allow-changes N` accept a known large change. Both default to a dry run that only counts;
 `--apply` acts. Output is counts only: no object key, content or credential.
 Nothing schedules this script; scheduling it is part of applying P3.
 
@@ -116,8 +118,12 @@ def sync(main, main_bucket: str, copy, copy_bucket: str, *, apply: bool,
     now = now or datetime.now(timezone.utc)
     copies = {o["Key"]: o for o in list_objects(copy, copy_bucket) if not o["Key"].startswith(RESERVED)}
     newer_kept = {o["Key"] for o in list_objects(copy, copy_bucket, NEWER)}
-    stats = {"main_objects": 0, "already_copied": 0, "new": 0, "changed": 0,
-             "deferred_by_lock": 0, "copied": 0, "superseded_kept": 0, "newer_kept": 0, "failed": 0}
+    # (key, ETag) of every previous version already kept, so a replacement
+    # that keeps failing never keeps the same old version twice.
+    superseded_have = {(o["Key"][len(SUPERSEDED):].partition("/")[2], o["ETag"])
+                       for o in list_objects(copy, copy_bucket, SUPERSEDED)}
+    stats = {"main_objects": 0, "already_copied": 0, "new": 0, "changed": 0, "deferred_by_lock": 0,
+             "changes_refused": 0, "copied": 0, "superseded_kept": 0, "newer_kept": 0, "failed": 0}
     new: List[Dict] = []
     changed: List[Dict] = []
     deferred: List[Dict] = []
@@ -133,19 +139,21 @@ def sync(main, main_bucket: str, copy, copy_bucket: str, *, apply: bool,
         elif current["LastModified"] and now - current["LastModified"] < timedelta(days=LOCK_DAYS):
             # The lock still protects this copy. Keep the new version now
             # under newer/; it replaces the copy once the lock allows.
-            deferred.append(obj)
+            if f"{NEWER}{obj['Key']}/{_etag_name(obj)}" not in newer_kept:
+                deferred.append(obj)
         else:
             changed.append(obj)
     stats["new"], stats["changed"], stats["deferred_by_lock"] = len(new), len(changed), len(deferred)
+    # The guard judges only changes not already kept, so a change accepted
+    # once never blocks later runs. A refusal holds back the changes, never
+    # the new files: those are still copied every run.
     if _too_many(len(changed) + len(deferred), len(copies), allow_changes):
-        raise SystemExit(f"refusing: {len(changed) + len(deferred)} of {len(copies)} copied files changed "
-                         "in the main bucket. If that is expected, pass --allow-changes with the count.")
+        stats["changes_refused"] = len(changed) + len(deferred)
+        changed, deferred = [], []
     if not apply:
         return stats
     for obj in deferred:
         key = f"{NEWER}{obj['Key']}/{_etag_name(obj)}"
-        if key in newer_kept:
-            continue
         try:
             got = main.get_object(Bucket=main_bucket, Key=obj["Key"])
             extra = {"ContentType": got["ContentType"]} if got.get("ContentType") else {}
@@ -154,6 +162,9 @@ def sync(main, main_bucket: str, copy, copy_bucket: str, *, apply: bool,
         except Exception:
             stats["failed"] += 1
     for obj in changed:
+        if (obj["Key"], copies[obj["Key"]]["ETag"]) in superseded_have:
+            new.append(obj)               # kept by an earlier run whose replacement failed
+            continue
         try:
             old = copy.get_object(Bucket=copy_bucket, Key=obj["Key"])
             extra = {"ContentType": old["ContentType"]} if old.get("ContentType") else {}
@@ -188,19 +199,24 @@ def _stamp_of(key: str, prefix: str, suffix: str = "") -> Optional[datetime]:
         return None
 
 
-def _latest_manifest(copy, copy_bucket: str, now: datetime) -> Tuple[Dict[str, str], List[str]]:
+def _latest_manifest(copy, copy_bucket: str, now: datetime) -> Tuple[Dict[str, str], List[str], int]:
     # Only well-formed stamps, never one from the future (clock skew), so a
     # stray or skewed key can never pin an old manifest as the latest.
     stamped = sorted((t, o["Key"]) for o in list_objects(copy, copy_bucket, MANIFESTS)
                      for t in [_stamp_of(o["Key"], MANIFESTS, ".json")] if t and t <= now + timedelta(minutes=5))
     keys = [k for _, k in stamped]
-    if not keys:
-        return {}, []
-    raw = copy.get_object(Bucket=copy_bucket, Key=keys[-1])["Body"].read()
-    data = json.loads(raw or b"{}")
-    if not isinstance(data, dict) or not all(isinstance(v, str) for v in data.values()):
-        raise ValueError("The latest missing-since manifest is not a key-to-time map; refusing to delete anything.")
-    return data, keys
+    for key in reversed(keys):
+        # A manifest that cannot be read is skipped for the one before it,
+        # and reported, so one bad object (locked for 7 days) never wedges
+        # every run. Each skip is counted in the run's output.
+        try:
+            data = json.loads(copy.get_object(Bucket=copy_bucket, Key=key)["Body"].read() or b"{}")
+            if isinstance(data, dict) and all(isinstance(v, str) and datetime.fromisoformat(v).tzinfo
+                                              for v in data.values()):
+                return data, keys, keys.index(key) - len(keys) + 1
+        except Exception:
+            pass
+    return {}, keys, -len(keys)
 
 
 def reconcile(main, main_bucket: str, copy, copy_bucket: str, *, apply: bool,
@@ -209,9 +225,15 @@ def reconcile(main, main_bucket: str, copy, copy_bucket: str, *, apply: bool,
     now = now or datetime.now(timezone.utc)
     window = timedelta(days=days)
     in_main = {o["Key"] for o in list_objects(main, main_bucket) if not o["Key"].startswith(RESERVED)}
-    in_copy = {o["Key"] for o in list_objects(copy, copy_bucket) if not o["Key"].startswith(RESERVED)}
+    copied = {o["Key"]: o for o in list_objects(copy, copy_bucket) if not o["Key"].startswith(RESERVED)}
+    in_copy = set(copied)
     gone = in_copy - in_main
-    missing_since, manifest_keys = _latest_manifest(copy, copy_bucket, now)
+    missing_since, manifest_keys, skipped = _latest_manifest(copy, copy_bucket, now)
+    # A copy rewritten after its recorded time came back and went again
+    # between runs: its window starts over.
+    missing_since = {k: v for k, v in missing_since.items()
+                     if not (k in copied and copied[k]["LastModified"]
+                             and copied[k]["LastModified"] > datetime.fromisoformat(v))}
     # Judge only files newly missing since the last run, so files already
     # waiting out their window never block later runs. A main bucket that
     # shares nothing with the copy is the wrong bucket, at any size.
@@ -222,7 +244,8 @@ def reconcile(main, main_bucket: str, copy, copy_bucket: str, *, apply: bool,
                          "Check the main bucket settings, or pass --allow-missing with the expected count.")
     stats = {"copy_objects": len(in_copy), "missing_from_main": len(gone), "newly_missing": 0,
              "returned": len([k for k in missing_since if k in in_main]), "due_for_deletion": 0,
-             "superseded_due": 0, "newer_due": 0, "old_manifests_due": 0, "deleted": 0, "failed": 0}
+             "superseded_due": 0, "newer_due": 0, "old_manifests_due": 0, "bad_manifests_skipped": -skipped,
+             "deleted": 0, "failed": 0}
     manifest: Dict[str, str] = {}
     due: List[str] = []
     for key in sorted(gone):
@@ -235,12 +258,20 @@ def reconcile(main, main_bucket: str, copy, copy_bucket: str, *, apply: bool,
             if now - datetime.fromisoformat(since) > window:
                 due.append(key)
     stats["due_for_deletion"] = len(due)
+    # Aged by when each object was written, which is what the lock counts.
     superseded_due = [o["Key"] for o in list_objects(copy, copy_bucket, SUPERSEDED)
-                      for t in [_stamp_of(o["Key"], SUPERSEDED)] if t and now - t > window]
-    # A newer version kept while its copy was locked ages out like a
-    # superseded copy: the bucket lock holds it for the same 7 days anyway.
-    newer_due = [o["Key"] for o in list_objects(copy, copy_bucket, NEWER)
-                 if o["LastModified"] and now - o["LastModified"] > window]
+                      if o["LastModified"] and now - o["LastModified"] > window]
+    # A newer version kept while its copy was locked ages out the same way,
+    # unless its file has since gone from main: it may then hold the only
+    # copy of the latest content, so it stays until that file's window ends.
+    due_set = set(due)
+    newer_due = []
+    for o in list_objects(copy, copy_bucket, NEWER):
+        base = o["Key"][len(NEWER):].rpartition("/")[0]
+        if base in gone and base not in due_set:
+            continue
+        if o["LastModified"] and now - o["LastModified"] > window:
+            newer_due.append(o["Key"])
     manifests_due = [k for k in manifest_keys[:-1]
                      if now - _stamp_of(k, MANIFESTS, ".json") > window + timedelta(days=1)]
     stats["superseded_due"], stats["old_manifests_due"] = len(superseded_due), len(manifests_due)
@@ -303,7 +334,10 @@ def main(argv=None, env: Optional[Mapping[str, str]] = None,
     else:
         stats = reconcile(*clients, apply=args.apply, allow_missing=args.allow_missing)
     print(json.dumps({"action": args.action, "store": args.store, "applied": args.apply, **stats}, sort_keys=True))
-    return 1 if stats.get("failed") else 0
+    if stats.get("changes_refused"):
+        print(f"refusing: {stats['changes_refused']} copied files changed in the main bucket; new files were "
+              "still copied. If the changes are expected, pass --allow-changes with the count.", file=sys.stderr)
+    return 1 if stats.get("failed") or stats.get("changes_refused") or stats.get("bad_manifests_skipped") else 0
 
 
 if __name__ == "__main__":
