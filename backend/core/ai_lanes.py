@@ -35,8 +35,9 @@ def _admitted() -> List[Dict[str, Any]]:
     from services.ai_draft_extractor import AI_SOURCE_TYPES
     from core import billing_responsibility as br
     from core.recovery_care_editors import MANAGERS
+    from core.permissions import CAPABILITIES
 
-    draft_types = sorted(AI_SOURCE_TYPES - {"billing_context", "care_checklist"})
+    draft_types = sorted(AI_SOURCE_TYPES - {"billing_context", "care_checklist", "shift_briefing"})
     return [
         {"id": "draft_extraction", "label": "Draft extraction",
          "task": "Read one pasted text or uploaded source and propose draft fields with review questions.",
@@ -70,6 +71,12 @@ def _admitted() -> List[Dict[str, Any]]:
          "reviewer": "a care editor for that horse", "roles": sorted(MANAGERS & policy.AI_DRAFT_ALLOWED_ROLES),
          "effect": "private_review_only", "release_stage": "pilot", "activation": "provider",
          "manual_path": "/horses", "entry": "horse Care tab"},
+        {"id": "shift_briefing", "label": "Shift briefing draft",
+         "task": "Summarize selected recorded shift handoffs and their open tasks into short points, each citing its sources.",
+         "source_types": ["shift_briefing"], "tools": [], "output_schema": "shift briefing points with source IDs",
+         "reviewer": "the manager who asked, privately", "roles": sorted(CAPABILITIES["staff:read"] & policy.AI_DRAFT_ALLOWED_ROLES),
+         "effect": "private_review_only", "release_stage": "staging", "activation": "FACILITY_FEATURES=shift_briefing",
+         "manual_path": "/handoff-reports", "entry": "/handoff-reports"},
     ]
 
 
@@ -109,8 +116,9 @@ NOT_ADMITTED = (
 )
 
 # FF-38-R010: role labels route only to admitted lanes (role_experiences()).
-# Named actions that are not built (briefing, equipment comparison, agreement
-# explanation, lesson prep, schedule proposals) are absent, not shown.
+# Named actions that are not built (equipment comparison, agreement
+# explanation, lesson prep, schedule proposals) are absent, not shown. The
+# shift briefing (FF-22-R006) is admitted above, behind its own switch.
 
 
 def _device(id_, requirement, missing, *, state="not_built"):
@@ -214,6 +222,10 @@ async def availability(db, user, *, provider_configured: bool, model: str | None
                 continue  # Same answer as the lane's own capabilities read.
             if not ai_invoice_drafts.enabled():
                 state, reason = "not_activated", "This optional lane is off here. Manual Billing remains available."
+        if lane["id"] == "shift_briefing":
+            from core import ai_shift_briefings
+            if not ai_shift_briefings.enabled():
+                state, reason = "not_activated", "This optional lane is off here. The handoff reports remain available."
         # Saving an existing reviewed draft calls no provider and uses no budget.
         generates = lane["activation"] != "review_only"
         if generates and state == "available" and not provider_configured:

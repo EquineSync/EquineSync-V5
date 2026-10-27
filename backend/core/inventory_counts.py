@@ -34,7 +34,11 @@ UNAVAILABLE = {
 
 
 def capabilities(counts_enabled: bool) -> Dict[str, Any]:
-    return {"counts": counts_enabled, "unavailable": dict(UNAVAILABLE)}
+    from core import restock_requests
+    unavailable = dict(UNAVAILABLE)
+    if restock_requests.enabled():
+        unavailable.pop("restock_requests", None)  # FF-24-R008 is on: requests live beside the inventory list
+    return {"counts": counts_enabled, "restock_requests": restock_requests.enabled(), "unavailable": unavailable}
 
 
 def _now() -> str:

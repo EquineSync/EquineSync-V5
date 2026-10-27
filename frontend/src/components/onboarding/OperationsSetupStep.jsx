@@ -112,7 +112,14 @@ function QuickModuleEditor({ mod, onAnyChange }) {
     const config = row.record_version
       ? { ...requestConfig, headers: { ...(requestConfig?.headers || {}), "If-Match": row.record_version } }
       : requestConfig;
-    try { await api.delete(`${mod.endpoint}/records/${row.id}`, config); if (current()) await load(); }
+    // FF-18-R006: with versioned stall rows (locations on), an assignment ends with a reason.
+    let query = "";
+    if (mod.key === "stall-map" && row.record_version) {
+      const reason = (window.prompt("Why is this assignment ending?") || "").trim();
+      if (!reason) { deleteGate.current = false; return; }
+      query = `?reason=${encodeURIComponent(reason)}`;
+    }
+    try { await api.delete(`${mod.endpoint}/records/${row.id}${query}`, config); if (current()) await load(); }
     catch { if (current()) editor.setError("Deletion could not be confirmed. Refresh the list before trying again."); }
     finally { if (current()) deleteGate.current = false; }
   };

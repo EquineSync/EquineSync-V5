@@ -6,6 +6,7 @@ import { normalizeStaffDirectory, staffNameById, staffOptions } from "../lib/sta
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import OperationalProofPanel from "../components/OperationalProofPanel";
 import QuickAddSheet from "../components/QuickAddSheet";
+import ShiftBriefingCard from "../components/ShiftBriefingCard";
 import { useAuth } from "../context/AuthContext";
 
 const STATUSES = ["draft", "submitted", "reviewed"];
@@ -127,6 +128,8 @@ export default function HandoffReports() {
         title="Handoff Proof Snapshot"
         testid="handoff-proof-snapshot"
       />
+
+      <ShiftBriefingCard />
 
       <div className="grid grid-cols-3 gap-4 mb-6">
         {STATUSES.map((status) => (

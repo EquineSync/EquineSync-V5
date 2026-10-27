@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CalendarDays, CheckCircle2, Copy, Plus, RefreshCw, Share2 } from "lucide-react";
 import { toast } from "sonner";
+import { Link } from "react-router-dom";
 import useOperationalRecovery from "../hooks/useOperationalRecovery";
 import OperationalRecoveryStatus from "../components/onboarding/OperationalRecoveryStatus";
 import useWorkspaceEditor from "../hooks/useWorkspaceEditor";
@@ -51,6 +52,9 @@ const FOLD_FIELDS = [
   { key: "start_fold", label: "Start, if the hour repeats", kind: "select", opts: FOLD_OPTS },
   { key: "end_fold", label: "End, if the hour repeats", kind: "select", opts: FOLD_OPTS },
 ];
+
+// Roles that can open the Lessons page (App.js trainingWorkflow).
+const LESSON_ROLES = ["admin", "barn_owner", "barn_manager", "trainer"];
 
 const labelFor = (value) => String(value || "").replace(/_/g, " ");
 const timeKey = (row) => `${row.date || "9999"} ${row.start_time || "99:99"} ${row.arena_name || ""}`;
@@ -280,6 +284,9 @@ export default function ArenaSchedule() {
                             {row.arena_name || "Arena"} · {DURATION_LABEL[row.rental_duration || ""] || labelFor(row.rental_duration)}
                             {row.owner_name ? ` · ${row.owner_name}` : ""}
                             {row.horse_name ? ` · ${row.horse_name}` : ""}
+                            {/* FF-19-R005 (arena_requests): the lesson this booking is for. */}
+                            {board?.lesson_links && row.lesson_id && LESSON_ROLES.includes(user?.role)
+                              ? <> · <Link to="/lessons" className="text-equine-lilac" data-testid={`arena-row-lesson-${row.id}`}>Lesson</Link></> : null}
                           </div>
                           {row.notes && <div className="text-[13px] text-equine-ink mt-1">{row.notes}</div>}
                         </div>

@@ -134,13 +134,19 @@ from routes.training_events import build_router as build_training_events_router
 from routes.training_event_logistics import build_router as build_training_event_logistics_router
 from routes.training_event_duties import build_router as build_training_event_duties_router
 from routes.facility_maintenance import build_router as build_facility_maintenance_router
+from routes.turnout_plans import build_router as build_turnout_plans_router
+from routes.tack_setups import build_router as build_tack_setups_router
+from routes.restock_requests import build_router as build_restock_requests_router
 from routes.arena_resources import build_router as build_arena_resources_router
+from routes.facility_locations import build_router as build_facility_locations_router
 from routes.safeguarding import build_router as build_safeguarding_router
 from routes.service_provider_payments import build_router as build_service_provider_payments_router
 from routes.provider_practices import build_router as build_provider_practices_router
+from routes.provider_visit_prep import build_router as build_provider_visit_prep_router
 from routes.temporary_requests import build_router as build_temporary_requests_router
 from routes.provider_credentials import build_router as build_provider_credentials_router
 from routes.identity_duplicates import build_router as build_identity_duplicates_router
+from routes.provider_visits import build_router as build_provider_visits_router
 from routes.trainer_billing_packages import build_router as build_trainer_billing_packages_router
 from routes.barn_invoice_payments import build_router as build_barn_invoice_payments_router
 from routes.manager_intake import build_router as build_manager_intake_router
@@ -322,12 +328,27 @@ api_router.include_router(build_training_event_results_router(
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# Trainer-chosen visibility of training plan notes to horse owners (founder, 26 Oct 2026).
+from routes.training_plan_notes import build_router as build_training_plan_notes_router  # noqa: E402
+api_router.include_router(build_training_plan_notes_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
 # FF-17-R007: group and personal event itineraries, behind TRAINING_FEATURES=events.
 from routes.training_event_itinerary import build_router as build_training_event_itinerary_router  # noqa: E402
 api_router.include_router(build_training_event_itinerary_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-48-R005: rider health consent ledger and observations, behind
+# AI_FEATURES=rider_health. Personal data: no facility dependency, no staff read.
+from routes.rider_health import build_router as build_rider_health_router  # noqa: E402
+api_router.include_router(build_rider_health_router(
+    db=db,
+    get_current_user=get_current_user,
+))
 
 # Siri voice actions: read-back helpers (core/voice_features.py).
 from routes.voice import build_router as build_voice_router  # noqa: E402
@@ -366,8 +387,28 @@ api_router.include_router(build_facility_maintenance_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
+# FF-18-R004: turnout plan designees, behind FACILITY_FEATURES=turnout_plans.
+api_router.include_router(build_turnout_plans_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# FF-25-R001/R003: horse tack setups and sharing with riders, behind FACILITY_FEATURES=tack_setups.
+api_router.include_router(build_tack_setups_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# FF-24-R008: restock requests and purchasing progress, behind FACILITY_FEATURES=restock_requests.
+api_router.include_router(build_restock_requests_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
 # FF-19: arena resources, facility time and recurrence previews, behind FACILITY_FEATURES=arena_resources.
 api_router.include_router(build_arena_resources_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# FF-18: facility locations, lifecycle and stall assignment checks, behind FACILITY_FEATURES=locations.
+api_router.include_router(build_facility_locations_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
@@ -760,6 +801,14 @@ api_router.include_router(build_provider_practices_router(
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-26-R004 — "Visit prep", what happens before a provider's visit
+# (core/provider_visit_prep.py), behind PROVIDER_FEATURES=visit_prep. Kept
+# apart from Care's preparation records and care tasks by design.
+api_router.include_router(build_provider_visit_prep_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
 # FF-27-R002 — professional credential claims and their manual verification
 # (core/provider_credentials.py, FD-2026-09-20-01 D-V3/D-V10), behind
 # PROVIDER_FEATURES=credentials (every route is 404 while it is off).
@@ -776,6 +825,14 @@ api_router.include_router(build_identity_duplicates_router(
     db=db,
     get_current_user=get_current_user,
 ))
+
+# FF-26-R002 / FF-26-R005 — planned provider visits with flexible timing and
+# per-horse results (core/provider_visits.py), behind
+# PROVIDER_FEATURES=provider_visits (every route is 404 while it is off).
+api_router.include_router(build_provider_visits_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
 
 # FF-46-R005 — guided temporary requests (core/temporary_requests.py, founder
 # decision QR-077), behind PROVIDER_FEATURES=temporary_requests (every route is
