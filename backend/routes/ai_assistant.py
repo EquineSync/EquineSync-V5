@@ -1299,16 +1299,16 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         user=Depends(get_current_user),
     ):
         _require_ai_draft_role(user)
-        query = {"barn_id": resolve_barn_id(user), "user_id": user.get("id"), "workflow_id": {"$exists": False},
-                 # Lane-private jobs never take a slot in the generic list's limit.
-                 "source_type": {"$nin": ["billing_context", "care_checklist", "shift_briefing"]}}
+        query = {"barn_id": resolve_barn_id(user), "user_id": user.get("id"), "workflow_id": {"$exists": False}}
         if status:
             query["status"] = status.strip()
         if review_status:
             query["review_status"] = review_status.strip()
-        cursor = db[AI_JOB_COLLECTION].find(query, {"_id": 0, "prompt": 0}).sort("created_at", -1).limit(limit)
-        jobs = await cursor.to_list(length=limit)
-        return {"jobs": [await _with_source(job) for job in jobs if job.get("source_type") not in {"billing_context", "care_checklist", "shift_briefing"}]}
+        # Lane-private jobs are read past and dropped, so they do not use up the list's slots.
+        cursor = db[AI_JOB_COLLECTION].find(query, {"_id": 0, "prompt": 0}).sort("created_at", -1).limit(limit * 4)
+        jobs = [job for job in await cursor.to_list(length=limit * 4)
+                if job.get("source_type") not in {"billing_context", "care_checklist", "shift_briefing"}][:limit]
+        return {"jobs": [await _with_source(job) for job in jobs]}
 
     async def _with_source(job: Dict[str, Any]) -> Dict[str, Any]:
         """G1 A15 (V5F-137): the job carries its source's provenance (type,
