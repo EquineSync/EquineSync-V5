@@ -39,27 +39,49 @@ def rider_is_adult(rider: Dict[str, Any]) -> bool:
         return False
 
 
+_ENDED_PROFILE = frozenset({"deleted", "archived", "inactive"})
+
+
 async def adult_on_every_record(db, rider: Dict[str, Any]) -> bool:
     """Whether a rider may be reached through a paying account link.
 
-    Adult only when every record agrees: the rider row (``rider_is_adult``),
-    the rider's own date of birth if it has one, and the linked student
-    profile if there is one. A profile that is missing, unknown or minor fails
-    closed: a minor is reached only through a verified guardian link, never an
-    account link, even when the rider row wrongly says adult (27 Oct 2026).
+    Adult only when every recorded fact agrees, and at least one says so:
+    the row's ``minor_status`` (if recorded) is adult, its ``age`` (if
+    recorded) is 18 or over, its date of birth (if recorded) gives adult, and
+    its linked student profile (if any) is a single, current, adult profile in
+    the rider's barn. Anything missing, contradictory, duplicated, ended or
+    unscoped fails closed: a minor is reached only through a verified guardian
+    link, never an account link (27 Oct 2026).
+
+    ``db`` may be the database or a transaction ``Store``.
     """
-    if not rider_is_adult(rider):
+    status = str(rider.get("minor_status") or "").strip().lower()
+    if status and status != MINOR_STATUS_ADULT:
         return False
+    age = rider.get("age")
+    if age is not None:
+        try:
+            if int(age) < 18:
+                return False
+        except (TypeError, ValueError):
+            return False
     if rider.get("birthdate") and minor_status_from_birthdate(rider["birthdate"]) != MINOR_STATUS_ADULT:
+        return False
+    if not (status == MINOR_STATUS_ADULT or age is not None or rider.get("birthdate")):
         return False
     profile_id = rider.get("student_profile_id")
     if not profile_id:
         return True
-    query = {"id": profile_id}
-    if rider.get("barn_id"):
-        query["barn_id"] = rider["barn_id"]
-    profile = await db.student_profiles.find_one(query, {"_id": 0})
-    return bool(profile) and minor_status_for_student(profile) == MINOR_STATUS_ADULT
+    if not rider.get("barn_id"):
+        return False
+    profiles = await db["student_profiles"].find(
+        {"id": profile_id, "barn_id": rider["barn_id"]}, {"_id": 0}).to_list(2)
+    if len(profiles) != 1:
+        return False
+    profile = profiles[0]
+    if profile.get("deleted_at") or str(profile.get("status") or "").lower() in _ENDED_PROFILE:
+        return False
+    return minor_status_for_student(profile) == MINOR_STATUS_ADULT
 
 
 async def riders_visible_to(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:

@@ -40,6 +40,42 @@ async def _seed(db):
     ])
 
 
+@pytest.mark.parametrize("row, expected", [
+    ({"minor_status": "minor_13_to_17", "age": 30}, False),      # the row contradicts itself
+    ({"minor_status": "under_13", "age": 18}, False),
+    ({"minor_status": "adult", "age": 12}, False),
+    ({"minor_status": "adult", "age": "unknown"}, False),
+    ({"age": 30, "birthdate": "2012-05-01"}, False),
+    ({}, False),                                                 # nothing recorded
+    ({"minor_status": "adult"}, True),
+    ({"age": 25}, True),
+    ({"birthdate": "1990-01-01"}, True),
+])
+def test_every_recorded_fact_on_the_row_must_agree(row, expected):
+    async def check(db):
+        assert await rider_access.adult_on_every_record(db, {"id": "r", "barn_id": "barn-m", **row}) is expected
+    run_db(check)
+
+
+def test_the_profile_must_be_one_current_profile_in_the_riders_barn():
+    async def check(db):
+        await db.student_profiles.insert_many([
+            {"id": "s-archived", "barn_id": "barn-m", "minor_status": "adult", "status": "archived"},
+            {"id": "s-deleted", "barn_id": "barn-m", "minor_status": "adult", "deleted_at": "2026-10-01"},
+            {"id": "s-dup", "barn_id": "barn-m", "minor_status": "adult"},
+            {"id": "s-dup", "barn_id": "barn-m", "minor_status": "adult"},
+            {"id": "s-other-barn", "barn_id": "barn-x", "minor_status": "adult"},
+            {"id": "s-ok", "barn_id": "barn-m", "minor_status": "adult"},
+        ])
+        base = {"id": "r", "barn_id": "barn-m", "minor_status": "adult"}
+        for pid in ("s-archived", "s-deleted", "s-dup", "s-other-barn"):
+            assert await rider_access.adult_on_every_record(db, {**base, "student_profile_id": pid}) is False, pid
+        assert await rider_access.adult_on_every_record(db, {**base, "student_profile_id": "s-ok"}) is True
+        no_barn = {"id": "r", "minor_status": "adult", "student_profile_id": "s-ok"}
+        assert await rider_access.adult_on_every_record(db, no_barn) is False, "unscoped profile read fails closed"
+    run_db(check)
+
+
 @pytest.mark.parametrize("rider_id, expected", [
     ("r-mismatch", False), ("r-old-age", False), ("r-missing-profile", False),
     ("r-adult", True), ("r-adult-no-profile", True),
@@ -69,6 +105,46 @@ def test_my_lessons_does_not_serve_a_minor_through_the_account_link(monkeypatch)
         monkeypatch.setattr(own_lessons.br, "member_in_context", member)
         seen = {r["id"] for r in await own_lessons.visible_riders(db, dict(PAYER))}
         assert seen == {"r-adult", "r-adult-no-profile"}
+    run_db(check)
+
+
+def test_my_lessons_does_not_fall_back_to_the_account_link_when_guardian_consent_is_missing(monkeypatch):
+    """The payer is the minor's guardian without consent: riders_visible_to lets
+    the rider through on the guardian link, own_lessons then drops it from the
+    consented students, and the account link must not serve it instead."""
+    async def check(db):
+        await _seed(db)
+        await db.guardian_links.insert_one({
+            "id": "link-pending", "barn_id": "barn-m", "guardian_user_id": "payer-1", "student_profile_id": "s-minor",
+            "status": "active", "consent_status": "pending", "authority_scopes": ["LESSON_PARTICIPATION"]})
+
+        async def member(db_, user, uid):
+            return dict(PAYER)
+        monkeypatch.setattr(own_lessons.br, "member_in_context", member)
+        candidates = {r["id"] for r in await rider_access.riders_visible_to(db, dict(PAYER))}
+        assert "r-mismatch" in candidates, "the guardian branch lets the rider through"
+        seen = {r["id"] for r in await own_lessons.visible_riders(db, dict(PAYER))}
+        assert "r-mismatch" not in seen
+    run_db(check)
+
+
+def test_a_rider_with_a_minor_birthdate_cannot_be_a_non_guardian_payers_beneficiary():
+    from fastapi import HTTPException
+    from core import trainer_billing_authority as tba
+
+    async def check(db):
+        await _seed(db)
+
+        async def adult(db_, user, uid):
+            return dict(PAYER)
+        tba.br.require_adult, real = adult, tba.br.require_adult
+        try:
+            with pytest.raises(HTTPException) as exc:
+                await tba.subject(db, dict(PAYER), "payer-1", "rider", "r-old-age")
+            assert exc.value.status_code == 409
+            assert (await tba.subject(db, dict(PAYER), "payer-1", "rider", "r-adult-no-profile"))["id"] == "r-adult-no-profile"
+        finally:
+            tba.br.require_adult = real
     run_db(check)
 
 
