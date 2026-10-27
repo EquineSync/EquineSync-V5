@@ -201,6 +201,61 @@ def test_switch_off_reads_and_writes_nothing_new(on_mongo, monkeypatch):
     on_mongo(scenario)
 
 
+def test_a_version_added_for_another_docusign_template_is_not_cited(on_mongo):
+    async def scenario(db, api, status):
+        await texts.add_version(db, template={**TEMPLATE, "provider_template_id": "ds-old"}, text=WAIVER,
+                                created_by="mgr-1", expected_latest_version=0)
+        envelope_ref = (await envelope(api)).json()[receipts.ENVELOPE_FIELD]
+        assert envelope_ref["state"] == "provider_template_mismatch" and "version_id" not in envelope_ref
+        assert envelope_ref["provider_template_id"] == "ds-tmpl-1"
+        await webhook(api, "completed")
+        signed = (await stored(db))[receipts.RECEIPTS_FIELD]["signed"]
+        assert signed["state"] == "provider_template_mismatch" and "version_id" not in signed
+    on_mongo(scenario)
+
+
+def test_a_row_from_another_barn_under_this_template_is_never_cited(on_mongo):
+    async def scenario(db, api, status):
+        await texts.add_version(db, template={**TEMPLATE, "barn_id": "other"}, text=WAIVER, created_by="x",
+                                expected_latest_version=0)
+        envelope_ref = (await envelope(api)).json()[receipts.ENVELOPE_FIELD]
+        assert envelope_ref["state"] == "integrity_failed" and "version_id" not in envelope_ref
+    on_mongo(scenario)
+
+
+def test_a_failed_receipt_write_never_breaks_the_envelope_or_its_audit(on_mongo, monkeypatch):
+    async def scenario(db, api, status):
+        await add_text(db, WAIVER, 0)
+        status["value"] = "sent"
+        audit_rows = []
+
+        async def fake_audit(**kwargs):
+            audit_rows.append(kwargs["action"])
+
+        async def broken(*args, **kwargs):
+            raise RuntimeError("database unavailable")
+        monkeypatch.setattr("routes.document_signatures.audit.record", fake_audit)
+        monkeypatch.setattr(receipts, "_record", broken)
+        created = await envelope(api)
+        assert created.status_code == 200 and (await stored(db))["provider_envelope_id"] == "env-r-1"
+        assert (await webhook(api, "completed")).status_code == 200
+        assert audit_rows == ["document_request.sandbox_envelope_created", "document_request.provider_status_updated"]
+        assert receipts.RECEIPTS_FIELD not in await stored(db)
+    on_mongo(scenario)
+
+
+def test_switch_off_never_reads_the_text_store(on_mongo, monkeypatch):
+    async def scenario(db, api, status):
+        monkeypatch.delenv("AI_FEATURES")
+
+        async def forbidden(*args, **kwargs):
+            raise AssertionError("the text store was read while the switch is off")
+        monkeypatch.setattr(texts, "latest", forbidden)
+        assert (await envelope(api)).status_code == 200
+        assert (await webhook(api, "completed")).status_code == 200
+    on_mongo(scenario)
+
+
 def test_other_statuses_record_no_receipt(on_mongo):
     async def scenario(db, api, status):
         await add_text(db, WAIVER, 0)
