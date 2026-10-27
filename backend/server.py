@@ -142,6 +142,7 @@ from routes.facility_locations import build_router as build_facility_locations_r
 from routes.safeguarding import build_router as build_safeguarding_router
 from routes.service_provider_payments import build_router as build_service_provider_payments_router
 from routes.provider_practices import build_router as build_provider_practices_router
+from routes.provider_directory import build_router as build_provider_directory_router
 from routes.provider_visit_prep import build_router as build_provider_visit_prep_router
 from routes.temporary_requests import build_router as build_temporary_requests_router
 from routes.provider_credentials import build_router as build_provider_credentials_router
@@ -357,6 +358,13 @@ api_router.include_router(build_voice_router(db=db, get_current_user=get_current
 
 # FF-12: arrival and departure checklists, behind HLC_FEATURES=arrivals.
 api_router.include_router(build_horse_stays_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-05-R009: optional Gmail inbox import, behind HLC_FEATURES=inbox_gmail.
+from routes.inbox_gmail import build_router as build_inbox_gmail_router  # noqa: E402
+api_router.include_router(build_inbox_gmail_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
@@ -813,6 +821,14 @@ api_router.include_router(build_provider_visit_prep_router(
 # (core/provider_credentials.py, FD-2026-09-20-01 D-V3/D-V10), behind
 # PROVIDER_FEATURES=credentials (every route is 404 while it is off).
 api_router.include_router(build_provider_credentials_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-27-R001/R003/R004/R005/R011 — the provider directory (core/provider_directory.py;
+# founder decision 27 Oct 2026, "Build dormant now"), behind
+# PROVIDER_FEATURES=directory, off through the pilot (every route is 404 while it is off).
+api_router.include_router(build_provider_directory_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
