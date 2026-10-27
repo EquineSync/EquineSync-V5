@@ -69,8 +69,14 @@ def record(client, uid, role, lid, key, value, horse="vp-h1"):
 def test_every_route_is_404_while_the_switch_is_off(client, isolated_app_database, monkeypatch):
     monkeypatch.delenv("PROVIDER_FEATURES", raising=False)
     seed(isolated_app_database)
-    assert client.post("/api/service-provider/visit-prep/templates", headers=VET_H(), json={"x": 1}).status_code == 404
-    assert client.get("/api/horses/vp-h1/visit-prep", headers=headers(OWNER, "horse_owner")).status_code == 404
+    for method, url, who in (("post", "/api/service-provider/visit-prep/templates", VET_H()),
+                             ("get", "/api/service-provider/visit-prep/templates", VET_H()),
+                             ("post", "/api/service-provider/visit-prep", VET_H()),
+                             ("get", "/api/service-provider/visit-prep", VET_H()),
+                             ("get", "/api/horses/vp-h1/visit-prep", headers(OWNER, "horse_owner")),
+                             ("post", "/api/horses/vp-h1/visit-prep/pvpl_x/items/i1", headers(OWNER, "horse_owner"))):
+        r = getattr(client, method)(url, headers=who, **({"json": {"x": 1}} if method == "post" else {}))
+        assert r.status_code == 404, url
 
 
 def test_visit_prep_keeps_the_professional_performer_and_readiness_apart(client, isolated_app_database, enabled):
@@ -141,7 +147,8 @@ def test_providers_need_premium_and_a_grant(client, isolated_app_database, enabl
     assert apply(client, tid).status_code == 404
 
 
-@pytest.mark.parametrize("items", [[], [{"label": "", "kind": "task"}], [{"label": "x", "kind": "dose"}]])
+@pytest.mark.parametrize("items", [[], [{"label": "", "kind": "task"}], [{"label": "x", "kind": "dose"}],
+                                   [{"label": {"x": 1}, "kind": "task"}], ["junk"]])
 def test_malformed_templates_are_refused(client, isolated_app_database, enabled, items):
     seed(isolated_app_database)
     r = client.post("/api/service-provider/visit-prep/templates", headers=VET_H(), json={"name": "x", "items": items})
@@ -167,7 +174,107 @@ def test_a_provider_sees_only_their_own_lists_and_templates(client, isolated_app
     db.provider_visit_prep_templates.insert_one({"id": "pvpt_other", "provider_user_id": "vp-other-vet",
                                                  "name": "Theirs", "items": [], "archived": False,
                                                  "created_at": "2030-01-01"})
+    db.provider_visit_prep_lists.insert_one({"id": "pvpl_theirs", "provider_user_id": "vp-other-vet",
+                                             "horse_id": "vp-h1", "barn_id": BARN, "day": "2030-05-01",
+                                             "created_at": "2030-01-01", "items": []})
     tpls = client.get("/api/service-provider/visit-prep/templates", headers=VET_H()).json()["items"]
     assert [t["name"] for t in tpls] == ["Dental visit"]
     assert apply(client, "pvpt_other").status_code == 404
-    assert len(client.get("/api/service-provider/visit-prep", headers=VET_H()).json()["items"]) == 1
+    mine = client.get("/api/service-provider/visit-prep", headers=VET_H()).json()["items"]
+    assert len(mine) == 1 and mine[0]["id"] != "pvpl_theirs"
+    owner = headers(OWNER, "horse_owner")
+    assert client.get("/api/service-provider/visit-prep", headers=owner).status_code == 403
+    assert client.get("/api/service-provider/visit-prep/templates", headers=owner).status_code == 403
+
+
+def test_when_the_grant_ends_the_provider_stops_seeing_it_and_nobody_records(
+        client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    lid = apply(client, template(client)).json()["id"]
+    db.horse_provider_assignments.update_one({"id": "vp-hpa-vp-h1"}, {"$set": {"status": "revoked"}})
+    assert client.get("/api/service-provider/visit-prep", headers=VET_H()).json()["items"] == []
+    assert record(client, OWNER, "horse_owner", lid, "i2", "yes").status_code == 409
+
+
+def test_re_recording_needs_what_you_saw_and_keeps_the_earlier_answer(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    lid = apply(client, template(client)).json()["id"]
+    first = record(client, OWNER, "horse_owner", lid, "i2", "yes").json()["readiness"][0]
+    assert record(client, MANAGER, "barn_manager", lid, "i2", "no").status_code == 409
+    r = client.post(f"/api/horses/vp-h1/visit-prep/{lid}/items/i2", headers=headers(MANAGER, "barn_manager"),
+                    json={"value": "no", "expected_recorded_at": first["recorded_at"]})
+    assert r.status_code == 200
+    item = r.json()["readiness"][0]
+    assert item["answer"] == "no" and item["recorded_by"] == MANAGER
+    assert item["history"] == [{"answer": "yes", "note": "synthetic", "recorded_by": OWNER,
+                                "recorded_at": first["recorded_at"]}]
+
+
+def test_a_co_owner_answers_readiness(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.horses.update_one({"id": "vp-h1"}, {"$set": {"secondary_owner_ids": [OUTSIDER]}})
+    lid = apply(client, template(client)).json()["id"]
+    assert record(client, OUTSIDER, "horse_owner", lid, "i2", "unknown").status_code == 200
+
+
+def test_a_trainer_from_another_barn_can_record_the_task_assigned_to_them(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.users.insert_one({"id": "vp-trainer", "barn_id": "vp-tb", "role": "trainer", "full_name": "T",
+                         "account_status": "active", "role_status": "active"})
+    db.horses.update_one({"id": "vp-h1"}, {"$set": {"trainer_id": "vp-trainer"}})
+    lid = apply(client, template(client), assignee="vp-trainer").json()["id"]
+    r = client.post(f"/api/horses/vp-h1/visit-prep/{lid}/items/i1",
+                    headers={"Authorization": "Bearer " + create_token("vp-trainer", "trainer", "vp-tb"),
+                             "X-Active-Barn": "vp-tb"}, json={"value": "done"})
+    assert r.status_code == 200, r.text
+
+
+def test_apply_refuses_inactive_and_provider_assignees_and_stray_keys(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    tid = template(client)
+    db.users.update_one({"id": MANAGER}, {"$set": {"account_status": "suspended"}})
+    assert apply(client, tid).status_code == 409
+    db.users.update_one({"id": MANAGER}, {"$set": {"account_status": "active"}})
+    db.users.update_one({"id": OWNER}, {"$set": {"role": "farrier"}})
+    assert apply(client, tid, assignee=OWNER).status_code == 422
+    r = client.post("/api/service-provider/visit-prep", headers=VET_H(),
+                    json={"template_id": tid, "horse_id": "vp-h1", "day": "2030-05-01",
+                          "assignments": {"i1": MANAGER, "i2": MANAGER}})
+    assert r.status_code == 422
+    r = client.post("/api/service-provider/visit-prep", headers=VET_H(),
+                    json={"template_id": tid, "horse_id": "vp-h1", "day": "not-a-day", "assignments": {"i1": MANAGER}})
+    assert r.status_code == 422
+    assert db.provider_visit_prep_lists.count_documents({}) == 0
+
+
+def test_an_assignee_who_becomes_a_minor_or_suspended_cannot_record(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    lid = apply(client, template(client)).json()["id"]
+    db.users.update_one({"id": MANAGER}, {"$set": {"minor_status": "minor_13_to_17"}})
+    assert record(client, MANAGER, "barn_manager", lid, "i1", "done").status_code == 403
+    db.users.update_one({"id": MANAGER}, {"$unset": {"minor_status": ""}, "$set": {"account_status": "suspended"}})
+    assert record(client, MANAGER, "barn_manager", lid, "i1", "done").status_code == 401   # refused at sign-in
+
+
+def test_recording_from_another_barn_is_404(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    lid = apply(client, template(client)).json()["id"]
+    db.users.insert_one({"id": "vp-far", "barn_id": "vp-far-barn", "role": "barn_manager",
+                         "account_status": "active", "role_status": "active"})
+    r = client.post(f"/api/horses/vp-h1/visit-prep/{lid}/items/i2",
+                    headers={"Authorization": "Bearer " + create_token("vp-far", "barn_manager", "vp-far-barn"),
+                             "X-Active-Barn": "vp-far-barn"}, json={"value": "yes"})
+    assert r.status_code == 404
+
+
+def test_badly_formed_stored_items_are_skipped_not_a_500(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.provider_visit_prep_templates.insert_one({"id": "pvpt_bad", "provider_user_id": VET, "name": "Bad",
+                                                 "archived": False, "created_at": "2030-01-01",
+                                                 "items": [{"key": "i1", "label": "no kind"}, "junk",
+                                                           {"key": "i2", "label": "ok", "kind": "reminder"}]})
+    r = client.post("/api/service-provider/visit-prep", headers=VET_H(),
+                    json={"template_id": "pvpt_bad", "horse_id": "vp-h1", "day": "2030-05-01", "assignments": {}})
+    assert r.status_code == 201, r.text
+    assert [i["key"] for i in r.json()["reminders"]] == ["i2"]
+    assert record(client, OWNER, "horse_owner", r.json()["id"], "i1", "yes").status_code == 404

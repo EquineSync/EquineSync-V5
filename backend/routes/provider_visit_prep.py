@@ -9,7 +9,7 @@ Provider side (provider roles, Premium ``client_notes``):
   POST /service-provider/visit-prep                  apply a template to a granted horse and a day
   GET  /service-provider/visit-prep                  own visit-prep lists
 
-Horse side (the owner, or the barn's staff with health:read):
+Horse side (the owner; the barn's staff with health:read; the horse's trainer):
   GET  /horses/{horse_id}/visit-prep
   POST /horses/{horse_id}/visit-prep/{list_id}/items/{key}   the assignee's outcome, or a readiness answer
 """
@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 
 from core import audit
 from core import provider_visit_prep as prep
-from core.leasee_grants import is_owner_of
+from core.leasee_grants import is_assigned_trainer, is_owner_of
 from core.permissions import require_permission
 from core.provider_access import is_provider_user
 from core.provider_entitlements import require_provider_capability
@@ -46,6 +46,7 @@ class ApplyIn(BaseModel):
 class RecordIn(BaseModel):
     value: str = Field(..., max_length=20)
     note: Optional[str] = Field(None, max_length=500)
+    expected_recorded_at: Optional[str] = Field(None, max_length=40)
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
@@ -67,7 +68,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if is_provider_user(user):
             raise HTTPException(403, "Providers read visit prep through /service-provider/visit-prep")
         horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
-        if horse and is_owner_of(user, horse):
+        if horse and (is_owner_of(user, horse) or is_assigned_trainer(user, horse)):
             return horse
         if not horse or horse.get("barn_id") != resolve_barn_id(user):
             raise HTTPException(404, "Horse not found")
@@ -110,7 +111,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def record(horse_id: str, list_id: str, key: str, body: RecordIn, request: Request,
                      user=Depends(get_current_user)):
         horse = await _horse(user, horse_id)
-        out = await prep.record(db, user, horse, list_id, key, value=body.value, note=body.note)
+        out = await prep.record(db, user, horse, list_id, key, value=body.value, note=body.note,
+                                expected_recorded_at=body.expected_recorded_at)
         await audit.record(action="provider.visit_prep.item_recorded", user=user, request=request,
                            barn_id=horse.get("barn_id"), resource_type="provider_visit_prep", resource_id=list_id,
                            metadata={"key": key, "value": body.value})
