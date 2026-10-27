@@ -32,6 +32,9 @@ accounts, are never minors and never provider accounts. They are rechecked
 when they record. Readiness answers are refused from minors too: a minor's
 side of a provider's work goes through a guardian, which is not built here.
 
+A custodian the owner removed from the horse (FD-27) is never an assignee,
+cannot record, and gets the same 404 as a horse in another barn.
+
 A list lives only while its provider holds an active grant for the horse:
 the provider stops seeing it, and nobody records on it, once the grant ends.
 Re-recording an item needs the ``recorded_at`` the person last saw, and the
@@ -48,9 +51,10 @@ from fastapi import HTTPException
 from core import provider_features
 from core import provider_messaging as pm
 from core.account_memberships import principal_is_current
+from core.horse_ledger_grants import is_removed_custodian
 from core.leasee_grants import TRAINER_FIELDS, is_owner_of
 from core.minor_communication import resolve_minor_recipients
-from core.provider_access import is_provider_user
+from core.provider_access import is_provider_user, provider_grants
 
 FEATURE = "visit_prep"
 TEMPLATES = "provider_visit_prep_templates"
@@ -95,8 +99,10 @@ async def ensure_indexes(db) -> None:
 
 
 async def _granted(db, provider_user_id: Optional[str], horse_id: Optional[str]) -> bool:
-    return bool(provider_user_id and await db.horse_provider_assignments.find_one(
-        {"horse_id": horse_id, "provider_user_id": provider_user_id, "status": "active"}, {"_id": 1}))
+    """The same grant sources apply used (core/provider_access.provider_grants):
+    assignment rows in every shape, FD-27 ledger grants, categories, disabled barns."""
+    provider = provider_user_id and await db.users.find_one({"id": provider_user_id}, {"_id": 0})
+    return bool(provider and any(g.get("horse_id") == horse_id for g in await provider_grants(db, provider)))
 
 
 def _items(raw: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -145,6 +151,10 @@ async def apply_template(db, user, *, template_id: str, horse_id: str, day: str,
     if set(assignments) != tasks:
         raise HTTPException(422, "Assign each task item, and only task items, to someone.")
     people = set(assignments.values())
+    # The provider's horse view drops the barn's access bookkeeping, so read the fence from the horse row.
+    fence = await db.horses.find_one({"id": horse["id"]}, {"_id": 0, "removed_custodian_user_ids": 1}) or {}
+    if any(is_removed_custodian({"id": p}, fence) for p in people):
+        raise HTTPException(403, "An assignee was removed from this horse by its owner.")
     if people - allowed:
         raise HTTPException(403, "An assignee is not connected to this horse.")
     rows = await db.users.find({"id": {"$in": sorted(people)}}, _PRINCIPAL).to_list(len(people) or 1)
@@ -187,7 +197,7 @@ def view(row: Dict[str, Any]) -> Dict[str, Any]:
 async def list_for_provider(db, user) -> List[Dict[str, Any]]:
     """Only lists on horses the provider still holds an active grant for."""
     uid = user.get("id")
-    granted = await db.horse_provider_assignments.distinct("horse_id", {"provider_user_id": uid, "status": "active"})
+    granted = sorted({g["horse_id"] for g in await provider_grants(db, user)})
     rows = await db[LISTS].find({"provider_user_id": uid, "horse_id": {"$in": granted}},
                                 {"_id": 0}).sort("created_at", -1).to_list(200)
     return [view(r) for r in rows]

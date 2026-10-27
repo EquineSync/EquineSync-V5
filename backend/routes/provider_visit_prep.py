@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 
 from core import audit
 from core import provider_visit_prep as prep
+from core.horse_ledger_grants import is_removed_custodian
 from core.leasee_grants import is_assigned_trainer, is_owner_of
 from core.permissions import require_permission
 from core.provider_access import is_provider_user
@@ -68,9 +69,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if is_provider_user(user):
             raise HTTPException(403, "Providers read visit prep through /service-provider/visit-prep")
         horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
-        if horse and (is_owner_of(user, horse) or is_assigned_trainer(user, horse)):
+        if horse and is_owner_of(user, horse):
             return horse
-        if not horse or horse.get("barn_id") != resolve_barn_id(user):
+        if not horse or is_removed_custodian(user, horse):  # FD-27: the same 404 as another barn's horse
+            raise HTTPException(404, "Horse not found")
+        if is_assigned_trainer(user, horse):
+            return horse
+        if horse.get("barn_id") != resolve_barn_id(user):
             raise HTTPException(404, "Horse not found")
         require_permission(user, HEALTH_READ)
         return horse

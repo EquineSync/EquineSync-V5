@@ -196,6 +196,25 @@ def test_when_the_grant_ends_the_provider_stops_seeing_it_and_nobody_records(
     assert record(client, OWNER, "horse_owner", lid, "i2", "yes").status_code == 409
 
 
+@pytest.mark.parametrize("shape", ["provider_user_ids", "ledger"])
+def test_every_grant_source_apply_accepts_keeps_the_list_alive(client, isolated_app_database, enabled, shape):
+    db = seed(isolated_app_database)
+    if shape == "provider_user_ids":
+        db.horse_provider_assignments.update_one({"id": "vp-hpa-vp-h1"},
+                                                 {"$unset": {"provider_user_id": ""},
+                                                  "$set": {"provider_user_ids": [VET]}})
+    else:
+        db.horse_provider_assignments.delete_one({"id": "vp-hpa-vp-h1"})
+        db.horse_access_grants.insert_one({"id": "vp-lg", "horse_id": "vp-h1", "barn_id": BARN,
+                                           "grant_type": "ledger_view", "category": "provider",
+                                           "grantee_user_id": VET, "status": "active"})
+    r = apply(client, template(client))
+    assert r.status_code == 201, r.text
+    lid = r.json()["id"]
+    assert [x["id"] for x in client.get("/api/service-provider/visit-prep", headers=VET_H()).json()["items"]] == [lid]
+    assert record(client, MANAGER, "barn_manager", lid, "i1", "done").status_code == 200
+
+
 def test_re_recording_needs_what_you_saw_and_keeps_the_earlier_answer(client, isolated_app_database, enabled):
     seed(isolated_app_database)
     lid = apply(client, template(client)).json()["id"]
@@ -278,3 +297,14 @@ def test_badly_formed_stored_items_are_skipped_not_a_500(client, isolated_app_da
     assert r.status_code == 201, r.text
     assert [i["key"] for i in r.json()["reminders"]] == ["i2"]
     assert record(client, OWNER, "horse_owner", r.json()["id"], "i1", "yes").status_code == 404
+
+
+def test_a_custodian_the_owner_removed_is_fenced_out(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    tid = template(client)
+    lid = apply(client, tid).json()["id"]
+    db.horses.update_one({"id": "vp-h1"}, {"$set": {"removed_custodian_user_ids": [MANAGER]}})
+    mgr = headers(MANAGER, "barn_manager")
+    assert client.get("/api/horses/vp-h1/visit-prep", headers=mgr).status_code == 404
+    assert record(client, MANAGER, "barn_manager", lid, "i2", "yes").status_code == 404
+    assert apply(client, tid).status_code == 403
