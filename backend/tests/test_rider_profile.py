@@ -230,3 +230,24 @@ def test_the_next_start_time_carries_its_zone(client, db):
     lessons_view = ok(get(client, "r_adult"))
     assert lessons_view["barn_timezone"] == "America/Chicago"
     assert datetime.fromisoformat(lessons_view["lessons"]["next_start_time"]).tzinfo is not None
+
+
+def test_truncation_is_judged_on_what_was_fetched(client, db, monkeypatch):
+    from core import rider_profile
+    monkeypatch.setattr(rider_profile, "LESSON_LIMIT", 3)
+    # The earliest fetched row is cancelled, so the rows kept number fewer than were fetched.
+    db.lessons.insert_one({"id": "l_early_cancel", "barn_id": BARN, "rider_id": "r_adult", "start_time": at(-10), "cancelled": True})
+    assert ok(get(client, "r_adult"))["lessons"]["truncated"] is True
+
+
+@pytest.mark.parametrize("field,value", [("disabled", True), ("status", "suspended"), ("status", "deleted")])
+def test_inactive_people_are_not_named(client, db, field, value):
+    db.users.update_many({"id": {"$in": ["guardian_rp", "trainer_rp"]}}, {"$set": {field: value}})
+    view = ok(get(client, "r_minor", "manager_rp"))
+    assert view["guardians"] == [] and view["trainer"] is None
+
+
+def test_an_archived_student_profile_is_not_a_ward(client, db):
+    db.student_profiles.update_one({"id": "s_minor"}, {"$set": {"status": "archived"}})
+    db.riders.update_one({"id": "r_minor"}, {"$set": {"minor_status": "adult", "account_user_id": "guardian_rp"}})
+    assert get(client, "r_minor", "guardian_rp").status_code == 404

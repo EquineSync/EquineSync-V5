@@ -28,6 +28,12 @@ RECENT_DAYS = 90
 # The roles that read guardian links (routes/student_guardians.py STUDENT_MANAGER_ROLES).
 GUARDIAN_READERS = frozenset({"admin", "barn_manager", "trainer"})
 NOT_RIDDEN = frozenset({"no_show", "late_cancel"})
+
+
+def _active_person(row) -> bool:
+    """The same account checks as billing_responsibility.member_in_context."""
+    return bool(row) and not row.get("disabled") and (row.get("account_status") or "active") == "active" \
+        and (row.get("status") or "active") not in {"deleted", "suspended", "disabled", "inactive"}
 LESSON_LIMIT = 300
 NOT_INCLUDED = [
     "Trainer notes and lesson notes",
@@ -112,7 +118,9 @@ async def _verified_guardian(db, user, rider) -> bool:
     now = datetime.now(timezone.utc)
     for pair in await load_verified_guardian_linked_students(db, barn_id=barn, guardian_user_id=user.get("id")):
         student, link = pair["student"], pair["guardian_link"]
-        if (sid and student.get("id") == sid and minor_status_for_student(student) != "adult"
+        if (sid and student.get("id") == sid and not student.get("deleted_at")
+                and student.get("status") not in {"deleted", "inactive", "archived"}
+                and minor_status_for_student(student) != "adult"
                 and link.get("consent_status") == "granted"
                 and not _link_failure_reason(link, student=student, barn_id=barn, workflow=WORKFLOW_LESSON_READY,
                                              required_scope=AUTHORITY_SCOPE_LESSON_PARTICIPATION, as_of=now)):
@@ -131,11 +139,11 @@ async def _guardians(db, rider: Dict[str, Any], student: Dict[str, Any]) -> List
     current = [l for l in links if not _link_failure_reason(l, student=student, barn_id=rider["barn_id"], workflow="",
                                                             required_scope="", as_of=now)]
     ids = sorted({str(l["guardian_user_id"]) for l in current})
-    users = {u["id"]: u for u in await db.users.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "full_name": 1, "account_status": 1}).to_list(50)}
+    users = {u["id"]: u for u in await db.users.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "full_name": 1, "account_status": 1, "status": 1, "disabled": 1}).to_list(50)}
     out = []
     for link in sorted(current, key=lambda l: str(l.get("id") or "")):
         person = users.get(str(link["guardian_user_id"]))
-        if not person or (person.get("account_status") or "active") != "active":
+        if not _active_person(person):
             continue
         scopes = link.get("authority_scopes")
         out.append({"name": person.get("full_name"), "consent": link.get("consent_status") or "unknown",
@@ -156,14 +164,15 @@ async def profile(db, user, rider_id: str) -> Dict[str, Any]:
 
     trainer = None
     if rider.get("trainer_id"):
-        row = await db.users.find_one({"id": rider["trainer_id"], "barn_id": rider["barn_id"]}, {"_id": 0, "full_name": 1, "account_status": 1})
-        trainer = {"name": row.get("full_name")} if row and (row.get("account_status") or "active") == "active" else None
+        row = await db.users.find_one({"id": rider["trainer_id"], "barn_id": rider["barn_id"]}, {"_id": 0, "full_name": 1, "account_status": 1, "status": 1, "disabled": 1})
+        trainer = {"name": row.get("full_name")} if _active_person(row) else None
 
     # From the day before the recent window: ISO date prefixes order correctly whatever the time suffix.
     since = (now.astimezone(zone) - timedelta(days=RECENT_DAYS + 1)).date().isoformat()
     rows = await db.lessons.find({"barn_id": rider["barn_id"], "start_time": {"$gte": since},
                                   "$or": [{"rider_id": rider["id"]}, {"substitute_rider_id": rider["id"]}]},
                                  {"_id": 0}).sort([("start_time", 1), ("id", 1)]).to_list(LESSON_LIMIT)
+    truncated = len(rows) >= LESSON_LIMIT
     # Only lessons this rider rides: a substitute rider takes the rider's place.
     rows = [r for r in rows if _live(r) and (r.get("substitute_rider_id") or r.get("rider_id")) == rider["id"]]
     timed = [(r, _instant(r.get("start_time"), zone)) for r in rows]
@@ -185,7 +194,7 @@ async def profile(db, user, rider_id: str) -> Dict[str, Any]:
         "trainer": trainer,
         "lessons": {"upcoming": len(upcoming), "recent_days": RECENT_DAYS, "recent": len(recent),
                     "next_start_time": upcoming[0][1].isoformat() if upcoming else None,
-                    "truncated": len(rows) >= LESSON_LIMIT},
+                    "truncated": truncated},
         "horses": sorted(horses.values(), key=lambda h: (-h["lessons"], h["name"] or "", h["id"])),
         "barn_timezone": getattr(zone, "key", None),
         "horses_note": "Horses recorded on this rider's lessons in the last 90 days and ahead. Riding a horse is not owning it.",
