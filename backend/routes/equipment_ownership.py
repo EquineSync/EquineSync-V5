@@ -28,6 +28,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return {"enabled": on, "may_set": on and eo._role(user) in eo.MANAGERS, "kinds": ["barn"] if on else [],
                 "unavailable": dict(eo.UNAVAILABLE) if on else {}}
 
+    @router.get(f"{root}/unresolved", dependencies=[Depends(require_capability("operations:read", get_current_user))])
+    async def unresolved(user=Depends(get_current_user)):
+        """Items whose loan settings name a client owner the item's record does not carry."""
+        _require_on()
+        return await eo.unresolved(db, user)
+
     @router.get(f"{root}/items/{{item_id}}", dependencies=[Depends(require_capability("operations:read", get_current_user))])
     async def get_owner(item_id: str, user=Depends(get_current_user)):
         _require_on()
@@ -37,6 +43,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def set_owner(item_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         _require_on()
         row = await eo.set_owner(db, user, item_id, body)
+        if row["version"] == body.get("version"):
+            return row  # already recorded: nothing changed, nothing to audit
         await audit.record(action="equipment.owner_recorded", user=user, request=request, resource_type="equipment_item",
                            resource_id=item_id, outcome="success", status_code=200,
                            metadata={"kind": row["kind"], "version": row["version"]}, _db=db)

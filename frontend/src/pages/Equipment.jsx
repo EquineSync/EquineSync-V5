@@ -47,10 +47,19 @@ export default function Equipment() {
   const [records, setRecords] = useState([]);
   // B7 (equipment_owner): who owns each item, as its own record says.
   const [ownerOnRecord, setOwnerOnRecord] = useState(false);
+  // Items whose loan settings name a client the record does not carry: never shown as barn property.
+  const [claims, setClaims] = useState({});
   useEffect(() => {
     let live = true;
     api.get("/equipment-ownership/capabilities")
-      .then((r) => { if (live) setOwnerOnRecord(Boolean(r?.data?.enabled)); })
+      .then((r) => {
+        if (!live) return;
+        const on = Boolean(r?.data?.enabled);
+        setOwnerOnRecord(on);
+        if (on) api.get("/equipment-ownership/unresolved")
+          .then((u) => { if (live) setClaims(Object.fromEntries((Array.isArray(u?.data) ? u.data : []).map((c) => [c.item_id, c.claimed_owner_name]))); })
+          .catch(() => {});
+      })
       .catch(() => { if (live) setOwnerOnRecord(false); });
     return () => { live = false; };
   }, []);
@@ -230,8 +239,9 @@ export default function Equipment() {
                   <Field label="Serial / tag" value={data.serial_number || "—"} />
                   <Field label="Updated" value={fmtDate(record.updated_at)} />
                   {ownerOnRecord && (
-                    <Field label="Owner" value={record.ownership?.kind === "client"
-                      ? `Owned by ${record.ownership?.owner?.name || "a client"}` : "Barn property"} />
+                    <Field label="Owner" value={claims[record.id]
+                      ? `Claimed by ${claims[record.id]}; not recorded on the item`
+                      : record.ownership?.kind === "client" ? `Owned by ${record.ownership?.owner?.name || "a client"}` : "Barn property"} />
                   )}
                 </div>
                 {data.notes && <div className="mt-4 text-[13px] text-equine-inkMuted leading-relaxed">{data.notes}</div>}

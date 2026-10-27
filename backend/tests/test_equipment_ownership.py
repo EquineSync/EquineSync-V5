@@ -69,6 +69,7 @@ def test_the_owner_is_on_the_record_and_a_client_owner_waits_for_the_founder(cli
     assert made.json()["version"] == 1 and made.json()["history"][-1]["kind"] == "barn"
     assert owner(client, "eq_saddle", kind="barn", version=0).json()["detail"]["code"] == "ownership_changed"
     assert owner(client, "eq_saddle", kind="barn", version=1).json()["version"] == 1  # nothing new to record
+    assert client.get(f"{ROOT}/unresolved", headers=h("mgr_o")).json() == []
     assert db.equipment_items.find_one({"id": "eq_saddle"})["ownership"]["kind"] == "barn"
 
 
@@ -76,7 +77,7 @@ def test_an_equipment_edit_cannot_write_the_owner(client, db, monkeypatch):
     features(monkeypatch, "equipment_owner")
     edit = client.patch("/api/feature-modules/equipment/records/eq_bridle", headers=h("mgr_o"),
                         json={"data": {"name": "Spare bridle", "ownership": {"kind": "client", "owner": {"id": "owner_o"}}}})
-    assert edit.status_code in (200, 422), edit.text
+    assert edit.status_code == 200, edit.text
     row = db.equipment_items.find_one({"id": "eq_bridle"})
     assert "ownership" not in row  # only the fenced route writes the top-level owner
     assert client.get(f"{ROOT}/items/eq_bridle", headers=h("mgr_o")).json()["kind"] == "barn"
@@ -102,22 +103,38 @@ def test_loan_settings_take_the_owner_from_the_record(client, db, monkeypatch):
 
 
 def test_a_client_claim_only_in_loan_settings_fails_closed(client, db, monkeypatch):
-    # Recorded while only tack_loans was on, then equipment_owner is switched on.
+    # Recorded while only tack_loans was on, lent by the client's custodian, then equipment_owner is switched on.
     features(monkeypatch, "tack_loans")
     assert settings(client, "eq_saddle", ownership="client", owner_user_id="owner_o").status_code == 200
-    assert settings(client, "eq_saddle", user="owner_o", version=1, loanable=True).status_code == 200
+    assert settings(client, "eq_saddle", user="owner_o", version=1, loanable=True, custodian_user_ids=["groom_o"]).status_code == 200
+    loan = client.post(LOANS, headers=h("groom_o"), json={"request_id": "loan-own-2", "item_id": "eq_saddle",
+                                                           "holder_user_id": "rider_o"}).json()
     features(monkeypatch, "tack_loans,equipment_owner")
     row = [i for i in client.get(f"{LOANS}/items", headers=h("mgr_o")).json() if i["item_id"] == "eq_saddle"][0]
-    assert row["ownership_unresolved"] is True and row["may_lend"] is False and row["may_edit"] is False
+    # Still shown as the client's; the barn has no say and nobody lends it.
+    assert row["ownership"] == "client" and row["owner"]["id"] == "owner_o" and row["ownership_unresolved"] is True
+    assert row["may_lend"] is False and row["may_edit"] is False
     assert row["lend_blocked"] == "its owner is not recorded on the item"
-    # The barn does not take it over, and nobody lends it until the owner is on the record.
-    taken = settings(client, "eq_saddle", version=2, loanable=True)
+    taken = settings(client, "eq_saddle", version=3, loanable=True)
     assert taken.status_code == 409 and taken.json()["detail"]["code"] == "ownership_unresolved"
-    assert client.post(LOANS, headers=h("mgr_o"), json={"request_id": "loan-own-2", "item_id": "eq_saddle",
-                                                         "holder_user_id": "rider_o"}).status_code == 403
-    assert client.post(LOANS, headers=h("owner_o"), json={"request_id": "loan-own-3", "item_id": "eq_saddle",
-                                                           "holder_user_id": "rider_o"}).status_code == 403
-    # The client the settings name still sees it.
+    # The record cannot be set to barn property over the claim; the claim is listed.
+    barn = owner(client, "eq_saddle", kind="barn", version=0)
+    assert barn.status_code == 409 and barn.json()["detail"]["code"] == "ownership_unresolved"
+    assert "ownership" not in db.equipment_items.find_one({"id": "eq_saddle"})
+    assert client.get(f"{ROOT}/unresolved", headers=h("groom_o")).json() == [{"item_id": "eq_saddle", "claimed_owner_name": "owner_o"}]
+    # The loan still comes back: not to management, but to a custodian, and the client is told.
+    back = lambda user, rid: client.post(f"{LOANS}/{loan['id']}/return", headers=h(user), json={
+        "request_id": rid, "returned_at": loan["checked_out_at"], "condition": "as_lent"})
+    assert back("mgr_o", "ret-own-1").status_code == 404
+    done = back("groom_o", "ret-own-2")
+    assert done.status_code == 200, done.text
+    assert db.notifications.find_one({"user_id": "owner_o", "event_type": "tack_loan.returned"})
+    # The client the settings name may correct the return; management may not.
+    fix = lambda user, rid: client.post(f"{LOANS}/{loan['id']}/corrections", headers=h(user), json={
+        "request_id": rid, "version": done.json()["version"], "condition": "damaged", "reason": "Flap scuffed"})
+    assert fix("mgr_o", "fix-own-1").status_code == 404  # no say over it: not shown
+    assert fix("owner_o", "fix-own-2").status_code == 200
+    # The client still sees it.
     mine = client.get(f"{LOANS}/items", headers=h("owner_o")).json()
     assert [i["item_id"] for i in mine] == ["eq_saddle"] and mine[0]["ownership_unresolved"] is True
 

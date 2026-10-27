@@ -18,8 +18,11 @@ items, with the client's permission (QR-085)."
   is barn property while the switch is on. Nothing is migrated.
 * Loans (core/tack_loans.py) read the owner from the record instead of their
   own settings. A loan setting that names a client owner the record does not
-  carry is left unresolved: the item is not lent, and its settings and reviews
-  are not taken over by the barn (fail closed, never quietly barn property).
+  carry is left unresolved and still shown as that client's: the item is not
+  lent, the barn does not take over its settings or reviews, and the record
+  cannot be set to barn property over the claim (fail closed, never quietly
+  barn property). The claimed client and custodians can still take a loan
+  back and the client can correct a return.
 * Loans and setups show the record's current name and owner; what they stored
   at the time stays as history.
 """
@@ -81,10 +84,19 @@ def apply_to_profile(profile: Dict[str, Any], item: Optional[Dict[str, Any]]) ->
         return profile
     rec = record_owner(item)
     out = {**profile, "ownership": rec["kind"], "owner": rec["owner"], "item_name": item_name(item)}
-    claimed = (profile.get("owner") or {}).get("id") if profile.get("ownership") == "client" else None
-    if claimed and (rec["kind"] != "client" or (rec["owner"] or {}).get("id") != claimed):
-        out.update(loanable=False, ownership_unresolved=True)
+    if unresolved_claim(profile, item):
+        # Still the client's as far as anyone is shown; only lending and the barn's say are withheld.
+        out.update(ownership="client", owner=profile.get("owner"), loanable=False, ownership_unresolved=True)
     return out
+
+
+def unresolved_claim(profile: Optional[Dict[str, Any]], item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The client a loan setting names when the item's record does not carry them, else None."""
+    claimed = (profile or {}).get("owner") if (profile or {}).get("ownership") == "client" else None
+    if not isinstance(claimed, dict) or not claimed.get("id"):
+        return None
+    rec = record_owner(item)
+    return None if rec["kind"] == "client" and (rec["owner"] or {}).get("id") == claimed["id"] else claimed
 
 
 def item_name(item: Dict[str, Any]) -> str:
@@ -128,9 +140,14 @@ async def set_owner(db, user: Dict[str, Any], item_id: str, body: Dict[str, Any]
         raise HTTPException(422, "kind must be barn or client.")
     if kind == "client":
         raise HTTPException(409, {"code": "client_ownership_undecided", "message": CLIENT_UNDECIDED})
+    from core import tack_loans
+    claim = unresolved_claim(await db[tack_loans.PROFILES].find_one({"barn_id": barn_id, "item_id": item["id"]}, {"_id": 0}), item)
+    if claim:
+        raise HTTPException(409, {"code": "ownership_unresolved", "message": "This item's loan settings name "
+                                  f"{claim.get('name') or 'a client'} as its owner. It is not recorded as barn property "
+                                  "over that claim; " + CLIENT_UNDECIDED})
     if current["kind"] == "barn" and current["version"]:
         return view(item, user)  # already recorded as barn property: nothing to write
-    from core import tack_loans
     if current["kind"] != kind and await tack_loans.active_loan(db, barn_id, item["id"]):
         raise HTTPException(409, {"code": "on_loan", "message": "Record the return before changing who owns this item."})
     now = _now()
@@ -146,6 +163,21 @@ async def set_owner(db, user: Dict[str, Any], item_id: str, body: Dict[str, Any]
     if saved is None:
         raise HTTPException(409, {"code": "ownership_changed", "message": "This item's owner changed. Review it first."})
     return view(saved, user)
+
+
+async def unresolved(db, user: Dict[str, Any]) -> list:
+    """Items whose loan settings name a client owner their record does not carry."""
+    from core import tack_loans
+    barn_id = resolve_barn_id(user)
+    claims = await db[tack_loans.PROFILES].find({"barn_id": barn_id, "ownership": "client"},
+                                                {"_id": 0, "item_id": 1, "ownership": 1, "owner": 1}).to_list(2000)
+    items = await current_items(db, barn_id, [c["item_id"] for c in claims])
+    out = []
+    for c in claims:
+        claim = unresolved_claim(c, items.get(c["item_id"]) or {"id": c["item_id"]})
+        if claim:
+            out.append({"item_id": c["item_id"], "claimed_owner_name": claim.get("name") or "a client"})
+    return out
 
 
 async def current_items(db, barn_id: str, item_ids) -> Dict[str, Dict[str, Any]]:

@@ -221,6 +221,16 @@ def may_lend(user: Dict[str, Any], profile: Dict[str, Any]) -> bool:
     return _role(user) in MANAGERS
 
 
+def may_receive(user: Dict[str, Any], profile: Dict[str, Any]) -> bool:
+    """Taking an item back needs lending authority, not loanable: an item taken off the
+    lendable list still comes back. An unresolved item (B7) still comes back to the
+    client its settings name or to a custodian; only lending it is withheld."""
+    if profile.get("ownership_unresolved"):
+        uid = user.get("id")
+        return uid == (profile.get("owner") or {}).get("id") or uid in {c.get("id") for c in profile.get("custodians") or []}
+    return may_lend(user, {**profile, "loanable": True})
+
+
 def may_edit_profile(user: Dict[str, Any], profile: Dict[str, Any]) -> bool:
     if profile.get("ownership_unresolved"):
         return False  # B7: the barn does not take over a client claim the item's record does not carry
@@ -444,9 +454,7 @@ async def _may_record_return(db, user: Dict[str, Any], barn_id: str, loan: Dict[
     if (loan.get("lender") or {}).get("id") == user.get("id"):
         return True
     profile = await _settings(db, barn_id, loan["item_id"])
-    # Receiving an item back needs lending authority, not loanable: an item taken off
-    # the lendable list still comes back.
-    return bool(profile) and may_lend(user, {**profile, "loanable": True})
+    return bool(profile) and may_receive(user, profile)
 
 
 async def record_return(db, user: Dict[str, Any], loan_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -540,7 +548,7 @@ async def list_loans(db, user: Dict[str, Any], state: str = "all") -> List[Dict[
         if profile and on:
             profile = equipment_ownership.apply_to_profile(profile, current.get(row["item_id"]) or {"id": row["item_id"]})
         receive = (row.get("lender") or {}).get("id") == user.get("id") or (
-            bool(profile) and may_lend(user, {**profile, "loanable": True}))
+            bool(profile) and may_receive(user, profile))
         ret = row.get("return") or {}
         own = bool(profile) and (may_edit_profile(user, profile) or user.get("id") in {c.get("id") for c in profile.get("custodians") or []})
         recorder = (ret.get("recorded_by") or {}).get("id") == user.get("id") and bool(ret.get("recorded_at")) and \
@@ -612,11 +620,9 @@ NOTICE_MAX_ATTEMPTS = 5
 
 async def _owner_side(db, loan: Dict[str, Any]) -> List[str]:
     """The item's owner (a client) and its custodians; for a barn item with no custodian, the lender."""
-    raw = await db[PROFILES].find_one({"barn_id": loan["barn_id"], "item_id": loan["item_id"]}, {"_id": 0}) or {}
     profile = await _settings(db, loan["barn_id"], loan["item_id"]) or {}
+    # An unresolved item (B7) keeps the client its settings name, so they are still told.
     ids = [(profile.get("owner") or {}).get("id") or loan.get("owner_id")] if profile.get("ownership") == "client" else []
-    if profile.get("ownership_unresolved"):  # B7: the client the settings name is still told
-        ids.append((raw.get("owner") or {}).get("id"))
     ids += [c.get("id") for c in profile.get("custodians") or []]
     ids = [i for i in ids if i]
     return ids or [(loan.get("lender") or {}).get("id")]
@@ -776,7 +782,9 @@ async def correct_return(db, user: Dict[str, Any], loan_id: str, body: Dict[str,
         raise _conflict("not_returned", "Only a recorded return can be corrected.")
     request_id = _request_id(body.get("request_id"))
     profile = await _settings(db, barn_id, loan["item_id"]) or {}
-    owner = may_edit_profile(user, profile)
+    # The client an unresolved item's settings name may still correct its returns (B7).
+    owner = may_edit_profile(user, profile) or bool(
+        profile.get("ownership_unresolved") and user.get("id") == (profile.get("owner") or {}).get("id"))
     owner_side = owner or user.get("id") in {c.get("id") for c in profile.get("custodians") or []}
     recorded = datetime.fromisoformat(ret["recorded_at"])
     recorder = (ret.get("recorded_by") or {}).get("id") == user.get("id") and \
