@@ -723,6 +723,7 @@ api_router.include_router(build_provider_credentials_router(
 # FF-02-R008 — controlled duplicate-identity review (core/identity_duplicates.py),
 # behind IDENTITY_FEATURES=duplicate_review (every route is 404 while it is off).
 # Platform reviewers record decisions; nothing merges or rewrites an account.
+# Platform-only routes: no facility subscription gate (PRODUCT_FACILITY_DEPS) applies.
 api_router.include_router(build_identity_duplicates_router(
     db=db,
     get_current_user=get_current_user,

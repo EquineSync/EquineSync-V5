@@ -20,6 +20,7 @@ BASE = "/api/admin/identity/duplicate-cases"
 SA = {"id": "plat-sa", "role": "admin", "platform_role": "super_admin", "barn_id": "platform",
       "_privileged_session": proven_verdict()}
 SUP = {**SA, "id": "plat-sup", "platform_role": "support_admin", "_privileged_session": proven_verdict()}
+PA = {**SA, "id": "plat-pa", "platform_role": "platform_admin", "_privileged_session": proven_verdict()}
 MANAGER = {"id": "bm-1", "role": "barn_manager", "barn_id": "barn-1"}
 
 
@@ -53,6 +54,7 @@ async def _seed(db):
     ])
     await db.horses.insert_many([{"id": "h1", "owner_id": "u-a"}, {"id": "h2", "owner_id": "u-a"},
                                  {"id": "h3", "owner_id": "u-b"}])
+    await db.horse_access_grants.insert_one({"id": "g1", "grantee_email": "pat@example.com", "status": "pending"})
 
 
 async def _open(db, ids=("u-a", "u-b"), user=SUP):
@@ -107,9 +109,13 @@ def test_a_case_lists_shared_details_as_signals_and_conflicts_and_previews_impac
         assert all("password_hash" not in snap for snap in case["candidate_snapshots"])
         assert case["evidence"] == []
         detail = (await _call(db, SUP, "GET", f"{BASE}/{case['id']}")).json()
+        assert detail["impact"]["scope"] == "partial" and "horses.owner_id" in detail["impact"]["counted"]
         horses = {uid: next(r["count"] for r in rows if r["collection"] == "horses")
-                  for uid, rows in detail["impact"].items()}
+                  for uid, rows in detail["impact"]["accounts"].items()}
         assert horses == {"u-a": 2, "u-b": 1}
+        emailed = {uid: next(r["count"] for r in rows if r["field"] == "grantee_email")
+                   for uid, rows in detail["impact"]["accounts"].items()}
+        assert emailed == {"u-a": 1, "u-b": 1}, "both snapshot emails normalise to the pending grant's"
     run_db(check)
 
 
@@ -146,6 +152,10 @@ def test_a_shared_detail_is_refused_as_evidence_and_a_stale_revision_writes_noth
             assert r.status_code == 422 and "signal, not evidence" in r.text
         r = await _call(db, SUP, "POST", url, {"kind": "account_holder_statement", "note": "x", "expected_revision": 5})
         assert r.status_code == 409
+        r = await _call(db, SUP, "POST", url, {"kind": "support_ticket", "note": "ticket", "expected_revision": 0})
+        assert r.status_code == 422 and "reference" in r.text
+        stored = await db.identity_duplicate_cases.find_one({"id": case["id"]})
+        assert stored["revision"] == 0 and stored["evidence"] == [], "a refused write changes nothing"
         r = await _call(db, SUP, "POST", url, {"kind": "account_holder_statement",
                                                "note": "Pat confirmed both accounts by phone",
                                                "reference": "ticket 41", "expected_revision": 0})
@@ -163,7 +173,7 @@ def test_an_alias_plan_needs_evidence_a_reviewed_impact_and_changes_no_account()
         plan = {"action": "plan_alias", "reason": "same person", "survivor_user_id": "u-a",
                 "alias_user_ids": ["u-b"], "impact_reviewed": True, "expected_revision": 0}
         r = await _call(db, SA, "POST", url, plan)
-        assert r.status_code == 422 and "evidence" in r.text
+        assert r.status_code == 422 and "not proof" in r.text
         await _call(db, SUP, "POST", f"{BASE}/{case['id']}/evidence",
                     {"kind": "verified_email_control", "note": "proved both", "expected_revision": 0})
         for bad in ({"impact_reviewed": False}, {"survivor_user_id": "u-c"}, {"alias_user_ids": ["u-a"]},
@@ -176,7 +186,7 @@ def test_an_alias_plan_needs_evidence_a_reviewed_impact_and_changes_no_account()
         assert body["status"] == "alias_planned"
         assert body["decision"]["execution"] == "not_available_in_product"
         assert body["decision"]["survivor_user_id"] == "u-a" and body["decision"]["alias_user_ids"] == ["u-b"]
-        assert "u-a" in body["decision"]["impact_at_decision"]
+        assert "u-a" in body["decision"]["impact_at_decision"]["accounts"]
         assert await _users(db) == before, "no account is changed by a decision"
     run_db(check)
 
@@ -251,3 +261,108 @@ def test_the_routes_are_named_as_outside_the_p01e_wiring_and_the_decision_steps_
     src = inspect.getsource(identity_duplicates.build_router)
     body = src[src.index("async def decide("):src.index("async def challenge(")]
     assert body.index("privileged_session.enforce_step_up(user)") < body.index("await ")
+
+
+def test_free_text_or_unreferenced_evidence_never_supports_an_alias_plan():
+    async def check(db):
+        await _seed(db)
+        case = await _open(db)
+        url = f"{BASE}/{case['id']}"
+        weak = [{"kind": "other", "note": "same email and same name", "expected_revision": 0},
+                {"kind": "support_ticket", "note": "asked twice", "reference": "T-41", "expected_revision": 1}]
+        for item in weak:
+            await _call(db, SUP, "POST", url + "/evidence", item)
+        plan = {"action": "plan_alias", "reason": "same", "survivor_user_id": "u-a", "alias_user_ids": ["u-b"],
+                "impact_reviewed": True, "expected_revision": 2}
+        r = await _call(db, SA, "POST", url + "/decision", plan)
+        assert r.status_code == 422 and "not proof" in r.text
+        doc = {"kind": "document_review", "note": "licence checked", "reference": "DOC-9", "expected_revision": 2}
+        await _call(db, SUP, "POST", url + "/evidence", doc)
+        r = await _call(db, SA, "POST", url + "/decision", {**plan, "expected_revision": 3})
+        assert r.status_code == 200, r.text
+        assert len(r.json()["decision"]["supporting_evidence_ids"]) == 1
+    run_db(check)
+
+
+def test_a_person_named_in_a_case_cannot_see_or_act_on_it():
+    async def check(db):
+        await _seed(db)
+        await db.users.insert_one({"id": "plat-sup", "role": "admin", "platform_role": "support_admin"})
+        case = await _open(db, ids=("plat-sup", "u-a"), user=SA)
+        cid = case["id"]
+        reason = {"reason": "r", "expected_revision": 0}
+        for method, path, body in (("GET", f"{BASE}/{cid}", None),
+                                   ("POST", f"{BASE}/{cid}/evidence",
+                                    {"kind": "account_holder_statement", "note": "it is me", "expected_revision": 0}),
+                                   ("POST", f"{BASE}/{cid}/withdraw", reason)):
+            r = await _call(db, SUP, method, path, body)
+            assert r.status_code == 403, (method, path, r.text)
+        listed = (await _call(db, SUP, "GET", BASE)).json()
+        assert cid not in [c["id"] for c in listed["items"]]
+        stored = await db.identity_duplicate_cases.find_one({"id": cid})
+        assert stored["status"] == "open" and stored["revision"] == 0
+    run_db(check)
+
+
+def test_the_decider_is_independent_of_the_opener_evidence_authors_and_challenger():
+    async def check(db):
+        await _seed(db)
+        case = await _open(db, user=SA)
+        cid = case["id"]
+        keep = {"action": "keep_separate", "reason": "different", "expected_revision": 0}
+        r = await _call(db, SA, "POST", f"{BASE}/{cid}/decision", keep)
+        assert r.status_code == 403, "the opener cannot decide"
+        statement = {"kind": "account_holder_statement", "note": "called", "expected_revision": 0}
+        await _call(db, PA, "POST", f"{BASE}/{cid}/evidence", statement)
+        r = await _call(db, PA, "POST", f"{BASE}/{cid}/decision", {**keep, "expected_revision": 1})
+        assert r.status_code == 403, "an evidence author cannot decide"
+        other = {**PA, "id": "plat-pa2"}
+        r = await _call(db, other, "POST", f"{BASE}/{cid}/decision", {**keep, "expected_revision": 1})
+        assert r.status_code == 200 and r.json()["status"] == "kept_separate", r.text
+        await _call(db, SUP, "POST", f"{BASE}/{cid}/challenge", {"reason": "doubt", "expected_revision": 2})
+        r = await _call(db, SUP | {"platform_role": "super_admin"}, "POST", f"{BASE}/{cid}/decision",
+                        {"action": "uphold", "reason": "mine", "expected_revision": 3})
+        assert r.status_code == 403, "the challenger cannot settle the challenge"
+        r = await _call(db, other, "POST", f"{BASE}/{cid}/decision",
+                        {"action": "uphold", "reason": "rechecked", "expected_revision": 3})
+        assert r.json()["status"] == "kept_separate"
+    run_db(check)
+
+
+def test_a_decided_case_still_blocks_a_second_case_and_overlaps_are_listed():
+    async def check(db):
+        from core import identity_duplicates as idd
+        await idd.ensure_indexes(db)
+        await _seed(db)
+        case = await _open(db)
+        await _call(db, SA, "POST", f"{BASE}/{case['id']}/decision",
+                    {"action": "keep_separate", "reason": "different", "expected_revision": 0})
+        r = await _call(db, SUP, "POST", BASE, {"candidate_user_ids": ["u-a", "u-b"], "reason": "again"})
+        assert r.status_code == 409
+        overlap = await _open(db, ids=("u-a", "u-c"))
+        detail = (await _call(db, SA, "GET", f"{BASE}/{overlap['id']}")).json()
+        assert [c["id"] for c in detail["overlapping_active_cases"]] == [case["id"]]
+        stored = await db.identity_duplicate_cases.find_one({"id": case["id"]}, {"_id": 0})
+        twin = {**stored, "id": "idc_twin"}
+        with pytest.raises(Exception) as caught:
+            await db.identity_duplicate_cases.insert_one(twin)
+        assert "duplicate key" in str(caught.value).lower(), "the index refuses a racing second open"
+    run_db(check)
+
+
+def test_a_platform_admin_can_reverse_an_alias_plan_directly():
+    async def check(db):
+        await _seed(db)
+        case = await _open(db)
+        cid = case["id"]
+        await _call(db, SUP, "POST", f"{BASE}/{cid}/evidence", {"kind": "verified_email_control", "note": "proved",
+                                                                "expected_revision": 0})
+        r = await _call(db, PA, "POST", f"{BASE}/{cid}/decision",
+                        {"action": "plan_alias", "reason": "same", "survivor_user_id": "u-b",
+                         "alias_user_ids": ["u-a"], "impact_reviewed": True, "expected_revision": 1})
+        assert r.json()["status"] == "alias_planned", r.text
+        r = await _call(db, SA, "POST", f"{BASE}/{cid}/decision",
+                        {"action": "reverse", "reason": "wrong survivor", "expected_revision": 2})
+        body = r.json()
+        assert body["status"] == "open" and body["reversed_decisions"][0]["survivor_user_id"] == "u-b"
+    run_db(check)

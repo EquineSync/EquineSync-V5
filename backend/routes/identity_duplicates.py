@@ -11,6 +11,9 @@ Intake (super_admin, platform_admin, support_admin on a privileged session):
   POST /admin/identity/duplicate-cases/{id}/challenge     challenge a decision
   POST /admin/identity/duplicate-cases/{id}/withdraw      an open case raised in error
 
+Nobody named in a case may read or act on it. The decider may not be the
+opener, an evidence author, or (for uphold/reverse) the challenger.
+
 Decision (super_admin, platform_admin; every decision also needs a fresh step-up):
   POST /admin/identity/duplicate-cases/{id}/decision      keep_separate | plan_alias
                                                           | uphold | reverse
@@ -23,6 +26,7 @@ from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
+from pymongo.errors import DuplicateKeyError
 
 from core import audit
 from core import identity_duplicates as idd
@@ -76,30 +80,44 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(404, "Not found")
         require_platform_role(user, *idd.REVIEWER_ROLES)
 
-    async def _load(case_id: str):
+    async def _load(case_id: str, user):
         row = await db[idd.COLLECTION].find_one({"id": case_id}, {"_id": 0})
         if not row:
             raise HTTPException(404, "Case not found")
+        if user.get("id") in row.get("candidate_user_ids", []):
+            raise HTTPException(403, "A reviewer cannot read or act on a case about their own account.")
         return row
 
-    async def _write(row, changes, entry, *, push=None):
+    async def _write(row, changes, entry, *, push=None, unset=None):
+        if len(row.get("history") or []) >= idd.MAX_HISTORY:
+            raise HTTPException(409, "This case has reached its history limit; open a new case.")
         update = {"$set": changes, "$inc": {"revision": 1}, "$push": {"history": entry, **(push or {})}}
+        if unset:
+            update["$unset"] = {field: "" for field in unset}
         result = await db[idd.COLLECTION].update_one(
             {"id": row["id"], "status": row["status"], "revision": row.get("revision", 0)}, update)
         if result.matched_count != 1:
             raise HTTPException(409, "This case changed. Reload it and try again.")
         return idd.view(await db[idd.COLLECTION].find_one({"id": row["id"]}, {"_id": 0}))
 
+    def _who(row) -> dict:
+        return {"candidate_user_ids": row.get("candidate_user_ids")}
+
     def _check_revision(row, expected: int) -> None:
         if row.get("revision", 0) != expected:
             raise HTTPException(409, "This case changed. Reload it and try again.")
 
     @router.get(BASE)
-    async def queue(status: str = idd.OPEN, user=Depends(get_current_user)):
+    async def queue(request: Request, status: str = idd.OPEN, user=Depends(get_current_user)):
         _require_intake(user)
         if status not in idd.STATUSES:
             raise HTTPException(422, f"status must be one of: {', '.join(idd.STATUSES)}")
-        rows = await db[idd.COLLECTION].find({"status": status}, {"_id": 0}).sort("created_at", 1).to_list(500)
+        rows = await db[idd.COLLECTION].find(
+            {"status": status, "candidate_user_ids": {"$ne": user.get("id")}}, {"_id": 0},
+        ).sort("created_at", 1).to_list(500)
+        await audit.record(action="identity_duplicate.queue_read", user=user, request=request,
+                           resource_type="identity_duplicate_case", resource_id=status,
+                           metadata={"status": status, "count": len(rows)})
         return {"items": [idd.view(r) for r in rows], "count": len(rows)}
 
     @router.post(BASE)
@@ -119,9 +137,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if missing:
             raise HTTPException(404, f"Account not found: {', '.join(missing)}")
         key = sorted(ids)
-        active = await db[idd.COLLECTION].find_one(
-            {"candidate_key": key, "status": {"$in": [idd.OPEN, idd.CHALLENGED, idd.ALIAS_PLANNED]}},
-            {"_id": 0, "id": 1})
+        active_key = "|".join(key)
+        active = await db[idd.COLLECTION].find_one({"active_key": active_key}, {"_id": 0, "id": 1})
         if active:
             raise HTTPException(409, f"A case for these accounts is already active: {active['id']}")
         now = idd.now_utc()
@@ -132,6 +149,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "revision": 0,
             "candidate_user_ids": ids,
             "candidate_key": key,
+            "active_key": active_key,
             "candidate_snapshots": snapshots,
             "signals": idd.signals(snapshots),
             "conflicts": idd.conflicts(snapshots),
@@ -142,17 +160,26 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "updated_at": idd.iso(now),
             "history": [idd.history_entry("opened", user["id"], now, before=None, after=idd.OPEN, reason=reason)],
         }
-        await db[idd.COLLECTION].insert_one(dict(row))
+        try:
+            await db[idd.COLLECTION].insert_one(dict(row))
+        except DuplicateKeyError:
+            raise HTTPException(409, "A case for these accounts is already active.") from None
         await audit.record(action="identity_duplicate.opened", user=user, request=request,
-                           resource_type="identity_duplicate_case", resource_id=row["id"],
-                           metadata={"candidates": len(ids)})
+                           resource_type="identity_duplicate_case", resource_id=row["id"], metadata=_who(row))
         return idd.view(row)
 
     @router.get(BASE + "/{case_id}")
-    async def detail(case_id: str, user=Depends(get_current_user)):
+    async def detail(case_id: str, request: Request, user=Depends(get_current_user)):
         _require_intake(user)
-        row = await _load(case_id)
-        return {**idd.view(row), "impact": await idd.impact(db, row["candidate_user_ids"])}
+        row = await _load(case_id, user)
+        overlapping = await db[idd.COLLECTION].find(
+            {"id": {"$ne": case_id}, "active_key": {"$exists": True},
+             "candidate_user_ids": {"$in": row["candidate_user_ids"]}},
+            {"_id": 0, "id": 1, "status": 1, "candidate_user_ids": 1}).to_list(50)
+        await audit.record(action="identity_duplicate.viewed", user=user, request=request,
+                           resource_type="identity_duplicate_case", resource_id=case_id, metadata=_who(row))
+        return {**idd.view(row), "impact": await idd.impact(db, row["candidate_snapshots"]),
+                "overlapping_active_cases": overlapping}
 
     @router.post(BASE + "/{case_id}/evidence")
     async def add_evidence(case_id: str, body: EvidenceIn, request: Request, user=Depends(get_current_user)):
@@ -162,31 +189,39 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(422, "A shared email, name or phone is a signal, not evidence.")
         if kind not in idd.EVIDENCE_KINDS:
             raise HTTPException(422, f"kind must be one of: {', '.join(idd.EVIDENCE_KINDS)}")
-        note = _clean(body.note)
+        note, reference = _clean(body.note), _clean(body.reference)
         if not note:
             raise HTTPException(422, "Describe the evidence.")
-        row = await _load(case_id)
+        if kind in idd.REFERENCE_REQUIRED and not reference:
+            raise HTTPException(422, "Record the reference for what was checked (ticket, payment or document).")
+        row = await _load(case_id, user)
         if row["status"] not in idd.EVIDENCE_OPEN:
             raise HTTPException(409, f"This case is {row['status']}; evidence cannot be added.")
+        if len(row.get("evidence") or []) >= idd.MAX_EVIDENCE:
+            raise HTTPException(409, "This case has reached its evidence limit.")
         _check_revision(row, body.expected_revision)
         now = idd.now_utc()
         item = {"id": f"ide_{uuid.uuid4().hex[:12]}", "kind": kind, "note": note,
-                "reference": _clean(body.reference), "added_by": user["id"], "added_at": idd.iso(now)}
+                "reference": reference, "added_by": user["id"], "added_at": idd.iso(now)}
         result = await _write(row, {"updated_at": idd.iso(now)},
                               idd.history_entry("evidence_added", user["id"], now, before=row["status"],
                                                 after=row["status"], evidence_id=item["id"], kind=kind),
                               push={"evidence": item})
         await audit.record(action="identity_duplicate.evidence_added", user=user, request=request,
-                           resource_type="identity_duplicate_case", resource_id=case_id, metadata={"kind": kind})
+                           resource_type="identity_duplicate_case", resource_id=case_id,
+                           metadata={**_who(row), "kind": kind})
         return result
 
     @router.post(BASE + "/{case_id}/decision")
     async def decide(case_id: str, body: DecisionIn, request: Request, user=Depends(get_current_user)):
         _require_reviewer(user)
         privileged_session.enforce_step_up(user)
-        row = await _load(case_id)
-        if user.get("id") in row["candidate_user_ids"]:
-            raise HTTPException(403, "A reviewer cannot decide a case about their own account.")
+        row = await _load(case_id, user)
+        involved = {row.get("opened_by")} | {e.get("added_by") for e in row.get("evidence") or []}
+        if body.action in ("uphold", "reverse") and row.get("status") == idd.CHALLENGED:
+            involved.add(row.get("challenged_by"))
+        if user.get("id") in involved:
+            raise HTTPException(403, "The reviewer who decides must not have opened, evidenced or challenged this case.")
         _check_revision(row, body.expected_revision)
         reason = _clean(body.reason)
         if not reason:
@@ -211,14 +246,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 if (not aliases or len(set(aliases)) != len(aliases) or survivor in aliases
                         or not set(aliases) <= set(candidates)):
                     raise HTTPException(422, "Name one or more other candidates as aliases of the survivor.")
-                if not row.get("evidence"):
-                    raise HTTPException(422, "An alias plan needs recorded evidence; shared details are not proof.")
+                supporting = idd.plan_supporting(row.get("evidence"))
+                if not supporting:
+                    raise HTTPException(422, "An alias plan needs an account-holder statement, verified email control "
+                                             "or a referenced document check; shared details are not proof.")
                 if body.impact_reviewed is not True:
                     raise HTTPException(422, "Review the impact preview and confirm it before planning an alias.")
                 target = idd.ALIAS_PLANNED
                 decision.update({"survivor_user_id": survivor, "alias_user_ids": aliases,
-                                 "impact_at_decision": await idd.impact(db, candidates),
+                                 "impact_at_decision": await idd.impact(db, row["candidate_snapshots"]),
                                  "evidence_ids": [e["id"] for e in row["evidence"]],
+                                 "supporting_evidence_ids": [e["id"] for e in supporting],
                                  "execution": idd.EXECUTION_UNAVAILABLE})
                 extra = {"survivor_user_id": survivor, "alias_user_ids": aliases}
             changes.update({"status": target, "decision": decision})
@@ -228,25 +266,25 @@ def build_router(*, db, get_current_user) -> APIRouter:
             target = row.get("challenged_from")
             if target not in idd.DECIDED:
                 raise HTTPException(409, "The challenged decision could not be found.")
-            changes.update({"status": target, "challenged_from": None})
+            changes.update({"status": target, "challenged_from": None, "challenged_by": None})
         else:  # reverse
             if status not in idd.DECIDED + (idd.CHALLENGED,):
                 raise HTTPException(409, f"This case is {status}; there is no decision to reverse.")
             target = idd.OPEN
-            changes.update({"status": idd.OPEN, "decision": None, "challenged_from": None})
+            changes.update({"status": idd.OPEN, "decision": None, "challenged_from": None, "challenged_by": None})
             push = {"reversed_decisions": {**(row.get("decision") or {}), "reversed_by": user["id"],
                                            "reversed_at": idd.iso(now), "reversal_reason": reason}}
         entry = idd.history_entry(action, user["id"], now, before=status, after=target, reason=reason, **extra)
         result = await _write(row, changes, entry, push=push)
         await audit.record(action=f"identity_duplicate.{action}", user=user, request=request,
                            resource_type="identity_duplicate_case", resource_id=case_id,
-                           metadata={"from_status": status, "to_status": target})
+                           metadata={**_who(row), "from_status": status, "to_status": target, **extra})
         return result
 
     @router.post(BASE + "/{case_id}/challenge")
     async def challenge(case_id: str, body: ReasonIn, request: Request, user=Depends(get_current_user)):
         _require_intake(user)
-        row = await _load(case_id)
+        row = await _load(case_id, user)
         if row["status"] not in idd.DECIDED:
             raise HTTPException(409, f"This case is {row['status']}; only a decision can be challenged.")
         _check_revision(row, body.expected_revision)
@@ -255,17 +293,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(422, "A reason is required.")
         now = idd.now_utc()
         result = await _write(row, {"status": idd.CHALLENGED, "challenged_from": row["status"],
-                                    "updated_at": idd.iso(now)},
+                                    "challenged_by": user["id"], "updated_at": idd.iso(now)},
                               idd.history_entry("challenged", user["id"], now, before=row["status"],
                                                 after=idd.CHALLENGED, reason=reason))
         await audit.record(action="identity_duplicate.challenged", user=user, request=request,
-                           resource_type="identity_duplicate_case", resource_id=case_id)
+                           resource_type="identity_duplicate_case", resource_id=case_id, metadata=_who(row))
         return result
 
     @router.post(BASE + "/{case_id}/withdraw")
     async def withdraw(case_id: str, body: ReasonIn, request: Request, user=Depends(get_current_user)):
         _require_intake(user)
-        row = await _load(case_id)
+        row = await _load(case_id, user)
         if row["status"] != idd.OPEN:
             raise HTTPException(409, f"This case is {row['status']}; only an open case can be withdrawn.")
         _check_revision(row, body.expected_revision)
@@ -275,9 +313,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         now = idd.now_utc()
         result = await _write(row, {"status": idd.WITHDRAWN, "updated_at": idd.iso(now)},
                               idd.history_entry("withdrawn", user["id"], now, before=idd.OPEN,
-                                                after=idd.WITHDRAWN, reason=reason))
+                                                after=idd.WITHDRAWN, reason=reason), unset=["active_key"])
         await audit.record(action="identity_duplicate.withdrawn", user=user, request=request,
-                           resource_type="identity_duplicate_case", resource_id=case_id)
+                           resource_type="identity_duplicate_case", resource_id=case_id, metadata=_who(row))
         return result
 
     return router
