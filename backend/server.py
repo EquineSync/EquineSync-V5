@@ -121,6 +121,7 @@ from routes.service_provider_center import build_router as build_service_provide
 from routes.provider_documents import build_router as build_provider_documents_router
 from routes.provider_messaging import build_router as build_provider_messaging_router
 from routes.provider_client_requests import build_router as build_provider_client_requests_router
+from routes.service_openings import build_router as build_service_openings_router
 from routes.provider_care_reminders import build_router as build_provider_care_reminders_router
 from routes.horse_documents import build_router as build_horse_documents_router
 from routes.delegations import build_router as build_delegations_router
@@ -237,6 +238,14 @@ api_router.include_router(build_provider_documents_router(
 # core/provider_client_requests.py): gated by the ``client_invites`` capability
 # on the provider side; the owner side approves or declines.
 api_router.include_router(build_provider_client_requests_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-46-R003 / FF-46-R004 — service-specific openings, interest queues and
+# accountable offers (core/service_openings.py), behind
+# PROVIDER_FEATURES=service_openings (every route is 404 while it is off).
+api_router.include_router(build_service_openings_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
