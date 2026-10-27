@@ -197,17 +197,53 @@ def test_a_file_back_and_gone_again_gets_a_fresh_window():
     body = main.objects.pop("live-4")
     _reconcile(main, copy, clock)                           # day 30: missing
     clock.advance(days=5)
-    main.objects["live-4"] = body                           # restored with the same bytes: no new version
-    assert _sync(main, copy, clock)["copied"] == 0
+    main.objects["live-4"] = body                           # restored with the same bytes
+    assert _sync(main, copy, clock)["returned"] == 1        # one fresh version marks the return
     assert _reconcile(main, copy, clock)["returned"] == 1   # seen back
     clock.advance(minutes=30)
     del main.objects["live-4"]                              # gone again
     _reconcile(main, copy, clock)                           # day 35: missing again
     clock.advance(days=6, hours=23)
-    assert _reconcile(main, copy, clock)["failed"] == 0 and _bodies(copy, "live-4") == [b"x"]
+    assert _reconcile(main, copy, clock)["failed"] == 0 and _bodies(copy, "live-4")[-1:] == [b"x"]
     clock.advance(hours=2)
     _reconcile(main, copy, clock)
     assert _bodies(copy, "live-4") == []
+
+
+def test_a_same_bytes_restore_gone_again_before_reconcile_still_gets_its_window():
+    clock, main, copy = _pair()
+    _sync(main, copy, clock)
+    clock.advance(days=30)
+    body = main.objects.pop("live-6")
+    _reconcile(main, copy, clock)                           # day 30: recorded as gone
+    clock.advance(days=6, hours=23, minutes=50)
+    main.objects["live-6"] = body                           # restored with the same bytes
+    assert _sync(main, copy, clock)["returned"] == 1        # a fresh version restarts the window
+    clock.advance(minutes=5)
+    del main.objects["live-6"]                              # gone again before reconcile ran
+    for _ in range(7 * 4 * 24 - 1):                         # every 15 minutes for 7 days
+        clock.advance(minutes=15)
+        assert _reconcile(main, copy, clock)["failed"] == 0
+        assert _bodies(copy, "live-6"), clock()
+    clock.advance(hours=1)
+    _reconcile(main, copy, clock)
+    assert _bodies(copy, "live-6") == []
+
+
+def test_versions_follow_the_bucket_clock_not_the_sync_host_clock():
+    clock, main, copy = _pair(1)
+    _sync(main, copy, clock)
+    clock.advance(hours=1)
+    main.put("live-0", b"v2")
+    osc.sync(main, "m", copy, "c", apply=True, now=clock() + timedelta(hours=2))   # a fast host
+    clock.advance(minutes=15)
+    main.put("live-0", b"v3")
+    _sync(main, copy, clock)                                # corrected host: stamps earlier than v2's
+    clock.advance(minutes=15)
+    again = _sync(main, copy, clock)
+    assert again["already_copied"] == 1 and again["copied"] == 0
+    clock.advance(days=8)
+    assert _reconcile(main, copy, clock)["failed"] == 0 and _bodies(copy, "live-0")[-1:] == [b"v3"]
 
 
 def test_a_file_recopied_between_runs_restarts_its_window():

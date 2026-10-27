@@ -30,8 +30,8 @@ Every delete is of an object written more than 7 days earlier, so the lock
 never blocks one, and the manifest is written before any delete. Reconcile
 deletes nothing when its clock and the copy bucket's differ by more than 5
 minutes. To restore a file as it was at time T, take the newest v/<key>/
-version stamped at or before T (accurate to one sync run), and check the
-manifests for whether the file had already gone by then.
+version the copy bucket wrote at or before T (accurate to one sync run), and
+check the manifests for whether the file had already gone by then.
 
 Guards, so a wrong setting or a mass overwrite or deletion cannot empty or
 replace the copy unnoticed:
@@ -114,8 +114,9 @@ def _etag_name(etag: Optional[str]) -> str:
 
 
 def _versions(copy, copy_bucket: str) -> Dict[str, List[Dict]]:
-    """Each copied file's versions, oldest first. A version's `written` is
-    when the copy bucket stored it, which is what the lock counts from."""
+    """Each copied file's versions, oldest first by `written`: when the copy
+    bucket stored it, by the bucket's clock (what the lock counts from), so a
+    sync host's clock cannot reorder them."""
     found: Dict[str, List[Dict]] = {}
     for obj in list_objects(copy, copy_bucket, VERSIONS):
         key, _, name = obj["Key"][len(VERSIONS):].rpartition("/")
@@ -125,7 +126,7 @@ def _versions(copy, copy_bucket: str) -> Dict[str, List[Dict]]:
         found.setdefault(key, []).append({**obj, "stamped": stamped, "etag": name[_STAMP_LEN + 1:],
                                           "written": obj["LastModified"] or stamped})
     for held in found.values():
-        held.sort(key=lambda v: (v["stamped"], v["written"]))
+        held.sort(key=lambda v: (v["written"], v["stamped"]))
     return found
 
 
@@ -138,8 +139,12 @@ def sync(main, main_bucket: str, copy, copy_bucket: str, *, apply: bool,
     """Copy each new or changed main file as a new version; never delete."""
     now = now or datetime.now(timezone.utc)
     versions = _versions(copy, copy_bucket)
-    stats = {"main_objects": 0, "already_copied": 0, "new": 0, "changed": 0, "changed_last_24h": 0,
-             "changes_alert": 0, "too_long": 0, "copied": 0, "failed": 0}
+    # A file recorded as gone that is back in main gets a fresh version even
+    # with the same bytes: that restarts its window, so a restore that is
+    # deleted again before reconcile sees it still gets its full 7 days.
+    returned = set(_latest_manifest(copy, copy_bucket, now)[0]) if versions else set()
+    stats = {"main_objects": 0, "already_copied": 0, "new": 0, "changed": 0, "returned": 0,
+             "changed_last_24h": 0, "changes_alert": 0, "too_long": 0, "copied": 0, "failed": 0}
     new: List[Dict] = []
     changed: List[Dict] = []
     for obj in list_objects(main, main_bucket):
@@ -149,6 +154,9 @@ def sync(main, main_bucket: str, copy, copy_bucket: str, *, apply: bool,
             continue
         held = versions.get(obj["Key"])
         if not held:
+            new.append(obj)
+        elif obj["Key"] in returned:
+            stats["returned"] += 1
             new.append(obj)
         elif held[-1]["etag"] == _etag_name(obj["ETag"]) and held[-1]["Size"] == obj["Size"]:
             stats["already_copied"] += 1
@@ -237,6 +245,7 @@ def reconcile(main, main_bucket: str, copy, copy_bucket: str, *, apply: bool,
     in_copy = set(versions)
     gone = in_copy - in_main
     missing_since, skipped = _latest_manifest(copy, copy_bucket, now)
+    returned = len([k for k in missing_since if k in in_main])
     # A file copied again after its recorded time came back and went again
     # between runs: its window starts over.
     missing_since = {k: v for k, v in missing_since.items()
@@ -254,7 +263,7 @@ def reconcile(main, main_bucket: str, copy, copy_bucket: str, *, apply: bool,
         raise SystemExit(f"refusing: {len(newly)} of {len(in_copy)} copied files newly missing from the main bucket. "
                          "Check the main bucket settings, or pass --allow-missing with the expected count.")
     stats = {"copied_files": len(in_copy), "missing_from_main": len(gone), "newly_missing": len(newly),
-             "returned": len([k for k in missing_since if k in in_main]), "files_due": 0,
+             "returned": returned, "files_due": 0,
              "replaced_versions_due": 0, "old_manifests_due": 0, "bad_manifests_skipped": skipped,
              "missing_last_24h": 0, "missing_alert": 0, "deleted": 0, "failed": 0}
     manifest: Dict[str, str] = {}
