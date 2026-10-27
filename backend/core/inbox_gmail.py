@@ -377,6 +377,35 @@ async def disconnect(db, cfg: Optional[InboxConfig], user: Dict[str, Any]) -> Di
     return {"disconnected": True, "revocation_confirmed": confirmed, "connection_id": conn["id"]}
 
 
+async def revoke_for_user(db, user_id: str) -> None:
+    """For account deletion (Identity's account_lifecycle): revoke this person's Gmail grant
+    and keep no usable token.
+
+    Best effort: if Google can't be reached or the token can't be opened, that is logged and
+    the connection is still marked revoked, its sealed token deleted, its daily check turned
+    off and its pending candidates removed. A no-op when the feature is off or there is no
+    connection. Never raises for a Google or token failure.
+    """
+    if not hlc_features.enabled(FEATURE):
+        return
+    conn = await db[CONNECTIONS].find_one({"user_id": user_id}, {"_id": 0})
+    if not conn:
+        return
+    confirmed, cfg = False, config()
+    if cfg is not None and conn.get("refresh_token_envelope"):
+        try:
+            confirmed = await revoke(open_token(cfg, conn))
+        except Exception as exc:  # no traceback: it could carry the token
+            logger.warning("Inbox: revoking connection %s failed (%s)", conn["id"], type(exc).__name__)
+    if not confirmed:
+        logger.warning("Inbox: Google did not confirm revoking connection %s", conn["id"])
+    await db[CONNECTIONS].update_one({"id": conn["id"]}, {
+        "$set": {"status": "revoked", "status_reason": "account_deleted", "revocation_confirmed": confirmed,
+                 "recurrence.enabled": False, "recurrence.state": "off", "updated_at": _iso(_now())},
+        "$unset": {"refresh_token_envelope": ""}})
+    await db[CANDIDATES].delete_many({"connection_id": conn["id"]})
+
+
 # --- search --------------------------------------------------------------------
 
 def _clean_date(value: Optional[str]) -> Optional[date]:

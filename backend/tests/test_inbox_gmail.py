@@ -597,3 +597,45 @@ def test_an_unconfigured_feature_still_shows_and_removes_an_existing_connection(
         assert gone.json() == {"disconnected": True, "revocation_confirmed": False}
         assert await db[inbox.CONNECTIONS].count_documents({}) == 0
     _run(check, monkeypatch)
+
+
+def test_revoke_for_user_revokes_and_keeps_no_usable_token(monkeypatch):
+    async def check(as_user, db, google, storage):
+        await _connect(as_user)
+        await as_user("mgr").put("/api/inbox/gmail/recurrence", json={"enabled": True, "senders": ["@hayco.example"]})
+        await inbox.run_recurrence_once(db, AI_DRAFT_ALLOWED_ROLES)
+        await inbox.revoke_for_user(db, "mgr")
+        assert google.revoked == ["rt-1"]
+        conn = await db[inbox.CONNECTIONS].find_one({"user_id": "mgr"}, {"_id": 0})
+        assert conn["status"] == "revoked" and conn["revocation_confirmed"] is True
+        assert "refresh_token_envelope" not in conn and conn["recurrence"]["enabled"] is False
+        assert await db[inbox.CANDIDATES].count_documents({}) == 0
+        assert (await inbox.run_recurrence_once(db, AI_DRAFT_ALLOWED_ROLES))["checked"] == 0
+        await inbox.revoke_for_user(db, "mgr")  # a second call is harmless
+        assert google.revoked == ["rt-1"]
+    _run(check, monkeypatch)
+
+
+def test_revoke_for_user_marks_revoked_even_when_google_is_unreachable(monkeypatch):
+    async def check(as_user, db, google, storage):
+        await _connect(as_user)
+
+        def down(request):
+            raise httpx.ConnectError("down", request=request)
+        monkeypatch.setattr(inbox, "_transport", httpx.MockTransport(down))
+        await inbox.revoke_for_user(db, "mgr")
+        conn = await db[inbox.CONNECTIONS].find_one({"user_id": "mgr"}, {"_id": 0})
+        assert conn["status"] == "revoked" and conn["revocation_confirmed"] is False
+        assert "refresh_token_envelope" not in conn
+    _run(check, monkeypatch)
+
+
+def test_revoke_for_user_is_a_no_op_when_off_or_not_connected(monkeypatch):
+    async def check(as_user, db, google, storage):
+        await inbox.revoke_for_user(db, "nobody")
+        await _connect(as_user)
+        monkeypatch.setenv(hlc_features.ENV_VAR, "")
+        await inbox.revoke_for_user(db, "mgr")
+        conn = await db[inbox.CONNECTIONS].find_one({"user_id": "mgr"}, {"_id": 0})
+        assert conn["status"] == "active" and "refresh_token_envelope" in conn and google.revoked == []
+    _run(check, monkeypatch)

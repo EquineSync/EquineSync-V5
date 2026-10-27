@@ -61,7 +61,7 @@ Tokens never appear in API responses, logs or audit metadata. The configuration 
 
 **Structure only.** Search and the recurring check read parts up to six levels deep (forwarded messages nest). Importing a plain-text body fetches that one message in full, because the body is what the person chose to import.
 
-**Deleted accounts.** The four inbox collections are on the retention job's deleted-account list (`core/retention.py`), so their rows are removed 90 days after an account is deleted, like refresh tokens and notifications. Until then the opt-in is paused (the account is not current) and nothing is fetched. Revoking the Google token at the moment of deletion would belong in the Identity deletion path. It is not built and is listed as a follow-up.
+**Deleted accounts.** The four inbox collections are on the retention job's deleted-account list (`core/retention.py`), so their rows are removed 90 days after an account is deleted, like refresh tokens and notifications. Until then the opt-in is paused (the account is not current) and nothing is fetched. For revocation at the moment of deletion, `core.inbox_gmail.revoke_for_user(db, user_id)` is the hook for Identity's deletion path (`account_lifecycle`). It revokes the grant with Google (best effort), marks the connection `revoked` with `revocation_confirmed`, deletes the sealed token, turns the daily check off and removes pending candidates. It never raises for a Google failure, and it is a no-op while the switch is off or when there is no connection. Calling it from the deletion path is Identity's change.
 
 ## External and founder steps (not done in code)
 
