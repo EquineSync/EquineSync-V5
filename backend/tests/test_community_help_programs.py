@@ -293,3 +293,31 @@ def test_a_required_label_hides_a_task_but_never_blocks_an_alert(monkeypatch, on
     assert alert.status_code == 200, alert.text
     labels = _client(MANAGER, db).get(P).json()["starter_labels"]
     assert {"Injections", "Handling stallions"} <= set(labels) and len(labels) == 8
+
+
+# ---- founder, 27 Oct: B31 (any opted-in member may alert) and B32 (the program's operator is copied) ----
+
+def test_an_opted_in_member_not_yet_admitted_can_still_raise_an_alert(monkeypatch, on):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    rules(db, join_mode="request")
+    _opt_in(db, OWNER)
+    assert _client(OWNER, db).get("/api/community-help/board").json()["scope"]["mode"] == "not_admitted"  # tasks stay closed
+    alert = _client(OWNER, db).post("/api/community-help/alerts", json={"horse_id": "horse-2", "kind": "injury",
+                                                                        "message": "Swollen near hind"})
+    assert alert.status_code == 200, alert.text
+
+
+def test_an_alert_also_tells_the_program_operator(monkeypatch, on):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    alert = _client(RIDER, db).post("/api/community-help/alerts", json={"horse_id": "horse-1", "kind": "injury",
+                                                                        "message": "Lame on the right fore"})
+    assert alert.status_code == 200, alert.text
+    stored = db["community_help_alerts"].rows[-1]
+    assert stored["route"] == "trainer" and stored["recipient_user_ids"][0] == "trainer-1"  # the built routing stands
+    assert MANAGER["id"] in stored["operator_user_ids"]  # the facility program's operator, copied
+    assert MANAGER["id"] in stored["recipient_user_ids"]  # so they can acknowledge it too

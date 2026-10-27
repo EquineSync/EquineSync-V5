@@ -485,3 +485,16 @@ async def drop_retired_labels(db, actor: Dict[str, Any], barn_id: str, key: Dict
             except HTTPException:
                 continue
     return changed
+
+
+async def alert_operators(db, barn_id: str, scope: Dict[str, Any], horse_id: str) -> List[str]:
+    """B32 (founder, 27 Oct): who runs the program an alert came from. The facility program is run
+    by barn management; a trainer program by its trainer, for a horse on that trainer's roster."""
+    from core import community_help as ch
+    if scope.get("covered_by") == "facility":
+        return await ch.barn_staff_ids(db, barn_id, ("admin", "barn_owner", "barn_manager"))
+    out = []
+    for trainer_id in scope.get("trainer_user_ids") or []:
+        if horse_id in await ch.trainer_roster_horse_ids(db, barn_id, trainer_id):
+            out.append(trainer_id)
+    return out

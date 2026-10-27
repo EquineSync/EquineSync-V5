@@ -128,10 +128,12 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
     async def _member_scope(user: Dict[str, Any]) -> Dict[str, Any]:
         return await ch.resolve_member_scope(db, resolve_barn_id(user), user)
 
-    async def _require_active_member(user: Dict[str, Any], request: Request, what: str) -> Dict[str, Any]:
+    async def _require_active_member(user: Dict[str, Any], request: Request, what: str, *,
+                                     admitted_only: bool = True) -> Dict[str, Any]:
         if not ch.is_member_role(user):
             _deny(user, what, "Community help is for rider, owner, and guardian accounts", request)
-        scope = await _member_scope(user)
+        # B31 (founder, 27 Oct): an alert needs only opting in, admitted to a program or not.
+        scope = await _member_scope(user) if admitted_only else await ch._program_scope(db, resolve_barn_id(user), user)
         if scope.get("mode") == "not_admitted":
             _deny(user, what, "This community help program admits members by invitation or request; you are not admitted yet", request)
         if scope["mode"] == "off":
@@ -527,13 +529,20 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
     async def create_alert(body: AlertIn, request: Request, user=Depends(get_current_user)):
         """Raising an alert is the emergency path. A required qualification hides a task but never
         blocks an emergency or immediate-judgment action (QR-095; founder, 27 Oct, final), so no
-        program qualification is checked here."""
+        program qualification is checked here; and any opted-in member may raise one, admitted to
+        a program or not (B31). It goes where alerts always went, and also to the operator of the
+        program it came from (B32)."""
         barn_id = resolve_barn_id(user)
-        scope = await _require_active_member(user, request, "alert")
+        scope = await _require_active_member(user, request, "alert", admitted_only=not programs.enabled())
         horse = await db.horses.find_one({"id": body.horse_id, "barn_id": barn_id}, {"_id": 0})
         if not horse or not ch.horse_in_scope(scope, body.horse_id):
             raise HTTPException(404, "Horse not found")
         recipients, route = await ch.alert_recipients(db, barn_id, horse)
+        operators: List[str] = []
+        if programs.enabled():
+            operators = [uid for uid in await programs.alert_operators(db, barn_id, scope, body.horse_id)
+                         if uid != user["id"] and uid not in recipients]
+            recipients = [*recipients, *operators]
         ts = ch.iso(ch.now_utc())
         doc = {
             "id": ch.new_id(),
@@ -549,6 +558,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             "status": ch.ALERT_OPEN,
             "route": route,
             "recipient_user_ids": recipients,
+            "operator_user_ids": operators,
             "created_at": ts,
             "updated_at": ts,
             "acknowledged_at": None,
