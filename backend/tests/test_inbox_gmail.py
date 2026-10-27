@@ -699,11 +699,13 @@ def test_a_refused_token_never_relabels_a_revoked_connection(monkeypatch):
 def test_revoke_for_user_without_any_configuration_still_drops_the_token(monkeypatch):
     async def check(as_user, db, google, storage):
         await _connect(as_user)
+        await as_user("mgr").put("/api/inbox/gmail/recurrence", json={"enabled": True, "senders": ["@hayco.example"]})
         for key in ("GOOGLE_INBOX_CLIENT_ID", "GOOGLE_INBOX_CLIENT_SECRET", "INBOX_TOKEN_KEYRING_JSON"):
             monkeypatch.delenv(key)  # nothing configured, as after a config gap
         await inbox.revoke_for_user(db, "mgr")
         conn = await db[inbox.CONNECTIONS].find_one({"user_id": "mgr"}, {"_id": 0})
         assert conn["status"] == "revoked" and conn["status_reason"] == "account_deleted"
         assert conn["revocation_confirmed"] is False and "refresh_token_envelope" not in conn
+        assert conn["recurrence"]["enabled"] is False and conn["recurrence"]["state"] == "off"
         assert google.revoked == []  # the Google call is skipped, nothing else is
     _run(check, monkeypatch)
