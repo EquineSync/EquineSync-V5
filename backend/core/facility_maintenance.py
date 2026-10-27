@@ -39,6 +39,15 @@ with the same body returns the recorded result instead of acting twice.
 
 Not built, and said so by ``capabilities``: inspections, contractor access,
 capital budgets, photo attachments and email notices.
+
+Utility failures (FF-18-R007), behind ``FACILITY_FEATURES=utility_failures``:
+a report may name the failed utility. The V3.1 barn lifecycle (adopted,
+C0-015) says "Water, electrical, drainage, ventilation, fire, gate, fencing,
+and access-control failures require heightened escalation", so such a report
+also sends an immediate in-app notice to each current barn lead. It sets no
+severity. QR-095 lets the person on the spot make a timely judgment and reach a
+superior directly, so the report can say what was done there and then. There
+is no fallback-contact rule, so none is invented.
 """
 from __future__ import annotations
 
@@ -95,6 +104,16 @@ MAX_NOTES = 200
 MAX_TEAM_MEMBERS = 50
 MAX_VISIT_ISSUES = 50
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9_-]{6,128}$")
+
+UTILITY_FEATURE = "utility_failures"
+UTILITY_KINDS = ("water", "electrical", "drainage", "ventilation", "fire", "gate", "fencing", "access_control")
+LEAD_ROLES = ("admin", "barn_owner", "barn_manager")
+
+
+def utility_enabled() -> bool:
+    from core import facility_features
+    return facility_features.enabled(UTILITY_FEATURE)
+
 
 UNAVAILABLE = {
     "photos": "Photo attachments are not available yet. Describe what you saw.",
@@ -234,13 +253,18 @@ async def ensure_indexes(db) -> None:
 
 
 def capabilities(enabled: bool, user) -> Dict[str, Any]:
+    utility = enabled and utility_enabled()
+    unavailable = dict(UNAVAILABLE)
+    if utility:
+        unavailable["fallback_contacts"] = "Fallback contacts for a utility failure are not set up: there is no rule for who they are."
     return {
         "enabled": enabled,
         "can_report": enabled and can(user, REPORT_CAP),
         "can_work": enabled and is_worker(user),
         "can_manage": enabled and is_manager(user),
         "target_kinds": list(TARGET_KINDS),
-        "unavailable": dict(UNAVAILABLE),
+        "utility_kinds": list(UTILITY_KINDS) if utility else [],
+        "unavailable": unavailable,
     }
 
 
@@ -361,6 +385,12 @@ def issue_view(issue: Dict[str, Any], user) -> Dict[str, Any]:
         "id", "version", "status", "target", "description", "observed_at", "entered_at", "reporter",
         "potential_hazard", "information_requests", "resolution", "resolution_amendments", "disposition",
         "service")}
+    # FF-18-R007: the failed utility and what was done on the spot.
+    base.update({key: deepcopy(issue[key]) for key in ("utility_kind", "action_taken") if key in issue})
+    if "escalation" in issue:
+        escalation = issue["escalation"] or {}
+        base["escalation"] = (deepcopy(escalation) if is_worker(user)
+                              else {"level": escalation.get("level"), "anyone_told": bool(escalation.get("notified"))})
     base["team"] = deepcopy(issue.get("team"))
     base["setup_needed"] = issue.get("status") in OPEN_STATES and not issue.get("team")
     base["open"] = issue.get("status") in OPEN_STATES
@@ -437,12 +467,19 @@ async def report_issue(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
     await ensure_indexes(db)
     request_id = request_id_of(body.get("request_id"))
     barn_id = resolve_barn_id(user)
-    body_hash = _digest(["report", {k: body.get(k) for k in ("target", "description", "observed_at", "potential_hazard")}])
+    # The original four fields hash as before, so earlier receipts still replay;
+    # the utility fields join the hash only when a report carries them.
+    hashed = {k: body.get(k) for k in ("target", "description", "observed_at", "potential_hazard")}
+    hashed.update({k: body[k] for k in ("utility_kind", "action_taken") if body.get(k) is not None})
+    body_hash = _digest(["report", hashed])
     existing = await db[ISSUES].find_one({"barn_id": barn_id, "reporter.user_id": user.get("id"),
                                           "create_request_id": request_id}, {"_id": 0})
     if existing:
         if existing.get("create_body_hash") != body_hash:
             raise _changed("request_id_reused", "That request id was already used for a different report.")
+        if existing.get("utility_kind") and not (existing.get("escalation") or {}).get("complete"):
+            # A resend finishes an escalation the first answer did not complete.
+            existing = await escalate_utility_failure(db, existing, user)
         return {"receipt": _receipt(existing), "issue": issue_view(existing, user), "replayed": True}
     if body.get("photo_refs"):
         raise _bad(UNAVAILABLE["photos"])
@@ -452,6 +489,16 @@ async def report_issue(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
     hazard = body.get("potential_hazard", False)
     if type(hazard) is not bool:
         raise _bad("potential_hazard must be true or false.")
+    utility_kind, action_taken = None, None
+    if body.get("utility_kind") is not None or body.get("action_taken") is not None:
+        if not utility_enabled():
+            raise _bad("Utility failure reports are not available.")
+        if body.get("utility_kind") is not None and body.get("utility_kind") not in UTILITY_KINDS:
+            raise _bad("utility_kind must be one of: " + ", ".join(UTILITY_KINDS) + ".")
+        utility_kind = body.get("utility_kind")
+        if utility_kind is None:
+            raise _bad("action_taken goes with a utility_kind: say which utility failed.")
+        action_taken = _text(body.get("action_taken"), "action_taken", 1000) if body.get("action_taken") is not None else None
     team = await _responsible_team(db, barn_id, target)
     now = _now()
     issue_id = _new("fmi")
@@ -460,6 +507,8 @@ async def report_issue(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
         "create_request_id": request_id, "create_body_hash": body_hash,
         "target": target, "description": description, "observed_at": observed_at, "entered_at": now,
         "reporter": _actor(user), "potential_hazard": hazard,
+        **({"utility_kind": utility_kind} if utility_kind else {}),
+        **({"action_taken": action_taken} if action_taken else {}),
         "team": team, "assignee": None, "information_requests": [], "notes": [],
         "resolution": None, "resolution_amendments": [], "disposition": None,
         "service": {"restricted": False, "restriction": None, "verification": None},
@@ -474,7 +523,66 @@ async def report_issue(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
     except DuplicateKeyError:
         # A concurrent retry of the same request won; answer with its receipt.
         return await report_issue(db, user, body)
+    if utility_kind:
+        doc = await escalate_utility_failure(db, doc, user)
     return {"receipt": _receipt(doc), "issue": issue_view(doc, user), "replayed": False}
+
+
+async def _barn_leads(db, barn_id: str) -> List[str]:
+    """Current leads of this barn: home-barn leads and leads by an active
+    facility membership here (core/active_barn.py)."""
+    ids = {row["id"] for row in await db.users.find({"barn_id": barn_id, "role": {"$in": list(LEAD_ROLES)}},
+                                                   {"_id": 0, "id": 1}).to_list(500)}
+    rows = await db.account_memberships.find(
+        {"membership_status": "active", "account_type": "facility", "role": {"$in": list(LEAD_ROLES)},
+         "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]}, {"_id": 0, "user_id": 1}).to_list(500)
+    ids |= {row["user_id"] for row in rows if row.get("user_id")}
+    people = await db.users.find({"id": {"$in": sorted(ids)}}, {**PRINCIPAL_STATUS_PROJECTION, "id": 1}).to_list(1000)
+    return sorted(p["id"] for p in people if principal_is_current(p))
+
+
+async def escalate_utility_failure(db, issue: Dict[str, Any], reporter) -> Dict[str, Any]:
+    """FF-18-R007: one immediate in-app notice per current barn lead, each
+    recorded as told or failed. It never fails the report: an escalation that
+    could not finish is completed by a resend of the same report, and the
+    deterministic notice ids keep a lead from being told twice."""
+    import logging
+    previous = issue.get("escalation") or {}
+    told = set(previous.get("told") or [])
+    failed: List[str] = []
+    now = _now()
+    try:
+        leads = [uid for uid in await _barn_leads(db, issue["barn_id"]) if uid != reporter.get("id")]
+    except Exception:
+        logging.getLogger(__name__).exception("utility failure leads unavailable for %s", issue.get("id"))
+        leads, failed = [], ["leads_unavailable"]
+    for uid in leads:
+        if uid in told:
+            continue
+        nid = "fmu_" + _digest([issue["id"], uid])[:32]
+        try:
+            await db.notifications.insert_one({
+                "_id": nid, "id": nid, "user_id": uid, "event_id": issue["id"],
+                "event_type": "facility_maintenance.utility_failure", "category": "facility_maintenance",
+                "title": f"Utility failure: {issue['utility_kind'].replace('_', ' ')}",
+                "summary": (issue.get("description") or "")[:200],
+                "link": f"/maintenance/issues/{issue['id']}", "link_label": "Open the report",
+                "occurred_at": now, "read_at": None, "created_at": now,
+            })
+            told.add(uid)
+        except DuplicateKeyError:
+            told.add(uid)
+        except Exception:
+            logging.getLogger(__name__).exception("utility failure notice failed for %s", issue.get("id"))
+            failed.append(uid)
+    escalation = {"level": "heightened", "told": sorted(told), "notified": len(told), "failed": failed,
+                  "complete": not failed, "at": previous.get("at") or now, "updated_at": now}
+    try:
+        await db[ISSUES].update_one({"id": issue["id"], "barn_id": issue["barn_id"]}, {"$set": {"escalation": escalation}})
+    except Exception:
+        logging.getLogger(__name__).exception("utility failure escalation not recorded for %s", issue.get("id"))
+        escalation["complete"] = False
+    return {**issue, "escalation": escalation}
 
 
 def _receipt(doc: Dict[str, Any]) -> Dict[str, Any]:

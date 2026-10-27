@@ -363,3 +363,14 @@ def test_staff_still_read_whole_plans(endpoint, role):
             "data": {"horse_id": "H1", "goal": "g", "plan_notes": "STAFF_NOTES"}, "updated_at": "2026-10-19"}
     db.training_plans.rows = [plan]
     assert client.get(PATH).json()["plans"] == [plan]
+
+
+@pytest.mark.parametrize("flag", [True, "true", 1, [True], None])
+def test_plan_notes_cross_only_on_an_exact_true(endpoint, flag):
+    client, db, _ = endpoint("horse_owner")
+    row = {"id": "plan", "barn_id": "B1", "data": {"horse_id": "H1", "goal": "g", "plan_notes": "SHARED_NOTES"}, "updated_at": "2026-10-19"}
+    if flag is not None:
+        row["notes_owner_visible"] = flag
+    db.training_plans.rows = [row]
+    plans = client.get(PATH).json()["plans"]
+    assert ("SHARED_NOTES" in str(plans)) is (flag is True)

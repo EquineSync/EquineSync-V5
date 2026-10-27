@@ -270,6 +270,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         refused = sorted(k for k in updates if k not in allowed)
         if refused:
             raise HTTPException(422, f"These fields cannot be changed here: {', '.join(refused)}")
+        # FF-18-R004 (turnout_plans): turnout group and stall are plan fields (QR-094).
+        from core import turnout_plans
+        await turnout_plans.check_horse_record(db, user, existing.get("barn_id"), existing, updates)
         if updates:
             await db.horses.update_one(scope, {"$set": updates})
         return await db.horses.find_one(scope, {"_id": 0})
