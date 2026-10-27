@@ -18,8 +18,8 @@ placement needs separate founder authorization (none exists, so none here).
   at any time, whatever the listing's state: it leaves search at once, any
   draft or waiting version is cancelled (kept, marked withdrawn), and nothing
   (a later publish, a lifted restriction) puts it back until the provider
-  submits again. A listing whose provider is no longer a current account is
-  not shown (the one account rule, core/account_memberships.py).
+  submits again. A listing whose provider is no longer a current provider
+  account is not shown (the one account rule, core/account_memberships.py).
 * **Revisions.** Versions are draft, submitted, published, rejected or
   superseded. A submitted version is never edited. A platform reviewer
   publishes or rejects it (never their own); publishing a new version
@@ -142,7 +142,9 @@ def _fields(raw: Any) -> Dict[str, Dict[str, Any]]:
                 raise HTTPException(422, f"{name} is a list of 1 to {most} entries.")
             value = []
             for item in items:
-                text = _text(item, 80)
+                text = _text(item, 1000)
+                if text and len(text) > 80:
+                    raise HTTPException(422, f"Each {name} entry is at most 80 characters.")
                 if name == "service_area_states":
                     text = text.upper() if text else None
                     if not text or not _STATE.match(text):
@@ -221,15 +223,22 @@ async def submit(db, user) -> Dict[str, Any]:
         raise HTTPException(409, "There is no draft to submit.")
     if await db[VERSIONS].find_one({"listing_id": listing["id"], "status": "submitted"}, {"_id": 1}):
         raise HTTPException(409, "A version is already waiting for review.")
-    try:
+    from core.provider_client_decisions import _transaction
+
+    async def send(session):
+        # One transaction: the draft becomes the waiting version and, since submitting is opting in
+        # again, the listing stops being withdrawn. Neither happens without the other.
         result = await db[VERSIONS].update_one({"id": draft["id"], "status": "draft"},
-                                               {"$set": {"status": "submitted", "submitted_at": _now()}})
+                                               {"$set": {"status": "submitted", "submitted_at": _now()}},
+                                               session=session)
+        if result.matched_count != 1:
+            raise HTTPException(409, "The draft changed. Reload it and try again.")
+        await db[LISTINGS].update_one({"id": listing["id"]}, {"$set": {"withdrawn": False}, "$inc": {"revision": 1}},
+                                      session=session)
+    try:
+        await _transaction(db, send)
     except DuplicateKeyError:   # a concurrent submit won
         raise HTTPException(409, "A version is already waiting for review.") from None
-    if result.matched_count != 1:
-        raise HTTPException(409, "The draft changed. Reload it and try again.")
-    # Submitting is opting in again: a withdrawal no longer holds the listing back.
-    await db[LISTINGS].update_one({"id": listing["id"]}, {"$set": {"withdrawn": False}, "$inc": {"revision": 1}})
     return await db[VERSIONS].find_one({"id": draft["id"]}, {"_id": 0})
 
 
@@ -243,16 +252,28 @@ async def withdraw(db, user) -> Dict[str, Any]:
         raise HTTPException(409, "There is no listing to withdraw.")
     if listing.get("withdrawn"):
         raise HTTPException(409, "The listing is already withdrawn.")
+    from core.provider_client_decisions import _transaction
     ts = _now()
-    await db[VERSIONS].update_many({"listing_id": listing["id"], "status": {"$in": ["draft", "submitted"]}},
-                                   {"$set": {"status": "withdrawn", "withdrawn_at": ts}})
     updates: Dict[str, Any] = {"withdrawn": True, "withdrawn_at": ts}
     if listing.get("state") == "listed":
         updates["state"] = "withdrawn"
-    result = await db[LISTINGS].update_one({"id": listing["id"], "revision": listing.get("revision")},
-                                           {"$set": updates, "$inc": {"revision": 1}})
-    if result.matched_count != 1:
-        raise HTTPException(409, "The listing changed. Reload it and try again.")
+    entries = [dict(r) for r in listing.get("restrictions") or [] if isinstance(r, dict)]
+    active = next((r for r in reversed(entries) if r.get("state") == "active"), None)
+    if active:
+        # Withdrawn while restricted: lifting returns it to "withdrawn", even after a later submit.
+        active["prior_state"] = "withdrawn"
+        updates["restrictions"] = entries
+
+    async def leave(session):
+        # One transaction: the listing (fenced on its revision) and its waiting versions move together,
+        # so a refused withdrawal has cancelled nothing.
+        result = await db[LISTINGS].update_one({"id": listing["id"], "revision": listing.get("revision")},
+                                               {"$set": updates, "$inc": {"revision": 1}}, session=session)
+        if result.matched_count != 1:
+            raise HTTPException(409, "The listing changed. Reload it and try again.")
+        await db[VERSIONS].update_many({"listing_id": listing["id"], "status": {"$in": ["draft", "submitted"]}},
+                                       {"$set": {"status": "withdrawn", "withdrawn_at": ts}}, session=session)
+    await _transaction(db, leave)
     return await own(db, user)
 
 
@@ -403,7 +424,10 @@ async def search(db, *, category: Optional[str] = None, state: Optional[str] = N
     nxt = f"{rows[-1].get('sort_key')}|{rows[-1].get('id')}" if len(rows) == size else None
     # A provider who is no longer a current account is not shown (filtered after the page, so a page may be short).
     current = set(await without_terminated_principals(db, [r.get("provider_user_id") for r in rows]))
-    rows = [r for r in rows if r.get("provider_user_id") in current]
+    providers = {u["id"] for u in await db.users.find(
+        {"id": {"$in": sorted(current)}}, {"_id": 0, "id": 1, "role": 1}).to_list(len(current) or 1)
+        if is_provider_user(u)}
+    rows = [r for r in rows if r.get("provider_user_id") in providers]
     return {"items": [public_view(r) for r in rows], "ordering": ORDERING,
             "filters": {"category": category, "state": state}, "next": nxt}
 

@@ -311,6 +311,39 @@ def test_a_restricted_provider_can_withdraw_and_lifting_does_not_relist(client, 
     assert decide(client, vid).status_code == 200 and len(search(client).json()["items"]) == 1
 
 
+def test_a_withdrawal_during_a_restriction_survives_a_later_submit(client, isolated_app_database, enabled,
+                                                                   step_ups):
+    seed(isolated_app_database)
+    publish(client, name="Old Name", phone_public=True)
+    lid = search(client).json()["items"][0]["listing_id"]
+    url = f"/api/admin/provider-directory/listings/{lid}"
+    client.post(url + "/restrict", headers=h(ADMIN), json={"reason": "r", "notice": "n"})
+    client.post("/api/service-provider/directory/listing/withdraw", headers=h(VET))
+    draft(client, name="New Name")
+    submit(client)                                                          # waiting, not reviewed
+    lifted = client.post(url + "/lift", headers=h(ADMIN), json={"reason": "ok"}).json()
+    assert lifted["state"] == "withdrawn"
+    assert search(client).json()["items"] == []                             # the withdrawn Old Name stays hidden
+
+
+def test_a_refused_withdrawal_cancels_nothing(client, isolated_app_database, enabled, step_ups, monkeypatch):
+    from core import provider_directory as pd
+    db = seed(isolated_app_database)
+    publish(client)
+    waiting = draft(client, name="Second").json()["id"]
+    submit(client)
+    real = pd._listing_for
+
+    async def racing(dbx, user, **kw):
+        row = await real(dbx, user, **kw)
+        db.provider_listings.update_one({"provider_user_id": VET}, {"$inc": {"revision": 1}})   # moved meanwhile
+        return row
+    monkeypatch.setattr(pd, "_listing_for", racing)
+    assert client.post("/api/service-provider/directory/listing/withdraw", headers=h(VET)).status_code == 409
+    assert db.provider_listing_versions.find_one({"id": waiting})["status"] == "submitted"
+    assert db.provider_listings.find_one({"provider_user_id": VET})["withdrawn"] is False
+
+
 def test_a_reviewer_never_lifts_or_reads_reviews_of_their_own_listing(client, isolated_app_database, enabled,
                                                                       step_ups, monkeypatch):
     db = seed(isolated_app_database)
@@ -360,12 +393,15 @@ def test_a_provider_who_is_no_longer_current_is_not_shown(client, isolated_app_d
     assert search(client).json()["items"] == []
     db.users.update_one({"id": VET}, {"$set": {"account_status": "active"}})
     assert len(search(client).json()["items"]) == 1
+    db.users.update_one({"id": VET}, {"$set": {"role": "horse_owner"}})     # no longer a provider
+    assert search(client).json()["items"] == []
 
 
 @pytest.mark.parametrize("bad", [
     {"website": {"value": "javascript:alert(1)", "public": True}},
     {"email": {"value": "not an email", "public": True}},
     {"bio": {"value": "x" * 1001, "public": True}},
+    {"services": {"value": ["y" * 81], "public": True}},
 ])
 def test_contact_fields_are_checked_not_silently_cut(client, isolated_app_database, enabled, bad):
     seed(isolated_app_database)
