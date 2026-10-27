@@ -23,7 +23,7 @@ from core.permissions import ADMIN_ROLES, STAFF_ROLES, STAFF_ASSIGNMENT_TARGET_R
 from core import launch_migrations
 from pymongo.errors import DuplicateKeyError
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
-from core import barn_scope, billing_access, facility_locations, invoice_aging, payroll_rules, turnout_plans
+from core import barn_scope, billing_access, facility_locations, invoice_aging, payroll_rules, tack_loans, turnout_plans
 from core.training_projection import owner_plan_summary, owner_ride_summary, owner_show_summary, owner_training_summary
 from storage import build_key, get_provider, validate_upload
 
@@ -2030,6 +2030,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             write_scope = automation_access.query(user, write_scope)
         await turnout_plans.check(db, user, existing["barn_id"], module_key, existing.get("data") or {},
                                   previous=existing.get("data") or {}, archive=True)
+        # FF-25-R004 (tack_loans): an item out on loan stays until its return is recorded.
+        await tack_loans.check_archive(db, existing["barn_id"], module_key, record_id)
         fields = {"archived_at": _now_iso(), "updated_at": _now_iso(), "updated_by": user["id"]}
         if module_key == "stall-map" and facility_locations.enabled():
             # FF-18-R006: an assignment ends with a reason; it stays as history.
@@ -2040,6 +2042,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             archived = await arena_admission.update(db, existing, fields)
         else:
             await commands.cas_fields(db[mod["collection"]], write_scope, existing, fields)
+            await tack_loans.undo_archive_if_on_loan(db, existing, fields, module_key)
             archived = await db[mod["collection"]].find_one({"id": record_id}, {"_id": 0})
         await write_audit(
             action="record_archived",
@@ -3567,6 +3570,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             target = next((row for row in rows if row["id"] == parsed.target_id), None)
             if not target: raise HTTPException(404, "Current record not found.")
             stalls = context["subject_id"] == "stall-map" and facility_locations.enabled()
+            if action != "update":  # FF-25-R004: refused before the receipt is claimed
+                await tack_loans.check_archive(db, target["barn_id"], context["subject_id"], target["id"])
             if action == "update":
                 mod = _module_for(context["subject_id"])
                 allowed = {field["key"] for field in mod["fields"]}
