@@ -1,0 +1,97 @@
+// The website's demo request (FF-45-R004). Shown only when the server says the
+// form is on; the lead goes to the CRM and EquineSync keeps no lead record.
+import React, { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { api } from "../lib/api";
+
+const ROLE_LABELS = {
+  barn_owner_or_manager: "Barn owner or manager",
+  trainer: "Trainer",
+  horse_owner: "Horse owner",
+  rider_or_parent: "Rider or parent",
+  service_provider: "Vet, farrier or other provider",
+  other: "Something else",
+};
+
+const EMPTY = { name: "", email: "", phone: "", barn_name: "", role: "", horse_count: "", message: "", consent: false, company_website: "" };
+
+export default function LeadForm() {
+  const [form, setForm] = useState(null);
+  const [values, setValues] = useState(EMPTY);
+  const [state, setState] = useState("idle");
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let alive = true;
+    api.get("/public/lead-form").then((r) => { if (alive && r.data?.enabled) setForm(r.data); }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
+
+  if (!form) return null;
+
+  const set = (key) => (e) => setValues((v) => ({ ...v, [key]: e.target.type === "checkbox" ? e.target.checked : e.target.value }));
+
+  const submit = async (e) => {
+    e.preventDefault();
+    setError("");
+    if (!values.consent) { setError("Please agree to be contacted about EquineSync."); return; }
+    setState("sending");
+    try {
+      await api.post("/public/leads", {
+        name: values.name, email: values.email, role: values.role, consent: true, form_token: form.form_token,
+        phone: values.phone || null, barn_name: values.barn_name || null, message: values.message || null,
+        horse_count: values.horse_count === "" ? null : Number(values.horse_count),
+        company_website: values.company_website || null,
+      });
+      setState("sent");
+    } catch (err) {
+      setState("idle");
+      setError(err?.response?.status === 429 ? "Too many requests. Please try again later."
+        : "We couldn't send that. Check the fields and try again.");
+    }
+  };
+
+  if (state === "sent") {
+    return (
+      <section className="border-t border-white/10 py-20 px-6 md:px-12" data-testid="lead-form-sent">
+        <div className="max-w-2xl mx-auto text-white" role="status">
+          <h2 className="font-display text-3xl mb-3">Thank you</h2>
+          <p className="text-white/70">We'll be in touch about a demo.</p>
+        </div>
+      </section>
+    );
+  }
+
+  const field = "w-full rounded-lg bg-white/5 border border-white/15 px-3 py-2 text-white";
+  return (
+    <section className="border-t border-white/10 py-20 px-6 md:px-12" aria-labelledby="lead-form-title" data-testid="lead-form">
+      <form className="max-w-2xl mx-auto text-white space-y-4" onSubmit={submit} noValidate>
+        <h2 id="lead-form-title" className="font-display text-3xl">Request a demo</h2>
+        <label className="block">Your name<input className={field} required maxLength={120} value={values.name} onChange={set("name")} autoComplete="name" /></label>
+        <label className="block">Email<input className={field} type="email" required maxLength={254} value={values.email} onChange={set("email")} autoComplete="email" /></label>
+        <label className="block">Phone (optional)<input className={field} type="tel" maxLength={40} value={values.phone} onChange={set("phone")} autoComplete="tel" /></label>
+        <label className="block">I am a
+          <select className={field} required value={values.role} onChange={set("role")}>
+            <option value="">Choose one</option>
+            {form.roles.map((role) => <option key={role} value={role}>{ROLE_LABELS[role] || role}</option>)}
+          </select>
+        </label>
+        <label className="block">Barn or business (optional)<input className={field} maxLength={160} value={values.barn_name} onChange={set("barn_name")} autoComplete="organization" /></label>
+        <label className="block">Number of horses (optional)<input className={field} type="number" min={0} max={10000} value={values.horse_count} onChange={set("horse_count")} /></label>
+        <label className="block">Anything we should know (optional)<textarea className={field} maxLength={2000} rows={4} value={values.message} onChange={set("message")} /></label>
+        {/* Left empty by people; filled in by bots. */}
+        <div aria-hidden="true" style={{ position: "absolute", left: "-10000px", width: 1, height: 1, overflow: "hidden" }}>
+          <label>Company website<input tabIndex={-1} autoComplete="off" value={values.company_website} onChange={set("company_website")} /></label>
+        </div>
+        <label className="flex items-start gap-2">
+          <input type="checkbox" checked={values.consent} onChange={set("consent")} data-testid="lead-form-consent" />
+          <span>EquineSync may contact me about a demo. See the <Link to="/privacy" className="underline">privacy policy</Link>.</span>
+        </label>
+        {error && <p role="alert" className="text-equine-clay" data-testid="lead-form-error">{error}</p>}
+        <button type="submit" className="btn-primary" disabled={state === "sending"} data-testid="lead-form-submit">
+          {state === "sending" ? "Sending…" : "Request a demo"}
+        </button>
+      </form>
+    </section>
+  );
+}

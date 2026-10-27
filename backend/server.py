@@ -66,6 +66,7 @@ from notifications import (
     build_sms_webhook_router,
 )
 from routes.notification_reads import build_router as build_notification_reads_router
+from routes.public_leads import build_router as build_public_leads_router
 from routes.auth import build_router as build_auth_router
 from routes.dashboard import build_router as build_dashboard_router
 from routes.pulse import build_router as build_pulse_router
@@ -219,6 +220,9 @@ api_router.include_router(
 
 # Auth (routes/auth.py)
 api_router.include_router(build_auth_router(db))
+# FF-45-R004: the website demo-request form posts leads to Attio; public,
+# rate-limited, dormant behind EXPERIENCE_FEATURES=lead_form.
+api_router.include_router(build_public_leads_router(db))
 
 # Build-Next-3B — read-only account context contract.
 # Intentionally not attached to the product facility dependency list: this endpoint is a
