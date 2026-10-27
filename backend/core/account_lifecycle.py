@@ -495,6 +495,31 @@ async def end_staff_grants_of_ended_accounts(db, *, apply: bool = True) -> Dict[
     return {"ended_accounts": len(ended), "open_grants": found, "revoked": revoked}
 
 
+GMAIL_STEP = "gmail_connection"
+
+
+async def revoke_gmail_of_deleted_accounts(db, *, apply: bool = True) -> Dict[str, Any]:
+    """FF-05-R009: finish the Gmail revoke for deleted accounts whose connection
+    still holds a token or was never marked revoked (a failed deletion step).
+    Dry run with ``apply=False``. Only deleted accounts: a suspended or
+    disabled login's connection is left to the inbox job, which pauses it."""
+    from core.inbox_gmail import CONNECTIONS, revoke_for_user
+    rows = await db[CONNECTIONS].find(
+        {"$or": [{"status": {"$ne": "revoked"}}, {"refresh_token_envelope": {"$exists": True, "$ne": None}}]},
+        {"_id": 0, "user_id": 1}).to_list(5000)
+    ids = sorted({r["user_id"] for r in rows if r.get("user_id")})
+    deleted = [u["id"] for u in await db.users.find(
+        {"id": {"$in": ids}, "account_status": "deleted"}, {"_id": 0, "id": 1}).to_list(len(ids) or 1)]
+    if not apply:
+        return {"open_connections": len(deleted), "revoked": 0}
+    revoked = 0
+    for uid in deleted:
+        await revoke_for_user(db, uid)
+        await db.users.update_one({"id": uid}, {"$pull": {"deletion_cleanup_incomplete": GMAIL_STEP}})
+        revoked += 1
+    return {"open_connections": len(deleted), "revoked": revoked}
+
+
 async def anonymize_and_deactivate_user(
     db,
     user: Dict[str, Any],
@@ -597,6 +622,15 @@ async def anonymize_and_deactivate_user(
         from core.rider_health import purge_for_account
         await purge_for_account(db, uid, at=now)
     await _step("rider_health", _rider_health)
+
+    async def _gmail():
+        # FF-05-R009: a Gmail grant given for inbox import is revoked at
+        # Google and its sealed token deleted now, not at the 90-day purge.
+        # Google failures are logged inside; a database error lands here and
+        # revoke_gmail_of_deleted_accounts finishes it.
+        from core.inbox_gmail import revoke_for_user
+        await revoke_for_user(db, uid)
+    await _step(GMAIL_STEP, _gmail)
     if incomplete:
         try:
             await db.users.update_one({"id": uid}, {"$set": {"deletion_cleanup_incomplete": incomplete,
