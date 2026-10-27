@@ -329,6 +329,13 @@ api_router.include_router(build_training_event_results_router(
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-16: rider practice checklists, self-reports and trainer responses, behind TRAINING_FEATURES=practice.
+from routes.practice_assignments import build_router as build_practice_router  # noqa: E402
+api_router.include_router(build_practice_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
 # Trainer-chosen visibility of training plan notes to horse owners (founder, 26 Oct 2026).
 from routes.training_plan_notes import build_router as build_training_plan_notes_router  # noqa: E402
 api_router.include_router(build_training_plan_notes_router(
