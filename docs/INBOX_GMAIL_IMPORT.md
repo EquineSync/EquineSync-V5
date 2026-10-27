@@ -11,7 +11,7 @@ Code: `backend/core/inbox_gmail.py`, `backend/routes/inbox_gmail.py`. Built dorm
 | `HLC_FEATURES` names `inbox_gmail` | Mounts the feature. When it is unset, every route except `capabilities` returns 404. |
 | `GOOGLE_INBOX_CLIENT_ID`, `GOOGLE_INBOX_CLIENT_SECRET`, `GOOGLE_INBOX_REDIRECT_URI` | The Google OAuth web client. If any is missing, the feature reports "not configured" and nothing contacts Google. |
 | `INBOX_TOKEN_KEYRING_JSON` (`{"key-id": "<base64 32 bytes>"}`) and `INBOX_TOKEN_ACTIVE_KEY_ID` | Encrypts stored refresh tokens. This keyring is separate from input recovery. If it is missing or invalid, the feature is unavailable. Old key ids can stay in the ring so stored tokens can still be decrypted after rotation. |
-| `ENABLE_INBOX_RECURRENCE=true` | Starts the daily recurring check (`inbox_recurrence` in `core/background_jobs.py`). Off unless set. It also needs the feature switch. |
+| `ENABLE_INBOX_RECURRENCE=true` | Starts the daily recurring check (`inbox_recurrence` in `core/background_jobs.py`). Off unless set. While the feature switch or configuration is off, each pass does nothing at all: no one's opt-in is paused and no candidate is deleted. |
 
 ## What a person can do (proposed defaults)
 
@@ -26,9 +26,9 @@ The founder's decision named the provider only. These defaults follow existing r
 Each level needs its own action:
 
 1. **Connect.** The person starts Google sign-in from EquineSync and approves read-only access. The connection records the Gmail address and the scope Google actually granted. If read-only access was not granted, nothing is stored.
-2. **Search, started by the person.** Search uses structured filters only: senders (addresses or `@domain`), date range, has-attachment and subject words. EquineSync builds the Gmail query from these and returns at most 25 messages: sender, subject, date and the importable parts (attachment name, type and size). It does not return message bodies and stores no search result. The audit record holds counts only.
+2. **Search, started by the person.** Search uses structured filters only: senders (addresses or `@domain`), date range, has-attachment and subject words. EquineSync builds the Gmail query from these and returns at most 25 messages: sender address, subject, date and the importable parts (attachment name, type and size). Search asks Gmail for message structure only (a `fields` mask), so message bodies are never fetched for search. Nothing from a search is stored. The audit record holds counts only.
 3. **Import, chosen by the person.** One attachment, or the plain-text body, becomes a private AI source in the active barn. From there the existing draft flow and its review apply, so nothing becomes an official record until someone reviews it. Importing the same part again returns the source already created (deduplicated by person, barn, message and part).
-4. **Recurring check: a separate opt-in.** Turning it on needs at least one sender filter. Once a day it re-runs the saved filters for messages newer than the last run. It only **lists candidates**: message id, sender, subject, date and part names and sizes, kept for 30 days. It never imports or reads content beyond that. The person imports from the list or dismisses items.
+4. **Recurring check: a separate opt-in.** Turning it on needs at least one sender filter. Once a day it re-runs the saved filters for messages newer than the last run. It only **lists candidates**: message id, sender address, subject, date and part names and sizes, kept for 30 days. Like search, it fetches message structure only. It never imports and never reads a body. If more than 25 messages match, the run says so (`last_truncated`) instead of silently dropping them; the person can then search directly. The person imports from the list or dismisses items.
 5. **Stop and disconnect.** Turning the recurring check off stops it at once. Disconnecting:
    - revokes the token with Google;
    - deletes the stored token and any pending candidates;
@@ -41,22 +41,23 @@ Each level needs its own action:
 The run is paused, with the reason recorded, if any of these fails:
 - the person's account is still current (`principal_is_current`);
 - their role may still create AI drafts;
-- the barn the opt-in was made in is still their active barn;
-- the feature and configuration are still on;
+- they are still a member of the barn the opt-in was made in, and that barn's role may create AI drafts. This is the same rule a request uses for the active barn (`core.active_barn`); losing the membership pauses with `barn_membership_ended`;
 - Google still accepts the refresh token and still grants `gmail.readonly`.
 
-If Google refuses the token, the connection is marked `needs_reconnect`. A paused run never resumes on its own; the person turns it on again.
+If Google refuses the token, or no longer reports the read-only scope, the connection is marked `needs_reconnect`. A temporary Gmail outage is not a reason to pause: that connection is retried on the next run, and a failure on one connection never stops the others. A paused run never resumes on its own; the person turns it on again.
 
 ## What is kept
 
 | Record | Fields |
 |---|---|
 | Connection (`inbox_connections`) | user, Gmail address, granted scope, encrypted refresh token, status, connected time, recurrence settings and last-run summary. The access token is never stored. |
-| Sign-in state (`inbox_oauth_states`) | the hash of the state value, the PKCE verifier, user and barn. Single use; expires after 10 minutes. |
+| Sign-in state (`inbox_oauth_states`) | the hash of the state value, the PKCE verifier, user and barn. Single use, usable only by the person who started it, and removed by an expiry index 10 minutes after creation. |
 | Import ledger (`inbox_imports`) | person, barn, connection, Gmail message id and part id, sender address, message date, filename hash, type, size, SHA-256 and the resulting AI source id |
-| Recurring candidates (`inbox_candidates`) | the metadata listed above, deleted after 30 days, on dismissal or on disconnect |
+| Recurring candidates (`inbox_candidates`) | the metadata listed above. Never listed after 30 days, and removed by an expiry index; also deleted on disconnect. Dismissed ones are kept until expiry so they are not listed again. |
 
-Tokens never appear in API responses, logs or audit metadata.
+Tokens never appear in API responses, logs or audit metadata. The configuration object hides its values when printed. Network failures are re-raised without their original context. `core/monitoring.py` drops the local variables of every stack frame in the inbox modules and the HTTP client from Sentry events.
+
+**Import details.** A part is claimed before it is fetched, so two attempts never create two sources; a claim left by a crashed attempt can be taken over after 10 minutes. The advisory AI budget check that the browser upload makes is not repeated here: the full budget admission still runs when a draft is created from the source. If the process stops after the private object is written but before the source record exists, that object is left unreferenced in private storage.
 
 ## External and founder steps (not done in code)
 

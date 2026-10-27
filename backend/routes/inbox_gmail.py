@@ -6,6 +6,7 @@ decides what, if anything, becomes an official record.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
 import uuid
@@ -152,6 +153,7 @@ def build_router(*, db, get_current_user, storage_client=None) -> APIRouter:
     async def import_part(body: ImportIn, request: Request, user=Depends(get_current_user)):
         cfg = await _ready()
         _role(user)
+        inbox.require_ids(body.message_id, body.part_id)
         try:
             source_type = normalize_source_type(body.source_type)
         except ValueError:
@@ -163,20 +165,34 @@ def build_router(*, db, get_current_user, storage_client=None) -> APIRouter:
         barn_id = resolve_barn_id(user)
         conn = await inbox.current_connection(db, user)
         key = {"user_id": user["id"], "barn_id": barn_id, "message_id": body.message_id, "part_id": body.part_id}
-        existing = await db[inbox.IMPORTS].find_one(key, {"_id": 0})
-        if existing and existing.get("source_id"):
-            source = await db[AI_SOURCE_COLLECTION].find_one({"id": existing["source_id"]}, {"_id": 0})
-            if source:
-                return {"source": _source_projection(source), "already_imported": True}
-        if not existing:
+
+        async def _already():
+            row = await db[inbox.IMPORTS].find_one(key, {"_id": 0})
+            if row and row.get("status") == "imported":
+                source = await db[AI_SOURCE_COLLECTION].find_one({"id": row["source_id"]}, {"_id": 0})
+                if source:
+                    return {"source": _source_projection(source), "already_imported": True}
+            return row
+
+        found = await _already()
+        if isinstance(found, dict) and "already_imported" in found:
+            return found
+        # Claim the part: one attempt at a time; a claim left by a crashed attempt can be taken over once stale.
+        owner, started = uuid.uuid4().hex, datetime.now(timezone.utc)
+        claim = {"status": "importing", "owner": owner, "request_id": body.request_id,
+                 "connection_id": conn["id"], "started_at": started.isoformat()}
+        if found is None:
             try:
-                await db[inbox.IMPORTS].insert_one({**key, "id": f"inbox_imp_{uuid.uuid4().hex}",
-                                                     "connection_id": conn["id"], "status": "importing",
-                                                     "request_id": body.request_id, "started_at": _now()})
+                await db[inbox.IMPORTS].insert_one({**key, "id": f"inbox_imp_{uuid.uuid4().hex}", **claim})
             except DuplicateKeyError:
                 raise HTTPException(409, "This part is being imported; reload in a moment") from None
-        elif existing.get("status") == "importing" and existing.get("request_id") != body.request_id:
-            raise HTTPException(409, "This part is being imported; reload in a moment")
+        else:
+            stale = (started - inbox.IMPORT_STALE).isoformat()
+            taken = await db[inbox.IMPORTS].update_one(
+                {**key, "status": "importing", "started_at": {"$lt": stale}}, {"$set": claim})
+            if not taken.modified_count:
+                raise HTTPException(409, "This part is being imported; reload in a moment")
+        source_id = None
         try:
             summary, meta, data = await inbox.fetch_part(db, cfg, conn, body.message_id, body.part_id)
             try:
@@ -186,28 +202,33 @@ def build_router(*, db, get_current_user, storage_client=None) -> APIRouter:
             filename = meta["filename"] or "email-body.txt"
             source_id = f"ai_src_{uuid.uuid4()}"
             storage_key = private_ai_storage_key(barn_id=barn_id, source_id=source_id, filename=filename)
-            storage.put_bytes(key=storage_key, data=data, mime_type=mime_type)
-        except Exception:
-            await db[inbox.IMPORTS].delete_one({**key, "status": "importing"})
+            await asyncio.to_thread(storage.put_bytes, key=storage_key, data=data, mime_type=mime_type)
+            now, digest = _now(), hashlib.sha256(data).hexdigest()
+            source = {"id": source_id, "barn_id": barn_id, "user_id": user["id"], "source_type": source_type,
+                      "filename": _generic_source_filename(filename, mime_type=mime_type), "filename_present": True,
+                      "filename_sha256": _hash_text(filename),
+                      "filename_extension": _filename_extension(filename, mime_type=mime_type),
+                      "mime_type": mime_type, "byte_size": len(data), "confirmed_byte_size": len(data),
+                      "sha256": digest, "storage_key": storage_key, "status": "uploaded",
+                      "prompt_hint_present": False, "prompt_hint_sha256": None, "prompt_hint_length": 0,
+                      "origin": {"kind": "gmail", "connection_id": conn["id"], "message_id": body.message_id,
+                                 "part_id": body.part_id},
+                      "created_at": now, "updated_at": now, "uploaded_at": now}
+            await db[AI_SOURCE_COLLECTION].insert_one(source)
+            done = await db[inbox.IMPORTS].update_one({**key, "owner": owner, "status": "importing"}, {"$set": {
+                "status": "imported", "source_id": source_id, "sha256": digest, "byte_size": len(data),
+                "mime_type": mime_type, "kind": meta["kind"], "sender": summary.get("sender"),
+                "message_date": summary.get("date"), "filename_sha256": _hash_text(filename), "imported_at": now}})
+            if not done.modified_count:  # another attempt took the claim over meanwhile; keep only one source
+                raise HTTPException(409, "This part was imported by another attempt; reload")
+        except BaseException:
+            if source_id:
+                await db[AI_SOURCE_COLLECTION].delete_one({"id": source_id, "status": "uploaded"})
+            await db[inbox.IMPORTS].delete_one({**key, "owner": owner, "status": "importing"})
             raise
-        now, digest = _now(), hashlib.sha256(data).hexdigest()
-        source = {"id": source_id, "barn_id": barn_id, "user_id": user["id"], "source_type": source_type,
-                  "filename": _generic_source_filename(filename, mime_type=mime_type), "filename_present": True,
-                  "filename_sha256": _hash_text(filename),
-                  "filename_extension": _filename_extension(filename, mime_type=mime_type),
-                  "mime_type": mime_type, "byte_size": len(data), "confirmed_byte_size": len(data),
-                  "sha256": digest, "storage_key": storage_key, "status": "uploaded",
-                  "prompt_hint_present": False, "prompt_hint_sha256": None, "prompt_hint_length": 0,
-                  "origin": {"kind": "gmail", "connection_id": conn["id"], "message_id": body.message_id,
-                             "part_id": body.part_id},
-                  "created_at": now, "updated_at": now, "uploaded_at": now}
-        await db[AI_SOURCE_COLLECTION].insert_one(source)
-        await db[inbox.IMPORTS].update_one(key, {"$set": {
-            "status": "imported", "source_id": source_id, "sha256": digest, "byte_size": len(data),
-            "mime_type": mime_type, "kind": meta["kind"], "sender": summary.get("sender"),
-            "message_date": summary.get("date"), "filename_sha256": _hash_text(filename), "imported_at": now}})
-        await db[inbox.CANDIDATES].update_many({"user_id": user["id"], "message_id": body.message_id},
-                                               {"$set": {"status": "imported"}})
+        await db[inbox.CANDIDATES].update_many(
+            {"user_id": user["id"], "barn_id": barn_id, "message_id": body.message_id},
+            {"$set": {"status": "imported"}})
         await _audit("inbox.gmail.imported", user, request, conn["id"], source_id=source_id,
                      source_type=source_type, mime_type=mime_type, byte_size=len(data), part_kind=meta["kind"])
         return {"source": _source_projection(source), "already_imported": False}
@@ -234,8 +255,9 @@ def build_router(*, db, get_current_user, storage_client=None) -> APIRouter:
     async def candidates(user=Depends(get_current_user)):
         await _ready()
         rows = await db[inbox.CANDIDATES].find(
-            {"user_id": user["id"], "barn_id": resolve_barn_id(user), "status": "pending"},
-            {"_id": 0, "user_id": 0, "connection_id": 0}).sort("found_at", -1).to_list(200)
+            {"user_id": user["id"], "barn_id": resolve_barn_id(user), "status": "pending",
+             "expires_at": {"$gt": _now()}},
+            {"_id": 0, "user_id": 0, "connection_id": 0, "expires_at_dt": 0}).sort("found_at", -1).to_list(200)
         return {"candidates": rows}
 
     @router.post("/candidates/{candidate_id}/dismiss")

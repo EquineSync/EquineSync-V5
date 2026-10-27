@@ -57,7 +57,10 @@ class FakeGoogle:
     def __init__(self):
         self.challenges, self.revoked, self.queries, self.refresh_ok = {}, [], [], True
         self.scope = inbox.SCOPE
-        self.messages = ["m-1", "m-2"]
+        self.messages = ["m1", "m2"]
+        self.email = "Barn.Office@gmail.example"
+        self.network_down = False
+        self.message_params = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         url = str(request.url)
@@ -84,13 +87,16 @@ class FakeGoogle:
         assert request.headers["authorization"].startswith("Bearer at-")
         path = request.url.path.split("/users/me", 1)[1]
         if path == "/profile":
-            return httpx.Response(200, json={"emailAddress": "Barn.Office@gmail.example"})
+            return httpx.Response(200, json={"emailAddress": self.email})
         if path == "/messages":
+            if self.network_down:
+                raise httpx.ConnectError("down", request=request)
             self.queries.append(request.url.params["q"])
             return httpx.Response(200, json={"messages": [{"id": m} for m in self.messages]})
         if path.startswith("/messages/") and "/attachments/" in path:
             return httpx.Response(200, json={"data": _b64(PDF), "size": len(PDF)})
         if path.startswith("/messages/"):
+            self.message_params.append(dict(request.url.params))
             return httpx.Response(200, json=_message(path.split("/")[2]))
         return httpx.Response(404)
 
@@ -259,7 +265,8 @@ def test_search_builds_a_structured_query_and_returns_no_bodies(monkeypatch):
         assert google.queries[-1] == ('from:(billing@hayco.example OR @feedstore.example) after:2026/10/01 '
                                       'has:attachment subject:("invoice OR label all")')
         body = resp.json()
-        assert [m["message_id"] for m in body["messages"]] == ["m-1", "m-2"]
+        assert [m["message_id"] for m in body["messages"]] == ["m1", "m2"]
+        assert all(params.get("fields") == inbox._STRUCTURE for params in google.message_params)
         parts = {p["part_id"]: p for p in body["messages"][0]["parts"]}
         assert parts["0"]["kind"] == "body" and parts["1"]["importable"] and not parts["2"]["importable"]
         assert BODY_TEXT.decode() not in resp.text and "rt-1" not in resp.text and "at-2" not in resp.text
@@ -269,7 +276,7 @@ def test_search_builds_a_structured_query_and_returns_no_bodies(monkeypatch):
 def test_import_creates_one_private_source_and_dedupes(monkeypatch):
     async def check(as_user, db, google, storage):
         await _connect(as_user)
-        req = {"request_id": "imp-0001", "message_id": "m-1", "part_id": "1", "source_type": "invoice"}
+        req = {"request_id": "imp-0001", "message_id": "m1", "part_id": "1", "source_type": "invoice"}
         first = await as_user("mgr").post("/api/inbox/gmail/import", json=req)
         assert first.status_code == 200, first.text
         src = first.json()["source"]
@@ -278,11 +285,11 @@ def test_import_creates_one_private_source_and_dedupes(monkeypatch):
         assert len(storage.puts) == 1 and storage.puts[0][1] == PDF
         doc = await db.ai_draft_sources.find_one({"id": src["id"]}, {"_id": 0})
         assert doc["barn_id"] == "barn-a" and doc["origin"] == {"kind": "gmail", "connection_id": doc["origin"]["connection_id"],
-                                                                 "message_id": "m-1", "part_id": "1"}
+                                                                 "message_id": "m1", "part_id": "1"}
         again = await as_user("mgr").post("/api/inbox/gmail/import", json={**req, "request_id": "imp-0002"})
         assert again.json()["already_imported"] is True and again.json()["source"]["id"] == src["id"]
         assert len(storage.puts) == 1
-        ledger = await db[inbox.IMPORTS].find_one({"message_id": "m-1"}, {"_id": 0})
+        ledger = await db[inbox.IMPORTS].find_one({"message_id": "m1"}, {"_id": 0})
         assert ledger["status"] == "imported" and ledger["sender"] == "billing@hayco.example"
         # The plain-text body imports as text; an excluded workspace type and a zip are refused.
         body = await as_user("mgr").post("/api/inbox/gmail/import", json={**req, "request_id": "imp-0003", "part_id": "0"})
@@ -302,10 +309,10 @@ def test_recurrence_is_a_separate_opt_in_that_lists_candidates_only(monkeypatch)
         on = await as_user("mgr").put("/api/inbox/gmail/recurrence", json={"enabled": True, "senders": ["@hayco.example"]})
         assert on.status_code == 200 and on.json()["connection"]["recurrence"]["state"] == "on"
         counts = await inbox.run_recurrence_once(db, AI_DRAFT_ALLOWED_ROLES)
-        assert counts == {"checked": 1, "paused": 0, "found": 2}
+        assert counts == {"checked": 1, "paused": 0, "found": 2, "retry": 0}
         assert "from:(@hayco.example)" in google.queries[-1] and "after:" in google.queries[-1]
         rows = (await as_user("mgr").get("/api/inbox/gmail/candidates")).json()["candidates"]
-        assert {r["message_id"] for r in rows} == {"m-1", "m-2"}
+        assert {r["message_id"] for r in rows} == {"m1", "m2"}
         assert BODY_TEXT.decode() not in json.dumps(rows) and storage.puts == []
         assert await db.ai_draft_sources.count_documents({}) == 0
         again = await inbox.run_recurrence_once(db, AI_DRAFT_ALLOWED_ROLES)
@@ -319,7 +326,7 @@ def test_recurrence_is_a_separate_opt_in_that_lists_candidates_only(monkeypatch)
 @pytest.mark.parametrize("change,reason", [
     ({"account_status": "suspended"}, "principal_not_current"),
     ({"role": "rider"}, "role_not_allowed"),
-    ({"barn_id": "barn-z"}, "barn_changed"),
+    ({"barn_id": "barn-z"}, "barn_membership_ended"),
 ])
 def test_each_run_rechecks_the_person_and_pauses(monkeypatch, change, reason):
     async def check(as_user, db, google, storage):
@@ -352,7 +359,7 @@ def test_disconnect_revokes_and_removes_token_and_candidates_but_keeps_sources(m
     async def check(as_user, db, google, storage):
         await _connect(as_user)
         await as_user("mgr").post("/api/inbox/gmail/import", json={
-            "request_id": "imp-0001", "message_id": "m-1", "part_id": "1", "source_type": "invoice"})
+            "request_id": "imp-0001", "message_id": "m1", "part_id": "1", "source_type": "invoice"})
         await as_user("mgr").put("/api/inbox/gmail/recurrence", json={"enabled": True, "senders": ["@hayco.example"]})
         await inbox.run_recurrence_once(db, AI_DRAFT_ALLOWED_ROLES)
         resp = await as_user("mgr").delete("/api/inbox/gmail/connection")
@@ -371,3 +378,116 @@ def test_inbox_recurrence_job_is_declared_off_by_default():
     assert job.on_when_unset is False and job.switch == "ENABLE_INBOX_RECURRENCE"
     assert bj.job_enabled(job, {}) is False and bj.job_enabled(job, {"ENABLE_INBOX_RECURRENCE": "true"}) is True
     assert bj.PROVIDER_CALL in job.effects
+
+
+def test_bad_ids_never_reach_a_gmail_url(monkeypatch):
+    async def check(as_user, db, google, storage):
+        await _connect(as_user)
+        for message_id, part_id in (("m1/../profile", "1"), ("m1?x=1", "1"), ("m1", "1/../2"), ("m1", "1#x")):
+            resp = await as_user("mgr").post("/api/inbox/gmail/import", json={
+                "request_id": "imp-0009", "message_id": message_id, "part_id": part_id, "source_type": "invoice"})
+            assert resp.status_code == 422, (message_id, part_id)
+        assert google.message_params == [] and await db[inbox.IMPORTS].count_documents({}) == 0
+    _run(check, monkeypatch)
+
+
+def test_a_stale_import_claim_can_be_taken_over_but_a_live_one_cannot(monkeypatch):
+    async def check(as_user, db, google, storage):
+        await _connect(as_user)
+        key = {"user_id": "mgr", "barn_id": "barn-a", "message_id": "m1", "part_id": "1"}
+        await db[inbox.IMPORTS].insert_one({**key, "id": "imp-live", "status": "importing", "owner": "x",
+                                            "started_at": inbox._iso(inbox._now())})
+        req = {"request_id": "imp-0001", "message_id": "m1", "part_id": "1", "source_type": "invoice"}
+        busy = await as_user("mgr").post("/api/inbox/gmail/import", json=req)
+        assert busy.status_code == 409 and storage.puts == []
+        await db[inbox.IMPORTS].update_one(key, {"$set": {"started_at": "2026-01-01T00:00:00+00:00"}})
+        taken = await as_user("mgr").post("/api/inbox/gmail/import", json=req)
+        assert taken.status_code == 200 and len(storage.puts) == 1
+        assert (await db[inbox.IMPORTS].find_one(key))["status"] == "imported"
+    _run(check, monkeypatch)
+
+
+def test_reconnecting_the_same_account_keeps_the_new_grant(monkeypatch):
+    async def check(as_user, db, google, storage):
+        await _connect(as_user)
+        await _connect(as_user)
+        assert google.revoked == []  # revoking would end the app's grant for that account, new token included
+        google.email = "someone.else@gmail.example"
+        await _connect(as_user)
+        assert google.revoked == ["rt-1"] and await db[inbox.CONNECTIONS].count_documents({}) == 1
+    _run(check, monkeypatch)
+
+
+def test_the_job_does_nothing_while_the_feature_is_off(monkeypatch):
+    async def check(as_user, db, google, storage):
+        await _connect(as_user)
+        await as_user("mgr").put("/api/inbox/gmail/recurrence", json={"enabled": True, "senders": ["@hayco.example"]})
+        await db[inbox.CANDIDATES].insert_one({"id": "c-old", "connection_id": "x", "user_id": "mgr", "message_id": "m9",
+                                               "expires_at": "2000-01-01T00:00:00+00:00", "status": "pending"})
+        monkeypatch.setenv(hlc_features.ENV_VAR, "")
+        counts = await inbox.run_recurrence_once(db, AI_DRAFT_ALLOWED_ROLES)
+        assert counts["checked"] == 0 and google.queries == []
+        conn = await db[inbox.CONNECTIONS].find_one({"user_id": "mgr"})
+        assert conn["recurrence"]["state"] == "on" and await db[inbox.CANDIDATES].count_documents({}) == 1
+    _run(check, monkeypatch)
+
+
+def test_opt_in_from_a_second_barn_follows_that_membership(monkeypatch):
+    async def check(as_user, db, google, storage):
+        await _connect(as_user)
+        await db.account_memberships.insert_one({"id": "mem-b", "user_id": "mgr", "barn_id": "barn-b",
+                                                 "account_type": "facility", "membership_status": "active",
+                                                 "role": "barn_manager"})
+        USERS["mgr"]["barn_id"] = "barn-b"  # the request acted in barn-b (X-Active-Barn)
+        try:
+            await as_user("mgr").put("/api/inbox/gmail/recurrence", json={"enabled": True, "senders": ["@hayco.example"]})
+        finally:
+            USERS["mgr"]["barn_id"] = "barn-a"
+        counts = await inbox.run_recurrence_once(db, AI_DRAFT_ALLOWED_ROLES)
+        assert counts["paused"] == 0 and counts["found"] == 2
+        assert {r["barn_id"] async for r in db[inbox.CANDIDATES].find({})} == {"barn-b"}
+        await db.account_memberships.update_one({"id": "mem-b"}, {"$set": {"membership_status": "ended"}})
+        await inbox.run_recurrence_once(db, AI_DRAFT_ALLOWED_ROLES)
+        conn = await db[inbox.CONNECTIONS].find_one({"user_id": "mgr"})
+        assert conn["recurrence"]["paused_reason"] == "barn_membership_ended"
+    _run(check, monkeypatch)
+
+
+def test_a_network_failure_skips_one_run_without_pausing_or_raising(monkeypatch):
+    async def check(as_user, db, google, storage):
+        await _connect(as_user)
+        await as_user("mgr").put("/api/inbox/gmail/recurrence", json={"enabled": True, "senders": ["@hayco.example"]})
+        google.network_down = True
+        counts = await inbox.run_recurrence_once(db, AI_DRAFT_ALLOWED_ROLES)
+        assert counts == {"checked": 1, "paused": 0, "found": 0, "retry": 1}
+        conn = await db[inbox.CONNECTIONS].find_one({"user_id": "mgr"})
+        assert conn["recurrence"]["state"] == "on" and "last_run_at" not in conn["recurrence"]
+        google.network_down = False
+        assert (await inbox.run_recurrence_once(db, AI_DRAFT_ALLOWED_ROLES))["found"] == 2
+    _run(check, monkeypatch)
+
+
+def test_expired_candidates_are_never_listed(monkeypatch):
+    async def check(as_user, db, google, storage):
+        await _connect(as_user)
+        await db[inbox.CANDIDATES].insert_many([
+            {"id": "c-old", "connection_id": "x", "user_id": "mgr", "barn_id": "barn-a", "message_id": "m8",
+             "status": "pending", "found_at": "2026-01-01", "expires_at": "2026-01-31T00:00:00+00:00"},
+            {"id": "c-new", "connection_id": "x", "user_id": "mgr", "barn_id": "barn-a", "message_id": "m9",
+             "status": "pending", "found_at": "2099-01-01", "expires_at": "2099-01-31T00:00:00+00:00"}])
+        rows = (await as_user("mgr").get("/api/inbox/gmail/candidates")).json()["candidates"]
+        assert [r["id"] for r in rows] == ["c-new"]
+    _run(check, monkeypatch)
+
+
+def test_monitoring_drops_frame_variables_for_inbox_and_http_client_frames():
+    from core.monitoring import _before_send
+    frames = [{"module": m, "vars": {"form": {"refresh_token": "rt-1"}}}
+              for m in ("core.inbox_gmail", "routes.inbox_gmail", "httpx._client", "httpcore._async", "core.other")]
+    event = {"exception": {"values": [{"stacktrace": {"frames": [dict(f) for f in frames]}}]},
+             "threads": {"values": [{"stacktrace": {"frames": [dict(f) for f in frames]}}]}}
+    out = _before_send(event, {})
+    for section in ("exception", "threads"):
+        kept = [f["module"] for f in out[section]["values"][0]["stacktrace"]["frames"] if "vars" in f]
+        assert kept == ["core.other"]
+    assert "rt-1" not in repr(inbox.config({**ENV}))
