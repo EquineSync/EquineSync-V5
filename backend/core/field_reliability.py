@@ -129,6 +129,15 @@ async def open_sync_conflict(
     duplicate.
     """
     assert kind in SYNC_CONFLICT_KINDS, kind
+    # A retry after a lost reply carries the same client id. The held write was
+    # never stored, so the route's repeat lookup misses it; answer with the
+    # conflict already opened for it instead of opening a second review item.
+    # Only its author gets it back (same rule as the record repeat).
+    earlier = await db[SYNC_CONFLICTS].find_one(
+        {"barn_id": barn_id, "kind": kind, "incoming_client_write_id": client_write_id}, {"_id": 0})
+    if earlier:
+        require_replay_author(earlier, "queued_by_user_id", user)
+        return earlier
     doc = {
         "id": f"sc_{uuid.uuid4().hex[:24]}",
         "kind": kind,
