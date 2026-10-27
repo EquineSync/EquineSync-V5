@@ -138,6 +138,7 @@ from routes.service_provider_payments import build_router as build_service_provi
 from routes.provider_practices import build_router as build_provider_practices_router
 from routes.provider_credentials import build_router as build_provider_credentials_router
 from routes.identity_duplicates import build_router as build_identity_duplicates_router
+from routes.provider_visits import build_router as build_provider_visits_router
 from routes.trainer_billing_packages import build_router as build_trainer_billing_packages_router
 from routes.barn_invoice_payments import build_router as build_barn_invoice_payments_router
 from routes.manager_intake import build_router as build_manager_intake_router
@@ -748,6 +749,14 @@ api_router.include_router(build_identity_duplicates_router(
     db=db,
     get_current_user=get_current_user,
 ))
+
+# FF-26-R002 / FF-26-R005 — planned provider visits with flexible timing and
+# per-horse results (core/provider_visits.py), behind
+# PROVIDER_FEATURES=provider_visits (every route is 404 while it is off).
+api_router.include_router(build_provider_visits_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
 
 # G1 — barn invoice collection: the anonymous Stripe webhook that confirms
 # an owner's Checkout payment of a barn invoice and syncs the barn's Connect
