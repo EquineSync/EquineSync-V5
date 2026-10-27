@@ -150,12 +150,13 @@ async def _shared_sources(db, user, rider, facts, questions):
     whose = f"{facts['rider_name']}'s" if guardian else 'my'
     day = f" on {facts['start_time'][:10]}" if facts.get('start_time') else ''
     lines = [f'Questions about {whose} lesson{day}:']
-    lines += [f"- {TRAINER_QUESTIONS[q['field']]}" for q in questions if q['field'] in TRAINER_QUESTIONS]
+    lines += [f"- {TRAINER_QUESTIONS.get(q['field'], q['text'])}" for q in questions]
     for item in homework[:DRAFT_ITEMS]:
         version = item['source']['text_version']
         lines.append(f"- About {whose} practice item \"{item['text']}\"" + (f' (version {version})' if version else '') + ':')
     if len(homework) > DRAFT_ITEMS:
-        lines.append(f'- ({len(homework) - DRAFT_ITEMS} more practice items are not listed here.)')
+        left = len(homework) - DRAFT_ITEMS
+        lines.append(f"- ({left} more practice {'item is' if left == 1 else 'items are'} not listed here.)")
     return {'shared_sources': {'homework': homework, 'feedback': feedback, 'gaps': gaps},
             'ask_trainer': {'available': True, 'draft': '\n'.join(lines), 'sent': False,
                             # A label for the Messages screen: the thread itself is chosen and checked there.

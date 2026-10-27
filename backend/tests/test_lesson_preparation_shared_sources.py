@@ -177,7 +177,7 @@ def test_shared_feedback_on_an_archived_item_stays_and_long_lists_say_so(client,
     ok(client.patch(f"/api/practice-items/{items[0]['id']}", headers=h(), json={"request_id": "ps-arch", "version": items[0]["version"], "status": "archived"}))
     view = prep(client)
     assert [f["text"] for f in view["shared_sources"]["feedback"]] == ["Kept after archiving"]
-    assert len(view["shared_sources"]["homework"]) == 6 and "(1 more practice items are not listed here.)" in view["ask_trainer"]["draft"]
+    assert len(view["shared_sources"]["homework"]) == 6 and "(1 more practice item is not listed here.)" in view["ask_trainer"]["draft"]
 
 
 @pytest.mark.parametrize("user,lesson,status", [("rider_ps", "l_adult", 403), ("rider_ps", "l_adult", 404),
@@ -191,3 +191,26 @@ def test_any_other_refusal_from_the_practice_view_propagates(client, db, monkeyp
         raise HTTPException(status, "Refused")
     monkeypatch.setattr(practice_assignments, "family_view", refuse)
     assert client.get(f"/api/my-lessons/{lesson}/preparation", headers=h(user)).status_code == status
+
+
+def test_every_checklist_question_reaches_the_draft(client, db):
+    from core import lesson_preparation as lp
+    db.lessons.update_one({"id": "l_adult"}, {"$unset": {"horse_name": "", "location_name": "", "trainer_name": "", "duration_min": ""}})
+    view = prep(client)
+    assert len([line for line in view["ask_trainer"]["draft"].splitlines() if line.endswith("?")]) == len(view["questions"]) == 4
+    assert {q["field"] for q in view["questions"]} <= set(lp.TRAINER_QUESTIONS)
+
+
+def test_a_missing_item_version_is_left_out_not_printed(client, db):
+    item = add(client, "r_adult", "ps-add-1", "Legacy item")
+    db.practice_items.update_one({"id": item["id"]}, {"$unset": {"text_version": ""}})
+    draft = prep(client)["ask_trainer"]["draft"]
+    assert '"Legacy item":' in draft and "version" not in draft
+
+
+def test_only_the_ten_most_recent_shared_responses_are_listed(client, db):
+    item = add(client, "r_adult", "ps-add-1", "Two-point")
+    for n in range(11):
+        respond(client, report(client, item, f"ps-rep-{n}", "rider_ps"), f"Response {n}", shared=True)
+    shared = prep(client)["shared_sources"]
+    assert len(shared["feedback"]) == 10 and any("10 most recent" in g for g in shared["gaps"])
