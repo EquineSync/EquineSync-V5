@@ -10,6 +10,7 @@ import { api, fmtDate, fmtTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Card, PageHeader, SectionEyebrow, StatusPill } from "../components/Primitives";
+import CommunityHelpProgramsCard from "../components/CommunityHelpProgramsCard";
 
 /**
  * Community Help — founder decisions 4–5 Sep and 8 Sep 2026.
@@ -122,6 +123,7 @@ export default function CommunityHelp() {
       {settings && (
         <>
           <ProgramPanel settings={settings} onChange={load} isMember={isMember} />
+          <CommunityHelpProgramsCard userId={user?.id} />
           {isMember && board && <MemberBoard board={board} settings={settings} onChange={load} caps={caps} />}
           {isReviewer && queue && <ReviewQueue queue={queue} onChange={load} />}
           {caps.v2 && Object.keys(caps.unavailable || {}).length > 0 && (
@@ -269,6 +271,7 @@ const ProgramPanel = ({ settings, onChange, isMember }) => {
                 {scope.mode === "trainer" && `You are covered by your trainer's roster (${(scope.horse_ids || []).length} horse${(scope.horse_ids || []).length === 1 ? "" : "s"}).`}
                 {scope.mode === "not_opted_in" && "A program covers you. Opt in to see the board and send alerts."}
                 {scope.mode === "off" && "Community help is not turned on for you yet. Ask your barn manager or trainer."}
+                {scope.mode === "not_admitted" && "This program admits members by invitation or request. Opt in here, then ask to join (or accept an invitation) under Who can help."}
               </div>
               <div className="flex items-center justify-between gap-3">
                 <StatusPill tone={membership.opted_in ? "success" : "neutral"}>{membership.opted_in ? "Opted in" : "Not opted in"}</StatusPill>
@@ -339,7 +342,9 @@ const MemberBoard = ({ board, settings, onChange, caps = {} }) => {
           <Card hover={false} data-testid="community-help-board">
             {!active ? (
               <EmptyState>
-                {scope.mode === "not_opted_in"
+                {scope.mode === "not_admitted"
+                  ? "You are not admitted to this program yet. See Who can help above."
+                  : scope.mode === "not_opted_in"
                   ? "Opt in above to see today's routine-care tasks."
                   : "The board opens when your facility or trainer turns community help on and you opt in."}
               </EmptyState>
