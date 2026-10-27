@@ -50,6 +50,7 @@ from core.constants import ROLES, ROLE_LABELS
 from core.lifespan import register_lifecycle
 from core.logging_config import configure_logging
 from core.middleware import RequestContextMiddleware
+from core.client_ip import ClientIpMiddleware
 
 from auth_security import (
     JWT_EXP_HOURS,
@@ -1154,6 +1155,9 @@ app.add_middleware(VoiceOriginGate)
 # Phase 10A: outermost — assigns request_id + emits the request-completion log.
 # Pure ASGI (contextvar-safe); additive X-Request-ID header only.
 app.add_middleware(RequestContextMiddleware)
+# The trusted client address for rate limits and audit rows, once per request
+# (core/client_ip.py: X-Forwarded-For's first entry is client-controlled).
+app.add_middleware(ClientIpMiddleware)
 
 # ---------------- Lifecycle (startup/shutdown + background loops) ----------------
 register_lifecycle(app, send_nudges=_send_nudges)

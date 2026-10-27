@@ -111,12 +111,15 @@ def _client_meta(request: Optional[Request]) -> Tuple[Optional[str], Optional[st
     if request is None:
         return None, None
     ua = request.headers.get("user-agent")
-    # The last X-Forwarded-For entry is the one Render's edge added; earlier
-    # entries are client-supplied (core/client_ip.py, inlined: the audit test
-    # harnesses admit no new imports here).
-    forwarded = request.headers.get("x-forwarded-for")
-    last = forwarded.rsplit(",", 1)[-1].strip() if forwarded else ""
-    ip = last or (request.client.host if request.client else None)
+    # The trusted client address that core.client_ip.ClientIpMiddleware
+    # stored for this request (read from the scope: the audit test harnesses
+    # admit no new imports here). Without the middleware (tests), the peer.
+    scope = getattr(request, "scope", None)
+    state = scope.get("state") if isinstance(scope, dict) else None
+    if isinstance(state, dict) and "client_ip" in state:
+        ip = state["client_ip"]
+    else:
+        ip = request.client.host if request.client else None
     return ua, ip
 
 
