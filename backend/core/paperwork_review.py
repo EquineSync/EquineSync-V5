@@ -75,12 +75,16 @@ def match(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], version
     if any(t.get("requires_guardian_signature") for t in current) and minor_status == MINOR_STATUS_UNKNOWN:
         item["uncertain"].append("age_unknown_guardian_requirement_unsettled")
     statuses = [_status(r) for r in requests]
-    if any(s not in PENDING | ENDED | {"completed"} for s in statuses):
+    if any(s not in PENDING | ENDED | {"completed"} for s in statuses) or any(
+            r.get("provider_attention") is True for r in requests):
         item["uncertain"].append("request_status_needs_attention")
     completed = [r for r in requests if _status(r) == "completed"]
     on_current = [r for r in completed if r.get("template_id") in current_ids]
     if on_current:
         row = max(on_current, key=lambda r: str(r.get("provider_status_changed_at") or r.get("updated_at") or ""))
+        if row.get("provider_completion_evidence") == "callback_only":
+            # FF-30-R006: DocuSign said completed; no certificate or hash was checked.
+            item["uncertain"].append("completion_evidence_callback_only")
         days = max((int(t.get("expires_after_days") or 0) for t in current), default=0)
         done_at = _parse(row.get("provider_status_changed_at") or row.get("updated_at"))
         expires = _parse(row.get("expires_at"))

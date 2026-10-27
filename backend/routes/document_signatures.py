@@ -132,6 +132,10 @@ def _owner_document_projection(doc: Dict[str, Any]) -> Dict[str, Any]:
         "workflow_kind": projected.get("workflow_kind"),
         "provider": projected.get("provider"),
         "status": projected.get("local_status") or projected.get("status") or "draft",
+        # FF-30-R010/R007: an unrecognised provider status or an automatic
+        # email reply is shown beside the status, which it does not change.
+        "provider_attention": projected.get("provider_attention") is True,
+        "delivery_state": projected.get("delivery_state"),
         "launch_behavior": projected.get("launch_behavior"),
         "required_signer_count": projected.get("required_signer_count") or 0,
         "signed_count": projected.get("signed_count") or 0,
@@ -623,21 +627,29 @@ def build_router(*, get_current_user, db=None) -> APIRouter:
     async def _gated_webhook_update(request: Request, doc: Dict[str, Any], match_filter: Dict[str, Any],
                                     payload: Dict[str, Any], provider_status: str, local_status: str):
         """FF-30-R010/R007 (COMMS_FEATURES=signature_webhook_gate): see core/signature_webhook_gate.py."""
-        changed_at = docusign_webhook_status_changed_at(payload)
+        changed_at = webhook_gate.status_changed_at(payload)
         outcome = webhook_gate.decide(doc, local_status=local_status, changed_at=changed_at,
                                       event=str(payload.get("event") or ""))
         now = _now_iso()
         update: Dict[str, Any] = {}
         if outcome == webhook_gate.APPLY:
             update = {"provider_status": provider_status, "status": local_status, "local_status": local_status,
-                      "provider_status_changed_at": changed_at, "provider_attention": False, "updated_at": now}
+                      "provider_status_changed_at": changed_at,
+                      "provider_status_changed_basis": webhook_gate.CHANGED_AT_BASIS if changed_at else None,
+                      "provider_attention": False, "updated_at": now,
+                      # The applied event travels with the state change itself.
+                      "webhook_last_applied": {"status": local_status, "changed_at": changed_at, "at": now}}
             if local_status == "completed":
                 update["provider_completion_evidence"] = "callback_only"
+            if local_status in ("viewed", "completed") and doc.get("delivery_state") == "autoresponded":
+                update["delivery_state"] = "recipient_engaged"
         elif outcome == webhook_gate.UNKNOWN_STATUS:
             update = {"provider_status": provider_status, "provider_attention": True,
                       "provider_attention_at": now, "updated_at": now}
-        elif outcome == webhook_gate.DELIVERY_FAILURE:
-            update = {"delivery_state": "failed", "delivery_failed_at": changed_at or now, "updated_at": now}
+        elif outcome == webhook_gate.DELIVERY_AUTORESPONDED:
+            update = {"delivery_state": "autoresponded",
+                      "delivery_autoresponded_at": changed_at or docusign_webhook_status_changed_at(payload) or now,
+                      "updated_at": now}
         if update:
             # Compare-and-set on the status this decision was made from.
             result = await database[DOCUMENT_REQUESTS_COLLECTION].update_one(
@@ -645,13 +657,14 @@ def build_router(*, get_current_user, db=None) -> APIRouter:
             if getattr(result, "matched_count", 0) != 1:
                 raise HTTPException(status_code=409, detail="Document request changed; retry the event")
             doc.update(update)
-        if outcome == webhook_gate.APPLY:
+        if outcome in (webhook_gate.APPLY, webhook_gate.DUPLICATE):
+            # Write-once: a retry after a lost receipt write records it then.
             await agreement_text_receipts.record_receipt(
                 database, DOCUMENT_REQUESTS_COLLECTION, doc, local_status=local_status, now=now,
             )
         action = {webhook_gate.APPLY: "document_request.provider_status_updated",
                   webhook_gate.UNKNOWN_STATUS: "document_request.provider_event_recorded",
-                  webhook_gate.DELIVERY_FAILURE: "document_request.provider_event_recorded"}.get(
+                  webhook_gate.DELIVERY_AUTORESPONDED: "document_request.provider_event_recorded"}.get(
                       outcome, "document_request.provider_status_ignored")
         await audit.record(
             action=action,

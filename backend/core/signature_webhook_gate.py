@@ -15,15 +15,24 @@ what an event may change on the local request:
   retries it later against the new state;
 * an unrecognised provider status never overwrites the local status; it only
   marks the request for provider attention;
-* a delivery failure is recorded on its own (``delivery_state``) and changes no
-  status: a bounced email is not a decline and not a lack of response
-  (``expired``);
+* DocuSign's ``recipient-autoresponded`` event (the recipient's mail server
+  answered automatically: a bounce or an out-of-office reply) is recorded on
+  its own as ``delivery_state: autoresponded`` and changes no status: a
+  possible delivery problem is not a decline and not a lack of response
+  (``expired``). A later viewed or completed status marks it
+  ``recipient_engaged``. After a terminal state it is ignored;
 * "completed" from a callback is recorded with
   ``provider_completion_evidence: "callback_only"``: no certificate or
   document hash has been checked, so it is not full executed evidence;
 * an envelope with no local request is quarantined, keyed by envelope, status
   and status time, with no payload, document or signer detail, so an operator
   can see it; a repeat only bumps its count.
+
+Staleness compares DocuSign's envelope status-change times only, never the
+Connect generation time, and only against a time this gate recorded itself.
+The applied event is stamped on the request in the same write as the status,
+so the state change carries its own evidence even if the audit write after it
+fails; a duplicate retry re-runs the (write-once) agreement text receipt.
 """
 from __future__ import annotations
 
@@ -35,8 +44,10 @@ QUARANTINE_COLLECTION = "docusign_webhook_quarantine"
 ATTENTION = "provider_attention"
 TERMINAL = frozenset({"completed", "declined", "voided", "expired"})
 RANK = {"draft": 0, "sent": 1, "viewed": 2, **{status: 3 for status in TERMINAL}}
-# Connect events that report an undeliverable recipient email.
-DELIVERY_FAILURE_EVENTS = frozenset({"recipient-autoresponded", "recipient-delivery-failed"})
+# DocuSign Connect's event for an automatic reply from the recipient's mail
+# server (a bounce or an out-of-office reply).
+AUTORESPONDED_EVENTS = frozenset({"recipient-autoresponded"})
+CHANGED_AT_BASIS = "envelope_status_changed"
 
 APPLY = "applied"
 DUPLICATE = "duplicate"
@@ -44,7 +55,7 @@ STALE = "stale"
 REGRESSION = "regression"
 TERMINAL_CONFLICT = "terminal_conflict"
 UNKNOWN_STATUS = "unknown_provider_status"
-DELIVERY_FAILURE = "delivery_failure"
+DELIVERY_AUTORESPONDED = "delivery_autoresponded"
 
 
 def _instant(value: Optional[str]) -> Optional[datetime]:
@@ -61,14 +72,24 @@ def current_status(doc: Dict[str, Any]) -> str:
     return str(doc.get("local_status") or doc.get("status") or "draft")
 
 
+def status_changed_at(payload: Dict[str, Any]) -> Optional[str]:
+    """The envelope's own status-change time, without the generation-time fallback."""
+    summary = ((payload or {}).get("data") or {}).get("envelopeSummary") or {}
+    value = summary.get("statusChangedDateTime")
+    return str(value).strip() if value else None
+
+
 def decide(doc: Dict[str, Any], *, local_status: str, changed_at: Optional[str], event: str = "") -> str:
-    """The outcome for one verified event on one local request."""
-    if (event or "").strip().lower() in DELIVERY_FAILURE_EVENTS:
-        return DELIVERY_FAILURE
+    """The outcome for one verified event on one local request.
+
+    ``changed_at`` must be the envelope status-change time (status_changed_at)."""
+    current = current_status(doc)
+    if (event or "").strip().lower() in AUTORESPONDED_EVENTS:
+        return TERMINAL_CONFLICT if current in TERMINAL else DELIVERY_AUTORESPONDED
     if local_status == ATTENTION or local_status not in RANK:
         return UNKNOWN_STATUS
-    current = current_status(doc)
-    incoming_at, recorded_at = _instant(changed_at), _instant(doc.get("provider_status_changed_at"))
+    recorded = doc.get("provider_status_changed_at") if doc.get("provider_status_changed_basis") == CHANGED_AT_BASIS else None
+    incoming_at, recorded_at = _instant(changed_at), _instant(recorded)
     if current == local_status:
         return DUPLICATE
     if incoming_at and recorded_at and incoming_at < recorded_at:
