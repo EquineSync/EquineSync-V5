@@ -27,7 +27,7 @@ export function TackSetupsCard({ horseId }) {
       if (!r.data?.enabled) return;
       setOn(true);
       load();
-      api.get("/tack-setups/riders").then((x) => setRiders(x.data || [])).catch(() => setRiders([]));
+      api.get("/tack-setups/riders", { params: { horse_id: horseId } }).then((x) => setRiders(x.data || [])).catch(() => setRiders([]));
     }).catch(() => setOn(false));
   }, [load]);
   if (!on || rows === null) return null;
@@ -50,6 +50,7 @@ export function TackSetupsCard({ horseId }) {
     }
   };
   const archive = async (row) => {
+    if (!window.confirm(`Remove the setup "${row.name}"?`)) return;
     try { await api.patch(`/tack-setups/${row.id}`, { version: row.version, archive: true }); }
     catch (err) { toast.error(refusal(err, "The setup could not be removed.")); }
     load();
@@ -109,7 +110,7 @@ export function SharedTackSetupsCard() {
       <div className="label-eyebrow-muted mb-3">Tack setups shared with you</div>
       {rows.map((row) => (
         <div key={row.id} className="mb-3">
-          <div className="text-equine-ink font-medium">{row.horse_name}: {row.name}{row.activity ? ` · ${row.activity}` : ""}</div>
+          <div className="text-equine-ink font-medium">{row.horse_name ? `${row.horse_name}: ` : ""}{row.name}{row.activity ? ` · ${row.activity}` : ""}</div>
           <ul className="text-[13px] text-equine-inkMuted ml-4 list-disc">
             {row.items.map((it, i) => <li key={i}>{it.label} — {it.storage || "ask where it is kept"}{it.adjustment_notes ? ` (${it.adjustment_notes})` : ""}</li>)}
           </ul>

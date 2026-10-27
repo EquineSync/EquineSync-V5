@@ -81,6 +81,8 @@ async def _ensure_indexes(db) -> None:
         return
     await db[COLLECTION].create_index([("barn_id", 1), ("created_by", 1), ("create_request_id", 1)], unique=True,
                                       name="tack_setup_request")
+    await db[COLLECTION].create_index([("barn_id", 1), ("horse_id", 1)], name="tack_setup_horse")
+    await db[COLLECTION].create_index([("barn_id", 1), ("shared_with", 1)], name="tack_setup_shared")
     _indexed.add(id(db))
 
 
@@ -109,20 +111,24 @@ async def may_manage_horse(db, user: Dict[str, Any], barn_id: str, horse_id: str
 
 
 async def _horse(db, barn_id: str, horse_id: Any) -> Dict[str, Any]:
-    horse = await db.horses.find_one({"id": _id(horse_id, "horse_id"), "barn_id": barn_id}, {"_id": 0, "id": 1, "name": 1})
+    horse = await db.horses.find_one({"id": _id(horse_id, "horse_id"), "barn_id": barn_id, "archived_at": {"$exists": False},
+                                      "lifecycle_state": {"$ne": "merged"}},
+                                     {"_id": 0, "id": 1, "name": 1, "rider_user_id": 1, "rider_user_ids": 1})
     if not horse:
         raise HTTPException(404, "Horse not found")
     return horse
 
 
-async def _items(db, barn_id: str, raw: Any) -> List[Dict[str, Any]]:
+async def _items(db, barn_id: str, raw: Any, existing: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
     if not isinstance(raw, list) or not raw or len(raw) > MAX_ITEMS:
         raise HTTPException(422, f"items is a list of 1 to {MAX_ITEMS} rows.")
-    out = []
+    known = {item.get("id") for item in existing or []}
+    out, used = [], set()
     for row in raw:
         if not isinstance(row, dict):
             raise HTTPException(422, "Each item is a row with a label.")
-        item = {"id": row.get("id") if isinstance(row.get("id"), str) and len(row["id"]) <= 40 else "tsi_" + uuid.uuid4().hex[:12],
+        keep = row.get("id") if row.get("id") in known and row.get("id") not in used else None
+        item = {"id": keep or "tsi_" + uuid.uuid4().hex[:12],
                 "label": _text(row.get("label"), "item label", 80, required=True),
                 "equipment_item_id": None,
                 "quantity_text": _text(row.get("quantity_text"), "quantity", 40),
@@ -134,24 +140,41 @@ async def _items(db, barn_id: str, raw: Any) -> List[Dict[str, Any]]:
             if not linked:
                 raise HTTPException(422, "A linked equipment item is not current in this barn.")
             item["equipment_item_id"] = linked["id"]
+        used.add(item["id"])
         out.append(item)
     return out
 
 
-async def _riders(db, barn_id: str, raw: Any) -> List[str]:
+async def barn_riders(db, barn_id: str) -> Dict[str, str]:
+    """Current rider accounts of this barn (home or by active membership), id -> name."""
+    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
+    linked = {r["user_id"] for r in await db.account_memberships.find(
+        {"membership_status": "active", "account_type": "facility", "role": "rider",
+         "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]}, {"_id": 0, "user_id": 1}).to_list(1000) if r.get("user_id")}
+    rows = await db.users.find({"$or": [{"barn_id": barn_id, "role": "rider"}, {"id": {"$in": sorted(linked)}}]},
+                               {**PRINCIPAL_STATUS_PROJECTION, "id": 1, "full_name": 1}).to_list(1000)
+    return {r["id"]: r.get("full_name") or "Rider" for r in rows if principal_is_current(r)}
+
+
+async def shareable_riders(db, user: Dict[str, Any], barn_id: str, horse: Dict[str, Any]) -> Dict[str, str]:
+    """Who this maker may share with: management, any current rider of the
+    barn; an owner or trainer, the riders linked to this horse (its rider
+    students), so no one sees the barn's whole rider roster."""
+    riders = await barn_riders(db, barn_id)
+    if _role(user) in MANAGERS:
+        return riders
+    linked = {horse.get("rider_user_id")} | set(horse.get("rider_user_ids") or [])
+    return {rid: name for rid, name in riders.items() if rid in linked}
+
+
+async def _riders(db, user: Dict[str, Any], barn_id: str, horse: Dict[str, Any], raw: Any) -> List[str]:
     if raw is None:
         return []
     if not isinstance(raw, list) or len(raw) > MAX_SHARES:
         raise HTTPException(422, f"shared_with is a list of at most {MAX_SHARES} riders.")
     ids = sorted({_id(v, "shared_with") for v in raw})
-    if not ids:
-        return []
-    home = {r["id"] for r in await db.users.find({"id": {"$in": ids}, "barn_id": barn_id, "role": "rider"}, {"_id": 0, "id": 1}).to_list(100)}
-    linked = {r["user_id"] for r in await db.account_memberships.find(
-        {"user_id": {"$in": ids}, "membership_status": "active", "account_type": "facility", "role": "rider",
-         "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]}, {"_id": 0, "user_id": 1}).to_list(100)}
-    if set(ids) - home - linked:
-        raise HTTPException(422, "Share only with rider accounts of this barn.")
+    if set(ids) - set(await shareable_riders(db, user, barn_id, horse)):
+        raise HTTPException(422, "Share only with this horse's riders (or, for management, a rider of this barn).")
     return ids
 
 
@@ -197,7 +220,7 @@ async def create(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
         return {**_view(prior), "replayed": True}
     doc = {"id": "tsu_" + uuid.uuid4().hex[:20], "barn_id": barn_id, "horse_id": horse["id"],
            "name": _text(body.get("name"), "name", 80, required=True), "activity": _text(body.get("activity"), "activity", 80),
-           "items": await _items(db, barn_id, body.get("items")), "shared_with": await _riders(db, barn_id, body.get("shared_with")),
+           "items": await _items(db, barn_id, body.get("items")), "shared_with": await _riders(db, user, barn_id, horse, body.get("shared_with")),
            "created_by": user.get("id"), "created_by_name": user.get("full_name") or "Member", "created_by_role": _role(user),
            "version": 1, "create_request_id": request_id, "create_fingerprint": fingerprint, "created_at": _now(), "updated_at": _now()}
     try:
@@ -215,7 +238,10 @@ async def update(db, user, setup_id: str, body: Dict[str, Any]) -> Dict[str, Any
     archive = body.get("archive") is True
     if current.get("created_by") != user.get("id") and not (archive and _role(user) in MANAGERS):
         raise HTTPException(403, "Only the person who made this setup changes it.")
-    if not await may_manage_horse(db, user, barn_id, current["horse_id"]):
+    # A maker who no longer keeps setups for the horse can still remove the
+    # setup or stop sharing it, never change what it says.
+    withdrawing = archive or (set(body) <= {"version", "shared_with"} and body.get("shared_with") == [])
+    if not withdrawing and not await may_manage_horse(db, user, barn_id, current["horse_id"]):
         raise HTTPException(403, "You no longer keep setups for this horse.")
     version = body.get("version")
     if type(version) is not int:
@@ -229,9 +255,13 @@ async def update(db, user, setup_id: str, body: Dict[str, Any]) -> Dict[str, Any
         if "activity" in body:
             sets["activity"] = _text(body.get("activity"), "activity", 80)
         if "items" in body:
-            sets["items"] = await _items(db, barn_id, body.get("items"))
+            sets["items"] = await _items(db, barn_id, body.get("items"), current.get("items"))
         if "shared_with" in body:
-            sets["shared_with"] = await _riders(db, barn_id, body.get("shared_with"))
+            if body.get("shared_with") == []:
+                sets["shared_with"] = []
+            else:
+                horse = await _horse(db, barn_id, current["horse_id"])
+                sets["shared_with"] = await _riders(db, user, barn_id, horse, body.get("shared_with"))
     saved = await db[COLLECTION].find_one_and_update({"id": current["id"], "barn_id": barn_id, "version": version},
                                                      {"$set": sets, "$inc": {"version": 1}},
                                                      projection={"_id": 0}, return_document=ReturnDocument.AFTER)
@@ -242,9 +272,27 @@ async def update(db, user, setup_id: str, body: Dict[str, Any]) -> Dict[str, Any
 
 
 async def shared_with_me(db, user) -> List[Dict[str, Any]]:
+    """Setups shared with this rider, while they are a rider here and the
+    maker still keeps setups for that horse."""
     barn_id = resolve_barn_id(user)
+    if _role(user) != "rider":
+        return []
     rows = await db[COLLECTION].find({"barn_id": barn_id, "shared_with": user.get("id"), "archived_at": {"$exists": False}},
                                      {"_id": 0}).to_list(200)
-    names = {h["id"]: h.get("name") for h in await db.horses.find(
-        {"barn_id": barn_id, "id": {"$in": sorted({r["horse_id"] for r in rows})}}, {"_id": 0, "id": 1, "name": 1}).to_list(200)} if rows else {}
-    return [_shared_view(r, names.get(r["horse_id"])) for r in rows]
+    if not rows:
+        return []
+    horses = {h["id"]: h.get("name") for h in await db.horses.find(
+        {"barn_id": barn_id, "id": {"$in": sorted({r["horse_id"] for r in rows})}, "archived_at": {"$exists": False}},
+        {"_id": 0, "id": 1, "name": 1}).to_list(200)}
+    makers = {m["id"]: m for m in await db.users.find({"id": {"$in": sorted({r["created_by"] for r in rows})}},
+                                                     {"_id": 0, "id": 1, "role": 1, "barn_id": 1}).to_list(200)}
+    out = []
+    for row in rows:
+        maker = makers.get(row["created_by"])
+        if row["horse_id"] not in horses or not maker:
+            continue
+        maker = {**maker, "role": row.get("created_by_role") or maker.get("role")}
+        if not await may_manage_horse(db, maker, barn_id, row["horse_id"]):
+            continue  # sharing ends when the maker no longer keeps setups for the horse
+        out.append(_shared_view(row, horses[row["horse_id"]]))
+    return out

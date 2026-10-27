@@ -27,15 +27,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return {"enabled": on, "unavailable": dict(ts.UNAVAILABLE) if on else {}}
 
     @router.get(f"{root}/riders")
-    async def riders(user=Depends(get_current_user)):
-        """Rider accounts a trainer or manager can share a setup with. Owners
-        get none: rider names (often minors) are not shown to other owners."""
+    async def riders(horse_id: str, user=Depends(get_current_user)):
+        """Who this person may share a setup for this horse with: the horse's
+        riders, or (management) any current rider of the barn."""
         _require_on()
-        if ts._role(user) not in ts.MANAGERS | {"trainer"}:
-            return []
         from core.tenancy import resolve_barn_id
-        rows = await db.users.find({"barn_id": resolve_barn_id(user), "role": "rider"}, {"_id": 0, "id": 1, "full_name": 1}).to_list(500)
-        return [{"id": r["id"], "name": r.get("full_name") or "Rider"} for r in rows]
+        barn_id = resolve_barn_id(user)
+        horse = await ts._horse(db, barn_id, horse_id)
+        if not await ts.may_manage_horse(db, user, barn_id, horse["id"]):
+            return []
+        return [{"id": rid, "name": name} for rid, name in sorted((await ts.shareable_riders(db, user, barn_id, horse)).items(), key=lambda x: x[1])]
 
     @router.get(f"{root}/shared")
     async def shared(user=Depends(get_current_user)):

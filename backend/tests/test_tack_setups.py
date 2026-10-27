@@ -25,7 +25,8 @@ def db(isolated_app_database):
     for uid, role in USERS.items():
         db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": role, "barn_id": BARN,
                              "email_verified": True, "account_status": "active", "role_status": "active"})
-    db.horses.insert_one({"id": "h_comet", "barn_id": BARN, "name": "Comet", "owner_user_id": "owner_t", "trainer_user_id": "trainer_t"})
+    db.horses.insert_one({"id": "h_comet", "barn_id": BARN, "name": "Comet", "owner_user_id": "owner_t", "trainer_user_id": "trainer_t",
+                          "rider_user_id": "rider_t"})
     db.horses.insert_one({"id": "h_duke", "barn_id": BARN, "name": "Duke", "owner_user_id": "owner2_t"})
     db.equipment_items.insert_one({"id": "eq_saddle", "barn_id": BARN, "data": {"name": "Jump saddle"}})
     db.equipment_items.insert_one({"id": "eq_far", "barn_id": "barn_far", "data": {"name": "Far saddle"}})
@@ -94,3 +95,25 @@ def test_edits_name_the_version_and_archiving_hides_the_setup(client, db, on):
     assert stale.status_code == 409 and stale.json()["detail"]["current"]["version"] == 2
     assert client.patch(f"{ROOT}/{setup['id']}", headers=h("mgr_t"), json={"version": 2, "archive": True}).status_code == 200
     assert client.get(f"{ROOT}/shared", headers=h("rider_t")).json() == []
+
+
+def test_sharing_follows_the_horse_and_ends_with_the_makers_authority(client, db, on):
+    db.users.insert_one({"id": "rider2_t", "email": "r2@example.test", "full_name": "Other rider", "role": "rider", "barn_id": BARN,
+                         "email_verified": True, "account_status": "active", "role_status": "active"})
+    USERS["rider2_t"] = "rider"
+    assert [r["id"] for r in client.get(f"{ROOT}/riders", params={"horse_id": "h_comet"}, headers=h("owner_t")).json()] == ["rider_t"]
+    assert make(client, rid="setup-share-2", shared_with=["rider2_t"]).status_code == 422  # not this horse's rider
+    assert {r["id"] for r in client.get(f"{ROOT}/riders", params={"horse_id": "h_comet"}, headers=h("mgr_t")).json()} == {"rider_t", "rider2_t"}
+    setup = make(client, user="trainer_t", rid="setup-share-1", shared_with=["rider_t"]).json()
+    assert len(client.get(f"{ROOT}/shared", headers=h("rider_t")).json()) == 1
+    db.horses.update_one({"id": "h_comet"}, {"$unset": {"trainer_user_id": ""}})  # off the trainer's roster
+    assert client.get(f"{ROOT}/shared", headers=h("rider_t")).json() == []
+    assert client.patch(f"{ROOT}/{setup['id']}", headers=h("trainer_t"), json={"version": 1, "name": "x"}).status_code == 403
+    assert client.patch(f"{ROOT}/{setup['id']}", headers=h("trainer_t"), json={"version": 1, "shared_with": []}).status_code == 200
+
+
+def test_a_manager_cannot_rewrite_someone_elses_setup_and_archived_horses_are_refused(client, db, on):
+    setup = make(client).json()
+    assert client.patch(f"{ROOT}/{setup['id']}", headers=h("mgr_t"), json={"version": 1, "name": "Mine"}).status_code == 403
+    db.horses.insert_one({"id": "h_gone", "barn_id": BARN, "name": "Gone", "owner_user_id": "owner_t", "archived_at": "2026-01-01"})
+    assert make(client, rid="setup-gone-1", horse_id="h_gone").status_code == 404
