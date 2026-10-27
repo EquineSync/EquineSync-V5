@@ -28,14 +28,21 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                         "barn_id": resolve_barn_id(user)}, {"_id": 0})
         if not task:
             raise HTTPException(404, "Task not found")
-        horses = await db.horses.find({"barn_id": resolve_barn_id(user), "id": {"$in": task.get("linked_horse_ids") or []}},
+        barn_id = resolve_barn_id(user)
+        horses = await db.horses.find({"barn_id": barn_id, "id": {"$in": task.get("linked_horse_ids") or []}},
                                       {"_id": 0, "id": 1, "name": 1, "barn_name": 1}).to_list(50)
+        feed = task.get("category") == "feed"
+        plans = await voice_features.feed_plans(db, barn_id, task) if feed else None
         return {"task_id": task["id"], "title": task.get("title"), "category": task.get("category"),
                 "scheduled_at": task.get("scheduled_at"), "status": task.get("status"),
                 "horses": [{"id": h["id"], "name": h.get("barn_name") or h.get("name")} for h in horses],
                 "instructions": task.get("payload") or {},
-                "review_required": task.get("category") == "feed",
-                "binding": voice_features.instruction_binding(task)}
+                "review_required": feed,
+                # Feed: each horse's current plan, the same read the Today page
+                # requires. None means Siri cannot complete it; use the app.
+                "current_feed_plans": plans,
+                "completable_by_voice": (plans is not None) if feed else True,
+                "binding": voice_features.instruction_binding(task, plans) if feed else voice_features.instruction_binding(task)}
 
     @router.get("/horses/{horse_id}/location")
     async def horse_location(horse_id: str, user=Depends(get_current_user)):
@@ -48,18 +55,23 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                          {"_id": 0, "id": 1, "name": 1, "barn_name": 1})
         if not horse:
             raise HTTPException(404, "Horse not found")
-        names = {str(v).strip().lower() for v in (horse.get("name"), horse.get("barn_name")) if v}
-        shared = await db.horses.count_documents({"barn_id": barn_id, "id": {"$ne": horse_id},
-                                                  "archived_at": {"$exists": False},
-                                                  "$or": [{"name": {"$in": [h for h in (horse.get("name"), horse.get("barn_name")) if h]}},
-                                                          {"barn_name": {"$in": [h for h in (horse.get("name"), horse.get("barn_name")) if h]}}]})
+        def keys(row):
+            # The board matches names trimmed and case-insensitively; so must this.
+            return {str(v).strip().lower() for v in (row.get("name"), row.get("barn_name")) if v and str(v).strip()}
+        names = keys(horse)
+        others = await db.horses.find({"barn_id": barn_id, "id": {"$ne": horse_id}, "archived_at": {"$exists": False}},
+                                      {"_id": 0, "name": 1, "barn_name": 1}).to_list(5000)
+        shared = sum(1 for other in others if keys(other) & names)
         from routes.backlog import _location_board_payload
         q = {"barn_id": barn_id, "archived_at": {"$exists": False}}
         stalls = await db.stall_assignments.find(q, {"_id": 0}).to_list(500)
         pastures = await db.pasture_schedules.find(q, {"_id": 0}).to_list(500)
         board = _location_board_payload(share={"enabled": True}, stalls=stalls, pastures=pastures,
                                         owner_view=False, visible_horse_names=names)
+        # Stall notes stay in the app; Siri may read this aloud. With a name and
+        # a different barn nickname there can be one entry per alias.
+        locations = [{k: v for k, v in row.items() if k != "notes"} for row in board["horse_locations"]]
         return {"horse_id": horse_id, "name": horse.get("barn_name") or horse.get("name"),
-                "ambiguous": shared > 0, "locations": board["horse_locations"]}
+                "ambiguous": shared > 0, "locations": locations}
 
     return router

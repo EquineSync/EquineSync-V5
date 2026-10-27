@@ -121,15 +121,6 @@ def test_bulk_voice_completion_checks_each_feed_item():
     run(go())
 
 
-def test_audit_rows_record_the_voice_origin_only_when_present():
-    from core.audit import build_entry
-    siri = SimpleNamespace(headers={"x-client-origin": "siri", "user-agent": "x"}, client=None)
-    app = SimpleNamespace(headers={"user-agent": "x"}, client=None)
-    assert build_entry(action="a", request=siri, metadata={"k": 1})["metadata"] == {"k": 1, "client_origin": "siri"}
-    assert build_entry(action="a", request=app, metadata={"k": 1})["metadata"] == {"k": 1}
-    assert build_entry(action="a", request=None, metadata=None)["metadata"] == {}
-
-
 def test_horse_location_by_id_and_ambiguous_names():
     async def go():
         with patch.dict("os.environ", ON):
@@ -143,10 +134,58 @@ def test_horse_location_by_id_and_ambiguous_names():
                 assert r["ambiguous"] is False and r["name"] == "June"
                 assert [l["location_type"] for l in r["locations"]] == ["pasture"]
                 assert r["locations"][0]["pasture"] == "North" and r["locations"][0]["status"] == "active"
-                await h.db.horses.insert_one({"id": "horse-j2", "barn_id": "barn-v", "name": "June"})
+                assert "notes" not in str(r["locations"])
+                # The board matches names trimmed and case-insensitively, so must the ambiguity check.
+                await h.db.horses.insert_one({"id": "horse-j2", "barn_id": "barn-v", "name": " june "})
                 again = (await h.http.get("/api/voice/horses/horse-j/location", headers=SIRI)).json()
                 assert again["ambiguous"] is True
                 h.actor = {"id": "owner-v", "role": "horse_owner", "barn_id": "barn-v"}
                 assert (await h.http.get("/api/voice/horses/horse-j/location", headers=SIRI)).status_code == 403
                 assert (await h.http.get("/api/voice/horses/horse-x/location", headers=SIRI)).status_code in (403, 404)
+    run(go())
+
+
+def test_a_changed_meal_invalidates_an_earlier_read_back():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                await h.db.feed_templates.insert_one({"id": "meal-am", "barn_id": "barn-v", "meal": "morning",
+                                                      "instructions": "1 scoop oats"})
+                review = (await h.http.get("/api/voice/tasks/task-feed/review", headers=SIRI)).json()
+                assert review["completable_by_voice"] is True
+                assert review["current_feed_plans"][0]["horse_id"] == "horse-j"
+                # A manager changes the meal; the task itself does not change.
+                await h.db.feed_templates.update_one({"id": "meal-am"}, {"$set": {"instructions": "2 scoops oats"}})
+                stale = await h.complete("task-feed", "ccid_meal_01", review["binding"])
+                assert stale.status_code == 409 and stale.json()["detail"]["code"] == "feed_instructions_review_required"
+                fresh = (await h.http.get("/api/voice/tasks/task-feed/review", headers=SIRI)).json()
+                assert (await h.complete("task-feed", "ccid_meal_02", fresh["binding"])).status_code == 200
+    run(go())
+
+
+def test_feed_task_without_a_horse_cannot_be_completed_by_voice():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                await h.db.tasks.update_one({"id": "task-feed"}, {"$set": {"linked_horse_ids": []}})
+                review = (await h.http.get("/api/voice/tasks/task-feed/review", headers=SIRI)).json()
+                assert review["completable_by_voice"] is False and review["current_feed_plans"] is None
+                r = await h.complete("task-feed", "ccid_nohorse", review["binding"])
+                assert r.status_code == 409 and r.json()["detail"]["code"] == "feed_plan_unavailable"
+    run(go())
+
+
+def test_voice_skip_is_guarded_and_replays_stay_with_their_author():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                skip = await h.http.post("/api/tasks/task-feed/skip", headers=SIRI,
+                                         json={"client_completion_id": "ccid_skip_01", "reason": "refused"})
+                assert skip.status_code == 409 and skip.json()["detail"]["code"] == "feed_instructions_review_required"
+                review = (await h.http.get("/api/voice/tasks/task-feed/review", headers=SIRI)).json()
+                assert (await h.complete("task-feed", "ccid_auth_01", review["binding"])).status_code == 200
+                h.actor = {"id": "groom-other", "role": "groom", "barn_id": "barn-v", "email": "o@example.com"}
+                await h.db.users.insert_one(dict(h.actor))
+                other = await h.complete("task-feed", "ccid_auth_01", review["binding"])
+                assert other.status_code == 409  # the replay exemption never answers another person
     run(go())

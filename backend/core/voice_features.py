@@ -47,8 +47,9 @@ class VoiceOriginGate:
 
     async def __call__(self, scope, receive, send):
         if scope.get("type") == "http" and not enabled():
-            headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers") or []}
-            if origin_of(headers):
+            # The first header wins, as Starlette's Request.headers.get reads it.
+            raw = next((v for k, v in scope.get("headers") or [] if k.lower() == b"x-client-origin"), b"")
+            if origin_of({ORIGIN_HEADER: raw.decode("latin-1")}):
                 body = json.dumps({"detail": REFUSAL}).encode()
                 await send({"type": "http.response.start", "status": 403,
                             "headers": [(b"content-type", b"application/json"),
@@ -58,12 +59,30 @@ class VoiceOriginGate:
         await self.app(scope, receive, send)
 
 
-def instruction_binding(task: Dict[str, Any]) -> str:
-    """The task fields a person reviews before completing a feed task, in the
-    same spirit as the browser's ``feedInstructionBinding``."""
+async def feed_plans(db, barn_id: str, task: Dict[str, Any]) -> Optional[list]:
+    """Each linked horse's current feed plan, as the Today page loads it before
+    a feed completion (GET /horses/{id}/feed). None when the task has no
+    linked horse or a linked horse is unavailable: nothing to review."""
+    from core import feed_schedule as fs
+    horse_ids = task.get("linked_horse_ids") or []
+    if not horse_ids:
+        return None
+    plans = []
+    for horse_id in horse_ids:
+        horse = await db.horses.find_one({"id": horse_id, "barn_id": barn_id}, {"_id": 0})
+        if not horse:
+            return None
+        plans.append({"horse_id": horse_id, "feed": await fs.horse_feed_view(db, barn_id=barn_id, horse=horse)})
+    return plans
+
+
+def instruction_binding(task: Dict[str, Any], plans: Optional[list] = None) -> str:
+    """What a person reviews before completing a feed task: the task's own
+    instructions and every linked horse's current feed plan. A changed meal,
+    not only a changed task, invalidates an earlier read-back."""
     return hashlib.sha256(json.dumps(
         [task.get("id"), task.get("updated_at"), task.get("template_id"),
-         task.get("linked_horse_ids"), task.get("payload")],
+         task.get("linked_horse_ids"), task.get("payload"), plans],
         sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
 
 
@@ -81,7 +100,11 @@ async def require_feed_review(db, *, task_id: str, user: Dict[str, Any], tenant_
     if await db.task_completions.find_one({"task_id": task_id, "tenant_id": tenant_id, "barn_id": barn_id,
                                            "client_completion_id": client_completion_id}, {"_id": 1}):
         return
-    if binding != instruction_binding(task):
+    plans = await feed_plans(db, barn_id, task)
+    if plans is None:
+        raise HTTPException(409, {"code": "feed_plan_unavailable",
+                                  "message": "This feed task has no horse with a readable feed plan. Use the app."})
+    if binding != instruction_binding(task, plans):
         raise HTTPException(409, {"code": "feed_instructions_review_required",
                                   "message": "The feeding instructions changed or were not read back. "
                                              "Hear the current instructions, then confirm again."})

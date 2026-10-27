@@ -216,6 +216,7 @@ class SkipBody(BaseModel):
     reason: Optional[str] = None
     refused: bool = False  # True => outcome=refused; False => skipped
     notes: Optional[str] = None
+    voice_review_binding: Optional[str] = None
 
 
 class ReassignBody(BaseModel):
@@ -1302,9 +1303,10 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         return {"results": results, "succeeded": succeeded, "total": len(results)}
 
     @router.post("/tasks/{task_id}/skip")
-    async def skip(task_id: str, body: SkipBody, user=Depends(get_current_user),
+    async def skip(task_id: str, body: SkipBody, request: Request, user=Depends(get_current_user),
                    _active=Depends(enforce_active_facility)):
         barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
+        await _voice_feed_review(request, task_id, body.client_completion_id, body.voice_review_binding, user)
         return await engine.skip_task(task_id, body, user)
 
     @router.post("/tasks/{task_id}/void")
