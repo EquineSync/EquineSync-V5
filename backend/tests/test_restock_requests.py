@@ -107,7 +107,11 @@ def test_an_open_manual_request_or_an_uncounted_receipt_covers_its_item(client, 
     row = act(client, row, "order").json()
     act(client, row, "receive")
     assert client.post(f"{ROOT}/from-thresholds", headers=h()).json()["raised"] == []  # no newer count yet
+    # A usage or receipt moves count_version too, but is not a count: still covered.
     db.inventory.update_one({"id": "inv_low"}, {"$set": {"quantity": 3}, "$inc": {"count_version": 1}})
+    assert client.post(f"{ROOT}/from-thresholds", headers=h()).json()["raised"] == []
+    # A count (as core/inventory_counts.py records one) ends the receipt's cover.
+    db.inventory.update_one({"id": "inv_low"}, {"$inc": {"count_version": 1}, "$push": {"count_history": {"quantity": 3}}})
     assert len(client.post(f"{ROOT}/from-thresholds", headers=h()).json()["raised"]) == 1
 
 
