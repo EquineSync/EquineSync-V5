@@ -14,6 +14,11 @@ and an outcome other than done needs no reason. With this lane on:
   ``payload_actual.reason`` or the completion notes.
 - Category side effects (vet record, farrier history, follow-up scheduling)
   run once, when the task actually closes, not on a partial.
+- One closing completion per task (FF-09-R010): a closing row carries a
+  ``canonical_claim`` under a partial unique index, so two different
+  completion ids racing on one task cannot both close it; the loser is kept
+  as a voided duplicate with a note, exactly as a later duplicate is today.
+  A void releases the claim.
 
 The turnout recording path keeps its own outcome rules (FF-09-R004) and is not
 changed here. A worker's occurrence outcome never edits a standing care plan:
@@ -33,6 +38,8 @@ OPEN_OUTCOMES = frozenset({"partial"})
 REASON_REQUIRED = frozenset({"partial", "skipped", "refused", "issue"})
 OPEN_STATUS = "in_progress"
 PROGRESS_FIELD = "progress_record"
+CLAIM_FIELD = "canonical_claim"
+CLAIM_INDEX = "care_one_closing_completion"
 PARTIAL_EVENT = "task.partial_recorded"
 
 
@@ -64,3 +71,20 @@ def canonical_filter() -> Dict[str, Any]:
     Applied whether or not the switch is on: rows written before this lane
     carry no marker, so the filter changes nothing for them."""
     return {PROGRESS_FIELD: {"$ne": True}}
+
+
+_claim_index_ready: set = set()
+
+
+async def ensure_claim_index(db) -> None:
+    """The partial unique index behind one closing completion per task.
+
+    Only rows that carry the claim are indexed, so rows written before this
+    lane never conflict. Created once per process and database."""
+    key = id(db)
+    if key in _claim_index_ready:
+        return
+    await db.task_completions.create_index(
+        [("tenant_id", 1), ("barn_id", 1), (CLAIM_FIELD, 1)], unique=True, name=CLAIM_INDEX,
+        partialFilterExpression={CLAIM_FIELD: {"$exists": True}})
+    _claim_index_ready.add(key)

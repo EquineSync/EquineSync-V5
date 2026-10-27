@@ -17,6 +17,7 @@ import uuid
 import logging
 
 from dateutil.rrule import rrulestr
+from pymongo.errors import DuplicateKeyError
 
 from core import barn_scope
 from core.account_route_context import resolve_read_facility_barn_id
@@ -750,17 +751,35 @@ class TaskEngine:
         if stays_open:
             completion[care_task_outcomes.PROGRESS_FIELD] = True
 
-        # Concurrency: a different completion already canonicalized this task.
-        if canonical:
+        async def _as_duplicate(canonical_row):
             completion["voided"] = True
             completion["voided_reason"] = "duplicate_concurrent_completion"
+            completion.pop(care_task_outcomes.CLAIM_FIELD, None)
+            completion.pop("_id", None)
             await self.db.task_completions.insert_one(completion)
             completion.pop("_id", None)
-            await self._append_duplicate_note(canonical, body, user)
-            return {"task": task, "completion": canonical, "deduped": False,
+            await self._append_duplicate_note(canonical_row, body, user)
+            return {"task": task, "completion": canonical_row, "deduped": False,
                     "duplicate_note_appended": True}
 
-        await self.db.task_completions.insert_one(completion)
+        # Concurrency: a different completion already canonicalized this task.
+        if canonical:
+            return await _as_duplicate(canonical)
+
+        if honest and not stays_open:
+            # FF-09-R010: one closing completion per task, enforced by the index.
+            await care_task_outcomes.ensure_claim_index(self.db)
+            completion[care_task_outcomes.CLAIM_FIELD] = task_id
+        try:
+            await self.db.task_completions.insert_one(completion)
+        except DuplicateKeyError:
+            # Another completion id closed this task between our read and write.
+            winner = await self.db.task_completions.find_one(
+                {"task_id": task_id, "tenant_id": tenant_id, "barn_id": barn_id,
+                 care_task_outcomes.CLAIM_FIELD: task_id}, {"_id": 0})
+            if not winner:
+                raise
+            return await _as_duplicate(winner)
         completion.pop("_id", None)
         await self._record_task_evidence(task, completion, body, user, tenant_id, barn_id)
 
@@ -844,7 +863,7 @@ class TaskEngine:
                 "voided": True,
                 "voided_by_user_id": user["id"],
                 "voided_reason": reason or "voided",
-            }},
+            }, "$unset": {care_task_outcomes.CLAIM_FIELD: ""}},  # a void releases the task's closing claim
         )
         # revert task status to overdue/due based on time
         task = await self.db.tasks.find_one(

@@ -10,6 +10,7 @@ import asyncio
 
 import pytest
 from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError
 
 from core import care_task_outcomes as outcomes
 from core import community_help as ch
@@ -35,6 +36,28 @@ def _event_types(db, task_id):
 @pytest.fixture
 def honest(monkeypatch):
     monkeypatch.setenv(outcomes.ENV, "1")
+
+
+@pytest.fixture(autouse=True)
+def claim_index(monkeypatch):
+    """Give the fake collection the partial unique index Mongo enforces."""
+    coll = type(_seeded_db().task_completions)
+    real_insert = coll.insert_one
+
+    async def create_index(self, keys, **kwargs):
+        return kwargs.get("name")
+
+    async def insert_one(self, doc):
+        claim = doc.get(outcomes.CLAIM_FIELD)
+        if self.name == "task_completions" and claim is not None and any(
+                r.get(outcomes.CLAIM_FIELD) == claim and r.get("barn_id") == doc.get("barn_id")
+                and r.get("tenant_id") == doc.get("tenant_id") for r in self.rows):
+            raise DuplicateKeyError("E11000 duplicate key: " + outcomes.CLAIM_INDEX)
+        return await real_insert(self, doc)
+
+    monkeypatch.setattr(coll, "create_index", create_index, raising=False)
+    monkeypatch.setattr(coll, "insert_one", insert_one)
+    outcomes._claim_index_ready.clear()
 
 
 def test_switch_reads_the_environment():
@@ -184,3 +207,50 @@ def test_a_partial_recorded_by_mistake_can_be_voided(honest):
     _complete(db, "task-feed", "groom-partial-9", "partial", notes="Rest of the hay")
     asyncio.run(TaskEngine(db).void_completion("task-feed", "duplicate entry", GROOM))
     assert _task(db, "task-feed")["status"] == "in_progress"
+
+
+
+def test_two_completion_ids_racing_cannot_both_close_a_task(honest, monkeypatch):
+    """FF-09-R010: both requests read "no canonical"; the index lets one win."""
+    db = _seeded_db()
+    real_find = type(db.task_completions).find_one
+    blind = {"n": 0}
+
+    async def stale_read(self, query, *args, **kwargs):
+        # The second request read before the first one's write landed.
+        if self.name == "task_completions" and outcomes.PROGRESS_FIELD in query and blind["n"] < 2:
+            blind["n"] += 1
+            return None
+        return await real_find(self, query, *args, **kwargs)
+
+    monkeypatch.setattr(type(db.task_completions), "find_one", stale_read)
+    first = _complete(db, "task-feed", "groom-race-a", "done")
+    second = _complete(db, "task-feed", "groom-race-b", "done")
+    assert first["deduped"] is False and "duplicate_note_appended" not in first
+    assert second["duplicate_note_appended"] is True
+    assert second["completion"]["id"] == first["completion"]["id"]
+    live = [c for c in db.task_completions.rows if not c.get("voided")]
+    assert [c["client_completion_id"] for c in live] == ["groom-race-a"]
+    loser = next(c for c in db.task_completions.rows if c["client_completion_id"] == "groom-race-b")
+    assert loser["voided_reason"] == "duplicate_concurrent_completion" and outcomes.CLAIM_FIELD not in loser
+    assert [e["event_type"] for e in db.task_events.rows].count("task.completed") == 1
+
+
+def test_a_void_releases_the_claim_so_the_task_can_close_again(honest):
+    db = _seeded_db()
+    first = _complete(db, "task-feed", "groom-claim-1", "done")
+    assert first["completion"][outcomes.CLAIM_FIELD] == "task-feed"
+    asyncio.run(TaskEngine(db).void_completion("task-feed", "recorded on the wrong horse", GROOM))
+    voided = next(c for c in db.task_completions.rows if c["id"] == first["completion"]["id"])
+    assert outcomes.CLAIM_FIELD not in voided
+    again = _complete(db, "task-feed", "groom-claim-2", "done")
+    assert again["deduped"] is False and _task(db, "task-feed")["status"] == "completed"
+
+
+def test_a_partial_carries_no_claim_and_off_writes_none(honest, monkeypatch):
+    db = _seeded_db()
+    part = _complete(db, "task-feed", "groom-claim-p", "partial", notes="Half")
+    assert outcomes.CLAIM_FIELD not in part["completion"]
+    monkeypatch.delenv(outcomes.ENV)
+    off = _complete(db, "task-water", "groom-claim-off", "done")
+    assert outcomes.CLAIM_FIELD not in off["completion"]
