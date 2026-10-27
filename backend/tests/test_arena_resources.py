@@ -84,9 +84,14 @@ def test_the_arena_record_decides_mode_and_limit(client, db, on):
 
 def test_local_times_that_do_not_exist_or_repeat_are_refused_until_resolved(client, db, on):
     skipped = client.post(BLOCKS, headers=h(), json={"data": booking(date="2026-03-08", start_time="02:30", end_time="03:30")})
-    assert skipped.status_code == 422 and skipped.json()["detail"]["code"] == "local_time_nonexistent"
+    assert skipped.status_code == 409 and skipped.json()["detail"]["code"] == "local_time_nonexistent"
     twice = client.post(BLOCKS, headers=h(), json={"data": booking(date="2026-11-01", start_time="01:30", end_time="03:00")})
-    assert twice.status_code == 422 and twice.json()["detail"]["code"] == "local_time_ambiguous"
+    assert twice.status_code == 409 and twice.json()["detail"]["code"] == "local_time_ambiguous"
+    backwards = client.post(BLOCKS, headers=h(), json={"data": booking(date="2026-11-01", start_time="01:30", end_time="01:45",
+                                                                        start_fold="later", end_fold="earlier")})
+    assert backwards.status_code == 409 and backwards.json()["detail"]["code"] == "local_time_order"
+    impossible = client.post(BLOCKS, headers=h(), json={"data": booking(date="2026-02-30")})
+    assert impossible.status_code == 422 and impossible.json()["detail"]["code"] == "date_unreadable"
     chosen = client.post(BLOCKS, headers=h(), json={"data": booking(date="2026-11-01", start_time="01:30", end_time="03:00",
                                                                      start_fold="later")})
     assert chosen.status_code == 200
@@ -119,3 +124,75 @@ def test_the_board_shows_modes_limits_zone_and_unconfigured_arenas(client, db, o
     assert board["timezone"] == "America/New_York" and board["timezone_configured"] is True
     caps = client.get("/api/arena-resources/capabilities", headers=h()).json()
     assert caps["enabled"] is True and caps["unconfigured_arenas"] == ["Round pen"] and "recurring_save" in caps["unavailable"]
+
+
+def test_an_unconfigured_arena_gets_no_mode_or_limit_even_without_holds(client, db, monkeypatch):
+    monkeypatch.setenv("FACILITY_FEATURES", "arena_resources")
+    assert client.post(BLOCKS, headers=h(), json={"data": booking(arena_name="Field", booking_mode="group_lesson")}).status_code == 200
+    second = client.post(BLOCKS, headers=h(), json={"data": booking(arena_name="Field", title="B", booking_mode="shared_arena",
+                                                                     capacity_count=1, capacity_limit=5)})
+    assert second.status_code == 409
+    assert db.arena_schedule_blocks.find_one({"data.arena_name": "Field"})["data"]["resource_configured"] is False
+
+
+def test_spacing_does_not_split_an_arena(client, db, on):
+    make(client, name="Indoor Arena", booking_mode="exclusive", capacity_limit=None)
+    assert client.post(BLOCKS, headers=h(), json={"data": booking(arena_name="Indoor Arena")}).status_code == 200
+    assert client.post(BLOCKS, headers=h(), json={"data": booking(arena_name="indoor   arena ", title="B")}).status_code == 409
+
+
+def test_an_edited_booking_is_classified_against_the_arena_record(client, db, on):
+    make(client, name="Indoor", booking_mode="exclusive", capacity_limit=None)
+    assert client.post(BLOCKS, headers=h(), json={"data": booking()}).status_code == 200
+    later = client.post(BLOCKS, headers=h(), json={"data": booking(title="Later", start_time="12:00", end_time="13:00")}).json()
+    moved = client.patch(f"{BLOCKS}/{later['id']}", headers=h(), json={"data": {"start_time": "10:30", "end_time": "11:30"}})
+    assert moved.status_code == 409
+    cleared = client.patch(f"{BLOCKS}/{later['id']}", headers=h(), json={"data": {"start_time": "14:00", "end_time": "15:00"}})
+    assert cleared.status_code == 200, cleared.text
+    assert db.arena_schedule_blocks.find_one({"id": later["id"]})["data"]["start_instant"] == "2026-11-10T19:00:00+00:00"
+
+
+def test_an_owner_request_in_the_repeated_hour_stays_for_review(client, db, on):
+    db.horses.insert_one({"id": "horse_arr", "barn_id": BARN, "name": "Comet", "status": "active", "owner_user_id": "own_arr"})
+    request = {"horse_id": "horse_arr", "type": "arena_use", "details": "Early ride", "arena_name": "Indoor",
+               "requested_date": "2026-11-01", "requested_time": "01:30", "rental_duration": "1_hour"}
+    created = client.post("/api/service-requests", headers=h("own_arr", "horse_owner"), json=request)
+    assert created.status_code == 200, created.text
+    approved = client.post(f"/api/service-requests/{created.json()['id']}/approve", headers=h())
+    assert approved.status_code == 409
+    assert db.service_requests.find_one({"id": created.json()["id"]})["status"] == "pending"
+    assert db.arena_schedule_blocks.count_documents({}) == 0
+
+
+def test_a_retired_arena_frees_its_name_and_counts_as_unconfigured(client, db, on):
+    first = make(client, name="Indoor", booking_mode="exclusive", capacity_limit=None).json()
+    client.post(BLOCKS, headers=h(), json={"data": booking()})
+    assert client.patch(f"/api/arena-resources/{first['id']}", headers=h(), json={"version": 1, "active": False}).status_code == 200
+    assert client.get("/api/arena-resources/capabilities", headers=h()).json()["unconfigured_arenas"] == ["Indoor"]
+    assert client.get("/api/arena-schedule-share", headers=h()).json()["unconfigured_arenas"] == ["Indoor"]
+    again = client.post("/api/arena-resources", headers=h(),
+                        json={"request_id": "req-indoor-2", "name": "Indoor", "booking_mode": "shared_arena", "capacity_limit": 3})
+    assert again.status_code == 200 and again.json()["id"] != first["id"]
+    owner_caps = client.get("/api/arena-resources/capabilities", headers=h("own_arr", "horse_owner")).json()
+    assert owner_caps["enabled"] is True and "unconfigured_arenas" not in owner_caps
+
+
+def test_a_create_replayed_after_an_edit_returns_the_same_arena(client, db, on):
+    first = make(client, name="Indoor", booking_mode="exclusive", capacity_limit=None).json()
+    client.patch(f"/api/arena-resources/{first['id']}", headers=h(), json={"version": 1, "capacity_limit": 4})
+    again = make(client, name="Indoor", booking_mode="exclusive", capacity_limit=None)
+    assert again.status_code == 200 and again.json()["id"] == first["id"] and again.json()["capacity_limit"] == 4
+    assert "replayed" not in again.json()
+
+
+def test_the_preview_counts_primary_barn_rows_with_no_barn_id(client, isolated_app_database, monkeypatch):
+    monkeypatch.setenv("FACILITY_FEATURES", "arena_resources,arena_holds")
+    db = isolated_app_database
+    db.users.insert_one({"id": "mgr_pri", "email": "mgr_pri@example.test", "full_name": "P", "role": "barn_manager",
+                         "barn_id": "primary", "email_verified": True, "account_status": "active", "role_status": "active"})
+    db.arena_schedule_blocks.insert_one({"id": "legacy", "barn_id": None, "data": booking(date="2026-11-03")})
+    headers = {"Authorization": f"Bearer {create_token('mgr_pri', 'barn_manager', 'primary')}"}
+    preview = client.post("/api/arena-resources/recurrence-preview", headers=headers,
+                          json={"arena_name": "Indoor", "start_time": "10:30", "end_time": "11:30", "weekdays": [1],
+                                "start_date": "2026-11-03", "until_date": "2026-11-03"}).json()
+    assert preview["occurrences"][0]["would_save"] is False

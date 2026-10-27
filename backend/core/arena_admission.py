@@ -48,9 +48,9 @@ async def transaction(db, barn_id, callback):
             'message': 'Reservation outcome needs confirmation. Review the current schedule and the same action receipt before starting another reservation.'}) from None
 
 
-async def classify(db, barn_id, data, session, *, exclude_record_id=None, source_request_id=None):
-    from routes.backlog import _classify_arena_conflicts
-    query = {'barn_id': barn_id, 'archived_at': {'$exists': False}, 'data.date': data.get('date')}
+def admission_query(barn_id, day, *, exclude_record_id=None, source_request_id=None):
+    """The current reservations an admission on this day is compared with."""
+    query = {'barn_id': barn_id, 'archived_at': {'$exists': False}, 'data.date': day}
     if barn_id == 'primary':
         # The existing startup backfill assigns all null/missing arena barn
         # IDs to primary. Count them before/during that identity-only stamp,
@@ -61,6 +61,13 @@ async def classify(db, barn_id, data, session, *, exclude_record_id=None, source
         query['id'] = {'$ne': exclude_record_id}
     if source_request_id is not None:
         query['data.source_request_id'] = {'$ne': source_request_id}
+    return query
+
+
+async def classify(db, barn_id, data, session, *, exclude_record_id=None, source_request_id=None):
+    from routes.backlog import _classify_arena_conflicts
+    query = admission_query(barn_id, data.get('date'), exclude_record_id=exclude_record_id,
+                            source_request_id=source_request_id)
     rows = await db[BLOCKS].find(query, {'_id': 0}, session=session).to_list(10001)
     if len(rows) > 10000:
         raise HTTPException(409, 'Arena inventory requires a bounded review before admission')

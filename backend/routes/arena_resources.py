@@ -38,8 +38,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def create_resource(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         _require_on()
         row = await ar.create_resource(db, user, body)
-        await _audit("arena_resource.saved", user, request, row["id"],
-                     {"booking_mode": row["booking_mode"], "capacity_limit": row["capacity_limit"]})
+        if not row.pop("replayed"):
+            await _audit("arena_resource.saved", user, request, row["id"],
+                         {"booking_mode": row["booking_mode"], "capacity_limit": row["capacity_limit"]})
         return row
 
     @router.patch(f"{root}/{{resource_id}}")
