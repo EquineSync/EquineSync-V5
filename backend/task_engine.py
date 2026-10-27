@@ -436,10 +436,12 @@ class TaskEngine:
     # -- event fan-out ---------------------------------------------------
     async def emit_event(self, *, tenant_id: str, event_type: str, task: dict,
                          actor_user_id: Optional[str],
-                         extra: Optional[dict] = None):
-        # subject horses are always the task's linked horses (denormalized)
+                         extra: Optional[dict] = None, event_id: Optional[str] = None):
+        # subject horses are always the task's linked horses (denormalized).
+        # A caller-chosen event_id is also the _id, so a retry cannot write it twice.
         event_doc = {
-            "id": new_id(),
+            **({"_id": event_id} if event_id else {}),
+            "id": event_id or new_id(),
             "tenant_id": tenant_id,
             "barn_id": task.get("barn_id") or PRIMARY_BARN_ID,
             "event_type": event_type,
@@ -1270,6 +1272,9 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
     async def complete(task_id: str, body: CompleteBody, request: Request, user=Depends(get_current_user),
                        _active=Depends(enforce_active_facility)):
         barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
+        from core import care_task_outcomes
+        if care_task_outcomes.enabled():  # FF-09-R003: never default to done
+            care_task_outcomes.require_explicit_outcome(body.model_fields_set)
         await _voice_feed_review(request, task_id, body.client_completion_id, body.voice_review_binding, user)
         return await engine.complete_task(task_id, body, user)
 
@@ -1277,9 +1282,13 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
     async def bulk_complete(body: BulkCompleteBody, request: Request, user=Depends(get_current_user),
                             _active=Depends(enforce_active_facility)):
         barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
+        from core import care_task_outcomes
+        explicit = care_task_outcomes.enabled()  # FF-21-R005: each row states its own outcome
         results = []
         for item in body.items:
             try:
+                if explicit:
+                    care_task_outcomes.require_explicit_outcome(item.model_fields_set)
                 await _voice_feed_review(request, item.task_id, item.client_completion_id,
                                          item.voice_review_binding, user)
                 comp = CompleteBody(

@@ -45,6 +45,22 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await _audit("training_program.terms_changed", user, request, "training_program", program_id, {"terms_version": view["terms_version"]})
         return view
 
+    @router.post("/training-programs/{program_id}/publish")
+    async def publish(program_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        view = await tp.publish_program(db, user, program_id, body)
+        await _audit("training_program.published", user, request, "training_program", program_id,
+                     {"version": view["version"], "terms_version": view["terms_version"]})
+        return view
+
+    @router.post("/training-programs/{program_id}/draft-terms/decision")
+    async def draft_terms(program_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        view = await tp.decide_draft_terms(db, user, program_id, body)
+        await _audit("training_program.draft_terms_decided", user, request, "training_program", program_id,
+                     {"decision": body.get("decision"), "terms_version": view["terms_version"]})
+        return view
+
     @router.post("/training-programs/{program_id}/archive")
     async def archive(program_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         _on()

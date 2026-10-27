@@ -94,6 +94,10 @@ JOBS: Tuple[JobSpec, ...] = (
             "Adulthood transition cases: notices at 30/15/3 days and completion at the age of majority; "
             "no-op unless IDENTITY_FEATURES names adulthood_transition.",
             "Identity owner", (DATA_WRITE,), "hourly after a 5 min warm-up"),
+    JobSpec("break_glass", "_break_glass_loop", "DISABLE_BREAK_GLASS", True,
+            "Closes emergency access grants at 60 minutes, tells the barn, flags overdue reviews; "
+            "no-op unless IDENTITY_FEATURES names break_glass.",
+            "Identity owner", (DATA_WRITE,), "every 5 minutes after a 2 min warm-up"),
     JobSpec("tack_loan_overdue", "_tack_loan_overdue_loop", "ENABLE_TACK_LOAN_OVERDUE_NOTICES", False,
             "Overdue tack loan notices, once per loan (in-app; email per notification settings); "
             "no-op unless FACILITY_FEATURES names tack_loans.", "Facilities owner", (OUTBOUND_MESSAGE, DATA_WRITE),

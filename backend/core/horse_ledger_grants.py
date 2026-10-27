@@ -514,7 +514,8 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
     wellness = await db.wellness.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1).to_list(20)
     farrier = await db.farrier_history.find({"horse_id": horse_id}, {"_id": 0}).sort("date", -1).to_list(100)
     notes = await db.provider_visit_notes.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1).to_list(100)
-    checks = await db.horse_daily_check_logs.find({"horse_id": horse_id}, {"_id": 0}).sort("checked_at", -1).to_list(20)
+    checks = await db.horse_daily_check_logs.find(
+        {"horse_id": horse_id}, {"_id": 0, "applied_amend_client_write_ids": 0}).sort("checked_at", -1).to_list(20)
     alerts = await db.horse_ledger_alerts.find(
         {"horse_id": horse_id, "status": {"$in": ["open", "acknowledged"]}}, {"_id": 0}).to_list(50)
     equipment = await db.horse_equipment.find({"horse_id": horse_id, "status": {"$ne": "retired"}}, {"_id": 0}).to_list(100)
