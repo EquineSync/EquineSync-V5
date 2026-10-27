@@ -328,7 +328,22 @@ def test_other_response_sections_are_preserved(endpoint, role):
     db.ride_gps_tracks.rows = [ride]
     response = client.get(PATH)
     assert response.status_code == 200
-    assert response.json() == {"plans": [plan], "shows": [show], "rides": [ride], "ride_logs": [EXPECTED_PUBLIC]}
+    owner_plan = {"id": "plan", "horse_id": "H1", "horse_name": None, "trainer_id": None, "trainer_name": None,
+                  "goal": "existing-plan", "status": "planned", "updated_at": "2026-10-19"}
+    assert response.json() == {"plans": [owner_plan], "shows": [show], "rides": [ride], "ride_logs": [EXPECTED_PUBLIC]}
+
+
+@pytest.mark.parametrize("role", ["horse_owner", "parent"])
+def test_plan_notes_and_staff_metadata_never_reach_owners(endpoint, role):
+    client, db, _ = endpoint(role)
+    db.training_plans.rows = [{"id": "plan", "barn_id": "B1", "created_by": "STAFF_ID", "updated_by": "STAFF_ID",
+                               "data": {"horse_id": "H1", "horse_name": "Synthetic H1", "trainer_user_id": "T1", "goal": "Lengthen stride",
+                                        "status": "active", "plan_notes": "PRIVATE_PLAN_NOTES", "target_date": "2026-12-01"},
+                               "updated_at": "2026-10-19"}]
+    plans = client.get(PATH).json()["plans"]
+    assert plans == [{"id": "plan", "horse_id": "H1", "horse_name": "Synthetic H1", "trainer_id": "T1", "trainer_name": None,
+                      "goal": "Lengthen stride", "status": "active", "updated_at": "2026-10-19"}]
+    assert "PRIVATE_PLAN_NOTES" not in str(plans) and "STAFF_ID" not in str(plans)
 
 
 @pytest.mark.parametrize("role", ["horse_owner", "parent"])
@@ -339,3 +354,12 @@ def test_failed_training_read_never_returns_success_or_unfiltered_fallback(endpo
     assert response.status_code == 500
     assert "PRIVATE_" not in response.text
     assert "Synthetic training read failure" not in response.text
+
+
+@pytest.mark.parametrize("role", ["admin", "barn_manager", "trainer"])
+def test_staff_still_read_whole_plans(endpoint, role):
+    client, db, _ = endpoint(role)
+    plan = {"id": "plan", "barn_id": "B1", "created_by": "STAFF_ID",
+            "data": {"horse_id": "H1", "goal": "g", "plan_notes": "STAFF_NOTES"}, "updated_at": "2026-10-19"}
+    db.training_plans.rows = [plan]
+    assert client.get(PATH).json()["plans"] == [plan]
