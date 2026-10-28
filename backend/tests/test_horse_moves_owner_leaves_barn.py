@@ -119,3 +119,54 @@ def test_the_home_barn_mirror_row_is_never_ended_it_follows_the_account():
     ended = asyncio.run(hm._end_owner_memberships(db, dict(_user(db, "olive")), "barn-a", row, "2026-10-28T20:00:00+00:00"))
     assert ended == ["m-olive-barn-a-horse_owner"]
     assert next(m for m in db.account_memberships.rows if m["id"] == "mirror-olive")["membership_status"] == "active"
+
+
+def test_a_co_owner_whose_only_horse_there_left_stops_being_a_member_too():
+    db = _db()
+    db.users.rows.append(_u("pat", "horse_owner", "barn-c"))
+    next(h for h in db.horses.rows if h["id"] == "h-1")["secondary_owner_ids"] = ["pat"]
+    db.account_memberships.rows += [_membership("olive", "barn-a"), _membership("pat", "barn-a")]
+    done = _move(db)
+    assert done["owner_account_outcome"] == "moved_with_horse"
+    assert done["owner_account_outcomes"] == {"olive": "moved_with_horse", "pat": "account_elsewhere"}
+    assert sorted(done["owner_source_memberships_ended"]) == ["m-olive-barn-a-horse_owner", "m-pat-barn-a-horse_owner"]
+    assert "pat" not in asyncio.run(tl.barn_members(db, "barn-a")) and len(_notices(db, "pat")) == 1
+    # a co-owner with another horse at the old barn keeps theirs
+    db = _db()
+    db.users.rows.append(_u("pat", "horse_owner", "barn-c"))
+    next(h for h in db.horses.rows if h["id"] == "h-1")["secondary_owner_ids"] = ["pat"]
+    db.horses.rows.append({"id": "h-3", "barn_id": "barn-a", "name": "Rex", "owner_user_ids": ["pat"]})  # linked by owner_user_ids only
+    db.account_memberships.rows.append(_membership("pat", "barn-a"))
+    done = _move(db)
+    assert done["owner_account_outcomes"]["pat"] == "account_elsewhere" and done["owner_source_memberships_ended"] == []
+    assert _rows(db, "pat", "barn-a")[0]["membership_status"] == "active" and not _notices(db, "pat")
+
+
+def test_an_owner_already_at_the_new_barn_loses_the_old_barns_owner_membership():
+    db = _db()
+    _user(db, "olive")["barn_id"] = "barn-b"
+    db.account_memberships.rows.append(_membership("olive", "barn-a"))
+    done = _move(db)
+    assert done["owner_account_outcome"] == "already_at_destination"
+    assert done["owner_source_memberships_ended"] == ["m-olive-barn-a-horse_owner"] and len(_notices(db, "olive")) == 1
+
+
+def test_staff_by_membership_at_their_home_barn_keeps_their_account_there():
+    db = _db()
+    db.account_memberships.rows += [_membership("olive", "barn-a"), _membership("olive", "barn-a", role="working_student")]
+    done = _move(db)
+    assert done["owner_account_outcome"] == "stays_staff" and done["owner_source_memberships_ended"] == []
+    assert _user(db, "olive")["barn_id"] == "barn-a"
+    assert {(m["barn_id"], m["role"], m["membership_status"]) for m in db.account_memberships.rows if m["user_id"] == "olive"} == {
+        ("barn-a", "horse_owner", "active"), ("barn-a", "working_student", "active"), ("barn-b", "horse_owner", "active")}
+
+
+def test_a_row_whose_barn_was_corrected_belongs_to_that_barn_not_its_old_account_id():
+    # F-30-10: barn_id corrected, account_id still naming the old barn.
+    db = _db()
+    _user(db, "olive")["barn_id"] = "barn-c"
+    corrected = {**_membership("olive", "barn-c", mid="corrected"), "account_id": "barn-a"}
+    db.account_memberships.rows += [corrected, {**_membership("olive", "barn-a", mid="legacy"), "barn_id": None}]
+    done = _move(db)
+    assert done["owner_source_memberships_ended"] == ["legacy"]
+    assert next(m for m in db.account_memberships.rows if m["id"] == "corrected")["membership_status"] == "active"
