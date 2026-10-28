@@ -6,6 +6,7 @@ import { sealRecovery } from "../lib/recoveryLifecycle";
 import { Card, PageHeader } from "../components/Primitives";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
 import useParticipantReply from "../hooks/useParticipantReply";
+import { CorrectionLineage } from "../components/MessageCorrection";
 import { conversationHref, conversationTarget, currentConversation, currentInbox, inboxError, messageTime, replyDrafts } from "../lib/participantInbox";
 
 export default function ParticipantInbox() {
@@ -123,6 +124,7 @@ function Conversation({ root, barn, request }) {
       <ol className="space-y-4 my-5">{dto.messages.map(m => <li key={m.id} className="border rounded-lg p-4 break-words">
         <div className="font-semibold">{m.author.is_self ? "You" : m.author.name}</div><div className="text-xs">{messageTime(m.created_at)} · Saved in this conversation</div>
         <p className="whitespace-pre-wrap mt-3 text-[color:var(--es-text)]">{m.body}</p>
+        {m.correction && <CorrectionLineage versions={m.correction.versions} correctedAt={m.correction.corrected_at} formatTime={messageTime} testId={`participant-lineage-${m.id}`} />}
         {m.attachments.length > 0 && <div className="text-sm mt-3">Attachments: {m.attachments.map(a => a.filename).join(", ")}. Downloads are not available in this view.</div>}
       </li>)}</ol>
       {draftError && <><p role="alert">{draftError}</p><button className="btn-secondary min-h-11" onClick={load}>Retry saved reply check</button></>}
