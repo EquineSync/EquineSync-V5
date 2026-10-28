@@ -171,7 +171,8 @@ def main(argv: Optional[Sequence[str]] = None, env: Optional[Dict[str, str]] = N
         verdict, hints = probe(base, attempts=args.attempts, gap=args.gap, timeout=args.timeout,
                                fetch=fetch, sleep=sleep, out=out)
         if verdict != "ready":
-            failed.append(f"{base}: {verdict}" + "".join(f" ({hint})" for hint in hints))
+            label = "" if verdict == "stuck" else "earlier attempt: "
+            failed.append(f"{base}: {verdict}" + "".join(f" ({label}{hint})" for hint in hints))
     if failed:
         out("NOT READY: " + "; ".join(failed))
         return 1

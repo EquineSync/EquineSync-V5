@@ -73,7 +73,7 @@ def test_stuck_then_down_keeps_the_stale_database_hint():
     code, lines, _ = run(["--url", BASE], fetch)
     assert code == 1
     assert lines[-1].startswith("NOT READY: https://api.example.test: down")
-    assert probe_mod.HINT_STALE_DATABASE in lines[-1]
+    assert "(earlier attempt: " + probe_mod.HINT_STALE_DATABASE in lines[-1]
 
 
 def test_failed_index_block_is_not_told_to_restart():
@@ -88,8 +88,9 @@ def test_failed_index_block_is_not_told_to_restart():
 
 def test_single_blip_passes_and_stops_early():
     fetch, calls = scripted([(200, (503, STUCK)), (200, (200, READY))])
-    code, lines, _ = run(["--url", BASE], fetch)
+    code, lines, sleeps = run(["--url", BASE], fetch)
     assert code == 0
+    assert sleeps == [probe_mod.DEFAULT_GAP] and len(calls) == 4
     assert lines[-1] == "all ready"
 
 
@@ -226,6 +227,9 @@ def test_workflow_probes_production_on_a_schedule_with_read_only_permissions():
     assert "permissions:\n  contents: read" in workflow
     assert "secrets." not in workflow
     assert "python backend/scripts/readiness_probe.py\n" in workflow  # defaults, no overrides
+    # The sparse checkout must fetch the script the job runs, or every run fails falsely.
+    assert "sparse-checkout: backend/scripts/readiness_probe.py\n" in workflow
+    assert (ROOT / "backend/scripts/readiness_probe.py").is_file()
 
 
 def test_workflow_timeout_covers_the_worst_case():

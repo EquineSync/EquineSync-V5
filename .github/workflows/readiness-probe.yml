@@ -9,7 +9,9 @@ name: Readiness probe
 #
 # Cost: the repository is private, so each run bills at least one Actions
 # minute. Every 30 minutes is 48 runs a day, about 1,440 minutes a month when
-# healthy; a stuck run takes about 4. Offset from :00 (GitHub's busiest
+# healthy (about half of a 3,000-minute allowance, which the CI gate shares;
+# at exhaustion Actions stops or bills past the spending limit); a stuck run
+# bills about 3 to 5. Offset from :00 (GitHub's busiest
 # minute, where scheduled runs are delayed or dropped). If Actions cannot run
 # (quota, billing, plan), this alert is silent too: it has no heartbeat.
 
