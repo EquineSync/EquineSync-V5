@@ -215,3 +215,14 @@ def test_an_invite_accepted_again_reactivates_the_ended_row():
     _move(db)
     asyncio.run(upsert_invite_membership(db, dict(_user(db, "olive")), invite={"role": "horse_owner", "id": "inv-2"}, barn_id="barn-a"))
     assert [m["membership_status"] for m in _rows(db, "olive", "barn-a")] == ["active"]  # the same row, not a second one
+
+
+def test_an_owner_who_moves_with_the_horse_is_told_even_while_still_a_rider_there():
+    # Home at the old barn by the mirror row only (joined by request), plus a rider invite there.
+    db = _db()
+    db.account_memberships.rows += [_membership("olive", "barn-a", source="users_mirror", mid="mirror-olive"),
+                                    _membership("olive", "barn-a", role="rider")]
+    done = _move(db)
+    assert done["owner_account_outcome"] == "moved_with_horse" and done["owner_source_memberships_ended"] == []
+    [told] = _notices(db, "olive")
+    assert told["title"] == "You are no longer an owner at Alder Farm" and "still a member of Alder Farm" in told["summary"]
