@@ -77,6 +77,7 @@ from core import audit
 from core import operations as ops
 from core.audit_route import AuditedRoute, remember_user
 from core import barn_platform_fee as barn_fee
+from core import comped_plans
 from core import provider_kyc as kyc
 from core import provider_payouts as payouts
 
@@ -87,7 +88,7 @@ def payouts_none() -> Dict[str, Any]:
 from core import provider_payee as payee_rules
 from core import provider_practices as practices
 from core.dunning import run_dunning_tick
-from core.store_subscriptions import is_store_subscription, manage_through_for
+from core.store_subscriptions import is_store_subscription, manage_through_for, subscription_provider
 from core import privileged_session
 from core.permissions import has_platform_role
 from core.provider_access import PROVIDER_ROLES
@@ -126,6 +127,15 @@ def _require_platform_billing_authority(user: Dict[str, Any]) -> None:
             f"({', '.join(_BILLING_PLATFORM_ROLES)}).",
         )
     # P01-D (D-03): the role alone is not a privileged session.
+    privileged_session.enforce(user)
+    privileged_session.touch_activity(user)
+
+
+def _require_comp_authority(user: Dict[str, Any]) -> None:
+    """Comping a plan gives away a paid plan: a financial-policy change, super_admin
+    only (APG-01 matrix, financial_policy), with a privileged session."""
+    if not has_platform_role(user, "super_admin"):
+        raise HTTPException(403, "Comping a plan is super_admin authority.")
     privileged_session.enforce(user)
     privileged_session.touch_activity(user)
 
@@ -229,6 +239,20 @@ class KycOverrideBody(BaseModel):
     expires_at: Optional[str] = None
 
 
+class CompGrantBody(BaseModel):
+    """A paid plan given free of charge (core/comped_plans.py). A person's plan
+    (owner, trainer, provider Premium) names ``user_id``; a barn, enterprise or
+    community plan names ``barn_id``."""
+    plan_tier_code: str = Field(..., min_length=1, max_length=40)
+    user_id: Optional[str] = Field(None, min_length=1, max_length=120)
+    barn_id: Optional[str] = Field(None, min_length=1, max_length=120)
+    reason: str = Field(..., min_length=10, max_length=500)
+
+
+class CompEndBody(BaseModel):
+    reason: str = Field(..., min_length=10, max_length=500)
+
+
 class BarnPlatformFeeBody(BaseModel):
     """Per-barn platform-fee policy on barn-collected owner invoices.
 
@@ -328,6 +352,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         """FD-2026-09-11-03: refund, void, and credit act on Stripe. A
         subscription sold through the App Store or Google Play is managed
         by that store; the platform never moves its money."""
+        if subscription_provider(sub) == comped_plans.PROVIDER:
+            # A comp was never charged: nothing to refund, void or credit in Stripe.
+            raise HTTPException(409, {
+                "code": "comped_plan",
+                "action": action,
+                "message": f"This is a comped plan; there is no Stripe subscription to {action}. "
+                           "End it at /api/admin/billing/comps/{id}/end.",
+            })
         if not is_store_subscription(sub):
             return
         manage_through = manage_through_for(sub)
@@ -1906,5 +1938,80 @@ def build_router(*, db, get_current_user) -> APIRouter:
             },
         )
         return {"ok": True, "previous": previous_view, "current": current_view, "action": entry}
+
+    def _comp_view(row: Dict[str, Any]) -> Dict[str, Any]:
+        return {k: row.get(k) for k in ("id", "barn_id", "owner_user_id", "plan_tier_code", "status", "billing_provider",
+                                         "amount_cents", "comped_by", "comped_at", "comp_reason", "canceled_at",
+                                         "comp_ended_by", "comp_end_reason")}
+
+    @router.post("/admin/billing/comps")
+    async def grant_comp(body: CompGrantBody, request: Request, user=Depends(get_current_user)):
+        """Give a workspace a paid plan free of charge (core/comped_plans.py)."""
+        _require_comp_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
+        tier = body.plan_tier_code.strip().lower()
+        target = await comped_plans.workspace_for(db, tier=tier, user_id=body.user_id, barn_id=body.barn_id)
+        paid = await comped_plans.current_paid_source(db, target["barn"])
+        if paid:
+            raise HTTPException(409, {
+                "code": "comp_would_replace_paid_plan",
+                "message": f"This workspace pays for {paid.get('plan_tier_code')} through "
+                           f"{manage_through_for(paid)}; end that plan before comping one.",
+            })
+        current = await db.subscriptions.find_one({"id": comped_plans.comp_id(target["barn_id"])}, {"_id": 0})
+        if (current and current.get("status") == "active" and current.get("plan_tier_code") == tier
+                and (target["barn"] or {}).get("subscription_id") == current["id"]):
+            return {"ok": True, "noop": True, "comp": _comp_view(current)}
+
+        now = _now_iso()
+        row = comped_plans.comp_row(barn_id=target["barn_id"], owner_user_id=target["owner_user_id"], tier=tier,
+                                    snapshot=await comped_plans._plan_snapshot(db, tier), admin=user,
+                                    reason=body.reason, now=now)
+        async with audit.required_action(
+            action="admin.billing.comp.grant", user=user, request=request, resource_type="subscription",
+            resource_id=row["id"],
+            metadata={"plan_tier_code": tier, "barn_id": target["barn_id"], "owner_user_id": target["owner_user_id"],
+                      "previous_plan": (current or {}).get("plan_tier_code") if (current or {}).get("status") == "active" else None,
+                      "reason": body.reason},
+        ) as act:
+            act.effect_started()  # R-420-02: the writes below are the effect
+            await comped_plans.apply_grant(db, target=target, row=row)
+            entry = {
+                "id": f"billing_action_{uuid.uuid4().hex[:12]}", "action": "comp.grant", "tier": "platform",
+                "subscription_id": row["id"], "barn_id": target["barn_id"], "owner_user_id": target["owner_user_id"],
+                "plan_tier_code": tier, "previous_plan": (current or {}).get("plan_tier_code") if (current or {}).get("status") == "active" else None,
+                "reason": body.reason, "audit_action_id": act.action_id,
+                "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"), "created_at": now,
+            }
+            await db.billing_actions.insert_one(dict(entry))
+            act.note(plan_tier_code=tier, barn_id=target["barn_id"])
+        return {"ok": True, "comp": _comp_view(row), "action": entry, **act.summary()}
+
+    @router.post("/admin/billing/comps/{subscription_id}/end")
+    async def end_comp(subscription_id: str, body: CompEndBody, request: Request, user=Depends(get_current_user)):
+        """End a comped plan: the row is cancelled and the workspace drops to free if it still points at it."""
+        _require_comp_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
+        row = await db.subscriptions.find_one({"id": subscription_id, "billing_provider": comped_plans.PROVIDER}, {"_id": 0})
+        if not row:
+            raise HTTPException(404, "Comped plan not found")
+        if row.get("status") != "active":
+            return {"ok": True, "noop": True, "comp": _comp_view(row)}
+        now = _now_iso()
+        async with audit.required_action(
+            action="admin.billing.comp.end", user=user, request=request, resource_type="subscription",
+            resource_id=subscription_id,
+            metadata={"plan_tier_code": row.get("plan_tier_code"), "barn_id": row.get("barn_id"), "reason": body.reason},
+        ) as act:
+            act.effect_started()
+            ended = await comped_plans.apply_end(db, row=row, admin=user, reason=body.reason, now=now)
+            entry = {
+                "id": f"billing_action_{uuid.uuid4().hex[:12]}", "action": "comp.end", "tier": "platform",
+                "subscription_id": subscription_id, "barn_id": row.get("barn_id"), "plan_tier_code": row.get("plan_tier_code"),
+                "reason": body.reason, "audit_action_id": act.action_id,
+                "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"), "created_at": now,
+            }
+            await db.billing_actions.insert_one(dict(entry))
+        return {"ok": True, "comp": _comp_view(ended), "action": entry, **act.summary()}
 
     return router
