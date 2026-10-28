@@ -15,20 +15,31 @@ module is the provider-plan subject.
   notice to end it. A pause states what happens to charges and to the
   scheduled visits.
 * Each read, action and notice is checked live: the provider must still reach
-  the horse, and an owner must still own it and be an adult. When none of the
-  owners who were asked still owns the horse (a sale), the plan is suspended:
-  the provider can no longer act on it and its view says the owners changed
-  (whether such a plan ends or the new owner is asked is a founder question).
-* A plan's category is one the provider's own access to the horse carries.
-  Only the listed term fields are kept, and a reduced charge during a pause
-  states its reduced price.
+  the horse, and an owner must still own it and be an adult.
+* A sale ends the plan (founder, 28 Oct 2026). When none of the owners who were
+  asked still owns the horse, the plan is terminated, by the hourly sweep
+  (``end_sold_plans``, in core/lifespan.py) or the first time a party opens it,
+  and the provider is told once. A horse record that is missing is never taken
+  for a sale.
+  If the provider still reaches the horse and their ``offer_to_new_owners``
+  setting is on (the default), the notice says they may offer the new owner a
+  new plan, which is a fresh agreement the new owner must accept. Nothing
+  transfers. ``new_owner_range_miles`` (default 75) is stored but not yet
+  applied: no location data exists to measure it, so whether the provider still
+  serves the horse's barn decides.
+* Own specialty only (founder, 28 Oct 2026): a plan's category is one the
+  provider's own access to the horse carries, and "other" only for services
+  that fit no category. Only the listed term fields are kept, and a reduced
+  charge during a pause states its reduced price.
+* ``billing_terms`` and ``billable_plan_ids`` are Finance's read of an agreed
+  plan, for the recurring invoices it drives (founder, 28 Oct 2026).
 * A plan books nothing and charges nothing by itself: recurring invoices stay
   Finance's (core/provider_recurring_invoices.py) and are not wired here.
 """
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
@@ -55,6 +66,9 @@ PLAN_CATEGORIES_FOR = {
     "massage": ("body_worker", "rehab"), "acupuncturist": ("body_worker", "rehab"),
 }
 ROLE_CATEGORY = {"veterinarian": "vet", "farrier": "farrier"}
+# FD-27 ledger grants carry the role's category only (vet, farrier or other); a service provider's own
+# signup type (core/signup_requirements.PROVIDER_TYPES) says which specialty that "other" really is.
+PROVIDER_TYPE_CATEGORY = {"veterinarian": "vet", "farrier": "farrier", "bodyworker": "body_worker"}
 
 
 def enabled(env=None) -> bool:
@@ -138,6 +152,8 @@ async def ensure_indexes(db) -> None:
     await db[COLLECTION].create_index([("offeror_id", 1), ("created_at", -1)], name="provider_service_plans_by_offeror")
     await db[COLLECTION].create_index([("acceptor_ids", 1), ("created_at", -1)],
                                       name="provider_service_plans_by_acceptor")
+    await db[COLLECTION].create_index([("versions.status", 1), ("terminated", 1)],
+                                      name="provider_service_plans_billable")
 
 
 async def _load(db, plan_id: str) -> Dict[str, Any]:
@@ -155,9 +171,13 @@ def _reaches(grant: Dict[str, Any], horse: Dict[str, Any]) -> bool:
 
 async def allowed_categories(db, user: Dict[str, Any], horse: Dict[str, Any]) -> set:
     rows = [g for g in await provider_grants(db, user) if _reaches(g, horse)]
-    out = {"other"} if rows else set()
+    out: set = set()   # "other" only through access whose category fits no plan category
+    own_type = ((user.get("provider_type") or (user.get("profile") or {}).get("provider_type") or "")
+                .strip().lower())
     for g in rows:
         category = g.get("category") or ROLE_CATEGORY.get((user.get("role") or "").strip().lower(), "other")
+        if g.get("source") == "fd27_grant" and category == "other" and own_type in PROVIDER_TYPE_CATEGORY:
+            category = PROVIDER_TYPE_CATEGORY[own_type]
         out.update(PLAN_CATEGORIES_FOR.get(category, ("other",)))
     return out
 
@@ -176,10 +196,57 @@ async def _provider_reaches(db, plan: Dict[str, Any]) -> bool:
     return any(_reaches(g, horse) for g in await provider_grants(db, provider))
 
 
+SETTINGS = "provider_service_plan_settings"
+RANGE_NOTE = "Not yet applied: we use whether you still serve the horse's barn."
+SOLD = "horse_sold"
+
+
+async def settings_for(db, provider_id: str) -> Dict[str, Any]:
+    row = await db[SETTINGS].find_one({"provider_user_id": provider_id}, {"_id": 0}) or {}
+    return {"offer_to_new_owners": row.get("offer_to_new_owners", True),
+            "new_owner_range_miles": row.get("new_owner_range_miles", 75), "range_note": RANGE_NOTE}
+
+
+async def save_settings(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    if not is_provider_user(user):
+        raise HTTPException(403, "Service provider account required")
+    offer_on, miles = body.get("offer_to_new_owners"), body.get("new_owner_range_miles")
+    if not isinstance(offer_on, bool):
+        raise HTTPException(422, "offer_to_new_owners is true or false.")
+    if not isinstance(miles, int) or isinstance(miles, bool) or not 1 <= miles <= 500:
+        raise HTTPException(422, "new_owner_range_miles is a whole number from 1 to 500.")
+    await db[SETTINGS].update_one({"provider_user_id": user["id"]}, {"$set": {
+        "provider_user_id": user["id"], "offer_to_new_owners": offer_on, "new_owner_range_miles": miles,
+        "updated_at": datetime.now(timezone.utc).isoformat()}}, upsert=True)
+    return await settings_for(db, user["id"])
+
+
+async def _sold(db, plan: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    """True once none of the asked owners still owns the horse; the first time, the plan is terminated and
+    the provider told (once, by the write that records it)."""
+    if plan.get("terminated"):
+        return True
+    if not horse.get("id"):   # a missing horse record is never taken for a sale
+        return False
+    if any(is_owner_of({"id": a}, horse) for a in plan.get("acceptor_ids") or []):
+        return False
+    now = datetime.now(timezone.utc).isoformat()
+    done = await db[COLLECTION].update_one({"id": plan["id"], "terminated": {"$exists": False}},
+                                           {"$set": {"terminated": {"reason": SOLD, "at": now}}})
+    plan["terminated"] = {"reason": SOLD, "at": now}
+    if done.modified_count == 1:
+        settings = await settings_for(db, plan["offeror_id"])
+        summary = f"{plan.get('horse_name') or 'The horse'} was sold, so this plan with the previous owner has ended."
+        if settings["offer_to_new_owners"] and await _provider_reaches(db, plan):
+            summary += " You still serve this horse's barn, so you can offer the new owner a new plan."
+        await _notify(db, [plan["offeror_id"]], plan, "provider_service_plan.ended_by_sale",
+                      f"Service plan ended: {plan.get('horse_name')}", summary, "/service-provider/service-plans")
+    return True
+
+
 async def _party(db, user: Dict[str, Any], plan_id: str, *, acting: bool = True) -> tuple:
     """(plan, horse) when the caller is still a party now: the provider who still reaches the horse, or an
-    adult who still owns it and was an acceptor. Anyone else gets 404. The provider cannot act on a plan
-    none of whose asked owners still owns the horse (suspended)."""
+    adult who still owns it and was an acceptor. Anyone else gets 404. Nobody acts on a plan a sale ended."""
     plan = await _load(db, plan_id)
     uid = user.get("id")
     horse = await db.horses.find_one({"id": plan.get("subject_id")}, {"_id": 0}) or {}
@@ -188,8 +255,9 @@ async def _party(db, user: Dict[str, Any], plan_id: str, *, acting: bool = True)
             await require_provider_horse_access(db, user, plan["subject_id"])
         except HTTPException:
             raise HTTPException(404, "Plan not found") from None
-        if acting and not await _current_acceptors(db, plan, horse):
-            raise HTTPException(409, "The owners who agreed this plan no longer own the horse; it is suspended.")
+        # Only a party's look records an end (and only the provider is left once owners sold).
+        if await _sold(db, plan, horse) and acting:
+            raise HTTPException(409, "This plan ended when the horse was sold.")
         return plan, horse
     if uid in (plan.get("acceptor_ids") or []) and is_owner_of(user, horse) and await _adults(db, horse, [uid]):
         return plan, horse
@@ -210,13 +278,16 @@ def _sided(plan: Dict[str, Any], row: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def view(plan: Dict[str, Any], today: Optional[str] = None, *, suspended: bool = False) -> Dict[str, Any]:
+def view(plan: Dict[str, Any], today: Optional[str] = None) -> Dict[str, Any]:
     keys = ("id", "subject_id", "horse_name", "barn_id", "provider_name", "created_at", "updated_at")
-    return {**{k: plan.get(k) for k in keys}, "suspended": suspended,
+    status = al.state_on(SUBJECT, plan, today)
+    if plan.get("terminated"):
+        status = {**status, "state": al.ENDED, "ended_reason": plan["terminated"]["reason"]}
+    return {**{k: plan.get(k) for k in keys}, "terminated": plan.get("terminated"),
             "versions": [_sided(plan, v) for v in plan.get("versions") or []],
             "pauses": [_sided(plan, p) for p in plan.get("pauses") or []],
             "end_decisions": [_sided(plan, d) for d in plan.get("end_decisions") or []],
-            "status": al.state_on(SUBJECT, plan, today)}
+            "status": status}
 
 
 async def _notify(db, user_ids: List[str], plan: Dict[str, Any], event: str, title: str, summary: str,
@@ -280,7 +351,8 @@ async def for_provider(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
         horse = await db.horses.find_one({"id": row.get("subject_id")}, {"_id": 0}) or {}
         if not any(_reaches(g, horse) for g in grants):
             continue
-        out.append(view(row, suspended=not await _current_acceptors(db, row, horse)))
+        await _sold(db, row, horse)
+        out.append(view(row))
     return out
 
 
@@ -296,8 +368,8 @@ async def for_owner(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 async def get(db, user: Dict[str, Any], plan_id: str) -> Dict[str, Any]:
-    plan, horse = await _party(db, user, plan_id, acting=False)
-    return view(plan, suspended=not await _current_acceptors(db, plan, horse))
+    plan, _ = await _party(db, user, plan_id, acting=False)
+    return view(plan)
 
 
 async def compare(db, user: Dict[str, Any], plan_id: str, number: int) -> Dict[str, Any]:
@@ -319,6 +391,16 @@ async def propose(db, user, plan_id: str, body: Dict[str, Any]) -> Dict[str, Any
     first = (plan.get("versions") or [{}])[0].get("terms") or {}
     if isinstance(body.get("terms"), dict) and body["terms"].get("category") != first.get("category"):
         raise HTTPException(422, "A plan keeps its category; offer a new plan for another service.")
+    latest = max((v for v in plan.get("versions") or [] if v.get("status") == al.ACCEPTED),
+                 key=lambda v: v["number"], default=None)
+    end = al.effective_end(plan, latest) if latest else None
+    starts = body.get("effective_from") if isinstance(body.get("effective_from"), str) else ""
+    if latest and latest.get("continuation") == al.MONTH_TO_MONTH and end and starts > end \
+            and isinstance(body.get("terms"), dict) \
+            and body["terms"].get("price_cents") != latest["terms"].get("price_cents"):
+        # While continuing, the continuation price is what bills: change that, never the term price.
+        raise HTTPException(422, "This plan is continuing month to month; change continuation_terms.price_cents, "
+                                 "not the term price.")
     keep = {k: body[k] if k in body else al.KEEP for k in ("ends_on", "continuation", "continuation_terms")}
     return await _apply(db, user, plan_id, lambda p: al.propose(
         SUBJECT, p, by=user["id"], terms=body.get("terms"), effective_from=body.get("effective_from"),
@@ -366,3 +448,91 @@ async def record_return(db, user, plan_id: str, pause_id: str, *, review: Any):
     return await _apply(db, user, plan_id, lambda p: al.record_return(p, pause_id, by=user["id"], returned_on=today,
                                                                       review=review),
                         "provider_service_plan.returned", "The plan resumed after its pause.")
+
+
+# --- Finance's read of an agreed plan (founder, 28 Oct 2026: a plan drives the provider's recurring invoices) --
+
+async def billing_terms(db, plan_or_id: Any, on: str) -> Optional[Dict[str, Any]]:
+    """What an agreed plan bills on day ``on``, or None when nothing is billable: not started, ended (a sold
+    horse included), the provider no longer reaches the horse, or no asked adult owner still owns it. Read-only.
+    Finance bills each period at the terms governing on its start day, keyed on (plan_id, period_start), and
+    applies payer designation on top of ``owner_user_id``."""
+    plan = await _load(db, plan_or_id) if isinstance(plan_or_id, str) else plan_or_id
+    if not plan or plan.get("terminated"):
+        return None
+    horse = await db.horses.find_one({"id": plan.get("subject_id")}, {"_id": 0}) or {}
+    current = await _current_acceptors(db, plan, horse)
+    if not current or not await _provider_reaches(db, plan):
+        return None
+    status = al.state_on(SUBJECT, plan, on)
+    version = al.governing_version(plan, on)
+    if not version or status["state"] in (al.NOT_STARTED, al.ENDED):
+        return None
+    end = al.effective_end(plan, version)
+    # Continuing is a matter of dates, whatever the state shows (notice given during it reads ending_soon).
+    continuing = bool(end) and on > end and version.get("continuation") == al.MONTH_TO_MONTH
+    accepting = version["proposed_by"] if version.get("proposed_by") in (plan.get("acceptor_ids") or []) \
+        else version.get("decided_by")
+    owner = accepting if accepting in current else current[0]   # the accepting owner first, else another asked one
+    terms = version["terms"]
+    price = (version.get("continuation_terms") or {}).get("price_cents") if continuing else terms["price_cents"]
+    pause = status.get("pause")
+    return {
+        "plan_id": plan["id"], "horse_id": plan.get("subject_id"), "barn_id": horse.get("barn_id"),
+        "provider_user_id": plan["offeror_id"], "payee_user_id": plan["offeror_id"], "owner_user_id": owner,
+        "payer_user_id": owner, "version": version["number"], "terms_ref": version["terms_hash"],
+        "service": terms["service"], "category": terms["category"], "cadence": terms["cadence"],
+        "price_cents": price, "effective_from": version["effective_from"],
+        # the fixed term's end while in it (Finance clips its last period here; the continuation starts after)
+        "term_ends_on": None if continuing else end,
+        "anchor": (date.fromisoformat(end) + timedelta(days=1)).isoformat() if continuing and end
+        else _cadence_anchor(plan, version),
+        "state": al.PAUSED if status["state"] == al.PAUSED else status["state"],
+        "pause": {"charges": pause["effects"].get("charges"),
+                  "reduced_price_cents": pause["effects"].get("reduced_price_cents"),
+                  "starts_on": pause["starts_on"], "returns_on": pause.get("expected_return_on")} if pause else None,
+    }
+
+
+def _cadence_anchor(plan: Dict[str, Any], version: Dict[str, Any]) -> str:
+    """Where the billing cadence runs from: the start of the run of governing versions with this version's
+    cadence within one term, so a price change mid-term keeps the period chain (no period billed twice). A
+    cadence change, a renewal (back to back or after a lapse) and the start of a continuation each begin
+    their own chain."""
+    governed = sorted({v["effective_from"]: v for v in plan.get("versions") or [] if v.get("status") == al.ACCEPTED
+                       and (al.governing_version(plan, v["effective_from"]) or {}).get("number") == v["number"]
+                       }.values(), key=lambda v: v["effective_from"])
+    anchor, later = version["effective_from"], version
+    for v in reversed([g for g in governed if g["effective_from"] < version["effective_from"]]):
+        if v["terms"].get("cadence") != version["terms"].get("cadence"):
+            break
+        end = al.effective_end(plan, v)
+        day_before = (date.fromisoformat(later["effective_from"]) - timedelta(days=1)).isoformat()
+        if end and v.get("continuation") != al.MONTH_TO_MONTH and end <= day_before:
+            break   # its term ended before the next began (back to back, or after a gap): a renewal starts its
+            # own chain, so the last term period is clipped at term_ends_on whenever the renewal was accepted
+        if end and v.get("continuation") == al.MONTH_TO_MONTH and later["effective_from"] > end:
+            # it was continuing when the next began: the chain is the continuation's, from its own start
+            anchor = (date.fromisoformat(end) + timedelta(days=1)).isoformat()
+            break
+        anchor, later = v["effective_from"], v
+    return anchor
+
+
+async def billable_plan_ids(db, on: str) -> List[str]:
+    """Plans that may bill on ``on``: agreed and not ended by a sale (billing_terms decides each). Every one,
+    in a stable order."""
+    rows = await db[COLLECTION].find({"versions.status": al.ACCEPTED, "terminated": {"$exists": False}},
+                                     {"_id": 0, "id": 1}).sort("id", 1).to_list(None)
+    return [r["id"] for r in rows]
+
+
+async def end_sold_plans(db) -> Dict[str, int]:
+    """The hourly sweep: end each plan none of whose asked owners still owns the horse, telling the provider."""
+    counts = {"checked": 0, "ended": 0}
+    async for plan in db[COLLECTION].find({"terminated": {"$exists": False}}, {"_id": 0}):
+        counts["checked"] += 1
+        horse = await db.horses.find_one({"id": plan.get("subject_id")}, {"_id": 0}) or {}
+        if await _sold(db, plan, horse):
+            counts["ended"] += 1
+    return counts

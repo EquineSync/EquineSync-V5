@@ -887,6 +887,25 @@ def register_lifecycle(app, *, send_nudges):
         if os.environ.get("DISABLE_PROVIDER_SUCCESSION_HANDOVER", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_provider_succession_handover_loop())
 
+        # FF-46-R006 (founder, 28 Oct 2026): a sale ends a provider service plan and the provider is told
+        # (core/provider_service_plans.end_sold_plans); a no-op unless PROVIDER_FEATURES names service_plans.
+        async def _provider_service_plan_sweep_loop():
+            await asyncio.sleep(35 * 60)
+            while True:
+                try:
+                    from core import provider_service_plans
+                    if provider_service_plans.enabled():
+                        plan_counts = await provider_service_plans.end_sold_plans(db)
+                        if plan_counts.get("ended"):
+                            logger.info("Provider service plan sweep: %s", plan_counts)
+                except Exception:
+                    logger.exception("Provider service plan sweep failed")
+                    runtime_state.mark_job_failure("provider_service_plan_sweep")
+                await asyncio.sleep(3600)
+
+        if os.environ.get("DISABLE_PROVIDER_SERVICE_PLAN_SWEEP", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_provider_service_plan_sweep_loop())
+
         # Tack loan overdue notices (core/tack_loans.py, FF-25-R008): once per loan past its
         # expected return, to the item's owner side and the borrower. Default off; a no-op
         # unless FACILITY_FEATURES names tack_loans. Management can run it on demand.
