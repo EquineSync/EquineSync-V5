@@ -70,6 +70,8 @@ class _Keep:
 KEEP: Any = _Keep()   # in ``propose``: carry the latest agreed version's value forward unchanged
 
 Validator = Callable[[Dict[str, Any]], Optional[str]]   # returns a refusal reason, or None
+# (continuation_terms, terms) -> a refusal reason or None: e.g. a continuation price rule against the term price
+ContinuationValidator = Callable[[Dict[str, Any], Dict[str, Any]], Optional[str]]
 
 
 @dataclass(frozen=True)
@@ -81,7 +83,7 @@ class Subject:
     notice_days_key: Optional[str] = None       # which continuation term holds the notice to end, in days
     ending_soon_days: int = 30
     validate_terms: Optional[Validator] = None
-    validate_continuation: Optional[Validator] = None   # e.g. the subject's continuation price rule
+    validate_continuation: Optional[ContinuationValidator] = None   # e.g. the subject's continuation price rule
     validate_pause_effects: Optional[Validator] = None
     max_versions: int = 50
     max_pauses: int = 50
@@ -161,20 +163,27 @@ def _version(subject: Subject, agreement_id: str, *, number: int, by: str, terms
     end = _day(ends_on) if ends_on is not None else None
     if ends_on is not None and not end:
         raise HTTPException(422, "ends_on is a date (YYYY-MM-DD) or null.")
-    if end and end < start:
-        raise HTTPException(422, "ends_on is on or after effective_from.")
     if continuation not in (None, MONTH_TO_MONTH):
         raise HTTPException(422, f"continuation is null or {MONTH_TO_MONTH}.")
     if continuation and not end:
         raise HTTPException(422, "Month-to-month continuation follows a fixed term, so it needs ends_on.")
-    cont_terms = _require(subject.continuation_terms_keys, continuation_terms, "continuation_terms",
-                          subject.validate_continuation) if continuation else None
+    # A change made while continuing keeps the fixed term already served and continues month to month.
+    if end and end < start and continuation != MONTH_TO_MONTH:
+        raise HTTPException(422, "ends_on is on or after effective_from.")
+    main_terms = _require(subject.terms_keys, terms, "terms", subject.validate_terms)
+    cont_terms = None
+    if continuation:
+        cont_terms = _require(subject.continuation_terms_keys, continuation_terms, "continuation_terms", None)
+        why = subject.validate_continuation(dict(cont_terms), dict(main_terms)) if subject.validate_continuation \
+            else None
+        if why:
+            raise HTTPException(422, why)
     if cont_terms and subject.notice_days_key:
         notice = cont_terms.get(subject.notice_days_key)
         if not isinstance(notice, int) or isinstance(notice, bool) or not 0 <= notice <= 366:
             raise HTTPException(422, f"continuation_terms.{subject.notice_days_key} is a whole number of days.")
     row = {"agreement_id": agreement_id, "number": number, "status": PROPOSED,
-           "terms": _require(subject.terms_keys, terms, "terms", subject.validate_terms),
+           "terms": main_terms,
            "effective_from": start, "ends_on": end, "continuation": continuation,
            "continuation_terms": cont_terms, "proposed_by": by, "proposed_at": _now(),
            "decided_by": None, "decided_at": None}
@@ -228,9 +237,15 @@ def _latest_accepted(agreement: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                key=lambda v: v["number"], default=None)
 
 
+def _superseded(agreement: Dict[str, Any], number: int, today: str) -> List[int]:
+    """Accepted versions not yet in effect that a version numbered ``number`` would replace."""
+    return sorted(v["number"] for v in agreement.get("versions") or []
+                  if v.get("status") == ACCEPTED and v["number"] < number and v["effective_from"] > today)
+
+
 def propose(subject: Subject, agreement: Dict[str, Any], *, by: str, terms: Any, effective_from: Any,
             ends_on: Any = KEEP, continuation: Any = KEEP, continuation_terms: Any = KEEP,
-            today: Optional[str] = None) -> Dict[str, Any]:
+            supersede: bool = False, today: Optional[str] = None) -> Dict[str, Any]:
     """A guided change, or a renewal (unchanged or with changes): a new proposed version, one at a time.
     The term, continuation and continuation terms carry forward from the latest agreed version unless the
     proposal names them, so a price change never silently drops a continuation."""
@@ -242,8 +257,12 @@ def propose(subject: Subject, agreement: Dict[str, Any], *, by: str, terms: Any,
         raise HTTPException(409, "This agreement has too many versions; start a new one.")
     if _require_day(effective_from, "effective_from") < _today(today):
         raise HTTPException(422, "A change takes effect today or later.")
+    number = max(v["number"] for v in versions) + 1
+    if _superseded(agreement, number, _today(today)) and not supersede:
+        raise HTTPException(409, "An agreed change or renewal has not taken effect yet; this would replace it. "
+                                 "Propose with supersede to replace it.")
     base = _latest_accepted(agreement) or {}
-    row = _version(subject, agreement["id"], number=max(v["number"] for v in versions) + 1, by=by, terms=terms,
+    row = _version(subject, agreement["id"], number=number, by=by, terms=terms,
                    effective_from=effective_from,
                    ends_on=base.get("ends_on") if ends_on is KEEP else ends_on,
                    continuation=base.get("continuation") if continuation is KEEP else continuation,
@@ -263,7 +282,8 @@ def compare(agreement: Dict[str, Any], number: int, *, today: Optional[str] = No
         if current.get(k) != target.get(k):
             changed[k] = {"from": current.get(k), "to": target.get(k)}
     return {"number": number, "status": target["status"], "effective_from": target["effective_from"],
-            "current_number": current.get("number"), "changed": changed, "terms_hash": target["terms_hash"]}
+            "current_number": current.get("number"), "changed": changed, "terms_hash": target["terms_hash"],
+            "supersedes": _superseded(agreement, number, _today(today))}
 
 
 def decide(agreement: Dict[str, Any], number: int, *, by: str, accept: bool, terms_hash_seen: Optional[str],
@@ -327,7 +347,12 @@ def _end_decision(agreement: Dict[str, Any], version: Dict[str, Any]) -> Optiona
 
 
 def _renewed(agreement: Dict[str, Any], version: Dict[str, Any]) -> bool:
-    return any(v.get("status") == ACCEPTED and v["number"] > version["number"] for v in agreement["versions"])
+    """A later agreed version that runs beyond this one's end (open-ended, continuing or ending later)."""
+    end = effective_end(agreement, version)
+    return any(v.get("status") == ACCEPTED and v["number"] > version["number"]
+               and (not v.get("ends_on") or v.get("continuation") == MONTH_TO_MONTH
+                    or (end and (effective_end(agreement, v) or "") > end))
+               for v in agreement["versions"])
 
 
 def end_on_agreed_date(subject: Subject, agreement: Dict[str, Any], *, by: str,
@@ -345,14 +370,14 @@ def end_on_agreed_date(subject: Subject, agreement: Dict[str, Any], *, by: str,
     if _renewed(agreement, current):
         raise HTTPException(409, "An agreed renewal follows; change or end that version instead.")
     end = effective_end(agreement, current)
-    if now <= end:
-        ends = end
-    elif current.get("continuation") != MONTH_TO_MONTH:
+    continues = current.get("continuation") == MONTH_TO_MONTH
+    if now > end and not continues:
         raise HTTPException(409, "This agreement has already ended.")
-    else:
-        terms = current.get("continuation_terms") or {}
-        notice = int(terms.get(subject.notice_days_key) or 0) if subject.notice_days_key else 0
-        ends = month_period(_plus(end, 1), _plus(now, notice))[1]
+    terms = current.get("continuation_terms") or {}
+    notice = int(terms.get(subject.notice_days_key) or 0) if continues and subject.notice_days_key else 0
+    noticed = _plus(now, notice)
+    # The fixed end, or, when the accepted continuation's notice runs past it, the end of that month.
+    ends = end if noticed <= end else month_period(_plus(end, 1), noticed)[1]
     decision = {"choice": END_ON_AGREED_DATE, "version": current["number"], "ends_on": ends, "by": by,
                 "at": _now()}
     return {**agreement, "end_decisions": list(agreement.get("end_decisions") or []) + [decision]}
@@ -373,9 +398,11 @@ def state_on(subject: Subject, agreement: Dict[str, Any], on: Optional[str] = No
     day = _today(on)
     version = governing_version(agreement, day)
     pending = _pending(agreement)
+    live = pending if pending and pending["effective_from"] >= day else None
     out: Dict[str, Any] = {"on": day, "version": (version or {}).get("number"),
-                           "pending_version": (pending or {}).get("number"), "ends_on": None, "period": None,
-                           "continuation_terms": None, "pause": None}
+                           "pending_version": (live or {}).get("number"),
+                           "expired_proposal": (pending or {}).get("number") if pending and not live else None,
+                           "ends_on": None, "period": None, "continuation_terms": None, "pause": None}
     if not version:
         return {**out, "state": NOT_STARTED}
     end = effective_end(agreement, version)
@@ -436,6 +463,9 @@ def propose_pause(subject: Subject, agreement: Dict[str, Any], *, by: str, start
     end = effective_end(agreement, current)
     if end_date_effect_days and (not end or start > end):
         raise HTTPException(422, "Only a pause inside a fixed term can move its end date.")
+    if end_date_effect_days and (_end_decision(agreement, current) or _renewed(agreement, current)):
+        raise HTTPException(409, "The end of this term is already settled (an agreed end or renewal); a pause "
+                                 "cannot move it.")
     row = {"id": f"pause_{uuid.uuid4().hex[:16]}", "status": PROPOSED, "version": current["number"],
            "starts_on": start, "expected_return_on": back,
            "effects": _require(subject.pause_effect_keys, effects, "effects", subject.validate_pause_effects),
@@ -477,8 +507,9 @@ def record_return(agreement: Dict[str, Any], pause_id: str, *, by: str, returned
     if pause.get("status") != ACCEPTED:
         raise HTTPException(409, "Only an agreed pause that has not returned has a return.")
     back = _require_day(returned_on, "returned_on")
-    if back <= pause["starts_on"] or back > _today(today):
-        raise HTTPException(422, "returned_on is after the pause's start and no later than today.")
+    if back != _today(today) or back <= pause["starts_on"]:
+        raise HTTPException(422, "A return is recorded on the day services resume (today), after the pause began; "
+                                 "earlier paused days stay paused.")
     if not isinstance(review, str) or not review.strip() or len(review) > 2000:
         raise HTTPException(422, "review is a short note of what was checked before resuming.")
     done = {**pause, "status": RETURNED, "returned_on": back,
