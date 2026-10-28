@@ -201,6 +201,31 @@ def test_the_limit_keys_on_the_address_the_proxy_appended_not_one_the_client_cho
     asyncio.run(hit("198.51.100.8"))  # another visitor is unaffected
 
 
+def test_the_limit_key_follows_the_shared_client_ip_rule(monkeypatch):
+    from core.client_ip import STATE_KEY
+    # What ClientIpMiddleware stored for the request wins over the headers.
+    stored = _request({"X-Forwarded-For": "6.6.6.6, 203.0.113.9"})
+    stored.scope.setdefault("state", {})[STATE_KEY] = "198.51.100.20"
+    assert public_leads.visitor_address(stored) == "198.51.100.20"
+    # A header whose trusted entry is not an address is one "unknown" bucket,
+    # never the first entry and never the proxy's own socket address.
+    for bad in ("6.6.6.6, not-an-ip", "6.6.6.6, "):
+        assert public_leads.visitor_address(_request({"X-Forwarded-For": bad})) == "unknown"
+    monkeypatch.setenv("TRUSTED_PROXY_HOPS", "2")
+    assert public_leads.visitor_address(_request({"X-Forwarded-For": "6.6.6.6, 203.0.113.9, 10.1.1.1"})) == "203.0.113.9"
+    assert public_leads.visitor_address(_request({"X-Forwarded-For": "203.0.113.9"})) == "unknown"
+
+
+@pytest.mark.parametrize("headers", [None, {"X-Forwarded-For": "6.6.6.6, 203.0.113.9"}, {"X-Forwarded-For": "6.6.6.6, bad"},
+                                     {"X-Forwarded-For": "[2001:db8::1]:443"}, {"X-Forwarded-For": "198.51.100.7:5678"}])
+@pytest.mark.parametrize("hops", ["1", "2"])
+def test_the_lead_form_key_is_always_the_shared_limiters_key(monkeypatch, headers, hops):
+    from core.client_ip import client_ip
+    monkeypatch.setenv("TRUSTED_PROXY_HOPS", hops)
+    request = _request(headers)
+    assert public_leads.visitor_address(request) == (client_ip(request) or "unknown")
+
+
 @pytest.mark.parametrize("token", ["1700000000.é", "²³.abc", "①.x", "abc", "", "9" * 40 + ".x"])
 def test_a_malformed_token_is_ignored_never_an_error(world, token):
     async def scenario(db, api, attio):
