@@ -176,3 +176,29 @@ def test_an_old_period_is_not_billed_as_a_backlog(monkeypatch):
         await run(date(2026, 6, 30))   # period began 15 Apr, more than 31 days earlier
         assert await db.provider_invoices.count_documents({}) == 0
     _scenario(monkeypatch, check)
+
+
+def test_the_last_term_period_stops_at_the_term_end_and_the_continuation_starts_its_own_chain(monkeypatch):
+    """Providers' example: a 6-week plan from 1 Jan whose term ends 30 Jun; the
+    last term period 18 Jun..29 Jul is clipped at 30 Jun, and the
+    month-to-month continuation bills its own month from 1 Jul."""
+    def schedule(on):
+        if on >= "2026-07-01":
+            return _terms(on, cadence="monthly", anchor="2026-07-01", price_cents=9000, state="active", term_ends_on=None)
+        return _terms(on, cadence="every_6_weeks", anchor="2026-01-01", effective_from="2026-01-01",
+                      term_ends_on="2026-06-30")
+
+    async def check(db, run, state):
+        await run(date(2026, 6, 18))
+        await run(date(2026, 7, 1))
+        rows = sorted(await db.provider_invoices.find({}, {"_id": 0}).to_list(None), key=lambda r: r["period_key"])
+        assert [(r["period_key"], r["total"]) for r in rows] == [("2026-06-18", round(8000 * 13 / 42) / 100), ("2026-07-01", 90.0)]
+        assert "to the term's end on 2026-06-30" in rows[0]["items"][0]["description"]
+    _scenario(monkeypatch, check, schedule=schedule)
+
+
+def test_a_period_ending_exactly_at_the_term_end_is_not_clipped():
+    anchor = date(2026, 1, 1)
+    assert spi.clipped_cents(8000, anchor, "every_6_weeks", date(2026, 6, 18), "2026-07-29") == (8000, None)
+    assert spi.clipped_cents(8000, anchor, "every_6_weeks", date(2026, 6, 18), None) == (8000, None)
+    assert spi.clipped_cents(8000, date(2026, 1, 31), "monthly", date(2026, 2, 28), "2026-03-30") == (8000, None)

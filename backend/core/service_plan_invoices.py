@@ -13,6 +13,10 @@ module turns them into invoices to the owner, behind
   reduced price, named on the invoice line.
 - An end, a sale or a suspension makes ``billing_terms`` return nothing, so
   later periods are not billed. Past invoices are never touched.
+- The last fixed-term period stops at ``term_ends_on``: it bills only the
+  days it covers (price x days covered / days in the period), so a
+  month-to-month continuation that starts its own monthly chain the next day
+  never bills the same days twice. This is not pause proration.
 - One invoice per (plan, period start). The period is claimed first in its
   own collection (unique ``_id``), with a lease and a fixed invoice id, so
   concurrent passes and a pass that dies mid-creation never produce a
@@ -71,6 +75,30 @@ def period_start_on_or_before(anchor: date, cadence: str, day: date) -> Optional
     raise ValueError(f"unknown cadence {cadence!r}")
 
 
+def next_period_start(anchor: date, cadence: str, start: date) -> date:
+    """The day after the period that begins on ``start`` ends."""
+    if cadence in WEEKS:
+        return start + timedelta(days=7 * WEEKS[cadence])
+    if cadence in MONTHS:
+        months = (start.year - anchor.year) * 12 + (start.month - anchor.month) + MONTHS[cadence]
+        return _add_months(anchor, months, anchor.day)
+    raise ValueError(f"unknown cadence {cadence!r}")
+
+
+def clipped_cents(amount: int, anchor: date, cadence: str, start: date, term_ends_on: Optional[str]) -> tuple:
+    """The last fixed-term period stops at the term's end, so the days the
+    month-to-month continuation bills from its own start are not billed twice.
+    Returns (cents, last_day_billed or None when not clipped)."""
+    if not term_ends_on:
+        return amount, None
+    end = date.fromisoformat(term_ends_on)
+    following = next_period_start(anchor, cadence, start)
+    if end >= following - timedelta(days=1):
+        return amount, None
+    covered, length = (end - start).days + 1, (following - start).days
+    return (round(amount * covered / length) if covered > 0 else 0), end
+
+
 def period_amount_cents(terms: Dict[str, Any]) -> Optional[int]:
     """What the period starting on the terms' day bills, or None for nothing."""
     pause = terms.get("pause")
@@ -113,7 +141,7 @@ async def materialize(db, today: date, *, create_invoice: CreateInvoice,
                       plan_ids: Optional[Callable[..., Awaitable[List[str]]]] = None,
                       terms_for: Optional[Callable[..., Awaitable[Optional[Dict[str, Any]]]]] = None) -> Dict[str, int]:
     """Bill each agreed plan's current period once. ``create_invoice(terms,
-    period_start, amount_cents, invoice_id, reduced)`` inserts the invoice
+    period_start, amount_cents, invoice_id, reduced, clipped_to)`` inserts the invoice
     with that id; it must be safe to call again for an id that already exists
     (it is only called again after a pass died mid-creation)."""
     if not enabled():
@@ -136,8 +164,11 @@ async def materialize(db, today: date, *, create_invoice: CreateInvoice,
         if not terms or terms.get("anchor") != current.get("anchor"):
             skipped += 1  # the period began under terms that no longer govern it the same way
             continue
-        amount = period_amount_cents(terms)
-        if amount is None:
+        amount, clipped_to = period_amount_cents(terms), None
+        if amount is not None:
+            amount, clipped_to = clipped_cents(amount, date.fromisoformat(terms["anchor"]), terms["cadence"], start,
+                                               terms.get("term_ends_on"))
+        if not amount:
             skipped += 1
             continue
         claim = await _claim(db, plan_id, start.isoformat())
@@ -145,7 +176,8 @@ async def materialize(db, today: date, *, create_invoice: CreateInvoice,
             skipped += 1
             continue
         reduced = terms.get("state") == "paused" and (terms.get("pause") or {}).get("charges") == "reduced"
-        await create_invoice(terms, start.isoformat(), amount, claim["invoice_id"], reduced)
+        await create_invoice(terms, start.isoformat(), amount, claim["invoice_id"], reduced,
+                             clipped_to.isoformat() if clipped_to else None)
         await db[CLAIMS].update_one({"_id": claim["_id"]}, {"$set": {"state": "done", "lease_until": None,
                                                                      "amount_cents": amount, "version": terms.get("version"),
                                                                      "terms_ref": terms.get("terms_ref"),

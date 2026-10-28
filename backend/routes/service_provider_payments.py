@@ -783,7 +783,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return {"open_invoices": len(rows), "reminders_sent": sent}
 
     async def _create_service_plan_invoice(terms: Dict[str, Any], period_start: str, amount_cents: int,
-                                           invoice_id: str, reduced: bool) -> None:
+                                           invoice_id: str, reduced: bool, clipped_to: Optional[str] = None) -> None:
         """One service-plan period's invoice (core/service_plan_invoices), built
         like a recurring one. Safe to call again for an id already created."""
         if await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0, "id": 1}):
@@ -793,6 +793,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         payee = await payee_rules.resolve_payee(db, provider, None, now=_now())
         price = round(amount_cents / 100, 2)
         label = f"{terms['service']} ({terms['cadence'].replace('_', ' ')}), period from {period_start}"
+        if clipped_to:
+            label += f" to the term's end on {clipped_to}"
         if reduced:
             label += f": reduced pause charge of ${price:.2f}"
         items = [{"description": label, "quantity": 1, "unit_amount": price, "amount": price}]
