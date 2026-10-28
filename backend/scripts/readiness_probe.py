@@ -58,7 +58,7 @@ Fetch = Callable[[str, float], Tuple[Optional[int], Optional[Dict[str, Any]]]]
 def fetch(url: str, timeout: float) -> Tuple[Optional[int], Optional[Dict[str, Any]]]:
     """GET ``url``: (HTTP status or None when there was no answer, JSON body or None)."""
     request = urllib.request.Request(url, headers={"Accept": "application/json",
-                                                   "User-Agent": "equinesync-readiness-probe"})
+                                                   "User-Agent": "EquineSync-readiness-probe"})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             status, raw = response.status, response.read()
