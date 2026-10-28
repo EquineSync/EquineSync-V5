@@ -273,8 +273,9 @@ jobs:
     name: Frontend component tests
     needs: changes
     # Runs when the PR changes frontend/ (or this workflow) and is not a draft;
-    # always on a push to main.
-    if: needs.changes.outputs.frontend == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    # always on a push to main. Fails open: if the changes job itself fails,
+    # its output is empty (not 'false') and the tests still run.
+    if: ${{ !cancelled() && needs.changes.outputs.frontend != 'false' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
