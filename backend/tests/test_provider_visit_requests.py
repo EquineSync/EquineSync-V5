@@ -160,6 +160,8 @@ def test_an_unanswered_request_expires_at_its_deadline(client, isolated_app_data
 def test_accepting_needs_current_access_and_the_visits_switch(client, isolated_app_database, enabled, monkeypatch):
     db = seed(isolated_app_database)
     rid = ask(client).json()["id"]
+    db.subscriptions.insert_one({"id": "vq-sub-f", "owner_user_id": FARRIER,
+                                 "plan_tier_code": "service_provider_premium", "status": "active"})
     assert accept(client, rid, uid=FARRIER).status_code == 404                # someone else's request
     monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests")
     assert accept(client, rid).status_code == 409
@@ -183,3 +185,86 @@ def test_a_withdrawal_during_accept_cancels_the_new_visit(client, isolated_app_d
     assert accept(client, rid).status_code == 409
     assert [v["status"] for v in db.provider_visits.find({})] == ["cancelled"]
     assert db.provider_visit_requests.find_one({"id": rid})["visit_id"] is None
+
+
+def orphan(db, rid):
+    """A visit an accept planned but never recorded on the request (the process stopped in between)."""
+    db.provider_visits.insert_one({"id": "pvisit_orphan", "operation_id": f"visit-request-{rid}",
+                                   "provider_user_id": VET, "barn_id": BARN, "horse_ids": ["vq-h1"],
+                                   "category": "vet", "service": "x", "timing": {"mode": "day", "day": "2030-05-01"},
+                                   "timing_history": [], "status": "planned", "results": [], "revision": 0,
+                                   "created_at": later(), "updated_at": later()})
+
+
+def test_accepting_needs_the_providers_premium_capability(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    rid = ask(client).json()["id"]
+    db.subscriptions.delete_many({})
+    r = accept(client, rid)
+    assert r.status_code == 403 and db.provider_visits.count_documents({}) == 0
+    assert db.provider_visit_requests.find_one({"id": rid})["status"] == "open"
+
+
+def test_an_accept_writes_the_visit_planned_audit_row(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    rid = ask(client).json()["id"]
+    vid = accept(client, rid).json()["visit_id"]
+    accept(client, rid)
+    assert db.audit_log.count_documents({"action": "provider.visit.planned", "resource_id": vid}) == 1
+
+
+def test_a_withdrawal_cancels_an_unfinished_accepts_visit_and_tells_the_provider(
+        client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    rid = ask(client).json()["id"]
+    orphan(db, rid)
+    client.post(f"/api/me/provider-visit-requests/{rid}/withdraw", headers=h(OWNER1))
+    assert db.provider_visits.find_one({"id": "pvisit_orphan"})["status"] == "cancelled"
+    assert db.notifications.find_one({"user_id": VET, "event_type": "provider_visit_request.withdrawn"})
+
+
+def test_a_retried_accept_on_an_expired_request_cancels_the_unfinished_visit(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    rid = ask(client).json()["id"]
+    orphan(db, rid)
+    db.provider_visit_requests.update_one({"id": rid}, {"$set": {"respond_by": "2020-01-01T00:00:00+00:00"}})
+    assert accept(client, rid).status_code == 409
+    assert db.provider_visits.find_one({"id": "pvisit_orphan"})["status"] == "cancelled"
+
+
+def test_an_expired_request_cannot_be_withdrawn(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    rid = ask(client).json()["id"]
+    db.provider_visit_requests.update_one({"id": rid}, {"$set": {"respond_by": "2020-01-01T00:00:00+00:00"}})
+    assert client.post(f"/api/me/provider-visit-requests/{rid}/withdraw", headers=h(OWNER1)).status_code == 409
+    assert db.provider_visit_requests.find_one({"id": rid})["status"] == "open"
+
+
+def test_a_grant_that_hides_the_owner_keeps_the_requesters_name_from_the_provider(
+        client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.horse_provider_assignments.delete_one({"horse_id": "vq-h1"})
+    db.horse_access_grants.insert_one({
+        "id": "vq-g1", "barn_id": BARN, "horse_id": "vq-h1", "grant_type": "ledger_view", "category": "provider",
+        "grantee_user_id": VET, "granted_by_user_id": MANAGER, "granted_by_role": "barn_manager",
+        "status": "active", "scope": ["read"], "redactions": ["owner_identity"], "ends_at": None,
+        "starts_at": "2026-01-01T00:00:00+00:00", "created_at": "2026-01-01T00:00:00+00:00"})
+    row = ask(client).json()
+    assert row["requested_by_name"] is None
+    seen = client.get("/api/service-provider/visit-requests", headers=h(VET)).json()["items"][0]
+    assert seen["requested_by_name"] is None
+    note = db.notifications.find_one({"user_id": VET, "event_type": "provider_visit_request.created"})
+    assert OWNER1.title() not in note["summary"] and note["summary"].startswith("A client")
+
+
+def test_a_minor_cannot_send_a_visit_request(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.users.update_one({"id": OWNER1}, {"$set": {"minor_status": "minor_13_to_17"}})
+    assert ask(client).status_code == 403 and db.provider_visit_requests.count_documents({}) == 0
+
+
+def test_past_timing_and_an_inactive_provider_are_refused(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    assert ask(client, preferred_timing={"mode": "exact", "at": "2021-05-01T09:00:00+00:00"}).status_code == 422
+    db.users.update_one({"id": VET}, {"$set": {"account_status": "suspended"}})
+    assert ask(client).status_code == 404

@@ -22,6 +22,8 @@ from pydantic import BaseModel, Field
 
 from core import audit
 from core import provider_visit_requests as vr
+from core import provider_visits as pv
+from core.provider_entitlements import require_provider_capability
 
 
 class RequestIn(BaseModel):
@@ -80,8 +82,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/service-provider/visit-requests/{request_id}/accept", dependencies=gated)
     async def accept(request_id: str, request: Request, body: Optional[AcceptIn] = None,
                      user=Depends(get_current_user)):
-        row = await vr.accept(db, user, request_id, timing=(body.timing if body else None))
-        await _audit("accepted", user, request, row)
+        # Planning is a Premium capability, as for a visit planned directly (routes/provider_visits.py).
+        await require_provider_capability(db, user, pv.CAPABILITY, request=request,
+                                          resource_type="provider_visit_request", resource_id=request_id)
+        row, newly = await vr.accept(db, user, request_id, timing=(body.timing if body else None))
+        if newly:
+            await _audit("accepted", user, request, row)
+            await audit.record(action="provider.visit.planned", user=user, request=request,
+                               barn_id=row.get("barn_id"), resource_type="provider_visit",
+                               resource_id=row["visit_id"], metadata={"horse_ids": row.get("horse_ids"),
+                                                                      "visit_request_id": row["id"]})
         return row
 
     @router.post("/service-provider/visit-requests/{request_id}/decline", dependencies=gated)
