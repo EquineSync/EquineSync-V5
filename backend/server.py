@@ -148,6 +148,7 @@ from routes.payroll_rules import build_router as build_payroll_rules_router
 from routes.equipment_ownership import build_router as build_equipment_ownership_router
 from routes.owner_tack import build_router as build_owner_tack_router
 from routes.tack_recommendations import build_router as build_tack_recommendations_router
+from routes.horse_equipment_links import build_router as build_horse_equipment_links_router
 from routes.inventory_operations import build_router as build_inventory_operations_router
 from routes.restock_requests import build_router as build_restock_requests_router
 from routes.arena_resources import build_router as build_arena_resources_router
@@ -470,6 +471,11 @@ api_router.include_router(build_owner_tack_router(
 ), dependencies=PRODUCT_FACILITY_DEPS)
 # B7 phase 2 (founder, 28 Oct): trainers see clients' tack and recommend tack, behind FACILITY_FEATURES=tack_recommendations.
 api_router.include_router(build_tack_recommendations_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# B7 phase 3 (founder, 28 Oct): a horse's equipment rows may link to the owner's tack, behind FACILITY_FEATURES=horse_equipment_links.
+api_router.include_router(build_horse_equipment_links_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
