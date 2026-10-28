@@ -210,5 +210,5 @@ def test_metric_route_serves_registered_ids_only_scoped_to_the_callers_barn():
     assert db["onboarding_progress"].queries[0]["barn_id"] == "barn"
     assert response.json()["confirmed_completion"] == {"value": 1, "of": 1, "fact_kind": "confirmed"}
     listed = manager.get("/api/analytics/metrics").json()["metrics"]
-    assert [m["id"] for m in listed] == list(mc.REGISTRY)
+    assert [m["id"] for m in listed] == [c.id for c in mc.listed()]  # dormant metrics are not listed
     assert listed[0]["denominator"] and listed[0]["missingness"] == "no_telemetry_is_null"
