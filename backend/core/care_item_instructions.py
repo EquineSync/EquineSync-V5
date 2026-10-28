@@ -14,7 +14,8 @@ calls Care once per event; Care owns the instruction and where it stands:
     record_recommendation  -> drafted          (written by barn staff)
     mark_purchased         -> pending_delivery (the owner's side)
     confirm_delivery       -> active           (owner's side or barn staff; supplement or feed)
-                              delivery recorded, still pending (medication)
+                           -> active           (barn management or the care lead; medication)
+                              reported, still pending (anyone else; medication)
     confirm_medication     -> active           (barn management or the care lead; medication)
     withdraw               -> withdrawn        (owner's side or barn staff)
 
@@ -84,7 +85,8 @@ def _actor(user: Dict[str, Any]) -> Dict[str, Any]:
 def view(row: Dict[str, Any]) -> Dict[str, Any]:
     """What owners and staff see: the item, its instructions and where it stands."""
     keep = ("id", "horse_id", "kind", "item_name", "instructions", "frequency", "amount", "state",
-            "held_reason", "recommended_at", "purchased_at", "delivered_at", "active_since", "withdrawn_at")
+            "held_reason", "recommended_at", "purchased_at", "delivery_reported_at", "delivered_at",
+            "active_since", "withdrawn_at")
     return {k: row.get(k) for k in keep}
 
 
@@ -176,9 +178,14 @@ async def record_recommendation(db, *, barn_id: str, recommender: Dict[str, Any]
     return {"instruction": view(row), "replayed": False}
 
 
+class _Lost(Exception):
+    """Another event changed the record between our read and our write."""
+
+
 async def _move(db, row: Dict[str, Any], *, event: str, from_states: tuple, to_state: str, user, stamp: str,
                 extra: Dict[str, Any]) -> Dict[str, Any]:
-    """One event, compare-and-set on the revision the caller read."""
+    """One event, compare-and-set on the revision the caller read. The caller
+    judged the state on that same revision, so the state filter is a backstop."""
     entry = {"event": event, "at": stamp, "by": _actor(user)}
     revision = int(row.get("revision") or 0)
     moved = await db[COLLECTION].update_one(
@@ -186,10 +193,20 @@ async def _move(db, row: Dict[str, Any], *, event: str, from_states: tuple, to_s
         {"$set": {"state": to_state, **extra, "revision": revision + 1,
                   "history": [*(row.get("history") or []), entry]}})
     if not moved.matched_count:
-        current = await db[COLLECTION].find_one({"_id": row["_id"]}) or {}
-        return await _settle_replay(current, event)
+        raise _Lost()
     fresh = await db[COLLECTION].find_one({"_id": row["_id"]})
     return {"instruction": view(fresh), "replayed": False}
+
+
+async def _retrying(step):
+    """Re-judge an event against the fresh record after a lost race."""
+    for _ in range(3):
+        try:
+            return await step()
+        except _Lost:
+            continue
+    raise HTTPException(409, {"code": "care_instruction_busy",
+                              "message": "This care instruction is changing; try again."})
 
 
 async def _settle_replay(row: Dict[str, Any], event: str) -> Dict[str, Any]:
@@ -204,71 +221,100 @@ async def mark_purchased(db, *, barn_id: str, actor: Dict[str, Any], facilities_
                          now: Optional[datetime] = None) -> Dict[str, Any]:
     if not enabled():
         return dict(_OFF)
-    row = await _row(db, barn_id, facilities_recommendation_id)
-    await _require_owner_side(db, actor, await _horse(db, barn_id, row["horse_id"]), barn_id)
-    if row["state"] != DRAFTED:
-        return await _settle_replay(row, "purchased")
+
+    async def step():
+        row = await _row(db, barn_id, facilities_recommendation_id)
+        await _require_owner_side(db, actor, await _horse(db, barn_id, row["horse_id"]), barn_id)
+        if row["state"] != DRAFTED:
+            return await _settle_replay(row, "purchased")
+        stamp = _now(now)
+        return await _move(db, row, event="purchased", from_states=(DRAFTED,), to_state=PENDING, user=actor,
+                           stamp=stamp, extra={"purchased_at": stamp})
+    return await _retrying(step)
+
+
+def _is_lead_here(actor: Dict[str, Any], barn_id: str) -> bool:
+    from core import barn_scope
+    return barn_scope.is_barn_lead(actor) and actor.get("barn_id") == barn_id
+
+
+async def _lead_confirms_medication(db, row, actor, now) -> Dict[str, Any]:
+    """Barn management or the care lead confirms a medication is here: it takes effect."""
     stamp = _now(now)
-    return await _move(db, row, event="purchased", from_states=(DRAFTED,), to_state=PENDING, user=actor,
-                       stamp=stamp, extra={"purchased_at": stamp})
+    return await _move(db, row, event="delivered", from_states=(PENDING,), to_state=ACTIVE, user=actor,
+                       stamp=stamp, extra={"delivered_at": stamp, "active_since": stamp, "held_reason": None,
+                                           "confirmed_by": _actor(actor)})
 
 
 async def confirm_delivery(db, *, barn_id: str, actor: Dict[str, Any], facilities_recommendation_id: str,
                            now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Delivery confirmed. A supplement or feed takes effect; a medication only
+    when barn management or the care lead is the one confirming (B7-4: nothing
+    is given on the owner's word alone). Anyone else's report on a medication
+    is recorded and it stays pending."""
     if not enabled():
         return dict(_OFF)
-    row = await _row(db, barn_id, facilities_recommendation_id)
-    await _owner_side_or_staff(db, actor, await _horse(db, barn_id, row["horse_id"]), barn_id)
-    if row.get("delivered_at"):
-        return await _settle_replay(row, "delivered")
-    stamp = _now(now)
-    if row["kind"] == "medication":
-        # B7-4: delivery alone never puts a medication in effect; a care lead
-        # confirms it (before or after delivery). Delivery is recorded either way.
-        if row["state"] not in (PENDING, ACTIVE):
+
+    async def step():
+        row = await _row(db, barn_id, facilities_recommendation_id)
+        await _owner_side_or_staff(db, actor, await _horse(db, barn_id, row["horse_id"]), barn_id)
+        if row["kind"] != "medication":
+            if row["state"] != PENDING:
+                return await _settle_replay(row, "delivered")
+            stamp = _now(now)
+            return await _move(db, row, event="delivered", from_states=(PENDING,), to_state=ACTIVE, user=actor,
+                               stamp=stamp, extra={"delivered_at": stamp, "active_since": stamp})
+        if row["state"] == ACTIVE:  # a lead already confirmed it: any later delivery report is a replay
             return await _settle_replay(row, "delivered")
-        hold = {"held_reason": MEDICATION_HOLD} if row["state"] == PENDING else {}
-        return await _move(db, row, event="delivered", from_states=(row["state"],), to_state=row["state"],
-                           user=actor, stamp=stamp, extra={"delivered_at": stamp, **hold})
-    if row["state"] != PENDING:
-        return await _settle_replay(row, "delivered")
-    return await _move(db, row, event="delivered", from_states=(PENDING,), to_state=ACTIVE, user=actor,
-                       stamp=stamp, extra={"delivered_at": stamp, "active_since": stamp})
+        if row["state"] != PENDING:
+            return await _settle_replay(row, "delivery_reported")
+        if _is_lead_here(actor, barn_id):
+            return await _lead_confirms_medication(db, row, actor, now)
+        if row.get("delivery_reported_at"):
+            return await _settle_replay(row, "delivery_reported")
+        stamp = _now(now)
+        return await _move(db, row, event="delivery_reported", from_states=(PENDING,), to_state=PENDING,
+                           user=actor, stamp=stamp, extra={"delivery_reported_at": stamp,
+                                                           "held_reason": MEDICATION_HOLD})
+    return await _retrying(step)
 
 
 async def confirm_medication(db, *, barn_id: str, actor: Dict[str, Any], instruction_id: str,
                              now: Optional[datetime] = None) -> Dict[str, Any]:
-    """Barn management or the care lead puts a purchased medication instruction in effect."""
+    """Barn management or the care lead confirms a purchased medication has arrived (Care's route)."""
     if not enabled():
         return dict(_OFF)
-    from core import barn_scope
-    if not barn_scope.is_barn_lead(actor) or actor.get("barn_id") != barn_id:
+    if not _is_lead_here(actor, barn_id):
         raise HTTPException(403, "Barn management or the care lead confirms a medication")
-    row = await db[COLLECTION].find_one({"_id": instruction_id, "barn_id": barn_id})
-    if row is None:
-        raise HTTPException(404, "Care instruction not found")
-    if row["kind"] != "medication":
-        raise HTTPException(422, "Only a medication instruction needs this confirmation")
-    if row["state"] != PENDING:
-        return await _settle_replay(row, "medication_confirmed")
-    stamp = _now(now)
-    return await _move(db, row, event="medication_confirmed", from_states=(PENDING,), to_state=ACTIVE,
-                       user=actor, stamp=stamp, extra={"active_since": stamp, "held_reason": None,
-                                                       "confirmed_by": _actor(actor)})
+
+    async def step():
+        row = await db[COLLECTION].find_one({"_id": instruction_id, "barn_id": barn_id})
+        if row is None:
+            raise HTTPException(404, "Care instruction not found")
+        if row["kind"] != "medication":
+            raise HTTPException(422, "Only a medication instruction needs this confirmation")
+        if row["state"] != PENDING:
+            return await _settle_replay(row, "delivered")
+        return await _lead_confirms_medication(db, row, actor, now)
+    return await _retrying(step)
 
 
 async def withdraw(db, *, barn_id: str, actor: Dict[str, Any], facilities_recommendation_id: str, reason: str,
                    now: Optional[datetime] = None) -> Dict[str, Any]:
+    """A recommendation not needed, before it takes effect (owner side or staff)."""
     if not enabled():
         return dict(_OFF)
     reason = _text(reason, 500, "reason")
-    row = await _row(db, barn_id, facilities_recommendation_id)
-    await _owner_side_or_staff(db, actor, await _horse(db, barn_id, row["horse_id"]), barn_id)
-    if row["state"] in (ACTIVE, WITHDRAWN):
-        return await _settle_replay(row, "withdrawn")
-    stamp = _now(now)
-    return await _move(db, row, event="withdrawn", from_states=(DRAFTED, PENDING), to_state=WITHDRAWN, user=actor,
-                       stamp=stamp, extra={"withdrawn_at": stamp, "withdraw_reason": reason})
+
+    async def step():
+        row = await _row(db, barn_id, facilities_recommendation_id)
+        await _owner_side_or_staff(db, actor, await _horse(db, barn_id, row["horse_id"]), barn_id)
+        if row["state"] in (ACTIVE, WITHDRAWN):
+            return await _settle_replay(row, "withdrawn")
+        stamp = _now(now)
+        return await _move(db, row, event="withdrawn", from_states=(DRAFTED, PENDING), to_state=WITHDRAWN,
+                           user=actor, stamp=stamp, extra={"withdrawn_at": stamp, "withdraw_reason": reason})
+    return await _retrying(step)
 
 
 async def for_horse(db, *, barn_id: str, horse_id: str) -> List[Dict[str, Any]]:
