@@ -864,6 +864,29 @@ def register_lifecycle(app, *, send_nudges):
 
             asyncio.create_task(_community_help_escalation_loop())
 
+        # FF-46-R009 C.4: on each handover date the departing provider's own grants end
+        # (core/provider_succession.run_handovers, also on demand at
+        # POST /api/admin/provider-successions/run); a no-op unless PROVIDER_FEATURES
+        # names succession.
+        async def _provider_succession_handover_loop():
+            await asyncio.sleep(30 * 60)
+            while True:
+                try:
+                    from core import provider_succession
+                    if provider_succession.enabled():
+                        handover_counts = await provider_succession.run_handovers(db)
+                        if any(handover_counts.values()):
+                            logger.info("Provider succession handover pass: %s", handover_counts)
+                        if handover_counts.get("error"):
+                            runtime_state.mark_job_failure("provider_succession_handover")
+                except Exception:
+                    logger.exception("Provider succession handover loop failed")
+                    runtime_state.mark_job_failure("provider_succession_handover")
+                await asyncio.sleep(3600)
+
+        if os.environ.get("DISABLE_PROVIDER_SUCCESSION_HANDOVER", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_provider_succession_handover_loop())
+
         # Tack loan overdue notices (core/tack_loans.py, FF-25-R008): once per loan past its
         # expected return, to the item's owner side and the borrower. Default off; a no-op
         # unless FACILITY_FEATURES names tack_loans. Management can run it on demand.
