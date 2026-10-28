@@ -300,6 +300,32 @@ def test_an_episode_start_is_logged_with_the_error_class_only(caplog):
     assert "hunter2" not in caplog.text and "mongodb" not in caplog.text
 
 
+def test_a_ping_that_fails_after_its_budget_never_leaks_its_error(caplog):
+    # The 28 Oct shape: the driver's executor future fails at 30 s, long after the
+    # 10 s budget, often during the sleep. Its error carries host names; it must
+    # never reach the logs (asyncio's "exception was never retrieved", or Sentry).
+    import gc
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+
+        def ping():
+            future = loop.create_future()
+            loop.call_later(0.03, future.set_exception,
+                            RuntimeError("mongodb+srv://user:hunter2@cluster0.example.net no primary"))
+            return future
+
+        await db_watchdog.watch(db_watchdog.Watchdog(T), ping, ping_timeout=0.01,
+                                sleep=lambda s: asyncio.sleep(0.05), rounds=6)
+        gc.collect()
+        await asyncio.sleep(0)
+
+    with caplog.at_level(logging.DEBUG):
+        _run(scenario())
+        gc.collect()
+    assert "hunter2" not in caplog.text and "never retrieved" not in caplog.text
+
+
 def test_watch_against_a_real_database(_require_mongo):
     from motor.motor_asyncio import AsyncIOMotorClient
     import os
