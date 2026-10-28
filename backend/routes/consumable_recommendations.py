@@ -2,16 +2,19 @@
 See core/consumable_recommendations.py.
 
 Every route except ``capabilities`` answers 404 unless ``FACILITY_FEATURES``
-names ``consumable_recommendations``.
+names ``consumable_recommendations``. On the Recurring orders routes ``for_user_id``
+(founder B7-5): a verified guardian reads and manages a minor's list; a minor reads
+their own (core/guardian_lists.py).
 """
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
 from core import audit
 from core import consumable_recommendations as cr
+from core import guardian_lists
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
@@ -27,7 +30,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def capabilities(user=Depends(get_current_user)):
         on = cr.enabled()
         # care_instructions: a bought item is not yet proposed as a care-instruction change (Care's entry point is pending).
-        return {"enabled": on, "may_advise": on and cr.may_advise(user), "kinds": list(cr.KINDS), "care_instructions": False}
+        return {"enabled": on, "may_advise": on and cr.may_advise(user), "kinds": list(cr.KINDS), "care_instructions": False,
+                "read_only": on and await guardian_lists.is_minor(db, user),
+                "managed_minors": await guardian_lists.minors_for(db, user) if on else []}
 
     @router.get(f"{root}/owners")
     async def owners(horse_id: str, user=Depends(get_current_user)):
@@ -63,23 +68,25 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return row
 
     @router.get(orders)
-    async def my_orders(user=Depends(get_current_user)):
+    async def my_orders(for_user_id: Optional[str] = None, user=Depends(get_current_user)):
         _require_on()
-        return await cr.list_orders(db, user)
+        return await cr.list_orders(db, await guardian_lists.list_owner(db, user, for_user_id, write=False))
 
     @router.post(orders)
-    async def add_order(body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+    async def add_order(body: Dict[str, Any] = Body(...), for_user_id: Optional[str] = None, user=Depends(get_current_user)):
         _require_on()
-        return await cr.create_order(db, user, body)
+        return await cr.create_order(db, await guardian_lists.list_owner(db, user, for_user_id, write=True), body)
 
     @router.patch(f"{orders}/{{order_id}}")
-    async def change_order(order_id: str, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+    async def change_order(order_id: str, body: Dict[str, Any] = Body(...), for_user_id: Optional[str] = None,
+                           user=Depends(get_current_user)):
         _require_on()
-        return await cr.update_order(db, user, order_id, body)
+        return await cr.update_order(db, await guardian_lists.list_owner(db, user, for_user_id, write=True), order_id, body)
 
     @router.post(f"{orders}/{{order_id}}/archive")
-    async def archive_order(order_id: str, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+    async def archive_order(order_id: str, body: Dict[str, Any] = Body(...), for_user_id: Optional[str] = None,
+                            user=Depends(get_current_user)):
         _require_on()
-        return await cr.archive_order(db, user, order_id, body)
+        return await cr.archive_order(db, await guardian_lists.list_owner(db, user, for_user_id, write=True), order_id, body)
 
     return router
