@@ -41,7 +41,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def recommend(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         _require_on()
         row = await tr.recommend(db, user, body, request)
-        if not row["replayed"]:
+        if not row["replayed"] or row.get("resolved"):  # a first send, or an unknown outcome now known
             await audit.record(action="tack_recommendation.sent", user=user, request=request, resource_type="tack_recommendation",
                                resource_id=row["id"], outcome="success", status_code=200,
                                metadata={"horse_id": row["horse_id"], "notice": (row.get("notice") or {}).get("outcome"),
@@ -52,6 +52,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def decide(rec_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         _require_on()
         row = await tr.decide(db, user, rec_id, body)
+        if not row.get("changed"):
+            return row  # the same answer again: nothing to audit
         await audit.record(action=f"tack_recommendation.{row['status']}", user=user, request=request,
                            resource_type="tack_recommendation", resource_id=rec_id, outcome="success", status_code=200,
                            metadata={"owner_tack_item_id": row.get("owner_tack_item_id")}, _db=db)

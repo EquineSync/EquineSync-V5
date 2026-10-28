@@ -20,8 +20,14 @@ validated as https and never fetched by the server.
   status). Its notice is a horse-care message through Communications' shared,
   minor-safe path (send_message_once over compose_message), sent once; whatever
   that path answers is kept on the record as the notice outcome.
-* The owner marks it bought (the item joins their own tack list, once) or not
-  needed. Nothing is ordered, charged or reserved.
+* The record is seen and answered only by the people its message actually
+  reached (its audience: the owner, or for a minor the guardians the message
+  path chose, never the child when the rule is guardian-only). A notice the
+  path refused, or whose outcome is not yet known, shows the record to nobody
+  but the sender; a later read resolves an unknown outcome from the path's own
+  receipt.
+* Someone in the audience marks it bought (the item joins the owner's tack
+  list, once) or not needed. Nothing is ordered, charged or reserved.
 """
 from __future__ import annotations
 
@@ -143,7 +149,7 @@ async def client_tack(db, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]
 def view(row: Dict[str, Any]) -> Dict[str, Any]:
     return {k: row.get(k) for k in ("id", "horse_id", "horse_name", "owner_user_id", "owner_name", "from_user_id", "from_name",
                                     "item_name", "category", "note", "purchase_url", "purchase_site", "status",
-                                    "owner_tack_item_id", "notice", "created_at", "updated_at", "version")}
+                                    "owner_tack_item_id", "notice", "created_at", "updated_at", "version", "decided_by")}
 
 
 def _fingerprint(body: Dict[str, Any]) -> str:
@@ -156,6 +162,21 @@ _OUTCOMES = {(404, None): "sender_not_authorized", (409, "command_pending"): "al
              (403, "STUDENT_WORKFLOW_BLOCKED"): "blocked_guardian_setup",
              (403, "AUTHORIZATION_CHANGED_RETRY"): "authorization_changed_retry",
              (403, "guardian_contact_restriction"): "blocked_contact_restriction"}
+
+
+async def _audience(db, message_id: Optional[str], rec: Dict[str, Any]) -> List[str]:
+    """Who the sent message actually reached (the stored message, not its public projection),
+    never the sender, and never a minor the path addressed guardian-only."""
+    if not message_id:
+        return []
+    msg = await db.messages.find_one({"id": message_id}, {"_id": 0, "participant_user_ids": 1, "guardian_user_ids": 1,
+                                                          "to_user_id": 1, "recipient_rule": 1}) or {}
+    ids = set(msg.get("participant_user_ids") or []) | set(msg.get("guardian_user_ids") or []) | {msg.get("to_user_id")}
+    ids.discard(rec.get("from_user_id"))
+    ids.discard(None)
+    if msg.get("recipient_rule") == "guardian_only":
+        ids.discard(rec.get("owner_user_id"))
+    return sorted(ids)
 
 
 async def _send_notice(db, user: Dict[str, Any], rec: Dict[str, Any], scope: Dict[str, Any], request) -> Dict[str, Any]:
@@ -185,9 +206,34 @@ async def _send_notice(db, user: Dict[str, Any], rec: Dict[str, Any], scope: Dic
         outcome = _OUTCOMES.get((exc.status_code, code)) or _OUTCOMES.get((exc.status_code, None)) or (
             "contacts_changed_retry" if exc.status_code == 409 else "refused")
         return {"outcome": outcome, "status": exc.status_code, "at": _now()}
+    except Exception:
+        # Not known whether the message went: the record stays hidden until the receipt says (resolve_notice).
+        return {"outcome": "unknown", "at": _now()}
     message = sent.get("message") if isinstance(sent, dict) and isinstance(sent.get("message"), dict) else sent
     return {"outcome": "sent", "message_id": (message or {}).get("id"),
             "recipient_rule": (message or {}).get("recipient_rule"), "at": _now()}
+
+
+async def resolve_notice(db, user: Dict[str, Any], rec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """For a notice whose outcome is unknown, ask the message path's receipt; returns the updated record if it changed."""
+    if (rec.get("notice") or {}).get("outcome") not in (None, "unknown"):
+        return None
+    from core.communication_commands import message_receipt
+    try:
+        receipt = await message_receipt(db, user, f"facility-rec-{rec['id']}")
+    except HTTPException:
+        receipt = {"state": "missing"}
+    if receipt.get("state") == "completed":
+        message_id = (receipt.get("result") or {}).get("id")
+        msg = await db.messages.find_one({"id": message_id}, {"_id": 0, "recipient_rule": 1}) or {}
+        notice = {"outcome": "sent", "message_id": message_id, "recipient_rule": msg.get("recipient_rule"), "at": _now()}
+    elif receipt.get("state") == "rejected":
+        notice = {"outcome": "refused", "at": _now()}
+    else:
+        return None  # still pending: leave it unknown and hidden
+    audience = await _audience(db, notice.get("message_id"), rec)
+    return await db[COLLECTION].find_one_and_update({"id": rec["id"]}, {"$set": {"notice": notice, "audience_user_ids": audience}},
+                                                    projection={"_id": 0}, return_document=ReturnDocument.AFTER)
 
 
 async def recommend(db, user: Dict[str, Any], body: Dict[str, Any], request=None) -> Dict[str, Any]:
@@ -202,7 +248,8 @@ async def recommend(db, user: Dict[str, Any], body: Dict[str, Any], request=None
     if prior:
         if prior.get("create_fingerprint") != fingerprint:
             raise HTTPException(409, {"code": "request_id_reused", "message": "That request id was already used for a different recommendation."})
-        return {**view(prior), "replayed": True}
+        resolved = await resolve_notice(db, user, prior)
+        return {**view(resolved or prior), "replayed": True, "resolved": bool(resolved)}
     from core import owner_tack
     item_name = _text(body.get("item_name"), "item_name", 120, required=True)
     category = body.get("category") if body.get("category") in owner_tack.CATEGORIES else "other"
@@ -219,52 +266,62 @@ async def recommend(db, user: Dict[str, Any], body: Dict[str, Any], request=None
            "from_user_id": user.get("id"), "from_name": user.get("full_name") or "Your trainer",
            "item_name": item_name, "category": category, "note": note,
            "purchase_url": (link or {}).get("url"), "purchase_site": (link or {}).get("site"),
-           "status": "open", "owner_tack_item_id": None, "notice": None, "version": 1,
+           "status": "open", "owner_tack_item_id": None, "notice": None, "audience_user_ids": [], "version": 1,
            "created_at": now, "updated_at": now, "create_request_id": request_id, "create_fingerprint": fingerprint}
     try:
         await db[COLLECTION].insert_one(dict(rec))
     except DuplicateKeyError:
         return await recommend(db, user, body, request)
     notice = await _send_notice(db, user, rec, scope, request)
-    saved = await db[COLLECTION].find_one_and_update({"id": rec["id"]}, {"$set": {"notice": notice}}, projection={"_id": 0},
-                                                     return_document=ReturnDocument.AFTER)
-    return {**view(saved or {**rec, "notice": notice}), "replayed": False}
+    audience = await _audience(db, notice.get("message_id"), rec) if notice.get("outcome") == "sent" else []
+    saved = await db[COLLECTION].find_one_and_update({"id": rec["id"]}, {"$set": {"notice": notice, "audience_user_ids": audience}},
+                                                     projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+    return {**view(saved or {**rec, "notice": notice}), "replayed": False, "resolved": False}
 
 
 async def list_for(db, user: Dict[str, Any], sent: bool = False) -> List[Dict[str, Any]]:
-    query = {"from_user_id": user.get("id")} if sent else {"owner_user_id": user.get("id")}
+    if sent:
+        # What this person sent from the barn they are working in now.
+        query = {"from_user_id": user.get("id"), "barn_id": resolve_barn_id(user)}
+    else:
+        # Only what the message path actually delivered to this person.
+        query = {"audience_user_ids": user.get("id"), "notice.outcome": "sent"}
     rows = await db[COLLECTION].find(query, {"_id": 0}).sort("created_at", -1).to_list(200)
     return [view(r) for r in rows]
 
 
 async def decide(db, user: Dict[str, Any], rec_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
     """The owner marks a recommendation bought (it joins their tack list, once) or not needed."""
-    rec = await db[COLLECTION].find_one({"id": rec_id, "owner_user_id": user.get("id")}, {"_id": 0})
+    reached = {"id": rec_id, "audience_user_ids": user.get("id"), "notice.outcome": "sent"}
+    rec = await db[COLLECTION].find_one(reached, {"_id": 0})
     if not rec:
         raise HTTPException(404, "Recommendation not found")
     status = body.get("status")
     if status not in ("bought", "not_needed"):
         raise HTTPException(422, "status is bought or not_needed.")
     if rec["status"] == status:
-        return view(rec)  # a resend changes nothing
+        return {**view(rec), "changed": False}  # a resend changes nothing
     if rec["status"] != "open":
         raise HTTPException(409, {"code": "already_decided", "message": "This recommendation was already answered.",
                                   "current": view(rec)})
     item_id = None
     if status == "bought":
         from core import owner_tack
-        made = await owner_tack.create(db, user, {"request_id": f"rec-{rec['id'][5:41]}", "name": rec["item_name"],
+        # The item joins the owner's own list, whoever in the audience (the owner or a guardian) answered.
+        owner = {"id": rec["owner_user_id"], "full_name": rec.get("owner_name")}
+        made = await owner_tack.create(db, owner, {"request_id": f"rec-{rec['id'][5:41]}", "name": rec["item_name"],
                                                   "category": rec["category"], "condition": None,
                                                   "notes": "Added from a recommendation", "kept_at_barn_id": None})
         item_id = made["id"]
     now = _now()
     saved = await db[COLLECTION].find_one_and_update(
-        {"id": rec_id, "owner_user_id": user.get("id"), "status": "open"},
-        {"$set": {"status": status, "owner_tack_item_id": item_id, "decided_at": now, "updated_at": now},
+        {**reached, "status": "open"},
+        {"$set": {"status": status, "owner_tack_item_id": item_id, "decided_at": now, "updated_at": now,
+                  "decided_by": {"id": user.get("id"), "name": user.get("full_name")}},
          "$inc": {"version": 1}}, projection={"_id": 0}, return_document=ReturnDocument.AFTER)
     if saved is None:
         current = await db[COLLECTION].find_one({"id": rec_id}, {"_id": 0})
         if current and current.get("status") == status:
-            return view(current)
+            return {**view(current), "changed": False}
         raise HTTPException(409, {"code": "already_decided", "message": "This recommendation was already answered."})
-    return view(saved)
+    return {**view(saved), "changed": True}

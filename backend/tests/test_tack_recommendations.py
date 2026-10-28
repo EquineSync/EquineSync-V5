@@ -104,3 +104,80 @@ def test_a_minor_without_a_verified_guardian_is_never_reached(client, db, on):
     refused = rec(client, rid="rec-minor-1", horse_id="h_pip", owner_user_id="minor_tr")
     assert refused.status_code == 409 and refused.json()["detail"]["code"] == "no_eligible_contact"
     assert db.tack_recommendations.count_documents({}) == 0 and db.messages.count_documents({}) == 0
+
+
+# ---- review fixes: the record goes only where the message went ----
+
+def _seed_rec(db, rec_id, message_id, rule, participants, guardians, outcome="sent", to_user_id="minor_tr"):
+    from core import tack_recommendations as tr
+    if message_id:
+        db.messages.insert_one({"id": message_id, "barn_id": BARN, "from_user_id": "trainer_tr", "to_user_id": to_user_id,
+                                "participant_user_ids": participants, "guardian_user_ids": guardians, "recipient_rule": rule})
+    rec = {"id": rec_id, "kind": "tack", "barn_id": BARN, "horse_id": "h_pip", "horse_name": "Pip", "owner_user_id": "minor_tr",
+           "owner_name": "minor_tr", "from_user_id": "trainer_tr", "from_name": "trainer_tr", "item_name": "Pony bridle",
+           "category": "bridle", "note": "Trainer note", "purchase_url": None, "purchase_site": None, "status": "open",
+           "owner_tack_item_id": None, "notice": {"outcome": outcome, "message_id": message_id, "recipient_rule": rule},
+           "version": 1, "created_at": "2026-10-28T10:00:00+00:00", "updated_at": "2026-10-28T10:00:00+00:00",
+           "create_request_id": "seed-" + rec_id, "create_fingerprint": "x"}
+    import asyncio
+    rec["audience_user_ids"] = asyncio.get_event_loop().run_until_complete(tr._audience(_Sync(db), message_id, rec)) if message_id else []
+    db.tack_recommendations.insert_one(rec)
+    return rec
+
+
+class _Sync:
+    """Adapts the sync test database to the async find_one _audience awaits."""
+    def __init__(self, db):
+        self.messages = _SyncColl(db.messages)
+
+
+class _SyncColl:
+    def __init__(self, coll):
+        self.coll = coll
+
+    async def find_one(self, *a, **k):
+        return self.coll.find_one(*a, **k)
+
+
+def test_a_guardian_only_recommendation_is_never_shown_to_the_child(client, db, on):
+    USERS["guardian_tr"] = "parent"
+    db.users.insert_one({"id": "guardian_tr", "email": "guardian_tr@example.test", "full_name": "guardian_tr", "role": "parent",
+                         "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active"})
+    try:
+        rec = _seed_rec(db, "trec_guard1", "msg_guard1", "guardian_only", ["trainer_tr", "guardian_tr"], ["guardian_tr"])
+        assert rec["audience_user_ids"] == ["guardian_tr"]  # the child the path held back is not in it
+        assert client.get(ROOT, headers=h("minor_tr")).json() == []  # nothing reaches the child
+        assert client.post(f"{ROOT}/trec_guard1/decision", headers=h("minor_tr"), json={"status": "bought"}).status_code == 404
+        assert [r["id"] for r in client.get(ROOT, headers=h("guardian_tr")).json()] == ["trec_guard1"]
+        bought = client.post(f"{ROOT}/trec_guard1/decision", headers=h("guardian_tr"), json={"status": "bought"})
+        assert bought.status_code == 200, bought.text
+        item = db.owner_tack_items.find_one({"id": bought.json()["owner_tack_item_id"]})
+        assert item["owner_user_id"] == "minor_tr"  # it joins the owner's list, whoever answered
+        assert bought.json()["decided_by"]["id"] == "guardian_tr"
+    finally:
+        USERS.pop("guardian_tr", None)
+
+
+def test_a_refused_or_unknown_notice_shows_the_record_to_nobody(client, db, on):
+    _seed_rec(db, "trec_refused", None, None, [], [], outcome="blocked_guardian_required")
+    _seed_rec(db, "trec_unknown", None, None, [], [], outcome="unknown")
+    for who in ("minor_tr", "owner_tr"):
+        assert client.get(ROOT, headers=h(who)).json() == []
+    assert {r["id"] for r in client.get(ROOT, params={"sent": True}, headers=h("trainer_tr")).json()} >= {"trec_refused", "trec_unknown"}
+
+
+def test_an_unexpected_send_failure_is_unknown_then_resolved_from_the_receipt(client, db, on, monkeypatch):
+    from core import provider_messaging
+    real = provider_messaging.compose_message
+
+    async def boom(*a, **k):
+        raise RuntimeError("database hiccup")
+    monkeypatch.setattr(provider_messaging, "compose_message", boom)
+    first = rec(client, rid="rec-flaky-1")
+    assert first.status_code == 200 and first.json()["notice"]["outcome"] == "unknown"
+    assert client.get(ROOT, headers=h("owner_tr")).json() == []  # hidden while unknown
+    # The send path has no message for it, so the next send of the same request finds it refused or pending, never "sent".
+    monkeypatch.setattr(provider_messaging, "compose_message", real)
+    again = rec(client, rid="rec-flaky-1").json()
+    assert again["replayed"] is True and again["notice"]["outcome"] in ("unknown", "refused")
+    assert db.messages.count_documents({}) == 0
