@@ -517,3 +517,14 @@ def test_a_bodyworker_on_a_ledger_grant_offers_their_specialty(client, isolated_
         assert offer(client, terms={**TERMS, "category": "other"}).status_code == 422
     finally:
         ROLES[FARRIER] = "farrier"
+
+
+def test_a_renewal_after_a_lapse_starts_its_own_billing_chain(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    plan = accept_v(client, offer(client, effective_from=day(0), ends_on=day(30)).json()).json()
+    renewed = client.post(f"{BASE}/{plan['id']}/versions", headers=h(FARRIER),
+                          json={"terms": TERMS, "effective_from": day(60), "ends_on": day(240)}).json()
+    accept_v(client, renewed, 2)
+    assert billing(db, plan["id"], day(45)) is None                              # the gap bills nothing
+    after = billing(db, plan["id"], day(65))
+    assert after["anchor"] == day(60) and after["term_ends_on"] == day(240)

@@ -483,6 +483,8 @@ async def billing_terms(db, plan_or_id: Any, on: str) -> Optional[Dict[str, Any]
         "payer_user_id": owner, "version": version["number"], "terms_ref": version["terms_hash"],
         "service": terms["service"], "category": terms["category"], "cadence": terms["cadence"],
         "price_cents": price, "effective_from": version["effective_from"],
+        # the fixed term's end while in it (Finance clips its last period here; the continuation starts after)
+        "term_ends_on": None if continuing else end,
         "anchor": (date.fromisoformat(end) + timedelta(days=1)).isoformat() if continuing and end
         else _cadence_anchor(plan, version),
         "state": al.PAUSED if status["state"] == al.PAUSED else status["state"],
@@ -499,11 +501,15 @@ def _cadence_anchor(plan: Dict[str, Any], version: Dict[str, Any]) -> str:
     governed = sorted({v["effective_from"]: v for v in plan.get("versions") or [] if v.get("status") == al.ACCEPTED
                        and (al.governing_version(plan, v["effective_from"]) or {}).get("number") == v["number"]
                        }.values(), key=lambda v: v["effective_from"])
-    anchor = version["effective_from"]
+    anchor, later = version["effective_from"], version
     for v in reversed([g for g in governed if g["effective_from"] < version["effective_from"]]):
         if v["terms"].get("cadence") != version["terms"].get("cadence"):
             break
-        anchor = v["effective_from"]
+        end = al.effective_end(plan, v)
+        day_before = (date.fromisoformat(later["effective_from"]) - timedelta(days=1)).isoformat()
+        if end and v.get("continuation") != al.MONTH_TO_MONTH and end < day_before:
+            break   # it lapsed before the next began: a renewal after a gap starts its own chain
+        anchor, later = v["effective_from"], v
     return anchor
 
 
