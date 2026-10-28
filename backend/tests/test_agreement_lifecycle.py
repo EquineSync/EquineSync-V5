@@ -422,3 +422,88 @@ def test_a_change_after_an_agreed_renewal_compares_with_that_renewal():
                      effective_from="2026-08-01", today="2026-03-02")
     cmp = al.compare(agr, 3, today="2026-03-02")
     assert cmp["current_number"] == 2 and cmp["changed"] == {"price_cents": {"from": 9500, "to": 9800}}
+
+
+# --- withdrawing an end decision with the other side's consent (founder, 28 Oct 2026) -------------------
+
+def _ended(by=ACCEPTOR, today="2026-04-01", **over):
+    agr = al.end_on_agreed_date(PLAN, accept(fresh(**over)), by=by, today=today)
+    return agr, agr["end_decisions"][0]["id"]
+
+
+def test_the_party_who_ended_withdraws_it_with_the_other_sides_consent():
+    agr, did = _ended(**CONT)
+    raises(403, al.propose_end_withdrawal, agr, did, by=OFFEROR, today="2026-04-02")   # not theirs to withdraw
+    agr = al.propose_end_withdrawal(agr, did, by=ACCEPTOR, today="2026-04-02")
+    assert state(agr, "2026-07-15")["state"] == al.ENDED                       # still ends while pending
+    raises(403, al.decide_end_withdrawal, agr, did, by=CO, accept=True, today="2026-04-03")   # same side
+    agr = al.decide_end_withdrawal(agr, did, by=OFFEROR, accept=True, today="2026-04-03")
+    assert agr["end_decisions"][0]["status"] == al.WITHDRAWN                   # kept in history
+    assert state(agr, "2026-07-15")["state"] == al.CONTINUING                  # the accepted continuation stands
+    again = al.end_on_agreed_date(PLAN, agr, by=OFFEROR, today="2026-04-04")   # either party may end again
+    assert len(again["end_decisions"]) == 2
+
+
+def test_a_declined_or_cancelled_withdrawal_leaves_the_end_in_place():
+    agr, did = _ended()
+    asked = al.propose_end_withdrawal(agr, did, by=ACCEPTOR, today="2026-04-02")
+    raises(409, al.propose_end_withdrawal, asked, did, by=ACCEPTOR, today="2026-04-02")   # one at a time
+    declined = al.decide_end_withdrawal(asked, did, by=OFFEROR, accept=False, today="2026-04-03")
+    assert state(declined, "2026-07-01")["state"] == al.ENDED
+    raises(409, al.cancel_end_withdrawal, asked, did, by=OFFEROR)
+    cancelled = al.cancel_end_withdrawal(asked, did, by=ACCEPTOR)
+    raises(409, al.decide_end_withdrawal, cancelled, did, by=OFFEROR, accept=True, today="2026-04-03")
+    assert state(cancelled, "2026-07-01")["state"] == al.ENDED
+
+
+def test_a_withdrawal_comes_before_the_end_date():
+    agr, did = _ended()
+    raises(409, al.propose_end_withdrawal, agr, did, by=ACCEPTOR, today="2026-06-30")
+    asked = al.propose_end_withdrawal(agr, did, by=ACCEPTOR, today="2026-06-20")
+    raises(409, al.decide_end_withdrawal, asked, did, by=OFFEROR, accept=True, today="2026-06-30")
+
+
+def test_after_a_withdrawal_changes_can_be_agreed_again():
+    agr, did = _ended()
+    agr = al.decide_end_withdrawal(al.propose_end_withdrawal(agr, did, by=ACCEPTOR, today="2026-04-02"), did,
+                                   by=OFFEROR, accept=True, today="2026-04-03")
+    agr = al.propose(PLAN, agr, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 9900},
+                     effective_from="2026-05-01", today="2026-04-04")
+    assert accept(agr, 2, today="2026-04-04")["versions"][1]["status"] == al.ACCEPTED
+
+
+def test_a_party_removed_since_cannot_have_their_own_former_side_consent():
+    agr, did = _ended(by=CO)                                                    # a co-acceptor ended it
+    asked = al.propose_end_withdrawal(agr, did, by=CO, today="2026-04-02")
+    removed = {**asked, "acceptor_ids": [ACCEPTOR]}                             # then left the agreement
+    raises(403, al.decide_end_withdrawal, removed, did, by=ACCEPTOR, accept=True, today="2026-04-03")
+    raises(403, al.propose_end_withdrawal, {**agr, "acceptor_ids": [ACCEPTOR]}, did, by=CO, today="2026-04-02")
+    proposal = al.propose(PLAN, accept(fresh()), by=CO, terms={"service": "x", "price_cents": 1},
+                          effective_from="2026-03-01", today="2026-02-01")
+    gone = {**proposal, "acceptor_ids": [ACCEPTOR]}
+    raises(403, al.decide, gone, 2, by=ACCEPTOR, accept=True, terms_hash_seen=gone["versions"][1]["terms_hash"],
+           today="2026-02-01")                                                  # same rule for versions
+
+
+def test_an_end_decision_without_an_id_is_not_found_rather_than_an_error():
+    agr, did = _ended()
+    old = {**agr, "end_decisions": [{k: v for k, v in agr["end_decisions"][0].items() if k != "id"}]}
+    raises(404, al.propose_end_withdrawal, old, None, by=ACCEPTOR, today="2026-04-02")
+    raises(404, al.propose_end_withdrawal, old, did, by=ACCEPTOR, today="2026-04-02")
+
+
+def test_a_proposal_stranded_by_a_removed_party_can_be_declined_and_never_blocks():
+    agr = al.propose(PLAN, accept(fresh()), by=CO, terms={"service": "x", "price_cents": 1},
+                     effective_from="2026-03-01", today="2026-02-01")
+    agr = pause(agr, by=CO)
+    gone = {**agr, "acceptor_ids": [ACCEPTOR]}                                  # the co-acceptor left
+    raises(403, al.decide, gone, 2, by=OFFEROR, accept=True,
+           terms_hash_seen=gone["versions"][1]["terms_hash"], today="2026-02-01")   # nobody accepts it
+    cleared = al.decide(gone, 2, by=OFFEROR, accept=False, terms_hash_seen=None, today="2026-02-01")
+    cleared = al.decide_pause(cleared, cleared["pauses"][0]["id"], by=ACCEPTOR, accept=False,
+                              effects_hash_seen=None, today="2026-02-01")
+    raises(403, al.decide, gone, 2, by=STRANGER, accept=False, terms_hash_seen=None, today="2026-02-01")
+    again = al.propose(PLAN, cleared, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 9900},
+                       effective_from="2026-03-01", today="2026-02-01")
+    assert again["versions"][-1]["status"] == al.PROPOSED
+    assert pause(cleared, by=ACCEPTOR)["pauses"][-1]["status"] == al.PROPOSED
