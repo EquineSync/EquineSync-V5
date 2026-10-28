@@ -21,17 +21,22 @@ on:
   push:
     branches:
       - main
+  # ready_for_review: a draft that is marked ready gets its full run then.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 
-# A new push to a pull request supersedes its in-flight run. A push to main
-# never does: main no longer requires PRs to be up to date before merging
-# (25 Oct 2026), so each merge's own main run is the only check of that
-# combination. Every main commit gets its own group (its SHA) and always runs
-# to completion. Sharing one group with cancel-in-progress off would not do:
-# GitHub keeps only the newest pending run in a group and cancels the rest.
+# A new push to a pull request supersedes its in-flight run.
+#
+# Main shares ONE group with cancel-in-progress off (28 Oct 2026, to cut
+# Actions minutes: ~10,000 billed minutes in four days). A running main run
+# always finishes; while it runs, GitHub keeps only the newest pending main
+# run and cancels older pending ones. Every merge is still checked, because
+# the newest main commit contains every earlier merge: a burst of merges
+# costs at most two main runs instead of one per merge. The trade-off: when
+# that combined run fails, bisect between the last green main and it.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && 'main' || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   PYTHON_VERSION: '3.11'
@@ -40,6 +45,42 @@ env:
   RATE_LIMIT_ENABLED: 'false'
 
 jobs:
+  # ---------------------------------------------------------------------------
+  # Which areas a pull request touches (28 Oct 2026, to cut Actions minutes).
+  # Only the frontend component tests are skipped on this basis: backend tests
+  # read frontend source and docs (pinned lines, brand and Stead guards), so
+  # the backend gate runs for any change. A push to main runs everything.
+  # ---------------------------------------------------------------------------
+  changes:
+    name: Changed areas
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      frontend: ${{ steps.diff.outputs.frontend }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "frontend=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # Fail open: if the diff cannot be computed, run the tests.
+          if files=$(git diff --name-only "$BASE_SHA...$HEAD_SHA"); then
+            if printf '%s\n' "$files" | grep -qE '^(frontend/|\.github/workflows/ci\.yml$)'; then
+              echo "frontend=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "frontend=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "frontend=true" >> "$GITHUB_OUTPUT"
+          fi
+          printf 'changed files:\n%s\n' "${files:-<diff unavailable>}" | head -50
+
   # ---------------------------------------------------------------------------
   # Required-check candidate: the suite must stay importable. Fast and GREEN.
   # ---------------------------------------------------------------------------
@@ -103,6 +144,10 @@ jobs:
   # ---------------------------------------------------------------------------
   backend-tests:
     name: Backend known-failure non-regression gate
+    # Skipped on draft pull requests (28 Oct 2026, to cut Actions minutes):
+    # sessions open PRs as drafts during review rounds and mark them ready
+    # once review passes, which runs this gate. GitHub never merges a draft.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     # The full non-live suite takes 20-28 minutes; 30 cancelled slow runners
     # before the gate could read the JUnit report. By 28 Oct 2026 the test
@@ -226,6 +271,10 @@ jobs:
   # ---------------------------------------------------------------------------
   frontend-tests:
     name: Frontend component tests
+    needs: changes
+    # Runs when the PR changes frontend/ (or this workflow) and is not a draft;
+    # always on a push to main.
+    if: needs.changes.outputs.frontend == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
