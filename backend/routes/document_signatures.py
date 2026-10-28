@@ -20,6 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import agreement_text_receipts
+from core import guardian_envelopes
 from core import audit
 from core import comms_features
 from core import signature_webhook_gate as webhook_gate
@@ -355,7 +356,8 @@ def build_router(*, get_current_user, db=None) -> APIRouter:
                 "provider_live_activation": "disabled",
             }
 
-        request_query = barn_filter(user, {"$or": request_clauses})
+        # A guardian's own DocuSign copy (core/guardian_envelopes.py) is shown through its request.
+        request_query = barn_filter(user, {"$or": request_clauses, "guardian_envelope_of": {"$exists": False}})
         form_query = barn_filter(user, {
             "archived_at": {"$exists": False},
             "data.status": {"$in": ["sent", "signed", "expired"]},
@@ -435,7 +437,7 @@ def build_router(*, get_current_user, db=None) -> APIRouter:
     async def list_document_requests(user=Depends(get_current_user)):
         _require_document_manager(user)
         rows = await database[DOCUMENT_REQUESTS_COLLECTION].find(
-            barn_filter(user),
+            barn_filter(user, {"guardian_envelope_of": {"$exists": False}}),
             {"_id": 0},
         ).sort("created_at", -1).to_list(500)
         return {"requests": [_projection(row) for row in rows]}
@@ -718,6 +720,7 @@ def build_router(*, get_current_user, db=None) -> APIRouter:
         )
         gated = comms_features.enabled(comms_features.SIGNATURE_WEBHOOK_GATE)
         if not doc:
+            await guardian_envelopes.settle_after_status(database, {})  # FF-30-R006: retry unfinished voids
             if gated:
                 await webhook_gate.quarantine(
                     database, envelope_id=envelope_id, provider_status=docusign_webhook_status(payload),
@@ -728,7 +731,10 @@ def build_router(*, get_current_user, db=None) -> APIRouter:
         provider_status = docusign_webhook_status(payload)
         local_status = provider_status_to_local_status(provider_status)
         if gated:
-            return await _gated_webhook_update(request, doc, match_filter, payload, provider_status, local_status)
+            result = await _gated_webhook_update(request, doc, match_filter, payload, provider_status, local_status)
+            # FF-30-R006: a guardian's copy settles its request (first signature counts, the rest are voided).
+            await guardian_envelopes.settle_after_status(database, doc)
+            return result
         now = _now_iso()
         update = {
             "provider_status": provider_status,
@@ -746,6 +752,7 @@ def build_router(*, get_current_user, db=None) -> APIRouter:
         await agreement_text_receipts.record_receipt(
             database, DOCUMENT_REQUESTS_COLLECTION, doc, local_status=local_status, now=now,
         )
+        await guardian_envelopes.settle_after_status(database, doc)
         await audit.record(
             action="document_request.provider_status_updated",
             actor_email="docusign-connect@system",

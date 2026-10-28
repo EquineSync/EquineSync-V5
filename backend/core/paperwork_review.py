@@ -137,8 +137,9 @@ async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[dateti
     subjects = [{"subject_user_id": subject_user_id}]
     if (subject or {}).get("student_profile_id"):
         subjects.append({"subject_student_profile_id": subject["student_profile_id"]})
+    # A guardian's own DocuSign copy (core/guardian_envelopes.py) counts only through its request.
     requests = await db[DOCUMENT_REQUESTS_COLLECTION].find(
-        {"barn_id": barn_id, "$or": subjects}, {"_id": 0}).to_list(500)
+        {"barn_id": barn_id, "$or": subjects, "guardian_envelope_of": {"$exists": False}}, {"_id": 0}).to_list(500)
     items = []
     for key in sorted(required):
         mine = [r for r in requests if r.get("document_type") == key]
