@@ -544,3 +544,20 @@ def test_a_renewal_made_while_continuing_keeps_the_continuations_chain(client, i
     assert renewed.status_code == 200, renewed.text
     accept_v(client, renewed.json(), 2)
     assert billing(db, plan["id"], day(15))["anchor"] == day(-39)               # the continuation's own start
+
+
+def test_a_back_to_back_renewal_starts_its_own_chain_whenever_it_is_accepted(
+        client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)   # Finance clips the last term period at term_ends_on; the renewal bills on
+    monthly = {**TERMS, "cadence": "monthly"}
+    plan = accept_v(client, offer(client, terms=monthly, effective_from=day(0), ends_on=day(30)).json()).json()
+    assert billing(db, plan["id"], day(29))["term_ends_on"] == day(30)
+    renewed = client.post(f"{BASE}/{plan['id']}/versions", headers=h(FARRIER),
+                          json={"terms": monthly, "effective_from": day(31), "ends_on": day(200)}).json()
+    accept_v(client, renewed, 2)                                                  # after the last period began
+    after = billing(db, plan["id"], day(31))
+    assert after["anchor"] == day(31) and after["version"] == 2
+    mid = client.post(f"{BASE}/{plan['id']}/versions", headers=h(FARRIER),
+                      json={"terms": {**monthly, "price_cents": 9900}, "effective_from": day(60)}).json()
+    accept_v(client, mid, 3)
+    assert billing(db, plan["id"], day(65))["anchor"] == day(31)                 # a mid-term change keeps it

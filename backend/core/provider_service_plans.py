@@ -495,9 +495,10 @@ async def billing_terms(db, plan_or_id: Any, on: str) -> Optional[Dict[str, Any]
 
 
 def _cadence_anchor(plan: Dict[str, Any], version: Dict[str, Any]) -> str:
-    """Where the billing cadence runs from: the start of the unbroken run of governing versions with this
-    version's cadence, so a price change mid-term keeps the period chain (no period billed twice) and only a
-    cadence change re-anchors."""
+    """Where the billing cadence runs from: the start of the run of governing versions with this version's
+    cadence within one term, so a price change mid-term keeps the period chain (no period billed twice). A
+    cadence change, a renewal (back to back or after a lapse) and the start of a continuation each begin
+    their own chain."""
     governed = sorted({v["effective_from"]: v for v in plan.get("versions") or [] if v.get("status") == al.ACCEPTED
                        and (al.governing_version(plan, v["effective_from"]) or {}).get("number") == v["number"]
                        }.values(), key=lambda v: v["effective_from"])
@@ -507,8 +508,9 @@ def _cadence_anchor(plan: Dict[str, Any], version: Dict[str, Any]) -> str:
             break
         end = al.effective_end(plan, v)
         day_before = (date.fromisoformat(later["effective_from"]) - timedelta(days=1)).isoformat()
-        if end and v.get("continuation") != al.MONTH_TO_MONTH and end < day_before:
-            break   # it lapsed before the next began: a renewal after a gap starts its own chain
+        if end and v.get("continuation") != al.MONTH_TO_MONTH and end <= day_before:
+            break   # its term ended before the next began (back to back, or after a gap): a renewal starts its
+            # own chain, so the last term period is clipped at term_ends_on whenever the renewal was accepted
         if end and v.get("continuation") == al.MONTH_TO_MONTH and later["effective_from"] > end:
             # it was continuing when the next began: the chain is the continuation's, from its own start
             anchor = (date.fromisoformat(end) + timedelta(days=1)).isoformat()
