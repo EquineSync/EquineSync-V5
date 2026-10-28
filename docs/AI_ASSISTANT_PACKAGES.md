@@ -8,7 +8,7 @@ Approved by the founder on 27 Oct 2026. This is the contract each use case is bu
 |---|---|---|---|
 | B1 Day plan | `day_plan_summary` | `assistant_day_plan` | Built, dormant (`core/ai_day_plan.py`, `routes/ai_summaries.py`, Today page card) |
 | T1 Lesson prep | `lesson_prep_summary` | `assistant_lesson_prep` | Built, dormant (`core/ai_lesson_prep.py`, Lessons page `LessonPrep`) |
-| O1 Horse week | `horse_week_summary` | `assistant_horse_week` | Built, dormant (`core/ai_horse_week.py`, owner care page `HorseWeek`). Gate per founder B26c/B26d (correct B26): any paid coverage, either the owner's paid owner plan (`OWNER_TIERS`) or a paid barn or trainer plan at the horse's barn (`HOST_TIERS`; provider plans excluded). **Open:** since #708 a trainer plan bills the trainer's private workspace, so it covers owners the trainer hosts there but not an owner a paying trainer invited into a free facility; that rule waits on the founder. Before switching O1 on in production, run `backend/scripts/billing_pointer_inventory.py`: a pre-#708 facility pointer left on a trainer plan would cover that facility's owners. |
+| O1 Horse week | `horse_week_summary` | `assistant_horse_week` | Built, dormant (`core/ai_horse_week.py`, owner care page `HorseWeek`). Gate per founder B26c/B26d (correct B26): any paid coverage, either the owner's paid owner plan (`OWNER_TIERS`) or a paid barn or trainer plan at the horse's barn (`HOST_TIERS`; provider plans excluded). Since #708 a trainer plan bills the trainer's private workspace, so it covers owners the trainer hosts there and not an owner a paying trainer invited into a free facility; founder B26e (28 Oct) keeps it that way: "Only owners hosted in the trainer's own workspace are covered." Before switching O1 on in production, run `backend/scripts/billing_pointer_inventory.py`: a pre-#708 facility pointer left on a trainer plan would cover that facility's owners. |
 | T2–T4, B2–B4, O2 | | | Not built |
 
 Every summary kind runs on the shared cited-summary module (`core/ai_cited_summaries.py`):
@@ -47,6 +47,7 @@ Every summary kind runs on the shared cited-summary module (`core/ai_cited_summa
   - **B26, O1:** Premium only. *Corrected by B26c.*
   - **B26c, O1 (27 Oct, corrects B26):** any paid coverage. "Owners on either paid owner tier, plus owners whose barn is on a paid barn plan. Free owners at a free barn don't get it."
   - **B26d, O1 (27 Oct, refines B26c):** paid trainer plans count too, so an owner invited by a paying trainer is covered like one invited by a paying barn. Provider plans stay excluded.
+  - **B26e, O1 (28 Oct):** "Only owners hosted in the trainer's own workspace are covered." An owner a paying trainer invited into a free facility is not.
 
 Founder decision A20 (27 Oct 2026, FF-38-R011): "The AI group drafts use-case packages for Trainer, Barn Operations and Owner, for your approval before any build." The other 13 historical families stay unadmitted. Approval admits only the listed use cases; each then ships dormant behind its own `AI_FEATURES` switch.
 
