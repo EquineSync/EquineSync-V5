@@ -1029,6 +1029,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
             }
             await db.owner_updates.insert_one(update_doc)
             change["owner_update_id"] = update_doc["id"]
+            # FF-29-R009 (COMMS_FEATURES=owner_update_email): readers who chose
+            # an email for each update are told. Never blocks the change.
+            from core import owner_update_email as oue
+            if oue.enabled():
+                try:
+                    await oue.emit_care_update(db, update_doc, user.get("id"))
+                except Exception:
+                    import logging
+                    logging.getLogger(__name__).exception("owner update email event failed for update=%s", update_doc["id"])
             await care_editor_commands.update_one(db, "care_plan_changes", {"id": change["id"]}, {"$set": {"owner_update_id": update_doc["id"]}})
         change.pop("_id", None)
         return change
