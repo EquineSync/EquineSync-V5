@@ -490,3 +490,20 @@ def test_an_end_decision_without_an_id_is_not_found_rather_than_an_error():
     old = {**agr, "end_decisions": [{k: v for k, v in agr["end_decisions"][0].items() if k != "id"}]}
     raises(404, al.propose_end_withdrawal, old, None, by=ACCEPTOR, today="2026-04-02")
     raises(404, al.propose_end_withdrawal, old, did, by=ACCEPTOR, today="2026-04-02")
+
+
+def test_a_proposal_stranded_by_a_removed_party_can_be_declined_and_never_blocks():
+    agr = al.propose(PLAN, accept(fresh()), by=CO, terms={"service": "x", "price_cents": 1},
+                     effective_from="2026-03-01", today="2026-02-01")
+    agr = pause(agr, by=CO)
+    gone = {**agr, "acceptor_ids": [ACCEPTOR]}                                  # the co-acceptor left
+    raises(403, al.decide, gone, 2, by=OFFEROR, accept=True,
+           terms_hash_seen=gone["versions"][1]["terms_hash"], today="2026-02-01")   # nobody accepts it
+    cleared = al.decide(gone, 2, by=OFFEROR, accept=False, terms_hash_seen=None, today="2026-02-01")
+    cleared = al.decide_pause(cleared, cleared["pauses"][0]["id"], by=ACCEPTOR, accept=False,
+                              effects_hash_seen=None, today="2026-02-01")
+    raises(403, al.decide, gone, 2, by=STRANGER, accept=False, terms_hash_seen=None, today="2026-02-01")
+    again = al.propose(PLAN, cleared, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 9900},
+                       effective_from="2026-03-01", today="2026-02-01")
+    assert again["versions"][-1]["status"] == al.PROPOSED
+    assert pause(cleared, by=ACCEPTOR)["pauses"][-1]["status"] == al.PROPOSED

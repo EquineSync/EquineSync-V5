@@ -164,6 +164,16 @@ def _other_side_decides(agreement: Dict[str, Any], proposer: str, decider: str) 
         raise HTTPException(403, "The other side of the agreement decides on a proposal.")
 
 
+def _may_decide(agreement: Dict[str, Any], proposer: str, decider: str, accept: bool) -> None:
+    """Accepting always needs the other side. Declining does too while the proposer is a party; once they
+    have left, any current party (not the proposer) may decline, so a stranded proposal never blocks the
+    agreement."""
+    if accept or _side(agreement, proposer):
+        _other_side_decides(agreement, proposer, decider)
+    elif not _side(agreement, decider) or decider == proposer:
+        raise HTTPException(403, "Only a party to the agreement declines a proposal.")
+
+
 def _version(subject: Subject, agreement_id: str, *, number: int, by: str, terms: Any, effective_from: Any,
              ends_on: Any, continuation: Any, continuation_terms: Any,
              served_end: Optional[str] = None) -> Dict[str, Any]:
@@ -321,7 +331,7 @@ def decide(agreement: Dict[str, Any], number: int, *, by: str, accept: bool, ter
     target = _find(agreement.get("versions"), "number", number, "Version")
     if target.get("status") != PROPOSED:
         raise HTTPException(409, "This version is not waiting for a decision.")
-    _other_side_decides(agreement, target.get("proposed_by"), by)
+    _may_decide(agreement, target.get("proposed_by"), by, accept)
     latest = _latest_accepted(agreement)
     if accept and latest and _end_decision(agreement, latest):   # ended since it was proposed
         raise HTTPException(409, "This agreement has been ended on its agreed date since this was proposed; "
@@ -516,7 +526,7 @@ def decide_pause(agreement: Dict[str, Any], pause_id: str, *, by: str, accept: b
     pause = _find(agreement.get("pauses"), "id", pause_id, "Pause")
     if pause.get("status") != PROPOSED:
         raise HTTPException(409, "This pause is not waiting for a decision.")
-    _other_side_decides(agreement, pause.get("proposed_by"), by)
+    _may_decide(agreement, pause.get("proposed_by"), by, accept)
     if accept and pause["starts_on"] < _today(today):
         raise HTTPException(409, "This pause's start date has passed; propose it again with new dates.")
     version = _find(agreement.get("versions"), "number", pause.get("version"), "Version")
