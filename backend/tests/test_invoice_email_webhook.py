@@ -50,7 +50,8 @@ def test_raw_signature_configuration_replay_and_body_boundaries(monkeypatch, cas
     if case == 'bad-signature': headers['svix-signature'] = 'v1,wrong'
     if case == 'changed-body': raw += b' '
     if case == 'old': raw, headers = signed(payload('a'*64), timestamp=int(time.time())-301)
-    if case == 'future': raw, headers = signed(payload('a'*64), timestamp=int(time.time())+301)
+    # A minute past the 300 s window: +301 landed on its edge whenever a second ticked between signing and verifying.
+    if case == 'future': raw, headers = signed(payload('a'*64), timestamp=int(time.time())+360)
     if case == 'v2': raw, headers = signed(payload('a'*64), version='v2')
     if case == 'missing-id': headers.pop('svix-id')
     if case == 'missing-timestamp': headers.pop('svix-timestamp')
