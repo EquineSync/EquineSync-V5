@@ -107,7 +107,7 @@ def test_an_active_owner_subscription_row_also_counts(on):
 
 @pytest.mark.parametrize("tier", ["starter_barn", "advanced_barn", "elite_barn", "enterprise", "community_program"])
 def test_a_free_owner_at_a_paid_barn_may_ask(on, tier):
-    """Founder B33: any paid coverage, the owner's own plan or the horse's barn plan."""
+    """Founder B26c: any paid coverage, the owner's own plan or the horse's barn plan."""
     db, _, client = setup(plan="free", status="active")
     db.barns.rows[0]["subscription_id"] = "sub-barn"
     db.subscriptions.rows = [{"id": "sub-barn", "barn_id": "barn", "plan_tier_code": tier, "status": "active"}]

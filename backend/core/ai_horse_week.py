@@ -2,7 +2,7 @@
 
 Behind ``AI_FEATURES=assistant_horse_week``; the subject is one horse id. Only a
 horse owner, about a horse they own (the owner-updates rule), with paid coverage
-(founder B33, which supersedes B26: their own paid owner plan, or a paid barn
+(founder B26c, which corrects B26: their own paid owner plan, or a paid barn
 plan at the horse's barn; see paid_coverage) may ask.
 
 It reads only what the owner already sees, for the last seven barn days:
@@ -27,7 +27,7 @@ from core.barn_scope import role_of
 FEATURE = ASSISTANT_HORSE_WEEK
 ROLES = frozenset({"horse_owner"})
 DAYS = 7
-# Founder B33 (27 Oct 2026, supersedes B26): "Owners on either paid owner tier, plus
+# Founder B26c (27 Oct 2026, corrects B26): "Owners on either paid owner tier, plus
 # owners whose barn is on a paid barn plan. Free owners at a free barn don't get it."
 OWNER_TIERS = frozenset({"individual_owner", "private_owner_plus"})
 # The paid plans a facility buys (core/entitlements.customer_type_for_plan: facility,
