@@ -19,6 +19,8 @@ import CareHandoffPanel from "../components/CareHandoffPanel";
 import { FinancialObservationHandoff } from "../components/FinancialImportObservations";
 import AiProviderPersistence, { AiPersistenceDisclosure } from "../components/AiProviderPersistence";
 import InboxGmailEntry from "../components/InboxGmailEntry";
+import DictationButton from "../components/DictationButton";
+import { CAPTURE_ORIGIN } from "../native/dictation";
 
 // G1 A15 (V5F-137): where a draft came from, without the filename or the text.
 const provenanceLine = (source) => {
@@ -495,6 +497,10 @@ function AiWorkspace({ recoveryUser }) {
   const [error, setError] = useState(null);
   const [sourceType, setSourceType] = useState("invoice");
   const [sourceText, setSourceText] = useState("");
+  // FF-48-R002: set when on-device dictation filled the box; sent as provenance only.
+  const [captureOrigin, setCaptureOrigin] = useState(null);
+  useEffect(() => { if (!sourceText) setCaptureOrigin(null); }, [sourceText]);
+  const [dictating, setDictating] = useState(false);
   const [prompt, setPrompt] = useState(defaultPromptFor("invoice"));
   const [file, setFile] = useState(null);
   const [attachment, setAttachment] = useState(null);
@@ -615,6 +621,10 @@ function AiWorkspace({ recoveryUser }) {
   const offeredSourceTypes = laneById ? SOURCE_TYPES.filter(([key]) => draftLane?.source_types?.includes(key)) : SOURCE_TYPES;
   const saveLaneOffered = (lane) => !laneById || Boolean(laneById[lane]);
   const createDraft = async () => {
+    if (dictating) {
+      setCreateCheckMessage("Stop or cancel dictation first, then check the words in the box.");
+      return;
+    }
     if (creatingRequest.current) return false;
     if (pendingCreate) return checkExtraction();
     if (attachment && !file && attachment.status !== "confirmed") { toast.error("Reattach the file before creating this extraction; its bytes were not saved with the private draft."); return false; }
@@ -680,6 +690,7 @@ function AiWorkspace({ recoveryUser }) {
         requested_output: "draft_extraction",
         prompt,
         ...(sourceId ? { source_id: sourceId } : { source_text: sourceText }),
+        ...(captureOrigin && !sourceId && sourceType === "voice_transcript" ? { capture_origin: captureOrigin } : {}),
       });
       if (!current()) return false;
       if (!["draft_ready", "draft_needs_manual_review"].includes(created.data?.job?.status)) {
@@ -1213,6 +1224,13 @@ function AiWorkspace({ recoveryUser }) {
                   placeholder="Paste a voice-note transcript, ride summary, lesson schedule, or short invoice text."
                   value={sourceText}
                 />
+                {sourceType === "voice_transcript" && (
+                  <DictationButton
+                    disabled={creating || Boolean(pendingCreate)}
+                    onActiveChange={setDictating}
+                    onText={(text) => { setSourceText((now) => (now.trim() ? `${now.trim()} ${text}` : text)); setCaptureOrigin(CAPTURE_ORIGIN); }}
+                  />
+                )}
               </div>
             </div>
             <button
@@ -1815,6 +1833,11 @@ function AiWorkspace({ recoveryUser }) {
                   </div>
                 </div>
               </div>}
+              {job.capture_origin === "ios_on_device_dictation" && (
+                <p className="mt-4 mb-1 text-[12.5px] text-equine-inkMuted" data-testid={`ai-voice-capture-origin-${job.id}`}>
+                  Dictated on an iPhone and turned into text on the phone, then reviewed before this draft was made.
+                </p>
+              )}
               {isVoiceSource(job.source_type) && (
                 <p className="mt-4 mb-2 text-[12.5px] text-equine-inkMuted" data-testid={`ai-voice-original-draft-warning-${job.id}`}>
                   Original AI draft. Capture claims below are unverified; this transcript does not establish that hands-free or screen-locked recording occurred.

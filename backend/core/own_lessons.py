@@ -50,9 +50,17 @@ async def visible_riders(db, user):
                     workflow=WORKFLOW_LESSON_READY, required_scope=AUTHORITY_SCOPE_LESSON_PARTICIPATION,
                     as_of=datetime.now(timezone.utc))):
             students.add(student['id'])
-    return [r for r in candidates if _available(r) and (
-        r.get('student_profile_id') in students or
-        (rider_access.rider_is_adult(r) and r.get('account_user_id') == current['id']))]
+    out = []
+    for r in candidates:
+        if not _available(r):
+            continue
+        if r.get('student_profile_id') in students:
+            out.append(r)
+        elif r.get('account_user_id') == current['id'] and await rider_access.adult_on_every_record(db, r):
+            # A minor is never reached through the paying-account link, even
+            # when the rider row wrongly says adult (27 Oct 2026).
+            out.append(r)
+    return out
 
 
 async def _trainer_current(db, user, trainer_id):
