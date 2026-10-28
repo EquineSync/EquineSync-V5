@@ -4,7 +4,7 @@ Real app and MongoDB.
 """
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -14,6 +14,14 @@ BARN = "barn_ps"
 ROLES = {"trainer_ps": "trainer", "rider_ps": "rider", "rider_2": "rider", "minor_ps": "rider", "guardian_ps": "parent"}
 TODAY = date.today().isoformat()
 SOON = (date.today() + timedelta(days=3)).isoformat()
+
+
+@pytest.fixture(autouse=True)
+def _dates_now():
+    """Read when each test starts, in UTC like the test barn (see test_practice_assignments)."""
+    global TODAY, SOON
+    today = datetime.now(timezone.utc).date()
+    TODAY, SOON = today.isoformat(), (today + timedelta(days=3)).isoformat()
 
 
 def h(user="trainer_ps"):
@@ -29,7 +37,7 @@ def ok(response, status=200):
 def db(isolated_app_database, monkeypatch):
     monkeypatch.setenv("TRAINING_FEATURES", "practice")
     d = isolated_app_database
-    d.barns.insert_one({"id": BARN, "name": "PS", "status": "active"})
+    d.barns.insert_one({"id": BARN, "name": "PS", "status": "active", "timezone": "UTC"})
     for uid, role in ROLES.items():
         d.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": role, "barn_id": BARN,
                             "email_verified": True, "account_status": "active", "role_status": "active",

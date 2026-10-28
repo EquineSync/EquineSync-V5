@@ -4,7 +4,7 @@ Real app and MongoDB.
 """
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -15,6 +15,15 @@ ROLES = {"trainer_pa": "trainer", "trainer_2": "trainer", "manager_pa": "barn_ma
          "minor_pa": "rider", "guardian_pa": "parent", "stranger_pa": "parent", "other_bm": "barn_manager"}
 TODAY = date.today().isoformat()
 YESTERDAY = (date.today() - timedelta(days=1)).isoformat()
+
+
+@pytest.fixture(autouse=True)
+def _dates_now():
+    """Read when each test starts, in UTC like the test barn: a long run can cross midnight, and the barn judges
+    "today" in its own zone."""
+    global TODAY, YESTERDAY
+    today = datetime.now(timezone.utc).date()
+    TODAY, YESTERDAY = today.isoformat(), (today - timedelta(days=1)).isoformat()
 
 
 def h(user="trainer_pa"):
@@ -35,7 +44,8 @@ def code(response):
 def db(isolated_app_database, monkeypatch):
     monkeypatch.setenv("TRAINING_FEATURES", "practice")
     d = isolated_app_database
-    d.barns.insert_many([{"id": BARN, "name": "PA", "status": "active"}, {"id": "barn_pa_other", "name": "O", "status": "active"}])
+    d.barns.insert_many([{"id": BARN, "name": "PA", "status": "active", "timezone": "UTC"},
+                         {"id": "barn_pa_other", "name": "O", "status": "active", "timezone": "UTC"}])
     for uid, role in ROLES.items():
         d.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": role,
                             "barn_id": "barn_pa_other" if uid == "other_bm" else BARN, "email_verified": True,
