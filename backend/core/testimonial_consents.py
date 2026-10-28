@@ -337,8 +337,11 @@ async def sign(db, user: Dict[str, Any], consent_id: str, *, terms: Any, typed_n
     saved = await _write(db, row, updates)
     if role == "guardian":   # every other current guardian is told, and may revoke it
         for other in sorted(set(live.get("any_guardians") or []) - {user["id"]}):
-            await _tell(db, other, saved, f"{account.get('full_name') or 'Another guardian'} authorized marketing "
-                                          f"use of {saved.get('subject_name') or 'your child'}'s testimonial. "
+            # No guardian is named (each party's mark stays their own, as in _party_view).
+            child = saved.get("subject_name") or "your child"
+            state = ("It is now in force." if saved.get("status") == ACTIVE else
+                     f"It comes into force only once {child} has also agreed.")
+            await _tell(db, other, saved, f"A guardian authorized marketing use of {child}'s testimonial. {state} "
                                           "You can revoke it at any time, which takes it down.")
     return _party_view(saved, role, user["id"])
 
