@@ -7,8 +7,13 @@ draft PROVIDERS_SUCCESSION_DORMANCY_RULE_DRAFT_2026-10-27.md, section C):
   account; client relationships are not transferable property;
 * each horse's owner gets one request per horse ("Dr A is handing over to Dr
   B"). Nothing transfers until that owner accepts; a declined or unanswered
-  request leaves the horse ungranted to the successor; requests expire after
-  30 days;
+  request leaves the horse ungranted to the successor; a request stays open
+  until the later of 30 days after the handover is started and 30 days after
+  the handover date (founder P3c, 27 Oct 2026, refining B17's 30 days);
+* the owner decides with in view what the successor gets (this horse, the old
+  provider's records on it, labelled as theirs, with no end date until the
+  owner revokes it, and the predecessor's redactions) and what they do not
+  (invoices, payouts, disputes, messages) (founder P3a, P3b);
 * an accepted request issues the owner's own FD-27 provider grant to the
   successor (core.horse_ledger_grants.grant), with no fewer redactions than
   the predecessor's own ledger grant on that horse had. It never moves an
@@ -48,6 +53,9 @@ FEATURE = "succession"
 SUCCESSIONS = "provider_successions"
 REQUESTS = "provider_succession_requests"
 REQUEST_DAYS = 30
+# What the owner sees before accepting (founder P3b, 27 Oct 2026).
+SUCCESSOR_GETS = ("Access to this horse", "The previous provider's records on this horse, labelled as theirs")
+SUCCESSOR_DOES_NOT_GET = ("The previous provider's invoices", "Their payouts", "Their disputes", "Their messages")
 MAX_HANDOVER_DAYS = 366
 OPEN, CANCELLED = "open", "cancelled"
 HANDING_OVER, HANDED_OVER = "handing_over", "handed_over"   # the pass is ending grants / has ended them
@@ -114,7 +122,16 @@ def request_status(row: Dict[str, Any], now: Optional[datetime] = None) -> str:
 def _request_view(row: Dict[str, Any]) -> Dict[str, Any]:
     keys = ("id", "succession_id", "horse_id", "horse_name", "predecessor_name", "successor_name",
             "handover_on", "note", "expires_at", "decided_at", "created_at", "premise")
-    return {**{k: row.get(k) for k in keys}, "status": request_status(row)}
+    return {**{k: row.get(k) for k in keys}, "status": request_status(row),
+            "successor_gets": list(SUCCESSOR_GETS), "successor_does_not_get": list(SUCCESSOR_DOES_NOT_GET),
+            # the grant accepting would issue: no end date until the owner revokes it (P3a), these redactions
+            "grant_terms": {"ends": None, "redactions": list(row.get("redactions") or [])}}
+
+
+def request_expiry(now: datetime, handover_on: date) -> datetime:
+    """The later of start + REQUEST_DAYS and the handover date + REQUEST_DAYS (founder P3c)."""
+    handover = datetime.combine(handover_on, datetime.min.time(), timezone.utc)
+    return max(now, handover) + timedelta(days=REQUEST_DAYS)
 
 
 async def start(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
@@ -148,7 +165,7 @@ async def start(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any
         await db[SUCCESSIONS].insert_one(dict(succession))
     except DuplicateKeyError:
         raise HTTPException(409, "You already have an open handover; cancel it first.") from None
-    expires = (now + timedelta(days=REQUEST_DAYS)).isoformat()
+    expires = request_expiry(now, handover).isoformat()
     made, requested = 0, []
     for horse_id, rows in sorted(by_horse.items()):
         horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
