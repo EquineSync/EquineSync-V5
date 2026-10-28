@@ -102,3 +102,10 @@ def test_after_a_move_the_old_barn_never_reads_the_owners_tack(client, db, on):
         assert [r["id"] for r in client.get(f"{ROOT}/kept-here", headers=h("mgr_other_ot")).json()] == [item["id"]]
     finally:
         USERS["owner_ot"] = ("horse_owner", BARN)
+
+
+def test_a_private_workspace_is_not_where_tack_is_kept(client, db, on):
+    from core.barn_joining import private_workspace_id
+    private = private_workspace_id({"id": "owner_ot"})
+    refused = add(client, rid="tack-0009", kept_at_barn_id=private)
+    assert refused.status_code == 422 and "private workspace" in refused.text

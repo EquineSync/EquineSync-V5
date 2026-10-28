@@ -92,6 +92,9 @@ async def _kept_at(db, user: Dict[str, Any], value: Any) -> Optional[str]:
         return None
     if not isinstance(value, str) or not value.strip() or len(value) > 128:
         raise HTTPException(422, "kept_at_barn_id is a barn id or null.")
+    from core.barn_joining import private_workspace_id
+    if value == private_workspace_id(user):
+        raise HTTPException(422, "A private workspace is not a barn: keep the item with you (no barn).")
     if not await _is_current_member(db, value, user.get("id")):
         raise HTTPException(422, "Tack can be kept only at a barn you currently belong to.")
     return value

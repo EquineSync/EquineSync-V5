@@ -3,6 +3,7 @@ import { TackSetupsCard } from "../components/TackSetupsCard";
 import EquipmentComparisonCard from "../components/EquipmentComparisonCard";
 import TackLoansCard from "../components/TackLoansCard";
 import OwnerTackCard from "../components/OwnerTackCard";
+import { MyTackRecommendations } from "../components/TackRecommendationsCard";
 import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { activeBarn } from "../lib/api";
@@ -42,6 +43,7 @@ function OwnerHorseList({ care, purpose }) {
       <p className="mt-2 text-equine-inkMuted">{purpose?.description || "Choose a horse to view its current care instructions, health information, training updates and requests."}</p></header>
     {!care && !purpose && <TackLoansCard className="" />}
     {!care && !purpose && <OwnerTackCard />}
+    {!care && !purpose && <MyTackRecommendations />}
     {error ? <div><p role="alert">{error}</p><button type="button" className="btn-secondary mt-3" onClick={refresh}>Try again</button></div> : items === null ? <p role="status">Loading your horses…</p> : items.length === 0 ? <p>No horses are linked in this facility. Use your profile menu to check the active facility, or ask the barn to review your horse connection.</p> :
       <ul className="grid gap-4 sm:grid-cols-2">{items.map(horse => <li key={horse.id} className="rounded-xl border border-equine-hairline bg-equine-card p-5">
         <h2 className="font-display text-2xl"><Link to={target(horse)} className="underline underline-offset-4">{horse.name || "Horse"}</Link></h2>
