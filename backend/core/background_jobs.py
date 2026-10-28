@@ -103,6 +103,11 @@ JOBS: Tuple[JobSpec, ...] = (
             "Ends each departing provider's own grants once their handover date has come (FF-46-R009 C.4); "
             "no-op unless PROVIDER_FEATURES names succession.", "Provider owner", (DATA_WRITE, OUTBOUND_MESSAGE),
             "hourly after a 30 min warm-up"),
+    JobSpec("provider_service_plan_sweep", "_provider_service_plan_sweep_loop",
+            "DISABLE_PROVIDER_SERVICE_PLAN_SWEEP", True,
+            "Ends each service plan whose horse was sold and tells the provider (FF-46-R006, founder 28 Oct); "
+            "no-op unless PROVIDER_FEATURES names service_plans.", "Provider owner", (DATA_WRITE, OUTBOUND_MESSAGE),
+            "hourly after a 35 min warm-up"),
     JobSpec("tack_loan_overdue", "_tack_loan_overdue_loop", "ENABLE_TACK_LOAN_OVERDUE_NOTICES", False,
             "Overdue tack loan notices, once per loan (in-app; email per notification settings); "
             "no-op unless FACILITY_FEATURES names tack_loans.", "Facilities owner", (OUTBOUND_MESSAGE, DATA_WRITE),
