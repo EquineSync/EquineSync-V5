@@ -286,3 +286,13 @@ def test_a_blackout_is_the_trainers_date_for_every_opening(client, db, opening):
     found = ok(client.get("/api/my-lessons/find-a-time?days=21", headers=h()))["times"]
     assert blocked.isoformat() not in [t["date"] for t in found if t["opening_id"] == other["id"]]
     assert DAY3.isoformat() in [t["date"] for t in found if t["opening_id"] == other["id"]]
+
+
+
+def test_a_trainer_record_without_status_fields_is_still_current(client, db, opening):
+    """Found on staging: a user record that stores no account_status/status/disabled is active."""
+    db.users.update_one({"id": "trainer_br"}, {"$unset": {"account_status": "", "status": "", "disabled": ""}})
+    assert ok(ask(client, opening))["status"] == "pending"
+    start = (datetime.now(timezone.utc) + timedelta(days=2)).replace(microsecond=0).isoformat()
+    assert ok(extra(client, start, rid="br-extra-nf"))["status"] == "pending"
+    assert DAY3.isoformat() in [t["date"] for t in ok(client.get("/api/my-lessons/find-a-time?days=21", headers=h()))["times"]]
