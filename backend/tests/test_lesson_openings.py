@@ -18,6 +18,15 @@ DAY3 = TODAY + timedelta(days=3)          # the opening's weekday: three days ou
 WEEKDAY = DAY3.weekday()
 
 
+@pytest.fixture(autouse=True)
+def _dates_now():
+    """Dates are read when each test starts, not at import: a long run can cross midnight (UTC)."""
+    global TODAY, DAY3, WEEKDAY
+    TODAY = datetime.now(timezone.utc).date()
+    DAY3 = TODAY + timedelta(days=3)
+    WEEKDAY = DAY3.weekday()
+
+
 def h(user="trainer_lo"):
     barn = "barn_lo_other" if user == "other_bm" else BARN
     return {"Authorization": f"Bearer {create_token(user, ROLES[user], barn)}", "Content-Type": "application/json"}
@@ -111,8 +120,9 @@ def test_named_riders_only_see_openings_meant_for_them(client, db):
 
 
 def test_notice_and_horizon_bound_what_a_family_sees(client, db):
-    ok(opening(client, notice_hours=24 * 4, horizon_days=10))
-    # DAY3 is inside four days' notice; the week after is inside ten days; the third week is beyond the horizon.
+    ok(opening(client, notice_hours=24 * 4, horizon_days=11))
+    # At any time of day: DAY3 (under 3.5 days out) is inside four days' notice; the week after (under 10.5 days)
+    # is inside eleven days; the third week (over 16.5 days) is beyond the horizon.
     assert dates(find(client)) == [(DAY3 + timedelta(weeks=1)).isoformat()]
 
 
@@ -146,13 +156,14 @@ def test_changing_notice_or_horizon_never_cancels_a_standing_time(client, db):
     assert len(find(client)["times"]) == 3  # still held weekly, though new families would see nothing
 
 
-@pytest.mark.parametrize("body", [{"weekday": (WEEKDAY + 1) % 7}, {"start": "11:00"}, {"duration_min": 60}, {"status": "archived"},
-                                  {"audience": {"kind": "riders", "rider_ids": ["r_b"]}},
-                                  {"valid_to": (TODAY + timedelta(weeks=8)).isoformat()},
-                                  {"valid_from": (TODAY + timedelta(days=2)).isoformat()}])
+# Built when the test runs (not at collection), so a run that crosses midnight still asks for a real change.
+@pytest.mark.parametrize("body", [lambda: {"weekday": (WEEKDAY + 1) % 7}, lambda: {"start": "11:00"}, lambda: {"duration_min": 60},
+                                  lambda: {"status": "archived"}, lambda: {"audience": {"kind": "riders", "rider_ids": ["r_b"]}},
+                                  lambda: {"valid_to": (TODAY + timedelta(weeks=8)).isoformat()},
+                                  lambda: {"valid_from": (TODAY + timedelta(days=2)).isoformat()}])
 def test_what_a_commitment_relies_on_cannot_change_under_it(client, db, body):
     made = ok(commit(client, ok(opening(client)), starts=TODAY + timedelta(days=1)))
-    assert code(change(client, made, "lo-chg-2", **body)) == "opening_has_commitments"
+    assert code(change(client, made, "lo-chg-2", **body())) == "opening_has_commitments"
 
 
 def test_moving_the_start_date_earlier_is_harmless_and_allowed(client, db):
