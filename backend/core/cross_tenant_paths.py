@@ -178,6 +178,9 @@ UNGUARDED_PATHS: Tuple[Dict[str, str], ...] = (
               "evidence, ids, horse_id, barn_id, visit id and remedies. Under FF-27-R010 the payer side "
               "is whoever pays the invoice now (any of a barn payer's billing staff; the owner again after a "
               "lapse; a lapsed designee reads nothing), and the horse owner reads a case someone else pays")},
+    {"id": "referrals", "modules": "core/provider_referrals.py, routes/provider_referrals.py",
+     "note": ("a code from a person in another barn is claimed by a new account; each side sees only the "
+              "referral's kind, state and dates and its own credit state, never the other's identity")},
     {"id": "owner_digest", "modules": "owner_digest.py",
      "note": "composed phrases to horses.owner_id, wherever the owner's account lives"},
 )

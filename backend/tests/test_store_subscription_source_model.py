@@ -265,12 +265,11 @@ def test_checkout_answers_409_while_a_store_subscription_is_active_and_the_free_
     assert detail["code"] == "subscription_source_conflict"
     assert detail["active_provider"] == "google" and detail["manage_through"] == "Google Play"
     assert "sk_test" not in r.text and "cus_old" not in r.text
-    # the same guard is silent when the active row is Stripe's own (no conflict) and when nothing is active;
-    # both then continue into the Stripe client, which this fake environment cannot reach, so we stop at
-    # the guard by checking the free path instead: a free tier still writes locally with no source check.
+    # A free finalize never replaces an active paid plan, store-billed included (security fix,
+    # 27 Oct 2026): it answers 409 instead of writing the free pointer over the store's.
     r2 = client.post("/api/subscriptions/checkout",
                      json={"plan_tier_code": "free", "billing_cycle": "monthly", "origin_url": "http://localhost:3000"})
-    assert r2.status_code == 200 and r2.json()["url"] is None
+    assert r2.status_code == 409, r2.text
 
 
 def test_the_stripe_portal_answers_409_for_a_store_sourced_subscription_and_me_names_the_manager():

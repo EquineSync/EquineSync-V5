@@ -156,6 +156,7 @@ from routes.provider_service_menu import build_router as build_provider_service_
 from routes.dispute_cases import build_router as build_dispute_cases_router
 from routes.provider_directory import build_router as build_provider_directory_router
 from routes.provider_visit_requests import build_router as build_provider_visit_requests_router
+from routes.provider_referrals import build_router as build_provider_referrals_router
 from routes.provider_succession import build_router as build_provider_succession_router
 from routes.pilot_close_scorecard import build_router as build_pilot_close_scorecard_router
 from routes.testimonial_consents import build_router as build_testimonial_consents_router
@@ -946,6 +947,14 @@ api_router.include_router(build_provider_directory_router(
 # FF-26-R003 — service-visit requests with preferred timing and a response deadline
 # (core/provider_visit_requests.py), behind PROVIDER_FEATURES=visit_requests (404 while off).
 api_router.include_router(build_provider_visit_requests_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-27-R006 — referral codes and the retained-payment trigger (core/provider_referrals.py;
+# founder rows A26 and B19, 27 Oct 2026), behind PROVIDER_FEATURES=referrals (404 while off).
+# Finance's grant stays off until FINANCE_FEATURES=referral_credit.
+api_router.include_router(build_provider_referrals_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
