@@ -317,6 +317,10 @@ async def decide(db, user: Dict[str, Any], rec_id: str, body: Dict[str, Any]) ->
     rec = await db[COLLECTION].find_one(reached, {"_id": 0})
     if not rec:
         raise HTTPException(404, "Recommendation not found")
+    from core import guardian_lists
+    if await guardian_lists.is_minor(db, user):
+        # Founder B7-5: a minor keeps read access; their verified guardian answers and manages the list.
+        raise HTTPException(403, "Your guardian answers recommendations for you.")
     status = body.get("status")
     if status not in ("bought", "not_needed"):
         raise HTTPException(422, "status is bought or not_needed.")

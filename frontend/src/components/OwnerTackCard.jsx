@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { api, activeBarn } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { Card, StatusPill } from "./Primitives";
+import { WhoseList, forUser } from "./WhoseList";
 
 // Founder B7 phase 1 (FACILITY_FEATURES=owner_tack): a person's own tack list,
 // kept with them, not with a barn. The barn where an item is kept sees its name
@@ -16,29 +17,38 @@ export function OwnerTackCard({ className = "mt-4" }) {
   const [items, setItems] = useState(undefined);  // undefined: loading; null: could not load
   const [form, setForm] = useState({ name: "", category: "saddle", condition: "good", notes: "", keptHere: user?.workspace !== "private" });
   const [busy, setBusy] = useState(false);
+  const [whose, setWhose] = useState("");  // "": my own list; otherwise a minor I am the verified guardian for
   const attempt = useRef({ key: "", id: "" });
   const live = useRef(true);
+  const epoch = useRef(0);
   // A private workspace (FD-44) is not a barn: there is nowhere there to keep tack.
   const barnId = user?.workspace === "private" ? null : (activeBarn.get() || user?.barn_id || null);
 
   const load = useCallback(async () => {
+    const mine = ++epoch.current;  // a late answer for the other list is dropped
     try {
-      const { data } = await api.get("/owner-tack");
-      if (live.current) setItems(Array.isArray(data) ? data : []);
+      const { data } = await api.get("/owner-tack", ...forUser(whose));
+      if (live.current && mine === epoch.current) setItems(Array.isArray(data) ? data : []);
     } catch {
-      if (live.current) setItems(null);
+      if (live.current && mine === epoch.current) setItems(null);
     }
-  }, []);
+  }, [whose]);
   useEffect(() => {
     live.current = true;
     api.get("/owner-tack/capabilities").then(({ data }) => {
-      if (!live.current) return;
-      setCaps(data);
-      if (data?.enabled) load();
+      if (live.current) setCaps(data);
     }).catch(() => { if (live.current) setCaps(null); });
     return () => { live.current = false; };
-  }, [load]);
+  }, []);
+  useEffect(() => {
+    if (caps?.enabled) {
+      setItems(undefined);
+      load();
+    }
+  }, [caps, load]);
   if (!caps?.enabled) return null;
+  const readOnly = Boolean(caps.read_only) && !whose;  // a minor reads their own list; their guardian manages it
+  const whoseName = (caps.managed_minors || []).find((m) => m.user_id === whose)?.name;
 
   const add = async () => {
     if (busy || !form.name.trim()) return;
@@ -48,7 +58,7 @@ export function OwnerTackCard({ className = "mt-4" }) {
     if (attempt.current.key !== key) attempt.current = { key, id: newId() };
     setBusy(true);
     try {
-      await api.post("/owner-tack", { request_id: attempt.current.id, ...body });
+      await api.post("/owner-tack", { request_id: attempt.current.id, ...body }, ...forUser(whose));
       attempt.current = { key: "", id: "" };
       setForm({ name: "", category: form.category, condition: "good", notes: "", keptHere: form.keptHere });
       await load();
@@ -63,7 +73,7 @@ export function OwnerTackCard({ className = "mt-4" }) {
     if (busy) return;
     setBusy(true);
     try {
-      await api.patch(`/owner-tack/${item.id}`, { version: item.version, ...patch });
+      await api.patch(`/owner-tack/${item.id}`, { version: item.version, ...patch }, ...forUser(whose));
     } catch (err) {
       const detail = err?.response?.data?.detail;
       toast.error(typeof detail === "string" ? detail : detail?.message || "Could not save. Refreshed.");
@@ -76,7 +86,7 @@ export function OwnerTackCard({ className = "mt-4" }) {
     if (busy || !window.confirm(`Remove ${item.name} from your tack list?`)) return;
     setBusy(true);
     try {
-      await api.post(`/owner-tack/${item.id}/archive`, { version: item.version });
+      await api.post(`/owner-tack/${item.id}/archive`, { version: item.version }, ...forUser(whose));
     } catch {
       toast.error("Could not remove it. Refreshed.");
     } finally {
@@ -87,10 +97,11 @@ export function OwnerTackCard({ className = "mt-4" }) {
 
   return (
     <Card hover={false} className={className} data-testid="owner-tack">
-      <div className="label-eyebrow-muted mb-1">My tack</div>
+      <div className="label-eyebrow-muted mb-1">{whoseName ? `${whoseName}'s tack` : "My tack"}</div>
       <div className="text-[12.5px] text-equine-inkMuted mb-3">
-        Your own tack goes with you. The barn where you keep an item sees its name and condition, never your notes.
+        {readOnly ? "Your guardian keeps this list for you." : "Your own tack goes with you. The barn where you keep an item sees its name and condition, never your notes."}
       </div>
+      <WhoseList caps={caps} whose={whose} setWhose={setWhose} mine="My tack" label="Whose tack" />
       {items === undefined && <div className="text-[13px] text-equine-inkMuted mb-2" role="status">Loading your tack…</div>}
       {items === null && <div className="text-[13px] text-equine-clay mb-2" role="alert">Your tack list could not be loaded.</div>}
       {items && items.length === 0 && <div className="text-[13px] text-equine-inkMuted mb-2">No tack recorded yet.</div>}
@@ -101,6 +112,7 @@ export function OwnerTackCard({ className = "mt-4" }) {
               <span className="text-equine-ink font-medium">{it.name}</span>
               <span className="text-equine-inkMuted capitalize">{label(it.category)}</span>
               <StatusPill tone="neutral">{it.kept_at_barn_id ? (it.kept_at_barn_id === barnId ? "Kept at this barn" : "Kept at another barn") : "Kept with me"}</StatusPill>
+              {readOnly ? <span className="text-equine-inkMuted">{it.condition ? label(it.condition) : "condition not recorded"}</span> : <>
               <select className="input text-[12px]" value={it.condition || ""} disabled={busy} aria-label={`Condition of ${it.name}`}
                 onChange={(e) => change(it, { condition: e.target.value || null })}>
                 <option value="">Condition not recorded</option>
@@ -113,11 +125,12 @@ export function OwnerTackCard({ className = "mt-4" }) {
                 <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={() => change(it, { kept_at_barn_id: null })}>Keep with me</button>
               )}
               <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={() => archive(it)}>Remove</button>
+              </>}
             </li>
           ))}
         </ul>
       )}
-      <div className="grid gap-2 sm:grid-cols-2">
+      {!readOnly && <div className="grid gap-2 sm:grid-cols-2">
         <input className="input" value={form.name} maxLength={120} placeholder="Item, e.g. Close-contact saddle" aria-label="Tack item name"
           onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} />
         <select className="input" value={form.category} aria-label="Tack category" onChange={(e) => setForm((f) => ({ ...f, category: e.target.value }))}>
@@ -129,8 +142,8 @@ export function OwnerTackCard({ className = "mt-4" }) {
           <input type="checkbox" checked={form.keptHere && Boolean(barnId)} disabled={!barnId}
             onChange={(e) => setForm((f) => ({ ...f, keptHere: e.target.checked }))} /> Kept at this barn
         </label>
-        <button type="button" className="btn-primary" disabled={busy || !form.name.trim()} onClick={add} data-testid="owner-tack-add">Add to my tack</button>
-      </div>
+        <button type="button" className="btn-primary" disabled={busy || !form.name.trim()} onClick={add} data-testid="owner-tack-add">{whoseName ? `Add to ${whoseName}'s tack` : "Add to my tack"}</button>
+      </div>}
     </Card>
   );
 }

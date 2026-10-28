@@ -165,7 +165,7 @@ export function MyTackRecommendations() {
             </div>
             {r.note && <div className="text-equine-inkMuted">{r.note}</div>}
             <OutsideLink url={r.purchase_url} site={r.purchase_site} />
-            {r.status === "open" && (
+            {r.status === "open" && !caps.read_only && (
               <div className="flex gap-2 mt-1">
                 <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={() => decide(r, "bought")}>I bought it</button>
                 <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={() => decide(r, "not_needed")}>Not needed</button>

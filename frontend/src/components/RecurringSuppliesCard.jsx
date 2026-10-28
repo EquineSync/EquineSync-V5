@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { api } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
 import { OutsideLink } from "./TackRecommendationsCard";
+import { WhoseList, forUser } from "./WhoseList";
 
 // Founder B7 phase 4 (FACILITY_FEATURES=consumable_recommendations): a horse's
 // trainer, barn management, or staff caring for it recommend a recurring
@@ -108,29 +109,39 @@ export function RecurringOrdersCard({ horses = [] }) {
   const [recs, setRecs] = useState([]);
   const [form, setForm] = useState({ item: "", kind: "supplement", often: "", horse: "", url: "" });
   const [busy, setBusy] = useState(false);
+  const [whose, setWhose] = useState("");  // "": my own list; otherwise a minor I am the verified guardian for
   const attempt = useRef({ key: "", id: "" });
   const live = useRef(true);
+  const epoch = useRef(0);
 
   const load = useCallback(async () => {
+    const mine = ++epoch.current;  // a late answer for the other list is dropped
     try {
-      const [o, r] = await Promise.all([api.get("/recurring-orders"), api.get("/consumable-recommendations")]);
-      if (!live.current) return;
+      const [o, r] = await Promise.all([api.get("/recurring-orders", ...forUser(whose)), api.get("/consumable-recommendations")]);
+      if (!live.current || mine !== epoch.current) return;
       setOrders(Array.isArray(o.data) ? o.data : []);
       setRecs(Array.isArray(r.data) ? r.data : []);
     } catch {
-      if (live.current) setOrders(null);
+      if (live.current && mine === epoch.current) setOrders(null);
     }
-  }, []);
+  }, [whose]);
   useEffect(() => {
     live.current = true;
     api.get("/consumable-recommendations/capabilities").then(({ data }) => {
-      if (!live.current) return;
-      setCaps(data);
-      if (data?.enabled) load();
+      if (live.current) setCaps(data);
     }).catch(() => { if (live.current) setCaps(null); });
     return () => { live.current = false; };
-  }, [load]);
+  }, []);
+  useEffect(() => {
+    if (caps?.enabled) {
+      setOrders(undefined);
+      load();
+    }
+  }, [caps, load]);
   if (!caps?.enabled) return null;
+  const readOnly = Boolean(caps.read_only) && !whose;  // a minor reads their own list; their guardian manages it
+  const minor = (caps.managed_minors || []).find((m) => m.user_id === whose);
+  const listHorses = whose ? [] : horses;  // the page lists my horses, not the minor's: the server checks the minor's own
 
   const run = async (call, ok, fallback) => {
     if (busy) return;
@@ -150,7 +161,7 @@ export function RecurringOrdersCard({ horses = [] }) {
     (res) => status !== "bought" ? "Marked not needed."
       : res?.data?.recurring_order_id ? "Added to the recurring orders." : "Marked bought. It will be added to the recurring orders shortly.",
     "Could not save. Refreshed.");
-  const archive = (order) => run(() => api.post(`/recurring-orders/${order.id}/archive`, { version: order.version }),
+  const archive = (order) => run(() => api.post(`/recurring-orders/${order.id}/archive`, { version: order.version }, ...forUser(whose)),
     "Removed from your recurring orders.", "Could not remove it. Refreshed.");
   const ready = form.item.trim() && form.often.trim();
   const add = () => {
@@ -160,7 +171,7 @@ export function RecurringOrdersCard({ horses = [] }) {
     const key = JSON.stringify(body);
     if (attempt.current.key !== key) attempt.current = { key, id: newId("order") };
     return run(async () => {
-      await api.post("/recurring-orders", { request_id: attempt.current.id, ...body });
+      await api.post("/recurring-orders", { request_id: attempt.current.id, ...body }, ...forUser(whose));
       attempt.current = { key: "", id: "" };
       setForm((f) => ({ ...f, item: "", often: "", url: "" }));
     }, "Added to your recurring orders.", "Could not add it.");
@@ -169,8 +180,10 @@ export function RecurringOrdersCard({ horses = [] }) {
 
   return (
     <Card hover={false} className="mt-4" data-testid="recurring-orders">
-      <div className="label-eyebrow-muted mb-1">Recurring orders</div>
-      <div className="text-[12.5px] text-equine-inkMuted mb-3">Supplements, medication and specialized feed your horses need regularly. Your list; it goes with you.</div>
+      <div className="label-eyebrow-muted mb-1">{minor ? `${minor.name}'s recurring orders` : "Recurring orders"}</div>
+      <div className="text-[12.5px] text-equine-inkMuted mb-3">{readOnly ? "Your guardian keeps this list for you."
+        : "Supplements, medication and specialized feed your horses need regularly. Your list; it goes with you."}</div>
+      <WhoseList caps={caps} whose={whose} setWhose={setWhose} mine="My recurring orders" label="Whose recurring orders" />
       {open.length > 0 && (
         <ul className="space-y-3 mb-4" aria-label="Recommended supplies">
           {open.map((r) => (
@@ -182,10 +195,12 @@ export function RecurringOrdersCard({ horses = [] }) {
               </div>
               {r.note && <div className="text-equine-inkMuted">{r.note}</div>}
               <OutsideLink url={r.purchase_url} site={r.purchase_site} />
-              <div className="flex gap-2 mt-1">
-                <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={() => decide(r, "bought")}>I bought it</button>
-                <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={() => decide(r, "not_needed")}>Not needed</button>
-              </div>
+              {!caps.read_only && (
+                <div className="flex gap-2 mt-1">
+                  <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={() => decide(r, "bought")}>I bought it</button>
+                  <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={() => decide(r, "not_needed")}>Not needed</button>
+                </div>
+              )}
             </li>
           ))}
         </ul>
@@ -200,14 +215,14 @@ export function RecurringOrdersCard({ horses = [] }) {
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-equine-ink font-medium">{o.item_name}</span>
                 <span className="text-equine-inkMuted">{KIND_LABEL[o.kind] || o.kind} · {o.how_often}{o.horse_name ? ` · for ${o.horse_name}` : ""}</span>
-                <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={() => archive(o)}>Remove</button>
+                {!readOnly && <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={() => archive(o)}>Remove</button>}
               </div>
               <OutsideLink url={o.purchase_url} site={o.purchase_site} />
             </li>
           ))}
         </ul>
       )}
-      {orders && (
+      {orders && !readOnly && (
         <div className="grid gap-2 sm:grid-cols-2 border-t border-equine-hairline pt-3">
           <input className="input" value={form.item} maxLength={120} placeholder="Item, e.g. Senior feed" aria-label="Supply"
             onChange={(e) => setForm((f) => ({ ...f, item: e.target.value }))} />
@@ -218,7 +233,7 @@ export function RecurringOrdersCard({ horses = [] }) {
             onChange={(e) => setForm((f) => ({ ...f, often: e.target.value }))} />
           <select className="input" value={form.horse} aria-label="For horse" onChange={(e) => setForm((f) => ({ ...f, horse: e.target.value }))}>
             <option value="">No particular horse</option>
-            {horses.map((h) => <option key={h.id} value={h.id}>{h.name || "Horse"}</option>)}
+            {listHorses.map((h) => <option key={h.id} value={h.id}>{h.name || "Horse"}</option>)}
           </select>
           <input className="input sm:col-span-2" value={form.url} maxLength={500} placeholder="https:// shop link (optional)" aria-label="Shop link"
             onChange={(e) => setForm((f) => ({ ...f, url: e.target.value }))} />

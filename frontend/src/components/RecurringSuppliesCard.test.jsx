@@ -76,3 +76,30 @@ test("a failed load says so instead of showing an empty list", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("could not be loaded");
   expect(screen.queryByTestId("recurring-order-add")).toBeNull();
 });
+
+// Founder B7-5: a verified guardian manages a minor's Recurring orders; the minor reads them.
+test("a guardian manages the minor's recurring orders", async () => {
+  api.get.mockImplementation((url, config) => Promise.resolve({ data: url.endsWith("/capabilities")
+    ? { enabled: true, managed_minors: [{ user_id: "m1", name: "Riley" }] }
+    : url === "/recurring-orders" ? (config?.params?.for_user_id === "m1" ? [{ ...ORDER, id: "ro_m", item_name: "Pony feed" }] : [ORDER])
+    : [] }));
+  api.post.mockResolvedValue({ data: {} });
+  render(<RecurringOrdersCard horses={[{ id: "h1", name: "Comet" }]} />);
+  expect(await screen.findByTestId("recurring-order-ro_1")).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Whose recurring orders"), { target: { value: "m1" } });
+  expect(await screen.findByTestId("recurring-order-ro_m")).toHaveTextContent("Pony feed");
+  expect(screen.getByText("Riley's recurring orders")).toBeInTheDocument();
+  fireEvent.click(screen.getByText("Remove"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/recurring-orders/ro_m/archive", { version: 3 }, { params: { for_user_id: "m1" } }));
+});
+
+test("a minor reads recommendations and orders without answering or changing them", async () => {
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/capabilities") ? { enabled: true, read_only: true }
+    : url === "/recurring-orders" ? [ORDER] : [REC] }));
+  render(<RecurringOrdersCard />);
+  expect(await screen.findByTestId("supply-rec-crec_1")).toBeInTheDocument();
+  expect(screen.getByTestId("recurring-order-ro_1")).toBeInTheDocument();
+  expect(screen.queryByText("I bought it")).toBeNull();
+  expect(screen.queryByText("Remove")).toBeNull();
+  expect(screen.queryByTestId("recurring-order-add")).toBeNull();
+});
