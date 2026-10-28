@@ -30,6 +30,7 @@ provider invoice.
 from __future__ import annotations
 
 import hashlib
+import logging
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
@@ -38,6 +39,7 @@ from pymongo.errors import DuplicateKeyError
 from core import finance_features
 
 FEATURE = finance_features.SERVICE_PLAN_INVOICES
+logger = logging.getLogger("equinesync.service_plan_invoices")
 CLAIMS = "service_plan_invoice_periods"
 WEEKS = {"weekly": 1, "every_2_weeks": 2, "every_4_weeks": 4, "every_6_weeks": 6, "every_8_weeks": 8}
 MONTHS = {"monthly": 1, "quarterly": 3}
@@ -147,6 +149,48 @@ async def _claim(db, plan_id: str, period_start: str) -> Optional[Dict[str, Any]
         {"$set": {"lease_until": (now + timedelta(seconds=LEASE_SECONDS)).isoformat()}})
 
 
+async def _bill_plan(db, plan_id: str, today: date, terms_for, create_invoice) -> tuple:
+    """Bill one plan's current period. Returns (outcome, claim)."""
+    current = await terms_for(db, plan_id, today.isoformat())
+    if not current:
+        return "skipped", None
+    start = period_start_on_or_before(date.fromisoformat(current["anchor"]), current["cadence"], today)
+    if start is None or (today - start).days > MAX_CATCH_UP_DAYS:
+        return "skipped", None
+    terms = current if start == today else await terms_for(db, plan_id, start.isoformat())
+    if not terms or terms.get("anchor") != current.get("anchor"):
+        return "skipped", None  # the period began under terms that no longer govern it the same way
+    amount, clipped_to = period_amount_cents(terms), None
+    if amount is not None and terms.get("term_ends_on"):
+        clipped, clip_day = clipped_cents(amount, date.fromisoformat(terms["anchor"]), terms["cadence"], start,
+                                          terms["term_ends_on"])
+        if clip_day:
+            # Clip only when the next day starts a new chain (a continuation) or nothing: a same-cadence
+            # renewal that keeps the anchor carries the same period on, so the full period is billed.
+            after = await terms_for(db, plan_id, (clip_day + timedelta(days=1)).isoformat())
+            if not after or after.get("anchor") != terms.get("anchor"):
+                amount, clipped_to = clipped, clip_day
+    if not amount:
+        return "skipped", None
+    claim = await _claim(db, plan_id, start.isoformat())
+    if not claim:
+        return "skipped", None
+    reduced = terms.get("state") == "paused" and (terms.get("pause") or {}).get("charges") == "reduced"
+    try:
+        await create_invoice(terms, start.isoformat(), amount, claim["invoice_id"], reduced,
+                             clipped_to.isoformat() if clipped_to else None)
+    except Exception as exc:
+        await db[CLAIMS].update_one({"_id": claim["_id"]}, {"$set": {"lease_until": None,
+                                    "last_error": type(exc).__name__, "last_error_at": _now().isoformat()},
+                                    "$inc": {"attempts": 1}})
+        return "failed", claim
+    await db[CLAIMS].update_one({"_id": claim["_id"]}, {"$set": {"state": "done", "lease_until": None,
+                                                                 "amount_cents": amount, "version": terms.get("version"),
+                                                                 "terms_ref": terms.get("terms_ref"),
+                                                                 "done_at": _now().isoformat()}})
+    return "generated", claim
+
+
 CreateInvoice = Callable[..., Awaitable[None]]
 
 
@@ -166,44 +210,12 @@ async def materialize(db, today: date, *, create_invoice: CreateInvoice,
         plan_ids, terms_for = plan_ids or sp.billable_plan_ids, terms_for or sp.billing_terms
     await _ensure_index(db)
     ids = await plan_ids(db, today.isoformat())
-    generated = skipped = failed = 0
+    counts = {"generated": 0, "skipped": 0, "failed": 0}
     for plan_id in ids:
-        current = await terms_for(db, plan_id, today.isoformat())
-        if not current:
-            skipped += 1
-            continue
-        start = period_start_on_or_before(date.fromisoformat(current["anchor"]), current["cadence"], today)
-        if start is None or (today - start).days > MAX_CATCH_UP_DAYS:
-            skipped += 1
-            continue
-        terms = current if start == today else await terms_for(db, plan_id, start.isoformat())
-        if not terms or terms.get("anchor") != current.get("anchor"):
-            skipped += 1  # the period began under terms that no longer govern it the same way
-            continue
-        amount, clipped_to = period_amount_cents(terms), None
-        if amount is not None:
-            amount, clipped_to = clipped_cents(amount, date.fromisoformat(terms["anchor"]), terms["cadence"], start,
-                                               terms.get("term_ends_on"))
-        if not amount:
-            skipped += 1
-            continue
-        claim = await _claim(db, plan_id, start.isoformat())
-        if not claim:
-            skipped += 1
-            continue
-        reduced = terms.get("state") == "paused" and (terms.get("pause") or {}).get("charges") == "reduced"
-        try:
-            await create_invoice(terms, start.isoformat(), amount, claim["invoice_id"], reduced,
-                                 clipped_to.isoformat() if clipped_to else None)
-        except Exception as exc:  # one plan never stops the pass (or the reminders after it)
-            await db[CLAIMS].update_one({"_id": claim["_id"]}, {"$set": {"lease_until": None,
-                                        "last_error": type(exc).__name__, "last_error_at": _now().isoformat()},
-                                        "$inc": {"attempts": 1}})
-            failed += 1
-            continue
-        await db[CLAIMS].update_one({"_id": claim["_id"]}, {"$set": {"state": "done", "lease_until": None,
-                                                                     "amount_cents": amount, "version": terms.get("version"),
-                                                                     "terms_ref": terms.get("terms_ref"),
-                                                                     "done_at": _now().isoformat()}})
-        generated += 1
-    return {"plans": len(ids), "generated": generated, "skipped": skipped, "failed": failed}
+        try:  # one plan never stops the pass (or the reminders after it)
+            outcome, _ = await _bill_plan(db, plan_id, today, terms_for, create_invoice)
+        except Exception:  # a plan whose terms cannot be read; nothing was claimed for it
+            logger.exception("service-plan invoice: plan %s could not be billed", plan_id)
+            outcome = "failed"
+        counts[outcome] += 1
+    return {"plans": len(ids), **counts}

@@ -252,3 +252,37 @@ def test_due_date_notice_retry_and_the_unique_period_index(monkeypatch):
         with pytest.raises(DuplicateKeyError):
             await db.provider_invoices.insert_one({"id": "other", "service_plan_id": PLAN, "period_key": "2026-10-15"})
     _scenario(monkeypatch, check)
+
+
+def test_a_same_cadence_renewal_keeps_the_last_term_period_whole(monkeypatch):
+    """v1 runs to 30 Jun; a renewal from 1 Jul keeps the monthly chain anchored
+    on 15 Jan, so the 15 Jun period is billed whole, never clipped to 30 Jun
+    (clipping would leave 1-14 Jul unbilled)."""
+    def schedule(on):
+        if on >= "2027-07-01":
+            return _terms(on, version=2, terms_ref="ref_v2", anchor="2027-01-15", effective_from="2027-07-01",
+                          term_ends_on="2027-12-31")
+        return _terms(on, anchor="2027-01-15", effective_from="2027-01-15", term_ends_on="2027-06-30")
+
+    async def check(db, run, state):
+        await run(date(2027, 6, 15))
+        await run(date(2027, 7, 15))
+        totals = sorted((r["period_key"], r["total"]) for r in await db.provider_invoices.find({}, {"_id": 0}).to_list(None))
+        assert totals == [("2027-06-15", 80.0), ("2027-07-15", 80.0)]
+    _scenario(monkeypatch, check, schedule=schedule)
+
+
+def test_a_plan_whose_terms_cannot_be_read_does_not_stop_the_others(monkeypatch):
+    async def check(db, run, state):
+        async def billable(db_, on):
+            return ["plan_broken", PLAN]
+
+        async def terms(db_, plan_id, on):
+            if plan_id == "plan_broken":
+                raise KeyError("pause")
+            return _terms(on)
+        monkeypatch.setattr(sp, "billable_plan_ids", billable, raising=False)
+        monkeypatch.setattr(sp, "billing_terms", terms, raising=False)
+        result = await run(date(2026, 10, 15))
+        assert result["service_plans"]["failed"] == 1 and result["service_plans"]["generated"] == 1
+    _scenario(monkeypatch, check)
