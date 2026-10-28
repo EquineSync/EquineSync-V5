@@ -5,12 +5,14 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from core import horse_ledger_grants as hlg
+from core import privileged_session
 from core.auth import create_token
 
 BARN, OTHER_BARN = "su-barn", "su-barn-2"
 VET, NEXT, OWNER, OWNER2, STRANGER = "su-vet", "su-next", "su-owner", "su-owner2", "su-stranger"
 ROLES = {VET: ("veterinarian", BARN), NEXT: ("veterinarian", OTHER_BARN), OWNER: ("horse_owner", BARN),
-         OWNER2: ("horse_owner", BARN), STRANGER: ("horse_owner", BARN)}
+         OWNER2: ("horse_owner", BARN), STRANGER: ("horse_owner", BARN), "su-staff": ("admin", BARN)}
 START = "/api/service-provider/succession"
 MINE = "/api/me/succession-requests"
 
@@ -31,7 +33,8 @@ def seed(db):
     for uid, (role, barn) in ROLES.items():
         db.users.insert_one({"id": uid, "barn_id": barn, "role": role, "full_name": uid.title(),
                              "email": uid + "@example.invalid", "email_verified": True,
-                             "account_status": "active", "role_status": "active"})
+                             "account_status": "active", "role_status": "active",
+                             **({"platform_role": "platform_admin"} if uid == "su-staff" else {})})
         db.account_memberships.insert_one({"id": f"m-{uid}", "user_id": uid, "account_id": barn, "barn_id": barn,
                                            "account_type": "facility", "role": role, "role_status": "active",
                                            "membership_status": "active"})
@@ -287,3 +290,211 @@ def test_a_slow_accept_never_overwrites_a_claim_another_retook(
     decide(client, OWNER, rid)
     after = db.provider_succession_requests.find_one({"id": rid})
     assert after["status"] == "accepting" and after.get("grant_id") is None   # the slow write did not land
+
+
+# --- section C.4: the predecessor's own grants end on the handover date ----------------------------
+
+RUN = "/api/admin/provider-successions/run"
+
+
+@pytest.fixture
+def staff(monkeypatch):
+    monkeypatch.setattr(privileged_session, "enforce", lambda user: {"ok": True})
+    monkeypatch.setattr(privileged_session, "touch_activity", lambda user, db=None: None)
+
+
+def today():
+    return datetime.now(timezone.utc).date().isoformat()
+
+
+def run(client):
+    out = client.post(RUN, headers=h("su-staff"))
+    assert out.status_code == 200, out.text
+    return out.json()
+
+
+def test_nothing_ends_before_the_handover_date(client, isolated_app_database, enabled, staff):
+    db = seed(isolated_app_database)
+    handover(client)                                                            # 14 days away
+    assert run(client)["handed_over"] == 0
+    assert db.horse_access_grants.find_one({"id": "su-g1"})["status"] == "active"
+    assert db.horse_provider_assignments.find_one({"id": "su-a2"})["status"] == "active"
+
+
+def test_on_the_date_the_predecessors_own_grants_end_and_owners_can_still_accept(client, isolated_app_database,
+                                                                                 enabled, staff):
+    db = seed(isolated_app_database)
+    sid = handover(client, handover_on=today()).json()["id"]
+    out = run(client)
+    assert out == {"handed_over": 1, "grants_ended": 2, "error": 0}
+    g1 = db.horse_access_grants.find_one({"id": "su-g1"})
+    assert g1["status"] == "revoked" and g1["revoke_reason"] == f"provider_succession_handover:{sid}"
+    assert g1["revoked_by_user_id"] is None                                     # the system, not the predecessor
+    a2 = db.horse_provider_assignments.find_one({"id": "su-a2"})
+    assert a2["status"] == "revoked" and a2["succession_id"] == sid
+    row = db.provider_successions.find_one({"id": sid})
+    assert row["status"] == "handed_over" and row["ended_horse_ids"] == ["su-h1", "su-h2"]
+    assert db.notifications.find_one({"user_id": VET, "event_type": "provider_succession.handed_over"})
+    assert client.post(f"{START}/{sid}/cancel", headers=h(VET)).status_code == 409
+    rid = requests_for(client, OWNER)[0]["id"]
+    got = decide(client, OWNER, rid)
+    assert got.status_code == 200 and got.json()["status"] == "accepted" and got.json()["premise"] == \
+        "ended_by_handover"
+    assert db.horse_access_grants.find_one({"grantee_user_id": NEXT, "horse_id": "su-h1"})["status"] == "active"
+    assert run(client)["handed_over"] == 0                                     # once
+
+
+def test_a_predecessor_revoked_before_the_date_cannot_be_succeeded(
+        client, isolated_app_database, enabled, staff):
+    db = seed(isolated_app_database)
+    handover(client, handover_on=today())
+    db.horse_access_grants.update_one({"id": "su-g1"}, {"$set": {"status": "revoked"}})
+    assert run(client)["grants_ended"] == 1                                    # only su-a2 was still theirs
+    rid = requests_for(client, OWNER)[0]["id"]
+    assert decide(client, OWNER, rid).status_code == 409
+    rid2 = requests_for(client, OWNER2)[0]["id"]
+    assert decide(client, OWNER2, rid2).json()["premise"] == "ended_by_handover"
+
+
+def test_before_the_date_an_accept_records_the_predecessors_access(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    handover(client)
+    rid = requests_for(client, OWNER)[0]["id"]
+    assert decide(client, OWNER, rid).json()["premise"] == "predecessor_access"
+
+
+def test_only_their_own_rows_from_before_the_date_end(client, isolated_app_database, enabled, staff):
+    db = seed(isolated_app_database)
+    handover(client, handover_on=today())
+    db.horses.insert_one({"id": "su-h3", "barn_id": BARN, "name": "Late", "owner_id": OWNER})
+    db.horse_access_grants.insert_one({        # the owner granted the predecessor again today
+        "id": "su-g3", "barn_id": BARN, "horse_id": "su-h3", "grant_type": "ledger_view", "category": "provider",
+        "grantee_user_id": VET, "granted_by_user_id": OWNER, "granted_by_role": "owner", "status": "active",
+        "scope": ["read"], "redactions": [], "ends_at": None, "starts_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": datetime.now(timezone.utc).isoformat()})
+    db.horse_provider_assignments.insert_one({"id": "su-a4", "horse_id": "su-h2", "barn_id": BARN,
+                                              "provider_id": "practice-1", "provider_user_ids": [VET],
+                                              "status": "active", "category": "vet"})   # a practice's row (G8)
+    run(client)
+    assert db.horse_access_grants.find_one({"id": "su-g3"})["status"] == "active"
+    assert db.horse_provider_assignments.find_one({"id": "su-a4"})["status"] == "active"
+
+
+def test_a_cancelled_handover_ends_nothing(client, isolated_app_database, enabled, staff):
+    db = seed(isolated_app_database)
+    sid = handover(client, handover_on=today()).json()["id"]
+    client.post(f"{START}/{sid}/cancel", headers=h(VET))
+    assert run(client)["handed_over"] == 0
+    assert db.horse_access_grants.find_one({"id": "su-g1"})["status"] == "active"
+
+
+def test_a_failed_handover_is_retried_by_the_next_pass(client, isolated_app_database, enabled, staff, monkeypatch):
+    db = seed(isolated_app_database)
+    sid = handover(client, handover_on=today()).json()["id"]
+    real = hlg.revoke
+
+    async def down(*a, **kw):
+        raise RuntimeError("store is down")
+    monkeypatch.setattr(hlg, "revoke", down)
+    assert run(client)["error"] == 1
+    assert db.provider_successions.find_one({"id": sid})["status"] == "handing_over"
+    assert client.post(f"{START}/{sid}/cancel", headers=h(VET)).status_code == 409   # mid-handover
+    monkeypatch.setattr(hlg, "revoke", real)
+    assert run(client)["handed_over"] == 1
+    assert db.provider_successions.find_one({"id": sid})["status"] == "handed_over"
+
+
+def test_only_platform_staff_run_the_handover_pass(client, isolated_app_database, enabled, staff):
+    seed(isolated_app_database)
+    assert client.post(RUN, headers=h(VET)).status_code == 403
+    assert client.post(RUN, headers=h(OWNER)).status_code == 403
+
+
+def test_a_pass_that_failed_part_way_still_lets_owners_accept(
+        client, isolated_app_database, enabled, staff, monkeypatch):
+    db = seed(isolated_app_database)
+    sid = handover(client, handover_on=today()).json()["id"]
+    real = hlg.revoke
+
+    async def revoke_then_fail(*a, **kw):
+        await real(*a, **kw)
+        raise RuntimeError("stopped after the revoke")
+    monkeypatch.setattr(hlg, "revoke", revoke_then_fail)
+    assert run(client)["error"] == 1                                            # su-g1 ended, the rest did not run
+    rid = requests_for(client, OWNER)[0]["id"]
+    got = decide(client, OWNER, rid)                                            # mid-pass, read from the records
+    assert got.status_code == 200 and got.json()["premise"] == "ended_by_handover"
+    rid2 = requests_for(client, OWNER2)[0]["id"]
+    assert decide(client, OWNER2, rid2).json()["premise"] == "predecessor_access"   # su-a2 not ended yet
+    monkeypatch.setattr(hlg, "revoke", real)
+    assert run(client)["handed_over"] == 1
+    assert db.provider_successions.find_one({"id": sid})["ended_horse_ids"] == ["su-h1", "su-h2"]
+
+
+def test_mid_pass_a_request_whose_grant_is_not_yet_ended_waits_rather_than_closes(
+        client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    sid = handover(client, handover_on=today()).json()["id"]
+    db.provider_successions.update_one({"id": sid}, {"$set": {"status": "handing_over"}})
+    db.horse_access_grants.update_one({"id": "su-g1"}, {"$set": {"status": "revoked", "revoke_reason": "owner"}})
+    rid = requests_for(client, OWNER)[0]["id"]
+    r = decide(client, OWNER, rid)
+    assert r.status_code == 409 and "taking effect" in r.json()["detail"]
+    assert db.provider_succession_requests.find_one({"id": rid})["status"] == "pending"
+
+
+def test_a_request_written_after_the_pass_is_still_acceptable(client, isolated_app_database, enabled, staff):
+    db = seed(isolated_app_database)
+    sid = handover(client, handover_on=today()).json()["id"]
+    req = db.provider_succession_requests.find_one({"succession_id": sid, "horse_id": "su-h1"})
+    db.provider_succession_requests.delete_one({"id": req["id"]})               # as if start were still writing it
+    run(client)
+    db.provider_succession_requests.insert_one(req)
+    assert decide(client, OWNER, req["id"]).json()["premise"] == "ended_by_handover"
+
+
+def test_an_owners_revoke_during_the_pass_stays_theirs(
+        client, isolated_app_database, enabled, staff, monkeypatch):
+    import core.provider_succession as ps
+    db = seed(isolated_app_database)
+    handover(client, handover_on=today())
+    real = ps._handover_start
+
+    def owner_revokes_after_listing(row):   # runs as the pass starts; the owner's revoke lands before the re-read
+        db.horse_access_grants.update_one({"id": "su-g1"}, {"$set": {"status": "revoked", "revoke_reason": "owner"}})
+        return real(row)
+    monkeypatch.setattr(ps, "_handover_start", owner_revokes_after_listing)
+    assert run(client)["error"] == 0
+    assert db.horse_access_grants.find_one({"id": "su-g1"})["revoke_reason"] == "owner"
+    rid = requests_for(client, OWNER)[0]["id"]
+    assert decide(client, OWNER, rid).status_code == 409                       # the owner had cut them off
+
+
+def test_no_second_handover_starts_while_one_takes_effect(
+        client, isolated_app_database, enabled, staff, monkeypatch):
+    db = seed(isolated_app_database)
+    sid = handover(client, handover_on=today()).json()["id"]
+
+    async def down(*a, **kw):
+        raise RuntimeError("store is down")
+    monkeypatch.setattr(hlg, "revoke", down)
+    run(client)                                                                 # left handing_over
+    assert db.provider_successions.find_one({"id": sid})["status"] == "handing_over"
+    assert handover(client).status_code == 409
+
+
+def test_only_this_handovers_own_endings_count(client, isolated_app_database, enabled, staff):
+    db = seed(isolated_app_database)
+    # An earlier handover ended su-a2; the owner later granted the vet again, then revoked that grant.
+    db.horse_provider_assignments.update_one({"id": "su-a2"}, {"$set": {
+        "status": "revoked", "revoked_reason": "provider_succession_handover", "succession_id": "psu_earlier"}})
+    db.horse_access_grants.insert_one({
+        "id": "su-g2", "barn_id": BARN, "horse_id": "su-h2", "grant_type": "ledger_view", "category": "provider",
+        "grantee_user_id": VET, "granted_by_user_id": OWNER2, "granted_by_role": "owner", "status": "active",
+        "scope": ["read"], "redactions": [], "ends_at": None, "starts_at": "2026-01-01T00:00:00+00:00",
+        "created_at": "2026-01-01T00:00:00+00:00"})
+    handover(client, handover_on=today())
+    db.horse_access_grants.update_one({"id": "su-g2"}, {"$set": {"status": "revoked", "revoke_reason": "owner"}})
+    run(client)
+    rid = requests_for(client, OWNER2)[0]["id"]
+    assert decide(client, OWNER2, rid).status_code == 409
