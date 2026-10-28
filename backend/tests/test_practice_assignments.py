@@ -262,17 +262,40 @@ def test_practice_is_judged_against_the_items_barn_local_day(client, db):
     assert ok(report(client, item, rid="pa-rep-ok", practiced_on="2026-10-02"))["practiced_on"] == "2026-10-02"
 
 
+def _admit_account_links(monkeypatch, db, *modules):
+    """Visibility as it was before #684: an account link admitted the rider on the record's own label.
+
+    #684 now stops a mislabelled minor at visible_riders (404). These tests keep practice's own
+    refusal under test as the second layer, by restoring the old, looser visibility.
+    """
+    from core import own_lessons
+    real = own_lessons.visible_riders
+
+    async def looser(database, user):
+        rows = await real(database, user)
+        seen = {r["id"] for r in rows}
+        linked = await database.riders.find({"barn_id": user.get("barn_id"), "account_user_id": user.get("id")}, {"_id": 0}).to_list(50)
+        return rows + [r for r in linked if r["id"] not in seen]
+    monkeypatch.setattr(own_lessons, "visible_riders", looser)
+    for module in modules:
+        monkeypatch.setattr(module, "visible_riders", looser)
+
+
+@pytest.mark.parametrize("looser", [False, True])
 @pytest.mark.parametrize("linked", ["stranger_pa", "minor_pa"])
-def test_an_account_link_never_reaches_a_minor_whose_record_wrongly_says_adult(client, db, linked):
+def test_an_account_link_never_reaches_a_minor_whose_record_wrongly_says_adult(client, db, monkeypatch, linked, looser):
     """The rider record says adult, but the profile says minor. Whoever holds the account link, a payer
     (the governed case) or the minor themself, gets no trainer text and cannot report."""
     db.student_profiles.insert_one({"id": "s_mislabelled", "barn_id": BARN, "minor_status": "minor_13_to_17"})
     db.riders.insert_one({"id": "r_mislabelled", "barn_id": BARN, "full_name": "Mo", "student_profile_id": "s_mislabelled",
                           "minor_status": "adult", "account_user_id": linked, "trainer_id": "trainer_pa"})
     item = ok(add(client, rider="r_mislabelled", rid="pa-add-ml", text="TRAINER TEXT"))
+    if looser:  # practice's own refusal, the second layer
+        _admit_account_links(monkeypatch, db)
+    want = 403 if looser else 404  # #684: visible_riders itself no longer admits the link
     refused = client.get("/api/my-practice/r_mislabelled", headers=h(linked))
-    assert refused.status_code == 403 and "TRAINER TEXT" not in refused.text
-    assert report(client, item, rid="pa-rep-ml", user=linked).status_code == 403
+    assert refused.status_code == want and "TRAINER TEXT" not in refused.text
+    assert report(client, item, rid="pa-rep-ml", user=linked).status_code == want
 
 
 def test_an_adult_linked_by_account_still_reads_their_own_list(client, db):
@@ -290,9 +313,15 @@ def test_a_verified_guardian_who_is_also_the_payer_keeps_their_wards_list(client
     assert "Heels down" in client.get("/api/my-practice/r_minor", headers=h("guardian_pa")).text
 
 
-def test_an_account_linked_rider_whose_profile_has_no_age_fails_closed_and_says_why(client, db):
+@pytest.mark.parametrize("looser", [False, True])
+def test_an_account_linked_rider_whose_profile_has_no_age_fails_closed_and_says_why(client, db, monkeypatch, looser):
     db.student_profiles.insert_one({"id": "s_noage", "barn_id": BARN})
     db.riders.insert_one({"id": "r_noage", "barn_id": BARN, "full_name": "Noa", "student_profile_id": "s_noage", "minor_status": "adult",
                           "age": 30, "account_user_id": "stranger_pa", "trainer_id": "trainer_pa"})
+    if looser:
+        _admit_account_links(monkeypatch, db)
     refused = client.get("/api/my-practice/r_noage", headers=h("stranger_pa"))
-    assert refused.status_code == 403 and "check the rider's student profile" in refused.text
+    if looser:
+        assert refused.status_code == 403 and "check the rider's student profile" in refused.text
+    else:
+        assert refused.status_code == 404  # #684: a profile without an age is not adult, so the link does not admit

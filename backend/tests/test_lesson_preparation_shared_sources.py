@@ -221,13 +221,39 @@ def _mislabel(db, account):
     db.riders.update_one({"id": "r_minor"}, {"$set": {"minor_status": "adult", "account_user_id": account}})
 
 
-def test_the_payer_of_a_minor_whose_record_wrongly_says_adult_gets_no_trainer_text(client, db):
+def _admit_account_links(monkeypatch, db, *modules):
+    """Visibility as it was before #684: an account link admitted the rider on the record's own label.
+
+    #684 now stops a mislabelled minor at visible_riders (404). These tests keep practice's own
+    refusal under test as the second layer, by restoring the old, looser visibility.
+    """
+    from core import own_lessons
+    real = own_lessons.visible_riders
+
+    async def looser(database, user):
+        rows = await real(database, user)
+        seen = {r["id"] for r in rows}
+        linked = await database.riders.find({"barn_id": user.get("barn_id"), "account_user_id": user.get("id")}, {"_id": 0}).to_list(50)
+        return rows + [r for r in linked if r["id"] not in seen]
+    monkeypatch.setattr(own_lessons, "visible_riders", looser)
+    for module in modules:
+        monkeypatch.setattr(module, "visible_riders", looser)
+
+
+@pytest.mark.parametrize("looser", [False, True])
+def test_the_payer_of_a_minor_whose_record_wrongly_says_adult_gets_no_trainer_text(client, db, monkeypatch, looser):
     db.users.insert_one({"id": "payer_ps", "email": "payer_ps@example.test", "full_name": "payer", "role": "horse_owner", "barn_id": BARN,
                          "email_verified": True, "account_status": "active", "role_status": "active", "minor_status": "adult"})
     ROLES["payer_ps"] = "horse_owner"
     try:
         add(client, "r_minor", "ps-add-m", "Heels down at the walk")
         _mislabel(db, "payer_ps")
+        if not looser:  # #684: the payer cannot see the minor's lesson at all
+            refused = client.get("/api/my-lessons/l_minor/preparation", headers=h("payer_ps"))
+            assert refused.status_code == 404 and "Heels down" not in refused.text
+            return
+        from core import lesson_preparation
+        _admit_account_links(monkeypatch, db, lesson_preparation)
         view = prep(client, "l_minor", "payer_ps")
         assert view["ask_trainer"] == {"available": False, "reason": "guardian_asks"} and "Heels down" not in str(view)
         assert view["shared_sources"]["gaps"][0] == "A guardian keeps this rider's practice list and asks the trainer for them."
