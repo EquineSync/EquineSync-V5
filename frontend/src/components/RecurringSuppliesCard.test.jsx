@@ -40,6 +40,7 @@ test("the owner answers a recommendation and keeps their recurring orders", asyn
   api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/capabilities") ? { enabled: true }
     : url === "/recurring-orders" ? [ORDER] : [REC] }));
   api.post.mockResolvedValue({ data: {} });
+  const { toast } = require("sonner");
   render(<RecurringOrdersCard horses={[{ id: "h1", name: "Comet" }]} />);
   const rec = await screen.findByTestId("supply-rec-crec_1");
   expect(rec).toHaveTextContent("Supplement · One scoop daily · for Comet · from Avery");
@@ -47,6 +48,8 @@ test("the owner answers a recommendation and keeps their recurring orders", asyn
   expect(screen.getByTestId("recurring-order-ro_1")).toHaveTextContent("Specialized feed · Two bags a month · for Comet");
   fireEvent.click(screen.getByText("I bought it"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/consumable-recommendations/crec_1/decision", { status: "bought" }));
+  // The answer came back without an order yet (it is added on the next look): the toast says so.
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Marked bought. It will be added to the recurring orders shortly."));
   await waitFor(() => expect(screen.getByText("Remove")).toBeEnabled());
   fireEvent.click(screen.getByText("Remove"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/recurring-orders/ro_1/archive", { version: 3 }));

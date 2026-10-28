@@ -24,15 +24,17 @@ export function StaffSuppliesCard({ horseId }) {
   const [busy, setBusy] = useState(false);
   const attempt = useRef({ key: "", id: "" });
   const live = useRef(true);
+  const epoch = useRef(0);
 
   const load = useCallback(async () => {
+    const mine = ++epoch.current;  // a late answer for a previous horse is dropped
     try {
       const { data } = await api.get("/consumable-recommendations/owners", { params: { horse_id: horseId } });
-      if (!live.current) return;
+      if (!live.current || mine !== epoch.current) return;
       setView(data);
       setForm((f) => ({ ...f, owner: f.owner || (data.owners?.[0]?.user_id ?? "") }));
     } catch {
-      if (live.current) setView(null);
+      if (live.current && mine === epoch.current) setView(null);
     }
   }, [horseId]);
   useEffect(() => {
@@ -134,8 +136,9 @@ export function RecurringOrdersCard({ horses = [] }) {
     if (busy) return;
     setBusy(true);
     try {
-      await call();
-      if (ok) toast.success(ok);
+      const result = await call();
+      const message = typeof ok === "function" ? ok(result) : ok;
+      if (message) toast.success(message);
     } catch (err) {
       toast.error(refusal(err, fallback));
     } finally {
@@ -144,7 +147,9 @@ export function RecurringOrdersCard({ horses = [] }) {
     }
   };
   const decide = (row, status) => run(() => api.post(`/consumable-recommendations/${row.id}/decision`, { status }),
-    status === "bought" ? "Added to your recurring orders." : "Marked not needed.", "Could not save. Refreshed.");
+    (res) => status !== "bought" ? "Marked not needed."
+      : res?.data?.recurring_order_id ? "Added to the recurring orders." : "Marked bought. It will be added to the recurring orders shortly.",
+    "Could not save. Refreshed.");
   const archive = (order) => run(() => api.post(`/recurring-orders/${order.id}/archive`, { version: order.version }),
     "Removed from your recurring orders.", "Could not remove it. Refreshed.");
   const ready = form.item.trim() && form.often.trim();

@@ -96,6 +96,8 @@ def test_bought_adds_it_to_the_owners_recurring_orders_once(client, db, on):
     assert bought.status_code == 200, bought.text
     order_id = bought.json()["recurring_order_id"]
     assert bought.json()["care_change_id"] is None  # the care-instruction proposal waits for Care's entry point
+    # Someone the notice did not reach cannot answer it, before or after.
+    assert client.post(f"{ROOT}/{row['id']}/decision", headers=h("owner2_cr"), json={"status": "not_needed"}).status_code == 404
     [mine] = client.get(ORDERS, headers=h("owner_cr")).json()
     assert mine["id"] == order_id and mine["item_name"] == "Joint supplement" and mine["kind"] == "supplement"
     assert mine["horse_id"] == "h_comet" and mine["how_often"] == "One scoop daily, about a tub a month"
@@ -133,10 +135,13 @@ def test_recurring_orders_are_the_owners_own_and_go_with_them(client, db, on):
     changed = client.patch(f"{ORDERS}/{item['id']}", headers=h("owner_cr"), json={"version": 1, "how_often": "Weekly"})
     assert changed.status_code == 200 and changed.json()["how_often"] == "Weekly" and changed.json()["version"] == 2
     # The owner moves barns: the list is stored by owner, so it is still theirs and the old barn reads nothing.
+    db.barns.insert_one({"id": "barn_cr_elsewhere", "name": "Next Barn", "status": "active"})
     db.users.update_one({"id": "owner_cr"}, {"$set": {"barn_id": "barn_cr_elsewhere"}})
-    assert [o["id"] for o in client.get(ORDERS, headers=h("owner_cr")).json()] == [item["id"]]
+    moved = {"Authorization": f"Bearer {create_token('owner_cr', 'horse_owner', 'barn_cr_elsewhere')}",
+             "Content-Type": "application/json"}
+    assert [o["id"] for o in client.get(ORDERS, headers=moved).json()] == [item["id"]]  # signed in at the new barn
     assert client.get(ORDERS, headers=h("mgr_cr")).json() == []
-    gone = client.post(f"{ORDERS}/{item['id']}/archive", headers=h("owner_cr"), json={"version": 2})
+    gone = client.post(f"{ORDERS}/{item['id']}/archive", headers=moved, json={"version": 2})
     assert gone.status_code == 200 and client.get(ORDERS, headers=h("owner_cr")).json() == []
 
 
