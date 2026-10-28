@@ -421,3 +421,58 @@ def test_staff_see_whether_it_is_in_force_and_a_suspended_person_is_not_usable(c
     assert one["status"] == "active" and one["in_force"] is False
     assert one["missing"] == ["a current account for the person"]
     assert usable(client, row["id"]).json()["usable"] is False
+
+
+def test_one_guardian_is_enough_and_the_others_are_told_and_can_take_it_down(
+        client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)   # founder P2a: one authorization suffices; others told, may revoke
+    db.guardian_links.insert_one({"id": "tc-gl2", "student_profile_id": "tc-sp-kid", "barn_id": BARN,
+                                  "guardian_user_id": OTHER, "status": "active", "authority_scopes": ["COMMUNICATION"]})
+    row = ask(client, subject=KID).json()
+    sign(client, row, KID)
+    sign(client, row, PARENT)
+    assert db.testimonial_consents.find_one({"id": row["id"]})["status"] == "active"
+    told = list(db.notifications.find({"event_type": "testimonial_consent.guardian_authorized"}))
+    assert [n["user_id"] for n in told] == [OTHER] and "revoke" in told[0]["summary"]
+    assert PARENT.title() not in told[0]["summary"] and "now in force" in told[0]["summary"]   # no one is named
+    assert usable(client, row["id"]).json()["usable"] is True
+    assert client.post(f"{MINE}/{row['id']}/revoke", headers=h(OTHER), json={}).status_code == 200
+    assert usable(client, row["id"]).json()["usable"] is False                   # revoking takes it down
+
+
+def test_before_the_minor_agrees_the_notice_says_it_is_not_yet_in_force(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.guardian_links.insert_one({"id": "tc-gl2", "student_profile_id": "tc-sp-kid", "barn_id": BARN,
+                                  "guardian_user_id": OTHER, "status": "active", "authority_scopes": ["COMMUNICATION"]})
+    row = ask(client, subject=KID).json()
+    mark = sign(client, row, PARENT)
+    assert mark.status_code == 200
+    note = db.notifications.find_one({"event_type": "testimonial_consent.guardian_authorized"})
+    assert "only once" in note["summary"] and "now in force" not in note["summary"]
+    stored = db.testimonial_consents.find_one({"id": row["id"]})["guardian_authorization"]
+    assert stored["by"] == PARENT and stored["account_name"] == PARENT.title()   # the guardian's evidence too
+
+
+def test_a_guardian_excluded_by_safeguarding_is_not_told(client, isolated_app_database, enabled, monkeypatch):
+    from core import testimonial_consents as tc
+    db = seed(isolated_app_database)
+    real = tc._live
+
+    async def without_other(db_, subject):   # as an open protected report would remove them (minor_communication)
+        live = await real(db_, subject)
+        return {**live, "any_guardians": [g for g in live["any_guardians"] if g != OTHER]}
+    db.guardian_links.insert_one({"id": "tc-gl2", "student_profile_id": "tc-sp-kid", "barn_id": BARN,
+                                  "guardian_user_id": OTHER, "status": "active", "authority_scopes": ["COMMUNICATION"]})
+    monkeypatch.setattr(tc, "_live", without_other)
+    row = ask(client, subject=KID).json()
+    sign(client, row, PARENT)
+    assert db.notifications.count_documents({"event_type": "testimonial_consent.guardian_authorized"}) == 0
+
+
+def test_each_mark_keeps_the_signed_in_account_its_name_and_the_time(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)   # founder P2b: any typed name, with the account evidence beside it
+    row = ask(client).json()
+    sign(client, row, ADULT, typed_name="A. Nickname")
+    mark = db.testimonial_consents.find_one({"id": row["id"]})["subject_signature"]
+    assert mark["by"] == ADULT and mark["account_name"] == ADULT.title() and mark["typed_name"] == "A. Nickname"
+    assert mark["at"]
