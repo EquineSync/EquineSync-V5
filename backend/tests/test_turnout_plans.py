@@ -148,12 +148,30 @@ def test_a_shared_or_unknown_name_is_never_guessed(client, db, on):
     shared = block(client, "mgr_tp").json()
     row = db.pasture_schedules.find_one({"id": shared["id"]})
     assert row["horse_ids"] is None and row["move_history"][0]["horse_ids"] is None  # two current Comets: unknown
-    unknown = block(client, "mgr_tp", horse_names="Comet, Nobody")
+
+
+def test_an_unknown_name_is_unknown_even_when_the_others_resolve(client, db, on):
+    unknown = block(client, "mgr_tp", horse_names="Duke, Nobody")
     assert unknown.status_code == 200  # barn management may plan any block; the ids are simply unknown
     row = db.pasture_schedules.find_one({"id": unknown.json()["id"]})
-    assert row["horse_ids"] is None and row["data"]["horse_names"] == "Comet, Nobody"
+    assert row["horse_ids"] is None and row["data"]["horse_names"] == "Duke, Nobody"
+    assert db.pasture_schedules.find_one({"id": block(client, "mgr_tp", horse_names="Duke").json()["id"]})["horse_ids"] == ["h_duke"]
 
 
-def test_without_the_switch_no_ids_are_kept(client, db):
+def test_a_merged_namesake_is_not_a_match(client, db, on):
+    db.horses.insert_one({"id": "h_duke_merged", "barn_id": BARN, "name": "Duke", "lifecycle_state": "merged"})
+    made = block(client, "mgr_tp", horse_names="Duke").json()
+    assert db.pasture_schedules.find_one({"id": made["id"]})["horse_ids"] == ["h_duke"]
+
+
+def test_without_the_switch_no_ids_are_kept(client, db, monkeypatch):
     made = block(client, "mgr_tp").json()
     assert "horse_ids" not in db.pasture_schedules.find_one({"id": made["id"]})
+    # Ids kept while the switch was on are not left to go stale while it is off.
+    monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")
+    kept = block(client, "mgr_tp").json()
+    monkeypatch.setenv("FACILITY_FEATURES", "")
+    client.patch(f"{PASTURE}/records/{kept['id']}", headers=h("mgr_tp"), json={"data": {"status": "active"}})
+    assert db.pasture_schedules.find_one({"id": kept["id"]})["horse_ids"] == ["h_comet"]  # same horses: still right
+    client.patch(f"{PASTURE}/records/{kept['id']}", headers=h("mgr_tp"), json={"data": {"horse_names": "Duke"}})
+    assert db.pasture_schedules.find_one({"id": kept["id"]})["horse_ids"] is None
