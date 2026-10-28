@@ -110,13 +110,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/service-plans/{plan_id}/versions", dependencies=gated)
     async def propose(plan_id: str, body: ProposeIn, request: Request, user=Depends(get_current_user)):
         plan = await sp.propose(db, user, plan_id, body.model_dump(exclude_unset=True))
-        await _audit("change_proposed", user, request, plan)
+        latest = plan["versions"][-1]
+        await _audit("change_proposed", user, request, plan, version=latest["number"],
+                     terms_ref=latest["terms_hash"])   # audit redacts any key naming a hash
         return plan
 
     @router.post("/service-plans/{plan_id}/versions/{number}/decision", dependencies=gated)
     async def decide(plan_id: str, number: int, body: DecisionIn, request: Request, user=Depends(get_current_user)):
         plan = await sp.decide(db, user, plan_id, number, accept=body.accept, terms_hash=body.terms_hash)
-        await _audit("accepted" if body.accept else "declined", user, request, plan, version=number)
+        await _audit("accepted" if body.accept else "declined", user, request, plan, version=number,
+                     terms_ref=body.terms_hash if body.accept else None)
         return plan
 
     @router.post("/service-plans/{plan_id}/versions/{number}/withdraw", dependencies=gated)

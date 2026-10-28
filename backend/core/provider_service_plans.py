@@ -14,10 +14,16 @@ module is the provider-plan subject.
   the cadence. A month-to-month continuation discloses its own price and the
   notice to end it. A pause states what happens to charges and to the
   scheduled visits.
-* Each action is checked live: the provider must still reach the horse, and an
-  owner must still own it and be an adult. A plan books nothing and charges
-  nothing by itself: recurring invoices stay Finance's
-  (core/provider_recurring_invoices.py) and are not wired here.
+* Each read, action and notice is checked live: the provider must still reach
+  the horse, and an owner must still own it and be an adult. When none of the
+  owners who were asked still owns the horse (a sale), the plan is suspended:
+  the provider can no longer act on it and its view says the owners changed
+  (whether such a plan ends or the new owner is asked is a founder question).
+* A plan's category is one the provider's own access to the horse carries.
+  Only the listed term fields are kept, and a reduced charge during a pause
+  states its reduced price.
+* A plan books nothing and charges nothing by itself: recurring invoices stay
+  Finance's (core/provider_recurring_invoices.py) and are not wired here.
 """
 from __future__ import annotations
 
@@ -31,7 +37,7 @@ from core import agreement_lifecycle as al
 from core import provider_features
 from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS, is_owner_of
 from core.minor_communication import resolve_minor_recipients
-from core.provider_access import is_provider_user, require_provider_horse_access
+from core.provider_access import is_provider_user, provider_grants, require_provider_horse_access
 
 FEATURE = "service_plans"
 COLLECTION = "provider_service_plans"
@@ -50,7 +56,23 @@ def _cents(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= MAX_PRICE_CENTS
 
 
+TERMS_FIELDS = ("service", "category", "price_cents", "cadence", "description")
+CONTINUATION_FIELDS = ("price_cents", "notice_days")
+PAUSE_FIELDS = ("charges", "visits", "reduced_price_cents", "note")
+
+
+def _only(given: Dict[str, Any], allowed: tuple, what: str) -> Optional[str]:
+    extra = sorted(set(given) - set(allowed))
+    return f"{what} may only name: {', '.join(allowed)} (not {', '.join(extra)})." if extra else None
+
+
 def _check_terms(terms: Dict[str, Any]) -> Optional[str]:
+    why = _only(terms, TERMS_FIELDS, "terms")
+    if why:
+        return why
+    if terms.get("description") is not None and (not isinstance(terms["description"], str)
+                                                 or len(terms["description"]) > 1000):
+        return "terms.description is text of at most 1000 characters."
     if terms.get("category") not in CATEGORIES:
         return f"terms.category is one of: {', '.join(CATEGORIES)}."
     if not isinstance(terms.get("service"), str) or not 1 <= len(terms["service"].strip()) <= 200:
@@ -63,10 +85,20 @@ def _check_terms(terms: Dict[str, Any]) -> Optional[str]:
 
 
 def _check_continuation(cont: Dict[str, Any], terms: Dict[str, Any]) -> Optional[str]:
+    why = _only(cont, CONTINUATION_FIELDS, "continuation_terms")
+    if why:
+        return why
     return None if _cents(cont.get("price_cents")) else "continuation_terms.price_cents is a whole number of cents."
 
 
 def _check_pause(effects: Dict[str, Any]) -> Optional[str]:
+    why = _only(effects, PAUSE_FIELDS, "effects")
+    if why:
+        return why
+    if effects.get("charges") == "reduced" and not _cents(effects.get("reduced_price_cents")):
+        return "A reduced charge states effects.reduced_price_cents."
+    if effects.get("note") is not None and (not isinstance(effects["note"], str) or len(effects["note"]) > 500):
+        return "effects.note is text of at most 500 characters."
     if effects.get("charges") not in PAUSE_CHARGES:
         return f"effects.charges is one of: {', '.join(PAUSE_CHARGES)}."
     if effects.get("visits") not in PAUSE_VISITS:
@@ -106,9 +138,23 @@ async def _load(db, plan_id: str) -> Dict[str, Any]:
     return row
 
 
-async def _party(db, user: Dict[str, Any], plan_id: str) -> tuple:
+async def _current_acceptors(db, plan: Dict[str, Any], horse: Dict[str, Any]) -> List[str]:
+    """The asked owners who still own the horse and are adults, now."""
+    still = [a for a in plan.get("acceptor_ids") or [] if is_owner_of({"id": a}, horse)]
+    return await _adults(db, horse, still)
+
+
+async def _provider_reaches(db, plan: Dict[str, Any]) -> bool:
+    provider = await db.users.find_one({"id": plan.get("offeror_id")}, {"_id": 0})
+    if not provider or not is_provider_user(provider):
+        return False
+    return any(g.get("horse_id") == plan.get("subject_id") for g in await provider_grants(db, provider))
+
+
+async def _party(db, user: Dict[str, Any], plan_id: str, *, acting: bool = True) -> tuple:
     """(plan, horse) when the caller is still a party now: the provider who still reaches the horse, or an
-    adult who still owns it and was an acceptor. Anyone else gets 404."""
+    adult who still owns it and was an acceptor. Anyone else gets 404. The provider cannot act on a plan
+    none of whose asked owners still owns the horse (suspended)."""
     plan = await _load(db, plan_id)
     uid = user.get("id")
     horse = await db.horses.find_one({"id": plan.get("subject_id")}, {"_id": 0}) or {}
@@ -117,6 +163,8 @@ async def _party(db, user: Dict[str, Any], plan_id: str) -> tuple:
             await require_provider_horse_access(db, user, plan["subject_id"])
         except HTTPException:
             raise HTTPException(404, "Plan not found") from None
+        if acting and not await _current_acceptors(db, plan, horse):
+            raise HTTPException(409, "The owners who agreed this plan no longer own the horse; it is suspended.")
         return plan, horse
     if uid in (plan.get("acceptor_ids") or []) and is_owner_of(user, horse) and await _adults(db, horse, [uid]):
         return plan, horse
@@ -137,9 +185,9 @@ def _sided(plan: Dict[str, Any], row: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def view(plan: Dict[str, Any], today: Optional[str] = None) -> Dict[str, Any]:
+def view(plan: Dict[str, Any], today: Optional[str] = None, *, suspended: bool = False) -> Dict[str, Any]:
     keys = ("id", "subject_id", "horse_name", "barn_id", "provider_name", "created_at", "updated_at")
-    return {**{k: plan.get(k) for k in keys},
+    return {**{k: plan.get(k) for k in keys}, "suspended": suspended,
             "versions": [_sided(plan, v) for v in plan.get("versions") or []],
             "pauses": [_sided(plan, p) for p in plan.get("pauses") or []],
             "end_decisions": [_sided(plan, d) for d in plan.get("end_decisions") or []],
@@ -158,10 +206,12 @@ async def _notify(db, user_ids: List[str], plan: Dict[str, Any], event: str, tit
 
 
 async def _tell_other_side(db, user: Dict[str, Any], plan: Dict[str, Any], event: str, summary: str) -> None:
+    """Only to the other side's people who can act on it now (who still own the horse, or still reach it)."""
+    horse = await db.horses.find_one({"id": plan.get("subject_id")}, {"_id": 0}) or {}
     if user.get("id") == plan.get("offeror_id"):
-        await _notify(db, plan.get("acceptor_ids") or [], plan, event, f"Service plan: {plan.get('horse_name')}",
-                      summary, "/me/service-plans")
-    else:
+        await _notify(db, await _current_acceptors(db, plan, horse), plan, event,
+                      f"Service plan: {plan.get('horse_name')}", summary, "/me/service-plans")
+    elif await _provider_reaches(db, plan):
         await _notify(db, [plan["offeror_id"]], plan, event, f"Service plan: {plan.get('horse_name')}", summary,
                       "/service-provider/service-plans")
 
@@ -175,9 +225,13 @@ async def offer(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any
         raise HTTPException(422, "horse_id is required.")
     await require_provider_horse_access(db, user, horse_id)
     horse = await db.horses.find_one({"id": horse_id}, {"_id": 0}) or {}
+    terms = body.get("terms") if isinstance(body.get("terms"), dict) else {}
+    carried = {g.get("category") for g in await provider_grants(db, user) if g.get("horse_id") == horse_id}
+    if terms.get("category") in CATEGORIES and terms["category"] not in carried:
+        raise HTTPException(422, "A plan's category is one your access to this horse carries.")
     owners = await _adults(db, horse, [o for o in _owner_ids(horse) if o != user.get("id")])
-    if not owners:
-        raise HTTPException(409, "This horse has no adult owner to agree a plan with.")
+    if not owners:   # never says why (an owner's age is not the provider's to learn)
+        raise HTTPException(409, "No plan can be offered for this horse right now.")
     plan = al.new_agreement(SUBJECT, subject_id=horse_id, offeror_id=user["id"], acceptor_ids=owners,
                             terms=body.get("terms"), effective_from=body.get("effective_from"),
                             ends_on=body.get("ends_on"), continuation=body.get("continuation"),
@@ -192,10 +246,18 @@ async def offer(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any
 
 
 async def for_provider(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The provider's plans on horses they still reach (checked live, as each read is)."""
     if not is_provider_user(user):
         raise HTTPException(403, "Service provider account required")
+    reach = {g.get("horse_id") for g in await provider_grants(db, user)}
     rows = await db[COLLECTION].find({"offeror_id": user.get("id")}, {"_id": 0}).sort("created_at", -1).to_list(500)
-    return [view(r) for r in rows]
+    out = []
+    for row in rows:
+        if row.get("subject_id") not in reach:
+            continue
+        horse = await db.horses.find_one({"id": row.get("subject_id")}, {"_id": 0}) or {}
+        out.append(view(row, suspended=not await _current_acceptors(db, row, horse)))
+    return out
 
 
 async def for_owner(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -210,12 +272,12 @@ async def for_owner(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 async def get(db, user: Dict[str, Any], plan_id: str) -> Dict[str, Any]:
-    plan, _ = await _party(db, user, plan_id)
-    return view(plan)
+    plan, horse = await _party(db, user, plan_id, acting=False)
+    return view(plan, suspended=not await _current_acceptors(db, plan, horse))
 
 
 async def compare(db, user: Dict[str, Any], plan_id: str, number: int) -> Dict[str, Any]:
-    plan, _ = await _party(db, user, plan_id)
+    plan, _ = await _party(db, user, plan_id, acting=False)
     return al.compare(plan, number)
 
 
@@ -229,6 +291,10 @@ async def _apply(db, user: Dict[str, Any], plan_id: str, change, event: Optional
 
 
 async def propose(db, user, plan_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    plan = await _load(db, plan_id)
+    first = (plan.get("versions") or [{}])[0].get("terms") or {}
+    if isinstance(body.get("terms"), dict) and body["terms"].get("category") != first.get("category"):
+        raise HTTPException(422, "A plan keeps its category; offer a new plan for another service.")
     keep = {k: body[k] if k in body else al.KEEP for k in ("ends_on", "continuation", "continuation_terms")}
     return await _apply(db, user, plan_id, lambda p: al.propose(
         SUBJECT, p, by=user["id"], terms=body.get("terms"), effective_from=body.get("effective_from"),
