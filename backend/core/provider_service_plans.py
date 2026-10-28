@@ -46,6 +46,15 @@ CADENCES = ("weekly", "every_2_weeks", "every_4_weeks", "monthly", "every_6_week
 PAUSE_CHARGES = ("continue", "paused", "reduced")
 PAUSE_VISITS = ("skipped", "made_up_later", "held_slot")
 MAX_PRICE_CENTS = 10_000_000
+# The plan categories an access row's own category allows (core/onboarding_import_kinds.PROVIDER_CATEGORIES on
+# assignments; FD-27 grants carry vet, farrier or other). "other" is always open to a provider who reaches the
+# horse; a row with no category falls back to the provider's role.
+PLAN_CATEGORIES_FOR = {
+    "vet": ("vet", "rehab"), "farrier": ("farrier",),
+    "body_worker": ("body_worker", "rehab"), "chiropractor": ("body_worker", "rehab"),
+    "massage": ("body_worker", "rehab"), "acupuncturist": ("body_worker", "rehab"),
+}
+ROLE_CATEGORY = {"veterinarian": "vet", "farrier": "farrier"}
 
 
 def enabled(env=None) -> bool:
@@ -138,6 +147,21 @@ async def _load(db, plan_id: str) -> Dict[str, Any]:
     return row
 
 
+def _reaches(grant: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    """A grant row reaches the horse where it is now (its barn too, as require_provider_horse_access)."""
+    return grant.get("horse_id") == horse.get("id") and (not grant.get("barn_id")
+                                                         or grant.get("barn_id") == horse.get("barn_id"))
+
+
+async def allowed_categories(db, user: Dict[str, Any], horse: Dict[str, Any]) -> set:
+    rows = [g for g in await provider_grants(db, user) if _reaches(g, horse)]
+    out = {"other"} if rows else set()
+    for g in rows:
+        category = g.get("category") or ROLE_CATEGORY.get((user.get("role") or "").strip().lower(), "other")
+        out.update(PLAN_CATEGORIES_FOR.get(category, ("other",)))
+    return out
+
+
 async def _current_acceptors(db, plan: Dict[str, Any], horse: Dict[str, Any]) -> List[str]:
     """The asked owners who still own the horse and are adults, now."""
     still = [a for a in plan.get("acceptor_ids") or [] if is_owner_of({"id": a}, horse)]
@@ -148,7 +172,8 @@ async def _provider_reaches(db, plan: Dict[str, Any]) -> bool:
     provider = await db.users.find_one({"id": plan.get("offeror_id")}, {"_id": 0})
     if not provider or not is_provider_user(provider):
         return False
-    return any(g.get("horse_id") == plan.get("subject_id") for g in await provider_grants(db, provider))
+    horse = await db.horses.find_one({"id": plan.get("subject_id")}, {"_id": 0}) or {}
+    return any(_reaches(g, horse) for g in await provider_grants(db, provider))
 
 
 async def _party(db, user: Dict[str, Any], plan_id: str, *, acting: bool = True) -> tuple:
@@ -226,8 +251,7 @@ async def offer(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any
     await require_provider_horse_access(db, user, horse_id)
     horse = await db.horses.find_one({"id": horse_id}, {"_id": 0}) or {}
     terms = body.get("terms") if isinstance(body.get("terms"), dict) else {}
-    carried = {g.get("category") for g in await provider_grants(db, user) if g.get("horse_id") == horse_id}
-    if terms.get("category") in CATEGORIES and terms["category"] not in carried:
+    if terms.get("category") in CATEGORIES and terms["category"] not in await allowed_categories(db, user, horse):
         raise HTTPException(422, "A plan's category is one your access to this horse carries.")
     owners = await _adults(db, horse, [o for o in _owner_ids(horse) if o != user.get("id")])
     if not owners:   # never says why (an owner's age is not the provider's to learn)
@@ -249,13 +273,13 @@ async def for_provider(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The provider's plans on horses they still reach (checked live, as each read is)."""
     if not is_provider_user(user):
         raise HTTPException(403, "Service provider account required")
-    reach = {g.get("horse_id") for g in await provider_grants(db, user)}
+    grants = await provider_grants(db, user)
     rows = await db[COLLECTION].find({"offeror_id": user.get("id")}, {"_id": 0}).sort("created_at", -1).to_list(500)
     out = []
     for row in rows:
-        if row.get("subject_id") not in reach:
-            continue
         horse = await db.horses.find_one({"id": row.get("subject_id")}, {"_id": 0}) or {}
+        if not any(_reaches(g, horse) for g in grants):
+            continue
         out.append(view(row, suspended=not await _current_acceptors(db, row, horse)))
     return out
 
@@ -291,7 +315,7 @@ async def _apply(db, user: Dict[str, Any], plan_id: str, change, event: Optional
 
 
 async def propose(db, user, plan_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
-    plan = await _load(db, plan_id)
+    plan, _ = await _party(db, user, plan_id)   # a non-party learns nothing, the category included
     first = (plan.get("versions") or [{}])[0].get("terms") or {}
     if isinstance(body.get("terms"), dict) and body["terms"].get("category") != first.get("category"):
         raise HTTPException(422, "A plan keeps its category; offer a new plan for another service.")

@@ -257,3 +257,46 @@ def test_a_change_notifies_only_the_asked_owners_who_still_own_the_horse(client,
     assert client.post(f"{BASE}/{plan['id']}/versions", headers=h(FARRIER),
                        json={"terms": {**TERMS, "price_cents": 9900}, "effective_from": day(30)}).status_code == 200
     assert sorted(n["user_id"] for n in db.notifications.find({})) == [OWNER]
+
+
+@pytest.mark.parametrize("grant_category,role,allowed,refused", [
+    ("chiropractor", "service_provider", ["body_worker", "rehab", "other"], ["farrier", "vet"]),
+    ("massage", "service_provider", ["body_worker"], ["vet"]),
+    # No category: the role's. provider_access already refuses a farrier or vet any uncategorised row.
+    (None, "service_provider", ["other"], ["farrier", "vet"]),
+    ("dentist", "service_provider", ["other"], ["vet", "body_worker"]),
+])
+def test_real_access_categories_map_onto_plan_categories(
+        client, isolated_app_database, enabled, grant_category, role, allowed, refused):
+    db = seed(isolated_app_database)   # the monthly chiropractic plan A25 names can be offered
+    db.users.update_one({"id": FARRIER}, {"$set": {"role": role}})
+    db.horse_provider_assignments.update_one({"horse_id": "sp-h1"}, {"$set": {"category": grant_category}})
+    ROLES[FARRIER] = role
+    try:
+        for category in allowed:
+            assert offer(client, terms={**TERMS, "category": category}).status_code == 201, category
+        for category in refused:
+            assert offer(client, terms={**TERMS, "category": category}).status_code == 422, category
+    finally:
+        ROLES[FARRIER] = "farrier"
+
+
+def test_a_stranger_learns_nothing_from_a_change_attempt(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    plan = offer(client).json()
+    for category in ("farrier", "vet"):
+        got = client.post(f"{BASE}/{plan['id']}/versions", headers=h(STRANGER),
+                          json={"terms": {**TERMS, "category": category}, "effective_from": day(30)})
+        assert got.status_code == 404
+
+
+def test_after_a_barn_move_a_stale_grant_neither_lists_nor_hears(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    plan = accept_v(client, offer(client, effective_from=day(0)).json()).json()
+    db.horses.update_one({"id": "sp-h1"}, {"$set": {"barn_id": "sp-elsewhere"}})
+    assert client.get("/api/service-provider/service-plans", headers=h(FARRIER)).json()["items"] == []
+    db.notifications.delete_many({})
+    body = {"starts_on": day(20), "expected_return_on": day(50),
+            "effects": {"charges": "paused", "visits": "skipped"}}
+    client.post(f"{BASE}/{plan['id']}/pauses", headers=h(OWNER), json=body)
+    assert db.notifications.count_documents({"user_id": FARRIER}) == 0
