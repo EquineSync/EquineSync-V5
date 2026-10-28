@@ -209,3 +209,9 @@ def test_a_bought_answer_is_kept_when_adding_the_item_fails_and_the_next_look_ad
     monkeypatch.setattr(owner_tack, "create", real)
     listed = client.get(ROOT, headers=h("owner_tr")).json()[0]
     assert listed["owner_tack_item_id"] and db.owner_tack_items.count_documents({"name": "Half pad"}) == 1
+
+
+def test_a_removed_custodian_cannot_advise_on_the_horse(client, db, on):
+    db.horses.update_one({"id": "h_comet"}, {"$set": {"removed_custodian_user_ids": ["trainer_tr"]}})
+    assert client.get(f"{ROOT}/client-tack", params={"horse_id": "h_comet"}, headers=h("trainer_tr")).status_code == 404
+    assert rec(client, rid="rec-removed-1").status_code == 404

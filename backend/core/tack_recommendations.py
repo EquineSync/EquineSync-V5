@@ -111,7 +111,9 @@ async def _advisor(db, user: Dict[str, Any], horse_id: Any) -> str:
     if not isinstance(horse_id, str) or not horse_id.strip():
         raise HTTPException(422, "horse_id is required.")
     barn_id = resolve_barn_id(user)
-    horse = await db.horses.find_one({"id": horse_id, "barn_id": barn_id, "archived_at": {"$exists": False}}, {"_id": 0, "id": 1})
+    from core.horse_scope import horse_read_filter
+    # The same fence as the horse ledger: a removed custodian is told the horse does not exist (FD-2026-09-09-27).
+    horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id, "archived_at": {"$exists": False}}), {"_id": 0, "id": 1})
     if not horse:
         raise HTTPException(404, "Horse not found")
     from core import barn_scope

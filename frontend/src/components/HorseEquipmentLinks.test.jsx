@@ -28,3 +28,15 @@ test("shows linked tack as it is now and links another row", async () => {
   fireEvent.change(screen.getByLabelText("Link Snaffle to tack"), { target: { value: "otk_1" } });
   await waitFor(() => expect(api.put).toHaveBeenCalledWith("/horse-equipment-links/h1/eq_2", { owner_tack_item_id: "otk_1" }));
 });
+
+test("a link to an item no longer listed can still be cleared", async () => {
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/capabilities") ? { enabled: true }
+    : url.endsWith("/linkable") ? [{ id: "otk_1", name: "Close-contact saddle" }]
+    : [{ equipment_id: "eq_2", owner_tack_item_id: "otk_9", available: false, item: null }] }));
+  api.put.mockResolvedValue({ data: {} });
+  render(<HorseEquipmentLinks horseId="h1" equipment={EQ} />);
+  const select = await screen.findByLabelText("Link Snaffle to tack");
+  expect(select).toHaveValue("otk_9");
+  fireEvent.change(select, { target: { value: "" } });
+  await waitFor(() => expect(api.put).toHaveBeenCalledWith("/horse-equipment-links/h1/eq_2", { owner_tack_item_id: null }));
+});

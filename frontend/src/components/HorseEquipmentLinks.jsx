@@ -65,6 +65,10 @@ export default function HorseEquipmentLinks({ horseId, equipment = [] }) {
               <select className="input text-[12px]" value={link?.owner_tack_item_id || ""} disabled={busy}
                 aria-label={`Link ${eq.label || eq.category} to tack`} onChange={(e) => change(eq.id, e.target.value)}>
                 <option value="">No link</option>
+                {/* A link to an item no longer listed here can still be cleared. */}
+                {link && !options.some((o) => o.id === link.owner_tack_item_id) && (
+                  <option value={link.owner_tack_item_id} disabled>Unavailable item</option>
+                )}
                 {options.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
               </select>
             )}

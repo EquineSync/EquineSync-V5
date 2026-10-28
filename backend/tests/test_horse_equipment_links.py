@@ -82,3 +82,10 @@ def test_unlinking_removes_only_the_link(client, db, on):
     gone = client.put(f"{ROOT}/h_comet/eq_saddle", headers=h("groom_hel"), json={"owner_tack_item_id": None})
     assert gone.status_code == 200 and client.get(f"{ROOT}/h_comet", headers=h("groom_hel")).json() == []
     assert db.owner_tack_items.find_one({"id": "otk_here"}) and db.horse_equipment.find_one({"id": "eq_saddle"})
+
+
+def test_a_removed_custodian_is_told_the_horse_does_not_exist(client, db, on):
+    db.horses.update_one({"id": "h_comet"}, {"$set": {"removed_custodian_user_ids": ["groom_hel"]}})
+    assert client.get(f"{ROOT}/h_comet", headers=h("groom_hel")).status_code == 404
+    assert client.get(f"{ROOT}/h_comet/linkable", headers=h("groom_hel")).status_code == 404
+    assert link(client, "groom_hel", "otk_here").status_code == 404

@@ -21,7 +21,6 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 
-from core.tenancy import resolve_barn_id
 
 FEATURE = "horse_equipment_links"
 COLLECTION = "horse_equipment_links"
@@ -43,7 +42,9 @@ async def _ensure_indexes(db) -> None:
 async def _horse(db, user: Dict[str, Any], horse_id: Any) -> Dict[str, Any]:
     if not isinstance(horse_id, str) or not horse_id.strip():
         raise HTTPException(422, "horse_id is required.")
-    horse = await db.horses.find_one({"id": horse_id, "barn_id": resolve_barn_id(user), "archived_at": {"$exists": False}}, {"_id": 0})
+    from core.horse_scope import horse_read_filter
+    # The same fence as the horse ledger: a removed custodian is told the horse does not exist (FD-2026-09-09-27).
+    horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id, "archived_at": {"$exists": False}}), {"_id": 0})
     if not horse:
         raise HTTPException(404, "Horse not found")
     return horse
@@ -116,7 +117,8 @@ async def set_link(db, user: Dict[str, Any], horse_id: str, equipment_id: str, b
     if not isinstance(item_id, str) or item_id not in visible:
         raise HTTPException(422, "Link one of this horse's owners' tack items that you can see here.")
     now = datetime.now(timezone.utc).isoformat()
-    await db[COLLECTION].update_one(key, {"$set": {**key, "owner_tack_item_id": item_id, "linked_at": now,
+    # Only non-key fields in $set, so a racing first link is retried by the server instead of failing.
+    await db[COLLECTION].update_one(key, {"$set": {"owner_tack_item_id": item_id, "linked_at": now,
                                                    "linked_by": {"id": user.get("id"), "name": user.get("full_name")}}},
                                     upsert=True)
     item = visible[item_id]
