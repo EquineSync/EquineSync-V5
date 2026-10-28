@@ -612,7 +612,9 @@ async def _refresh_entitlements(db, sub_doc: dict, plan_tier_code: Optional[str]
         {"stripe_subscription_id": sub_doc["stripe_subscription_id"]},
         {"$set": {"entitlements_snapshot": snapshot, "updated_at": _now_iso()}},
     )
-    if sub_doc.get("barn_id"):
+    if sub_doc.get("barn_id") and await billing_workspace.subscription_holds_barn(
+            db, sub_doc["barn_id"], (sub_doc.get("id"), sub_doc.get("stripe_subscription_id"))):
+        # Only the subscription the barn points at sets its entitlements.
         await db.barns.update_one(
             {"id": sub_doc["barn_id"]},
             {
@@ -733,7 +735,12 @@ async def _h_checkout_session_completed(db, event):
         {"stripe_subscription_id": stripe_subscription_id}
     )
     if existing:
-        barn_id = existing.get("barn_id") or barn_id
+        # Repair the stored barn, unless the stored row is a personal plan a
+        # non-manager attached to a facility before the fix.
+        barn_id = await billing_workspace.billing_barn_for(
+            db, existing.get("barn_id") or barn_id, existing.get("owner_user_id") or metadata.get("owner_user_id"))
+        if barn_id != existing.get("barn_id"):
+            return barn_id, ("checkout_replay_not_repointed", stripe_subscription_id)
         await db.barns.update_one(
             {"id": barn_id},
             {

@@ -10,7 +10,7 @@ the same ``acct_owner_...`` id an individual owner's plan and an FD-44 signup's
 private workspace already use, so a solo signup whose barn is that private
 workspace keeps finalizing there without an admin role.
 """
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterable, Optional
 
 from core.account_context import standalone_owner_membership_from_user
 from core.barn_scope import BARN_MANAGEMENT_ROLES, role_of
@@ -62,3 +62,21 @@ async def billing_barn_for(db, barn_id: Optional[str], owner_user_id: Optional[s
     if not user:
         return barn_id
     return barn_id if await may_bill_barn(db, user, barn_id) else personal_workspace_id(user)
+
+
+async def subscription_holds_barn(db, barn_id: Optional[str], subscription_ids: Iterable[Optional[str]]) -> bool:
+    """Whether a subscription may write a barn's billing mirrors (dunning,
+    entitlements, usage limits, its pointer on a replay): the barn points at
+    it, or it is the subscription the barn last let go. A row attached to a
+    facility before the fix, while the facility points at the manager's plan,
+    holds nothing. A barn with no row yet is held by whoever creates it."""
+    ids = {i for i in subscription_ids if i}
+    if not barn_id or not ids:
+        return False
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "subscription_id": 1, "last_inactive_subscription_id": 1})
+    if not barn:
+        return True
+    pointer = barn.get("subscription_id")
+    if pointer in ids:
+        return True
+    return pointer is None and barn.get("last_inactive_subscription_id") in ids

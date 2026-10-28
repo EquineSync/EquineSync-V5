@@ -17,8 +17,18 @@ Flags per barn (ids and roles only, no names or emails):
   Stripe subscription for the barn is active;
 - ``pointer_differs_from_newest_active_stripe``: the barn points somewhere
   other than its newest active Stripe subscription;
-- ``non_manager_subscriptions``: active subscription rows on this barn bought
-  by users who may not bill it (a personal plan attached to the facility).
+- ``non_manager_subscriptions``: active subscription rows on this barn, Stripe
+  or App Store / Google Play, bought by users who may not bill it (a personal
+  plan attached to the facility);
+- ``pointer_empty_with_active_paid``: the barn points at nothing while a paid
+  subscription for it is active (the old deactivation could clear a
+  facility's pointer when a stray personal plan ended);
+- ``stripe_customer_from_non_manager``: the barn's Stripe customer is the one
+  a non-manager's subscription was created under, so the manager's checkout
+  and portal would reuse that person's customer.
+
+Barns are found both by their own pointer and by any active subscription row
+that names them, so a facility whose pointer was cleared is still scanned.
 
     MONGO_URL=... DB_NAME=... python backend/scripts/billing_pointer_inventory.py > inventory.json
 """
@@ -49,15 +59,26 @@ async def _owner_may_bill(db, owner_id, barn_id, cache) -> Any:
     return cache[key]
 
 
+def _is_store_row(row: Dict[str, Any]) -> bool:
+    return str(row.get("id") or "").startswith("store_")
+
+
 async def inventory(db) -> Dict[str, Any]:
     cache: Dict[Any, Any] = {}
     findings: List[Dict[str, Any]] = []
-    barns = await db.barns.find({"$or": [{"subscription_id": {"$nin": [None, ""]}},
-                                         {"subscription_tier_code": {"$nin": [None, ""]}}]},
-                                {"_id": 0, "id": 1, "subscription_id": 1, "subscription_tier_code": 1,
-                                 "billing_scope": 1, "account_type": 1, "owner_user_id": 1}).to_list(length=None)
+    fields = {"_id": 0, "id": 1, "subscription_id": 1, "subscription_tier_code": 1, "billing_scope": 1,
+              "account_type": 1, "owner_user_id": 1, "stripe_customer_id": 1}
+    barns = {b["id"]: b for b in await db.barns.find(
+        {"$or": [{"subscription_id": {"$nin": [None, ""]}}, {"subscription_tier_code": {"$nin": [None, ""]}}]},
+        fields).to_list(length=None)}
+    active_ids = await db.subscriptions.distinct("barn_id", {"status": {"$in": ACTIVE}})
+    for barn_id in active_ids:
+        if barn_id and barn_id not in barns:
+            row = await db.barns.find_one({"id": barn_id}, fields)
+            if row:
+                barns[barn_id] = row
     scanned = 0
-    for barn in barns:
+    for barn in barns.values():
         if _is_personal_row(barn):
             continue
         scanned += 1
@@ -70,11 +91,14 @@ async def inventory(db) -> Dict[str, Any]:
             if allowed is False:
                 flags["pointer_set_by_non_manager"] = {"subscription_id": pointer, "owner_user_id": current.get("owner_user_id"),
                                                        "plan_tier_code": current.get("plan_tier_code")}
-        paid = await db.subscriptions.find({"barn_id": barn_id, "stripe_subscription_id": {"$nin": [None, ""]},
-                                            "status": {"$in": ACTIVE}}, {"_id": 0}).sort("created_at", -1).to_list(length=None)
+        active = await db.subscriptions.find({"barn_id": barn_id, "status": {"$in": ACTIVE}}, {"_id": 0}
+                                             ).sort("created_at", -1).to_list(length=None)
+        paid = [r for r in active if r.get("stripe_subscription_id") or _is_store_row(r)]
         if paid:
             newest = paid[0]
-            if str(pointer or "").startswith(FREE_PREFIXES):
+            if not pointer:
+                flags["pointer_empty_with_active_paid"] = {"active_paid_subscription_id": newest.get("id")}
+            elif str(pointer).startswith(FREE_PREFIXES):
                 flags["free_pointer_over_paid"] = {"pointer": pointer, "active_paid_subscription_id": newest.get("id")}
             elif pointer != newest.get("id"):
                 flags["pointer_differs_from_newest_active_stripe"] = {"pointer": pointer, "newest_active": newest.get("id")}
@@ -82,9 +106,17 @@ async def inventory(db) -> Dict[str, Any]:
         for row in paid:
             if await _owner_may_bill(db, row.get("owner_user_id"), barn_id, cache) is False:
                 strays.append({"subscription_id": row.get("id"), "owner_user_id": row.get("owner_user_id"),
-                               "plan_tier_code": row.get("plan_tier_code")})
+                               "plan_tier_code": row.get("plan_tier_code"), "source": "store" if _is_store_row(row) else "stripe"})
         if strays:
             flags["non_manager_subscriptions"] = strays
+        customer = barn.get("stripe_customer_id")
+        if customer:
+            for row in await db.subscriptions.find({"stripe_customer_id": customer}, {"_id": 0, "id": 1, "owner_user_id": 1}
+                                                   ).to_list(length=None):
+                if await _owner_may_bill(db, row.get("owner_user_id"), barn_id, cache) is False:
+                    flags["stripe_customer_from_non_manager"] = {"subscription_id": row.get("id"),
+                                                                 "owner_user_id": row.get("owner_user_id")}
+                    break
         if flags:
             findings.append({"barn_id": barn_id, "subscription_tier_code": barn.get("subscription_tier_code"), **flags})
     return {"read_only": True, "facility_barns_scanned": scanned, "barns_flagged": len(findings), "findings": findings}

@@ -83,6 +83,11 @@ SELF_SERVICE_ROLE_TIERS = {
     "elite_barn": {"barn_owner", "admin", "barn_manager"},
 }
 OWNER_BILLING_TIERS = {"individual_owner", "private_owner_plus"}
+# A person's own plans: they bill that person's workspace whoever buys them,
+# a manager included (core.billing_workspace). Barn tiers and the free tier
+# bill the barn the buyer manages.
+PERSONAL_TIERS = OWNER_BILLING_TIERS | {"trainer_no_lesson", "trainer_lesson_15", "trainer_lesson_50",
+                                        "service_provider_premium", "service_provider_free"}
 TRIAL_DAYS = 14
 
 
@@ -196,7 +201,7 @@ def _uses_personal_billing_workspace(user: dict, tier: Optional[str] = None) -> 
     """A purchase (``tier`` given) by someone who does not manage their barn
     bills their own workspace, never the facility (core.billing_workspace).
     Read paths (no tier) keep the barn."""
-    if _uses_individual_owner_billing_workspace(user, tier):
+    if _uses_individual_owner_billing_workspace(user, tier) or tier in PERSONAL_TIERS:
         return True
     return tier is not None and not billing_workspace.manages_own_barn(user)
 
@@ -602,6 +607,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if tier in LOCAL_FREE_TIERS:
             barn = await _resolve_or_create_barn(db, user, tier=tier)
             await _require_may_bill(db, user, barn)
+            current = await db.subscriptions.find_one({"id": barn.get("subscription_id")}, {"_id": 0}) if barn.get("subscription_id") else None
+            if current and current.get("stripe_subscription_id") and current.get("status") in ("active", "trialing", "past_due"):
+                raise HTTPException(409, "This account has an active paid plan; change or cancel it in billing first.")
             plan = await db.plans.find_one({"tier_code": tier}, {"_id": 0})
             snapshot = (plan or {}).get("feature_limits") or {}
             now = _now_iso()

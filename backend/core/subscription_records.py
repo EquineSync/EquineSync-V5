@@ -64,6 +64,9 @@ async def sync_account_subscription_records(db, subscription: Mapping[str, Any] 
     account_id = account_row.get("account_id")
     if not account_id:
         return
+    from core.billing_workspace import subscription_holds_barn
+    if not await subscription_holds_barn(db, account_id, (subscription.get("id"), subscription.get("stripe_subscription_id"))):
+        return  # a subscription the account does not point at never sets its limits
     plan = plan_by_code(account_row["plan_code"])
     limits_row = subscription_to_account_limits_shape(
         subscription=account_row,

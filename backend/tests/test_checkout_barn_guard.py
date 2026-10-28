@@ -154,3 +154,80 @@ def test_the_read_only_inventory_flags_pointers_a_non_manager_set():
         assert [s["subscription_id"] for s in flagged["non_manager_subscriptions"]] == ["sub_stray"]
         assert await db.barns.find_one({"id": FACILITY}) == before  # nothing written
     _scenario(check)
+
+
+def test_a_personal_plan_already_on_a_facility_changes_nothing_there(monkeypatch):
+    """Rows a non-manager attached before the fix: their dunning, plan change,
+    usage limits and replays never reach the facility, which points at the
+    manager's plan."""
+    from core import dunning, subscription_records
+
+    async def check(c, db, people, actor):
+        await db.subscriptions.insert_many([
+            {"id": PAID_POINTER, "barn_id": FACILITY, "owner_user_id": "u_manager", "plan_tier_code": "advanced_barn",
+             "stripe_subscription_id": PAID_POINTER, "status": "active"},
+            {"id": "sub_stray", "barn_id": FACILITY, "owner_user_id": "u_trainer", "plan_tier_code": "trainer_lesson_15",
+             "stripe_subscription_id": "sub_stray", "status": "active"}])
+        stray = await db.subscriptions.find_one({"id": "sub_stray"}, {"_id": 0})
+        await H._refresh_entitlements(db, stray, "trainer_lesson_50")
+        await subscription_records.sync_account_subscription_records(db, stray)
+        assert await db.account_usage_limits.count_documents({"account_id": FACILITY}) == 0
+        await dunning.sync_dunning_state(db, subscription_id="sub_stray", status="past_due")
+        barn = await db.barns.find_one({"id": FACILITY})
+        assert "dunning_stage" not in barn and "dunning_restricted" not in barn
+        replay = _completed(FACILITY, "u_trainer", "sub_stray")
+        status, _ = await H.process_event(db, replay)
+        assert status == 200
+        barn = await db.barns.find_one({"id": FACILITY})
+        assert barn["subscription_id"] == PAID_POINTER and barn["subscription_entitlements"] == {"horses": 60}
+        # the facility's own plan still writes its mirrors
+        paid = await db.subscriptions.find_one({"id": PAID_POINTER}, {"_id": 0})
+        await subscription_records.sync_account_subscription_records(db, paid)
+        assert await db.account_usage_limits.count_documents({"account_id": FACILITY}) == 1
+    _scenario(check)
+
+
+def test_a_manager_buying_a_personal_plan_bills_their_own_workspace_and_free_never_replaces_paid():
+    async def check(c, db, people, actor):
+        manager = people["manager"]
+        for tier in ("trainer_lesson_15", "individual_owner", "service_provider_premium"):
+            assert S._billing_workspace_id(manager, tier) == billing_workspace.personal_workspace_id(manager)
+        await db.subscriptions.insert_one({"id": PAID_POINTER, "barn_id": FACILITY, "owner_user_id": "u_manager",
+                                           "plan_tier_code": "advanced_barn", "stripe_subscription_id": PAID_POINTER,
+                                           "status": "active"})
+        actor["value"] = manager
+        r = await c.post("/api/subscriptions/checkout", json={"plan_tier_code": "free", "billing_cycle": "monthly",
+                                                               "origin_url": "http://localhost:3000"})
+        assert r.status_code == 409
+        await _facility_untouched_except_rows(db)
+    _scenario(check)
+
+
+async def _facility_untouched_except_rows(db):
+    barn = await db.barns.find_one({"id": FACILITY})
+    assert barn["subscription_id"] == PAID_POINTER and barn["subscription_tier_code"] == "advanced_barn"
+
+
+def test_the_inventory_finds_a_cleared_pointer_a_borrowed_customer_and_store_rows():
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location("billing_pointer_inventory2",
+                                                  Path(__file__).resolve().parents[1] / "scripts" / "billing_pointer_inventory.py")
+    inv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(inv)
+
+    async def check(c, db, people, actor):
+        await db.barns.update_one({"id": FACILITY}, {"$set": {"subscription_id": None, "stripe_customer_id": "cus_trainer"}})
+        await db.subscriptions.insert_many([
+            {"id": "sub_mgr", "barn_id": FACILITY, "owner_user_id": "u_manager", "plan_tier_code": "advanced_barn",
+             "status": "active", "stripe_subscription_id": "sub_mgr", "stripe_customer_id": "cus_mgr", "created_at": "2026-10-01"},
+            {"id": "sub_tr", "barn_id": FACILITY, "owner_user_id": "u_trainer", "plan_tier_code": "trainer_lesson_15",
+             "status": "canceled", "stripe_subscription_id": "sub_tr", "stripe_customer_id": "cus_trainer"},
+            {"id": f"store_{FACILITY}", "barn_id": FACILITY, "owner_user_id": "u_owner", "plan_tier_code": "individual_owner",
+             "status": "active", "stripe_subscription_id": None, "created_at": "2026-09-01"}])
+        report = await inv.inventory(db)
+        flagged = report["findings"][0]
+        assert flagged["pointer_empty_with_active_paid"]["active_paid_subscription_id"] == "sub_mgr"
+        assert flagged["stripe_customer_from_non_manager"]["owner_user_id"] == "u_trainer"
+        assert [s["source"] for s in flagged["non_manager_subscriptions"]] == ["store"]
+    _scenario(check)
