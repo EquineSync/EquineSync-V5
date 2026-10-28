@@ -124,3 +124,20 @@ def test_a_minor_cannot_answer_a_recommendation_and_the_guardian_can(client, db,
         assert bought.status_code == 200, bought.text
     assert db.owner_tack_items.find_one({"owner_user_id": "minor_gml", "name": "Thing"})
     assert db.recurring_orders.find_one({"owner_user_id": "minor_gml", "item_name": "Thing"})
+
+
+def test_a_guardian_whose_link_ended_after_the_message_cannot_answer_for_the_minor(client, db, on):
+    rec_id = "crec_" + "b" * 32
+    db.consumable_recommendations.insert_one({
+        "id": rec_id, "barn_id": BARN, "horse_id": "h_gml", "horse_name": "Pony", "owner_user_id": "minor_gml",
+        "owner_name": "minor_gml", "from_user_id": "someone", "from_name": "Trainer", "item_name": "Thing", "kind": "feed",
+        "how_often": "Weekly", "status": "open", "recurring_order_id": None, "care_change_id": None, "purchase_url": None,
+        "notice": {"outcome": "sent", "message_id": "m2", "recipient_rule": "guardian_copy"},
+        "audience_user_ids": ["guardian_gml", "minor_gml"], "version": 1, "created_at": "2026-10-28T10:00:00+00:00",
+        "updated_at": "2026-10-28T10:00:00+00:00", "create_request_id": "seed-" + rec_id, "create_fingerprint": "x"})
+    # The message reached them while the link was active; the link has since ended.
+    db.guardian_links.update_one({"id": "gl_gml"}, {"$set": {"status": "revoked"}})
+    refused = client.post(f"/api/consumable-recommendations/{rec_id}/decision", headers=h("guardian_gml"), json={"status": "bought"})
+    assert refused.status_code == 403
+    assert db.consumable_recommendations.find_one({"id": rec_id})["status"] == "open"
+    assert db.recurring_orders.count_documents({}) == 0

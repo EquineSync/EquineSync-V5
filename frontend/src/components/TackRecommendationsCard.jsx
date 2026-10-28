@@ -143,7 +143,7 @@ export function MyTackRecommendations() {
     setBusy(true);
     try {
       await api.post(`/tack-recommendations/${row.id}/decision`, { status });
-      toast.success(status === "bought" ? "Added to your tack." : "Marked not needed.");
+      toast.success(status === "bought" ? "Added to the tack list." : "Marked not needed.");
     } catch (err) {
       toast.error(refusal(err, "Could not save. Refreshed."));
     } finally {

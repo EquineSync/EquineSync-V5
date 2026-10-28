@@ -110,6 +110,7 @@ export function RecurringOrdersCard({ horses = [] }) {
   const [form, setForm] = useState({ item: "", kind: "supplement", often: "", horse: "", url: "" });
   const [busy, setBusy] = useState(false);
   const [whose, setWhose] = useState("");  // "": my own list; otherwise a minor I am the verified guardian for
+  const whoseRef = useRef("");
   const attempt = useRef({ key: "", id: "" });
   const live = useRef(true);
   const epoch = useRef(0);
@@ -117,14 +118,24 @@ export function RecurringOrdersCard({ horses = [] }) {
   const load = useCallback(async () => {
     const mine = ++epoch.current;  // a late answer for the other list is dropped
     try {
-      const [o, r] = await Promise.all([api.get("/recurring-orders", ...forUser(whose)), api.get("/consumable-recommendations")]);
+      // Always the list shown now, even when a reload started before the switch.
+      const [o, r] = await Promise.all([api.get("/recurring-orders", ...forUser(whoseRef.current)),
+        api.get("/consumable-recommendations")]);
       if (!live.current || mine !== epoch.current) return;
       setOrders(Array.isArray(o.data) ? o.data : []);
       setRecs(Array.isArray(r.data) ? r.data : []);
     } catch {
       if (live.current && mine === epoch.current) setOrders(null);
     }
-  }, [whose]);
+  }, []);
+  const switchTo = (next) => {
+    whoseRef.current = next;
+    attempt.current = { key: "", id: "" };
+    setForm((f) => ({ ...f, horse: "" }));  // a horse from one list never rides along to another
+    setWhose(next);
+    setOrders(undefined);
+    load();
+  };
   useEffect(() => {
     live.current = true;
     api.get("/consumable-recommendations/capabilities").then(({ data }) => {
@@ -133,10 +144,7 @@ export function RecurringOrdersCard({ horses = [] }) {
     return () => { live.current = false; };
   }, []);
   useEffect(() => {
-    if (caps?.enabled) {
-      setOrders(undefined);
-      load();
-    }
+    if (caps?.enabled) load();
   }, [caps, load]);
   if (!caps?.enabled) return null;
   const readOnly = Boolean(caps.read_only) && !whose;  // a minor reads their own list; their guardian manages it
@@ -176,14 +184,17 @@ export function RecurringOrdersCard({ horses = [] }) {
       setForm((f) => ({ ...f, item: "", often: "", url: "" }));
     }, "Added to your recurring orders.", "Could not add it.");
   };
-  const open = recs.filter((r) => r.status === "open");
+  // Only the recommendations for the list shown: a minor's on theirs, everything else on mine.
+  const minorIds = (caps.managed_minors || []).map((m) => m.user_id);
+  const open = recs.filter((r) => r.status === "open"
+    && (whose ? r.owner_user_id === whose : !minorIds.includes(r.owner_user_id)));
 
   return (
     <Card hover={false} className="mt-4" data-testid="recurring-orders">
       <div className="label-eyebrow-muted mb-1">{minor ? `${minor.name}'s recurring orders` : "Recurring orders"}</div>
       <div className="text-[12.5px] text-equine-inkMuted mb-3">{readOnly ? "Your guardian keeps this list for you."
         : "Supplements, medication and specialized feed your horses need regularly. Your list; it goes with you."}</div>
-      <WhoseList caps={caps} whose={whose} setWhose={setWhose} mine="My recurring orders" label="Whose recurring orders" />
+      <WhoseList caps={caps} whose={whose} setWhose={switchTo} mine="My recurring orders" label="Whose recurring orders" />
       {open.length > 0 && (
         <ul className="space-y-3 mb-4" aria-label="Recommended supplies">
           {open.map((r) => (

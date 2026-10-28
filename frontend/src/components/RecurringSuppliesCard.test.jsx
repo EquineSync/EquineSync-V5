@@ -103,3 +103,25 @@ test("a minor reads recommendations and orders without answering or changing the
   expect(screen.queryByText("Remove")).toBeNull();
   expect(screen.queryByTestId("recurring-order-add")).toBeNull();
 });
+
+test("switching lists clears the horse and shows only that list's recommendations", async () => {
+  const MINE = { ...REC, id: "crec_mine", owner_user_id: "me", item_name: "My supplement" };
+  const THEIRS = { ...REC, id: "crec_m", owner_user_id: "m1", item_name: "Pony supplement" };
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/capabilities")
+    ? { enabled: true, managed_minors: [{ user_id: "m1", name: "Riley" }] }
+    : url === "/recurring-orders" ? [] : [MINE, THEIRS] }));
+  api.post.mockResolvedValue({ data: {} });
+  render(<RecurringOrdersCard horses={[{ id: "h1", name: "Comet" }]} />);
+  expect(await screen.findByTestId("supply-rec-crec_mine")).toBeInTheDocument();
+  expect(screen.queryByTestId("supply-rec-crec_m")).toBeNull();
+  fireEvent.change(screen.getByLabelText("For horse"), { target: { value: "h1" } });
+  fireEvent.change(screen.getByLabelText("Whose recurring orders"), { target: { value: "m1" } });
+  expect(await screen.findByTestId("supply-rec-crec_m")).toBeInTheDocument();
+  expect(screen.queryByTestId("supply-rec-crec_mine")).toBeNull();
+  await screen.findByText("No recurring orders yet.");
+  fireEvent.change(screen.getByLabelText("Supply"), { target: { value: "Pony feed" } });
+  fireEvent.change(screen.getByLabelText("How often"), { target: { value: "Weekly" } });
+  fireEvent.click(screen.getByTestId("recurring-order-add"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/recurring-orders", expect.objectContaining({ horse_id: null }),
+    { params: { for_user_id: "m1" } }));
+});

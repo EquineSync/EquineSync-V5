@@ -143,6 +143,11 @@ def test_a_guardian_only_recommendation_is_never_shown_to_the_child(client, db, 
     USERS["guardian_tr"] = "parent"
     db.users.insert_one({"id": "guardian_tr", "email": "guardian_tr@example.test", "full_name": "guardian_tr", "role": "parent",
                          "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active"})
+    # A verified guardian link (founder B7-5): an answer for the owner needs one now, not only the message audience.
+    db.users.update_one({"id": "minor_tr"}, {"$set": {"student_profile_id": "s_tr"}})
+    db.student_profiles.insert_one({"id": "s_tr", "barn_id": BARN, "minor_status": "under_13", "user_id": "minor_tr"})
+    db.guardian_links.insert_one({"id": "gl_tr", "barn_id": BARN, "guardian_user_id": "guardian_tr",
+                                  "student_profile_id": "s_tr", "status": "active"})
     try:
         # As the path stores a guardian-only send: the child is left out and the message is addressed to the guardian.
         rec = _seed_rec(db, "trec_guard1", "msg_guard1", "guardian_only", ["trainer_tr", "guardian_tr"], ["guardian_tr"],

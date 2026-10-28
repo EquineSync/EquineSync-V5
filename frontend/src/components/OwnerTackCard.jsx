@@ -18,6 +18,7 @@ export function OwnerTackCard({ className = "mt-4" }) {
   const [form, setForm] = useState({ name: "", category: "saddle", condition: "good", notes: "", keptHere: user?.workspace !== "private" });
   const [busy, setBusy] = useState(false);
   const [whose, setWhose] = useState("");  // "": my own list; otherwise a minor I am the verified guardian for
+  const whoseRef = useRef("");
   const attempt = useRef({ key: "", id: "" });
   const live = useRef(true);
   const epoch = useRef(0);
@@ -27,12 +28,20 @@ export function OwnerTackCard({ className = "mt-4" }) {
   const load = useCallback(async () => {
     const mine = ++epoch.current;  // a late answer for the other list is dropped
     try {
-      const { data } = await api.get("/owner-tack", ...forUser(whose));
+      // Always the list shown now, even when a reload started before the switch.
+      const { data } = await api.get("/owner-tack", ...forUser(whoseRef.current));
       if (live.current && mine === epoch.current) setItems(Array.isArray(data) ? data : []);
     } catch {
       if (live.current && mine === epoch.current) setItems(null);
     }
-  }, [whose]);
+  }, []);
+  const switchTo = (next) => {
+    whoseRef.current = next;
+    attempt.current = { key: "", id: "" };
+    setWhose(next);
+    setItems(undefined);
+    load();
+  };
   useEffect(() => {
     live.current = true;
     api.get("/owner-tack/capabilities").then(({ data }) => {
@@ -41,10 +50,7 @@ export function OwnerTackCard({ className = "mt-4" }) {
     return () => { live.current = false; };
   }, []);
   useEffect(() => {
-    if (caps?.enabled) {
-      setItems(undefined);
-      load();
-    }
+    if (caps?.enabled) load();
   }, [caps, load]);
   if (!caps?.enabled) return null;
   const readOnly = Boolean(caps.read_only) && !whose;  // a minor reads their own list; their guardian manages it
@@ -101,7 +107,7 @@ export function OwnerTackCard({ className = "mt-4" }) {
       <div className="text-[12.5px] text-equine-inkMuted mb-3">
         {readOnly ? "Your guardian keeps this list for you." : "Your own tack goes with you. The barn where you keep an item sees its name and condition, never your notes."}
       </div>
-      <WhoseList caps={caps} whose={whose} setWhose={setWhose} mine="My tack" label="Whose tack" />
+      <WhoseList caps={caps} whose={whose} setWhose={switchTo} mine="My tack" label="Whose tack" />
       {items === undefined && <div className="text-[13px] text-equine-inkMuted mb-2" role="status">Loading your tack…</div>}
       {items === null && <div className="text-[13px] text-equine-clay mb-2" role="alert">Your tack list could not be loaded.</div>}
       {items && items.length === 0 && <div className="text-[13px] text-equine-inkMuted mb-2">No tack recorded yet.</div>}
