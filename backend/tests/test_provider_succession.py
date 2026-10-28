@@ -586,6 +586,10 @@ def _predecessor_records(db):
                      "recorded_by": VET, "operation_id": "op-secret-1"},
                     {"horse_id": "su-h2", "version": 1, "outcome": "completed", "notes": "Duke's own result",
                      "recorded_by": VET, "operation_id": "op-secret-2"}]})
+    db.provider_visits.insert_one({   # another provider's visit on the same horse: never part of the read
+        "id": "pvisit_someone_else", "provider_user_id": "su-other-vet", "barn_id": BARN, "horse_ids": ["su-h1"],
+        "category": "vet", "service": "Dental", "timing": {"mode": "day", "day": "2026-04-05"}, "status": "planned",
+        "revision": 0, "created_at": "2026-04-05T00:00:00+00:00", "results": []})
     db.provider_visit_notes.insert_many([
         {"id": "n-mine", "provider_user_id": VET, "provider_name": "Su-Vet", "horse_id": "su-h1", "barn_id": BARN,
          "category": "exam", "title": "Lameness check", "notes": "Owner Jane Doe 555-0101; Emma (12) rides Tues",
