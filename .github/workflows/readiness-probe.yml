@@ -1,0 +1,40 @@
+name: Readiness probe
+
+# FF-44-R006. Production's readiness has to be polled by something: on 28 Oct
+# 2026 /api/health/live stayed 200 for two hours while /api/health/ready was
+# 503 "database unreachable", and nothing noticed. This job fails when the
+# service is not ready on two attempts 60 seconds apart; GitHub's failed
+# scheduled-run notification is the alert. It only reads two public health
+# endpoints: no secrets, no checkout of anything but the probe script.
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: readiness-probe
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: '3.11'
+  PROBE_URLS: https://api.equine-sync.com
+
+jobs:
+  probe:
+    name: Production readiness
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: backend/scripts/readiness_probe.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Probe live and ready
+        run: python backend/scripts/readiness_probe.py
