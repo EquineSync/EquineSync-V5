@@ -193,3 +193,19 @@ def test_a_failure_after_the_message_is_stored_is_settled_as_sent(client, db, on
     assert made["notice"]["outcome"] == "sent" and made["notice"]["message_id"]
     assert [r["id"] for r in client.get(ROOT, headers=h("owner_tr")).json()] == [made["id"]]  # the owner can answer it
     assert db.messages.count_documents({}) == 1
+
+
+def test_a_bought_answer_is_kept_when_adding_the_item_fails_and_the_next_look_adds_it(client, db, on, monkeypatch):
+    from core import owner_tack
+    row = rec(client).json()
+    real = owner_tack.create
+
+    async def boom(*a, **k):
+        raise RuntimeError("database hiccup")
+    monkeypatch.setattr(owner_tack, "create", boom)
+    answered = client.post(f"{ROOT}/{row['id']}/decision", headers=h("owner_tr"), json={"status": "bought"})
+    assert answered.status_code == 200 and answered.json()["status"] == "bought" and answered.json()["owner_tack_item_id"] is None
+    assert db.audit_log.count_documents({"action": "tack_recommendation.bought"}) == 1  # the answer is audited
+    monkeypatch.setattr(owner_tack, "create", real)
+    listed = client.get(ROOT, headers=h("owner_tr")).json()[0]
+    assert listed["owner_tack_item_id"] and db.owner_tack_items.count_documents({"name": "Half pad"}) == 1

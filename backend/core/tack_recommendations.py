@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import uuid
 from datetime import datetime, timezone
@@ -44,6 +45,8 @@ from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from core.tenancy import resolve_barn_id
+
+logger = logging.getLogger(__name__)
 
 FEATURE = "tack_recommendations"
 COLLECTION = "tack_recommendations"
@@ -295,6 +298,9 @@ async def list_for(db, user: Dict[str, Any], sent: bool = False) -> List[Dict[st
         # Only what the message path actually delivered to this person.
         query = {"audience_user_ids": user.get("id"), "notice.outcome": "sent"}
     rows = await db[COLLECTION].find(query, {"_id": 0}).sort("created_at", -1).to_list(200)
+    if not sent:
+        # A bought answer whose item could not be added at the time is finished on the next look.
+        rows = [await _add_bought_quietly(db, r) for r in rows]
     return [view(r) for r in rows]
 
 
@@ -324,7 +330,16 @@ async def decide(db, user: Dict[str, Any], rec_id: str, body: Dict[str, Any]) ->
         if current and current.get("status") == status:
             return {**view(await _add_bought(db, current)), "changed": False}
         raise HTTPException(409, {"code": "already_decided", "message": "This recommendation was already answered."})
-    return {**view(await _add_bought(db, saved)), "changed": True}
+    # The answer is recorded (and audited) even if adding the item fails now; the next look adds it.
+    return {**view(await _add_bought_quietly(db, saved)), "changed": True}
+
+
+async def _add_bought_quietly(db, rec: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+        return await _add_bought(db, rec)
+    except Exception:
+        logger.exception("tack recommendation %s: bought item not added yet; the next look retries", rec.get("id"))
+        return rec
 
 
 async def _add_bought(db, rec: Dict[str, Any]) -> Dict[str, Any]:
