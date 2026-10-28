@@ -251,3 +251,9 @@ def test_an_archived_student_profile_is_not_a_ward(client, db):
     db.student_profiles.update_one({"id": "s_minor"}, {"$set": {"status": "archived"}})
     db.riders.update_one({"id": "r_minor"}, {"$set": {"minor_status": "adult", "account_user_id": "guardian_rp"}})
     assert get(client, "r_minor", "guardian_rp").status_code == 404
+
+
+
+def test_a_trainer_record_without_name_or_status_fields_is_still_shown(client, db):
+    db.users.update_one({"id": "trainer_rp"}, {"$unset": {"full_name": "", "account_status": "", "status": "", "disabled": ""}})
+    assert ok(get(client, "r_adult", "manager_rp"))["trainer"] == {"name": None}

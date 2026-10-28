@@ -32,7 +32,9 @@ NOT_RIDDEN = frozenset({"no_show", "late_cancel"})
 
 def _active_person(row) -> bool:
     """The same account checks as billing_responsibility.member_in_context."""
-    return bool(row) and not row.get("disabled") and (row.get("account_status") or "active") == "active" \
+    # A found row counts as present even when it records none of these fields (absent means active):
+    # ``bool(row)`` would wrongly fail an empty projection such as ``{}``.
+    return row is not None and not row.get("disabled") and (row.get("account_status") or "active") == "active" \
         and (row.get("status") or "active") not in {"deleted", "suspended", "disabled", "inactive"}
 LESSON_LIMIT = 300
 NOT_INCLUDED = [
