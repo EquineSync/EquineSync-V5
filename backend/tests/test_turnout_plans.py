@@ -125,3 +125,35 @@ def test_the_horse_records_turnout_group_is_a_plan_field(client, db, on):
     assert owner.status_code == 403
     assert client.patch("/api/horses/h_duke", headers=h("owner_tp"), json={"color": "Bay"}).status_code == 200
     assert client.patch("/api/horses/h_duke", headers=h("mgr_tp"), json={"turnout_group": "Geldings"}).status_code == 200
+
+
+# ---- FF-37-R007 needs moves counted by horse: each move and the record keep the resolved ids ----
+
+def test_a_move_keeps_the_horses_ids_beside_their_names(client, db, on):
+    made = block(client, "mgr_tp").json()
+    row = db.pasture_schedules.find_one({"id": made["id"]})
+    assert row["horse_ids"] == ["h_comet"] and row["move_history"][0]["horse_ids"] == ["h_comet"]
+    assert row["data"]["horse_names"] == "Comet" and "horse_ids" not in row["data"]  # names stay the record
+    moved = client.patch(f"{PASTURE}/records/{made['id']}", headers=h("mgr_tp"), json={"data": {"status": "active", "horse_names": "Duke, Comet"}})
+    assert moved.status_code == 200, moved.text  # changing the horses is a plan change: management's
+    row = db.pasture_schedules.find_one({"id": made["id"]})
+    assert row["horse_ids"] == ["h_duke", "h_comet"] and row["move_history"][-1]["horse_ids"] == ["h_duke", "h_comet"]
+
+
+def test_a_shared_or_unknown_name_is_never_guessed(client, db, on):
+    db.horses.insert_one({"id": "h_comet_old", "barn_id": BARN, "name": "Comet", "archived_at": "2026-01-01T00:00:00+00:00"})
+    made = block(client, "mgr_tp").json()
+    assert db.pasture_schedules.find_one({"id": made["id"]})["horse_ids"] == ["h_comet"]  # an archived namesake is not a match
+    db.horses.insert_one({"id": "h_comet_two", "barn_id": BARN, "name": " comet "})
+    shared = block(client, "mgr_tp").json()
+    row = db.pasture_schedules.find_one({"id": shared["id"]})
+    assert row["horse_ids"] is None and row["move_history"][0]["horse_ids"] is None  # two current Comets: unknown
+    unknown = block(client, "mgr_tp", horse_names="Comet, Nobody")
+    assert unknown.status_code == 200  # barn management may plan any block; the ids are simply unknown
+    row = db.pasture_schedules.find_one({"id": unknown.json()["id"]})
+    assert row["horse_ids"] is None and row["data"]["horse_names"] == "Comet, Nobody"
+
+
+def test_without_the_switch_no_ids_are_kept(client, db):
+    made = block(client, "mgr_tp").json()
+    assert "horse_ids" not in db.pasture_schedules.find_one({"id": made["id"]})
