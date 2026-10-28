@@ -1951,7 +1951,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         tier = body.plan_tier_code.strip().lower()
         target = await comped_plans.workspace_for(db, tier=tier, user_id=body.user_id, barn_id=body.barn_id)
-        paid = await comped_plans.current_paid_source(db, target["barn_id"], target["barn"])
+        paid = await comped_plans.current_paid_source(db, target["barn_id"], target["barn"], tier=tier)
         if paid:
             raise HTTPException(409, {
                 "code": "comp_would_replace_paid_plan",

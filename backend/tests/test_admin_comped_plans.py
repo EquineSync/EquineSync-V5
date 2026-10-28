@@ -259,3 +259,15 @@ def test_a_persons_old_plan_left_on_a_facility_does_not_block_the_barns_comp(on_
                                            "billing_provider": "stripe", "stripe_subscription_id": "sub_old_trainer"})
         assert (await grant(api, plan_tier_code="starter_barn", barn_id="facility")).status_code == 200
     on_mongo(scenario)
+
+
+def test_an_unpaid_owner_plan_on_a_private_workspace_without_a_scope_blocks_a_comp(on_mongo):
+    async def scenario(db, api):
+        ws = personal_workspace_id(OWNER)
+        await db.barns.insert_one({"id": ws, "created_at": "2026-10-01T00:00:00+00:00"})  # made by a webhook: no billing_scope
+        await db.subscriptions.insert_one({"id": "sub_unpaid", "barn_id": ws, "owner_user_id": "owner-1",
+                                           "plan_tier_code": "individual_owner", "status": "unpaid",
+                                           "billing_provider": "stripe", "stripe_subscription_id": "sub_unpaid"})
+        r = await grant(api, plan_tier_code="individual_owner", user_id="owner-1")
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "comp_would_replace_paid_plan"
+    on_mongo(scenario)

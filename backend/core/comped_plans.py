@@ -82,7 +82,7 @@ async def workspace_for(db, *, tier: str, user_id: Optional[str], barn_id: Optio
 TERMINAL_STATUSES = frozenset({"canceled", "cancelled", "incomplete_expired", "expired", "refunded", "revoked"})
 
 
-async def current_paid_source(db, barn_id: str, barn: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+async def current_paid_source(db, barn_id: str, barn: Optional[Dict[str, Any]], *, tier: str) -> Optional[Dict[str, Any]]:
     """A plan someone pays for (Stripe or a store) on this workspace that has not
     ended: the one the barn points at, or another row of the workspace's own kind.
     On a facility that is a barn plan; a person's plan left on a facility before #708
@@ -90,7 +90,11 @@ async def current_paid_source(db, barn_id: str, barn: Optional[Dict[str, Any]]) 
     from core.store_subscriptions import MANAGED_PROVIDERS, current_subscription_for_barn, subscription_provider
     pointed = await current_subscription_for_barn(db, barn) if barn else None
     rows = await db.subscriptions.find({"barn_id": barn_id}, {"_id": 0}).to_list(200)
-    personal = (barn or {}).get("billing_scope") == "standalone_individual_owner" or barn is None
+    from core.billing_workspace import _is_personal_row
+    # A person's plan always goes on their private workspace (workspace_for); a private
+    # workspace made by a store or Stripe webhook may carry no billing_scope, so the
+    # shared rule (scope, account type or acct_owner_ id) decides for a named barn.
+    personal = tier in PERSONAL_TIERS or barn is None or _is_personal_row({"id": barn_id, **(barn or {})})
     own_kind = [r for r in rows if personal or r.get("plan_tier_code") in FACILITY_TIERS]
     for sub in ([pointed] if pointed else []) + own_kind:
         status = str(sub.get("status") or "").strip().lower()
