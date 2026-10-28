@@ -728,11 +728,11 @@ async def _dispatch_event(db, event: dict, mailer):
     delivered_to: list = []
     if email_wanted:
         # FD-2026-09-20-03: every email with a user-addressed recipient goes
-        # through the delivery-resolution chokepoint. The event summary is a
+        # through the delivery-resolution chokepoint. A task event summary is a
         # schedule or system notice on the founder's allowlist, so a 13 to 17
-        # recipient receives it without a guardian copy; an under-13 or
-        # unknown-age recipient is replaced by their guardians; a restricted
-        # adult-minor pair is held.
+        # recipient receives it without a guardian copy (an owner update is not,
+        # see below); an under-13 or unknown-age recipient is replaced by their
+        # guardians; a restricted adult-minor pair is held.
         from core.minor_communication import resolve_delivery_recipients
         actor = None
         if event.get("actor_user_id"):

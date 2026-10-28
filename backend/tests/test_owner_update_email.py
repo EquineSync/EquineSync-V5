@@ -365,7 +365,8 @@ def test_the_email_uses_its_own_template_so_the_minor_rules_apply_in_full(monkey
         await _choose(as_, "own1", "each")
         update = await _publish(as_)
         await N.drain_once(db)
-        assert seen == ["owner_update_notice"] and "owner_update_notice" not in minor_communication.NOTICE_TEMPLATE_ALLOWLIST
+        assert seen == ["owner_update_notice"] == [oue.EMAIL_TEMPLATE]
+        assert oue.EMAIL_TEMPLATE not in minor_communication.NOTICE_TEMPLATE_ALLOWLIST
         event = await db.task_events.find_one({"id": oue.event_id(update)})
         assert event["tenant_id"] == oue.TENANT          # kept off the staff horse timeline
     _scenario(check)
