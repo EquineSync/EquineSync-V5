@@ -315,6 +315,17 @@ ACTIONS: Tuple[Action, ...] = (
               "POST /api/editor-commands/care_editor_owner_status/update"),
            "request: the horse's owner or current custodian; review: admin or barn_manager",
            ("service_requests", "horse_ledger_audit")),
+    Action("owner_purchase_proposal", "FF-11", ("FF-11-R003",),
+           "Review a supplement, medication or feed an owner bought", HELD,
+           reason="Off here. An owner's purchase stays on their recurring orders; barn staff update care "
+                  "instructions themselves.",
+           prerequisites=("environment_switch",), switch="core.care_purchase_proposals",
+           switched_routes=_r("GET /api/care/purchase-proposals",
+                              "POST /api/care/purchase-proposals/{proposal_id}/decision"),
+           switched_authority="barn_scope.require_barn_lead: admin, barn_owner, barn_manager or trainer; "
+                              "proposals arrive only through care_purchase_proposals.propose() from Facilities",
+           switched_writers=("care_purchase_proposals",),
+           on_note="Accepting never writes a dose or ration; a medication stays with its medication order."),
     Action("owner_update", "FF-11", ("FF-11-R005",), "Human-reviewed owner update", CURRENT,
            _r("POST /api/owner-updates", "PATCH /api/owner-updates/{update_id}",
               "POST /api/owner-updates/{update_id}/submit", "POST /api/owner-updates/{update_id}/approve",

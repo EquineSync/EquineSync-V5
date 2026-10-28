@@ -28,7 +28,8 @@ CARE_MODULES = {"routes.care", "routes.horse_ledger", "routes.horse_feed", "task
                 "routes.provider_care_reminders", "routes.sync_conflicts", "routes.ai_care_checklists",
                 # Switched lanes: their writers count whenever they are mounted.
                 "routes.care_preparations", "routes.care_help", "routes.specialist_incidents",
-                "routes.care_task_corrections", "routes.care_recurrence"}
+                "routes.care_task_corrections", "routes.care_recurrence",
+                "routes.care_purchase_proposals"}
 CARE_OPERATION_PREFIXES = ("/api/incidents", "/api/safety-stops", "/api/lessons/{lesson_id}/safety-stop",
                            "/api/service-requests")
 # Every editor-command adapter is either Care (its routes are matrix rows) or
@@ -136,7 +137,8 @@ SWITCHED = {"record_preparation": ("CARE_PREPARATION_ENABLED", "routes.care_prep
             "staff_need_help": ("CARE_NEED_HELP_ENABLED", "routes.care_help"),
             "specialist_incident_reports": ("CARE_SPECIALIST_INCIDENTS_ENABLED", "routes.specialist_incidents"),
             "correct_task_outcome": ("CARE_TASK_OUTCOMES_ENABLED", "routes.care_task_corrections"),
-            "preview_recurrence": ("CARE_RECURRENCE_ENABLED", "routes.care_recurrence")}
+            "preview_recurrence": ("CARE_RECURRENCE_ENABLED", "routes.care_recurrence"),
+            "owner_purchase_proposal": ("CARE_PURCHASE_PROPOSALS_ENABLED", "routes.care_purchase_proposals")}
 
 
 @pytest.mark.parametrize("row_id", sorted(SWITCHED))
@@ -224,7 +226,8 @@ def test_holding_a_lane_leaves_current_work_in_the_same_family(family):
 def test_held_lanes_have_no_reachable_route(mounted):
     paths = " ".join(path for _, path in mounted)
     for fragment in ("care-preparation", "care-assignment", "need-help", "care-help", "specialist-incident",
-                     "biosecurity", "quarantine", "evacuation", "outcome-corrections"):
+                     "biosecurity", "quarantine", "evacuation", "outcome-corrections",
+                     "purchase-proposals"):
         assert fragment not in paths
 
 
