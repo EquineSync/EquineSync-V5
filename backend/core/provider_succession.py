@@ -36,6 +36,7 @@ accepted horses, dormancy (section A) and account-end effects (section B).
 """
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
@@ -48,6 +49,8 @@ from core import provider_features
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from core.leasee_grants import is_owner_of
 from core.provider_access import is_provider_user, provider_grants
+
+logger = logging.getLogger(__name__)
 
 FEATURE = "succession"
 SUCCESSIONS = "provider_successions"
@@ -281,8 +284,10 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, re
         held = await db[hlg.COLLECTION].find_one(
             {"horse_id": horse["id"], "grant_type": hlg.GRANT_TYPE, "category": hlg.CATEGORY_PROVIDER,
              "grantee_user_id": successor["id"], "granted_by_user_id": user["id"], "status": hlg.STATUS_ACTIVE},
-            {"_id": 0, "id": 1, "status": 1, "ends_at": 1})
-        if held and hlg.effective_status(held) == hlg.STATUS_ACTIVE:
+            {"_id": 0, "id": 1, "status": 1, "ends_at": 1, "redactions": 1})
+        # It counts only on the terms the owner was shown (P3a, P3b): no end date, and no fewer redactions.
+        if held and hlg.effective_status(held) == hlg.STATUS_ACTIVE and not held.get("ends_at") \
+                and set(row.get("redactions") or []) <= set(held.get("redactions") or []):
             updates["grant_id"] = held["id"]   # they already hold the owner's grant; nothing new is issued
         else:
             # Claim the request first, so two accepts never issue two grants.
@@ -346,6 +351,7 @@ async def run_handovers(db, now: Optional[datetime] = None) -> Dict[str, int]:
             counts["grants_ended"] += await _hand_over(db, row, current)
             counts["handed_over"] += 1
         except Exception:   # one handover's failure is recorded and the pass carries on (it is retried next pass)
+            logger.exception("Provider succession handover %s failed", row.get("id"))
             await db[SUCCESSIONS].update_one({"id": row["id"]}, {"$set": {"last_error_at": current.isoformat()}})
             counts["error"] += 1
     return counts
@@ -400,8 +406,10 @@ async def _hand_over(db, row: Dict[str, Any], current: datetime) -> int:
         "succession_id": row["id"]}})
     ended += result.modified_count
     horses = await ended_by(db, row["id"], pid)
-    await db[SUCCESSIONS].update_one({"id": row["id"], "status": HANDING_OVER}, {"$set": {
+    done = await db[SUCCESSIONS].update_one({"id": row["id"], "status": HANDING_OVER}, {"$set": {
         "status": HANDED_OVER, "open_key": None, "handed_over_at": current.isoformat(), "ended_horse_ids": horses}})
+    if done.modified_count != 1:   # an overlapping pass finished it first and told the predecessor
+        return ended
     await _notify(db, pid, {"succession_id": row["id"], "horse_id": None}, "Your handover took effect",
                   f"Grants naming you on {len(horses)} horse(s) ended on {row['handover_on']} (access through a "
                   f"practice listing is not changed); owners can still accept "
