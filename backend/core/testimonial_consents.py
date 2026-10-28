@@ -14,7 +14,12 @@ Flow:
 * the person signs it by typing their name against the exact terms shown
   (``terms_hash``), or declines;
 * for a minor the signature is the minor's assent and an eligible guardian
-  must also authorize; it is in force only with both;
+  must also authorize; it is in force only with both. One guardian's
+  authorization is enough (founder, 27 Oct 2026, P2a); every other current
+  guardian is told when it is given and can revoke it at any time, which takes
+  the testimonial down;
+* any typed name is accepted (P2b); each mark stores the signed-in account,
+  that account's own name and the date and time beside the typed name;
 * the person, an eligible guardian, or staff recording a revocation received
   elsewhere can revoke it at any time, and that is final;
 * ``usable`` answers whether a given medium and channel may be used on a date.
@@ -322,12 +327,30 @@ async def sign(db, user: Dict[str, Any], consent_id: str, *, terms: Any, typed_n
         raise HTTPException(409, "Already signed.")
     if role == "guardian" and existing.get("by") in live["guardians"]:
         raise HTTPException(409, "Another guardian has already authorized this.")
-    mark = {"by": user["id"], "typed_name": name, "terms_hash": row["terms_hash"], "at": _now()}
+    account = await db.users.find_one({"id": user["id"]}, {"_id": 0, "full_name": 1}) or {}
+    mark = {"by": user["id"], "account_name": account.get("full_name"), "typed_name": name,
+            "terms_hash": row["terms_hash"], "at": _now()}
     after = {**row, key: mark}
     updates: Dict[str, Any] = {key: mark}
     if not _missing(after, live):
         updates.update({"status": ACTIVE, "active_from": _now()})
-    return _party_view(await _write(db, row, updates), role, user["id"])
+    saved = await _write(db, row, updates)
+    if role == "guardian":   # every other current guardian is told, and may revoke it
+        for other in sorted(set(live.get("any_guardians") or []) - {user["id"]}):
+            await _tell(db, other, saved, f"{account.get('full_name') or 'Another guardian'} authorized marketing "
+                                          f"use of {saved.get('subject_name') or 'your child'}'s testimonial. "
+                                          "You can revoke it at any time, which takes it down.")
+    return _party_view(saved, role, user["id"])
+
+
+async def _tell(db, user_id: str, row: Dict[str, Any], summary: str) -> None:
+    now = _now()
+    await db.notifications.insert_one({
+        "id": str(uuid.uuid4()), "user_id": user_id, "event_id": row["id"],
+        "event_type": "testimonial_consent.guardian_authorized", "category": "account",
+        "title": "A testimonial was authorized", "summary": summary, "link": "/me/testimonial-consents",
+        "link_label": "Review", "task_id": None, "subject_horse_ids": [], "occurred_at": now, "read_at": None,
+        "created_at": now})
 
 
 async def decline(db, user: Dict[str, Any], consent_id: str, *, reason: Any) -> Dict[str, Any]:

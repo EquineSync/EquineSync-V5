@@ -421,3 +421,28 @@ def test_staff_see_whether_it_is_in_force_and_a_suspended_person_is_not_usable(c
     assert one["status"] == "active" and one["in_force"] is False
     assert one["missing"] == ["a current account for the person"]
     assert usable(client, row["id"]).json()["usable"] is False
+
+
+def test_one_guardian_is_enough_and_the_others_are_told_and_can_take_it_down(
+        client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)   # founder P2a: one authorization suffices; others told, may revoke
+    db.guardian_links.insert_one({"id": "tc-gl2", "student_profile_id": "tc-sp-kid", "barn_id": BARN,
+                                  "guardian_user_id": OTHER, "status": "active", "authority_scopes": ["COMMUNICATION"]})
+    row = ask(client, subject=KID).json()
+    sign(client, row, KID)
+    sign(client, row, PARENT)
+    assert db.testimonial_consents.find_one({"id": row["id"]})["status"] == "active"
+    told = list(db.notifications.find({"event_type": "testimonial_consent.guardian_authorized"}))
+    assert [n["user_id"] for n in told] == [OTHER] and "revoke" in told[0]["summary"]
+    assert usable(client, row["id"]).json()["usable"] is True
+    client.post(f"{MINE}/{row['id']}/revoke", headers=h(OTHER), json={})
+    assert usable(client, row["id"]).json()["usable"] is False                   # revoking takes it down
+
+
+def test_each_mark_keeps_the_signed_in_account_its_name_and_the_time(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)   # founder P2b: any typed name, with the account evidence beside it
+    row = ask(client).json()
+    sign(client, row, ADULT, typed_name="A. Nickname")
+    mark = db.testimonial_consents.find_one({"id": row["id"]})["subject_signature"]
+    assert mark["by"] == ADULT and mark["account_name"] == ADULT.title() and mark["typed_name"] == "A. Nickname"
+    assert mark["at"]
