@@ -10,11 +10,15 @@ from core import privileged_session
 from core import referral_credit
 from core.auth import create_token
 
-OLD_BARN, NEW_BARN, TR_BARN, VET_BARN = "rf-old", "rf-new", "rf-trainer", "rf-vet"
+OLD_BARN, NEW_BARN, TR_BARN, VET_BARN = "rf-old", "rf-new", "acct_owner_rf-trainer", "rf-vet"
+MGR_BARN, ELDER_BARN = "rf-mgr", "rf-elder-barn"
 REFERRER, NEW_OWNER, TRAINER, VET = "rf-referrer", "rf-new-owner", "rf-trainer", "rf-vet"
-STAFF, KID = "rf-staff", "rf-kid"
+STAFF, KID, MANAGER, ELDER = "rf-staff", "rf-kid", "rf-manager", "rf-elder"
 ROLES = {REFERRER: ("barn_owner", OLD_BARN), NEW_OWNER: ("barn_owner", NEW_BARN), TRAINER: ("trainer", TR_BARN),
-         VET: ("veterinarian", VET_BARN), STAFF: ("admin", OLD_BARN), KID: ("barn_owner", NEW_BARN)}
+         VET: ("veterinarian", VET_BARN), STAFF: ("admin", OLD_BARN), KID: ("barn_owner", NEW_BARN),
+         MANAGER: ("barn_manager", MGR_BARN), ELDER: ("barn_owner", ELDER_BARN)}
+# Who opened each barn (barns.created_by); the trainer's account is their own private workspace.
+FOUNDERS = {OLD_BARN: REFERRER, NEW_BARN: NEW_OWNER, VET_BARN: VET, MGR_BARN: MANAGER, ELDER_BARN: ELDER}
 
 
 def ago(days):
@@ -34,23 +38,30 @@ def grants(monkeypatch):
 
     async def grant(db, **kw):
         calls.append(kw)
+        if kw["beneficiary_user_id"] in calls_state.get("raise_for", ()):
+            raise RuntimeError("finance is down")
         return {"state": calls_state.get(kw["beneficiary_role"], "granted")}
     calls_state = {}
     monkeypatch.setattr(referral_credit, "grant", grant)
     return calls, calls_state
 
 
-def h(uid):
+def h(uid, active=None):
     role, barn = ROLES[uid]
-    return {"Authorization": "Bearer " + create_token(uid, role, barn), "X-Active-Barn": barn}
+    return {"Authorization": "Bearer " + create_token(uid, role, barn), "X-Active-Barn": active or barn}
 
 
 def seed(db, new_barn_age=3):
-    for barn, age in ((OLD_BARN, 400), (NEW_BARN, new_barn_age), (TR_BARN, 5), (VET_BARN, 400)):
-        db.barns.insert_one({"id": barn, "name": barn, "status": "active", "created_at": ago(age)})
+    for barn, age in ((OLD_BARN, 400), (NEW_BARN, new_barn_age), (TR_BARN, 5), (VET_BARN, 400), (MGR_BARN, 2),
+                      (ELDER_BARN, 700)):
+        db.barns.insert_one({"id": barn, "name": barn, "status": "active", "created_at": ago(age),
+                             "created_by": FOUNDERS.get(barn)})
     for uid, (role, barn) in ROLES.items():
         row = {"id": uid, "barn_id": barn, "role": role, "full_name": uid.title(), "email": uid + "@example.invalid",
-               "email_verified": True, "account_status": "active", "role_status": "active"}
+               "email_verified": True, "account_status": "active", "role_status": "active",
+               "created_at": ago(5 if uid == TRAINER else 700)}
+        if uid == TRAINER:
+            row["workspace"] = "private"
         if uid == STAFF:
             row["platform_role"] = "platform_admin"
         if uid == KID:
@@ -105,8 +116,10 @@ def test_a_new_barn_or_trainer_claims_once_and_never_for_themselves(client, isol
     assert made.status_code == 201 and made.json()["referred_kind"] == "barn"
     assert claim(client, NEW_OWNER, code).status_code == 409                    # once per account
     assert claim(client, TRAINER, code.lower()).json()["referred_kind"] == "trainer"
-    assert claim(client, STAFF, code).status_code == 409                        # own barn
+    assert claim(client, STAFF, code).status_code == 403                        # did not open the barn
+    assert claim(client, KID, code).status_code == 403                          # nor did a member
     assert claim(client, VET, code).status_code == 403                          # not a barn or trainer
+    assert claim(client, MANAGER, code).json()["referred_kind"] == "barn"      # a founder is barn_manager
     assert claim(client, NEW_OWNER, "NOPE1234").status_code in (404, 409)
     row = db.referrals.find_one({"referred_account_id": NEW_BARN})
     assert row["referrer_user_id"] == REFERRER and row["status"] == "pending"
@@ -181,15 +194,67 @@ def test_only_platform_staff_run_the_pass(client, isolated_app_database, enabled
     assert client.post("/api/admin/referrals/run", headers=h(REFERRER)).status_code == 403
 
 
-def test_nobody_refers_themselves_or_their_own_new_barn(client, isolated_app_database, enabled):
+def test_nobody_refers_themselves_or_a_barn_they_belong_to(client, isolated_app_database, enabled):
     db = seed(isolated_app_database)
-    own = code_of(client, NEW_OWNER)
-    assert claim(client, NEW_OWNER, own).status_code == 409                     # themselves
-    db.users.insert_one({"id": "rf-colleague", "barn_id": NEW_BARN, "role": "barn_owner", "account_status": "active",
-                         "role_status": "active", "email_verified": True, "full_name": "Colleague"})
-    ROLES["rf-colleague"] = ("barn_owner", NEW_BARN)
-    try:
-        assert claim(client, "rf-colleague", own).status_code == 409             # their own barn
-    finally:
-        ROLES.pop("rf-colleague")
+    assert claim(client, NEW_OWNER, code_of(client, NEW_OWNER)).status_code == 409   # themselves
+    member = code_of(client, STAFF)
+    db.account_memberships.insert_one({"id": "m-staff-new", "user_id": STAFF, "account_id": NEW_BARN,
+                                       "barn_id": NEW_BARN, "account_type": "facility", "role": "admin",
+                                       "role_status": "active", "membership_status": "active"})
+    assert claim(client, NEW_OWNER, member).status_code == 409                 # referrer works in the new barn
     assert db.referrals.count_documents({}) == 0
+
+
+def test_the_active_barn_never_stands_in_for_the_founders_own_account(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.account_memberships.insert_one({"id": "m-elder-new", "user_id": ELDER, "account_id": NEW_BARN,
+                                       "barn_id": NEW_BARN, "account_type": "facility", "role": "barn_owner",
+                                       "role_status": "active", "membership_status": "active"})
+    # A long-standing owner working in a new barn claims for their own (old) barn, which is out of the window.
+    assert claim(client, ELDER, code_of(client)).status_code == 409
+    got = client.post("/api/me/referral", headers=h(ELDER, active=NEW_BARN), json={"code": code_of(client)})
+    assert got.status_code == 409 and db.referrals.count_documents({}) == 0
+
+
+def test_a_trainer_claims_only_from_a_new_private_workspace(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    code = code_of(client)
+    db.users.update_one({"id": TRAINER}, {"$set": {"workspace": "barn"}})
+    assert claim(client, TRAINER, code).status_code == 403
+    db.users.update_one({"id": TRAINER}, {"$set": {"workspace": "private", "created_at": ago(40)}})
+    assert claim(client, TRAINER, code).status_code == 409
+
+
+def test_one_failing_grant_never_stops_the_pass(client, isolated_app_database, enabled, grants):
+    db = seed(isolated_app_database)
+    claim(client, NEW_OWNER, code_of(client))
+    claim(client, TRAINER, code_of(client))
+    paid_for(db, NEW_BARN, days=70)
+    paid_for(db, TR_BARN, days=65)
+    grants[1]["raise_for"] = {NEW_OWNER}
+    out = run(client)
+    assert out["error"] == 1 and out["credited"] == 1
+    stuck = db.referrals.find_one({"referred_account_id": NEW_BARN})
+    assert stuck["status"] == "pending" and stuck.get("last_error_at")
+    grants[1]["raise_for"] = set()
+    assert run(client)["credited"] == 1
+
+
+def test_each_side_sees_only_its_own_credit(client, isolated_app_database, enabled, grants):
+    db = seed(isolated_app_database)
+    claim(client, NEW_OWNER, code_of(client))
+    paid_for(db, NEW_BARN, days=70)
+    grants[1]["referee"] = "held_no_billing_source"
+    run(client)
+    theirs = client.get("/api/me/referrals", headers=h(REFERRER)).json()["items"]
+    mine = client.get("/api/me/referrals", headers=h(NEW_OWNER)).json()["items"]
+    assert [i["your_credit"] for i in theirs] == ["granted"] and "your_side" not in theirs[0]
+    assert [i["your_credit"] for i in mine] == ["held_no_billing_source"]
+
+
+def test_a_referral_that_never_qualifies_is_closed(client, isolated_app_database, enabled, grants):
+    db = seed(isolated_app_database)
+    claim(client, NEW_OWNER, code_of(client))
+    db.referrals.update_one({"referred_account_id": NEW_BARN}, {"$set": {"created_at": ago(200)}})
+    assert run(client)["expired"] == 1
+    assert db.referrals.find_one({"referred_account_id": NEW_BARN})["void_reason"] == "never_qualified"
