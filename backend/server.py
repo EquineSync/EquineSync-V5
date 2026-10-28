@@ -875,6 +875,16 @@ if _care_recurrence.enabled():
         get_current_user=get_current_user,
     ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-11-R003 care instructions from recommended purchases (routes/care_item_instructions.py, B7-4):
+# mounts only when CARE_ITEM_INSTRUCTIONS_ENABLED is true for this environment.
+from core import care_item_instructions as _care_item_instructions  # noqa: E402
+if _care_item_instructions.enabled():
+    from routes.care_item_instructions import build_router as build_care_item_instructions_router  # noqa: E402
+    api_router.include_router(build_care_item_instructions_router(
+        db=db,
+        get_current_user=get_current_user,
+    ), dependencies=PRODUCT_FACILITY_DEPS)
+
 # Phase 15.A — facility-level Stripe Subscriptions (routes/subscriptions.py)
 # Mixed-auth router (anonymous `/webhook/stripe-subscriptions` + public
 # `/billing/plans-public` + authenticated tenant routes). Optional-auth
