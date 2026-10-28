@@ -143,21 +143,35 @@ def conform(contract: MetricContract, result: Dict[str, Any]) -> Dict[str, Any]:
 
 REGISTRY: Dict[str, MetricContract] = {}
 COMPUTE: Dict[str, Callable[..., Awaitable[Dict[str, Any]]]] = {}
+# A metric may be dormant behind a switch: it is neither listed nor served
+# until its ``enabled`` check passes.
+ENABLED: Dict[str, Callable[[], bool]] = {}
 
 
-def register(contract: MetricContract, compute: Callable[..., Awaitable[Dict[str, Any]]]) -> MetricContract:
+def register(contract: MetricContract, compute: Callable[..., Awaitable[Dict[str, Any]]],
+             enabled: Optional[Callable[[], bool]] = None) -> MetricContract:
     validate(contract)
     if contract.id in REGISTRY:
         raise ContractError(f"{contract.id}: already registered")
     REGISTRY[contract.id] = contract
     COMPUTE[contract.id] = compute
+    if enabled is not None:
+        ENABLED[contract.id] = enabled
     return contract
+
+
+def available(metric_id: str) -> bool:
+    return metric_id in REGISTRY and ENABLED.get(metric_id, lambda: True)()
+
+
+def listed() -> list:
+    return [c for c in REGISTRY.values() if available(c.id)]
 
 
 async def serve(metric_id: str, db, user) -> Optional[Dict[str, Any]]:
     """Compute a registered metric for the caller's scope, or None if unknown."""
     contract = REGISTRY.get(metric_id)
-    if contract is None:
+    if contract is None or not available(metric_id):
         return None
     return conform(contract, await COMPUTE[metric_id](db, user))
 
@@ -273,3 +287,168 @@ SETUP_PROGRESS = register(MetricContract(
     denominator="current single-barn setup-role members of this barn with a progress record in this barn",
     release_evidence=("backend/tests/test_metric_contracts.py",),
 ), _serve_barn_setup_progress)
+
+
+# ------------------------------------------------- FF-37-R005 trainer coaching time
+
+COACHING_WINDOW_DAYS = 30
+COACHING_MAX_ROWS = 5000
+
+
+def _instructor(row: Dict[str, Any]) -> Optional[str]:
+    """Who taught (lessons and training sessions alike, as routes/operations.py
+    writes them): the accepted substitute, else the scheduled trainer."""
+    if row.get("substitution_state") == "substituted" and row.get("substitute_trainer_id"):
+        return str(row["substitute_trainer_id"])
+    who = row.get("trainer_id") or row.get("trainer_user_id")
+    return str(who) if who else None
+
+
+def _union_minutes(intervals) -> int:
+    """Minutes covered by the intervals, overlapping time counted once."""
+    total, end_so_far, start_so_far = 0, None, None
+    for start, end in sorted(intervals):
+        if end_so_far is None or start > end_so_far:
+            if end_so_far is not None:
+                total += int((end_so_far - start_so_far).total_seconds() // 60)
+            start_so_far, end_so_far = start, end
+        elif end > end_so_far:
+            end_so_far = end
+    if end_so_far is not None:
+        total += int((end_so_far - start_so_far).total_seconds() // 60)
+    return total
+
+
+def _parse_instant(value, zone) -> Optional[datetime]:
+    """A lesson start: a time without a zone is the barn's wall clock, as
+    routes/operations.py reads it."""
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=zone)
+
+
+def _parse_day(value):
+    from datetime import date
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except (TypeError, ValueError):
+        return None
+
+
+async def trainer_coaching_time(db, barn_id: str, *, as_of: Optional[datetime] = None) -> Dict[str, Any]:
+    """Three series kept apart, per trainer, over the window: booked lesson
+    minutes of completed lessons (overlaps counted once), sessions whose hours
+    cannot be measured, and explicit actual minutes, which no producer records
+    yet and so always read no_telemetry. Booked time is never actual time.
+
+    The window is the last 30 days of the barn's own clock: lessons starting
+    in [as_of - 30 days, as_of), training sessions dated after the barn-local
+    day 30 days ago and up to today. A record whose start, length or date
+    cannot be read is counted in skipped_records and the result says it is
+    not complete."""
+    from datetime import timedelta
+    from core.barn_clock import barn_zone
+    zone = await barn_zone(db, barn_id)
+    as_of = as_of or datetime.now(timezone.utc)
+    since = as_of - timedelta(days=COACHING_WINDOW_DAYS)
+    first_day, last_day = since.astimezone(zone).date(), as_of.astimezone(zone).date()
+    # A cheap superset; the exact window is applied below. It compares ISO
+    # strings, as every current writer stores them (routes/operations.py
+    # _lesson_start validates new lessons); a pre-validation row holding a
+    # BSON datetime or a non-ISO date string is not read at all.
+    floor = (first_day - timedelta(days=1)).isoformat()
+    lessons = await db.lessons.find({"barn_id": barn_id, "completed": True, "start_time": {"$gte": floor}},
+                                    {"_id": 0}).sort("start_time", -1).to_list(COACHING_MAX_ROWS + 1)
+    sessions = await db.training.find({"barn_id": barn_id, "date": {"$gte": floor}},
+                                      {"_id": 0}).sort("date", -1).to_list(COACHING_MAX_ROWS + 1)
+    capped = len(lessons) > COACHING_MAX_ROWS or len(sessions) > COACHING_MAX_ROWS
+    booked: Dict[str, list] = {}
+    unknown: Dict[str, int] = {}
+    unattributed = skipped = 0
+    for lesson in lessons[:COACHING_MAX_ROWS]:
+        if lesson.get("cancelled") or lesson.get("status") == "cancelled":
+            continue
+        start = _parse_instant(lesson.get("start_time"), zone)
+        if start is not None and not (since <= start < as_of):
+            continue   # outside the window: neither counted nor judged
+        minutes = lesson.get("duration_min")
+        if start is None or isinstance(minutes, bool) or not isinstance(minutes, int) or minutes <= 0:
+            skipped += 1
+            continue
+        who = _instructor(lesson)
+        if not who:
+            unattributed += 1
+            continue
+        booked.setdefault(who, []).append((start, start + timedelta(minutes=minutes)))
+        unknown[who] = unknown.get(who, 0) + 1   # booked, but how long it really ran is not recorded
+    for session in sessions[:COACHING_MAX_ROWS]:
+        if session.get("cancelled") or session.get("status") == "cancelled":
+            continue
+        day = _parse_day(session.get("date"))
+        if day is None:
+            skipped += 1
+            continue
+        if not (first_day < day <= last_day):
+            continue
+        who = _instructor(session)
+        if not who:
+            unattributed += 1
+            continue
+        unknown[who] = unknown.get(who, 0) + 1   # a date, no hours
+    trainers = sorted(set(booked) | set(unknown))
+    empty = {"value": None, "missing": NO_TELEMETRY}
+    result = {
+        "metric": COACHING_TIME.id, "version": COACHING_TIME.version, "barn_id": barn_id,
+        "as_of": as_of.isoformat(), "since": since.isoformat(), "timezone": str(zone.key),
+        "complete": not capped and not skipped, "capped": capped, "skipped_records": skipped,
+        "unattributed_sessions": unattributed,
+    }
+    if not trainers:
+        return {**result, "booked_lesson_minutes": dict(empty), "sessions_with_unknown_hours": dict(empty),
+                "explicit_actual_minutes": dict(empty)}
+    return {
+        **result,
+        "booked_lesson_minutes": {t: ({"value": _union_minutes(booked[t]), "fact_kind": "booked"} if t in booked else dict(empty))
+                                  for t in trainers},
+        "sessions_with_unknown_hours": {t: {"value": unknown.get(t, 0), "fact_kind": "recorded"} for t in trainers},
+        "explicit_actual_minutes": {t: dict(empty) for t in trainers},
+    }
+
+
+async def _serve_trainer_coaching_time(db, user):
+    from core.tenancy import resolve_barn_id
+    return await trainer_coaching_time(db, resolve_barn_id(user))
+
+
+def _report_metrics_on() -> bool:
+    from core import comms_features
+    return comms_features.enabled("report_metrics")
+
+
+COACHING_TIME = register(MetricContract(
+    id="trainer.coaching_time",
+    version=1,
+    domain="trainer",
+    owner_group="Communications",
+    title="Trainer coaching time: booked, unmeasured and actual kept apart",
+    sources=(
+        SourceFact("routes/operations.py", "lessons", "start_time, duration_min, completed, trainer_id, substitute_trainer_id",
+                   "lesson-schedule-v1", "booked"),
+        SourceFact("routes/operations.py", "training", "date, trainer_id", "training-session-day-v1", "recorded"),
+        SourceFact("routes/operations.py", "lessons", "actual start and end (not recorded by any producer yet)",
+                   "none-v0", "recorded"),
+    ),
+    series=(("booked_lesson_minutes", "booked"), ("sessions_with_unknown_hours", "recorded"),
+            ("explicit_actual_minutes", "recorded")),
+    unit="minutes (booked, actual) and sessions (unknown hours)",
+    grain="trainer, over the 30 days up to the request on the barn's clock (lesson start; training session date)",
+    cohort="setup roles (barn management), own active barn only",
+    aggregation="sum",
+    dedupe_key=("lessons.id", "training.id"),
+    date_basis="lesson start_time and training session date, within the window",
+    missingness="no_telemetry_is_null",
+    retention="derived on request from live records; nothing is stored",
+    contains_personal_data=True,
+), _serve_trainer_coaching_time, enabled=_report_metrics_on)
