@@ -260,3 +260,39 @@ def test_practice_is_judged_against_the_items_barn_local_day(client, db):
     db.practice_items.update_one({"id": item["id"]}, {"$set": {"created_at": "2026-10-01T12:00:00+00:00"}})  # 2 Oct locally
     assert report(client, item, rid="pa-rep-early", practiced_on="2026-10-01").status_code == 422
     assert ok(report(client, item, rid="pa-rep-ok", practiced_on="2026-10-02"))["practiced_on"] == "2026-10-02"
+
+
+@pytest.mark.parametrize("linked", ["stranger_pa", "minor_pa"])
+def test_an_account_link_never_reaches_a_minor_whose_record_wrongly_says_adult(client, db, linked):
+    """The rider record says adult, but the profile says minor. Whoever holds the account link, a payer
+    (the governed case) or the minor themself, gets no trainer text and cannot report."""
+    db.student_profiles.insert_one({"id": "s_mislabelled", "barn_id": BARN, "minor_status": "minor_13_to_17"})
+    db.riders.insert_one({"id": "r_mislabelled", "barn_id": BARN, "full_name": "Mo", "student_profile_id": "s_mislabelled",
+                          "minor_status": "adult", "account_user_id": linked, "trainer_id": "trainer_pa"})
+    item = ok(add(client, rider="r_mislabelled", rid="pa-add-ml", text="TRAINER TEXT"))
+    refused = client.get("/api/my-practice/r_mislabelled", headers=h(linked))
+    assert refused.status_code == 403 and "TRAINER TEXT" not in refused.text
+    assert report(client, item, rid="pa-rep-ml", user=linked).status_code == 403
+
+
+def test_an_adult_linked_by_account_still_reads_their_own_list(client, db):
+    db.riders.insert_one({"id": "r_linked", "barn_id": BARN, "full_name": "Lee", "minor_status": "adult",
+                          "account_user_id": "rider_pa", "trainer_id": "trainer_pa", "birthdate": "1990-01-01"})
+    ok(add(client, rider="r_linked", rid="pa-add-ln", text="Adult item"))
+    assert "Adult item" in client.get("/api/my-practice/r_linked", headers=h("rider_pa")).text
+
+
+
+def test_a_verified_guardian_who_is_also_the_payer_keeps_their_wards_list(client, db):
+    """Staff recorded an adult age on the rider record and linked the parent as payer; the profile still says minor."""
+    db.riders.update_one({"id": "r_minor"}, {"$set": {"minor_status": "adult", "account_user_id": "guardian_pa"}})
+    ok(add(client, rider="r_minor", rid="pa-add-gp", text="Heels down"))
+    assert "Heels down" in client.get("/api/my-practice/r_minor", headers=h("guardian_pa")).text
+
+
+def test_an_account_linked_rider_whose_profile_has_no_age_fails_closed_and_says_why(client, db):
+    db.student_profiles.insert_one({"id": "s_noage", "barn_id": BARN})
+    db.riders.insert_one({"id": "r_noage", "barn_id": BARN, "full_name": "Noa", "student_profile_id": "s_noage", "minor_status": "adult",
+                          "age": 30, "account_user_id": "stranger_pa", "trainer_id": "trainer_pa"})
+    refused = client.get("/api/my-practice/r_noage", headers=h("stranger_pa"))
+    assert refused.status_code == 403 and "check the rider's student profile" in refused.text

@@ -71,6 +71,10 @@ Swift in `frontend/ios/App/App/Voice/`. App Intents need iOS 16, and the app sup
 
 **Known limit:** the web access token lasts `JWT_EXP_HOURS` (4 hours). After that, Siri asks the person to open EquineSync once. A longer-lived, voice-only device credential would need an Identity design decision.
 
+## Apple Watch glance (FF-48-R004, written, not yet built or run on a device)
+
+The watch shares the iPhone's voice session: the watch app (`frontend/ios/App/EquineSyncWatch`) sends WatchConnectivity messages to `Voice/WatchBridge.swift`, which calls the API with `VoiceSession` and `X-Client-Origin: watch`. No token or account data is stored on the watch. The server routes (`routes/watch.py`) answer 404 unless `AI_FEATURES=watch`. "Seen" on the watch records an acknowledgement only; completing work stays on the iPhone. The target is not embedded in the iPhone app until the watch app id is registered.
+
 ## Next phases (not built)
 
 1. Remaining foundation: deep-link routing, and Task, Lesson and Medication entities.

@@ -22,6 +22,10 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>EquineSync uses the microphone only while you dictate a note, and only until you stop. Your words become text on this iPhone; the audio never leaves it.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Speech is turned into text on this iPhone. The audio is not sent to EquineSync or anyone else.</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UIBackgroundModes</key>
@@ -53,5 +57,16 @@
 	<true/>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>Gmail sign-in return (FF-05-R009)</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>com.googleusercontent.apps.488320470089-v6a14mf2h2gnovra3677e6o305tnbc1b</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

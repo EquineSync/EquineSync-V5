@@ -8,6 +8,7 @@ import CareEditorStatus from "../components/CareEditorStatus";
 import { api, fmtDate } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
+import TackLoansCard from "../components/TackLoansCard";
 import { Link } from "react-router-dom";
 import { useMaintenanceCapabilities } from "../lib/maintenanceCapability";
 
@@ -44,6 +45,25 @@ export default function Equipment() {
   const maintenance = useMaintenanceCapabilities();
   const canReport = Boolean(maintenance?.enabled && maintenance?.can_report);
   const [records, setRecords] = useState([]);
+  // B7 (equipment_owner): who owns each item, as its own record says.
+  const [ownerOnRecord, setOwnerOnRecord] = useState(false);
+  // Items whose loan settings name a client the record does not carry: never shown as barn property.
+  // null until read (or when the read fails): no owner is claimed for any item then.
+  const [claims, setClaims] = useState(null);
+  useEffect(() => {
+    let live = true;
+    api.get("/equipment-ownership/capabilities")
+      .then((r) => {
+        if (!live) return;
+        const on = Boolean(r?.data?.enabled);
+        setOwnerOnRecord(on);
+        if (on) api.get("/equipment-ownership/unresolved")
+          .then((u) => { if (live && Array.isArray(u?.data)) setClaims(Object.fromEntries(u.data.map((c) => [c.item_id, c.claimed_owner_name]))); })
+          .catch(() => { if (live) setClaims(null); });
+      })
+      .catch(() => { if (live) setOwnerOnRecord(false); });
+    return () => { live = false; };
+  }, []);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [addOpen, setAddOpen] = useState(false);
@@ -146,6 +166,7 @@ export default function Equipment() {
         </p>
       )}
 
+      <TackLoansCard />
       <Card hover={false} className="mb-6 p-4">
         <div className="flex flex-col lg:flex-row gap-3 lg:items-center">
           <div className="relative flex-1">
@@ -218,6 +239,11 @@ export default function Equipment() {
                   <Field label="Location" value={data.location || "—"} />
                   <Field label="Serial / tag" value={data.serial_number || "—"} />
                   <Field label="Updated" value={fmtDate(record.updated_at)} />
+                  {ownerOnRecord && (
+                    <Field label="Owner" value={claims === null ? "Owner unknown"
+                      : claims[record.id] ? `Claimed by ${claims[record.id]}; not recorded on the item`
+                      : record.ownership?.kind === "client" ? `Owned by ${record.ownership?.owner?.name || "a client"}` : "Barn property"} />
+                  )}
                 </div>
                 {data.notes && <div className="mt-4 text-[13px] text-equine-inkMuted leading-relaxed">{data.notes}</div>}
                 {canReport && (

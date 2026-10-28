@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { TackSetupsCard } from "../components/TackSetupsCard";
+import EquipmentComparisonCard from "../components/EquipmentComparisonCard";
+import TackLoansCard from "../components/TackLoansCard";
 import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { activeBarn } from "../lib/api";
@@ -37,13 +39,14 @@ function OwnerHorseList({ care, purpose }) {
   return <div className="max-w-4xl mx-auto space-y-5" data-testid="owner-horse-list">
     <header><h1 className="font-display text-4xl text-equine-ink"><FeatureHomeTitle>{purpose?.title || (care ? "Daily Care" : "My Horses")}</FeatureHomeTitle></h1>
       <p className="mt-2 text-equine-inkMuted">{purpose?.description || "Choose a horse to view its current care instructions, health information, training updates and requests."}</p></header>
+    {!care && !purpose && <TackLoansCard className="" />}
     {error ? <div><p role="alert">{error}</p><button type="button" className="btn-secondary mt-3" onClick={refresh}>Try again</button></div> : items === null ? <p role="status">Loading your horses…</p> : items.length === 0 ? <p>No horses are linked in this facility. Use your profile menu to check the active facility, or ask the barn to review your horse connection.</p> :
       <ul className="grid gap-4 sm:grid-cols-2">{items.map(horse => <li key={horse.id} className="rounded-xl border border-equine-hairline bg-equine-card p-5">
         <h2 className="font-display text-2xl"><Link to={target(horse)} className="underline underline-offset-4">{horse.name || "Horse"}</Link></h2>
         <p className="text-sm text-equine-inkMuted mt-2">{[horse.breed, horse.color, horse.stall_location].filter(Boolean).join(" · ")}</p>
         <Link className="inline-block mt-4 text-equine-ink underline underline-offset-4 min-h-[44px] py-2" to={target(horse)}>{purpose?.action || "View care"} for {horse.name || "this horse"}</Link>
         {/* FF-25-R001 (tack_setups): an owner keeps their own setups for their horse. */}
-        {!care && !purpose && <div className="mt-4"><TackSetupsCard horseId={horse.id} /></div>}
+        {!care && !purpose && <div className="mt-4"><TackSetupsCard horseId={horse.id} /><EquipmentComparisonCard horseId={horse.id} /></div>}
       </li>)}</ul>}
   </div>;
 }

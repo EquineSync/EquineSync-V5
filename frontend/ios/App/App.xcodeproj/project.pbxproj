@@ -22,6 +22,11 @@
 		BB29ED18AD346F6134C4E66B /* VoiceReadIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41A83C5927F7B894AFF4978D /* VoiceReadIntents.swift */; };
 		E5BA550C9993E169A461230F /* VoiceShortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 044F3D0B48BB8069E1EC71B8 /* VoiceShortcuts.swift */; };
 		A2F9277AEB7AAD76144AC4D5 /* EquineSyncSessionPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92F80A0250D704D824A393DD /* EquineSyncSessionPlugin.swift */; };
+		476C793B2593DCC856752D6F /* DictationPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71A868835D7D8B09CDAACB6A /* DictationPlugin.swift */; };
+		6DEA3D1395D1F9B8C5C412E6 /* EquineSyncWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9120D1D05CBF19404BCC03A6 /* EquineSyncWatchApp.swift */; };
+		F412B857C52231FC0D5ECD13 /* PhoneLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46AB720D98D10BA777F85366 /* PhoneLink.swift */; };
+		D422693FA275529D9E363CA2 /* GlanceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E113EEDE88011C4C65A1412 /* GlanceView.swift */; };
+		11E011DF4DD4E0246E89874F /* WatchBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF837C354B804E2F21DD52CC /* WatchBridge.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -43,6 +48,12 @@
 		41A83C5927F7B894AFF4978D /* VoiceReadIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceReadIntents.swift; sourceTree = "<group>"; };
 		044F3D0B48BB8069E1EC71B8 /* VoiceShortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceShortcuts.swift; sourceTree = "<group>"; };
 		92F80A0250D704D824A393DD /* EquineSyncSessionPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EquineSyncSessionPlugin.swift; sourceTree = "<group>"; };
+		71A868835D7D8B09CDAACB6A /* DictationPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DictationPlugin.swift; sourceTree = "<group>"; };
+		9120D1D05CBF19404BCC03A6 /* EquineSyncWatchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EquineSyncWatchApp.swift; sourceTree = "<group>"; };
+		46AB720D98D10BA777F85366 /* PhoneLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneLink.swift; sourceTree = "<group>"; };
+		3E113EEDE88011C4C65A1412 /* GlanceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlanceView.swift; sourceTree = "<group>"; };
+		BF837C354B804E2F21DD52CC /* WatchBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchBridge.swift; sourceTree = "<group>"; };
+		08B82FF705B73E30264B1C90 /* EquineSyncWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = EquineSyncWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -54,6 +65,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		844F8260A707D73113BD20E3 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -62,6 +80,7 @@
 			children = (
 				958DCC722DB07C7200EA8C5F /* debug.xcconfig */,
 				504EC3061FED79650016851F /* App */,
+				6E22C5F6F35F32849ED75548 /* EquineSyncWatch */,
 				504EC3051FED79650016851F /* Products */,
 			);
 			sourceTree = "<group>";
@@ -69,6 +88,7 @@
 		504EC3051FED79650016851F /* Products */ = {
 			isa = PBXGroup;
 			children = (
+				08B82FF705B73E30264B1C90 /* EquineSyncWatch.app */,
 				504EC3041FED79650016851F /* App.app */,
 			);
 			name = Products;
@@ -101,8 +121,20 @@
 				41A83C5927F7B894AFF4978D /* VoiceReadIntents.swift */,
 				044F3D0B48BB8069E1EC71B8 /* VoiceShortcuts.swift */,
 				92F80A0250D704D824A393DD /* EquineSyncSessionPlugin.swift */,
+				71A868835D7D8B09CDAACB6A /* DictationPlugin.swift */,
+				BF837C354B804E2F21DD52CC /* WatchBridge.swift */,
 			);
 			path = Voice;
+			sourceTree = "<group>";
+		};
+		6E22C5F6F35F32849ED75548 /* EquineSyncWatch */ = {
+			isa = PBXGroup;
+			children = (
+				9120D1D05CBF19404BCC03A6 /* EquineSyncWatchApp.swift */,
+				46AB720D98D10BA777F85366 /* PhoneLink.swift */,
+				3E113EEDE88011C4C65A1412 /* GlanceView.swift */,
+			);
+			path = EquineSyncWatch;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -128,6 +160,23 @@
 			productReference = 504EC3041FED79650016851F /* App.app */;
 			productType = "com.apple.product-type.application";
 		};
+		FDA5E31C922E34C2A7B32D2C /* EquineSyncWatch */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 9D46A8E0210B66C4A57735BB /* Build configuration list for PBXNativeTarget "EquineSyncWatch" */;
+			buildPhases = (
+				D11874146B1905C53390011B /* Sources */,
+				844F8260A707D73113BD20E3 /* Frameworks */,
+				7491FB6474AC3C6CF860DD3B /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = EquineSyncWatch;
+			productName = EquineSyncWatch;
+			productReference = 08B82FF705B73E30264B1C90 /* EquineSyncWatch.app */;
+			productType = "com.apple.product-type.application";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -141,6 +190,9 @@
 						CreatedOnToolsVersion = 9.2;
 						LastSwiftMigration = 1100;
 						ProvisioningStyle = Automatic;
+					};
+					FDA5E31C922E34C2A7B32D2C = {
+						CreatedOnToolsVersion = 26.0;
 					};
 				};
 			};
@@ -161,6 +213,7 @@
 			projectRoot = "";
 			targets = (
 				504EC3031FED79650016851F /* App */,
+				FDA5E31C922E34C2A7B32D2C /* EquineSyncWatch */,
 			);
 		};
 /* End PBXProject section */
@@ -180,6 +233,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		7491FB6474AC3C6CF860DD3B /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -194,6 +254,18 @@
 				BB29ED18AD346F6134C4E66B /* VoiceReadIntents.swift in Sources */,
 				E5BA550C9993E169A461230F /* VoiceShortcuts.swift in Sources */,
 				A2F9277AEB7AAD76144AC4D5 /* EquineSyncSessionPlugin.swift in Sources */,
+				476C793B2593DCC856752D6F /* DictationPlugin.swift in Sources */,
+				11E011DF4DD4E0246E89874F /* WatchBridge.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D11874146B1905C53390011B /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				6DEA3D1395D1F9B8C5C412E6 /* EquineSyncWatchApp.swift in Sources */,
+				F412B857C52231FC0D5ECD13 /* PhoneLink.swift in Sources */,
+				D422693FA275529D9E363CA2 /* GlanceView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -374,6 +446,56 @@
 			};
 			name = Release;
 		};
+		982A846C53CDD1F7FB1C3DC5 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = EquineSync;
+				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = com.equinesync.app;
+				INFOPLIST_KEY_WKApplication = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.equinesync.app.watchkitapp;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 10.0;
+			};
+			name = Debug;
+		};
+		125B745F8E196835AAA86352 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = EquineSync;
+				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = com.equinesync.app;
+				INFOPLIST_KEY_WKApplication = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.equinesync.app.watchkitapp;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 10.0;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -391,6 +513,15 @@
 			buildConfigurations = (
 				504EC3171FED79650016851F /* Debug */,
 				504EC3181FED79650016851F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		9D46A8E0210B66C4A57735BB /* Build configuration list for PBXNativeTarget "EquineSyncWatch" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				982A846C53CDD1F7FB1C3DC5 /* Debug */,
+				125B745F8E196835AAA86352 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

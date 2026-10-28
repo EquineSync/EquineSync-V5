@@ -90,7 +90,7 @@ def _open(source, job_id):
 
 
 def _job_identity(job):
-    return {key: job.get(key) for key in ("id", "user_id", "barn_id", "source_id", "source_sha256", "source_type", "care_checklist_context", "shift_briefing_context", "agreement_explanation_context")}
+    return {key: job.get(key) for key in ("id", "user_id", "barn_id", "source_id", "source_sha256", "source_type", "care_checklist_context", "shift_briefing_context", "cited_summary_context", "agreement_explanation_context", "equipment_comparison_context")}
 
 
 def _removed(row):
@@ -113,10 +113,17 @@ writer atomically with HTTP delivery. Cancellation alone is not disposal.
     if job.get("source_type") == "shift_briefing":
         from core.ai_shift_briefings import current_briefing_actor
         await current_briefing_actor(db, actor)
+    if job.get("source_type") == "cited_summary":
+        from core.ai_cited_summaries import current_summary_actor
+        await current_summary_actor(db, actor, (job.get("cited_summary_context") or {}).get("kind"))
     if job.get("source_type") == "agreement_explanation":
         from core.agreement_explanations import current_explanation_actor
         explained = (job.get("agreement_explanation_context") or {}).get("version_id")
         await current_explanation_actor(db, actor, explained)
+    if job.get("source_type") == "equipment_comparison":
+        from core.ai_equipment_comparison import current_comparison_actor
+        compared = (job.get("equipment_comparison_context") or {}).get("horse_id")
+        await current_comparison_actor(db, actor, compared)
     if job.get("source_type") == "care_checklist":
         from core.ai_care_checklists import current_care_actor, photo_evidence
         care = job.get("care_checklist_context") or {}
@@ -139,8 +146,12 @@ writer atomically with HTTP delivery. Cancellation alone is not disposal.
     await current_actor(db, actor)
     if job.get("source_type") == "shift_briefing":
         await current_briefing_actor(db, actor)
+    if job.get("source_type") == "cited_summary":
+        await current_summary_actor(db, actor, (job.get("cited_summary_context") or {}).get("kind"))
     if job.get("source_type") == "agreement_explanation":
         await current_explanation_actor(db, actor, explained)
+    if job.get("source_type") == "equipment_comparison":
+        await current_comparison_actor(db, actor, compared)
     if job.get("source_type") == "care_checklist":
         await current_care_actor(db, actor, care.get("horse_id"))
         if care.get("photo_job_id"):

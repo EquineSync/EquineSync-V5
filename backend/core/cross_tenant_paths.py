@@ -156,8 +156,11 @@ UNGUARDED_PATHS: Tuple[Dict[str, str], ...] = (
               "barn_id is stored but not shown to the provider); the provider's menu, with the provider's full "
               "name, is shown to any signed-in user")},
     {"id": "dispute_cases", "modules": "core/dispute_cases.py, routes/dispute_cases.py",
-     "note": ("the invoice's payer and its provider (often in another barn) both read the whole case they are "
-              "party to: each other's evidence, ids and barn_id")},
+     "note": ("the invoice's payer, or for a visit complaint an owner of a horse on the visit, and the "
+              "provider (often in another barn) both read the whole case they are party to: each other's "
+              "evidence, ids, horse_id, barn_id, visit id and remedies. Under FF-27-R010 the payer side "
+              "is whoever pays the invoice now (any of a barn payer's billing staff; the owner again after a "
+              "lapse; a lapsed designee reads nothing), and the horse owner reads a case someone else pays")},
     {"id": "owner_digest", "modules": "owner_digest.py",
      "note": "composed phrases to horses.owner_id, wherever the owner's account lives"},
 )
