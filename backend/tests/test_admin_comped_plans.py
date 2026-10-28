@@ -234,5 +234,28 @@ def test_the_pointer_is_compare_and_set_so_a_checkout_that_lands_first_wins(on_m
                           reason=WHY, now="2026-10-28T00:00:00+00:00")
         assert await cp.apply_grant(db, target=target, row=row) is False
         assert (await db.barns.find_one({"id": "facility"}))["subscription_id"] == "sub_stripe_new"
-        assert await db.subscriptions.count_documents({}) == 0
+        assert await db.subscriptions.count_documents({}) == 0  # a new comp row is removed again
+    on_mongo(scenario)
+
+
+def test_a_lost_pointer_puts_an_ended_comp_back_exactly_as_it_was(on_mongo):
+    async def scenario(db, api):
+        assert (await grant(api, plan_tier_code="starter_barn", barn_id="facility")).status_code == 200
+        assert (await api.post("/api/admin/billing/comps/comp_facility/end", json={"reason": "Pilot finished"})).status_code == 200
+        before = await db.subscriptions.find_one({"id": "comp_facility"})
+        target = await cp.workspace_for(db, tier="elite_barn", user_id=None, barn_id="facility")
+        await db.barns.update_one({"id": "facility"}, {"$set": {"subscription_id": "sub_stripe_new"}})
+        row = cp.comp_row(barn_id="facility", owner_user_id=None, tier="elite_barn", snapshot={}, admin=SUPER,
+                          reason=WHY, now="2026-10-28T01:00:00+00:00")
+        assert await cp.apply_grant(db, target=target, row=row) is False
+        assert await db.subscriptions.find_one({"id": "comp_facility"}) == before
+    on_mongo(scenario)
+
+
+def test_a_persons_old_plan_left_on_a_facility_does_not_block_the_barns_comp(on_mongo):
+    async def scenario(db, api):
+        await db.subscriptions.insert_one({"id": "sub_old_trainer", "barn_id": "facility", "owner_user_id": "trainer-x",
+                                           "plan_tier_code": "trainer_lesson_15", "status": "active",
+                                           "billing_provider": "stripe", "stripe_subscription_id": "sub_old_trainer"})
+        assert (await grant(api, plan_tier_code="starter_barn", barn_id="facility")).status_code == 200
     on_mongo(scenario)

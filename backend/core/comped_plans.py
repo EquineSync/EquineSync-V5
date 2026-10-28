@@ -84,11 +84,15 @@ TERMINAL_STATUSES = frozenset({"canceled", "cancelled", "incomplete_expired", "e
 
 async def current_paid_source(db, barn_id: str, barn: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """A plan someone pays for (Stripe or a store) on this workspace that has not
-    ended: the one the barn points at, or any other row for the workspace."""
+    ended: the one the barn points at, or another row of the workspace's own kind.
+    On a facility that is a barn plan; a person's plan left on a facility before #708
+    belongs to that person, not to the barn, and does not block the barn's comp."""
     from core.store_subscriptions import MANAGED_PROVIDERS, current_subscription_for_barn, subscription_provider
-    rows = await db.subscriptions.find({"barn_id": barn_id}, {"_id": 0}).to_list(200)
     pointed = await current_subscription_for_barn(db, barn) if barn else None
-    for sub in ([pointed] if pointed else []) + rows:
+    rows = await db.subscriptions.find({"barn_id": barn_id}, {"_id": 0}).to_list(200)
+    personal = (barn or {}).get("billing_scope") == "standalone_individual_owner" or barn is None
+    own_kind = [r for r in rows if personal or r.get("plan_tier_code") in FACILITY_TIERS]
+    for sub in ([pointed] if pointed else []) + own_kind:
         status = str(sub.get("status") or "").strip().lower()
         if subscription_provider(sub) in MANAGED_PROVIDERS and status not in TERMINAL_STATUSES:
             return sub
@@ -127,24 +131,18 @@ def comp_row(*, barn_id: str, owner_user_id: Optional[str], tier: str, snapshot:
 
 
 async def apply_grant(db, *, target: Dict[str, Any], row: Dict[str, Any]) -> bool:
-    """Create a person's private workspace if missing (as checkout does), point the
-    barn at the comp only if its pointer is still the one read (compare and set),
-    then write the comp row and sync the account projection. False, with nothing
-    written to the barn or the subscriptions, when the pointer moved meanwhile (a
-    checkout landed): the caller answers 409."""
+    """Create a person's private workspace if missing (as checkout does), write the
+    comp row, point the barn at it only if its pointer is still the one read
+    (compare and set), then sync the account projection. The row comes first so a
+    barn never points at a missing row. False when the pointer moved meanwhile (a
+    checkout landed): the comp row is put back as it was and the caller answers 409."""
     from core.subscription_records import sync_account_subscription_records
     if target["barn"] is None:
         from routes.subscriptions import _resolve_or_create_barn
         target["barn"] = await _resolve_or_create_barn(db, target["person"], tier=row["plan_tier_code"])
     barn = target["barn"]
     created_at = row["comped_at"]
-    pointed = await db.barns.update_one(
-        {"id": barn["id"], "subscription_id": barn.get("subscription_id")},
-        {"$set": {"subscription_id": row["id"], "subscription_tier_code": row["plan_tier_code"],
-                  "subscription_entitlements": row["entitlements_snapshot"], "subscription_updated_at": created_at}},
-    )
-    if not pointed.matched_count:
-        return False
+    prior = await db.subscriptions.find_one({"id": row["id"]})
     await db.subscriptions.update_one(
         {"id": row["id"]},
         {"$set": {k: v for k, v in row.items() if k != "id"},
@@ -152,6 +150,17 @@ async def apply_grant(db, *, target: Dict[str, Any], row: Dict[str, Any]) -> boo
          "$unset": {"canceled_at": "", "comp_ended_by": "", "comp_end_reason": ""}},
         upsert=True,
     )
+    pointed = await db.barns.update_one(
+        {"id": barn["id"], "subscription_id": barn.get("subscription_id")},
+        {"$set": {"subscription_id": row["id"], "subscription_tier_code": row["plan_tier_code"],
+                  "subscription_entitlements": row["entitlements_snapshot"], "subscription_updated_at": created_at}},
+    )
+    if not pointed.matched_count:
+        if prior:
+            await db.subscriptions.replace_one({"_id": prior["_id"]}, prior)
+        else:
+            await db.subscriptions.delete_one({"id": row["id"], "billing_provider": PROVIDER})
+        return False
     await sync_account_subscription_records(db, row)
     return True
 
