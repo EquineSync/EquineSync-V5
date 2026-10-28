@@ -813,8 +813,11 @@ async def _h_subscription_created(db, event):
         raise _MetadataMissing(retryable=False, reason="missing subscription id")
     metadata = obj.get("metadata") or {}
     existing = await _resolve_subscription_local(db, stripe_subscription_id)
-    barn_id = (existing or {}).get("barn_id") or await billing_workspace.billing_barn_for(
-        db, metadata.get("barn_id"), metadata.get("owner_user_id"))
+    # A stored row is re-checked too: a personal plan a non-manager attached to
+    # a facility before the fix must not repoint it on a redelivery.
+    barn_id = await billing_workspace.billing_barn_for(
+        db, (existing or {}).get("barn_id") or metadata.get("barn_id"),
+        (existing or {}).get("owner_user_id") or metadata.get("owner_user_id"))
     if not barn_id:
         raise _MetadataMissing(retryable=True, reason="barn_id not resolvable yet")
     # Same upsert contract as checkout — idempotent.

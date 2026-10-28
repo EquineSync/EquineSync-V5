@@ -77,6 +77,11 @@ async def inventory(db) -> Dict[str, Any]:
             row = await db.barns.find_one({"id": barn_id}, fields)
             if row:
                 barns[barn_id] = row
+    # A facility whose only trace is a Stripe customer some subscription used.
+    customers = [c for c in await db.subscriptions.distinct("stripe_customer_id") if c]
+    if customers:
+        for row in await db.barns.find({"stripe_customer_id": {"$in": customers}}, fields).to_list(length=None):
+            barns.setdefault(row["id"], row)
     scanned = 0
     for barn in barns.values():
         if _is_personal_row(barn):

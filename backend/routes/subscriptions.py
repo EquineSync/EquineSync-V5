@@ -608,7 +608,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             barn = await _resolve_or_create_barn(db, user, tier=tier)
             await _require_may_bill(db, user, barn)
             current = await db.subscriptions.find_one({"id": barn.get("subscription_id")}, {"_id": 0}) if barn.get("subscription_id") else None
-            if current and current.get("stripe_subscription_id") and current.get("status") in ("active", "trialing", "past_due"):
+            if (current and subscription_provider(current) not in ("manual", "free")
+                    and current.get("status") in ("active", "trialing", "past_due")):
                 raise HTTPException(409, "This account has an active paid plan; change or cancel it in billing first.")
             plan = await db.plans.find_one({"tier_code": tier}, {"_id": 0})
             snapshot = (plan or {}).get("feature_limits") or {}

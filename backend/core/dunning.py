@@ -206,7 +206,9 @@ async def sync_dunning_state(
                 "dunning_restored_at": now_iso,
             }},
         )
-        if barn_id:
+        from core.billing_workspace import subscription_holds_barn
+        if barn_id and await subscription_holds_barn(db, barn_id, (sub.get("id"), subscription_id)):
+            # Only the barn's own subscription lifts its restriction.
             await db.barns.update_one(
                 {"id": barn_id},
                 {"$set": {"dunning_restricted": False, "dunning_stage": STAGE_NONE}},

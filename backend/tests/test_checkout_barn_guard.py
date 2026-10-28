@@ -231,3 +231,48 @@ def test_the_inventory_finds_a_cleared_pointer_a_borrowed_customer_and_store_row
         assert flagged["stripe_customer_from_non_manager"]["owner_user_id"] == "u_trainer"
         assert [s["source"] for s in flagged["non_manager_subscriptions"]] == ["store"]
     _scenario(check)
+
+
+def test_second_review_holes_are_closed(monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    from core import dunning
+    spec = importlib.util.spec_from_file_location("billing_pointer_inventory3",
+                                                  Path(__file__).resolve().parents[1] / "scripts" / "billing_pointer_inventory.py")
+    inv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(inv)
+
+    async def check(c, db, people, actor):
+        await db.barns.update_one({"id": FACILITY}, {"$set": {"dunning_restricted": True, "dunning_stage": "restricted"}})
+        await db.subscriptions.insert_many([
+            {"id": PAID_POINTER, "barn_id": FACILITY, "owner_user_id": "u_manager", "plan_tier_code": "advanced_barn",
+             "stripe_subscription_id": PAID_POINTER, "status": "past_due"},
+            {"id": "sub_stray", "barn_id": FACILITY, "owner_user_id": "u_trainer", "plan_tier_code": "trainer_lesson_15",
+             "stripe_subscription_id": "sub_stray", "status": "past_due", "dunning_stage": "restricted"}])
+        # 1. a stray row recovering never lifts the facility's own restriction
+        await dunning.sync_dunning_state(db, subscription_id="sub_stray", status="active")
+        assert (await db.barns.find_one({"id": FACILITY}))["dunning_restricted"] is True
+        # 2. a redelivered subscription.created for the stray row never repoints the facility
+        created = {"id": f"evt_{uuid.uuid4().hex[:10]}", "type": "customer.subscription.created",
+                   "data": {"object": {"id": "sub_stray", "status": "active", "items": {"data": [{}]},
+                                       "metadata": {"barn_id": FACILITY, "owner_user_id": "u_trainer",
+                                                    "plan_tier_code": "trainer_lesson_15"}}}}
+        await H.process_event(db, created)
+        assert (await db.barns.find_one({"id": FACILITY}))["subscription_id"] == PAID_POINTER
+        # 3. an active store plan blocks a free finalize like a Stripe one
+        await db.barns.update_one({"id": FACILITY}, {"$set": {"subscription_id": f"store_{FACILITY}"}})
+        await db.subscriptions.insert_one({"id": f"store_{FACILITY}", "barn_id": FACILITY, "owner_user_id": "u_manager",
+                                           "plan_tier_code": "advanced_barn", "status": "active", "store": "app_store",
+                                           "billing_provider": "app_store"})
+        actor["value"] = people["manager"]
+        r = await c.post("/api/subscriptions/checkout", json={"plan_tier_code": "free", "billing_cycle": "monthly",
+                                                               "origin_url": "http://localhost:3000"})
+        assert r.status_code == 409
+        # 4. a facility whose only trace is a borrowed Stripe customer is still scanned
+        await db.barns.insert_one({"id": "barn_quiet", "name": "Quiet", "stripe_customer_id": "cus_tr_old"})
+        await db.subscriptions.insert_one({"id": "sub_old", "barn_id": "barn_elsewhere", "owner_user_id": "u_trainer",
+                                           "status": "canceled", "stripe_subscription_id": "sub_old", "stripe_customer_id": "cus_tr_old"})
+        report = await inv.inventory(db)
+        quiet = [f for f in report["findings"] if f["barn_id"] == "barn_quiet"]
+        assert quiet and quiet[0]["stripe_customer_from_non_manager"]["owner_user_id"] == "u_trainer"
+    _scenario(check)
