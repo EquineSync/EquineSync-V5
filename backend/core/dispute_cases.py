@@ -31,12 +31,15 @@ recorded in ``provider_billing_actions``); a case links to what that flow did.
 lists ``evidence``, ``responses``, ``information_requests``, ``events``.
 Readers here tolerate missing lists and refuse a row without ``status``.
 
-**Who.** The invoice's payer (``owner_id``) opens a case, answers information
+**Who.** The invoice's payer opens a case, answers information
 requests, accepts or appeals a proposed outcome, confirms an unverifiable
 correction, and may withdraw while it is open. The invoice's provider
 acknowledges, reviews, asks for information, responds, proposes an outcome
 and records the correction. Neither side settles the case alone. Sign-in
 already refuses a suspended, deleted, disabled, pending or rejected account.
+The payer is decided from current access by ``_party_now``: the invoice's
+``owner_id``, or under the payer designation (FF-27-R010) whoever pays it now,
+so a lapsed designee reads nothing and the owner then reads without acting.
 
 **The hold.** While a case on named lines is open, the provider's automatic
 payment reminders skip that invoice (``held_invoice_ids``), and
@@ -121,6 +124,7 @@ TREATMENTS = ("no_change", "credit", "refund", "void", "rework", "other")
 VERIFIED_TREATMENTS = ("refund", "void")     # recorded in provider_billing_actions
 AMOUNT_TREATMENTS = ("refund", "credit")     # carry the accepted amount
 PAID = ("paid", "refunded")                  # what the provider refund route accepts
+MINE_BATCHES = 10                            # mine() reads at most this many batches to fill a page
 MAX_LINKS = 20            # per request
 MAX_CASE_LINKS = 100      # per case
 MAX_EVIDENCE = 50         # per case
@@ -165,6 +169,9 @@ async def ensure_indexes(db) -> None:
     await db[COLLECTION].create_index([("respondent_user_id", 1), ("created_at", -1)],
                                       name="dispute_cases_by_respondent")
     await db[COLLECTION].create_index([("invoice_id", 1), ("protective_hold", 1)], name="dispute_cases_by_invoice")
+    # mine()'s distinct over provider-invoice cases in the person's barn.
+    await db[COLLECTION].create_index([("barn_id", 1), ("source", 1), ("invoice_id", 1)],
+                                      name="dispute_cases_by_barn_source_invoice")
     await db[COLLECTION].create_index([("links.type", 1), ("links.id", 1), ("links.verified", 1)],
                                       name="dispute_cases_by_link")
     await db[COLLECTION].create_index([("opened_by", 1), ("operation_id", 1)], unique=True,
@@ -332,6 +339,7 @@ async def _replay_if_party(db, user, earlier: Dict[str, Any], body: Dict[str, An
     """A retry returns the earlier case only to someone who is still a party to it (a lapsed
     designee replaying their own request reads nothing)."""
     if not await _party_now(db, earlier, user):
+        # The same 404 a fresh create gives this person, so a replay never tells them a case exists.
         raise HTTPException(404, "Invoice not found")
     return _replay(earlier, body)
 
@@ -500,13 +508,19 @@ async def mine(db, user, *, limit: int = 100, before: Optional[str] = None) -> L
                 access[inv["id"]] = inv["payer_access"]["access"]
         if access:
             who.append({"invoice_id": {"$in": sorted(access)}, "source": "provider_invoice"})
-    query: Dict[str, Any] = {"$or": who}
-    if before:
-        query["created_at"] = {"$lt": before}
     size = max(1, min(limit, 200))
-    rows = await db[COLLECTION].find(query, {"_id": 0}).sort("created_at", -1).to_list(size * 3)
-    visible = [row for row in rows if _party_given(row, uid, access.get(row.get("invoice_id")),
-                                                   designation_on=on and row.get("source") == "provider_invoice")]
+    visible: List[Dict[str, Any]] = []
+    cursor = before
+    for _ in range(MINE_BATCHES):   # keep reading older rows until the page is full, so it never comes back short
+        query: Dict[str, Any] = {"$or": who}
+        if cursor:
+            query["created_at"] = {"$lt": cursor}
+        rows = await db[COLLECTION].find(query, {"_id": 0}).sort("created_at", -1).to_list(size * 3)
+        visible += [row for row in rows if _party_given(row, uid, access.get(row.get("invoice_id")),
+                                                        designation_on=on and row.get("source") == "provider_invoice")]
+        if len(visible) >= size or len(rows) < size * 3 or not rows[-1].get("created_at"):
+            break
+        cursor = rows[-1]["created_at"]
     return visible[:size]
 
 

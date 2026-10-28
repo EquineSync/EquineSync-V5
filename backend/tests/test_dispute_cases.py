@@ -926,3 +926,19 @@ def test_each_remedy_step_refuses_the_other_party_first(client, isolated_app_dat
     confirm = f"/api/disputes/{cid}/remedies/{rid}/confirm"
     assert client.post(confirm, headers=h(VET), json={"confirmed": True}).status_code == 403
     assert decide_r(client, cid, rid, uid=OTHER_OWNER).status_code == 404
+
+
+def test_a_page_of_my_cases_is_filled_past_cases_i_can_no_longer_read(
+        client, isolated_app_database, enabled, monkeypatch):
+    from core import dispute_cases as dc
+    db = seed(isolated_app_database)
+    for n in range(12):   # the twelve newest cases are ones this person can no longer read
+        db.dispute_cases.insert_one({"id": f"dsp_m{n:02d}", "opened_by": OWNER, "status": "submitted",
+                                     "kind": "invoice_dispute", "created_at": f"2030-02-{n + 1:02d}T00:00:00+00:00"})
+    hidden = {f"dsp_m{n:02d}" for n in range(4, 12)}
+    monkeypatch.setattr(dc, "_party_given", lambda row, uid, access, designation_on: (
+        None if row["id"] in hidden else "opener"))
+    got = client.get("/api/disputes?limit=2", headers=h(OWNER)).json()["items"]
+    assert [c["id"] for c in got] == ["dsp_m03", "dsp_m02"]
+    rest = client.get("/api/disputes?limit=2&before=2030-02-03T00:00:00+00:00", headers=h(OWNER)).json()["items"]
+    assert [c["id"] for c in rest] == ["dsp_m01", "dsp_m00"]
