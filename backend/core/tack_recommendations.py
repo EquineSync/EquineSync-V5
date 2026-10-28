@@ -23,9 +23,9 @@ validated as https and never fetched by the server.
 * The record is seen and answered only by the people its message actually
   reached (its audience: the owner, or for a minor the guardians the message
   path chose, never the child when the rule is guardian-only). A notice the
-  path refused, or whose outcome is not yet known, shows the record to nobody
-  but the sender; a later read resolves an unknown outcome from the path's own
-  receipt.
+  path refused or that was not sent shows the record to nobody but the sender.
+  An unexpected failure during the send is settled at once: the message either
+  was stored (sent) or not (not_sent); nothing is left open.
 * Someone in the audience marks it bought (the item joins the owner's tack
   list, once) or not needed. Nothing is ordered, charged or reserved.
 """
@@ -207,15 +207,21 @@ async def _send_notice(db, user: Dict[str, Any], rec: Dict[str, Any], scope: Dic
             "contacts_changed_retry" if exc.status_code == 409 else "refused")
         return {"outcome": outcome, "status": exc.status_code, "at": _now()}
     except Exception:
-        # Not known whether the message went: the record stays hidden until the receipt says (resolve_notice).
-        return {"outcome": "unknown", "at": _now()}
+        # The compose has finished in this request, so the message either was stored or was not: settle it now.
+        from core.communication_commands import request_key
+        stored = await db.messages.find_one({"send_command_key": request_key(user, f"facility-rec-{rec['id']}", "message"),
+                                             "from_user_id": user.get("id")}, {"_id": 0, "id": 1, "recipient_rule": 1})
+        if stored:
+            return {"outcome": "sent", "message_id": stored["id"], "recipient_rule": stored.get("recipient_rule"), "at": _now()}
+        return {"outcome": "not_sent", "at": _now()}
     message = sent.get("message") if isinstance(sent, dict) and isinstance(sent.get("message"), dict) else sent
     return {"outcome": "sent", "message_id": (message or {}).get("id"),
             "recipient_rule": (message or {}).get("recipient_rule"), "at": _now()}
 
 
 async def resolve_notice(db, user: Dict[str, Any], rec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """For a notice whose outcome is unknown, ask the message path's receipt; returns the updated record if it changed."""
+    """A record whose request stopped before its notice was stored (notice None): ask the message
+    path's receipt on the next send of the same request. Returns the updated record if it changed."""
     if (rec.get("notice") or {}).get("outcome") not in (None, "unknown"):
         return None
     from core.communication_commands import message_receipt
@@ -232,8 +238,10 @@ async def resolve_notice(db, user: Dict[str, Any], rec: Dict[str, Any]) -> Optio
     else:
         return None  # still pending: leave it unknown and hidden
     audience = await _audience(db, notice.get("message_id"), rec)
-    return await db[COLLECTION].find_one_and_update({"id": rec["id"]}, {"$set": {"notice": notice, "audience_user_ids": audience}},
-                                                    projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+    # Only the first resolution writes (and is audited); a concurrent one finds it settled.
+    return await db[COLLECTION].find_one_and_update(
+        {"id": rec["id"], "$or": [{"notice": None}, {"notice.outcome": "unknown"}]},
+        {"$set": {"notice": notice, "audience_user_ids": audience}}, projection={"_id": 0}, return_document=ReturnDocument.AFTER)
 
 
 async def recommend(db, user: Dict[str, Any], body: Dict[str, Any], request=None) -> Dict[str, Any]:
@@ -300,28 +308,34 @@ async def decide(db, user: Dict[str, Any], rec_id: str, body: Dict[str, Any]) ->
     if status not in ("bought", "not_needed"):
         raise HTTPException(422, "status is bought or not_needed.")
     if rec["status"] == status:
-        return {**view(rec), "changed": False}  # a resend changes nothing
+        return {**view(await _add_bought(db, rec)), "changed": False}  # a resend changes nothing (finishes a missed add)
     if rec["status"] != "open":
         raise HTTPException(409, {"code": "already_decided", "message": "This recommendation was already answered.",
                                   "current": view(rec)})
-    item_id = None
-    if status == "bought":
-        from core import owner_tack
-        # The item joins the owner's own list, whoever in the audience (the owner or a guardian) answered.
-        owner = {"id": rec["owner_user_id"], "full_name": rec.get("owner_name")}
-        made = await owner_tack.create(db, owner, {"request_id": f"rec-{rec['id'][5:41]}", "name": rec["item_name"],
-                                                  "category": rec["category"], "condition": None,
-                                                  "notes": "Added from a recommendation", "kept_at_barn_id": None})
-        item_id = made["id"]
+    # Claim the answer first, so two people answering differently at once can never both act.
     now = _now()
     saved = await db[COLLECTION].find_one_and_update(
         {**reached, "status": "open"},
-        {"$set": {"status": status, "owner_tack_item_id": item_id, "decided_at": now, "updated_at": now,
+        {"$set": {"status": status, "decided_at": now, "updated_at": now,
                   "decided_by": {"id": user.get("id"), "name": user.get("full_name")}},
          "$inc": {"version": 1}}, projection={"_id": 0}, return_document=ReturnDocument.AFTER)
     if saved is None:
         current = await db[COLLECTION].find_one({"id": rec_id}, {"_id": 0})
         if current and current.get("status") == status:
-            return {**view(current), "changed": False}
+            return {**view(await _add_bought(db, current)), "changed": False}
         raise HTTPException(409, {"code": "already_decided", "message": "This recommendation was already answered."})
-    return {**view(saved), "changed": True}
+    return {**view(await _add_bought(db, saved)), "changed": True}
+
+
+async def _add_bought(db, rec: Dict[str, Any]) -> Dict[str, Any]:
+    """A bought recommendation's item joins the owner's own list, once (whoever in the audience answered).
+    Idempotent: a retry after a failure here adds it then."""
+    if rec.get("status") != "bought" or rec.get("owner_tack_item_id"):
+        return rec
+    from core import owner_tack
+    owner = {"id": rec["owner_user_id"], "full_name": rec.get("owner_name")}
+    made = await owner_tack.create(db, owner, {"request_id": f"rec-{rec['id'][5:41]}", "name": rec["item_name"],
+                                              "category": rec["category"], "condition": None,
+                                              "notes": "Added from a recommendation", "kept_at_barn_id": None})
+    return await db[COLLECTION].find_one_and_update({"id": rec["id"]}, {"$set": {"owner_tack_item_id": made["id"]}},
+                                                    projection={"_id": 0}, return_document=ReturnDocument.AFTER) or rec

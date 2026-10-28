@@ -144,7 +144,9 @@ def test_a_guardian_only_recommendation_is_never_shown_to_the_child(client, db, 
     db.users.insert_one({"id": "guardian_tr", "email": "guardian_tr@example.test", "full_name": "guardian_tr", "role": "parent",
                          "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active"})
     try:
-        rec = _seed_rec(db, "trec_guard1", "msg_guard1", "guardian_only", ["trainer_tr", "guardian_tr"], ["guardian_tr"])
+        # As the path stores a guardian-only send: the child is left out and the message is addressed to the guardian.
+        rec = _seed_rec(db, "trec_guard1", "msg_guard1", "guardian_only", ["trainer_tr", "guardian_tr"], ["guardian_tr"],
+                        to_user_id="guardian_tr")
         assert rec["audience_user_ids"] == ["guardian_tr"]  # the child the path held back is not in it
         assert client.get(ROOT, headers=h("minor_tr")).json() == []  # nothing reaches the child
         assert client.post(f"{ROOT}/trec_guard1/decision", headers=h("minor_tr"), json={"status": "bought"}).status_code == 404
@@ -158,26 +160,36 @@ def test_a_guardian_only_recommendation_is_never_shown_to_the_child(client, db, 
         USERS.pop("guardian_tr", None)
 
 
-def test_a_refused_or_unknown_notice_shows_the_record_to_nobody(client, db, on):
-    _seed_rec(db, "trec_refused", None, None, [], [], outcome="blocked_guardian_required")
-    _seed_rec(db, "trec_unknown", None, None, [], [], outcome="unknown")
-    for who in ("minor_tr", "owner_tr"):
-        assert client.get(ROOT, headers=h(who)).json() == []
-    assert {r["id"] for r in client.get(ROOT, params={"sent": True}, headers=h("trainer_tr")).json()} >= {"trec_refused", "trec_unknown"}
+def test_a_refused_or_unsent_notice_shows_the_record_to_nobody(client, db, on):
+    # Even with a delivered-looking message on file, only an outcome of "sent" opens the record.
+    _seed_rec(db, "trec_refused", "msg_refused", "direct", ["trainer_tr", "owner_tr"], [], outcome="blocked_guardian_required",
+              to_user_id="owner_tr")
+    _seed_rec(db, "trec_unsent", "msg_unsent", "direct", ["trainer_tr", "owner_tr"], [], outcome="not_sent", to_user_id="owner_tr")
+    assert client.get(ROOT, headers=h("owner_tr")).json() == []
+    assert client.post(f"{ROOT}/trec_refused/decision", headers=h("owner_tr"), json={"status": "bought"}).status_code == 404
+    assert {r["id"] for r in client.get(ROOT, params={"sent": True}, headers=h("trainer_tr")).json()} >= {"trec_refused", "trec_unsent"}
 
 
-def test_an_unexpected_send_failure_is_unknown_then_resolved_from_the_receipt(client, db, on, monkeypatch):
+def test_a_failure_before_the_message_is_stored_is_settled_as_not_sent(client, db, on, monkeypatch):
     from core import provider_messaging
-    real = provider_messaging.compose_message
 
     async def boom(*a, **k):
         raise RuntimeError("database hiccup")
     monkeypatch.setattr(provider_messaging, "compose_message", boom)
     first = rec(client, rid="rec-flaky-1")
-    assert first.status_code == 200 and first.json()["notice"]["outcome"] == "unknown"
-    assert client.get(ROOT, headers=h("owner_tr")).json() == []  # hidden while unknown
-    # The send path has no message for it, so the next send of the same request finds it refused or pending, never "sent".
-    monkeypatch.setattr(provider_messaging, "compose_message", real)
-    again = rec(client, rid="rec-flaky-1").json()
-    assert again["replayed"] is True and again["notice"]["outcome"] in ("unknown", "refused")
-    assert db.messages.count_documents({}) == 0
+    assert first.status_code == 200 and first.json()["notice"]["outcome"] == "not_sent"
+    assert client.get(ROOT, headers=h("owner_tr")).json() == [] and db.messages.count_documents({}) == 0
+
+
+def test_a_failure_after_the_message_is_stored_is_settled_as_sent(client, db, on, monkeypatch):
+    from core import provider_messaging
+    real = provider_messaging.compose_message
+
+    async def sent_then_boom(*a, **k):
+        await real(*a, **k)
+        raise RuntimeError("lost the answer")
+    monkeypatch.setattr(provider_messaging, "compose_message", sent_then_boom)
+    made = rec(client, rid="rec-flaky-2").json()
+    assert made["notice"]["outcome"] == "sent" and made["notice"]["message_id"]
+    assert [r["id"] for r in client.get(ROOT, headers=h("owner_tr")).json()] == [made["id"]]  # the owner can answer it
+    assert db.messages.count_documents({}) == 1
