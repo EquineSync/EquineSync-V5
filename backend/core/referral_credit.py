@@ -15,7 +15,10 @@ own plan:
   total, counting months already earned, once; after that each referral earns
   its normal 1 or 2 months again;
 - a provider referral earns the same months, non-cash; veterinarians stay
-  excluded until the state check (A26).
+  excluded until the state check (A26). Founder P1b (27 Oct 2026): a new
+  non-vet provider brought in is a referred ``provider``; its referrer months
+  are PROVIDER_REFERRER_MONTHS (1 until the founder says 1 or 2), and the new
+  provider gets 1 free month like everyone else.
 
 A credit is money off, never access: no entitlement or role changes here.
 Web subscriptions get a Stripe customer-balance credit worth that many months
@@ -45,15 +48,16 @@ from core.stripe_client import stripe_api_key, stripe_client, stripe_env_flag_en
 
 RECEIPTS = 'referral_credit_receipts'
 COUNTERS = 'referral_credit_counters'
+PROVIDER_REFERRER_MONTHS = 1   # founder P1b: 1 (as a barn) or 2 (as a trainer); awaiting the founder
 TERMS = {
-    'version': 'B19-2026-10-27',
-    'referrer_months': {'barn': 1, 'trainer': 2},
+    'version': 'B19-P1b-2026-10-27',
+    'referrer_months': {'barn': 1, 'trainer': 2, 'provider': PROVIDER_REFERRER_MONTHS},
     'referee_months': 1,
     'milestone_ordinal': 10,
     'milestone_total_months': 12,
 }
 ROLES = frozenset({'referrer', 'referee'})
-REFERRED_KINDS = frozenset({'barn', 'trainer'})
+REFERRED_KINDS = frozenset({'barn', 'trainer', 'provider'})
 EXCLUDED_ROLES = frozenset({'veterinarian'})
 # Longer than a Stripe call can run with the client's default timeout and
 # retries, so a lease does not lapse mid-call.
@@ -194,7 +198,7 @@ async def grant(db, *, referral_id: str, beneficiary_user_id: str, beneficiary_r
     """Pay one side of one referral, once. Returns the receipt (``state`` says
     granted, store_offer_owed, off, in_flight, or which hold applies)."""
     if beneficiary_role not in ROLES or referred_kind not in REFERRED_KINDS:
-        raise ValueError('beneficiary_role must be referrer or referee; referred_kind barn or trainer')
+        raise ValueError('beneficiary_role must be referrer or referee; referred_kind barn, trainer or provider')
     if not enabled():
         return {'state': STATE_OFF}
     rid = receipt_id(referral_id, beneficiary_role)

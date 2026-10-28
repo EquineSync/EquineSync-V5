@@ -231,3 +231,20 @@ def test_a_crash_mid_call_is_found_on_the_next_pass(monkeypatch):
 def test_bad_arguments_are_refused():
     with pytest.raises(ValueError):
         asyncio.run(rc.grant(None, referral_id="x", beneficiary_user_id="u", beneficiary_role="friend", referred_kind="barn"))
+
+
+
+def test_a_referred_provider_earns_the_provider_months(monkeypatch):
+    async def check(db, calls):   # founder P1b; PROVIDER_REFERRER_MONTHS is a one-line change
+        await _member(db, "r1")
+        await _member(db, "f1", role="farrier", plan="service_provider_premium")
+        referrer = await rc.grant(db, referral_id="refp", beneficiary_user_id="r1", beneficiary_role="referrer",
+                                  referred_kind="provider")
+        referee = await rc.grant(db, referral_id="refp", beneficiary_user_id="f1", beneficiary_role="referee",
+                                 referred_kind="provider")
+        assert referrer["state"] == rc.STATE_GRANTED and referrer["months"] == rc.PROVIDER_REFERRER_MONTHS
+        assert referee["state"] == rc.STATE_GRANTED and referee["months"] == 1
+        with pytest.raises(ValueError):
+            await rc.grant(db, referral_id="refx", beneficiary_user_id="r1", beneficiary_role="referrer",
+                           referred_kind="practice")
+    _scenario(monkeypatch, check)

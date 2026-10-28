@@ -8,7 +8,9 @@ and core/subscription_payment_ledger.py (``retained_payment``):
   check (A26), and minors get none;
 * the account's own founder claims a code once for it, within CLAIM_DAYS of
   opening it: a barn's creator (barns.created_by) from their home barn, or a
-  trainer from their own private workspace (where their subscription lives).
+  trainer from their own private workspace (where their subscription lives),
+  or a new non-vet provider from their own billing workspace (founder P1b,
+  27 Oct 2026: the same months, as free subscription time, never cash).
   Never the active barn a member is working in. Nobody refers themselves, a
   barn they belong to, or a barn whose referrer belongs to it; a referral never
   grants access or changes a role;
@@ -37,6 +39,8 @@ from core import referral_credit
 from core import subscription_payment_ledger as ledger
 from core.barn_joining import in_private_workspace
 from core.billing_access import is_minor_account
+from core.billing_workspace import personal_workspace_id
+from core.provider_access import is_provider_user
 
 FEATURE = "referrals"
 CODES = "referral_codes"
@@ -113,6 +117,8 @@ async def _own_account(db, me: Dict[str, Any]) -> tuple:
         return "barn", home, _when(barn.get("created_at"))
     if (me.get("role") or "").strip().lower() in TRAINER_ROLES and in_private_workspace(me):
         return "trainer", home, _when(me.get("created_at"))
+    if is_provider_user(me):   # a provider's plan bills their own workspace (routes/subscriptions.PERSONAL_TIERS)
+        return "provider", personal_workspace_id(me), _when(me.get("created_at"))
     return None, None, None
 
 
@@ -121,8 +127,8 @@ async def claim(db, user: Dict[str, Any], code: Any) -> Dict[str, Any]:
     me = await db.users.find_one({"id": user.get("id")}, {"_id": 0}) or {}
     kind, account_id, opened = await _own_account(db, me)
     if not kind or not account_id:
-        raise HTTPException(403, "The person who opened a barn, or a trainer in their own workspace, claims a "
-                                 "referral for their account.")
+        raise HTTPException(403, "The person who opened a barn, a trainer in their own workspace, or a new "
+                                 "provider claims a referral for their account.")
     why = _excluded(me)
     if why:
         raise HTTPException(403, why)
