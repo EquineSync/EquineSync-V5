@@ -105,6 +105,32 @@ def test_an_active_owner_subscription_row_also_counts(on):
     assert client.get(ROOT + "/offered").json()["offered"] is True
 
 
+@pytest.mark.parametrize("tier", ["starter_barn", "advanced_barn", "elite_barn", "enterprise", "community_program"])
+def test_a_free_owner_at_a_paid_barn_may_ask(on, tier):
+    """Founder B33: any paid coverage, the owner's own plan or the horse's barn plan."""
+    db, _, client = setup(plan="free", status="active")
+    db.barns.rows[0]["subscription_id"] = "sub-barn"
+    db.subscriptions.rows = [{"id": "sub-barn", "barn_id": "barn", "plan_tier_code": tier, "status": "active"}]
+    assert client.get(ROOT + "/offered").json()["offered"] is True
+    assert client.get(ROOT + "/context?subject=h1").status_code == 200
+
+
+@pytest.mark.parametrize("tier,status", [("starter_barn", "canceled"), ("free", "active"), ("trainer_lesson_15", "active"),
+                                         ("service_provider_premium", "active")])
+def test_a_free_owner_at_a_barn_without_a_paid_barn_plan_may_not(on, tier, status):
+    db, _, client = setup(plan="free", status="active")
+    db.barns.rows[0]["subscription_id"] = "sub-barn"
+    db.subscriptions.rows = [{"id": "sub-barn", "barn_id": "barn", "plan_tier_code": tier, "status": status}]
+    assert client.get(ROOT + "/offered").status_code == 403
+
+
+def test_another_barns_paid_plan_does_not_count(on):
+    db, _, client = setup(plan="free", status="active")
+    db.barns.rows.append({"id": "other-barn", "status": "active", "subscription_id": "sub-other"})
+    db.subscriptions.rows = [{"id": "sub-other", "barn_id": "other-barn", "plan_tier_code": "elite_barn", "status": "active"}]
+    assert client.get(ROOT + "/offered").status_code == 403
+
+
 def test_only_the_owners_own_horse(on):
     _, _, client = setup()
     assert client.get(ROOT + "/context?subject=h2").status_code == 404

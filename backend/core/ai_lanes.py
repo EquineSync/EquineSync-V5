@@ -94,7 +94,7 @@ def _admitted() -> List[Dict[str, Any]]:
          "reviewer": "the trainer who asked, privately", "roles": sorted(ai_lesson_prep.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
          "effect": "private_review_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_lesson_prep.FEATURE,
          "manual_path": "/lessons", "entry": "/lessons"},
-        # FF-38-R011, Owner package O1 (founder B20/B25/B26, 27 Oct 2026).
+        # FF-38-R011, Owner package O1 (founder B20/B25/B33, 27 Oct 2026).
         {"id": "horse_week_summary", "label": "Your horse's week",
          "task": "Summarize the last seven days of what the owner already sees about their horse (shared training, published updates, owner-safe health sections, document titles) into short points, each citing its records, with a not-medical-advice notice.",
          "source_types": ["cited_summary"], "tools": [], "output_schema": "summary points with source IDs and health-record marks",

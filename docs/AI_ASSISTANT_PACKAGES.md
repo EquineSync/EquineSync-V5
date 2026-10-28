@@ -8,7 +8,7 @@ Approved by the founder on 27 Oct 2026. This is the contract each use case is bu
 |---|---|---|---|
 | B1 Day plan | `day_plan_summary` | `assistant_day_plan` | Built, dormant (`core/ai_day_plan.py`, `routes/ai_summaries.py`, Today page card) |
 | T1 Lesson prep | `lesson_prep_summary` | `assistant_lesson_prep` | Built, dormant (`core/ai_lesson_prep.py`, Lessons page `LessonPrep`) |
-| O1 Horse week | `horse_week_summary` | `assistant_horse_week` | Built, dormant (`core/ai_horse_week.py`, owner care page `HorseWeek`). **B26 tier pending:** no owner plan is called Premium; the gate is `OWNER_TIERS` (the paid owner plans) until the founder says which owners B26 means. |
+| O1 Horse week | `horse_week_summary` | `assistant_horse_week` | Built, dormant (`core/ai_horse_week.py`, owner care page `HorseWeek`). Gate per founder B33 (supersedes B26): any paid coverage, either the owner's paid owner plan (`OWNER_TIERS`) or a paid barn plan at the horse's barn (`BARN_TIERS`). |
 | T2–T4, B2–B4, O2 | | | Not built |
 
 Every summary kind runs on the shared cited-summary module (`core/ai_cited_summaries.py`):
@@ -21,7 +21,7 @@ Every summary kind runs on the shared cited-summary module (`core/ai_cited_summa
 **Summaries about one record** (T1, and later O1) take its id as the `subject`. It is part of the source version, the stored original and the replay check, so one lesson's request id cannot return another's note, and losing access to the subject hides the summary.
 
 **O1 notes:**
-- A horse owner, about a horse they own (the owner-updates rule), on a paid owner plan (see the table).
+- A horse owner, about a horse they own (the owner-updates rule), with paid coverage: their own paid owner plan or a paid barn plan at the horse's barn (B33, see the table).
 - Last seven barn days of: training shared with owners (the owner projection), published owner-facing updates, the owner-safe health sections of the horse ledger's owner summary (vet visit titles, active medications, open injuries, wellness status without any score), and documents added (title, kind, dates; the files are not read).
 - Founder B25: every summary carries the notice that it does not interpret the vet and is not medical advice, and each point drawn from a health record says so beside it.
 - The owner is not barn staff, so no young rider's name is sent (the shared `core/ai_minor_names.py`, as T1).
@@ -44,7 +44,8 @@ Every summary kind runs on the shared cited-summary module (`core/ai_cited_summa
   - **B23, B1:** barn owners and managers see the whole barn. Grooms see only the tasks assigned to them.
   - **B24, B2:** replaces the Staff Barn Walk family. There is one barn-walk use case, on the existing draft-extraction lanes.
   - **B25, O1:** may summarise vet and provider documents, with a notice that it is not interpreting the vet, plus anything else needed so the reader understands this is not medical advice for their horse. Diagnosis, treatment and health score stay reserved (FF-38-R009).
-  - **B26, O1:** Premium only.
+  - **B26, O1:** Premium only. *Superseded by B33.*
+  - **B33, O1 (27 Oct, corrects B26):** any paid coverage. "Owners on either paid owner tier, plus owners whose barn is on a paid barn plan. Free owners at a free barn don't get it."
 
 Founder decision A20 (27 Oct 2026, FF-38-R011): "The AI group drafts use-case packages for Trainer, Barn Operations and Owner, for your approval before any build." The other 13 historical families stay unadmitted. Approval admits only the listed use cases; each then ships dormant behind its own `AI_FEATURES` switch.
 
@@ -112,7 +113,7 @@ Who: horse owners, for horses they hold an owner grant on. Riders and guardians 
 
 | # | Use case | Who | Reads | Output | Reviewer | Permitted effect | Never |
 |---|---|---|---|---|---|---|---|
-| O1 | **"How was Juniper's week?"** | Horse owner, **Premium only (B26)** | Only what the owner already sees: owner-visible training logs, approved owner updates, the owner's horse documents, and care entries shared with owners | A short summary, each sentence citing a record. "No records this week" when there are none. | The owner (reader) | None. Read-only. | Fill gaps with guesses; diagnose, suggest treatment or give a health opinion or score (FF-38-R009); show anything the owner cannot open. **(B25)** Vet and provider documents may be summarised, always with the not-medical-advice notice. |
+| O1 | **"How was Juniper's week?"** | Horse owner with **any paid coverage (B33)**: own paid owner plan or a paid barn plan | Only what the owner already sees: owner-visible training logs, approved owner updates, the owner's horse documents, and care entries shared with owners | A short summary, each sentence citing a record. "No records this week" when there are none. | The owner (reader) | None. Read-only. | Fill gaps with guesses; diagnose, suggest treatment or give a health opinion or score (FF-38-R009); show anything the owner cannot open. **(B25)** Vet and provider documents may be summarised, always with the not-medical-advice notice. |
 | O2 | **Message draft to the trainer or barn** | Horse owner | The owner's own words and the horse's name | A message draft in the owner's voice | The owner | Pre-fills the compose box. The owner sends with the existing button (`compose_message`, with the same minor and guardian gates). | Send; add recipients; promise payment or consent for the owner |
 | O3 | **Invoice line explanation** | — | — | — | — | **Not proposed.** This is the G9 "financial summary explanation" design, which needs Finance's evidence binding. | — |
 

@@ -3,7 +3,7 @@ import CitedSummary, { useSummaryOffered } from "./CitedSummary";
 
 // FF-38-R011, Owner O1 (AI_FEATURES=assistant_horse_week): an optional, private
 // summary of the horse's last seven days from what the owner already sees.
-// Shown only where the server offers it (paid owner plans, the owner's own
+// Shown only where the server offers it (paid owner or barn plan, B33; the owner's own
 // horse). It always carries the not-medical-advice notice, and a point drawn
 // from a health record says so beside it (founder B25).
 export default function HorseWeek({ horseId }) {
