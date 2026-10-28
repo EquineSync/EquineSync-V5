@@ -156,13 +156,14 @@ def test_changing_notice_or_horizon_never_cancels_a_standing_time(client, db):
     assert len(find(client)["times"]) == 3  # still held weekly, though new families would see nothing
 
 
-@pytest.mark.parametrize("body", [{"weekday": (WEEKDAY + 1) % 7}, {"start": "11:00"}, {"duration_min": 60}, {"status": "archived"},
-                                  {"audience": {"kind": "riders", "rider_ids": ["r_b"]}},
-                                  {"valid_to": (TODAY + timedelta(weeks=8)).isoformat()},
-                                  {"valid_from": (TODAY + timedelta(days=2)).isoformat()}])
+# Built when the test runs (not at collection), so a run that crosses midnight still asks for a real change.
+@pytest.mark.parametrize("body", [lambda: {"weekday": (WEEKDAY + 1) % 7}, lambda: {"start": "11:00"}, lambda: {"duration_min": 60},
+                                  lambda: {"status": "archived"}, lambda: {"audience": {"kind": "riders", "rider_ids": ["r_b"]}},
+                                  lambda: {"valid_to": (TODAY + timedelta(weeks=8)).isoformat()},
+                                  lambda: {"valid_from": (TODAY + timedelta(days=2)).isoformat()}])
 def test_what_a_commitment_relies_on_cannot_change_under_it(client, db, body):
     made = ok(commit(client, ok(opening(client)), starts=TODAY + timedelta(days=1)))
-    assert code(change(client, made, "lo-chg-2", **body)) == "opening_has_commitments"
+    assert code(change(client, made, "lo-chg-2", **body())) == "opening_has_commitments"
 
 
 def test_moving_the_start_date_earlier_is_harmless_and_allowed(client, db):
