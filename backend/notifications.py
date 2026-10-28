@@ -374,6 +374,14 @@ def _rule_matches(rules: Optional[dict], event_type: str, category: Optional[str
     return bool(category and category in cats)
 
 
+def _storable_rules(rules):
+    """Rules with every category set as a sorted list (what Mongo stores and
+    ``_rule_matches`` reads equally)."""
+    if not isinstance(rules, dict):
+        return rules
+    return {event: sorted(cats) if isinstance(cats, (set, frozenset)) else cats for event, cats in rules.items()}
+
+
 async def _get_user_prefs(db, user_id: str) -> dict:
     rec = await db.notification_preferences.find_one({"user_id": user_id}, {"_id": 0})
     defaults = {
@@ -1107,6 +1115,10 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
                      "sms_consent_status", "sms_consent_source",
                      "sms_consent_language"):
             doc.setdefault(key, existing.get(key))
+        # The defaults hold categories as sets, which Mongo cannot store; a
+        # partial save by someone who never saved rules used to fail here.
+        for key in ("inbox_rules", "email_rules"):
+            doc[key] = _storable_rules(doc.get(key))
         await db.notification_preferences.update_one(
             {"user_id": user["id"]}, {"$set": doc}, upsert=True,
         )
