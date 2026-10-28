@@ -21,14 +21,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/care/purchase-proposals")
     async def list_pending(user=Depends(get_current_user)):
         barn_scope.require_barn_lead(user, "Barn management or a trainer reviews owner purchases")
-        return {"items": await proposals.pending(db, barn_id=resolve_barn_id(user))}
+        return {"items": await proposals.pending(db, barn_id=resolve_barn_id(user),
+                                                 management=barn_scope.is_barn_management(user))}
 
     @router.post("/care/purchase-proposals/{proposal_id}/decision")
     async def decide(proposal_id: str, body: proposals.DecisionIn, request: Request,
                      user=Depends(get_current_user)):
         barn_scope.require_barn_lead(user, "Barn management or a trainer decides owner purchases")
         barn_id = resolve_barn_id(user)
-        result = await proposals.decide(db, barn_id=barn_id, proposal_id=proposal_id, user=user, body=body)
+        result = await proposals.decide(db, barn_id=barn_id, proposal_id=proposal_id, user=user, body=body,
+                                        management=barn_scope.is_barn_management(user))
         if not result["replayed"]:
             row = result["proposal"]
             await audit.record(action=f"care.purchase_proposal.{row['state']}", user=user, barn_id=barn_id,

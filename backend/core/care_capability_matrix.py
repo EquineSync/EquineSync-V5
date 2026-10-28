@@ -322,8 +322,9 @@ ACTIONS: Tuple[Action, ...] = (
            prerequisites=("environment_switch",), switch="core.care_purchase_proposals",
            switched_routes=_r("GET /api/care/purchase-proposals",
                               "POST /api/care/purchase-proposals/{proposal_id}/decision"),
-           switched_authority="barn_scope.require_barn_lead: admin, barn_owner, barn_manager or trainer; "
-                              "proposals arrive only through care_purchase_proposals.propose() from Facilities",
+           switched_authority="barn_scope.require_barn_lead: admin, barn_owner, barn_manager or trainer; a "
+                              "medication is barn management's alone; proposals arrive only through "
+                              "care_purchase_proposals.propose() from Facilities, for the horse's owner or guardian",
            switched_writers=("care_purchase_proposals",),
            on_note="Accepting never writes a dose or ration; a medication stays with its medication order."),
     Action("owner_update", "FF-11", ("FF-11-R005",), "Human-reviewed owner update", CURRENT,

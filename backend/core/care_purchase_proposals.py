@@ -6,12 +6,16 @@ to propose it for the horse's care instructions. A proposal is never applied
 from an owner's tap: it waits as ``pending_review`` until barn management or
 a trainer (the barn's care leads) decides it.
 
+- Only the horse's owner (directly or through a linked owner record) or its
+  guardian proposes; riders, lessees and minors do not.
 - ``propose()`` is the one call Facilities makes. It is idempotent on the
   Facilities request id: the same id with the same content returns the same
   proposal; with different content it is refused. Facilities never writes
   Care's collections; this module does.
-- A care lead ``accept``s or ``decline``s with a reason. Accepting records
-  the decision and, optionally, which care instruction staff set up for it;
+- A care lead ``accept``s or ``decline``s with a reason; a medication is
+  barn management's to decide. Accepting records the decision and,
+  optionally, which existing care instruction staff set up for it (checked
+  to exist in this barn for this horse);
   it never writes a dose, ration or schedule itself. A medication proposal
   can be acknowledged but never becomes an instruction here: dose, timing and
   vet authority stay with the medication order (FF-08-R006, FF-10-R001).
@@ -79,8 +83,9 @@ class DecisionIn(BaseModel):
     decision: Literal["accept", "decline"]
     reason: str
     # Optional: the care instruction staff set up for an accepted supplement
-    # or feed, through the owning workflow (feed setup, horse feed schedule).
-    linked_instruction_kind: Optional[Literal["feed_template", "horse_feed_plan", "task_template"]] = None
+    # or feed, through the owning workflow (the barn's feed setup, or a care
+    # task template for this horse).
+    linked_instruction_kind: Optional[Literal["feed_template", "task_template"]] = None
     linked_instruction_id: Optional[str] = Field(default=None, max_length=128)
 
     @field_validator("reason")
@@ -117,7 +122,6 @@ async def propose(db, *, barn_id: str, owner: Dict[str, Any], body: ProposalIn,
     order is still saved on Facilities' side."""
     if not enabled():
         return {"proposal": None, "replayed": False, "care": "off"}
-    from core import leasee_grants as owners
     key = _key(barn_id, body.facilities_request_id)
     fingerprint = _fingerprint(body)
     existing = await db[COLLECTION].find_one({"_id": key})
@@ -129,8 +133,11 @@ async def propose(db, *, barn_id: str, owner: Dict[str, Any], body: ProposalIn,
     horse = await db.horses.find_one({"id": body.horse_id, "barn_id": barn_id}, {"_id": 0})
     if not horse:
         raise HTTPException(404, "Horse not found")
-    if not owners.is_owner_of(owner, horse):
-        raise HTTPException(403, "Only the horse's owner can propose care from a purchase")
+    if not await speaks_for_horse(db, owner, horse, barn_id):
+        raise HTTPException(403, "Only the horse's owner or guardian can propose care from a purchase")
+    from core.minor_communication import resolve_minor_recipients
+    if await resolve_minor_recipients(db, barn_id=barn_id, user_ids=[owner["id"]]):
+        raise HTTPException(403, "A minor's purchase is proposed by their guardian")
     stamp = (now or datetime.now(timezone.utc)).isoformat()
     row = {"_id": key, "id": key, "barn_id": barn_id, "horse_id": body.horse_id, "owner_user_id": owner["id"],
            "kind": body.kind, "item_name": body.item_name, "note": body.note,
@@ -145,30 +152,64 @@ async def propose(db, *, barn_id: str, owner: Dict[str, Any], body: ProposalIn,
     return {"proposal": owner_view(row), "replayed": False}
 
 
-async def status_for(db, *, barn_id: str, facilities_request_id: str) -> Optional[Dict[str, Any]]:
-    """Facilities reads a proposal's state by its own request id."""
-    row = await db[COLLECTION].find_one({"_id": _key(barn_id, facilities_request_id)}, {"_id": 0})
+async def speaks_for_horse(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str) -> bool:
+    """The horse's owner (by user id or by an owner record linked to them) or
+    its guardian. Riders and lessees do not change a horse's care."""
+    from core import leasee_grants as owners
+    uid = user.get("id")
+    if not uid:
+        return False
+    if owners.is_owner_of(user, horse):
+        return True
+    if uid == horse.get("guardian_user_id") or uid in (horse.get("guardian_user_ids") or []):
+        return True
+    from routes.backlog import _owner_link_ids_for_user  # the owner portal's own resolution
+    linked = set(await _owner_link_ids_for_user(db, user, barn_id))
+    if not linked:
+        return False
+    named = {horse.get("owner_id"), horse.get("primary_owner_id"), *(horse.get("secondary_owner_ids") or [])}
+    return bool(linked & {n for n in named if n})
+
+
+async def status_for(db, *, barn_id: str, owner_user_id: str, facilities_request_id: str) -> Optional[Dict[str, Any]]:
+    """Facilities reads a proposal's state by its own request id, for the owner who made it."""
+    row = await db[COLLECTION].find_one({"_id": _key(barn_id, facilities_request_id),
+                                          "owner_user_id": owner_user_id}, {"_id": 0})
     return owner_view(row) if row else None
 
 
-async def pending(db, *, barn_id: str) -> List[Dict[str, Any]]:
-    rows = await db[COLLECTION].find({"barn_id": barn_id, "state": PENDING}, {"_id": 0}) \
-        .sort("created_at", 1).to_list(200)
+async def pending(db, *, barn_id: str, management: bool) -> List[Dict[str, Any]]:
+    """Pending proposals for review. Medication is barn management's alone."""
+    query: Dict[str, Any] = {"barn_id": barn_id, "state": PENDING}
+    if not management:
+        query["kind"] = {"$ne": "medication"}
+    rows = await db[COLLECTION].find(query, {"_id": 0}).sort("created_at", 1).to_list(200)
     return [public(r) for r in rows]
 
 
+_LINK_COLLECTIONS = {"feed_template": "feed_templates", "task_template": "task_templates"}
+
+
+async def _verified_link(db, *, barn_id: str, horse_id: str, kind: str, link_id: str) -> Dict[str, Any]:
+    """The instruction exists in this barn, and a task template names this horse."""
+    query: Dict[str, Any] = {"id": link_id, "barn_id": barn_id}
+    if kind == "task_template":
+        query["linked_horse_ids"] = horse_id
+    if not await db[_LINK_COLLECTIONS[kind]].find_one(query, {"_id": 0, "id": 1}):
+        raise HTTPException(422, {"code": "care_proposal_link_not_found",
+                                  "message": "That care instruction was not found for this horse in this barn."})
+    return {"kind": kind, "id": link_id}
+
+
 async def decide(db, *, barn_id: str, proposal_id: str, user: Dict[str, Any], body: DecisionIn,
-                 now: Optional[datetime] = None) -> Dict[str, Any]:
+                 management: bool, now: Optional[datetime] = None) -> Dict[str, Any]:
     row = await db[COLLECTION].find_one({"_id": proposal_id, "barn_id": barn_id})
     if row is None:
         raise HTTPException(404, "Proposal not found")
+    if row["kind"] == "medication" and not management:
+        raise HTTPException(403, "Barn management decides a medication an owner bought")
     target = ACCEPTED if body.decision == "accept" else DECLINED
-    if row["state"] != PENDING:
-        if row["state"] == target and row.get("decided_by", {}).get("user_id") == user["id"]:
-            return {"proposal": public(row), "replayed": True}
-        raise HTTPException(409, {"code": "care_proposal_already_decided",
-                                  "message": f"This proposal was already {row['state']}."})
-    linked = None
+    # Validate the request itself first, so a replay can never bypass it.
     if body.linked_instruction_id or body.linked_instruction_kind:
         if body.decision != "accept":
             raise HTTPException(422, "Only an accepted proposal links a care instruction.")
@@ -178,7 +219,17 @@ async def decide(db, *, barn_id: str, proposal_id: str, user: Dict[str, Any], bo
                                                  "medication order, with its source and dose."})
         if not (body.linked_instruction_id and body.linked_instruction_kind):
             raise HTTPException(422, "Name both the instruction kind and its id.")
-        linked = {"kind": body.linked_instruction_kind, "id": body.linked_instruction_id}
+    wanted_link = ({"kind": body.linked_instruction_kind, "id": body.linked_instruction_id}
+                   if body.linked_instruction_id else None)
+    if row["state"] != PENDING:
+        same = (row["state"] == target and (row.get("decided_by") or {}).get("user_id") == user["id"]
+                and row.get("linked_instruction") == wanted_link and row.get("decision_reason") == body.reason)
+        if same:
+            return {"proposal": public(row), "replayed": True}
+        raise HTTPException(409, {"code": "care_proposal_already_decided",
+                                  "message": f"This proposal was already {row['state']}."})
+    linked = (await _verified_link(db, barn_id=barn_id, horse_id=row["horse_id"], kind=wanted_link["kind"],
+                                   link_id=wanted_link["id"]) if wanted_link else None)
     stamp = (now or datetime.now(timezone.utc)).isoformat()
     update = {"state": target, "decided_at": stamp, "decision_reason": body.reason, "linked_instruction": linked,
               "decided_by": {"user_id": user["id"], "name": user.get("full_name") or user.get("email"),
