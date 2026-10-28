@@ -61,7 +61,7 @@ export default function HorseEquipmentLinks({ horseId, equipment = [] }) {
               ? <span>{link.item.name} · {label(link.item.category)} · {link.item.condition ? label(link.item.condition) : "condition not recorded"}</span>
               : <span className="text-equine-platinum/55">linked item no longer available here</span>)
               : <span className="text-equine-platinum/55">not linked</span>}
-            {options.length > 0 && (
+            {(options.length > 0 || Boolean(link)) && (
               <select className="input text-[12px]" value={link?.owner_tack_item_id || ""} disabled={busy}
                 aria-label={`Link ${eq.label || eq.category} to tack`} onChange={(e) => change(eq.id, e.target.value)}>
                 <option value="">No link</option>

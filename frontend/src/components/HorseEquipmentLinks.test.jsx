@@ -40,3 +40,15 @@ test("a link to an item no longer listed can still be cleared", async () => {
   fireEvent.change(select, { target: { value: "" } });
   await waitFor(() => expect(api.put).toHaveBeenCalledWith("/horse-equipment-links/h1/eq_2", { owner_tack_item_id: null }));
 });
+
+test("a stale link can be cleared even when nothing else is listed", async () => {
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/capabilities") ? { enabled: true }
+    : url.endsWith("/linkable") ? []
+    : [{ equipment_id: "eq_1", owner_tack_item_id: "otk_gone", available: false, item: null }] }));
+  api.put.mockResolvedValue({ data: {} });
+  render(<HorseEquipmentLinks horseId="h1" equipment={EQ} />);
+  const select = await screen.findByLabelText("Link Jump saddle to tack");
+  fireEvent.change(select, { target: { value: "" } });
+  await waitFor(() => expect(api.put).toHaveBeenCalledWith("/horse-equipment-links/h1/eq_1", { owner_tack_item_id: null }));
+  expect(screen.queryByLabelText("Link Snaffle to tack")).toBeNull();  // no link and nothing to link: no control
+});
