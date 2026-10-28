@@ -11,12 +11,12 @@ from core import referral_credit
 from core.auth import create_token
 
 OLD_BARN, NEW_BARN, TR_BARN, VET_BARN = "rf-old", "rf-new", "acct_owner_rf-trainer", "rf-vet"
-MGR_BARN, ELDER_BARN = "rf-mgr", "rf-elder-barn"
+MGR_BARN, ELDER_BARN, FARR_BARN = "rf-mgr", "rf-elder-barn", "rf-farrier-home"
 REFERRER, NEW_OWNER, TRAINER, VET = "rf-referrer", "rf-new-owner", "rf-trainer", "rf-vet"
-STAFF, KID, MANAGER, ELDER = "rf-staff", "rf-kid", "rf-manager", "rf-elder"
+STAFF, KID, MANAGER, ELDER, FARRIER = "rf-staff", "rf-kid", "rf-manager", "rf-elder", "rf-farrier"
 ROLES = {REFERRER: ("barn_owner", OLD_BARN), NEW_OWNER: ("barn_owner", NEW_BARN), TRAINER: ("trainer", TR_BARN),
          VET: ("veterinarian", VET_BARN), STAFF: ("admin", OLD_BARN), KID: ("barn_owner", NEW_BARN),
-         MANAGER: ("barn_manager", MGR_BARN), ELDER: ("barn_owner", ELDER_BARN)}
+         MANAGER: ("barn_manager", MGR_BARN), ELDER: ("barn_owner", ELDER_BARN), FARRIER: ("farrier", FARR_BARN)}
 # Who opened each barn (barns.created_by); the trainer's account is their own private workspace.
 FOUNDERS = {OLD_BARN: REFERRER, NEW_BARN: NEW_OWNER, VET_BARN: VET, MGR_BARN: MANAGER, ELDER_BARN: ELDER}
 
@@ -53,13 +53,13 @@ def h(uid, active=None):
 
 def seed(db, new_barn_age=3):
     for barn, age in ((OLD_BARN, 400), (NEW_BARN, new_barn_age), (TR_BARN, 5), (VET_BARN, 400), (MGR_BARN, 2),
-                      (ELDER_BARN, 700)):
+                      (ELDER_BARN, 700), (FARR_BARN, 400)):
         db.barns.insert_one({"id": barn, "name": barn, "status": "active", "created_at": ago(age),
                              "created_by": FOUNDERS.get(barn)})
     for uid, (role, barn) in ROLES.items():
         row = {"id": uid, "barn_id": barn, "role": role, "full_name": uid.title(), "email": uid + "@example.invalid",
                "email_verified": True, "account_status": "active", "role_status": "active",
-               "created_at": ago(5 if uid == TRAINER else 700)}
+               "created_at": ago(5 if uid in (TRAINER, FARRIER) else 700)}
         if uid == TRAINER:
             row["workspace"] = "private"
         if uid == STAFF:
@@ -118,7 +118,7 @@ def test_a_new_barn_or_trainer_claims_once_and_never_for_themselves(client, isol
     assert claim(client, TRAINER, code.lower()).json()["referred_kind"] == "trainer"
     assert claim(client, STAFF, code).status_code == 403                        # did not open the barn
     assert claim(client, KID, code).status_code == 403                          # nor did a member
-    assert claim(client, VET, code).status_code == 403                          # not a barn or trainer
+    assert claim(client, VET, code).status_code == 403                          # a vet, excluded
     assert claim(client, MANAGER, code).json()["referred_kind"] == "barn"      # a founder is barn_manager
     assert claim(client, NEW_OWNER, "NOPE1234").status_code in (404, 409)
     row = db.referrals.find_one({"referred_account_id": NEW_BARN})
@@ -270,3 +270,44 @@ def test_until_a_credit_is_given_a_refund_still_holds_it_back(client, isolated_a
                                                "source": "stripe", "refs": {}})
     grants[1].update({"referrer": "granted", "referee": "granted"})
     assert run(client)["not_yet"] == 1 and len(grants[0]) == 2               # no credit after the refund
+
+
+def provider_account():
+    from core.billing_workspace import personal_workspace_id
+    return personal_workspace_id({"id": FARRIER, "role": "farrier", "barn_id": FARR_BARN})
+
+
+def test_a_new_provider_claims_as_a_provider_and_both_sides_get_months(
+        client, isolated_app_database, enabled, grants):
+    db = seed(isolated_app_database)   # founder P1b: provider referrals, the same months, never cash
+    made = claim(client, FARRIER, code_of(client))
+    assert made.status_code == 201 and made.json()["referred_kind"] == "provider"
+    row = db.referrals.find_one({"referred_user_id": FARRIER})
+    assert row["referred_account_id"] == provider_account()      # where the provider's own plan is billed
+    paid_for(db, provider_account(), days=70)
+    assert run(client)["credited"] == 1
+    assert sorted((c["beneficiary_role"], c["beneficiary_user_id"], c["referred_kind"]) for c in grants[0]) == [
+        ("referee", FARRIER, "provider"), ("referrer", REFERRER, "provider")]
+
+
+def test_a_provider_who_signed_up_long_ago_or_a_vet_cannot_claim(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    code = code_of(client)
+    assert claim(client, VET, code).status_code == 403                          # vets stay excluded
+    db.users.update_one({"id": FARRIER}, {"$set": {"created_at": ago(40)}})
+    assert claim(client, FARRIER, code).status_code == 409
+
+
+def test_a_vet_reaching_only_the_provider_path_is_still_excluded(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)   # a new vet with no barn of their own: the provider branch, then _excluded
+    code = code_of(client)
+    db.users.insert_one({"id": "rf-new-vet", "barn_id": FARR_BARN, "role": "service_provider",
+                         "profile_type": "veterinarian_equine", "full_name": "New Vet", "email": "nv@example.invalid",
+                         "email_verified": True, "account_status": "active", "role_status": "active",
+                         "created_at": ago(3)})
+    ROLES["rf-new-vet"] = ("service_provider", FARR_BARN)
+    try:
+        assert claim(client, "rf-new-vet", code).status_code == 403
+    finally:
+        ROLES.pop("rf-new-vet")
+    assert db.referrals.count_documents({"referred_user_id": "rf-new-vet"}) == 0

@@ -5,7 +5,7 @@ core/provider_referrals.py.
 All routes 404 unless ``PROVIDER_FEATURES`` names ``referrals``.
 
   GET  /me/referral-code      the person's code (made on first ask; vets and minors excluded)
-  POST /me/referral           a new barn's owner or a new trainer claims a code for their account
+  POST /me/referral           a new barn's founder, trainer or non-vet provider claims a code for their account
   GET  /me/referrals          referrals the person made, and the one made for their account
   POST /admin/referrals/run   one trigger pass (super_admin, platform_admin; privileged session)
 """
