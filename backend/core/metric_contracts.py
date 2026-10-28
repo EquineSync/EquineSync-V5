@@ -452,3 +452,238 @@ COACHING_TIME = register(MetricContract(
     retention="derived on request from live records; nothing is stored",
     contains_personal_data=True,
 ), _serve_trainer_coaching_time, enabled=_report_metrics_on)
+
+
+# ------------------------------------------------ FF-37-R007 turnout intervals
+
+TURNOUT_WINDOW_DAYS = 30
+TURNOUT_MAX_ROWS = 5000
+_ACTIVE, _COMPLETE = "active", "complete"
+
+
+def _turnout_ids(value) -> Optional[list]:
+    """The horses a move names, deduplicated; None when they are unknown (an
+    older entry without ids, or a name that matched no horse or several)."""
+    if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
+        return None
+    return sorted(set(value))
+
+
+def _turnout_stretches(record: Dict[str, Any]) -> list:
+    """A pasture block's recorded moves as turned-out stretches.
+
+    A stretch opens on the move into "active" (horses went out) and closes on
+    the next move into "complete" (horses came in). Each stretch is one of:
+    ``closed`` (both moves recorded and readable, horses known at both: an
+    actual interval), ``ongoing`` (still active now), or ``unknown`` (no
+    recorded outbound, a weather hold or replanning in between, the block
+    ended without a bring-in, the horses changed while out, a move time that
+    cannot be read). ``open`` marks an unknown stretch still unresolved now.
+    A stretch whose horses are not known at all has ``horse_ids`` None.
+    Planned start and end times are never read."""
+    history = [m for m in record.get("move_history") or [] if isinstance(m, dict)]
+    out: list = []
+
+    def emit(kind, start, end, ids, open_=False):
+        out.append({"kind": kind, "start": start, "end": end, "horse_ids": ids, "open": open_, "block": record.get("id")})
+
+    def emit_unknown(start, end, *id_sets, open_=False):
+        known = [ids for ids in id_sets if ids is not None]
+        if known:
+            emit("unknown", start, end, sorted(set().union(*known)), open_)
+        if len(known) < len(id_sets):
+            emit("unknown", start, end, None, open_)   # some of the horses are not known
+
+    opened = None   # {"start", "latest", "ids", "later_ids", "broken"}
+    if history and history[0].get("from") in (_ACTIVE, "weather_hold"):
+        # The oldest moves were trimmed (the history keeps the last 200): the
+        # horses may have been out since an unknown time.
+        opened = {"start": None, "latest": None, "ids": _turnout_ids(history[0].get("horse_ids")), "later_ids": [],
+                  "broken": True}
+    for move in history:
+        at, to = _parse_instant(move.get("at"), timezone.utc), move.get("to")
+        ids = _turnout_ids(move.get("horse_ids"))
+        if to == _ACTIVE:
+            if opened is None:
+                opened = {"start": at, "latest": at, "ids": ids, "later_ids": [], "broken": at is None}
+            else:
+                # Back out after a hold: still one stretch, its interval unknown.
+                opened["latest"] = at
+                opened["later_ids"].append(ids)
+        elif to == _COMPLETE:
+            if opened is None:
+                emit_unknown(None, at, ids)   # brought in, with no recorded turnout before it
+                continue
+            start = opened["start"]
+            if opened["broken"] or at is None or opened["ids"] is None or ids is None or at < start:
+                emit_unknown(start, at, opened["ids"], *opened["later_ids"], ids)
+            else:
+                both = sorted(set(opened["ids"]) & set(ids))
+                if both:
+                    emit("closed", start, at, both)
+                changed = sorted(set(opened["ids"]) ^ set(ids))
+                if changed:
+                    emit("unknown", start, at, changed)   # joined or left while out
+            opened = None
+        elif opened is not None:
+            opened["broken"] = True   # a weather hold or replanning: whether they came in is not recorded
+    if opened is not None:
+        current = record.get("data") or {}
+        every = (opened["ids"], *opened["later_ids"])
+        if record.get("archived_at"):
+            emit_unknown(opened["start"] or opened["latest"], _parse_instant(record.get("archived_at"), timezone.utc), *every)
+        elif current.get("status") != _ACTIVE or opened["latest"] is None:
+            emit_unknown(opened["start"] or opened["latest"], None, *every, open_=True)
+        else:
+            out_ids = None if any(ids is None for ids in every) else sorted(set().union(*every))
+            now_ids = _turnout_ids(record.get("horse_ids"))
+            if out_ids is None or now_ids is None:
+                emit_unknown(opened["latest"], None, *every, now_ids, open_=True)
+            else:
+                both = sorted(set(out_ids) & set(now_ids))
+                if both:
+                    emit("ongoing", opened["latest"], None, both)
+                changed = sorted(set(out_ids) ^ set(now_ids))
+                if changed:
+                    emit("unknown", opened["latest"], None, changed, True)
+    return out
+
+
+async def turnout_intervals(db, barn_id: str, *, as_of: Optional[datetime] = None) -> Dict[str, Any]:
+    """Per horse, over the last 30 days: minutes of actual turnout intervals
+    (a recorded outbound and inbound, clipped to the window), turnouts still
+    under way, intervals that conflict (the same horse recorded out in two
+    blocks at once within the window: neither is counted as turnout), and
+    intervals whose outbound, inbound or horses are not recorded. Missing
+    data reads no_telemetry; a horse with no recorded interval has no
+    minutes, never zero. Stretches with unknown horses, or with no readable
+    time at all, are counted on their own and mark the result incomplete.
+
+    Source: Facilities' pasture-block move history (routes/backlog.py,
+    turnout_plans), whose moves carry the horses' ids at that moment."""
+    from datetime import timedelta
+    as_of = as_of or datetime.now(timezone.utc)
+    since = as_of - timedelta(days=TURNOUT_WINDOW_DAYS)
+    floor = (since - timedelta(days=1)).date().isoformat()
+    records = await db.pasture_schedules.find(
+        {"barn_id": barn_id, "$or": [{"move_history.at": {"$gte": floor}}, {"data.status": _ACTIVE},
+                                     {"archived_at": {"$gte": floor}},
+                                     # held or replanned after going out, however long ago: unresolved now
+                                     # (an archived block has a dated end, so only live ones)
+                                     {"data.status": {"$in": ["weather_hold", "planned"]}, "move_history.to": _ACTIVE,
+                                      "archived_at": {"$exists": False}}]},
+        {"_id": 0, "id": 1, "data.status": 1, "horse_ids": 1, "archived_at": 1, "move_history": 1},
+    ).sort("id", 1).to_list(TURNOUT_MAX_ROWS + 1)
+    capped = len(records) > TURNOUT_MAX_ROWS
+    stretches: list = []
+    for record in records[:TURNOUT_MAX_ROWS]:
+        stretches += _turnout_stretches(record)
+
+    undated = 0
+
+    def in_window(s):
+        nonlocal undated
+        if s["kind"] == "ongoing" or s["open"]:
+            return s["start"] is None or s["start"] < as_of   # unresolved now
+        if s["kind"] == "closed":
+            return s["end"] > since and s["start"] < as_of
+        known = [t for t in (s["start"], s["end"]) if t is not None]
+        if not known or (s["end"] is None and s["start"] < since):
+            undated += 1   # no readable end, or none at all: cannot be placed in or out of the window
+            return False
+        return max(known) >= since and min(known) < as_of
+
+    stretches = [s for s in stretches if in_window(s)]
+    unidentified = sum(1 for s in stretches if s["horse_ids"] is None)
+    stretches = [s for s in stretches if s["horse_ids"] is not None]
+    # The same horse recorded out in two blocks at overlapping times within
+    # the window: the records disagree, so neither interval is counted as turnout.
+    spans: Dict[str, list] = {}
+    for i, s in enumerate(stretches):
+        if s["kind"] in ("closed", "ongoing"):
+            span = (max(s["start"], since), min(s["end"] or as_of, as_of))
+            for hid in s["horse_ids"]:
+                spans.setdefault(hid, []).append((*span, s["block"], i))
+    conflicting: Dict[str, set] = {}
+    for hid, rows in spans.items():
+        rows.sort()
+        for a in range(len(rows)):
+            for b in range(a + 1, len(rows)):
+                if rows[b][0] >= rows[a][1]:
+                    break
+                if rows[a][2] != rows[b][2]:
+                    conflicting.setdefault(hid, set()).update({rows[a][3], rows[b][3]})
+    minutes: Dict[str, int] = {}
+    ongoing: Dict[str, int] = {}
+    conflicts: Dict[str, int] = {}
+    unknown: Dict[str, int] = {}
+    horses: set = set()
+    for i, s in enumerate(stretches):
+        for hid in s["horse_ids"]:
+            horses.add(hid)
+            if i in conflicting.get(hid, ()):
+                conflicts[hid] = conflicts.get(hid, 0) + 1
+            elif s["kind"] == "closed":
+                start, end = max(s["start"], since), min(s["end"], as_of)
+                minutes[hid] = minutes.get(hid, 0) + int((end - start).total_seconds() // 60)
+            elif s["kind"] == "ongoing":
+                ongoing[hid] = ongoing.get(hid, 0) + 1
+            else:
+                unknown[hid] = unknown.get(hid, 0) + 1
+    empty = {"value": None, "missing": NO_TELEMETRY}
+    result = {
+        "metric": TURNOUT_INTERVALS.id, "version": TURNOUT_INTERVALS.version, "barn_id": barn_id,
+        "as_of": as_of.isoformat(), "since": since.isoformat(),
+        "complete": not capped and not unidentified and not undated, "capped": capped,
+        "unidentified_intervals": unidentified, "undated_intervals": undated,
+    }
+    series = ("turnout_minutes", "ongoing_turnouts", "conflicting_intervals", "unknown_intervals")
+    if not horses:
+        return {**result, **{name: dict(empty) for name in series}}
+    ordered = sorted(horses)
+
+    def count(values):
+        return {h: {"value": values.get(h, 0), "fact_kind": "recorded"} for h in ordered}
+    return {
+        **result,
+        "turnout_minutes": {h: ({"value": minutes[h], "fact_kind": "recorded"} if h in minutes else dict(empty)) for h in ordered},
+        "ongoing_turnouts": count(ongoing), "conflicting_intervals": count(conflicts), "unknown_intervals": count(unknown),
+    }
+
+
+async def _serve_turnout_intervals(db, user):
+    from core.tenancy import resolve_barn_id
+    return await turnout_intervals(db, resolve_barn_id(user))
+
+
+def _turnout_metric_on() -> bool:
+    # The move history is written only while turnout_plans is on; with it off,
+    # moves go unrecorded and the metric would read as fewer turnouts.
+    from core import facility_features
+    return _report_metrics_on() and facility_features.enabled("turnout_plans")
+
+
+TURNOUT_INTERVALS = register(MetricContract(
+    id="facility.turnout_intervals",
+    version=1,
+    domain="facility",
+    owner_group="Communications",
+    title="Turnout intervals: actual, ongoing, conflicting and unknown kept apart",
+    sources=(
+        SourceFact("routes/backlog.py", "pasture_schedules", "move_history[].from, to, at, horse_ids",
+                   "turnout-move-history-v1", "recorded"),
+        SourceFact("routes/backlog.py", "pasture_schedules", "horse_ids, data.status, archived_at",
+                   "turnout-current-block-v1", "recorded"),
+    ),
+    series=(("turnout_minutes", "recorded"), ("ongoing_turnouts", "recorded"),
+            ("conflicting_intervals", "recorded"), ("unknown_intervals", "recorded")),
+    unit="minutes (turnout) and intervals (ongoing, conflicting, unknown)",
+    grain="horse, over the 30 days up to the request (recorded move times, UTC)",
+    cohort="setup roles (barn management), own active barn only",
+    aggregation="sum",
+    dedupe_key=("pasture_schedules.id", "horse_id", "outbound move"),
+    date_basis="recorded outbound and inbound move times; planned start and end are never read",
+    missingness="no_telemetry_is_null",
+    retention="derived on request from live records; nothing is stored",
+    contains_personal_data=False,
+), _serve_turnout_intervals, enabled=_turnout_metric_on)
