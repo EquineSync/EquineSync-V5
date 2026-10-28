@@ -7,6 +7,7 @@ and nothing restarts it. Dormant unless ENABLE_LIVENESS_DB_WATCHDOG is on.
 import ast
 import asyncio
 import logging
+import time
 from pathlib import Path
 
 import pytest
@@ -116,7 +117,16 @@ class _Clock:
 
 
 def _run(coro):
-    return asyncio.new_event_loop().run_until_complete(coro)
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        leftovers = [t for t in asyncio.all_tasks(loop) if not t.done()]
+        for task in leftovers:
+            task.cancel()
+        if leftovers:
+            loop.run_until_complete(asyncio.wait(leftovers))
+        loop.close()
 
 
 def test_watch_records_failures_and_successes():
@@ -148,7 +158,8 @@ def test_a_hung_ping_counts_as_failed_and_is_not_restarted():
             return never
 
         w, clock = db_watchdog.Watchdog(T), _Clock()
-        await db_watchdog.watch(w, ping, ping_timeout=0.01, clock=clock, sleep=clock.sleep, rounds=4)
+        await db_watchdog.watch(w, ping, ping_timeout=0.01, stale_after=10 ** 6, clock=clock,
+                                sleep=clock.sleep, rounds=4)
         never.cancel()
         return w
 
@@ -205,6 +216,62 @@ def test_a_cancelled_ping_counts_as_failed_and_the_watchdog_keeps_going():
         return seen
 
     assert _run(scenario()) == [0.0, None]
+
+
+def test_a_stale_ping_gets_one_successor_and_never_more():
+    # A ping stuck on a half-open connection must not decide alone, but pings never pile up.
+    calls = []
+
+    async def scenario(second_answers, rounds):
+        loop = asyncio.get_running_loop()
+
+        def ping():
+            calls.append(1)
+            future = loop.create_future()
+            if second_answers and len(calls) == 2:
+                future.set_result({"ok": 1})
+            return future
+
+        w, clock = db_watchdog.Watchdog(T), _Clock()
+        await db_watchdog.watch(w, ping, ping_timeout=0.01, stale_after=40, clock=clock,
+                                sleep=clock.sleep, rounds=rounds)
+        return w
+
+    # Rounds at t=0, 15, 30, 45: the first ping is older than 40 s at t=45, so its successor
+    # starts there and answers, resetting the failure clock.
+    assert _run(scenario(second_answers=True, rounds=4)).failing_since is None and len(calls) == 2
+    calls.clear()
+    w = _run(scenario(second_answers=False, rounds=12))     # both hang: no third ping, ever
+    assert w.failing_since == 0.0 and len(calls) == 2
+
+
+def test_a_ping_that_raises_at_once_counts_as_failed():
+    def ping():
+        raise RuntimeError("executor shut down")
+
+    w, clock = db_watchdog.Watchdog(T), _Clock()
+    _run(db_watchdog.watch(w, ping, clock=clock, sleep=clock.sleep, rounds=2))
+    assert w.failing_since == 0.0
+
+
+def test_shutdown_cancelling_the_ping_and_the_task_together_stops_it():
+    # uvicorn's exit cancels every task at once, the ping included.
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        holder = {}
+
+        def ping():
+            holder["future"] = loop.run_in_executor(None, time.sleep, 0.5)
+            return holder["future"]
+
+        task = asyncio.ensure_future(db_watchdog.watch(db_watchdog.Watchdog(T), ping, ping_timeout=5))
+        await asyncio.sleep(0.05)
+        holder["future"].cancel()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 2)
+
+    _run(scenario())
 
 
 def test_cancelling_the_watchdog_task_stops_it():

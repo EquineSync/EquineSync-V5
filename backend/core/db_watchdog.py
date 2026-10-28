@@ -21,9 +21,11 @@ nothing is armed and ``stuck()`` is always False, so ``/live`` behaves exactly
 as before.
 
 Start-up grace is structural: the failure clock starts at the first failed
-ping, and the watchdog starts only after startup completes, so a new process
-answers ``/live`` with 200 for at least the threshold. Each platform restart
-therefore counts as a start that became healthy.
+ping, and the watchdog is started at the end of startup, just before the
+closing startup ping, so a new process answers ``/live`` with 200 for nearly
+the whole threshold (at least 120 s less that ping's ~30 s wait when the
+database is gone). Each platform restart therefore counts as a start that
+became healthy.
 """
 from __future__ import annotations
 
@@ -41,6 +43,8 @@ DEFAULT_THRESHOLD = 300
 MIN_THRESHOLD = 120          # long enough that a minute-long failover or maintenance never trips it
 INTERVAL = 15                # seconds between pings
 PING_TIMEOUT = 10            # a ping slower than this counts as a failure
+STALE_AFTER = 45             # past the driver's 30 s server selection: a ping this old may be on a
+                             # half-open connection, so a second one is allowed (never more than two)
 
 
 def threshold(env: Optional[Mapping[str, str]] = None) -> int:
@@ -105,6 +109,7 @@ def stuck(clock: Callable[[], float] = time.monotonic) -> bool:
 
 async def watch(watchdog: Watchdog, ping: Callable[[], Awaitable[Any]], *,
                 interval: float = INTERVAL, ping_timeout: float = PING_TIMEOUT,
+                stale_after: float = STALE_AFTER,
                 clock: Callable[[], float] = time.monotonic,
                 sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
                 rounds: Optional[int] = None) -> None:
@@ -114,28 +119,38 @@ async def watch(watchdog: Watchdog, ping: Callable[[], Awaitable[Any]], *,
     that has not answered within it counts as failed, every round it stays
     outstanding, and its late answer is never counted as a success. It is left
     to finish rather than started again, so slow pings never pile up behind
-    the driver's own 30 s server-selection wait. A ping that is itself
-    cancelled counts as failed; only cancelling the watchdog task stops it.
+    the driver's own 30 s server-selection wait; only a ping older than
+    ``stale_after`` (possibly stuck on a half-open connection) gets one
+    successor, so at most two are ever in flight. A ping that fails or is
+    itself cancelled counts as failed. Cancelling the watchdog task always
+    stops it, even when its ping is cancelled at the same moment (shutdown).
     """
     pending: Optional[asyncio.Future] = None
+    stale: Optional[asyncio.Future] = None
     started = 0.0
     done_rounds = 0
     while rounds is None or done_rounds < rounds:
-        if pending is None or pending.done():
-            pending = asyncio.ensure_future(ping())
-            started = clock()
         ok, error = False, None
         try:
+            if pending is None or pending.done():
+                pending, started = asyncio.ensure_future(ping()), clock()
+            elif clock() - started > stale_after and (stale is None or stale.done()):
+                stale, pending, started = pending, asyncio.ensure_future(ping()), clock()
             await asyncio.wait_for(asyncio.shield(pending), max(0.0, ping_timeout - (clock() - started)))
             ok = True
         except asyncio.CancelledError:
-            if not pending.cancelled():
+            if pending is None or not pending.cancelled():
                 raise  # the watchdog task itself is being cancelled (shutdown)
-            error = "CancelledError"
+            error = "CancelledError"  # the ping alone was cancelled; shutdown is caught just below
         except Exception as exc:  # timeout or a failed ping; class name only, never the message
             error = type(exc).__name__
-        if pending.done() and not pending.cancelled():
-            pending.exception()  # mark a failed ping's error as retrieved
+        if asyncio.current_task().cancelling():
+            # Shutdown cancels the ping and this task together; and wait_for can
+            # absorb a cancel that arrives with a result. Either way, stop here.
+            raise asyncio.CancelledError()
+        for future in (pending, stale):
+            if future is not None and future.done() and not future.cancelled():
+                future.exception()  # mark a failed ping's error as retrieved
         watchdog.record(ok, clock(), error)
         done_rounds += 1
         await sleep(interval)

@@ -123,7 +123,7 @@ JOBS: Tuple[JobSpec, ...] = (
     JobSpec("liveness_db_watchdog", "_liveness_db_watchdog_loop", "ENABLE_LIVENESS_DB_WATCHDOG", False,
             "Pings the database; /api/health/live fails once it has been unreachable for "
             "LIVENESS_DB_STUCK_SECONDS (default 300) so the platform restarts the instance (FF-44-R006).",
-            "Operational incident commander", (PLATFORM_RESTART,), "every 15 s, from the end of startup"),
+            "Operational incident commander", (PLATFORM_RESTART,), "every 15 s, started at the end of startup"),
 )
 
 # Switches that are not jobs but change what a job or request can do outside
