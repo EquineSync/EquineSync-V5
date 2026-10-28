@@ -286,3 +286,36 @@ def test_a_plan_whose_terms_cannot_be_read_does_not_stop_the_others(monkeypatch)
         result = await run(date(2026, 10, 15))
         assert result["service_plans"]["failed"] == 1 and result["service_plans"]["generated"] == 1
     _scenario(monkeypatch, check)
+
+
+def test_the_real_billing_terms_drive_one_invoice_per_period(client, isolated_app_database, monkeypatch):
+    """End to end against Providers' real billing_terms / billable_plan_ids
+    (#728): an offered and accepted 6-week plan bills its first period once,
+    and the next period six weeks later, at the agreed price, to the owner."""
+    from datetime import timedelta
+    from tests.test_provider_service_plans import OWNER, accept_v, day, offer, seed
+    monkeypatch.setenv("PROVIDER_FEATURES", "service_plans")
+    monkeypatch.setenv("FINANCE_FEATURES", "service_plan_invoices")
+    seed(isolated_app_database)
+    made = offer(client)
+    assert made.status_code in (200, 201), made.text
+    accepted = accept_v(client, made.json())
+    assert accepted.status_code in (200, 201), accepted.text
+    billed = []
+
+    async def create(terms, start, amount, invoice_id, reduced, clipped_to):
+        billed.append((start, amount, terms["owner_user_id"], clipped_to))
+
+    first = date.fromisoformat(day(7))
+
+    async def go():
+        mongo = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
+        db = mongo[isolated_app_database.name]
+        try:
+            await spi.materialize(db, first, create_invoice=create)
+            await spi.materialize(db, first, create_invoice=create)
+            await spi.materialize(db, first + timedelta(days=42), create_invoice=create)
+        finally:
+            mongo.close()
+    asyncio.run(go())
+    assert billed == [(first.isoformat(), 9000, OWNER, None), ((first + timedelta(days=42)).isoformat(), 9000, OWNER, None)]
