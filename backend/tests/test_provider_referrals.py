@@ -296,3 +296,18 @@ def test_a_provider_who_signed_up_long_ago_or_a_vet_cannot_claim(client, isolate
     assert claim(client, VET, code).status_code == 403                          # vets stay excluded
     db.users.update_one({"id": FARRIER}, {"$set": {"created_at": ago(40)}})
     assert claim(client, FARRIER, code).status_code == 409
+
+
+def test_a_vet_reaching_only_the_provider_path_is_still_excluded(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)   # a new vet with no barn of their own: the provider branch, then _excluded
+    code = code_of(client)
+    db.users.insert_one({"id": "rf-new-vet", "barn_id": FARR_BARN, "role": "service_provider",
+                         "profile_type": "veterinarian_equine", "full_name": "New Vet", "email": "nv@example.invalid",
+                         "email_verified": True, "account_status": "active", "role_status": "active",
+                         "created_at": ago(3)})
+    ROLES["rf-new-vet"] = ("service_provider", FARR_BARN)
+    try:
+        assert claim(client, "rf-new-vet", code).status_code == 403
+    finally:
+        ROLES.pop("rf-new-vet")
+    assert db.referrals.count_documents({"referred_user_id": "rf-new-vet"}) == 0

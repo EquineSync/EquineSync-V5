@@ -17,7 +17,7 @@ and core/subscription_payment_ledger.py (``retained_payment``):
 * the trigger: once ``retained_payment(account_id=…, min_days=60)`` says the
   new account has paid continuously for 60 days with no refund, chargeback or
   cancellation, it asks Finance to ``grant`` each side once (the referrer's
-  months depend on whether a barn or a trainer was referred; Finance keeps the
+  months depend on whether a barn, a trainer or a provider was referred; Finance keeps the
   counter for the 10th-referral milestone). The vet exclusion is checked again
   here. A held, off or in-flight answer is retried on a later pass with the
   same referral id; Finance never grants twice.
@@ -123,7 +123,7 @@ async def _own_account(db, me: Dict[str, Any]) -> tuple:
 
 
 async def claim(db, user: Dict[str, Any], code: Any) -> Dict[str, Any]:
-    """The founder of a new barn, or a new trainer, names who referred their account."""
+    """The founder of a new barn, a new trainer or a new non-vet provider names who referred their account."""
     me = await db.users.find_one({"id": user.get("id")}, {"_id": 0}) or {}
     kind, account_id, opened = await _own_account(db, me)
     if not kind or not account_id:
