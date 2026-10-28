@@ -33,10 +33,15 @@ already revoked is not; each accepted request records which premise held.
 
 The successor's labelled read (section C.3, per accepted horse, founder B17):
 ``predecessor_records`` shows the predecessor's own provider records on one
-horse (their visits with this horse's results, their visit notes and their
-document details), each set labelled as the predecessor's and read-only. It
-holds only while the successor can reach the horse and the grant that owner's
-acceptance issued is still active, and covers the horse's current barn only.
+horse, each set labelled as the predecessor's and read-only, through the
+allowlists other reads already use:
+* their visits, as ``provider_visits.for_horse`` shows them: this horse's part
+  only, with no group counts or other horses;
+* their visit notes, with the fields ``_safe_note`` shows and never the
+  free-text body;
+* their document details, through ``safe_document``.
+It holds only while the owner who accepted still owns the horse and the grant
+that acceptance issued is active and reaches the horse in its current barn.
 Never the predecessor's invoices, payouts, disputes or messages.
 
 Not in this part: dormancy (section A) and account-end effects (section B).
@@ -426,27 +431,39 @@ async def _hand_over(db, row: Dict[str, Any], current: datetime) -> int:
 
 # --- section C.3: the successor's labelled read, per accepted horse -------------------------------
 
+NOTE_FIELDS = ("id", "horse_id", "category", "title", "visit_date", "follow_up_due", "created_at")   # as _safe_note
+
+
 async def predecessor_records(db, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
     """The predecessor's own records on one horse whose owner accepted the handover to this provider."""
     from core import provider_documents as pdocs
     from core import provider_visits as pv
     if not is_provider_user(user):
         raise HTTPException(403, "Service provider account required")
-    horse = await require_provider_horse_access(db, user, horse_id)
+    horse = await require_provider_horse_access(db, user, horse_id)   # as this provider may see it (redacted)
+    stored = await db.horses.find_one({"id": horse_id}, {"_id": 0}) or {}   # owner and barn, never returned
     accepted = await db[REQUESTS].find({"horse_id": horse_id, "successor_user_id": user.get("id"),
                                         "status": ACCEPTED}, {"_id": 0}).sort("decided_at", -1).to_list(20)
-    barn = {"barn_id": horse.get("barn_id")}
-    handovers, seen = [], set()
+    barn = {"barn_id": stored.get("barn_id")}
+    handovers, seen, visits_here = [], set(), None
     for req in accepted:
         pid = req.get("predecessor_user_id")
         grant = (await db[hlg.COLLECTION].find_one({"id": req["grant_id"]}, {"_id": 0})
                  if req.get("grant_id") else None)
         if pid in seen or not grant or hlg.effective_status(grant) != hlg.STATUS_ACTIVE:
             continue   # the owner has since ended what they accepted
+        if grant.get("horse_id") != horse_id or grant.get("barn_id") != stored.get("barn_id"):
+            continue   # the accepted grant no longer reaches the horse where it is now
+        if not is_owner_of({"id": req.get("owner_user_id")}, stored):
+            continue   # sold since: the new owner never agreed
         seen.add(pid)
         name = req.get("predecessor_name") or "the previous provider"
-        visits = await db[pv.COLLECTION].find({"provider_user_id": pid, "horse_ids": horse_id, **barn},
-                                              {"_id": 0}).sort("created_at", -1).to_list(200)
+        if visits_here is None:
+            visits_here = await pv.for_horse(db, stored, owner=False)   # this barn, this horse's part only
+        visits = [{**{k: v for k, v in row.items() if k != "provider_user_id"},
+                   "result": _strip_result(row.get("result")),
+                   "result_history": [_strip_result(r) for r in row.get("result_history") or []]}
+                  for row in visits_here if row.get("provider_user_id") == pid]
         notes = await db.provider_visit_notes.find({"provider_user_id": pid, "horse_id": horse_id, **barn},
                                                    {"_id": 0}).sort("created_at", -1).to_list(200)
         docs = await db[pdocs.COLLECTION].find(
@@ -455,8 +472,8 @@ async def predecessor_records(db, user: Dict[str, Any], horse_id: str) -> Dict[s
         handovers.append({
             "predecessor_name": name, "handover_on": req.get("handover_on"), "accepted_at": req.get("decided_at"),
             "label": f"Recorded by {name}. Read-only: these stay theirs.",
-            "visits": [_visit_for_horse(v, horse_id) for v in visits],
-            "visit_notes": [{k: v for k, v in n.items() if k != "provider_user_id"} for n in notes],
+            "visits": visits,
+            "visit_notes": [{k: n.get(k) for k in NOTE_FIELDS} for n in notes],
             "documents": [{k: v for k, v in pdocs.safe_document(d).items() if k != "provider_user_id"}
                           for d in docs]})
     if not handovers:
@@ -464,10 +481,5 @@ async def predecessor_records(db, user: Dict[str, Any], horse_id: str) -> Dict[s
     return {"horse_id": horse_id, "horse_name": horse.get("name"), "handovers": handovers}
 
 
-def _visit_for_horse(row: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
-    """One visit as it concerns this horse only: no other horse's ids or results."""
-    results = sorted((r for r in row.get("results") or [] if r.get("horse_id") == horse_id),
-                     key=lambda r: r.get("version") or 0)
-    return {**{k: row.get(k) for k in ("id", "category", "service", "timing", "status", "created_at")},
-            "other_horses": len([h for h in row.get("horse_ids") or [] if h != horse_id]),
-            "results": [{k: v for k, v in r.items() if k not in ("operation_id", "recorded_by")} for r in results]}
+def _strip_result(result: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    return {k: v for k, v in result.items() if k not in ("operation_id", "recorded_by")} if result else None

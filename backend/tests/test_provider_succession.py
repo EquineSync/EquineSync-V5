@@ -588,7 +588,8 @@ def _predecessor_records(db):
                      "recorded_by": VET, "operation_id": "op-secret-2"}]})
     db.provider_visit_notes.insert_many([
         {"id": "n-mine", "provider_user_id": VET, "provider_name": "Su-Vet", "horse_id": "su-h1", "barn_id": BARN,
-         "category": "exam", "note": "Left fore warm", "created_at": "2026-04-02T00:00:00+00:00"},
+         "category": "exam", "title": "Lameness check", "notes": "Owner Jane Doe 555-0101; Emma (12) rides Tues",
+         "visit_date": "2026-04-02", "created_at": "2026-04-02T00:00:00+00:00"},
         {"id": "n-other-barn", "provider_user_id": VET, "horse_id": "su-h1", "barn_id": OTHER_BARN,
          "note": "Elsewhere", "created_at": "2026-03-01T00:00:00+00:00"},
         {"id": "n-someone-else", "provider_user_id": "su-other-vet", "horse_id": "su-h1", "barn_id": BARN,
@@ -619,9 +620,13 @@ def test_the_successor_reads_the_predecessors_records_on_an_accepted_horse_label
     [one] = got.json()["handovers"]
     assert one["predecessor_name"] == VET.title() and "Read-only" in one["label"] and VET.title() in one["label"]
     [visit] = one["visits"]
-    assert visit["other_horses"] == 1 and [r["notes"] for r in visit["results"]] == ["Sound"]   # never Duke's
-    assert "operation_id" not in visit["results"][0] and "recorded_by" not in visit["results"][0]
+    assert visit["state"] == "completed" and visit["result"]["notes"] == "Sound"          # this horse's own state
+    assert "Duke" not in str(visit) and "su-h2" not in str(visit) and "other_horses" not in visit   # no group
+    assert "operation_id" not in visit["result"] and "recorded_by" not in visit["result"]
+    assert "provider_user_id" not in visit
     assert [n["id"] for n in one["visit_notes"]] == ["n-mine"]                 # their own, this barn only
+    assert one["visit_notes"][0]["title"] == "Lameness check" and "notes" not in one["visit_notes"][0]
+    assert "Jane" not in str(one) and "Emma" not in str(one)                  # the free-text body never leaves
     assert [d["id"] for d in one["documents"]] == ["d-live"]
     assert "storage_key" not in one["documents"][0] and "provider_user_id" not in one["documents"][0]
 
@@ -653,3 +658,20 @@ def test_only_the_successor_reads_and_never_with_the_switch_off(client, isolated
     assert client.get(READ.format("su-h2"), headers=h(NEXT)).status_code in (403, 404)  # not accepted
     monkeypatch.delenv("PROVIDER_FEATURES")
     assert client.get(READ.format("su-h1"), headers=h(NEXT)).status_code == 404
+
+
+def test_a_sale_ends_the_read(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    _accepted(client, db)
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"owner_id": STRANGER}})   # the new owner never agreed
+    assert client.get(READ.format("su-h1"), headers=h(NEXT)).status_code in (403, 404)
+
+
+def test_a_barn_move_ends_the_read_even_if_the_new_barn_assigns_the_successor(
+        client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    _accepted(client, db)
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"barn_id": OTHER_BARN}})
+    db.horse_provider_assignments.insert_one({"id": "su-next-new", "horse_id": "su-h1", "barn_id": OTHER_BARN,
+                                              "provider_user_id": NEXT, "status": "active", "category": "vet"})
+    assert client.get(READ.format("su-h1"), headers=h(NEXT)).status_code == 404   # the accepted grant is elsewhere
