@@ -942,3 +942,19 @@ def test_a_page_of_my_cases_is_filled_past_cases_i_can_no_longer_read(
     assert [c["id"] for c in got] == ["dsp_m03", "dsp_m02"]
     rest = client.get("/api/disputes?limit=2&before=2030-02-03T00:00:00+00:00", headers=h(OWNER)).json()["items"]
     assert [c["id"] for c in rest] == ["dsp_m01", "dsp_m00"]
+
+
+def test_cases_sharing_a_timestamp_at_a_batch_edge_are_not_skipped(
+        client, isolated_app_database, enabled, monkeypatch):
+    from core import dispute_cases as dc
+    db = seed(isolated_app_database)
+    rows = [(f"dsp_h{n}", f"2030-03-0{n + 5}T00:00:00+00:00") for n in range(5)]          # five unreadable, newer
+    rows += [(f"dsp_t{n}", "2030-03-02T00:00:00+00:00") for n in range(3)]  # three readable, one instant
+    rows += [("dsp_old", "2030-03-01T00:00:00+00:00")]
+    for cid, at in rows:
+        db.dispute_cases.insert_one({"id": cid, "opened_by": OWNER, "status": "submitted",
+                                     "kind": "invoice_dispute", "created_at": at})
+    monkeypatch.setattr(dc, "_party_given", lambda row, uid, access, designation_on: (
+        None if row["id"].startswith("dsp_h") else "opener"))
+    got = client.get("/api/disputes?limit=2", headers=h(OWNER)).json()["items"]
+    assert [c["id"] for c in got] == ["dsp_t2", "dsp_t1"]

@@ -510,17 +510,23 @@ async def mine(db, user, *, limit: int = 100, before: Optional[str] = None) -> L
             who.append({"invoice_id": {"$in": sorted(access)}, "source": "provider_invoice"})
     size = max(1, min(limit, 200))
     visible: List[Dict[str, Any]] = []
-    cursor = before
-    for _ in range(MINE_BATCHES):   # keep reading older rows until the page is full, so it never comes back short
+    after: Optional[Dict[str, Any]] = None   # the last row read; the next batch continues strictly after it
+    # Keep reading older rows (newest first, id breaking ties) until the page is full, for up to MINE_BATCHES
+    # batches; past that the page can still come back short, with older readable cases left for `before`.
+    for _ in range(MINE_BATCHES):
         query: Dict[str, Any] = {"$or": who}
-        if cursor:
-            query["created_at"] = {"$lt": cursor}
-        rows = await db[COLLECTION].find(query, {"_id": 0}).sort("created_at", -1).to_list(size * 3)
+        if before:
+            query["created_at"] = {"$lt": before}
+        if after:
+            query = {"$and": [query, {"$or": [{"created_at": {"$lt": after["created_at"]}},
+                                              {"created_at": after["created_at"], "id": {"$lt": after["id"]}}]}]}
+        rows = await db[COLLECTION].find(query, {"_id": 0}).sort([("created_at", -1), ("id", -1)]) \
+            .to_list(size * 3)
         visible += [row for row in rows if _party_given(row, uid, access.get(row.get("invoice_id")),
                                                         designation_on=on and row.get("source") == "provider_invoice")]
         if len(visible) >= size or len(rows) < size * 3 or not rows[-1].get("created_at"):
             break
-        cursor = rows[-1]["created_at"]
+        after = rows[-1]
     return visible[:size]
 
 
