@@ -20,9 +20,11 @@ ends the predecessor's own grants: their FD-27 provider ledger grants
 name them as the provider, as account deletion does. Practice-level rows
 (``provider_id``, ``provider_user_ids``) are left to section D (G8). Only grants
 made before the handover date end, so a late pass never ends access an owner
-gave afterwards. A request whose horse lost the predecessor's access this way
-stays acceptable; one whose predecessor the owner or barn had already revoked
-is not, and each accepted request records which premise held.
+gave afterwards. Each grant it ends names the handover (the ledger revoke reason
+``provider_succession_handover:<id>``, the assignment's ``succession_id``), so a
+request whose horse lost the predecessor's access this way stays acceptable,
+read from those records, while one whose predecessor the owner or barn had
+already revoked is not; each accepted request records which premise held.
 
 Not in this part: the successor's labelled read of the predecessor's records on
 accepted horses, dormancy (section A) and account-end effects (section B).
@@ -50,6 +52,7 @@ MAX_HANDOVER_DAYS = 366
 OPEN, CANCELLED = "open", "cancelled"
 HANDING_OVER, HANDED_OVER = "handing_over", "handed_over"   # the pass is ending grants / has ended them
 HANDOVER_REASON = "provider_succession_handover"
+SYSTEM_ACTOR = {"id": None, "full_name": "EquineSync", "role": "system"}   # as core/account_lifecycle.py
 PENDING, ACCEPTED, DECLINED, WITHDRAWN, EXPIRED = "pending", "accepted", "declined", "withdrawn", "expired"
 ACCEPTING = "accepting"   # claimed by an accept in flight; a claim older than CLAIM_SECONDS is abandoned
 CLAIM_SECONDS = 120
@@ -228,14 +231,19 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, re
         raise HTTPException(404, "Request not found")
     if request_status(row) != PENDING:
         raise HTTPException(409, "This request is no longer waiting for you.")
-    succession = await db[SUCCESSIONS].find_one({"id": row["succession_id"]}, {"_id": 0, "status": 1})
+    succession = await db[SUCCESSIONS].find_one({"id": row["succession_id"]}, {"_id": 0, "status": 1, "id": 1})
     if (succession or {}).get("status") not in (OPEN, HANDING_OVER, HANDED_OVER):
         raise HTTPException(409, "The provider cancelled this handover.")
     premise = None
     if decision == "accept":
         predecessor = await db.users.find_one({"id": row["predecessor_user_id"]}, {"_id": 0})
         still = predecessor and any(g.get("horse_id") == horse["id"] for g in await provider_grants(db, predecessor))
-        premise = "predecessor_access" if still else "ended_by_handover" if row.get("ended_by_handover") else None
+        if still:
+            premise = "predecessor_access"
+        elif await ended_by(db, row["succession_id"], row["predecessor_user_id"], [horse["id"]]):
+            premise = "ended_by_handover"
+        if not premise and succession.get("status") == HANDING_OVER:   # the pass is mid-way: ask again shortly
+            raise HTTPException(409, "This handover is taking effect now. Try again in a minute.")
         if not premise:   # the owner (or the barn) ended the predecessor's access before the handover
             await db[REQUESTS].update_one({"id": request_id, "version": row["version"]},
                                           {"$set": {"status": WITHDRAWN, "decided_at": _now().isoformat()},
@@ -326,39 +334,59 @@ async def run_handovers(db, now: Optional[datetime] = None) -> Dict[str, int]:
     return counts
 
 
+def _reason(succession_id: str) -> str:
+    return f"{HANDOVER_REASON}:{succession_id}"
+
+
+def _assignments_of(pid: str, before: str) -> Dict[str, Any]:
+    return {"provider_user_id": pid,
+            "$or": [{"created_at": {"$lt": before}}, {"created_at": {"$exists": False}}, {"created_at": None}]}
+
+
+async def ended_by(db, succession_id: str, predecessor_id: str, horse_ids: Optional[List[str]] = None) -> List[str]:
+    """The horses whose predecessor grant this handover itself ended, read from the grant records (so a
+    retried or interrupted pass, or a request made while it ran, sees the same answer)."""
+    only = {"horse_id": {"$in": horse_ids}} if horse_ids is not None else {}
+    ledger = await db[hlg.COLLECTION].distinct("horse_id", {
+        "grantee_user_id": predecessor_id, "category": hlg.CATEGORY_PROVIDER, "status": hlg.STATUS_REVOKED,
+        "revoke_reason": _reason(succession_id), **only})
+    rows = await db.horse_provider_assignments.distinct("horse_id", {
+        "provider_user_id": predecessor_id, "status": "revoked", "revoked_reason": HANDOVER_REASON,
+        "succession_id": succession_id, **only})
+    return sorted({h for h in ledger + rows if h})
+
+
 async def _hand_over(db, row: Dict[str, Any], current: datetime) -> int:
-    # Claim it first, so a cancel never races the ending of grants (cancel needs OPEN).
+    # Claim it first, so a cancel never races the ending of grants (cancel needs OPEN). The open key stays
+    # until the handover is done, so no second handover can start while this one runs.
     claim = await db[SUCCESSIONS].update_one({"id": row["id"], "status": {"$in": [OPEN, HANDING_OVER]}},
-                                             {"$set": {"status": HANDING_OVER, "open_key": None}})
+                                             {"$set": {"status": HANDING_OVER}})
     if claim.matched_count != 1:
         return 0
     pid = row["predecessor_user_id"]
-    predecessor = await db.users.find_one({"id": pid}, {"_id": 0}) or {"id": pid}
     before = _handover_start(row)
-    ended: List[str] = []
+    ended = 0
     ledger = await db[hlg.COLLECTION].find(
         {"grantee_user_id": pid, "grant_type": hlg.GRANT_TYPE, "category": hlg.CATEGORY_PROVIDER,
-         "status": hlg.STATUS_ACTIVE, "created_at": {"$lt": before}},
-        {"_id": 0}).to_list(2000)
-    for grant_row in ledger:
-        await hlg.revoke(db, grant_row=grant_row, actor=predecessor, reason=HANDOVER_REASON, now=current)
-        ended.append(grant_row["horse_id"])
-    mine = {"provider_user_id": pid, "status": "active",
-            "$or": [{"created_at": {"$lt": before}}, {"created_at": {"$exists": False}}, {"created_at": None}]}
-    rows = await db.horse_provider_assignments.find(mine, {"_id": 0, "id": 1, "horse_id": 1}).to_list(2000)
-    if rows:
-        await db.horse_provider_assignments.update_many(
-            {**mine, "id": {"$in": [a["id"] for a in rows]}},
-            {"$set": {"status": "revoked", "revoked_at": current.isoformat(), "revoked_reason": HANDOVER_REASON,
-                      "succession_id": row["id"]}})
-        ended += [a["horse_id"] for a in rows]
-    horses = sorted(set(h for h in ended if h))
-    if horses:
-        await db[REQUESTS].update_many({"succession_id": row["id"], "horse_id": {"$in": horses}},
-                                       {"$set": {"ended_by_handover": True}})
+         "status": hlg.STATUS_ACTIVE,
+         "$or": [{"created_at": {"$lt": before}}, {"created_at": {"$exists": False}}, {"created_at": None}]},
+        {"_id": 0, "id": 1}).to_list(2000)
+    for listed in ledger:
+        # Re-read each grant just before ending it: one the owner revoked meanwhile is theirs, and stays so.
+        fresh = await db[hlg.COLLECTION].find_one({"id": listed["id"], "status": hlg.STATUS_ACTIVE}, {"_id": 0})
+        if fresh:
+            await hlg.revoke(db, grant_row=fresh, actor=SYSTEM_ACTOR, reason=_reason(row["id"]), now=current)
+            ended += 1
+    mine = {**_assignments_of(pid, before), "status": "active"}
+    result = await db.horse_provider_assignments.update_many(mine, {"$set": {
+        "status": "revoked", "revoked_at": current.isoformat(), "revoked_reason": HANDOVER_REASON,
+        "succession_id": row["id"]}})
+    ended += result.modified_count
+    horses = await ended_by(db, row["id"], pid)
     await db[SUCCESSIONS].update_one({"id": row["id"], "status": HANDING_OVER}, {"$set": {
-        "status": HANDED_OVER, "handed_over_at": current.isoformat(), "ended_horse_ids": horses}})
+        "status": HANDED_OVER, "open_key": None, "handed_over_at": current.isoformat(), "ended_horse_ids": horses}})
     await _notify(db, pid, {"succession_id": row["id"], "horse_id": None}, "Your handover took effect",
-                  f"Your access to {len(horses)} horse(s) ended on {row['handover_on']}; owners can still accept "
+                  f"Grants naming you on {len(horses)} horse(s) ended on {row['handover_on']} (access through a "
+                  f"practice listing is not changed); owners can still accept "
                   f"{row.get('successor_name') or 'your successor'}.", event="provider_succession.handed_over")
-    return len(ledger) + len(rows)
+    return ended
