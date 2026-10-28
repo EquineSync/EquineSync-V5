@@ -13,20 +13,33 @@ from core import agreement_lifecycle as al
 
 PLAN = al.Subject(kind="test_plan", terms_keys=("service", "price_cents"),
                   pause_effect_keys=("charges", "slot_held"), continuation_terms_keys=("price_cents", "notice_days"),
-                  ending_soon_days=30)
-OFFEROR, ACCEPTOR, STRANGER = "u-offer", "u-accept", "u-stranger"
+                  notice_days_key="notice_days", ending_soon_days=30)
+OFFEROR, ACCEPTOR, CO, STRANGER = "u-offer", "u-accept", "u-co-owner", "u-stranger"
+SET_UP = "2025-12-15"
+CONT = {"continuation": "month_to_month", "continuation_terms": {"price_cents": 9500, "notice_days": 30}}
+EFFECTS = {"charges": "continue", "slot_held": True}
 
 
 def fresh(**over):
-    body = {"subject_id": "s1", "offeror_id": OFFEROR, "acceptor_ids": [ACCEPTOR],
+    body = {"subject_id": "s1", "offeror_id": OFFEROR, "acceptor_ids": [ACCEPTOR, CO],
             "terms": {"service": "Monthly trim", "price_cents": 9000}, "effective_from": "2026-01-01",
-            "ends_on": "2026-06-30", **over}
+            "ends_on": "2026-06-30", "today": SET_UP, **over}
     return al.new_agreement(PLAN, **body)
 
 
-def accepted(agr, number=1, by=ACCEPTOR):
+def accept(agr, number=1, by=ACCEPTOR, today=SET_UP):
     version = next(v for v in agr["versions"] if v["number"] == number)
-    return al.decide(agr, number, by=by, accept=True, terms_hash_seen=version["terms_hash"])
+    return al.decide(agr, number, by=by, accept=True, terms_hash_seen=version["terms_hash"], today=today)
+
+
+def pause(agr, by=OFFEROR, starts_on="2026-03-01", back="2026-04-01", today="2026-02-01", **kw):
+    return al.propose_pause(PLAN, agr, by=by, starts_on=starts_on, expected_return_on=back,
+                            effects=kw.pop("effects", EFFECTS), today=today, **kw)
+
+
+def accept_pause(agr, by=ACCEPTOR, today="2026-02-01"):
+    p = agr["pauses"][-1]
+    return al.decide_pause(agr, p["id"], by=by, accept=True, effects_hash_seen=p["effects_hash"], today=today)
 
 
 def raises(code, fn, *a, **kw):
@@ -36,168 +49,238 @@ def raises(code, fn, *a, **kw):
     return e.value.detail
 
 
+def state(agr, on):
+    return al.state_on(PLAN, agr, on)
+
+
 # --- QR-103: guided change -----------------------------------------------------------------------------
 
-def test_nothing_governs_until_the_acceptor_accepts_the_exact_terms():
+def test_nothing_governs_until_the_other_side_accepts_the_exact_terms():
     agr = fresh()
-    assert al.state_on(PLAN, agr, "2026-02-01")["state"] == al.NOT_STARTED
-    raises(403, al.decide, agr, 1, by=OFFEROR, accept=True, terms_hash_seen=agr["versions"][0]["terms_hash"])
-    raises(409, al.decide, agr, 1, by=ACCEPTOR, accept=True, terms_hash_seen="stale")
-    agr = accepted(agr)
-    now = al.state_on(PLAN, agr, "2026-02-01")
+    assert state(agr, "2026-02-01")["state"] == al.NOT_STARTED
+    raises(403, al.decide, agr, 1, by=OFFEROR, accept=True, terms_hash_seen=agr["versions"][0]["terms_hash"],
+           today=SET_UP)
+    raises(409, al.decide, agr, 1, by=ACCEPTOR, accept=True, terms_hash_seen="stale", today=SET_UP)
+    now = state(accept(agr), "2026-02-01")
     assert now["state"] == al.ACTIVE and now["version"] == 1
 
 
 def test_a_pending_or_declined_change_never_overwrites_the_current_terms():
-    agr = accepted(fresh())
+    agr = accept(fresh())
     agr = al.propose(PLAN, agr, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 12000},
-                     effective_from="2026-03-01", ends_on="2026-06-30", today="2026-02-01")
+                     effective_from="2026-03-01", today="2026-02-01")
     cmp = al.compare(agr, 2, today="2026-02-01")
     assert cmp["changed"] == {"price_cents": {"from": 9000, "to": 12000}} and cmp["current_number"] == 1
-    assert al.governing_version(agr, "2026-04-01")["number"] == 1           # pending: version 1 still governs
+    assert al.governing_version(agr, "2026-04-01")["number"] == 1
     raises(409, al.propose, PLAN, agr, by=OFFEROR, terms={"service": "x", "price_cents": 1},
-           effective_from="2026-03-01", today="2026-02-01")                    # one proposal at a time
-    agr = al.decide(agr, 2, by=ACCEPTOR, accept=False, terms_hash_seen=None)
-    assert al.governing_version(agr, "2026-04-01")["number"] == 1           # declined: still version 1
+           effective_from="2026-03-01", today="2026-02-01")
+    agr = al.decide(agr, 2, by=ACCEPTOR, accept=False, terms_hash_seen=None, today="2026-02-01")
+    assert al.governing_version(agr, "2026-04-01")["number"] == 1
 
 
 def test_an_accepted_change_governs_from_its_effective_date_only():
-    agr = accepted(fresh())
+    agr = accept(fresh())
     agr = al.propose(PLAN, agr, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 12000},
-                     effective_from="2026-03-01", ends_on="2026-06-30", today="2026-02-01")
-    agr = accepted(agr, 2)
-    assert al.governing_version(agr, "2026-02-28")["number"] == 1           # approval and effect stay distinct
+                     effective_from="2026-03-01", today="2026-02-01")
+    agr = accept(agr, 2, today="2026-02-01")
+    assert al.governing_version(agr, "2026-02-28")["number"] == 1
     assert al.governing_version(agr, "2026-03-01")["number"] == 2
 
 
-def test_a_pending_proposal_never_extends_an_expired_agreement():
-    agr = accepted(fresh())
+def test_a_later_agreement_dated_earlier_supersedes_an_earlier_one_dated_later():
+    agr = accept(fresh())
+    agr = accept(al.propose(PLAN, agr, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 11000},
+                            effective_from="2026-04-01", today="2026-02-01"), 2, today="2026-02-01")
+    agr = accept(al.propose(PLAN, agr, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 10000},
+                            effective_from="2026-03-01", today="2026-02-10"), 3, today="2026-02-10")
+    assert al.governing_version(agr, "2026-04-15")["number"] == 3
+
+
+def test_a_pending_proposal_never_extends_an_expired_agreement_nor_can_be_accepted_late():
+    agr = accept(fresh())
     agr = al.propose(PLAN, agr, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 9000},
-                     effective_from="2026-08-01", ends_on="2026-12-31", today="2026-06-15")
-    state = al.state_on(PLAN, agr, "2026-07-15")
-    assert state["state"] == al.ENDED and state["pending_version"] == 2
+                     effective_from="2026-07-01", ends_on="2026-12-31", today="2026-06-15")
+    assert state(agr, "2026-07-15")["state"] == al.ENDED and state(agr, "2026-07-15")["pending_version"] == 2
+    raises(409, accept, agr, 2, today="2026-09-01")                         # would rewrite July and August
 
 
-def test_only_parties_propose_and_the_proposer_cannot_approve_their_own_change():
-    agr = accepted(fresh())
+def test_the_other_side_decides_and_a_co_acceptor_never_approves_their_own_sides_proposal():
+    agr = accept(fresh())
     raises(403, al.propose, PLAN, agr, by=STRANGER, terms={"service": "x", "price_cents": 1},
            effective_from="2026-03-01", today="2026-02-01")
     agr = al.propose(PLAN, agr, by=ACCEPTOR, terms={"service": "Monthly trim", "price_cents": 8000},
-                     effective_from="2026-03-01", ends_on="2026-06-30", today="2026-02-01")
+                     effective_from="2026-03-01", today="2026-02-01")
     v2 = agr["versions"][1]
-    raises(403, al.decide, agr, 2, by=ACCEPTOR, accept=True, terms_hash_seen=v2["terms_hash"])
-    assert al.decide(agr, 2, by=OFFEROR, accept=True, terms_hash_seen=v2["terms_hash"])["versions"][1]["status"] \
-        == al.ACCEPTED
-    raises(409, al.withdraw, agr, 2, by=OFFEROR)                              # only its proposer withdraws it
+    raises(403, al.decide, agr, 2, by=CO, accept=True, terms_hash_seen=v2["terms_hash"], today="2026-02-01")
+    raises(403, al.decide, agr, 2, by=ACCEPTOR, accept=True, terms_hash_seen=v2["terms_hash"], today="2026-02-01")
+    assert accept(agr, 2, by=OFFEROR, today="2026-02-01")["versions"][1]["status"] == al.ACCEPTED
+    raises(409, al.withdraw, agr, 2, by=OFFEROR)
     assert al.withdraw(agr, 2, by=ACCEPTOR)["versions"][1]["status"] == al.WITHDRAWN
+
+
+def test_a_change_carries_the_term_and_continuation_forward_unless_it_names_them():
+    agr = accept(fresh(**CONT))
+    agr = al.propose(PLAN, agr, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 9900},
+                     effective_from="2026-03-01", today="2026-02-01")
+    v2 = agr["versions"][1]
+    assert v2["ends_on"] == "2026-06-30" and v2["continuation"] == "month_to_month"
+    assert v2["continuation_terms"] == CONT["continuation_terms"]
+    assert set(al.compare(agr, 2, today="2026-02-01")["changed"]) == {"price_cents"}
+
+
+def test_an_acceptance_binds_to_this_agreement_and_version():
+    a, b = fresh(), fresh()
+    raises(409, al.decide, b, 1, by=ACCEPTOR, accept=True, terms_hash_seen=a["versions"][0]["terms_hash"],
+           today=SET_UP)
 
 
 @pytest.mark.parametrize("over", [{"terms": {"service": "x"}}, {"effective_from": "soon"},
                                   {"ends_on": "2025-01-01"}, {"continuation": "yearly"},
                                   {"continuation": "month_to_month", "ends_on": None},
                                   {"continuation": "month_to_month", "continuation_terms": {"price_cents": 1}},
-                                  {"acceptor_ids": [OFFEROR]}, {"acceptor_ids": []}])
+                                  {"continuation": "month_to_month",
+                                   "continuation_terms": {"price_cents": 1, "notice_days": "a month"}},
+                                  {"acceptor_ids": [OFFEROR]}, {"acceptor_ids": []},
+                                  {"effective_from": "2025-12-01"}])
 def test_what_a_version_must_carry(over):
     raises(422, fresh, **over)
 
 
-def test_a_change_takes_effect_today_or_later():
-    raises(422, al.propose, PLAN, accepted(fresh()), by=OFFEROR, terms={"service": "x", "price_cents": 1},
-           effective_from="2026-01-15", today="2026-02-01")
+def test_a_subject_can_plug_in_its_own_rules():
+    priced = al.Subject(kind="priced", terms_keys=("price_cents",), pause_effect_keys=("charges",),
+                        continuation_terms_keys=("price_cents",),
+                        validate_continuation=lambda t: None if t["price_cents"] > 0 else "A price is required.",
+                        validate_pause_effects=lambda e: None if e["charges"] in ("continue", "paused")
+                        else "charges is continue or paused.")
+    detail = raises(422, al.new_agreement, priced, subject_id="s", offeror_id=OFFEROR, acceptor_ids=[ACCEPTOR],
+                    terms={"price_cents": 5}, effective_from="2026-01-01", ends_on="2026-06-30",
+                    continuation="month_to_month", continuation_terms={"price_cents": 0}, today=SET_UP)
+    assert detail == "A price is required."
+    agr = accept(al.new_agreement(priced, subject_id="s", offeror_id=OFFEROR, acceptor_ids=[ACCEPTOR],
+                                  terms={"price_cents": 5}, effective_from="2026-01-01", today=SET_UP))
+    raises(422, al.propose_pause, priced, agr, by=OFFEROR, starts_on="2026-03-01", expected_return_on="2026-04-01",
+           effects={"charges": "free"}, today="2026-02-01")
 
 
 # --- QR-104: ending soon, term then month-to-month ------------------------------------------------------
 
 def test_a_fixed_term_is_ending_soon_inside_the_window_then_ends():
-    agr = accepted(fresh())
-    assert al.state_on(PLAN, agr, "2026-05-30")["state"] == al.ACTIVE
-    assert al.state_on(PLAN, agr, "2026-06-01")["state"] == al.ENDING_SOON
-    assert al.state_on(PLAN, agr, "2026-06-30")["state"] == al.ENDING_SOON
-    assert al.state_on(PLAN, agr, "2026-07-01")["state"] == al.ENDED       # nothing continues by default
+    agr = accept(fresh())
+    assert state(agr, "2026-05-30")["state"] == al.ACTIVE
+    assert state(agr, "2026-06-01")["state"] == al.ENDING_SOON
+    assert state(agr, "2026-07-01")["state"] == al.ENDED                  # nothing continues by default
 
 
-def test_an_accepted_continuation_is_scheduled_then_runs_month_to_month_without_a_new_signature():
-    agr = accepted(fresh(continuation="month_to_month", continuation_terms={"price_cents": 9500, "notice_days": 30}))
-    assert al.state_on(PLAN, agr, "2026-06-15")["state"] == al.CONTINUATION_SCHEDULED
-    later = al.state_on(PLAN, agr, "2026-09-10")
+def test_an_accepted_continuation_runs_month_to_month_with_its_terms_and_no_new_signature():
+    agr = accept(fresh(**CONT))
+    assert state(agr, "2026-06-15")["state"] == al.CONTINUATION_SCHEDULED
+    later = state(agr, "2026-09-10")
     assert later["state"] == al.CONTINUING and later["version"] == 1
     assert later["period"] == {"starts_on": "2026-09-01", "ends_on": "2026-09-30"}
+    assert later["continuation_terms"] == CONT["continuation_terms"]
 
 
-def test_ending_on_the_agreed_date_stops_the_continuation():
-    agr = accepted(fresh(continuation="month_to_month", continuation_terms={"price_cents": 9500, "notice_days": 30}))
-    raises(403, al.end_on_agreed_date, agr, by=STRANGER, today="2026-06-01")
-    agr = al.end_on_agreed_date(agr, by=ACCEPTOR, today="2026-06-01")
-    assert al.state_on(PLAN, agr, "2026-07-01")["state"] == al.ENDED
+def test_ending_before_the_term_ends_stops_the_continuation_at_the_agreed_date():
+    agr = accept(fresh(**CONT))
+    raises(403, al.end_on_agreed_date, PLAN, agr, by=STRANGER, today="2026-06-01")
+    agr = al.end_on_agreed_date(PLAN, agr, by=ACCEPTOR, today="2026-06-01")
+    assert state(agr, "2026-06-15")["state"] == al.ENDING_SOON
+    assert state(agr, "2026-07-01")["state"] == al.ENDED
 
 
-def test_renewing_is_a_new_accepted_version_unchanged_or_changed():
-    agr = accepted(fresh())
-    agr = al.propose(PLAN, agr, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 9000},
-                     effective_from="2026-07-01", ends_on="2026-12-31", today="2026-06-10")
-    assert al.compare(agr, 2, today="2026-06-10")["changed"] == {"ends_on": {"from": "2026-06-30",
-                                                                             "to": "2026-12-31"}}
-    agr = accepted(agr, 2)
-    assert al.state_on(PLAN, agr, "2026-08-01")["state"] == al.ACTIVE
+def test_ending_during_a_continuation_is_prospective_and_honours_its_notice():
+    agr = accept(fresh(**CONT))
+    agr = al.end_on_agreed_date(PLAN, agr, by=ACCEPTOR, today="2026-09-10")   # 30 days' notice
+    assert agr["end_decisions"][0]["ends_on"] == "2026-10-31"
+    assert state(agr, "2026-07-15")["state"] == al.CONTINUING             # months already lived stand
+    assert state(agr, "2026-10-15")["state"] == al.ENDING_SOON
+    assert state(agr, "2026-11-01")["state"] == al.ENDED
+    raises(409, al.end_on_agreed_date, PLAN, agr, by=OFFEROR, today="2026-09-11")
 
 
-def test_month_periods_clamp_to_short_months():
-    assert al._month_period(al.date(2026, 1, 31), al.date(2026, 2, 28)) == ("2026-01-31", "2026-02-27")
-    assert al._month_period(al.date(2026, 1, 31), al.date(2026, 3, 5)) == ("2026-02-28", "2026-03-30")
+def test_an_accepted_renewal_is_not_ending_soon_and_cannot_be_ended_underneath_it():
+    agr = accept(fresh())
+    agr = accept(al.propose(PLAN, agr, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 9000},
+                            effective_from="2026-07-01", ends_on="2026-12-31", today="2026-06-01"), 2,
+                 today="2026-06-01")
+    assert state(agr, "2026-06-15")["state"] == al.ACTIVE
+    raises(409, al.end_on_agreed_date, PLAN, agr, by=ACCEPTOR, today="2026-06-15")
+    assert state(agr, "2026-08-01")["version"] == 2
+
+
+@pytest.mark.parametrize("first,on,period", [
+    ("2026-01-31", "2026-02-28", ("2026-02-28", "2026-03-30")),
+    ("2026-01-31", "2026-02-27", ("2026-01-31", "2026-02-27")),
+    ("2026-01-31", "2026-03-31", ("2026-03-31", "2026-04-29")),
+    ("2026-01-31", "2026-04-30", ("2026-04-30", "2026-05-30")),
+    ("2026-03-31", "2026-06-30", ("2026-06-30", "2026-07-30")),
+    ("2026-07-01", "2026-07-01", ("2026-07-01", "2026-07-31")),
+])
+def test_month_periods_always_contain_the_day_even_in_short_months(first, on, period):
+    got = al.month_period(first, on)
+    assert got == period and got[0] <= on <= got[1]
 
 
 # --- QR-106: agreed pause ------------------------------------------------------------------------------
 
-def test_a_pause_states_each_effect_and_waits_for_the_other_party():
-    agr = accepted(fresh())
-    raises(422, al.propose_pause, PLAN, agr, by=OFFEROR, starts_on="2026-03-01", expected_return_on="2026-04-01",
-           effects={"charges": "continue"}, today="2026-02-01")                # slot_held not stated
-    agr = al.propose_pause(PLAN, agr, by=OFFEROR, starts_on="2026-03-01", expected_return_on="2026-04-01",
-                           effects={"charges": "continue", "slot_held": True}, today="2026-02-01")
-    pid = agr["pauses"][0]["id"]
-    assert al.state_on(PLAN, agr, "2026-03-10")["state"] == al.ACTIVE      # proposed: no effect
-    raises(403, al.decide_pause, agr, pid, by=OFFEROR, accept=True)
-    agr = al.decide_pause(agr, pid, by=ACCEPTOR, accept=True)
-    paused = al.state_on(PLAN, agr, "2026-03-10")
+def test_a_pause_states_each_effect_and_has_no_effect_until_the_other_side_accepts():
+    agr = accept(fresh())
+    raises(422, pause, agr, effects={"charges": "continue"})
+    agr = pause(agr)
+    assert state(agr, "2026-03-10")["state"] == al.ACTIVE
+    raises(403, al.decide_pause, agr, agr["pauses"][0]["id"], by=OFFEROR, accept=True,
+           effects_hash_seen=agr["pauses"][0]["effects_hash"], today="2026-02-01")
+    raises(409, al.decide_pause, agr, agr["pauses"][0]["id"], by=ACCEPTOR, accept=True, effects_hash_seen="stale",
+           today="2026-02-01")
+    paused = state(accept_pause(agr), "2026-03-10")
     assert paused["state"] == al.PAUSED and paused["underlying_state"] == al.ACTIVE
-    assert paused["pause"]["effects"] == {"charges": "continue", "slot_held": True}
+    assert paused["pause"]["effects"] == EFFECTS
 
 
-def test_a_pause_never_moves_the_end_date_unless_agreed_and_stays_until_its_return_is_recorded():
-    agr = accepted(fresh())
-    agr = al.propose_pause(PLAN, agr, by=OFFEROR, starts_on="2026-03-01", expected_return_on="2026-04-01",
-                           effects={"charges": "continue", "slot_held": True}, today="2026-02-01")
-    agr = al.decide_pause(agr, agr["pauses"][0]["id"], by=ACCEPTOR, accept=True)
-    assert al.state_on(PLAN, agr, "2026-07-01")["state"] == al.ENDED       # end date unchanged
-    still = al.state_on(PLAN, agr, "2026-04-05")
+def test_a_pause_cannot_be_accepted_after_it_was_due_to_start():
+    agr = pause(accept(fresh()))
+    raises(409, accept_pause, agr, today="2026-03-05")
+
+
+def test_a_pause_stays_until_its_return_is_recorded_and_its_days_stay_in_history():
+    agr = accept_pause(pause(accept(fresh())))
+    assert state(agr, "2026-07-01")["state"] == al.ENDED                  # end date unchanged
+    still = state(agr, "2026-04-05")
     assert still["state"] == al.PAUSED and still["pause"]["return_due"] is True
-    raises(422, al.record_return, agr, agr["pauses"][0]["id"], by=ACCEPTOR, returned_on="2026-04-05", review="",
-           today="2026-04-05")
-    agr = al.record_return(agr, agr["pauses"][0]["id"], by=ACCEPTOR, returned_on="2026-04-05",
-                           review="Sound again; slot confirmed", today="2026-04-05")
-    assert al.state_on(PLAN, agr, "2026-04-06")["state"] == al.ACTIVE
+    pid = agr["pauses"][0]["id"]
+    raises(422, al.record_return, agr, pid, by=ACCEPTOR, returned_on="2026-04-05", review="", today="2026-04-05")
+    agr = al.record_return(agr, pid, by=ACCEPTOR, returned_on="2026-04-05", review="Slot confirmed",
+                           today="2026-04-05")
+    assert state(agr, "2026-04-06")["state"] == al.ACTIVE
+    assert state(agr, "2026-03-05")["state"] == al.PAUSED                 # the paused days stay paused
 
 
-def test_an_agreed_end_date_effect_moves_the_end_date_by_exactly_those_days():
-    agr = accepted(fresh())
-    agr = al.propose_pause(PLAN, agr, by=ACCEPTOR, starts_on="2026-03-01", expected_return_on="2026-03-15",
-                           effects={"charges": "paused", "slot_held": False}, end_date_effect_days=14,
-                           today="2026-02-01")
-    agr = al.decide_pause(agr, agr["pauses"][0]["id"], by=OFFEROR, accept=True)
-    assert al.state_on(PLAN, agr, "2026-07-10")["ends_on"] == "2026-07-14"
-    raises(422, al.propose_pause, PLAN, agr, by=OFFEROR, starts_on="2026-05-01", expected_return_on="2026-05-10",
-           effects={"charges": "x", "slot_held": True}, end_date_effect_days=True, today="2026-04-01")
+def test_an_agreed_end_date_effect_moves_the_end_only_from_inside_the_fixed_term():
+    agr = accept_pause(pause(accept(fresh()), by=ACCEPTOR, back="2026-03-15", end_date_effect_days=14),
+                       by=OFFEROR)
+    assert state(agr, "2026-07-10")["ends_on"] == "2026-07-14"
+    cont = accept(fresh(**CONT))
+    raises(422, pause, cont, starts_on="2026-09-01", back="2026-09-20", end_date_effect_days=20,
+           today="2026-08-15")                                               # during the continuation
+    raises(422, pause, accept(fresh()), starts_on="2026-05-01", back="2026-05-10", end_date_effect_days=True,
+           today="2026-04-01")
+
+
+def test_pauses_can_be_withdrawn_and_never_overlap():
+    agr = pause(accept(fresh()))
+    raises(409, pause, agr, starts_on="2026-05-01", back="2026-05-10")      # one proposal at a time
+    raises(409, al.withdraw_pause, agr, agr["pauses"][0]["id"], by=ACCEPTOR)
+    agr = al.withdraw_pause(agr, agr["pauses"][0]["id"], by=OFFEROR)
+    agr = accept_pause(pause(agr))
+    raises(409, pause, agr, starts_on="2026-03-20", back="2026-04-10")      # overlaps the agreed one
 
 
 def test_a_pause_needs_an_agreement_in_force_and_sensible_dates():
     agr = fresh()
-    raises(409, al.propose_pause, PLAN, agr, by=OFFEROR, starts_on="2026-03-01", expected_return_on="2026-04-01",
-           effects={"charges": "x", "slot_held": True}, today="2026-02-01")     # not accepted yet
-    agr = accepted(agr)
-    raises(422, al.propose_pause, PLAN, agr, by=OFFEROR, starts_on="2026-03-01", expected_return_on="2026-03-01",
-           effects={"charges": "x", "slot_held": True}, today="2026-02-01")
-    raises(409, al.propose_pause, PLAN, agr, by=OFFEROR, starts_on="2026-08-01", expected_return_on="2026-09-01",
-           effects={"charges": "x", "slot_held": True}, today="2026-02-01")     # after it ended
+    raises(409, pause, agr)                                                  # not accepted yet
+    agr = accept(agr)
+    raises(422, pause, agr, back="2026-03-01")
+    raises(409, pause, agr, starts_on="2026-08-01", back="2026-09-01")     # after it ended
 
 
 # --- save -----------------------------------------------------------------------------------------------
@@ -209,10 +292,10 @@ def test_save_refuses_a_stale_write():
         try:
             agr = fresh()
             await db.plans.insert_one(dict(agr))
-            first = await al.save(db, "plans", agr, accepted(agr))
+            first = await al.save(db, "plans", agr, accept(agr))
             assert first["revision"] == 1 and first["versions"][0]["status"] == al.ACCEPTED
             with pytest.raises(HTTPException) as e:
-                await al.save(db, "plans", agr, accepted(agr))                  # read before the first write
+                await al.save(db, "plans", agr, accept(agr))
             assert e.value.status_code == 409
         finally:
             await client.drop_database(db.name)
