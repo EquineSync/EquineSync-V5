@@ -273,7 +273,8 @@ def propose(subject: Subject, agreement: Dict[str, Any], *, by: str, terms: Any,
     served = effective_end(agreement, base) if base.get("continuation") == MONTH_TO_MONTH else None
     row = _version(subject, agreement["id"], number=number, by=by, terms=terms, served_end=served,
                    effective_from=effective_from,
-                   ends_on=base.get("ends_on") if ends_on is KEEP else ends_on,
+                   # the end as it stands, agreed pause extensions included
+                   ends_on=(effective_end(agreement, base) if base else None) if ends_on is KEEP else ends_on,
                    continuation=base.get("continuation") if continuation is KEEP else continuation,
                    continuation_terms=base.get("continuation_terms") if continuation_terms is KEEP
                    else continuation_terms)
@@ -306,6 +307,10 @@ def decide(agreement: Dict[str, Any], number: int, *, by: str, accept: bool, ter
     if target.get("status") != PROPOSED:
         raise HTTPException(409, "This version is not waiting for a decision.")
     _other_side_decides(agreement, target.get("proposed_by"), by)
+    latest = _latest_accepted(agreement)
+    if accept and latest and _end_decision(agreement, latest):   # ended since it was proposed
+        raise HTTPException(409, "This agreement has been ended on its agreed date since this was proposed; "
+                                 "it can no longer be accepted.")
     if accept and target["effective_from"] < _today(today):
         raise HTTPException(409, "This proposal's effective date has passed; propose it again with a new date.")
     if accept and (terms_hash_seen != target["terms_hash"]

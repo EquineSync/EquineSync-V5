@@ -378,3 +378,24 @@ def test_only_the_fixed_term_actually_served_may_lie_in_the_past():
     plain = accept(fresh())
     raises(422, al.propose, PLAN, plain, by=OFFEROR, terms={"service": "x", "price_cents": 1},
            effective_from="2026-08-01", ends_on="2026-06-30", **CONT, today="2026-07-15")   # no revival
+
+
+def test_a_proposal_cannot_be_accepted_after_the_agreement_was_ended():
+    agr = accept(fresh(**CONT))
+    agr = al.propose(PLAN, agr, by=ACCEPTOR, terms={"service": "Monthly trim", "price_cents": 9900},
+                     effective_from="2026-05-01", today="2026-04-01")
+    agr = al.end_on_agreed_date(PLAN, agr, by=ACCEPTOR, today="2026-04-02")
+    raises(409, accept, agr, 2, by=OFFEROR, today="2026-04-03")
+    assert state(agr, "2026-07-15")["state"] == al.ENDED
+
+
+def test_a_change_keeps_an_agreed_pause_extension():
+    agr = accept_pause(pause(accept(fresh(**CONT)), back="2026-03-15", end_date_effect_days=14))
+    inside = al.propose(PLAN, agr, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 9900},
+                        effective_from="2026-04-01", today="2026-03-20")
+    assert inside["versions"][-1]["ends_on"] == "2026-07-14"                  # not the raw 06-30
+    later = al.propose(PLAN, agr, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 9900},
+                       effective_from="2026-10-01", today="2026-09-10")       # while continuing
+    assert later["versions"][-1]["ends_on"] == "2026-07-14"
+    later = accept(later, 2, by=ACCEPTOR, today="2026-09-10")
+    assert state(later, "2026-10-01")["period"] == {"starts_on": "2026-09-15", "ends_on": "2026-10-14"}
