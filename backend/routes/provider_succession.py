@@ -12,6 +12,9 @@ The departing provider:
 The horse's current owner:
   GET  /me/succession-requests
   POST /me/succession-requests/{request_id}/decision      accept (their own grant) or decline
+
+Platform staff (super_admin, platform_admin):
+  POST /admin/provider-successions/run                    end the predecessor's grants on due handovers
 """
 from __future__ import annotations
 
@@ -22,6 +25,7 @@ from pydantic import BaseModel, Field
 
 from core import audit
 from core import provider_succession as ps
+from core.permissions import require_platform_role
 
 
 class StartIn(BaseModel):
@@ -74,6 +78,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await audit.record(action=f"provider_succession.request_{out['status']}", user=user, request=request,
                            resource_type="provider_succession_request", resource_id=request_id,
                            metadata={"horse_id": out["horse_id"]})
+        return out
+
+    @router.post("/admin/provider-successions/run", dependencies=gated)
+    async def run_handovers(request: Request, user=Depends(get_current_user)):
+        require_platform_role(user, "super_admin", "platform_admin")
+        out = await ps.run_handovers(db)
+        await audit.record(action="provider_succession.handover_pass", user=user, request=request,
+                           resource_type="provider_succession", resource_id="pass", metadata=out)
         return out
 
     return router

@@ -234,6 +234,12 @@ OUTSIDE_P01E_ROUTERS = frozenset({
     # fail-open audit.record (counts only). The D-02 role set awaits a Founder
     # classification.
     ("GET", "/api/admin/pilot-close-scorecard"),
+    # routes/provider_succession.py (FF-46-R009, section C.4), behind PROVIDER_FEATURES=succession.
+    # One pass for super_admin and platform_admin that ends each departing provider's own grants
+    # once their handover date has come (ledger revokes write their own audit rows); the plain
+    # fail-open audit.record holds the pass counts. The D-02 role set awaits a Founder
+    # classification.
+    ("POST", "/api/admin/provider-successions/run"),
     # routes/testimonial_consents.py (FF-45-R005), behind PROVIDER_FEATURES=testimonial_consents.
     # Super_admin and platform_admin record a testimonial consent request for one person,
     # read them, check whether a use is covered, withdraw an unsigned request and record a
