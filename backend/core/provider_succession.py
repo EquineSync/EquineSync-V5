@@ -31,8 +31,20 @@ request whose horse lost the predecessor's access this way stays acceptable,
 read from those records, while one whose predecessor the owner or barn had
 already revoked is not; each accepted request records which premise held.
 
-Not in this part: the successor's labelled read of the predecessor's records on
-accepted horses, dormancy (section A) and account-end effects (section B).
+The successor's labelled read (section C.3, per accepted horse, founder B17):
+``predecessor_records`` shows the predecessor's own provider records on one
+horse, each set labelled as the predecessor's and read-only, through the
+allowlists other reads already use:
+* their visits, as ``provider_visits.for_horse`` shows them: this horse's part
+  only, with no group counts or other horses;
+* their visit notes, with the fields ``_safe_note`` shows and never the
+  free-text body;
+* their document details, through ``safe_document``.
+It holds only while the owner who accepted still owns the horse and the grant
+that acceptance issued is active and reaches the horse in its current barn.
+Never the predecessor's invoices, payouts, disputes or messages.
+
+Not in this part: dormancy (section A) and account-end effects (section B).
 """
 from __future__ import annotations
 
@@ -48,7 +60,7 @@ from core import horse_ledger_grants as hlg
 from core import provider_features
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from core.leasee_grants import is_owner_of
-from core.provider_access import is_provider_user, provider_grants
+from core.provider_access import is_provider_user, provider_grants, require_provider_horse_access
 
 logger = logging.getLogger(__name__)
 
@@ -415,3 +427,59 @@ async def _hand_over(db, row: Dict[str, Any], current: datetime) -> int:
                   f"practice listing is not changed); owners can still accept "
                   f"{row.get('successor_name') or 'your successor'}.", event="provider_succession.handed_over")
     return ended
+
+
+# --- section C.3: the successor's labelled read, per accepted horse -------------------------------
+
+NOTE_FIELDS = ("id", "horse_id", "category", "title", "visit_date", "follow_up_due", "created_at")   # as _safe_note
+
+
+async def predecessor_records(db, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
+    """The predecessor's own records on one horse whose owner accepted the handover to this provider."""
+    from core import provider_documents as pdocs
+    from core import provider_visits as pv
+    if not is_provider_user(user):
+        raise HTTPException(403, "Service provider account required")
+    horse = await require_provider_horse_access(db, user, horse_id)   # as this provider may see it (redacted)
+    stored = await db.horses.find_one({"id": horse_id}, {"_id": 0}) or {}   # owner and barn, never returned
+    accepted = await db[REQUESTS].find({"horse_id": horse_id, "successor_user_id": user.get("id"),
+                                        "status": ACCEPTED}, {"_id": 0}).sort("decided_at", -1).to_list(20)
+    barn = {"barn_id": stored.get("barn_id")}
+    handovers, seen, visits_here = [], set(), None
+    for req in accepted:
+        pid = req.get("predecessor_user_id")
+        grant = (await db[hlg.COLLECTION].find_one({"id": req["grant_id"]}, {"_id": 0})
+                 if req.get("grant_id") else None)
+        if pid in seen or not grant or hlg.effective_status(grant) != hlg.STATUS_ACTIVE:
+            continue   # the owner has since ended what they accepted
+        if grant.get("horse_id") != horse_id or grant.get("barn_id") != stored.get("barn_id"):
+            continue   # the accepted grant no longer reaches the horse where it is now
+        if not is_owner_of({"id": req.get("owner_user_id")}, stored):
+            continue   # sold since: the new owner never agreed
+        seen.add(pid)
+        name = req.get("predecessor_name") or "the previous provider"
+        if visits_here is None:
+            visits_here = await pv.for_horse(db, stored, owner=False)   # this barn, this horse's part only
+        visits = [{**{k: v for k, v in row.items() if k != "provider_user_id"},
+                   "result": _strip_result(row.get("result")),
+                   "result_history": [_strip_result(r) for r in row.get("result_history") or []]}
+                  for row in visits_here if row.get("provider_user_id") == pid]
+        notes = await db.provider_visit_notes.find({"provider_user_id": pid, "horse_id": horse_id, **barn},
+                                                   {"_id": 0}).sort("created_at", -1).to_list(200)
+        docs = await db[pdocs.COLLECTION].find(
+            {"provider_user_id": pid, "horse_id": horse_id, **barn, "status": pdocs.STATUS_UPLOADED,
+             "archived_at": {"$exists": False}}, {"_id": 0}).sort("created_at", -1).to_list(200)
+        handovers.append({
+            "predecessor_name": name, "handover_on": req.get("handover_on"), "accepted_at": req.get("decided_at"),
+            "label": f"Recorded by {name}. Read-only: these stay theirs.",
+            "visits": visits,
+            "visit_notes": [{k: n.get(k) for k in NOTE_FIELDS} for n in notes],
+            "documents": [{k: v for k, v in pdocs.safe_document(d).items() if k != "provider_user_id"}
+                          for d in docs]})
+    if not handovers:
+        raise HTTPException(404, "No accepted handover gives you this horse's earlier records.")
+    return {"horse_id": horse_id, "horse_name": horse.get("name"), "handovers": handovers}
+
+
+def _strip_result(result: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    return {k: v for k, v in result.items() if k not in ("operation_id", "recorded_by")} if result else None

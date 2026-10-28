@@ -106,7 +106,9 @@ PATHS: Tuple[Dict[str, object], ...] = (
      "authority": ("as provider_horse_reads, to find the horses (FF-46-R009; PROVIDER_FEATURES=succession); "
                    "the successor reads nothing until the owner accepts and issues their own FD-27 grant"),
      "fields": ("allowlist on the request: ids, horse id and name, predecessor and successor names, handover date, "
-                "note, status and its times; the owner id is stored, never shown to the provider"),
+                "note, status and its times; the owner id is stored, never shown to the provider. The successor's "
+                "labelled read (C.3): the predecessor's own visits (this horse's results only), visit notes and "
+                "document details on one accepted horse in its current barn, while the accepted grant is active"),
      "purpose_recorded": "the handover note",
      "standing": APPROVED_MANAGED_SHARING},
     {"id": "provider_visit_requests", "modules": ("core/provider_visit_requests.py",),

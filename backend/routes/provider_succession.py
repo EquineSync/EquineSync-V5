@@ -9,6 +9,9 @@ The departing provider:
   GET  /service-provider/succession                       their handovers and each request's state
   POST /service-provider/succession/{succession_id}/cancel
 
+The successor, on a horse whose owner accepted:
+  GET  /service-provider/succession/horses/{horse_id}/predecessor-records   labelled, read-only
+
 The horse's current owner:
   GET  /me/succession-requests
   POST /me/succession-requests/{request_id}/decision      accept (their own grant) or decline
@@ -67,6 +70,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            resource_type="provider_succession", resource_id=succession_id,
                            metadata={"withdrawn": out["withdrawn"]})
         return out
+
+    @router.get("/service-provider/succession/horses/{horse_id}/predecessor-records", dependencies=gated)
+    async def predecessor_records(horse_id: str, user=Depends(get_current_user)):
+        return await ps.predecessor_records(db, user, horse_id)
 
     @router.get("/me/succession-requests", dependencies=gated)
     async def owner_requests(user=Depends(get_current_user)):

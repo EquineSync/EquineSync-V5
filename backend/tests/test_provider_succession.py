@@ -570,3 +570,112 @@ def test_a_held_grant_on_the_same_terms_is_used(client, isolated_app_database, e
     decide(client, OWNER, rid)
     assert db.provider_succession_requests.find_one({"id": rid})["grant_id"] == "su-held"
     assert db.horse_access_grants.count_documents({"grantee_user_id": NEXT, "granted_by_user_id": OWNER}) == 1
+
+
+# --- section C.3: the successor's labelled read, per accepted horse ----------------------------------
+
+READ = "/api/service-provider/succession/horses/{}/predecessor-records"
+
+
+def _predecessor_records(db):
+    db.provider_visits.insert_one({
+        "id": "pvisit_old", "provider_user_id": VET, "barn_id": BARN, "horse_ids": ["su-h1", "su-h2"],
+        "category": "vet", "service": "Spring check", "timing": {"mode": "day", "day": "2026-04-01"},
+        "status": "planned", "revision": 2, "created_at": "2026-04-01T00:00:00+00:00",
+        "results": [{"horse_id": "su-h1", "version": 1, "outcome": "completed", "notes": "Sound",
+                     "recorded_by": VET, "operation_id": "op-secret-1"},
+                    {"horse_id": "su-h2", "version": 1, "outcome": "completed", "notes": "Duke's own result",
+                     "recorded_by": VET, "operation_id": "op-secret-2"}]})
+    db.provider_visits.insert_one({   # another provider's visit on the same horse: never part of the read
+        "id": "pvisit_someone_else", "provider_user_id": "su-other-vet", "barn_id": BARN, "horse_ids": ["su-h1"],
+        "category": "vet", "service": "Dental", "timing": {"mode": "day", "day": "2026-04-05"}, "status": "planned",
+        "revision": 0, "created_at": "2026-04-05T00:00:00+00:00", "results": []})
+    db.provider_visit_notes.insert_many([
+        {"id": "n-mine", "provider_user_id": VET, "provider_name": "Su-Vet", "horse_id": "su-h1", "barn_id": BARN,
+         "category": "exam", "title": "Lameness check", "notes": "Owner Jane Doe 555-0101; Emma (12) rides Tues",
+         "visit_date": "2026-04-02", "created_at": "2026-04-02T00:00:00+00:00"},
+        {"id": "n-other-barn", "provider_user_id": VET, "horse_id": "su-h1", "barn_id": OTHER_BARN,
+         "note": "Elsewhere", "created_at": "2026-03-01T00:00:00+00:00"},
+        {"id": "n-someone-else", "provider_user_id": "su-other-vet", "horse_id": "su-h1", "barn_id": BARN,
+         "note": "Not theirs", "created_at": "2026-04-03T00:00:00+00:00"}])
+    db.provider_documents.insert_many([
+        {"id": "d-live", "provider_user_id": VET, "horse_id": "su-h1", "barn_id": BARN, "status": "uploaded",
+         "title": "X-ray", "storage_key": "secret/key", "created_at": "2026-04-04T00:00:00+00:00"},
+        {"id": "d-archived", "provider_user_id": VET, "horse_id": "su-h1", "barn_id": BARN, "status": "uploaded",
+         "archived_at": "2026-05-01T00:00:00+00:00", "title": "Old"},
+        {"id": "d-duke", "provider_user_id": VET, "horse_id": "su-h2", "barn_id": BARN, "status": "uploaded",
+         "title": "Duke"}])
+
+
+def _accepted(client, db):
+    _predecessor_records(db)
+    handover(client)
+    rid = requests_for(client, OWNER)[0]["id"]
+    assert decide(client, OWNER, rid).status_code == 200
+    return rid
+
+
+def test_the_successor_reads_the_predecessors_records_on_an_accepted_horse_labelled(
+        client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    _accepted(client, db)
+    got = client.get(READ.format("su-h1"), headers=h(NEXT))
+    assert got.status_code == 200, got.text
+    [one] = got.json()["handovers"]
+    assert one["predecessor_name"] == VET.title() and "Read-only" in one["label"] and VET.title() in one["label"]
+    [visit] = one["visits"]
+    assert visit["state"] == "completed" and visit["result"]["notes"] == "Sound"          # this horse's own state
+    assert "Duke" not in str(visit) and "su-h2" not in str(visit) and "other_horses" not in visit   # no group
+    assert "operation_id" not in visit["result"] and "recorded_by" not in visit["result"]
+    assert "provider_user_id" not in visit
+    assert [n["id"] for n in one["visit_notes"]] == ["n-mine"]                 # their own, this barn only
+    assert one["visit_notes"][0]["title"] == "Lameness check" and "notes" not in one["visit_notes"][0]
+    assert "Jane" not in str(one) and "Emma" not in str(one)                  # the free-text body never leaves
+    assert [d["id"] for d in one["documents"]] == ["d-live"]
+    assert "storage_key" not in one["documents"][0] and "provider_user_id" not in one["documents"][0]
+
+
+def test_a_horse_whose_owner_did_not_accept_shows_nothing(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    _predecessor_records(db)
+    handover(client)
+    db.horse_provider_assignments.insert_one({"id": "su-next-a1", "horse_id": "su-h1", "barn_id": BARN,
+                                              "provider_user_id": NEXT, "status": "active", "category": "vet"})
+    assert client.get(READ.format("su-h1"), headers=h(NEXT)).status_code == 404   # access, but no acceptance
+
+
+def test_the_read_ends_when_the_owner_ends_the_grant_they_accepted(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    rid = _accepted(client, db)
+    db.horse_provider_assignments.insert_one({"id": "su-next-a1", "horse_id": "su-h1", "barn_id": BARN,
+                                              "provider_user_id": NEXT, "status": "active", "category": "vet"})
+    gid = db.provider_succession_requests.find_one({"id": rid})["grant_id"]
+    db.horse_access_grants.update_one({"id": gid}, {"$set": {"status": "revoked"}})
+    assert client.get(READ.format("su-h1"), headers=h(NEXT)).status_code == 404   # other access does not revive it
+
+
+def test_only_the_successor_reads_and_never_with_the_switch_off(client, isolated_app_database, enabled, monkeypatch):
+    db = seed(isolated_app_database)
+    _accepted(client, db)
+    assert client.get(READ.format("su-h1"), headers=h(OWNER)).status_code == 403
+    assert client.get(READ.format("su-h1"), headers=h(VET)).status_code in (403, 404)   # the predecessor
+    assert client.get(READ.format("su-h2"), headers=h(NEXT)).status_code in (403, 404)  # not accepted
+    monkeypatch.delenv("PROVIDER_FEATURES")
+    assert client.get(READ.format("su-h1"), headers=h(NEXT)).status_code == 404
+
+
+def test_a_sale_ends_the_read(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    _accepted(client, db)
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"owner_id": STRANGER}})   # the new owner never agreed
+    assert client.get(READ.format("su-h1"), headers=h(NEXT)).status_code in (403, 404)
+
+
+def test_a_barn_move_ends_the_read_even_if_the_new_barn_assigns_the_successor(
+        client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    _accepted(client, db)
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"barn_id": OTHER_BARN}})
+    db.horse_provider_assignments.insert_one({"id": "su-next-new", "horse_id": "su-h1", "barn_id": OTHER_BARN,
+                                              "provider_user_id": NEXT, "status": "active", "category": "vet"})
+    assert client.get(READ.format("su-h1"), headers=h(NEXT)).status_code == 404   # the accepted grant is elsewhere
