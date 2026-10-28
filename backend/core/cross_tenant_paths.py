@@ -111,6 +111,14 @@ PATHS: Tuple[Dict[str, object], ...] = (
                 "document details on one accepted horse in its current barn, while the accepted grant is active"),
      "purpose_recorded": "the handover note",
      "standing": APPROVED_MANAGED_SHARING},
+    {"id": "provider_service_plans", "modules": ("core/provider_service_plans.py",),
+     "recipient": "the provider who offered a plan and the horse's adult owners who were asked, each checked live",
+     "authority": ("as provider_horse_reads for the provider (FF-46-R006; PROVIDER_FEATURES=service_plans); an "
+                   "owner acts only while they still own the horse"),
+     "fields": ("allowlist: horse id and name, barn id, provider name, the plan's versions, pauses and end "
+                "decisions, and its state; never another horse or client"),
+     "purpose_recorded": "the plan's service",
+     "standing": APPROVED_MANAGED_SHARING},
     {"id": "provider_visit_requests", "modules": ("core/provider_visit_requests.py",),
      "recipient": "a provider user in any barn who already holds a grant on every requested horse",
      "authority": ("as provider_horse_reads (FF-26-R003; PROVIDER_FEATURES=visit_requests); a request never "
