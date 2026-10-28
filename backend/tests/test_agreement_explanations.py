@@ -66,7 +66,7 @@ def on_mongo(mongo_url, _require_mongo):
                 await texts.ensure_indexes(db)
                 await db.users.insert_many([deepcopy(MANAGER), deepcopy(OWNER)] + [
                     {"id": role, "barn_id": "barn", "role": role, "email_verified": True}
-                    for role in ("parent", "rider", "trainer", "groom")])
+                    for role in ("parent", "rider", "trainer", "groom", "barn_owner", "working_student")])
                 await db.barns.insert_one({"id": "barn", "status": "active"})
                 await db.document_templates.insert_one(dict(TEMPLATE))
                 version = await texts.add_version(db, template=TEMPLATE, text=WAIVER, created_by="manager",
@@ -298,7 +298,7 @@ async def carried_by(db, version, user_id, rid="r-party", field="required_signer
         ENVELOPE_FIELD: {"state": "recorded", **texts.reference(version)}})
 
 
-@pytest.mark.parametrize("role", ["trainer", "groom"])
+@pytest.mark.parametrize("role", ["trainer", "groom", "barn_owner", "working_student"])
 def test_any_ai_drafting_role_that_is_a_party_may_ask(on_mongo, role):
     # Founder decision 28 Oct 2026: explanations follow AI-drafting admission, not a role list here.
     async def scenario(db, api, extractor, version):
@@ -312,7 +312,9 @@ def test_any_ai_drafting_role_that_is_a_party_may_ask(on_mongo, role):
 @pytest.mark.parametrize("role,field", [("parent", "guardian_user_ids"), ("rider", "subject_user_id")])
 def test_parents_and_riders_who_are_parties_get_nothing_while_not_admitted_to_ai_drafting(on_mongo, role, field):
     from routes.ai_assistant import AI_DRAFT_ALLOWED_ROLES
-    assert role not in AI_DRAFT_ALLOWED_ROLES  # if this changes, the party access below follows it
+    # Tripwire: admitting parents or riders to AI drafting must be a deliberate, reviewed change;
+    # once admitted, the party rule above would let them ask, and this test would need updating.
+    assert role not in AI_DRAFT_ALLOWED_ROLES
 
     async def scenario(db, api, extractor, version):
         await carried_by(db, version, role, field=field)
@@ -323,6 +325,6 @@ def test_parents_and_riders_who_are_parties_get_nothing_while_not_admitted_to_ai
 
 def test_the_lane_lists_exactly_the_ai_drafting_roles():
     from core import ai_lanes
-    from routes.ai_assistant import AI_DRAFT_ALLOWED_ROLES
     lane = next(l for l in ai_lanes.registry()["lanes"] if l["id"] == "agreement_explanation")
-    assert set(lane["roles"]) == set(AI_DRAFT_ALLOWED_ROLES)
+    # Managers read any version; the others only as a party. No parent or rider.
+    assert set(lane["roles"]) == {"admin", "barn_manager", "barn_owner", "trainer", "horse_owner", "groom", "working_student"}
