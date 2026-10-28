@@ -98,6 +98,11 @@ JOBS: Tuple[JobSpec, ...] = (
             "Closes emergency access grants at 60 minutes, tells the barn, flags overdue reviews; "
             "no-op unless IDENTITY_FEATURES names break_glass.",
             "Identity owner", (DATA_WRITE,), "every 5 minutes after a 2 min warm-up"),
+    JobSpec("provider_succession_handover", "_provider_succession_handover_loop",
+            "DISABLE_PROVIDER_SUCCESSION_HANDOVER", True,
+            "Ends each departing provider's own grants once their handover date has come (FF-46-R009 C.4); "
+            "no-op unless PROVIDER_FEATURES names succession.", "Provider owner", (DATA_WRITE, OUTBOUND_MESSAGE),
+            "hourly after a 30 min warm-up"),
     JobSpec("tack_loan_overdue", "_tack_loan_overdue_loop", "ENABLE_TACK_LOAN_OVERDUE_NOTICES", False,
             "Overdue tack loan notices, once per loan (in-app; email per notification settings); "
             "no-op unless FACILITY_FEATURES names tack_loans.", "Facilities owner", (OUTBOUND_MESSAGE, DATA_WRITE),
