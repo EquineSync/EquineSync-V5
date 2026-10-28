@@ -366,6 +366,9 @@ async def staff_read(db, user, root_id):
                 'subject': inbox.text(row['subject']), 'body': inbox.text(row['body']), 'created_at': row['created_at'], 'state': 'stored', 'attachments': assets}
         if row is not root:
             item['parent_message_id'] = row['inbox_parent_id']
+        correction = inbox.correction_lineage(row)
+        if correction:
+            item['correction'] = correction
         messages.append(item)
         seen.add(row['id'])
     return {'conversation_id': root_id, 'root_message_id': root_id,

@@ -108,6 +108,16 @@ class NotificationPrefsIn(BaseModel):
     email_rules: Optional[dict] = None
 
 
+class QuietHoursIn(BaseModel):
+    """FF-29-R002: follow the barn's quiet hours, or keep your own."""
+    model_config = ConfigDict(extra="forbid")
+    source: str = Field(pattern="^(barn|own)$")
+    enabled: bool = False
+    start: Optional[str] = Field(default=None, max_length=5)
+    end: Optional[str] = Field(default=None, max_length=5)
+    timezone: Optional[str] = Field(default=None, max_length=64)
+
+
 class PushTokenDisableIn(BaseModel):
     """F-37-1 (13 Oct 2026): a sign-out names its own device so only that
     device's token is disabled. With no body (the web, which registers no
@@ -413,6 +423,8 @@ EMAIL_FAILED = "failed"
 EMAIL_UNKNOWN = "outcome_unknown"
 EMAIL_HELD = "held"
 EMAIL_NOT_CONFIGURED = "not_configured"
+EMAIL_DEFERRED = "deferred"
+EMAIL_NOT_SENT = "not_sent"
 EMAIL_OUTCOMES = (EMAIL_ACCEPTED, EMAIL_FAILED, EMAIL_NOT_CONFIGURED)
 
 
@@ -514,7 +526,7 @@ async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_ema
     return EMAIL_ACCEPTED
 
 
-async def _ledgered_email(db, event: dict, delivery: dict, mailer) -> str:
+async def _ledgered_email(db, event: dict, delivery: dict, mailer, evidence: Optional[dict] = None) -> str:
     """One email under the delivery ledger. An email already accepted is not
     sent again; one whose earlier attempt never recorded an outcome (a crash
     or lost lease after handing it to the mailer) is marked outcome_unknown
@@ -544,7 +556,7 @@ async def _ledgered_email(db, event: dict, delivery: dict, mailer) -> str:
     try:
         taken = await db[DELIVERY_COLLECTION].update_one(
             {"_id": key, "state": {"$nin": [EMAIL_ACCEPTED, EMAIL_SENDING, EMAIL_UNKNOWN]}},
-            {"$set": {"state": EMAIL_SENDING, "attempt_token": token, "updated_at": now},
+            {"$set": {"state": EMAIL_SENDING, "attempt_token": token, "updated_at": now, **(evidence or {})},
              "$setOnInsert": {"event_id": event["id"], "user_id": delivery["user_id"], "channel": "email",
                               "delivery_kind": delivery.get("kind"), "created_at": now},
              "$inc": {"attempts": 1}},
@@ -570,6 +582,36 @@ async def _ledgered_email(db, event: dict, delivery: dict, mailer) -> str:
     await db[DELIVERY_COLLECTION].update_one(
         {"_id": key, "attempt_token": token}, {"$set": {"state": outcome, "updated_at": _iso(_now())}})
     return outcome
+
+
+async def _defer_email(db, event: dict, delivery: dict, settings: dict, until) -> bool:
+    """Record that this recipient's email waits for their quiet hours to end
+    (FF-29-R002). Returns False when the email already went (or its outcome
+    is unknown), so a deferral never replaces a send."""
+    from core import recipient_quiet_hours as rqh
+    key = _delivery_key(event["id"], delivery["user_id"], "email")
+    now = _iso(_now())
+    record = {"state": EMAIL_DEFERRED, "reason": "quiet_hours", "window": rqh.window_record(settings, until),
+              "classification": (event.get("payload_snapshot") or {}).get("priority") or "routine", "updated_at": now}
+    from pymongo.errors import DuplicateKeyError
+    try:
+        result = await db[DELIVERY_COLLECTION].update_one(
+            {"_id": key, "state": {"$nin": [EMAIL_ACCEPTED, EMAIL_SENDING, EMAIL_UNKNOWN]}},
+            {"$set": record, "$setOnInsert": {"event_id": event["id"], "user_id": delivery["user_id"], "channel": "email",
+                                             "delivery_kind": delivery.get("kind"), "created_at": now}},
+            upsert=True)
+    except DuplicateKeyError:
+        return False
+    return bool(getattr(result, "matched_count", 0) or getattr(result, "upserted_id", None))
+
+
+async def _close_stale_deferrals(db, event_id: str, still_resolved: set) -> None:
+    """A recipient deferred on an earlier pass who is no longer resolved for
+    this email (email turned off, account ended, guardian changed) is not
+    sent it; their record says so instead of waiting forever."""
+    await db[DELIVERY_COLLECTION].update_many(
+        {"event_id": event_id, "channel": "email", "state": EMAIL_DEFERRED, "user_id": {"$nin": sorted(still_resolved)}},
+        {"$set": {"state": EMAIL_NOT_SENT, "closed_reason": "no_longer_a_recipient", "updated_at": _iso(_now())}})
 
 
 # ---------- core dispatch ----------
@@ -659,7 +701,9 @@ async def _dispatch_event(db, event: dict, mailer):
             channels_used.append("inbox")
         if email_ok:
             email_wanted.append(uid)
-    if email_wanted:
+    from core import recipient_quiet_hours as rqh
+    per_recipient_quiet = rqh.enabled()
+    if email_wanted and not per_recipient_quiet:
         hold_until = await _quiet_hold(db, event)
         if hold_until:
             # the inbox went out; the email waits for morning
@@ -670,6 +714,7 @@ async def _dispatch_event(db, event: dict, mailer):
             return
     delivery_policy = None
     channel_outcomes = None
+    delivered_to: list = []
     if email_wanted:
         # FD-2026-09-20-03: every email with a user-addressed recipient goes
         # through the delivery-resolution chokepoint. The event summary is a
@@ -690,23 +735,65 @@ async def _dispatch_event(db, event: dict, mailer):
             # FF-29-R011: each channel's outcome stands on its own; an inbox
             # row never certifies an email, and a held recipient is recorded.
             email_outcomes: dict = {}
+            critical = (event.get("payload_snapshot") or {}).get("priority") == "critical"
+            deferred_until: list = []
+            delivered_to = [d["user_id"] for d in resolution["deliveries"]]
+            barn = None
             for delivery in resolution["deliveries"]:
-                outcome = await _ledgered_email(db, event, delivery, mailer)
+                evidence = None
+                if per_recipient_quiet:
+                    # FF-29-R002: this recipient's own quiet hours (or the barn's).
+                    if barn is None:
+                        from core.barn_clock import barn_settings
+                        barn = await barn_settings(db, event.get("barn_id"))
+                    settings = await rqh.windows_for(db, delivery["user_id"], event.get("barn_id"),
+                                                     prefs=await _get_user_prefs(db, delivery["user_id"]), barn=barn)
+                    until = rqh.hold_until(settings, _now())
+                    if until and not critical and await _defer_email(db, event, delivery, settings, until):
+                        deferred_until.append(_iso(until))
+                        email_outcomes[EMAIL_DEFERRED] = email_outcomes.get(EMAIL_DEFERRED, 0) + 1
+                        continue
+                    # Recorded in the same write that takes the delivery.
+                    evidence = {"classification": "critical" if critical else "routine",
+                                "quiet_hours": ("bypassed_critical" if critical else "inside_window_not_deferred") if until
+                                else "outside_window"}
+                outcome = await _ledgered_email(db, event, delivery, mailer, evidence)
                 email_outcomes[outcome] = email_outcomes.get(outcome, 0) + 1
                 if outcome == EMAIL_ACCEPTED:
                     channels_used.append("email")
             for held in resolution.get("held") or []:
                 key = _delivery_key(event["id"], str(held.get("user_id")), "email")
+                if per_recipient_quiet:
+                    # Deferred earlier and now held: the record says held, and why.
+                    await db[DELIVERY_COLLECTION].update_one({"_id": key, "state": EMAIL_DEFERRED}, {"$set": {
+                        "state": EMAIL_HELD, "reason": held.get("reason"), "updated_at": _iso(_now())}})
                 await db[DELIVERY_COLLECTION].update_one({"_id": key}, {"$setOnInsert": {
                     "event_id": event["id"], "user_id": held.get("user_id"), "channel": "email",
                     "state": EMAIL_HELD, "reason": held.get("reason"), "created_at": _iso(_now())}}, upsert=True)
                 email_outcomes[EMAIL_HELD] = email_outcomes.get(EMAIL_HELD, 0) + 1
             channel_outcomes = {"email": email_outcomes}
+            if deferred_until:
+                # The others went now; this event comes back when the first
+                # deferred recipient's quiet hours end, and the ledger skips
+                # everyone already sent.
+                await db.task_events.update_one({"id": event["id"]}, {"$set": {
+                    "inbox_delivered_at": event.get("inbox_delivered_at") or _iso(_now()),
+                    "dispatched_channels": list(set(channels_used)), "hold_until": min(deferred_until),
+                    "held_channels": ["email"], "recipient_count": len(recipients),
+                    "channel_outcomes": channel_outcomes, "delivery_recipient_policy": resolution["policy"],
+                    # A pass that got this far succeeded; earlier errors do not
+                    # count against the passes still to come.
+                    "dispatch_attempts": 0},
+                    "$unset": {"dispatch_claim": ""}})
+                await _close_stale_deferrals(db, event["id"], {d["user_id"] for d in resolution["deliveries"]})
+                return
         else:
             for delivery in resolution["deliveries"]:
                 await _deliver_email(db, delivery["user_id"], event, mailer, to_email=delivery["address"])
                 channels_used.append("email")
         delivery_policy = resolution["policy"]
+    if per_recipient_quiet:
+        await _close_stale_deferrals(db, event["id"], set(delivered_to))
     update = {
         "dispatched_at": _iso(_now()),
         "dispatched_channels": list(set(channels_used)),
@@ -766,7 +853,11 @@ async def drain_once(db, mailer=None) -> int:
                 ev.get("id"), attempts, MAX_DISPATCH_ATTEMPTS,
             )
             if attempts >= MAX_DISPATCH_ATTEMPTS:
-                # Cap reached — finalise so we don't loop forever.
+                # Cap reached — finalise so we don't loop forever. An email
+                # still waiting for quiet hours will not be sent; say so.
+                await db[DELIVERY_COLLECTION].update_many(
+                    {"event_id": ev["id"], "state": EMAIL_DEFERRED},
+                    {"$set": {"state": EMAIL_NOT_SENT, "closed_reason": "dispatch_failed", "updated_at": _iso(_now())}})
                 await db.task_events.update_one(
                     {"id": ev["id"]},
                     {"$set": {
@@ -969,6 +1060,36 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
             {"$set": {"read_at": _iso(_now())}},
         )
         return {"ok": True}
+
+    # FF-29-R002 (COMMS_FEATURES=recipient_quiet_hours): the recipient's own
+    # quiet hours, or the barn's, with a preview of the coming windows.
+    async def _quiet_hours_view(user) -> dict:
+        from core import recipient_quiet_hours as rqh
+        from core.tenancy import resolve_barn_id
+        prefs = await _get_user_prefs(db, user["id"])
+        settings = await rqh.windows_for(db, user["id"], resolve_barn_id(user), prefs=prefs)
+        return {"choice": prefs.get("quiet_hours") or {"source": rqh.SOURCE_BARN}, "preview": rqh.preview(settings)}
+
+    @router.get("/notifications/quiet-hours")
+    async def get_quiet_hours(user=Depends(get_current_user)):
+        from core import recipient_quiet_hours as rqh
+        if not rqh.enabled():
+            raise HTTPException(404, "Not found")
+        return await _quiet_hours_view(user)
+
+    @router.put("/notifications/quiet-hours")
+    async def put_quiet_hours(body: QuietHoursIn, user=Depends(get_current_user)):
+        from core import recipient_quiet_hours as rqh
+        if not rqh.enabled():
+            raise HTTPException(404, "Not found")
+        try:
+            choice = rqh.validate(body.model_dump())
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
+        choice["updated_at"] = _iso(_now())
+        await db.notification_preferences.update_one(
+            {"user_id": user["id"]}, {"$set": {"quiet_hours": choice}, "$setOnInsert": {"user_id": user["id"]}}, upsert=True)
+        return await _quiet_hours_view(user)
 
     @router.get("/notifications/preferences")
     async def get_prefs(user=Depends(get_current_user)):

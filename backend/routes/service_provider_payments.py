@@ -57,6 +57,8 @@ from core import connect_webhook_ledger as ledger
 from core import platform_service_fee as psf
 from core import provider_recurring_invoices as prec
 from core import dispute_cases
+from core import provider_payer_designation as ppd
+from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from core import provider_branding as branding
 from core.minor_communication import resolve_delivery_recipients
 from core.provider_entitlements import require_provider_capability, capability_granted, resolve_provider_entitlements
@@ -151,6 +153,9 @@ class ProviderInvoiceCheckoutIn(BaseModel):
     Checkout Session exists, because the amount and the application fee differ
     by rail and are fixed at Session creation."""
     payment_rail: Literal["card", "bank_transfer"] = "card"
+    # FF-27-R010 (PROVIDER_FEATURES=payer_designation): the payer the person reviewed
+    # (``payer_access.basis_ref``); checkout refuses with 409 if who pays has changed since.
+    expected_basis_ref: Optional[str] = Field(None, max_length=200)
 
 
 class PayeeIn(BaseModel):
@@ -400,6 +405,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # receipt shows even if the branding changes later.
         if capability_granted(await resolve_provider_entitlements(db, user), branding.CAPABILITY):
             doc["branding"] = branding.snapshot(await branding.get_branding(db, user["id"]))
+        if ppd.enabled():   # FF-27-R010: who pays is decided once, at issue, from the owner's designation
+            payer = await ppd.provider_payer(db, user, horse=horse, provider_user_id=user["id"])
+            doc.update({k: payer[k] for k in ppd.STAMP_FIELDS})
         stamp_barn(user, doc)
         await db.provider_invoices.insert_one(stamp_creation(doc))
         await audit.record(
@@ -547,25 +555,28 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return ((invoice.get("branding") or {}).get("business_name")) or invoice.get("provider_name") or "Your provider"
 
     async def _notify_owner_invoice(invoice: Dict[str, Any], stage: str, text: Dict[str, str], *, actor=None) -> None:
-        """FD-2026-09-28-38 item 5: the owner is told an invoice exists, and
+        """FD-2026-09-28-38 item 5: the payer is told an invoice exists, and
         reminded while it is unpaid. Inbox row, then email through the
-        minor-safety chokepoint under the provider's name. Mail never blocks."""
-        owner_id = invoice.get("owner_id")
-        if not owner_id:
+        minor-safety chokepoint under the provider's name. Mail never blocks.
+        The payer is the owner, or (FF-27-R010, PROVIDER_FEATURES=payer_designation)
+        the adult or barn the owner designated for this provider while that holds."""
+        recipients = await _payer_recipients(invoice)
+        if not recipients:
             return
         now = _now()
-        await db.notifications.insert_one({
-            "id": str(uuid.uuid4()), "user_id": owner_id, "event_id": invoice["id"],
-            "event_type": f"provider_invoice.{stage}", "category": "billing",
-            "title": text["title"], "summary": text["summary"],
-            "link": f"/billing/provider-invoices/{invoice['id']}", "link_label": "View invoice",
-            "task_id": None, "subject_horse_ids": [invoice.get("horse_id")] if invoice.get("horse_id") else [],
-            "occurred_at": _iso(now), "read_at": None, "created_at": _iso(now),
-        })
+        for uid in recipients:
+            await db.notifications.insert_one({
+                "id": str(uuid.uuid4()), "user_id": uid, "event_id": invoice["id"],
+                "event_type": f"provider_invoice.{stage}", "category": "billing",
+                "title": text["title"], "summary": text["summary"],
+                "link": f"/billing/provider-invoices/{invoice['id']}", "link_label": "View invoice",
+                "task_id": None, "subject_horse_ids": [invoice.get("horse_id")] if invoice.get("horse_id") else [],
+                "occurred_at": _iso(now), "read_at": None, "created_at": _iso(now),
+            })
         try:
             provider = actor or await db.users.find_one({"id": invoice.get("provider_user_id")}, {"_id": 0, "id": 1, "barn_id": 1, "role": 1, "email": 1}) or {}
             resolved = await resolve_delivery_recipients(
-                db, channel="email", recipient_user_ids=[owner_id],
+                db, channel="email", recipient_user_ids=recipients,
                 source={"kind": "provider_invoice", "id": invoice["id"]}, template=None, actor_user=provider or None,
             )
             base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
@@ -579,6 +590,35 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 )
         except Exception:
             logger.exception("provider invoice notice mail failed invoice=%s stage=%s", invoice.get("id"), stage)
+
+    async def _payer_recipients(invoice: Dict[str, Any]) -> List[str]:
+        """Who is told about an invoice: its current payer (the owner while the switch is off)."""
+        if not ppd.enabled():
+            return [invoice["owner_id"]] if invoice.get("owner_id") else []
+        basis = await ppd.current_basis(db, invoice)
+        if basis["payer_kind"] != "facility":
+            return [basis["payer_id"]] if basis.get("payer_id") else []
+        # A barn payer: its current billing staff, home-barn or by an active facility membership
+        # (the roles acts_for_payer accepts), as core/facility_maintenance._barn_leads finds leads.
+        barn_id, roles = basis["payer_id"], list(ppd.FACILITY_PAYER_ROLES)
+        ids = {row["id"] for row in await db.users.find({"barn_id": barn_id, "role": {"$in": roles}},
+                                                         {"_id": 0, "id": 1}).to_list(500)}
+        rows = await db.account_memberships.find(
+            {"membership_status": "active", "account_type": "facility", "role": {"$in": roles},
+             "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]}, {"_id": 0, "user_id": 1}).to_list(500)
+        ids |= {row["user_id"] for row in rows if row.get("user_id")}
+        people = await db.users.find({"id": {"$in": sorted(ids)}},
+                                     {**PRINCIPAL_STATUS_PROJECTION, "id": 1}).to_list(1000)
+        return sorted(p["id"] for p in people if principal_is_current(p))
+
+    async def _invoice_access(user, invoice: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """FF-27-R010: the issuing provider, or whoever provider_invoice_access lets in (the payer
+        reads and pays; the owner keeps a read-only view). Only while the switch is on."""
+        if not invoice:
+            return None
+        if user.get("id") == invoice.get("provider_user_id"):
+            return {"access": "provider", "can_pay": False}
+        return await ppd.provider_invoice_access(db, user, invoice)
 
     # ---------------- recurring invoices (FD-2026-09-28-38 item 5) ----------------
 
@@ -691,6 +731,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
             }
             if capability_granted(await resolve_provider_entitlements(db, provider), branding.CAPABILITY):
                 doc["branding"] = branding.snapshot(await branding.get_branding(db, tpl["provider_user_id"]))
+            if ppd.enabled():   # FF-27-R010: stamped at issue, like a one-off invoice
+                horse = await db.horses.find_one({"id": tpl.get("horse_id"), "barn_id": tpl.get("barn_id")},
+                                                 {"_id": 0, "id": 1, "barn_id": 1, "owner_id": 1})
+                if horse and horse.get("owner_id") == tpl.get("owner_id"):
+                    payer = await ppd.provider_payer(db, provider, horse=horse, provider_user_id=tpl["provider_user_id"])
+                else:
+                    # The template bills the owner it was made for. Never hand a horse that changed
+                    # hands to the designation lookup: it would lapse the new owner's designation.
+                    payer = {"payer_kind": "user", "payer_id": tpl.get("owner_id"), "payer_name": None,
+                             "payer_designation_id": None, "payer_designation_version": None}
+                doc.update({k: payer[k] for k in ppd.STAMP_FIELDS})
             await db.provider_invoices.insert_one(doc)
             await db[prec.COLLECTION].update_one({"id": tpl["id"]}, {"$set": {"last_run_period": key, "last_invoice_id": invoice_id, "updated_at": _iso(_now())}})
             await _notify_owner_invoice(doc, "created", prec.created_text(doc))
@@ -798,9 +849,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         plan. Off the plan, or with no branding, the provider's name alone."""
         require_not_minor(user)
         scope = barn_filter(user, {"id": invoice_id})
-        invoice = await db.provider_invoices.find_one(scope, {"_id": 0, "owner_id": 1, "provider_user_id": 1, "provider_name": 1, "branding": 1})
-        if not invoice or user.get("id") not in (invoice.get("owner_id"), invoice.get("provider_user_id")):
-            raise HTTPException(404, "Invoice not found")
+        if ppd.enabled():
+            invoice = await db.provider_invoices.find_one(scope, {"_id": 0})
+            if not await _invoice_access(user, invoice):
+                raise HTTPException(404, "Invoice not found")
+        else:
+            invoice = await db.provider_invoices.find_one(scope, {"_id": 0, "owner_id": 1, "provider_user_id": 1, "provider_name": 1, "branding": 1})
+            if not invoice or user.get("id") not in (invoice.get("owner_id"), invoice.get("provider_user_id")):
+                raise HTTPException(404, "Invoice not found")
         snap = dict(invoice.get("branding") or {})
         logo_url = None
         if snap.get("has_logo"):
@@ -813,6 +869,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/provider-invoices")
     async def list_owner_provider_invoices(user=Depends(get_current_user)):
         require_not_minor(user)
+        if ppd.enabled():   # FF-27-R010: the invoices this person pays or, as the owner, views
+            return [_safe_invoice(row) for row in (await ppd.visible_provider_invoices(db, user))[:500]]
         rows = await db.provider_invoices.find(
             barn_filter(user, {"owner_id": user["id"]}), {"_id": 0},
         ).sort([("created_at", -1)]).to_list(length=500)
@@ -833,7 +891,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         require_not_minor(user)
         scope = barn_filter(user, {"id": invoice_id})
         invoice = await db.provider_invoices.find_one(scope, {"_id": 0})
-        if not invoice or user.get("id") not in (invoice.get("owner_id"), invoice.get("provider_user_id")):
+        if ppd.enabled():
+            if not await _invoice_access(user, invoice):
+                raise HTTPException(404, "Invoice not found")
+        elif not invoice or user.get("id") not in (invoice.get("owner_id"), invoice.get("provider_user_id")):
             raise HTTPException(404, "Invoice not found")
         from core.billing_projection import project_provider_invoice
         projected = project_provider_invoice(invoice)
@@ -846,10 +907,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                         user=Depends(get_current_user)):
         require_not_minor(user)
         rail = (body.payment_rail if body else None) or psf.RAIL_CARD
-        scope = barn_filter(user, {"id": invoice_id, "owner_id": user["id"]})
-        invoice = await db.provider_invoices.find_one(scope, {"_id": 0})
-        if not invoice:
-            raise HTTPException(404, "Invoice not found")
+        payer_access = None
+        if ppd.enabled():
+            # FF-27-R010: only the current payer pays (404 no access, 403 the owner's view,
+            # 409 if who pays changed since the person reviewed it).
+            invoice = await db.provider_invoices.find_one(barn_filter(user, {"id": invoice_id}), {"_id": 0})
+            payer_access = await ppd.require_provider_invoice_payer(
+                db, user, invoice, expected_basis_ref=body.expected_basis_ref if body else None)
+        else:
+            scope = barn_filter(user, {"id": invoice_id, "owner_id": user["id"]})
+            invoice = await db.provider_invoices.find_one(scope, {"_id": 0})
+            if not invoice:
+                raise HTTPException(404, "Invoice not found")
         if invoice.get("status") != "open":
             raise HTTPException(409, f"Invoice is {invoice.get('status')}, not open for payment.")
 
@@ -900,7 +969,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "transfer_data": {"destination": connect_account_id},
                 "metadata": {"provider_invoice_id": invoice_id, "payee_kind": payee_kind},
             },
-            "metadata": {"provider_invoice_id": invoice_id},
+            "metadata": {"provider_invoice_id": invoice_id,
+                         **({"payer_kind": payer_access["payer_kind"], "payer_id": str(payer_access["payer_id"] or ""),
+                             "payer_basis_ref": payer_access["basis_ref"]} if payer_access else {})},
             "success_url": f"{base_url}/billing/provider-invoices/{invoice_id}?paid=1",
             "cancel_url": f"{base_url}/billing/provider-invoices/{invoice_id}",
         }
@@ -928,6 +999,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 # The account the money actually went to, for the refund path.
                 "payee_kind": payee_kind,
                 "payee_connect_account_id": connect_account_id,
+                # FF-27-R010: who opened this payment, so a returned transfer reaches them.
+                **({"checkout_payer": {"kind": payer_access["payer_kind"], "id": payer_access["payer_id"],
+                                       "basis_ref": payer_access["basis_ref"], "by": user.get("id")}}
+                   if payer_access else {}),
             }, provider_id=session_obj["id"])
         await audit.record(
             action="provider_invoice.checkout_created", user=user, request=request,
@@ -935,7 +1010,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             metadata={"amount_cents": amount_cents, "fee_cents": fee_cents, "is_live": is_live,
                       "payment_rail": rail, "proceeds_cents": pricing["proceeds_cents"],
                       "payee_kind": payee_kind, "payee_id": invoice.get("payee_id")
-                      or invoice.get("provider_user_id")},
+                      or invoice.get("provider_user_id"),
+                      **({"payer_kind": payer_access["payer_kind"], "payer_basis_ref": payer_access["basis_ref"]}
+                         if payer_access else {})},
         )
         return {"url": session_obj.get("url"), "stripe_checkout_session_id": session_obj.get("id"),
                 "amount_cents": amount_cents, "platform_service_fee_cents": fee_cents, "payment_rail": rail}
@@ -995,9 +1072,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                       "stripe_payment_intent_id": obj.get("payment_intent") or existing.get("stripe_payment_intent_id")}},
         )
         if changed.matched_count != 1: return ledger.STATUS_FAILED, f"invoice_changed_during_return {invoice_id}", invoice_id
-        if existing.get("owner_id"):
+        paid_by = (existing.get("checkout_payer") or {}).get("by")
+        for payer_user_id in sorted({*(await _payer_recipients(existing)), *([paid_by] if paid_by else [])}):
             await db.notifications.insert_one({
-                "id": str(uuid.uuid4()), "user_id": existing["owner_id"], "event_id": invoice_id,
+                "id": str(uuid.uuid4()), "user_id": payer_user_id, "event_id": invoice_id,
                 "event_type": "provider_invoice.payment_returned", "category": "billing",
                 "title": f"Bank transfer returned for {existing.get('provider_name') or 'a provider'} invoice",
                 "summary": (f"Your bank transfer for the {existing.get('provider_name') or 'provider'} invoice was returned unpaid. "
