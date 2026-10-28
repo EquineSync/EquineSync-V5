@@ -420,3 +420,100 @@ def test_the_payer_is_an_asked_owner_who_still_owns_the_horse(client, isolated_a
     plan = accept_v(client, offer(client, effective_from=day(0)).json()).json()   # OWNER accepted
     db.horses.update_one({"id": "sp-h1"}, {"$set": {"owner_id": CO_OWNER, "secondary_owner_ids": []}})
     assert billing(db, plan["id"], day(1))["owner_user_id"] == CO_OWNER
+
+
+def _run(coro_fn):
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+
+    async def go():
+        client = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await coro_fn(client)
+        finally:
+            client.close()
+    return asyncio.run(go())
+
+
+def test_notice_given_while_continuing_still_bills_the_continuation(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    cont = {"continuation": "month_to_month", "continuation_terms": {"price_cents": 9500, "notice_days": 30}}
+    plan = accept_v(client, offer(client, effective_from=day(0), ends_on=day(30), **cont).json()).json()
+    from core import agreement_lifecycle as al
+    stored = db.provider_service_plans.find_one({"id": plan["id"]}, {"_id": 0})
+    ended = al.end_on_agreed_date(sp_subject(), stored, by=OWNER, today=day(45))   # notice during continuation
+    db.provider_service_plans.update_one({"id": plan["id"]}, {"$set": {"end_decisions": ended["end_decisions"]}})
+    terms = billing(db, plan["id"], day(80))
+    assert terms["state"] == "ending_soon" and terms["price_cents"] == 9500 and terms["anchor"] == day(31)
+
+
+def sp_subject():
+    from core import provider_service_plans as sp
+    return sp.SUBJECT
+
+
+def test_a_mid_term_price_change_keeps_the_billing_anchor(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    plan = accept_v(client, offer(client, effective_from=day(0)).json()).json()
+    changed = client.post(f"{BASE}/{plan['id']}/versions", headers=h(FARRIER),
+                          json={"terms": {**TERMS, "price_cents": 9900}, "effective_from": day(20)}).json()
+    accept_v(client, changed, 2)
+    later = billing(db, plan["id"], day(25))
+    assert later["price_cents"] == 9900 and later["anchor"] == day(0)            # same period chain
+    recadenced = client.post(f"{BASE}/{plan['id']}/versions", headers=h(FARRIER),
+                             json={"terms": {**TERMS, "price_cents": 9900, "cadence": "monthly"},
+                                   "effective_from": day(40)}).json()
+    accept_v(client, recadenced, 3)
+    assert billing(db, plan["id"], day(45))["anchor"] == day(40)                  # a new cadence re-anchors
+
+
+def test_while_continuing_the_term_price_cannot_change(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    cont = {"continuation": "month_to_month", "continuation_terms": {"price_cents": 9500, "notice_days": 30}}
+    plan = accept_v(client, offer(client, effective_from=day(0), ends_on=day(30), **cont).json()).json()
+    db.provider_service_plans.update_one({"id": plan["id"]}, {"$set": {"versions.0.ends_on": day(-1)}})   # now past
+    bad = client.post(f"{BASE}/{plan['id']}/versions", headers=h(FARRIER),
+                      json={"terms": {**TERMS, "price_cents": 9900}, "effective_from": day(5)})
+    assert bad.status_code == 422 and "continuation_terms" in bad.json()["detail"]
+
+
+def test_a_missing_horse_is_never_taken_for_a_sale_and_strangers_trigger_nothing(
+        client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    plan = accept_v(client, offer(client).json()).json()
+    db.horses.update_one({"id": "sp-h1"}, {"$set": {"owner_id": STRANGER, "secondary_owner_ids": []}})
+    assert client.get(f"{BASE}/{plan['id']}", headers=h(OTHER_FARRIER)).status_code == 404
+    assert db.provider_service_plans.find_one({"id": plan["id"]}).get("terminated") is None
+    db.horses.delete_one({"id": "sp-h1"})
+    from core import provider_service_plans as sp
+    assert _run(lambda c: sp.end_sold_plans(c[db.name]))["ended"] == 0
+
+
+def test_the_hourly_sweep_ends_sold_plans_and_tells_the_provider(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    plan = accept_v(client, offer(client).json()).json()
+    db.horses.update_one({"id": "sp-h1"}, {"$set": {"owner_id": STRANGER, "secondary_owner_ids": []}})
+    db.notifications.delete_many({})
+    from core import provider_service_plans as sp
+    assert _run(lambda c: sp.end_sold_plans(c[db.name])) == {"checked": 1, "ended": 1}
+    assert db.provider_service_plans.find_one({"id": plan["id"]})["terminated"]["reason"] == "horse_sold"
+    assert db.notifications.count_documents({"user_id": FARRIER,
+                                             "event_type": "provider_service_plan.ended_by_sale"}) == 1
+
+
+def test_a_bodyworker_on_a_ledger_grant_offers_their_specialty(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.users.update_one({"id": FARRIER}, {"$set": {"role": "service_provider", "provider_type": "bodyworker"}})
+    db.horse_provider_assignments.delete_many({"horse_id": "sp-h1"})
+    db.horse_access_grants.insert_one({
+        "id": "sp-g1", "barn_id": BARN, "horse_id": "sp-h1", "grant_type": "ledger_view", "category": "provider",
+        "grantee_user_id": FARRIER, "granted_by_user_id": OWNER, "granted_by_role": "owner", "status": "active",
+        "scope": ["read"], "redactions": [], "ends_at": None, "starts_at": "2026-01-01T00:00:00+00:00",
+        "created_at": "2026-01-01T00:00:00+00:00"})
+    ROLES[FARRIER] = "service_provider"
+    try:
+        assert offer(client, terms={**TERMS, "category": "body_worker"}).status_code == 201
+        assert offer(client, terms={**TERMS, "category": "other"}).status_code == 422
+    finally:
+        ROLES[FARRIER] = "farrier"
