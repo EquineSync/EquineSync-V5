@@ -22,6 +22,7 @@
 		BB29ED18AD346F6134C4E66B /* VoiceReadIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41A83C5927F7B894AFF4978D /* VoiceReadIntents.swift */; };
 		E5BA550C9993E169A461230F /* VoiceShortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 044F3D0B48BB8069E1EC71B8 /* VoiceShortcuts.swift */; };
 		A2F9277AEB7AAD76144AC4D5 /* EquineSyncSessionPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92F80A0250D704D824A393DD /* EquineSyncSessionPlugin.swift */; };
+		476C793B2593DCC856752D6F /* DictationPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71A868835D7D8B09CDAACB6A /* DictationPlugin.swift */; };
 		6DEA3D1395D1F9B8C5C412E6 /* EquineSyncWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9120D1D05CBF19404BCC03A6 /* EquineSyncWatchApp.swift */; };
 		F412B857C52231FC0D5ECD13 /* PhoneLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46AB720D98D10BA777F85366 /* PhoneLink.swift */; };
 		D422693FA275529D9E363CA2 /* GlanceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E113EEDE88011C4C65A1412 /* GlanceView.swift */; };
@@ -47,6 +48,7 @@
 		41A83C5927F7B894AFF4978D /* VoiceReadIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceReadIntents.swift; sourceTree = "<group>"; };
 		044F3D0B48BB8069E1EC71B8 /* VoiceShortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceShortcuts.swift; sourceTree = "<group>"; };
 		92F80A0250D704D824A393DD /* EquineSyncSessionPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EquineSyncSessionPlugin.swift; sourceTree = "<group>"; };
+		71A868835D7D8B09CDAACB6A /* DictationPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DictationPlugin.swift; sourceTree = "<group>"; };
 		9120D1D05CBF19404BCC03A6 /* EquineSyncWatchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EquineSyncWatchApp.swift; sourceTree = "<group>"; };
 		46AB720D98D10BA777F85366 /* PhoneLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneLink.swift; sourceTree = "<group>"; };
 		3E113EEDE88011C4C65A1412 /* GlanceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlanceView.swift; sourceTree = "<group>"; };
@@ -119,6 +121,7 @@
 				41A83C5927F7B894AFF4978D /* VoiceReadIntents.swift */,
 				044F3D0B48BB8069E1EC71B8 /* VoiceShortcuts.swift */,
 				92F80A0250D704D824A393DD /* EquineSyncSessionPlugin.swift */,
+				71A868835D7D8B09CDAACB6A /* DictationPlugin.swift */,
 				BF837C354B804E2F21DD52CC /* WatchBridge.swift */,
 			);
 			path = Voice;
@@ -251,6 +254,7 @@
 				BB29ED18AD346F6134C4E66B /* VoiceReadIntents.swift in Sources */,
 				E5BA550C9993E169A461230F /* VoiceShortcuts.swift in Sources */,
 				A2F9277AEB7AAD76144AC4D5 /* EquineSyncSessionPlugin.swift in Sources */,
+				476C793B2593DCC856752D6F /* DictationPlugin.swift in Sources */,
 				11E011DF4DD4E0246E89874F /* WatchBridge.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

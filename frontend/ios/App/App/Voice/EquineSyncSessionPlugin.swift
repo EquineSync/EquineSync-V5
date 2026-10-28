@@ -50,5 +50,6 @@ public class EquineSyncSessionPlugin: CAPPlugin, CAPBridgedPlugin {
 class MainViewController: CAPBridgeViewController {
     override open func capacitorDidLoad() {
         bridge?.registerPluginInstance(EquineSyncSessionPlugin())
+        bridge?.registerPluginInstance(EquineSyncDictationPlugin())
     }
 }

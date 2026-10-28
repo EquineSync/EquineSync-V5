@@ -1483,12 +1483,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     register_reply_routes(router, db, get_current_user)
     from core.ordinary_owner_messages import register_routes as register_ordinary_owner_routes
     register_ordinary_owner_routes(router, db, get_current_user)
+    # FF-28-R011: sent-message corrections, dormant (COMMS_FEATURES=message_corrections).
+    from core import message_corrections
+    message_corrections.register_routes(router, db, get_current_user)
 
     @router.get("/messages")
     async def list_messages(user=Depends(get_current_user)):
         # Audit finding 2 (2 Oct 2026): the inbox was the barn's every message.
         rows = await list_collection("messages", barn_filter(user, barn_scope.message_visibility_clause(user)), sort_field="created_at")
-        return [message_response_projection(row) for row in rows]
+        return message_corrections.annotate(user, rows, [message_response_projection(row) for row in rows])
 
     @router.get("/messages/recipient-contexts")
     async def message_recipient_contexts(q: Optional[str] = None, user=Depends(get_current_user)):
