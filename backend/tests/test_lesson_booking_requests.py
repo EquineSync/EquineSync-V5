@@ -18,6 +18,15 @@ DAY3 = TODAY + timedelta(days=3)
 WEEKDAY = DAY3.weekday()
 
 
+@pytest.fixture(autouse=True)
+def _dates_now():
+    """Dates are read when each test starts, not at import: a long run can cross midnight (UTC)."""
+    global TODAY, DAY3, WEEKDAY
+    TODAY = datetime.now(timezone.utc).date()
+    DAY3 = TODAY + timedelta(days=3)
+    WEEKDAY = DAY3.weekday()
+
+
 def h(user="rider_br"):
     return {"Authorization": f"Bearer {create_token(user, ROLES[user], BARN)}", "Content-Type": "application/json"}
 
