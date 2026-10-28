@@ -133,6 +133,7 @@ class _FakeDB:
         self.store_billing_events = _Collection([])
         self.account_memberships = _Collection([])
         self.owner_tack_items = _Collection([])
+        self.recurring_orders = _Collection([])
 
     def __getitem__(self, name):
         return getattr(self, name)
@@ -502,3 +503,17 @@ def test_a_persons_own_tack_list_is_exported_and_goes_with_a_deleted_account(fak
     assert [t["id"] for t in body["owner_tack"]] == ["otk_1"]
     assert client.post("/api/account/delete", json={"confirm": True, "reason": "leaving"}).status_code == 200
     assert [t["id"] for t in db.owner_tack_items.rows] == ["otk_2"]
+
+
+def test_a_persons_recurring_orders_are_exported_and_go_with_a_deleted_account(fake_db):
+    """B7 phase 4: Recurring orders are owner-scoped personal data (core/consumable_recommendations.py)."""
+    db = fake_db
+    user = _adult()
+    db.users.rows.append(dict(user))
+    db.recurring_orders.rows.append({"id": "ro_1", "owner_user_id": "user-adult-1", "item_name": "Joint supplement"})
+    db.recurring_orders.rows.append({"id": "ro_2", "owner_user_id": "someone-else", "item_name": "Their feed"})
+    client = _client(db, user)
+    body = client.get("/api/account/export").json()
+    assert [o["id"] for o in body["recurring_orders"]] == ["ro_1"]
+    assert client.post("/api/account/delete", json={"confirm": True, "reason": "leaving"}).status_code == 200
+    assert [o["id"] for o in db.recurring_orders.rows] == ["ro_2"]

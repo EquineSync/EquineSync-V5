@@ -371,6 +371,11 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
                                                                        "create_fingerprint": 0}).to_list(2000)
         if tack:
             out["owner_tack"] = tack
+        # B7 phase 4: the person's own Recurring orders (owner-scoped); present only when they keep any.
+        orders = await db.recurring_orders.find({"owner_user_id": uid}, {"_id": 0, "create_request_id": 0,
+                                                                         "create_fingerprint": 0}).to_list(2000)
+        if orders:
+            out["recurring_orders"] = orders
     out["note"] = (
         "This export covers records referencing your account id or email within "
         "your barn. Horses are listed by reference only, not exported in full — "
@@ -647,6 +652,11 @@ async def anonymize_and_deactivate_user(
         # B7 phase 1: a person's own tack list is their personal data, with no ledger role: it goes with them.
         await db.owner_tack_items.delete_many({"owner_user_id": uid})
     await _step("owner_tack", _owner_tack)
+
+    async def _recurring_orders():
+        # B7 phase 4: a person's own Recurring orders are their personal data, with no ledger role: they go with them.
+        await db.recurring_orders.delete_many({"owner_user_id": uid})
+    await _step("recurring_orders", _recurring_orders)
 
     async def _gmail():
         # FF-05-R009: a Gmail grant given for inbox import is revoked at

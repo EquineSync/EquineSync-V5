@@ -25,11 +25,11 @@ def db(isolated_app_database):
                              "email_verified": True, "account_status": "active", "role_status": "active"})
     db.horses.insert_one({"id": "h_comet", "barn_id": BARN, "name": "Comet", "owner_user_id": "owner_hel"})
     db.horse_equipment.insert_one({"id": "eq_saddle", "horse_id": "h_comet", "barn_id": BARN, "category": "saddle", "label": "Jump saddle"})
-    db.owner_tack_items.insert_one({"id": "otk_here", "owner_user_id": "owner_hel", "name": "Close-contact saddle", "category": "saddle",
+    db.owner_tack_items.insert_one({"id": "otk_here", "create_request_id": "seed-otk_here", "owner_user_id": "owner_hel", "name": "Close-contact saddle", "category": "saddle",
                                     "condition": "good", "notes": "Private", "kept_at_barn_id": BARN, "version": 1})
-    db.owner_tack_items.insert_one({"id": "otk_home", "owner_user_id": "owner_hel", "name": "Spare saddle", "category": "saddle",
+    db.owner_tack_items.insert_one({"id": "otk_home", "create_request_id": "seed-otk_home", "owner_user_id": "owner_hel", "name": "Spare saddle", "category": "saddle",
                                     "condition": "fair", "notes": "Private", "kept_at_barn_id": None, "version": 1})
-    db.owner_tack_items.insert_one({"id": "otk_other", "owner_user_id": "owner2_hel", "name": "Not theirs", "category": "saddle",
+    db.owner_tack_items.insert_one({"id": "otk_other", "create_request_id": "seed-otk_other", "owner_user_id": "owner2_hel", "name": "Not theirs", "category": "saddle",
                                     "kept_at_barn_id": BARN, "version": 1})
     return db
 

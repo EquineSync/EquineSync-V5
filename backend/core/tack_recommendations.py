@@ -184,21 +184,26 @@ async def _audience(db, message_id: Optional[str], rec: Dict[str, Any]) -> List[
     return sorted(ids)
 
 
-async def _send_notice(db, user: Dict[str, Any], rec: Dict[str, Any], scope: Dict[str, Any], request) -> Dict[str, Any]:
-    """One horse-care message through Communications' minor-safe path; its answer is the outcome."""
+async def _send_notice(db, user: Dict[str, Any], rec: Dict[str, Any], scope: Dict[str, Any], request, *,
+                       subject: Optional[str] = None, lines: Optional[List[str]] = None) -> Dict[str, Any]:
+    """One horse-care message through Communications' minor-safe path; its answer is the outcome.
+    Consumable recommendations (core/consumable_recommendations.py) send theirs here too, with their own text."""
     from core.communication_commands import send_message_once
     from core.helpers import new_id
     from core.message_recipients import prepare_addressed_message
     from core.provider_messaging import compose_message
-    lines = [f"{rec['from_name']} recommends {rec['item_name']} for {scope['horse'].get('name') or 'your horse'}."]
-    if rec.get("note"):
-        lines.append(rec["note"])
-    if rec.get("purchase_url"):
-        lines.append(f"Outside site ({rec['purchase_site']}): {rec['purchase_url']}")
-    lines.append("Mark it bought or not needed in My tack. Nothing has been ordered.")
+    if lines is None:
+        lines = [f"{rec['from_name']} recommends {rec['item_name']} for {scope['horse'].get('name') or 'your horse'}."]
+        if rec.get("note"):
+            lines.append(rec["note"])
+        if rec.get("purchase_url"):
+            lines.append(f"Outside site ({rec['purchase_site']}): {rec['purchase_url']}")
+        lines.append("Mark it bought or not needed in My tack. Nothing has been ordered.")
+    if subject is None:
+        subject = f"Tack recommendation for {scope['horse'].get('name') or 'your horse'}"
     body = {"horse_id": rec["horse_id"], "selected_recipient_ids": [rec["owner_user_id"]],
             "recipient_context_version": scope["context_version"],
-            "subject": f"Tack recommendation for {scope['horse'].get('name') or 'your horse'}"[:160],
+            "subject": subject[:160],
             "body": "\n".join(lines)[:2000], "visibility": "owner_visible",
             "request_id": f"facility-rec-{rec['id']}", "facility_recommendation_id": rec["id"]}
 
@@ -224,7 +229,7 @@ async def _send_notice(db, user: Dict[str, Any], rec: Dict[str, Any], scope: Dic
             "recipient_rule": (message or {}).get("recipient_rule"), "at": _now()}
 
 
-async def resolve_notice(db, user: Dict[str, Any], rec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+async def resolve_notice(db, user: Dict[str, Any], rec: Dict[str, Any], collection: str = COLLECTION) -> Optional[Dict[str, Any]]:
     """A record whose request stopped before its notice was stored (notice None): ask the message
     path's receipt on the next send of the same request. Returns the updated record if it changed."""
     if (rec.get("notice") or {}).get("outcome") not in (None, "unknown"):
@@ -244,7 +249,7 @@ async def resolve_notice(db, user: Dict[str, Any], rec: Dict[str, Any]) -> Optio
         return None  # still pending: leave it unknown and hidden
     audience = await _audience(db, notice.get("message_id"), rec)
     # Only the first resolution writes (and is audited); a concurrent one finds it settled.
-    return await db[COLLECTION].find_one_and_update(
+    return await db[collection].find_one_and_update(
         {"id": rec["id"], "$or": [{"notice": None}, {"notice.outcome": "unknown"}]},
         {"$set": {"notice": notice, "audience_user_ids": audience}}, projection={"_id": 0}, return_document=ReturnDocument.AFTER)
 
