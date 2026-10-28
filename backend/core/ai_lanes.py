@@ -37,7 +37,6 @@ def _admitted() -> List[Dict[str, Any]]:
     from core.recovery_care_editors import MANAGERS
     from core.permissions import CAPABILITIES
     from core import ai_day_plan, ai_horse_week, ai_lesson_prep
-    from core import agreement_explanations as ae
     from core import ai_equipment_comparison
 
     draft_types = sorted(AI_SOURCE_TYPES - {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison"})
@@ -105,7 +104,8 @@ def _admitted() -> List[Dict[str, Any]]:
          "task": "Explain one stored agreement text version in plain language; every point cites its paragraphs and the version's id and hash.",
          "source_types": ["agreement_explanation"], "tools": [], "output_schema": "explanation points with paragraph IDs",
          "reviewer": "the reader who asked, privately; the stored text stays the agreement",
-         "roles": sorted((ae.MANAGERS | ae.PARTY_ROLES) & policy.AI_DRAFT_ALLOWED_ROLES),
+         # Managers, and any AI-drafting role as a party to a request (founder 28 Oct 2026).
+         "roles": sorted(policy.AI_DRAFT_ALLOWED_ROLES),
          "effect": "private_review_only", "release_stage": "staging", "activation": "AI_FEATURES=agreement_explanation",
          "manual_path": "/forms-signatures", "entry": "/forms-signatures"},
         {"id": "equipment_comparison", "label": "Equipment comparison for a tack setup",

@@ -80,7 +80,9 @@ def test_no_admitted_effect_is_a_reserved_decision_and_retained_designs_have_no_
                    "platform_assistant", "founder_executive", "search_assistant", "safety_assistant"):
         assert family in names
     assert registry["role_experiences"] == {
-        "trainer": ["draft_extraction", "inventory_supply", "work_task_repair", "lesson_prep_summary", "equipment_comparison"],
+        # A trainer may ask about an agreement they are party to (founder 28 Oct 2026).
+        "trainer": ["draft_extraction", "inventory_supply", "work_task_repair", "lesson_prep_summary", "agreement_explanation",
+                    "equipment_comparison"],
         "barn": ["draft_extraction", "inventory_supply", "work_task_repair", "billing_invoice_preparation", "care_checklist",
                  "shift_briefing", "day_plan_summary", "agreement_explanation", "equipment_comparison"],
         "rider": [], "document": [],
@@ -110,7 +112,8 @@ def test_each_role_sees_only_its_eligible_lanes_with_truthful_states():
                       "shift_briefing": "not_activated", "day_plan_summary": "not_activated", "agreement_explanation": "not_activated",
                       "equipment_comparison": "not_activated"}
     groom = {lane["id"] for lane in lanes_for("groom").json()["lanes"]}
-    assert groom == {"draft_extraction", "inventory_supply", "work_task_repair", "day_plan_summary"}
+    # Agreement explanations follow AI-drafting admission for any party (founder 28 Oct 2026).
+    assert groom == {"draft_extraction", "inventory_supply", "work_task_repair", "day_plan_summary", "agreement_explanation"}
     on = {lane["id"]: lane["state"] for lane in lanes_for("groom", env={**ON, "AI_FEATURES": "lane_registry,assistant_day_plan"}).json()["lanes"]}
     assert on["day_plan_summary"] == "available"
     owner = {lane["id"] for lane in lanes_for("horse_owner").json()["lanes"]}
