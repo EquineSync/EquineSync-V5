@@ -470,3 +470,23 @@ def test_after_a_withdrawal_changes_can_be_agreed_again():
     agr = al.propose(PLAN, agr, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 9900},
                      effective_from="2026-05-01", today="2026-04-04")
     assert accept(agr, 2, today="2026-04-04")["versions"][1]["status"] == al.ACCEPTED
+
+
+def test_a_party_removed_since_cannot_have_their_own_former_side_consent():
+    agr, did = _ended(by=CO)                                                    # a co-acceptor ended it
+    asked = al.propose_end_withdrawal(agr, did, by=CO, today="2026-04-02")
+    removed = {**asked, "acceptor_ids": [ACCEPTOR]}                             # then left the agreement
+    raises(403, al.decide_end_withdrawal, removed, did, by=ACCEPTOR, accept=True, today="2026-04-03")
+    raises(403, al.propose_end_withdrawal, {**agr, "acceptor_ids": [ACCEPTOR]}, did, by=CO, today="2026-04-02")
+    proposal = al.propose(PLAN, accept(fresh()), by=CO, terms={"service": "x", "price_cents": 1},
+                          effective_from="2026-03-01", today="2026-02-01")
+    gone = {**proposal, "acceptor_ids": [ACCEPTOR]}
+    raises(403, al.decide, gone, 2, by=ACCEPTOR, accept=True, terms_hash_seen=gone["versions"][1]["terms_hash"],
+           today="2026-02-01")                                                  # same rule for versions
+
+
+def test_an_end_decision_without_an_id_is_not_found_rather_than_an_error():
+    agr, did = _ended()
+    old = {**agr, "end_decisions": [{k: v for k, v in agr["end_decisions"][0].items() if k != "id"}]}
+    raises(404, al.propose_end_withdrawal, old, None, by=ACCEPTOR, today="2026-04-02")
+    raises(404, al.propose_end_withdrawal, old, did, by=ACCEPTOR, today="2026-04-02")

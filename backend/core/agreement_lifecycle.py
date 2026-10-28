@@ -157,8 +157,10 @@ def _require_party(agreement: Dict[str, Any], who: str, what: str) -> str:
 
 
 def _other_side_decides(agreement: Dict[str, Any], proposer: str, decider: str) -> None:
-    side = _side(agreement, decider)
-    if not side or side == _side(agreement, proposer):
+    """The decider is on the other side from the proposer. A proposer no longer a party has no side, and then
+    nobody can stand in as "the other side" (their own former side could otherwise approve it)."""
+    side, theirs = _side(agreement, decider), _side(agreement, proposer)
+    if not side or not theirs or side == theirs:
         raise HTTPException(403, "The other side of the agreement decides on a proposal.")
 
 
@@ -567,6 +569,8 @@ async def save(db, collection: str, before: Dict[str, Any], after: Dict[str, Any
 
 
 def _standing_decision(agreement: Dict[str, Any], decision_id: str) -> Dict[str, Any]:
+    if not isinstance(decision_id, str) or not decision_id:
+        raise HTTPException(404, "End decision not found")
     decision = _find(agreement.get("end_decisions"), "id", decision_id, "End decision")
     if decision.get("status") == WITHDRAWN:
         raise HTTPException(409, "This end decision was already withdrawn.")
@@ -576,6 +580,7 @@ def _standing_decision(agreement: Dict[str, Any], decision_id: str) -> Dict[str,
 def propose_end_withdrawal(agreement: Dict[str, Any], decision_id: str, *, by: str,
                            today: Optional[str] = None) -> Dict[str, Any]:
     """The party who chose to end asks to withdraw that choice, before the end date (founder, 28 Oct 2026)."""
+    _require_party(agreement, by, "asks to withdraw an end")
     decision = _standing_decision(agreement, decision_id)
     if decision.get("by") != by:
         raise HTTPException(403, "Only the party who chose to end asks to withdraw that choice.")
