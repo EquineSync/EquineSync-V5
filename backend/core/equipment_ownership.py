@@ -13,9 +13,11 @@ items, with the client's permission (QR-085)."
   (``ownership``), never inside ``data``, so the feature-module edit path
   (which writes ``data`` only) cannot change it. It changes only through
   ``set_owner``: barn management, version-fenced, with history.
-* How a client gives the barn permission is not decided yet, so recording a
-  client owner is refused (409 ``client_ownership_undecided``) and every item
-  is barn property while the switch is on. Nothing is migrated.
+* A client's own tack is kept in their own tack list (core/owner_tack.py,
+  founder 28 Oct: no barn acknowledgement, the record moves with them), never as
+  a barn equipment record. So recording a client owner here is refused (409
+  ``client_tack_is_owner_kept``) and every barn equipment record is barn
+  property while the switch is on. Nothing is migrated.
 * Loans (core/tack_loans.py) read the owner from the record instead of their
   own settings. A loan setting that names a client owner the record does not
   carry is left unresolved and still shown as that client's: the item is not
@@ -40,8 +42,8 @@ FEATURE = "equipment_owner"
 MANAGERS = {"admin", "barn_owner", "barn_manager"}
 KINDS = ("barn", "client")
 MAX_HISTORY = 100
-CLIENT_UNDECIDED = ("Recording a client as an item's owner waits on the founder's decision about how the client "
-                    "gives the barn permission (B7, QR-085). Until then every item is barn property.")
+CLIENT_UNDECIDED = ("A client's own tack is kept in their own tack list, not as a barn equipment record "
+                    "(founder B7, 28 Oct). Every barn equipment record is barn property.")
 UNAVAILABLE = {
     "client_ownership": CLIENT_UNDECIDED,
     "cross_barn_records": "A client's items moving with them between barns is not decided yet.",
@@ -139,7 +141,7 @@ async def set_owner(db, user: Dict[str, Any], item_id: str, body: Dict[str, Any]
     if kind not in KINDS:
         raise HTTPException(422, "kind must be barn or client.")
     if kind == "client":
-        raise HTTPException(409, {"code": "client_ownership_undecided", "message": CLIENT_UNDECIDED})
+        raise HTTPException(409, {"code": "client_tack_is_owner_kept", "message": CLIENT_UNDECIDED})
     from core import tack_loans
     claim = unresolved_claim(await db[tack_loans.PROFILES].find_one({"barn_id": barn_id, "item_id": item["id"]}, {"_id": 0}), item)
     if claim:

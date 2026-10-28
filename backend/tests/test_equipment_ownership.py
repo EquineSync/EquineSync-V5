@@ -54,14 +54,14 @@ def test_switch_off_hides_ownership(client, db, monkeypatch):
     assert rec.status_code == 200 and rec.json()["ownership"] == "client"
 
 
-def test_the_owner_is_on_the_record_and_a_client_owner_waits_for_the_founder(client, db, monkeypatch):
+def test_the_owner_is_on_the_record_and_client_tack_is_kept_by_its_owner(client, db, monkeypatch):
     features(monkeypatch, "equipment_owner")
     caps = client.get(f"{ROOT}/capabilities", headers=h("mgr_o")).json()
     assert caps["enabled"] is True and caps["kinds"] == ["barn"] and "client_ownership" in caps["unavailable"]
     view = client.get(f"{ROOT}/items/eq_saddle", headers=h("groom_o")).json()
     assert view["kind"] == "barn" and view["owner"] is None and view["version"] == 0 and view["label"] == "Barn property"
     refused = owner(client, "eq_saddle", kind="client", version=0, owner_user_id="owner_o")
-    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "client_ownership_undecided"
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "client_tack_is_owner_kept"
     assert owner(client, "eq_saddle", user="groom_o", kind="barn", version=0).status_code == 403
     assert owner(client, "eq_saddle", kind="nobody", version=0).status_code == 422
     made = owner(client, "eq_saddle", kind="barn", version=0)

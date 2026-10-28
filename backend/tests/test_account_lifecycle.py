@@ -100,6 +100,11 @@ class _Collection:
                 return
         raise AssertionError(f"update_one matched nothing: {query}")
 
+    async def delete_many(self, query):
+        before = len(self.rows)
+        self.rows = [row for row in self.rows if not _matches(row, query)]
+        return before - len(self.rows)
+
     async def update_many(self, query, update):
         count = 0
         for row in self.rows:
@@ -127,6 +132,7 @@ class _FakeDB:
         self.subscriptions = _Collection([])
         self.store_billing_events = _Collection([])
         self.account_memberships = _Collection([])
+        self.owner_tack_items = _Collection([])
 
     def __getitem__(self, name):
         return getattr(self, name)
@@ -482,3 +488,17 @@ def test_export_preserves_envelope_records_and_repeated_request_audit(fake_db):
     assert first.json()["audit_log_about_me"] == []
     assert len(second.json()["audit_log_about_me"]) == 1
     assert fake_db.users.rows == [user]
+
+
+def test_a_persons_own_tack_list_is_exported_and_goes_with_a_deleted_account(fake_db):
+    """B7 phase 1: owner tack is owner-scoped personal data (core/owner_tack.py)."""
+    db = fake_db
+    user = _adult()
+    db.users.rows.append(dict(user))
+    db.owner_tack_items.rows.append({"id": "otk_1", "owner_user_id": "user-adult-1", "name": "My saddle"})
+    db.owner_tack_items.rows.append({"id": "otk_2", "owner_user_id": "someone-else", "name": "Their bridle"})
+    client = _client(db, user)
+    body = client.get("/api/account/export").json()
+    assert [t["id"] for t in body["owner_tack"]] == ["otk_1"]
+    assert client.post("/api/account/delete", json={"confirm": True, "reason": "leaving"}).status_code == 200
+    assert [t["id"] for t in db.owner_tack_items.rows] == ["otk_2"]

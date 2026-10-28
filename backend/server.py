@@ -145,6 +145,7 @@ from routes.tack_setups import build_router as build_tack_setups_router
 from routes.tack_loans import build_router as build_tack_loans_router
 from routes.payroll_rules import build_router as build_payroll_rules_router
 from routes.equipment_ownership import build_router as build_equipment_ownership_router
+from routes.owner_tack import build_router as build_owner_tack_router
 from routes.inventory_operations import build_router as build_inventory_operations_router
 from routes.restock_requests import build_router as build_restock_requests_router
 from routes.arena_resources import build_router as build_arena_resources_router
@@ -457,6 +458,11 @@ api_router.include_router(build_payroll_rules_router(
 ), dependencies=PRODUCT_FACILITY_DEPS)
 # B7: who owns an equipment item, on the item's record, behind FACILITY_FEATURES=equipment_owner.
 api_router.include_router(build_equipment_ownership_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# B7 phase 1 (founder, 28 Oct): a person's own tack, kept with them, behind FACILITY_FEATURES=owner_tack.
+api_router.include_router(build_owner_tack_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)

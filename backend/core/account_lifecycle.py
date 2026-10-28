@@ -366,6 +366,11 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
             health = {"unavailable": True}  # said plainly, never silently dropped
         if health is not None:
             out["rider_health"] = health
+        # B7 phase 1: the person's own tack list (owner-scoped, not barn-scoped); present only when they keep one.
+        tack = await db.owner_tack_items.find({"owner_user_id": uid}, {"_id": 0, "create_request_id": 0,
+                                                                       "create_fingerprint": 0}).to_list(2000)
+        if tack:
+            out["owner_tack"] = tack
     out["note"] = (
         "This export covers records referencing your account id or email within "
         "your barn. Horses are listed by reference only, not exported in full — "
@@ -574,6 +579,8 @@ async def anonymize_and_deactivate_user(
         {"guardian_user_id": uid, "status": {"$in": [GUARDIAN_LINK_ACTIVE, "continuing"]}},
         {"$set": {"status": "revoked", "revoked_at": now, "revoked_reason": "guardian_account_deleted"}},
     )
+    # B7 phase 1: a person's own tack list is their personal data, with no ledger role: it goes with them.
+    await db.owner_tack_items.delete_many({"owner_user_id": uid})
     # A deleted guardian keeps no horse-care standing either.
     await db.horses.update_many({"guardian_user_ids": uid}, {"$pull": {"guardian_user_ids": uid}})
     await db.horses.update_many({"guardian_user_id": uid}, {"$set": {"guardian_user_id": None}})
