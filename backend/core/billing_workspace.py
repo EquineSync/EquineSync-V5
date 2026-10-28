@@ -1,0 +1,64 @@
+"""Which account a subscription bills.
+
+Security rule (27 Oct 2026): a person who does not manage a facility never
+bills it. Their checkout, free or paid, attaches to their own billing
+workspace, and no checkout session or subscription metadata can repoint a
+facility barn to a subscription its owner could not have bought for it.
+
+The personal workspace is the standalone account derived from the user id,
+the same ``acct_owner_...`` id an individual owner's plan and an FD-44 signup's
+private workspace already use, so a solo signup whose barn is that private
+workspace keeps finalizing there without an admin role.
+"""
+from typing import Any, Dict, Optional
+
+from core.account_context import standalone_owner_membership_from_user
+from core.barn_scope import BARN_MANAGEMENT_ROLES, role_of
+
+
+def personal_workspace_id(user: Dict[str, Any]) -> str:
+    return standalone_owner_membership_from_user(user)["account_id"]
+
+
+def manages_own_barn(user: Optional[Dict[str, Any]]) -> bool:
+    """True when the user's current barn is theirs to bill: they manage it,
+    or it is their own private workspace."""
+    barn_id = (user or {}).get("barn_id")
+    if not barn_id:
+        return False
+    return role_of(user) in BARN_MANAGEMENT_ROLES or barn_id == personal_workspace_id(user)
+
+
+def _is_personal_row(barn: Dict[str, Any]) -> bool:
+    return (barn.get("billing_scope") == "standalone_individual_owner" or barn.get("account_type") == "individual_owner"
+            or str(barn.get("id") or "").startswith("acct_owner_"))
+
+
+async def may_bill_barn(db, user: Optional[Dict[str, Any]], barn_id: Optional[str]) -> bool:
+    """Whether a subscription bought by ``user`` may point ``barn_id`` at it."""
+    if not user or not barn_id:
+        return False
+    if barn_id == personal_workspace_id(user):
+        return True
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "id": 1, "billing_scope": 1, "account_type": 1,
+                                                     "owner_user_id": 1})
+    if barn and _is_personal_row(barn):
+        return barn.get("owner_user_id") == user.get("id")
+    if role_of(user) in BARN_MANAGEMENT_ROLES and user.get("barn_id") == barn_id:
+        return True
+    membership = await db.account_memberships.find_one(
+        {"user_id": user.get("id"), "membership_status": "active", "role": {"$in": sorted(BARN_MANAGEMENT_ROLES)},
+         "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]}, {"_id": 1})
+    return bool(membership)
+
+
+async def billing_barn_for(db, barn_id: Optional[str], owner_user_id: Optional[str]) -> Optional[str]:
+    """The barn a subscription from a checkout session may point at: the
+    session's barn when its buyer may bill it, otherwise the buyer's own
+    workspace. A session without a buyer (older sessions) keeps its barn."""
+    if not barn_id or not owner_user_id:
+        return barn_id
+    user = await db.users.find_one({"id": owner_user_id}, {"_id": 0})
+    if not user:
+        return barn_id
+    return barn_id if await may_bill_barn(db, user, barn_id) else personal_workspace_id(user)

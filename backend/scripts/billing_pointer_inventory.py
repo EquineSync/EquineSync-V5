@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Read-only inventory: facility barns whose subscription pointer may have been
+set by someone who does not manage the barn (security fix, 27 Oct 2026).
+
+Before the fix, a facility trainer's or free owner's checkout could overwrite
+the facility barn's subscription pointer, tier and entitlements, and a paid
+personal plan bought by a non-manager attached to the facility barn. The
+founder runs this against production before promoting the fix and decides
+what to repair; it never writes.
+
+Flags per barn (ids and roles only, no names or emails):
+
+- ``pointer_set_by_non_manager``: the barn's current subscription row was
+  bought by a user who may not bill this barn (same rule as
+  ``core.billing_workspace.may_bill_barn``);
+- ``free_pointer_over_paid``: the barn points at a free row while a paid
+  Stripe subscription for the barn is active;
+- ``pointer_differs_from_newest_active_stripe``: the barn points somewhere
+  other than its newest active Stripe subscription;
+- ``non_manager_subscriptions``: active subscription rows on this barn bought
+  by users who may not bill it (a personal plan attached to the facility).
+
+    MONGO_URL=... DB_NAME=... python backend/scripts/billing_pointer_inventory.py > inventory.json
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any, Dict, List
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from core.billing_workspace import _is_personal_row, may_bill_barn  # noqa: E402
+
+ACTIVE = ["active", "trialing", "past_due"]
+FREE_PREFIXES = ("free_", "service_provider_free_")
+
+
+async def _owner_may_bill(db, owner_id, barn_id, cache) -> Any:
+    if not owner_id:
+        return None  # unknown buyer (older rows): reported, not judged
+    key = (owner_id, barn_id)
+    if key not in cache:
+        user = await db.users.find_one({"id": owner_id}, {"_id": 0})
+        cache[key] = None if not user else await may_bill_barn(db, user, barn_id)
+    return cache[key]
+
+
+async def inventory(db) -> Dict[str, Any]:
+    cache: Dict[Any, Any] = {}
+    findings: List[Dict[str, Any]] = []
+    barns = await db.barns.find({"$or": [{"subscription_id": {"$nin": [None, ""]}},
+                                         {"subscription_tier_code": {"$nin": [None, ""]}}]},
+                                {"_id": 0, "id": 1, "subscription_id": 1, "subscription_tier_code": 1,
+                                 "billing_scope": 1, "account_type": 1, "owner_user_id": 1}).to_list(length=None)
+    scanned = 0
+    for barn in barns:
+        if _is_personal_row(barn):
+            continue
+        scanned += 1
+        barn_id = barn["id"]
+        pointer = barn.get("subscription_id")
+        flags: Dict[str, Any] = {}
+        current = await db.subscriptions.find_one({"id": pointer}, {"_id": 0}) if pointer else None
+        if current:
+            allowed = await _owner_may_bill(db, current.get("owner_user_id"), barn_id, cache)
+            if allowed is False:
+                flags["pointer_set_by_non_manager"] = {"subscription_id": pointer, "owner_user_id": current.get("owner_user_id"),
+                                                       "plan_tier_code": current.get("plan_tier_code")}
+        paid = await db.subscriptions.find({"barn_id": barn_id, "stripe_subscription_id": {"$nin": [None, ""]},
+                                            "status": {"$in": ACTIVE}}, {"_id": 0}).sort("created_at", -1).to_list(length=None)
+        if paid:
+            newest = paid[0]
+            if str(pointer or "").startswith(FREE_PREFIXES):
+                flags["free_pointer_over_paid"] = {"pointer": pointer, "active_paid_subscription_id": newest.get("id")}
+            elif pointer != newest.get("id"):
+                flags["pointer_differs_from_newest_active_stripe"] = {"pointer": pointer, "newest_active": newest.get("id")}
+        strays = []
+        for row in paid:
+            if await _owner_may_bill(db, row.get("owner_user_id"), barn_id, cache) is False:
+                strays.append({"subscription_id": row.get("id"), "owner_user_id": row.get("owner_user_id"),
+                               "plan_tier_code": row.get("plan_tier_code")})
+        if strays:
+            flags["non_manager_subscriptions"] = strays
+        if flags:
+            findings.append({"barn_id": barn_id, "subscription_tier_code": barn.get("subscription_tier_code"), **flags})
+    return {"read_only": True, "facility_barns_scanned": scanned, "barns_flagged": len(findings), "findings": findings}
+
+
+async def main() -> int:
+    from motor.motor_asyncio import AsyncIOMotorClient
+    url, name = os.environ.get("MONGO_URL"), os.environ.get("DB_NAME")
+    if not url or not name:
+        print("Set MONGO_URL and DB_NAME", file=sys.stderr)
+        return 2
+    client = AsyncIOMotorClient(url, serverSelectionTimeoutMS=5000)
+    try:
+        print(json.dumps(await inventory(client[name]), indent=2, sort_keys=True))
+    finally:
+        client.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(asyncio.run(main()))
