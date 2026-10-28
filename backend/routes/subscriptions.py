@@ -33,6 +33,7 @@ from core.stripe_client import (
     stripe_live_session_enabled,
 )
 from core.account_context import standalone_owner_membership_from_user
+from core import billing_workspace
 from core.entitlements import normalize_plan_code
 from core import privileged_session
 from core.permissions import has_capability, has_platform_role, require
@@ -82,6 +83,11 @@ SELF_SERVICE_ROLE_TIERS = {
     "elite_barn": {"barn_owner", "admin", "barn_manager"},
 }
 OWNER_BILLING_TIERS = {"individual_owner", "private_owner_plus"}
+# A person's own plans: they bill that person's workspace whoever buys them,
+# a manager included (core.billing_workspace). Barn tiers and the free tier
+# bill the barn the buyer manages.
+PERSONAL_TIERS = OWNER_BILLING_TIERS | {"trainer_no_lesson", "trainer_lesson_15", "trainer_lesson_50",
+                                        "service_provider_premium", "service_provider_free"}
 TRIAL_DAYS = 14
 
 
@@ -191,10 +197,30 @@ def _uses_individual_owner_billing_workspace(user: dict, tier: Optional[str] = N
     return tier in OWNER_BILLING_TIERS or tier is None
 
 
+def _uses_personal_billing_workspace(user: dict, tier: Optional[str] = None) -> bool:
+    """A purchase (``tier`` given) by someone who does not manage their barn
+    bills their own workspace, never the facility (core.billing_workspace).
+    Read paths (no tier) keep the barn."""
+    if _uses_individual_owner_billing_workspace(user, tier) or tier in PERSONAL_TIERS:
+        return True
+    return tier is not None and not billing_workspace.manages_own_barn(user)
+
+
 def _billing_workspace_id(user: dict, tier: Optional[str] = None) -> str:
-    if _uses_individual_owner_billing_workspace(user, tier):
-        return standalone_owner_membership_from_user(user)["account_id"]
+    if _uses_personal_billing_workspace(user, tier):
+        return billing_workspace.personal_workspace_id(user)
     return user.get("barn_id")
+
+
+def _personal_row_fields(user: dict) -> dict:
+    return {"account_type": "individual_owner", "billing_scope": "standalone_individual_owner",
+            "owner_user_id": user.get("id")}
+
+
+async def _require_may_bill(db, user: dict, barn: dict) -> None:
+    """Defence in depth: a checkout never writes onto a barn its buyer may not bill."""
+    if not await billing_workspace.may_bill_barn(db, user, barn.get("id")):
+        raise HTTPException(403, "Only barn management can change this barn's plan")
 
 
 async def _resolve_barn(db, user, *, tier: Optional[str] = None) -> dict:
@@ -210,12 +236,8 @@ async def _resolve_barn(db, user, *, tier: Optional[str] = None) -> dict:
         return barn
     # In-memory placeholder — never persisted from a read path.
     placeholder = {"id": barn_id, "stripe_customer_id": None, "subscription_id": None}
-    if _uses_individual_owner_billing_workspace(user, tier):
-        placeholder.update({
-            "account_type": "individual_owner",
-            "billing_scope": "standalone_individual_owner",
-            "owner_user_id": user.get("id"),
-        })
+    if barn_id == billing_workspace.personal_workspace_id(user):
+        placeholder.update(_personal_row_fields(user))
     return placeholder
 
 
@@ -244,13 +266,9 @@ async def _resolve_or_create_barn(db, user, *, tier: Optional[str] = None) -> di
     if barn:
         return barn
     barn = {"id": barn_id, "created_at": _now_iso()}
-    if _uses_individual_owner_billing_workspace(user, tier):
-        barn.update({
-            "account_type": "individual_owner",
-            "billing_scope": "standalone_individual_owner",
-            "owner_user_id": user.get("id"),
-            "name": f"{user.get('full_name') or user.get('email') or 'Horse Owner'} Membership",
-        })
+    if barn_id == billing_workspace.personal_workspace_id(user):
+        barn.update({**_personal_row_fields(user),
+                     "name": f"{user.get('full_name') or user.get('email') or 'Horse Owner'} Membership"})
     await db.barns.insert_one(barn)
     return barn
 
@@ -583,9 +601,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # Stripe round-trip. Returns {url: null} so the FE navigates to
         # /dashboard. Free tiers are SOLO-user tiers per the Phase 15 charter
         # — no `barn:manage` requirement so marketplace signups can finalize
-        # without an admin role.
+        # without an admin role. Someone who does not manage their barn
+        # finalizes on their own workspace, never the facility's
+        # (core.billing_workspace).
         if tier in LOCAL_FREE_TIERS:
             barn = await _resolve_or_create_barn(db, user, tier=tier)
+            await _require_may_bill(db, user, barn)
+            current = await db.subscriptions.find_one({"id": barn.get("subscription_id")}, {"_id": 0}) if barn.get("subscription_id") else None
+            if (current and subscription_provider(current) not in ("manual", "free")
+                    and current.get("status") in ("active", "trialing", "past_due")):
+                raise HTTPException(409, "This account has an active paid plan; change or cancel it in billing first.")
             plan = await db.plans.find_one({"tier_code": tier}, {"_id": 0})
             snapshot = (plan or {}).get("feature_limits") or {}
             now = _now_iso()
@@ -675,6 +700,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # Mutating endpoint — barn row may need to be created so we can
         # attach the Stripe customer + subscription references.
         barn = await _resolve_or_create_barn(db, user, tier=tier)
+        await _require_may_bill(db, user, barn)
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
         customer_id = await _ensure_stripe_customer(db, user, barn, client=client)
 

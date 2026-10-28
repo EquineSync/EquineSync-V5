@@ -25,6 +25,7 @@ from typing import Any, Optional, Tuple
 import stripe
 from fastapi import HTTPException
 
+from core import billing_workspace
 from core import subscription_payment_ledger as ledger
 from core.dunning import sync_dunning_state
 from core.entitlements import normalize_plan_code, plan_by_code
@@ -611,7 +612,9 @@ async def _refresh_entitlements(db, sub_doc: dict, plan_tier_code: Optional[str]
         {"stripe_subscription_id": sub_doc["stripe_subscription_id"]},
         {"$set": {"entitlements_snapshot": snapshot, "updated_at": _now_iso()}},
     )
-    if sub_doc.get("barn_id"):
+    if sub_doc.get("barn_id") and await billing_workspace.subscription_holds_barn(
+            db, sub_doc["barn_id"], (sub_doc.get("id"), sub_doc.get("stripe_subscription_id"))):
+        # Only the subscription the barn points at sets its entitlements.
         await db.barns.update_one(
             {"id": sub_doc["barn_id"]},
             {
@@ -643,8 +646,17 @@ async def _mirror_inactive_subscription_to_barn(db, *, barn_id: Optional[str], s
     if not barn_id:
         return
     free_plan = await _resolve_plan_for_snapshot(db, "free")
+    # Only a barn that points at this subscription (or at none) drops to free:
+    # an ending subscription never clears a pointer it does not hold. The
+    # update is conditional on the pointer just read (compare and set).
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "subscription_id": 1})
+    if not barn:
+        return
+    pointer = barn.get("subscription_id")
+    if pointer not in (None, stripe_subscription_id):
+        return
     await db.barns.update_one(
-        {"id": barn_id},
+        {"id": barn_id, "subscription_id": pointer},
         {"$set": {
             "subscription_id": None,
             "subscription_entitlements": free_plan.get("feature_limits") or {},
@@ -723,6 +735,12 @@ async def _h_checkout_session_completed(db, event):
         {"stripe_subscription_id": stripe_subscription_id}
     )
     if existing:
+        # Repair the stored barn, unless the stored row is a personal plan a
+        # non-manager attached to a facility before the fix.
+        barn_id = await billing_workspace.billing_barn_for(
+            db, existing.get("barn_id") or barn_id, existing.get("owner_user_id") or metadata.get("owner_user_id"))
+        if barn_id != existing.get("barn_id"):
+            return barn_id, ("checkout_replay_not_repointed", stripe_subscription_id)
         await db.barns.update_one(
             {"id": barn_id},
             {
@@ -744,6 +762,9 @@ async def _h_checkout_session_completed(db, event):
     snapshot = (plan or {}).get("feature_limits") or {}
     items = (stripe_sub.get("items") or {}).get("data") or [{}]
     price_id = (items[0].get("price") or {}).get("id")
+    # A buyer who may not bill the session's barn (a facility they do not
+    # manage) gets the subscription on their own workspace instead.
+    barn_id = await billing_workspace.billing_barn_for(db, barn_id, metadata.get("owner_user_id"))
 
     sub_doc = {
         "id": stripe_subscription_id,
@@ -791,10 +812,12 @@ async def _h_subscription_created(db, event):
     if not stripe_subscription_id:
         raise _MetadataMissing(retryable=False, reason="missing subscription id")
     metadata = obj.get("metadata") or {}
-    barn_id = metadata.get("barn_id")
-    if not barn_id:
-        existing = await _resolve_subscription_local(db, stripe_subscription_id)
-        barn_id = (existing or {}).get("barn_id")
+    existing = await _resolve_subscription_local(db, stripe_subscription_id)
+    # A stored row is re-checked too: a personal plan a non-manager attached to
+    # a facility before the fix must not repoint it on a redelivery.
+    barn_id = await billing_workspace.billing_barn_for(
+        db, (existing or {}).get("barn_id") or metadata.get("barn_id"),
+        (existing or {}).get("owner_user_id") or metadata.get("owner_user_id"))
     if not barn_id:
         raise _MetadataMissing(retryable=True, reason="barn_id not resolvable yet")
     # Same upsert contract as checkout — idempotent.
@@ -868,7 +891,8 @@ async def _h_subscription_updated(db, event):
     stripe_subscription_id = obj.get("id")
     local = await _resolve_subscription_local(db, stripe_subscription_id)
     metadata = obj.get("metadata") or {}
-    barn_id = (local or {}).get("barn_id") or metadata.get("barn_id")
+    barn_id = (local or {}).get("barn_id") or await billing_workspace.billing_barn_for(
+        db, metadata.get("barn_id"), metadata.get("owner_user_id"))
     if not barn_id:
         raise _MetadataMissing(retryable=True, reason="barn_id not resolvable yet")
     items = (obj.get("items") or {}).get("data") or [{}]
