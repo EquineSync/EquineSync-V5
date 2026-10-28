@@ -234,6 +234,12 @@ OUTSIDE_P01E_ROUTERS = frozenset({
     # fail-open audit.record (counts only). The D-02 role set awaits a Founder
     # classification.
     ("GET", "/api/admin/pilot-close-scorecard"),
+    # routes/provider_referrals.py (FF-27-R006), behind PROVIDER_FEATURES=referrals. One trigger
+    # pass over waiting referrals for super_admin and platform_admin: it asks Finance to grant
+    # each side of a referral that qualified (core/referral_credit.grant, itself behind
+    # FINANCE_FEATURES=referral_credit). Its audit row is the plain fail-open audit.record with
+    # the pass counts. The D-02 role set awaits a Founder classification.
+    ("POST", "/api/admin/referrals/run"),
     # routes/provider_succession.py (FF-46-R009, section C.4), behind PROVIDER_FEATURES=succession.
     # One pass for super_admin and platform_admin that ends each departing provider's own grants
     # once their handover date has come (ledger revokes write their own audit rows); the plain
