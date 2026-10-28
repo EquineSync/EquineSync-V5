@@ -875,12 +875,12 @@ if _care_recurrence.enabled():
         get_current_user=get_current_user,
     ), dependencies=PRODUCT_FACILITY_DEPS)
 
-# FF-11-R003 owner purchase proposals (routes/care_purchase_proposals.py):
-# mounts only when CARE_PURCHASE_PROPOSALS_ENABLED is true for this environment.
-from core import care_purchase_proposals as _care_purchase_proposals  # noqa: E402
-if _care_purchase_proposals.enabled():
-    from routes.care_purchase_proposals import build_router as build_care_purchase_proposals_router  # noqa: E402
-    api_router.include_router(build_care_purchase_proposals_router(
+# FF-11-R003 care instructions from recommended purchases (routes/care_item_instructions.py, B7-4):
+# mounts only when CARE_ITEM_INSTRUCTIONS_ENABLED is true for this environment.
+from core import care_item_instructions as _care_item_instructions  # noqa: E402
+if _care_item_instructions.enabled():
+    from routes.care_item_instructions import build_router as build_care_item_instructions_router  # noqa: E402
+    api_router.include_router(build_care_item_instructions_router(
         db=db,
         get_current_user=get_current_user,
     ), dependencies=PRODUCT_FACILITY_DEPS)

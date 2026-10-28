@@ -315,18 +315,19 @@ ACTIONS: Tuple[Action, ...] = (
               "POST /api/editor-commands/care_editor_owner_status/update"),
            "request: the horse's owner or current custodian; review: admin or barn_manager",
            ("service_requests", "horse_ledger_audit")),
-    Action("owner_purchase_proposal", "FF-11", ("FF-11-R003",),
-           "Review a supplement, medication or feed an owner bought", HELD,
-           reason="Off here. An owner's purchase stays on their recurring orders; barn staff update care "
-                  "instructions themselves.",
-           prerequisites=("environment_switch",), switch="core.care_purchase_proposals",
-           switched_routes=_r("GET /api/care/purchase-proposals",
-                              "POST /api/care/purchase-proposals/{proposal_id}/decision"),
-           switched_authority="barn_scope.require_barn_lead: admin, barn_owner, barn_manager or trainer; a "
-                              "medication is barn management's alone; proposals arrive only through "
-                              "care_purchase_proposals.propose() from Facilities, for the horse's owner or guardian",
-           switched_writers=("care_purchase_proposals",),
-           on_note="Accepting never writes a dose or ration; a medication stays with its medication order."),
+    Action("recommended_item_instructions", "FF-11", ("FF-11-R003",),
+           "Care instructions from a recommended supplement, medication or feed", HELD,
+           reason="Off here. A recommendation's care instructions stay on the recommendation; barn staff "
+                  "update the horse's care themselves.",
+           prerequisites=("environment_switch",), switch="core.care_item_instructions",
+           switched_routes=_r("GET /api/horses/{horse_id}/care-item-instructions",
+                              "POST /api/care-item-instructions/{instruction_id}/confirm-medication"),
+           switched_authority="read: barn staff or the horse's owner or guardian; medication confirmation: "
+                              "barn_scope.is_barn_lead; recommendation, purchase and delivery arrive only "
+                              "through core.care_item_instructions from Facilities",
+           switched_writers=("care_item_instructions",),
+           on_note="A supplement or feed takes effect on confirmed delivery; a medication only when management "
+                   "or the care lead confirms it. Nothing schedules tasks or writes a dose."),
     Action("owner_update", "FF-11", ("FF-11-R005",), "Human-reviewed owner update", CURRENT,
            _r("POST /api/owner-updates", "PATCH /api/owner-updates/{update_id}",
               "POST /api/owner-updates/{update_id}/submit", "POST /api/owner-updates/{update_id}/approve",

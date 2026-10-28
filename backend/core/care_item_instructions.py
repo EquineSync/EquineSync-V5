@@ -1,0 +1,277 @@
+"""Care instructions that come with a recommended purchase (FF-11-R003; Facilities B7).
+
+Founder decision B7-4 (final, 28 Oct 2026): a trainer's or staff member's
+recommendation for a supplement, medication or specialized feed carries its
+care instructions when it is sent; once the owner confirms the purchase they
+show as pending. A supplement or specialized feed takes effect when the owner
+or staff confirm delivery. A medication instruction takes effect only when
+barn management or the care lead confirms it, so nothing is given on the
+owner's word alone.
+
+Facilities owns the recommendation, the purchase and the delivery records and
+calls Care once per event; Care owns the instruction and where it stands:
+
+    record_recommendation  -> drafted          (written by barn staff)
+    mark_purchased         -> pending_delivery (the owner's side)
+    confirm_delivery       -> active           (owner's side or barn staff; supplement or feed)
+                              delivery recorded, still pending (medication)
+    confirm_medication     -> active           (barn management or the care lead; medication)
+    withdraw               -> withdrawn        (owner's side or barn staff)
+
+Each call is idempotent per (Facilities recommendation id, event): a retry
+returns the same record, and an event out of order is refused so Facilities
+can replay its events in order. "Active" means the instruction is in effect
+in the horse's care plan; nothing here schedules tasks, writes a ration or a
+dose. Facilities never writes Care's collections; the medication
+confirmation is Care's, through its own route.
+
+The owner's side is the horse's owner (directly or through a linked owner
+record) or its guardian; riders, lessees and minors are not.
+
+Off unless ``CARE_ITEM_INSTRUCTIONS_ENABLED`` is true for the environment;
+every call then records nothing and answers {"care": "off"}.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Mapping, Optional
+
+from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError
+
+ENV = "CARE_ITEM_INSTRUCTIONS_ENABLED"
+COLLECTION = "care_item_instructions"
+KINDS = ("supplement", "medication", "specialized_feed")
+DRAFTED, PENDING, ACTIVE, WITHDRAWN = "drafted", "pending_delivery", "active", "withdrawn"
+MEDICATION_HOLD = "medication_awaits_lead_confirmation"
+_OFF = {"instruction": None, "replayed": False, "care": "off"}
+
+
+def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    value = (env if env is not None else os.environ).get(ENV) or ""
+    return value.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _text(value: Optional[str], limit: int, field: str, *, required: bool = True) -> Optional[str]:
+    value = (value or "").strip() if isinstance(value, str) or value is None else None
+    if value is None:
+        raise HTTPException(422, f"{field} must be text")
+    if not value:
+        if required:
+            raise HTTPException(422, f"{field} must not be blank")
+        return None
+    if len(value) > limit:
+        raise HTTPException(422, f"{field} must be at most {limit} characters")
+    return value
+
+
+def _key(barn_id: str, recommendation_id: str) -> str:
+    raw = json.dumps(["care_item_instruction", barn_id, recommendation_id])
+    return "cii_" + hashlib.sha256(raw.encode()).hexdigest()[:32]
+
+
+def _now(now: Optional[datetime]) -> str:
+    return (now or datetime.now(timezone.utc)).isoformat()
+
+
+def _actor(user: Dict[str, Any]) -> Dict[str, Any]:
+    return {"user_id": user.get("id"), "name": user.get("full_name") or user.get("email"), "role": user.get("role")}
+
+
+def view(row: Dict[str, Any]) -> Dict[str, Any]:
+    """What owners and staff see: the item, its instructions and where it stands."""
+    keep = ("id", "horse_id", "kind", "item_name", "instructions", "frequency", "amount", "state",
+            "held_reason", "recommended_at", "purchased_at", "delivered_at", "active_since", "withdrawn_at")
+    return {k: row.get(k) for k in keep}
+
+
+async def speaks_for_horse(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str) -> bool:
+    """The horse's owner (by user id or a linked owner record) or its guardian."""
+    from core import leasee_grants as owners
+    uid = user.get("id")
+    if not uid:
+        return False
+    if owners.is_owner_of(user, horse):
+        return True
+    if uid == horse.get("guardian_user_id") or uid in (horse.get("guardian_user_ids") or []):
+        return True
+    from routes.backlog import _owner_link_ids_for_user  # the owner portal's own resolution
+    linked = set(await _owner_link_ids_for_user(db, user, barn_id))
+    named = {horse.get("owner_id"), horse.get("primary_owner_id"), *(horse.get("secondary_owner_ids") or [])}
+    return bool(linked & {n for n in named if n})
+
+
+async def _require_owner_side(db, user, horse, barn_id) -> None:
+    if not await speaks_for_horse(db, user, horse, barn_id):
+        raise HTTPException(403, "Only the horse's owner or guardian can do this")
+    from core.minor_communication import resolve_minor_recipients
+    if await resolve_minor_recipients(db, barn_id=barn_id, user_ids=[user["id"]]):
+        raise HTTPException(403, "A minor's purchase is answered by their guardian")
+
+
+async def _owner_side_or_staff(db, user, horse, barn_id) -> None:
+    from core import barn_scope
+    if barn_scope.is_barn_staff(user) and user.get("barn_id") == barn_id:
+        return
+    await _require_owner_side(db, user, horse, barn_id)
+
+
+async def _horse(db, barn_id: str, horse_id: str) -> Dict[str, Any]:
+    horse = await db.horses.find_one({"id": horse_id, "barn_id": barn_id}, {"_id": 0})
+    if not horse:
+        raise HTTPException(404, "Horse not found")
+    return horse
+
+
+async def _row(db, barn_id: str, recommendation_id: str) -> Dict[str, Any]:
+    row = await db[COLLECTION].find_one({"_id": _key(barn_id, recommendation_id)})
+    if row is None:
+        raise HTTPException(409, {"code": "care_instruction_not_recommended",
+                                  "message": "Record the recommendation first."})
+    return row
+
+
+async def record_recommendation(db, *, barn_id: str, recommender: Dict[str, Any], facilities_recommendation_id: str,
+                                horse_id: str, kind: str, item_name: str, instructions: str,
+                                frequency: Optional[str] = None, amount: Optional[str] = None,
+                                now: Optional[datetime] = None) -> Dict[str, Any]:
+    """A trainer or staff member's recommendation, with its care instructions."""
+    if not enabled():
+        return dict(_OFF)
+    from core import barn_scope
+    if not barn_scope.is_barn_staff(recommender) or recommender.get("barn_id") != barn_id:
+        raise HTTPException(403, "Barn staff recommend care")
+    if kind not in KINDS:
+        raise HTTPException(422, f"kind must be one of: {', '.join(KINDS)}")
+    rec_id = _text(facilities_recommendation_id, 128, "facilities_recommendation_id")
+    content = {"horse_id": horse_id, "kind": kind, "item_name": _text(item_name, 120, "item_name"),
+               "instructions": _text(instructions, 2000, "instructions"),
+               "frequency": _text(frequency, 120, "frequency", required=False),
+               "amount": _text(amount, 120, "amount", required=False)}
+    fingerprint = hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
+    key = _key(barn_id, rec_id)
+    existing = await db[COLLECTION].find_one({"_id": key})
+    if existing is not None:
+        if existing.get("fingerprint") != fingerprint:
+            raise HTTPException(409, {"code": "care_instruction_recommendation_reused",
+                                      "message": "That recommendation id was already used for different care."})
+        return {"instruction": view(existing), "replayed": True}
+    await _horse(db, barn_id, horse_id)
+    stamp = _now(now)
+    row = {"_id": key, "id": key, "barn_id": barn_id, **content, "state": DRAFTED, "held_reason": None,
+           "fingerprint": fingerprint, "source": {"system": "facilities", "recommendation_id": rec_id},
+           "recommended_by": _actor(recommender), "recommended_at": stamp, "purchased_at": None,
+           "delivered_at": None, "active_since": None, "withdrawn_at": None, "revision": 0,
+           "history": [{"event": "recommended", "at": stamp, "by": _actor(recommender)}]}
+    try:
+        await db[COLLECTION].insert_one(dict(row))
+    except DuplicateKeyError:  # the same event raced in; answer as its replay
+        return await record_recommendation(db, barn_id=barn_id, recommender=recommender,
+                                           facilities_recommendation_id=rec_id, horse_id=horse_id, kind=kind,
+                                           item_name=item_name, instructions=instructions, frequency=frequency,
+                                           amount=amount, now=now)
+    return {"instruction": view(row), "replayed": False}
+
+
+async def _move(db, row: Dict[str, Any], *, event: str, from_states: tuple, to_state: str, user, stamp: str,
+                extra: Dict[str, Any]) -> Dict[str, Any]:
+    """One event, compare-and-set on the revision the caller read."""
+    entry = {"event": event, "at": stamp, "by": _actor(user)}
+    revision = int(row.get("revision") or 0)
+    moved = await db[COLLECTION].update_one(
+        {"_id": row["_id"], "state": {"$in": list(from_states)}, "revision": revision},
+        {"$set": {"state": to_state, **extra, "revision": revision + 1,
+                  "history": [*(row.get("history") or []), entry]}})
+    if not moved.matched_count:
+        current = await db[COLLECTION].find_one({"_id": row["_id"]}) or {}
+        return await _settle_replay(current, event)
+    fresh = await db[COLLECTION].find_one({"_id": row["_id"]})
+    return {"instruction": view(fresh), "replayed": False}
+
+
+async def _settle_replay(row: Dict[str, Any], event: str) -> Dict[str, Any]:
+    """An event already applied is a replay; anything else is out of order."""
+    if any(h.get("event") == event for h in row.get("history") or []):
+        return {"instruction": view(row), "replayed": True}
+    raise HTTPException(409, {"code": "care_instruction_out_of_order",
+                              "message": f"This care instruction is {row.get('state')}."})
+
+
+async def mark_purchased(db, *, barn_id: str, actor: Dict[str, Any], facilities_recommendation_id: str,
+                         now: Optional[datetime] = None) -> Dict[str, Any]:
+    if not enabled():
+        return dict(_OFF)
+    row = await _row(db, barn_id, facilities_recommendation_id)
+    await _require_owner_side(db, actor, await _horse(db, barn_id, row["horse_id"]), barn_id)
+    if row["state"] != DRAFTED:
+        return await _settle_replay(row, "purchased")
+    stamp = _now(now)
+    return await _move(db, row, event="purchased", from_states=(DRAFTED,), to_state=PENDING, user=actor,
+                       stamp=stamp, extra={"purchased_at": stamp})
+
+
+async def confirm_delivery(db, *, barn_id: str, actor: Dict[str, Any], facilities_recommendation_id: str,
+                           now: Optional[datetime] = None) -> Dict[str, Any]:
+    if not enabled():
+        return dict(_OFF)
+    row = await _row(db, barn_id, facilities_recommendation_id)
+    await _owner_side_or_staff(db, actor, await _horse(db, barn_id, row["horse_id"]), barn_id)
+    if row.get("delivered_at"):
+        return await _settle_replay(row, "delivered")
+    stamp = _now(now)
+    if row["kind"] == "medication":
+        # B7-4: delivery alone never puts a medication in effect; a care lead
+        # confirms it (before or after delivery). Delivery is recorded either way.
+        if row["state"] not in (PENDING, ACTIVE):
+            return await _settle_replay(row, "delivered")
+        hold = {"held_reason": MEDICATION_HOLD} if row["state"] == PENDING else {}
+        return await _move(db, row, event="delivered", from_states=(row["state"],), to_state=row["state"],
+                           user=actor, stamp=stamp, extra={"delivered_at": stamp, **hold})
+    if row["state"] != PENDING:
+        return await _settle_replay(row, "delivered")
+    return await _move(db, row, event="delivered", from_states=(PENDING,), to_state=ACTIVE, user=actor,
+                       stamp=stamp, extra={"delivered_at": stamp, "active_since": stamp})
+
+
+async def confirm_medication(db, *, barn_id: str, actor: Dict[str, Any], instruction_id: str,
+                             now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Barn management or the care lead puts a purchased medication instruction in effect."""
+    if not enabled():
+        return dict(_OFF)
+    from core import barn_scope
+    if not barn_scope.is_barn_lead(actor) or actor.get("barn_id") != barn_id:
+        raise HTTPException(403, "Barn management or the care lead confirms a medication")
+    row = await db[COLLECTION].find_one({"_id": instruction_id, "barn_id": barn_id})
+    if row is None:
+        raise HTTPException(404, "Care instruction not found")
+    if row["kind"] != "medication":
+        raise HTTPException(422, "Only a medication instruction needs this confirmation")
+    if row["state"] != PENDING:
+        return await _settle_replay(row, "medication_confirmed")
+    stamp = _now(now)
+    return await _move(db, row, event="medication_confirmed", from_states=(PENDING,), to_state=ACTIVE,
+                       user=actor, stamp=stamp, extra={"active_since": stamp, "held_reason": None,
+                                                       "confirmed_by": _actor(actor)})
+
+
+async def withdraw(db, *, barn_id: str, actor: Dict[str, Any], facilities_recommendation_id: str, reason: str,
+                   now: Optional[datetime] = None) -> Dict[str, Any]:
+    if not enabled():
+        return dict(_OFF)
+    reason = _text(reason, 500, "reason")
+    row = await _row(db, barn_id, facilities_recommendation_id)
+    await _owner_side_or_staff(db, actor, await _horse(db, barn_id, row["horse_id"]), barn_id)
+    if row["state"] in (ACTIVE, WITHDRAWN):
+        return await _settle_replay(row, "withdrawn")
+    stamp = _now(now)
+    return await _move(db, row, event="withdrawn", from_states=(DRAFTED, PENDING), to_state=WITHDRAWN, user=actor,
+                       stamp=stamp, extra={"withdrawn_at": stamp, "withdraw_reason": reason})
+
+
+async def for_horse(db, *, barn_id: str, horse_id: str) -> List[Dict[str, Any]]:
+    rows = await db[COLLECTION].find({"barn_id": barn_id, "horse_id": horse_id, "state": {"$ne": WITHDRAWN}},
+                                     {"_id": 0}).sort("recommended_at", -1).to_list(200)
+    return [view(r) for r in rows]
