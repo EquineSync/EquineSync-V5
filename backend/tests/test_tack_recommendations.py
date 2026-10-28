@@ -120,7 +120,7 @@ def _seed_rec(db, rec_id, message_id, rule, participants, guardians, outcome="se
            "version": 1, "created_at": "2026-10-28T10:00:00+00:00", "updated_at": "2026-10-28T10:00:00+00:00",
            "create_request_id": "seed-" + rec_id, "create_fingerprint": "x"}
     import asyncio
-    rec["audience_user_ids"] = asyncio.get_event_loop().run_until_complete(tr._audience(_Sync(db), message_id, rec)) if message_id else []
+    rec["audience_user_ids"] = asyncio.run(tr._audience(_Sync(db), message_id, rec)) if message_id else []
     db.tack_recommendations.insert_one(rec)
     return rec
 
