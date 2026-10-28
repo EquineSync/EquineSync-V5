@@ -117,6 +117,7 @@ from routes.minor_contact_restrictions import build_router as build_minor_contac
 from routes.document_signatures import build_router as build_document_signatures_router
 from routes.paperwork_review import build_router as build_paperwork_review_router
 from routes.agreement_texts import build_router as build_agreement_texts_router
+from routes.docusign_sending import build_router as build_docusign_sending_router
 from routes.rider_profile import build_router as build_rider_profile_router
 from routes.own_lessons import build_router as build_own_lessons_router
 from routes.guardian_intake import build_router as build_guardian_intake_router
@@ -1199,6 +1200,15 @@ api_router.include_router(
 # AI_FEATURES=agreement_explanation (every route is 404 while it is off).
 api_router.include_router(
     build_agreement_texts_router(db=db, get_current_user=get_current_user),
+    dependencies=PRODUCT_FACILITY_DEPS,
+)
+
+# FF-30-R006 — send a document request for signature through DocuSign
+# (core/docusign_envelopes.py, founder rows D1-D5, 28 Oct), behind
+# COMMS_FEATURES=docusign_send (every route is 404 while it is off). Live
+# envelopes also need DOCUSIGN_LIVE_ENVELOPES_ENABLED and live hosts.
+api_router.include_router(
+    build_docusign_sending_router(db=db, get_current_user=get_current_user),
     dependencies=PRODUCT_FACILITY_DEPS,
 )
 
