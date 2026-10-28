@@ -27,6 +27,12 @@ ON = "dispatch_ledger,recipient_quiet_hours"
 def clock(monkeypatch):
     state = {"now": NOW}
     monkeypatch.setattr(N, "_now", lambda: state["now"])
+    # The barn-wide hold (switch off) reads the barn clock, not N._now: freeze
+    # it too, or its window holds only when the run happens to fall inside it.
+    from core import barn_clock
+    real_state = barn_clock.quiet_hours_state
+    monkeypatch.setattr(barn_clock, "quiet_hours_state",
+                        lambda settings, now=None: real_state(settings, now or state["now"]))
     return state
 
 
