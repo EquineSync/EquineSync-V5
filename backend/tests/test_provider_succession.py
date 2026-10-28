@@ -498,3 +498,75 @@ def test_only_this_handovers_own_endings_count(client, isolated_app_database, en
     run(client)
     rid = requests_for(client, OWNER2)[0]["id"]
     assert decide(client, OWNER2, rid).status_code == 409
+
+
+# --- founder P3c: a request lasts until the later of start + 30 days and handover + 30 days ------------
+
+def test_a_request_for_a_handover_eleven_months_out_is_still_open_after_it(client, isolated_app_database, enabled):
+    from datetime import date
+    from core import provider_succession as ps
+    db = seed(isolated_app_database)
+    on = datetime.now(timezone.utc).date() + timedelta(days=335)
+    handover(client, handover_on=on.isoformat())
+    row = db.provider_succession_requests.find_one({"horse_id": "su-h1"})
+    assert row["expires_at"] == (datetime.combine(on, datetime.min.time(), timezone.utc)
+                                 + timedelta(days=30)).isoformat()
+    after_handover = datetime.combine(on + timedelta(days=10), datetime.min.time(), timezone.utc)
+    assert ps.request_status(row, after_handover) == "pending"                 # open past the handover itself
+    assert ps.request_status(row, after_handover + timedelta(days=21)) == "expired"
+    assert ps.request_expiry(datetime(2026, 1, 1, tzinfo=timezone.utc), date(2025, 12, 1)) == \
+        datetime(2026, 1, 31, tzinfo=timezone.utc)                             # never earlier than start + 30
+
+
+# --- founder P3b: the owner sees what the successor gets and does not get ------------------------------
+
+def test_the_owner_sees_what_the_successor_gets_and_does_not(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    handover(client)
+    req = requests_for(client, OWNER)[0]
+    assert "Access to this horse" in req["successor_gets"]
+    assert any("labelled as theirs" in g for g in req["successor_gets"])
+    assert {"The previous provider's invoices", "Their payouts", "Their disputes", "Their messages"} == \
+        set(req["successor_does_not_get"])
+    assert req["grant_terms"] == {"ends": None, "redactions": ["owner_identity"]}   # no end date (P3a)
+
+
+def _owner_grant_to_next(db, gid, *, ends_at=None, redactions=("owner_identity",)):
+    db.horse_access_grants.insert_one({
+        "id": gid, "barn_id": BARN, "horse_id": "su-h1", "grant_type": "ledger_view", "category": "provider",
+        "grantee_user_id": NEXT, "granted_by_user_id": OWNER, "granted_by_role": "owner", "status": "active",
+        "scope": ["read"], "redactions": list(redactions), "ends_at": ends_at,
+        "starts_at": "2026-01-01T00:00:00+00:00", "created_at": "2026-01-01T00:00:00+00:00"})
+
+
+def test_the_issued_grant_has_no_end_date(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)   # P3a: what the view promises is what is issued
+    handover(client)
+    rid = requests_for(client, OWNER)[0]["id"]
+    gid = decide(client, OWNER, rid).json() and db.provider_succession_requests.find_one({"id": rid})["grant_id"]
+    issued = db.horse_access_grants.find_one({"id": gid})
+    assert issued["ends_at"] is None and issued["redactions"] == ["owner_identity"]
+
+
+@pytest.mark.parametrize("held", [{"ends_at": "2030-01-01T00:00:00+00:00"}, {"redactions": ()}])
+def test_a_held_grant_on_other_terms_does_not_stand_in_for_the_accepted_one(
+        client, isolated_app_database, enabled, held):
+    db = seed(isolated_app_database)   # an end date, or fewer redactions, than the owner was shown
+    _owner_grant_to_next(db, "su-held", **held)
+    handover(client)
+    rid = requests_for(client, OWNER)[0]["id"]
+    assert decide(client, OWNER, rid).status_code == 200
+    gid = db.provider_succession_requests.find_one({"id": rid})["grant_id"]
+    assert gid != "su-held"
+    issued = db.horse_access_grants.find_one({"id": gid})
+    assert issued["ends_at"] is None and issued["redactions"] == ["owner_identity"]
+
+
+def test_a_held_grant_on_the_same_terms_is_used(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    _owner_grant_to_next(db, "su-held")
+    handover(client)
+    rid = requests_for(client, OWNER)[0]["id"]
+    decide(client, OWNER, rid)
+    assert db.provider_succession_requests.find_one({"id": rid})["grant_id"] == "su-held"
+    assert db.horse_access_grants.count_documents({"grantee_user_id": NEXT, "granted_by_user_id": OWNER}) == 1
