@@ -7,6 +7,7 @@ import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import MessageCareRecipients from "../components/MessageCareRecipients";
 import useCommunicationDraft from "../hooks/useCommunicationDraft";
 import { CommunicationDraftStatus } from "../components/OwnerUpdateEditors";
+import { CorrectionLineage, MessageCorrectionEditor } from "../components/MessageCorrection";
 const EMPTY_FORM = { subject: "", body: "", visibility: "staff_only" };
 
 export default function Messaging() {
@@ -20,6 +21,8 @@ function MessagingWorkspace({ user }) {
   const [recipientRefresh, setRecipientRefresh] = useState(0);
   // FD-2026-09-20-27: a minor-safety refusal explains itself to the sender.
   const [blocked, setBlocked] = useState(null);
+  // FF-28-R011: the author's own message being corrected, by id.
+  const [correcting, setCorrecting] = useState(null);
   // G1 WS-E communications: attachments (-010) and read acknowledgment (-009)
   const attachments = usePrivateAttachments({ adapter: "message_composer" });
   const files = attachments.files;
@@ -84,7 +87,10 @@ function MessagingWorkspace({ user }) {
     catch (err) { if (version === generation.current) toast.error(err?.response?.data?.detail || "Could not open the attachment."); }
   };
   const mine = (m) => m.from_user_id === user?.id;
-  const ackedByMe = (m) => (m.read_by || []).some((r) => r.user_id === user?.id);
+  // FF-28-R011: an acknowledgment of an earlier wording does not count for the corrected one.
+  const ackedVersion = (r) => r.version || 1;
+  const ackedByMe = (m) => (m.read_by || []).some((r) => r.user_id === user?.id && ackedVersion(r) >= (m.correction_version || 1));
+  const readLabel = (m, r) => ackedVersion(r) < (m.correction_version || 1) ? `${r.name} (an earlier version)` : r.name;
 
   return (
     <div data-testid="messaging-page">
@@ -140,6 +146,9 @@ function MessagingWorkspace({ user }) {
               </div>
               <div className="text-[12.5px] text-equine-platinum/60">From {typeof m.from_name === "string" && m.from_name.trim() ? m.from_name.trim() : "Member"} · {fmtDate(m.created_at)}</div>
               <div className="text-equine-silver/80 text-[14px] mt-2">{m.body}</div>
+              <CorrectionLineage versions={m.correction_versions} correctedAt={m.corrected_at} formatTime={fmtDate} testId={`message-lineage-${m.id}`} />
+              {correcting === m.id && <MessageCorrectionEditor message={m} post={(path, body) => api.post(path, body, draft.requestContext)}
+                onSaved={() => { setCorrecting(null); load(); }} onStale={load} onCancel={() => setCorrecting(null)} />}
               {(m.attachments || []).length > 0 && (
                 <div className="mt-2 flex flex-wrap gap-2" data-testid={`message-attachments-${m.id}`}>
                   {m.attachments.map((a) => <button key={a.id} type="button" onClick={() => openAttachment(m, a)} data-testid={`message-attachment-${a.id}`} className="text-[12px] px-2 py-1 rounded border border-equine-silver/15 text-equine-lilac">{a.filename}</button>)}
@@ -147,10 +156,11 @@ function MessagingWorkspace({ user }) {
               )}
               <div className="mt-2 flex items-center justify-between gap-3 flex-wrap">
                 <div className="text-[12px] text-equine-platinum/50" data-testid={`message-read-by-${m.id}`}>
-                  {(m.read_by || []).length > 0 ? `Read by ${m.read_by.map((r) => r.name).join(", ")}` : mine(m) ? "Not yet acknowledged" : ""}
+                  {(m.read_by || []).length > 0 ? `Read by ${m.read_by.map((r) => readLabel(m, r)).join(", ")}` : mine(m) ? "Not yet acknowledged" : ""}
                 </div>
                 {!mine(m) && !ackedByMe(m) && <button type="button" onClick={() => acknowledge(m)} data-testid={`message-ack-${m.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3">Acknowledge</button>}
                 {!mine(m) && ackedByMe(m) && <span className="text-[12px] text-equine-sage" data-testid={`message-acked-${m.id}`}>Acknowledged</span>}
+                {m.can_correct === true && correcting !== m.id && <button type="button" onClick={() => setCorrecting(m.id)} data-testid={`message-correct-${m.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3">Correct</button>}
               </div>
             </div>
           ))}
