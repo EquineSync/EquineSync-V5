@@ -116,11 +116,40 @@ def test_adults_see_their_own_estimate_and_a_minors_own_login_sees_no_money(clie
     assert list(other["parties"]) == ["r_other"] and "r_adult" not in str(other)
 
 
+def _keyed_values(value, key=""):
+    if isinstance(value, dict):
+        for k, inner in value.items():
+            yield from _keyed_values(inner, str(k))
+    elif isinstance(value, (list, tuple)):
+        for inner in value:
+            yield from _keyed_values(inner, key)
+    else:
+        yield key, value
+
+
+def _all_values(value):
+    if isinstance(value, dict):
+        for inner in value.values():
+            yield from _all_values(inner)
+    elif isinstance(value, (list, tuple)):
+        for inner in value:
+            yield from _all_values(inner)
+    else:
+        yield value
+
+
 def test_a_budget_is_private_unless_the_adult_shares_it(client, db, event):
     ok(budget(client, event, "adult_tc", "tc-b-1", rider_id="r_adult", max_cents=80000))
     assert estimate(client, event)["shared_budgets"] == {}
     assert estimate(client, event, "adult_tc")["my_budgets"]["r_adult"]["max_cents"] == 80000
-    assert "80000" not in str(estimate(client, event, "other_tc"))
+    # Checked as a value, not a substring: the estimate carries a hex event id
+    # and version hash, whose random digits can contain "80000".
+    other = estimate(client, event, "other_tc")
+    assert other["my_budgets"] == {} and not other.get("shared_budgets")
+    numbers = [v for v in _all_values(other) if isinstance(v, (int, float)) and not isinstance(v, bool)]
+    assert 80000 not in numbers and 800 not in numbers  # in cents or in dollars
+    text = [v for k, v in _keyed_values(other) if isinstance(v, str) and k not in {"event_id", "estimate_version"}]
+    assert not [t for t in text if "80000" in t or "800.00" in t or "$800" in t]
     ok(budget(client, event, "adult_tc", "tc-b-2", rider_id="r_adult", max_cents=80000, share_with_trainer=True))
     assert estimate(client, event)["shared_budgets"] == {"r_adult": 80000}
     ok(budget(client, event, "adult_tc", "tc-b-3", rider_id="r_adult", max_cents=None))
