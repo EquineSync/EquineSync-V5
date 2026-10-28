@@ -270,3 +270,20 @@ def test_a_successor_who_owns_the_horse_gets_no_request_for_it(client, isolated_
     db.horses.update_one({"id": "su-h2"}, {"$set": {"owner_id": NEXT}})
     made = handover(client).json()
     assert made["requests"] == 1 and db.provider_succession_requests.count_documents({"horse_id": "su-h2"}) == 0
+
+
+def test_a_slow_accept_never_overwrites_a_claim_another_retook(
+        client, isolated_app_database, enabled, monkeypatch):
+    from core import horse_ledger_grants as hlg
+    db = seed(isolated_app_database)
+    handover(client)
+    rid = requests_for(client, OWNER)[0]["id"]
+
+    async def slow_grant(mdb, **kw):
+        # While this accept's grant is being issued, another accept retakes the claim.
+        await mdb.provider_succession_requests.update_one({"id": rid}, {"$inc": {"version": 5}})
+        return {"id": "g-slow"}
+    monkeypatch.setattr(hlg, "grant", slow_grant)
+    decide(client, OWNER, rid)
+    after = db.provider_succession_requests.find_one({"id": rid})
+    assert after["status"] == "accepting" and after.get("grant_id") is None   # the slow write did not land

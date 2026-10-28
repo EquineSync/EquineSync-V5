@@ -81,6 +81,7 @@ async def _current_provider(db, user_id: Any) -> Dict[str, Any]:
 
 
 def _abandoned(row: Dict[str, Any], now: datetime) -> bool:
+    """A claim with no claimed_at (written before claims carried one) counts as abandoned at once."""
     return row.get("status") == ACCEPTING and (row.get("claimed_at") or "") < (
         now - timedelta(seconds=CLAIM_SECONDS)).isoformat()
 
@@ -133,7 +134,7 @@ async def start(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any
     except DuplicateKeyError:
         raise HTTPException(409, "You already have an open handover; cancel it first.") from None
     expires = (now + timedelta(days=REQUEST_DAYS)).isoformat()
-    made = 0
+    made, requested = 0, []
     for horse_id, rows in sorted(by_horse.items()):
         horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
         owner = await hlg.horse_owner_user(db, horse) if horse else None
@@ -160,8 +161,9 @@ async def start(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any
             "subject_horse_ids": [horse_id], "occurred_at": now.isoformat(), "read_at": None,
             "created_at": now.isoformat()})
         made += 1
+        requested.append(horse_id)
     return {**{k: v for k, v in succession.items() if k != "open_key"}, "requests": made,
-            "horse_ids": sorted(by_horse)}
+            "requested_horse_ids": requested}
 
 
 async def mine(db, user: Dict[str, Any]) -> Dict[str, Any]:
@@ -248,6 +250,7 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, re
                 {"$set": {"status": ACCEPTING, "claimed_at": _now().isoformat()}, "$inc": {"version": 1}})
             if claim.matched_count != 1:
                 raise HTTPException(409, "This request changed. Reload it and try again.")
+            claimed = row["version"] + 1
             try:
                 doc = await hlg.grant(db, horse=horse, grantor=user,
                                       grantor_kind=hlg.grantor_role(user, horse) or "owner",
@@ -256,11 +259,12 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, re
                                       note=f"Handover from {row.get('predecessor_name') or 'the previous provider'}",
                                       request=request)
             except Exception:   # release the claim, so the owner can try again
-                await db[REQUESTS].update_one({"id": request_id, "status": ACCEPTING},
+                await db[REQUESTS].update_one({"id": request_id, "status": ACCEPTING, "version": claimed},
                                               {"$set": {"status": PENDING}, "$inc": {"version": 1}})
                 raise
             updates["grant_id"] = doc["id"]
-            await db[REQUESTS].update_one({"id": request_id, "status": ACCEPTING},
+            # Pinned to this claim, so a slow accept never overwrites a claim another retook.
+            await db[REQUESTS].update_one({"id": request_id, "status": ACCEPTING, "version": claimed},
                                           {"$set": updates, "$inc": {"version": 1}})
             await _notify(db, successor["id"], row, f"You now have access to {horse.get('name') or 'a horse'}",
                           f"{user.get('full_name') or 'The owner'} accepted the handover from "

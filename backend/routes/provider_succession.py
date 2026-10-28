@@ -49,7 +49,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await audit.record(action="provider_succession.started", user=user, request=request,
                            resource_type="provider_succession", resource_id=row["id"],
                            metadata={"successor_user_id": row["successor_user_id"], "requests": row["requests"],
-                                     "horse_ids": row["horse_ids"], "handover_on": row["handover_on"]})
+                                     "horse_ids": row["requested_horse_ids"], "handover_on": row["handover_on"]})
         return row
 
     @router.get("/service-provider/succession", dependencies=gated)
