@@ -268,3 +268,11 @@ def test_past_timing_and_an_inactive_provider_are_refused(client, isolated_app_d
     assert ask(client, preferred_timing={"mode": "exact", "at": "2021-05-01T09:00:00+00:00"}).status_code == 422
     db.users.update_one({"id": VET}, {"$set": {"account_status": "suspended"}})
     assert ask(client).status_code == 404
+
+
+def test_a_decline_cancels_a_visit_an_unfinished_accept_left(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    rid = ask(client).json()["id"]
+    orphan(db, rid)
+    client.post(f"/api/service-provider/visit-requests/{rid}/decline", headers=h(VET), json={"reason": "Booked up"})
+    assert db.provider_visits.find_one({"id": "pvisit_orphan"})["status"] == "cancelled"

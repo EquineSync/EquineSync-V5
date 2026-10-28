@@ -15,7 +15,8 @@ Planning needs the provider's Premium capability, as a directly planned visit
 does (routes/provider_visits.py). A request comes from an adult; when the
 provider's grant hides the owner's identity, the requester's name is withheld.
 A visit planned by an accept that never finished is cancelled when the request
-closes (withdrawn, expired or found closed by a retried accept).
+is withdrawn or declined, or when a retried accept finds it closed (expired
+included); nothing cancels it on expiry alone.
 """
 from __future__ import annotations
 
@@ -235,6 +236,7 @@ async def decline(db, user: Dict[str, Any], request_id: str, *, reason: Any) -> 
          "$inc": {"version": 1}})
     if result.matched_count != 1:
         raise HTTPException(409, "This request is no longer open.")
+    await _cancel_unfinished(db, row)
     await _notify(db, row["requested_by"], row, "provider_visit_request.declined",
                   f"{row.get('provider_name') or 'Your provider'} declined", text, "/providers/visit-requests")
     return _view(await db[COLLECTION].find_one({"id": request_id}, {"_id": 0}))
