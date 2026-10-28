@@ -984,6 +984,23 @@ def register_lifecycle(app, *, send_nudges):
         if os.environ.get("ENABLE_INBOX_RECURRENCE", "false").lower() in ("1", "true", "yes"):
             asyncio.create_task(_inbox_recurrence_loop())
 
+        # FF-44-R006: database watchdog behind /api/health/live, so the
+        # platform restarts an instance whose database connection is stuck
+        # (28 Oct 2026). Default-off opt-in; reads the database only to ping.
+        async def _liveness_db_watchdog_loop():
+            from core import db_watchdog
+            watchdog = db_watchdog.arm(db_watchdog.threshold())
+            while True:
+                try:
+                    await db_watchdog.watch(watchdog, lambda: db.command("ping"))
+                except Exception:
+                    logger.exception("Liveness database watchdog loop failed")
+                    runtime_state.mark_job_failure("liveness_db_watchdog")
+                    await asyncio.sleep(db_watchdog.INTERVAL)
+
+        if os.environ.get("ENABLE_LIVENESS_DB_WATCHDOG", "false").lower() in ("1", "true", "yes"):
+            asyncio.create_task(_liveness_db_watchdog_loop())
+
         # Phase 10B: structured startup-complete log — booleans/strings only,
         # no secrets/URLs/keys. Mirrors the /api/health/ready posture.
         def _enabled(flag: str) -> bool:
