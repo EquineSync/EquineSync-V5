@@ -4,7 +4,7 @@ Real app and MongoDB.
 """
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -20,6 +20,15 @@ ROLES = {"trainer_pw": "trainer", "trainer_2": "trainer", "manager_pw": "barn_ma
          "owner_pw": "horse_owner", "other_bm": "barn_manager"}
 TERMS = {"name": "Two-day program", "discipline": "Hunter", "commitment": {"sessions_per_week": 2, "days": ["mon", "wed"]},
          "update_cadence": "after_each_session", "exception_policy": "Trainer-cancelled sessions are made up the same week."}
+
+
+@pytest.fixture(autouse=True)
+def _dates_now():
+    """Read when each test starts, in UTC like the test barns: a long run can cross midnight, and the barn
+    judges "today" in its own zone."""
+    global _today, MON
+    _today = datetime.now(timezone.utc).date()
+    MON = _today - timedelta(days=_today.weekday() + 14)
 
 
 def h(user="trainer_pw"):
@@ -40,7 +49,8 @@ def code(response):
 def enrollment(client, isolated_app_database, monkeypatch):
     monkeypatch.setenv("TRAINING_FEATURES", "programs")
     d = isolated_app_database
-    d.barns.insert_many([{"id": BARN, "name": "PW", "status": "active"}, {"id": "barn_pw_other", "name": "O", "status": "active"}])
+    d.barns.insert_many([{"id": BARN, "name": "PW", "status": "active", "timezone": "UTC"},
+                         {"id": "barn_pw_other", "name": "O", "status": "active", "timezone": "UTC"}])
     for uid, role in ROLES.items():
         d.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": role,
                             "barn_id": "barn_pw_other" if uid == "other_bm" else BARN, "email_verified": True,

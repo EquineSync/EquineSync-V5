@@ -115,11 +115,14 @@ def test_the_rider_reports_practice_against_an_exact_version(client, db):
     assert staff["self_reports"][0]["item_changed_since"] is True
 
 
-@pytest.mark.parametrize("body", [{"practiced_on": "soon"}, {"practiced_on": (date.today() + timedelta(days=2)).isoformat()},
-                                  {"evidence": {"photo": "x.jpg"}}, {"item_version": True}, {"practiced_on": YESTERDAY}])
+# Built when the test runs, from the per-test dates, so no value is fixed at collection.
+@pytest.mark.parametrize("body", [lambda: {"practiced_on": "soon"},
+                                  lambda: {"practiced_on": (date.fromisoformat(TODAY) + timedelta(days=2)).isoformat()},
+                                  lambda: {"evidence": {"photo": "x.jpg"}}, lambda: {"item_version": True},
+                                  lambda: {"practiced_on": YESTERDAY}])
 def test_report_values_are_checked(client, db, body):
     item = ok(add(client))
-    assert report(client, item, **body).status_code in (409, 422)
+    assert report(client, item, **body()).status_code in (409, 422)
 
 
 def test_a_minors_guardian_reports_and_a_stranger_or_staff_cannot(client, db):
