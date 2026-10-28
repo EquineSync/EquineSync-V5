@@ -528,3 +528,19 @@ def test_a_renewal_after_a_lapse_starts_its_own_billing_chain(client, isolated_a
     assert billing(db, plan["id"], day(45)) is None                              # the gap bills nothing
     after = billing(db, plan["id"], day(65))
     assert after["anchor"] == day(60) and after["term_ends_on"] == day(240)
+
+
+def test_a_renewal_made_while_continuing_keeps_the_continuations_chain(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    cont = {"continuation": "month_to_month", "continuation_terms": {"price_cents": 9000, "notice_days": 30}}
+    plan = accept_v(client, offer(client, effective_from=day(0), ends_on=day(30), **cont).json()).json()
+    during = billing(db, plan["id"], day(50))
+    assert during["anchor"] == day(31)
+    db.provider_service_plans.update_one({"id": plan["id"]}, {"$set": {             # as if agreed months ago
+        "versions.0.effective_from": day(-100), "versions.0.ends_on": day(-40)}})
+    renewed = client.post(f"{BASE}/{plan['id']}/versions", headers=h(FARRIER),
+                          json={"terms": TERMS, "effective_from": day(10), "ends_on": day(120),
+                                "continuation": None})
+    assert renewed.status_code == 200, renewed.text
+    accept_v(client, renewed.json(), 2)
+    assert billing(db, plan["id"], day(15))["anchor"] == day(-39)               # the continuation's own start

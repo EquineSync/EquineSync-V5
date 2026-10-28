@@ -509,6 +509,10 @@ def _cadence_anchor(plan: Dict[str, Any], version: Dict[str, Any]) -> str:
         day_before = (date.fromisoformat(later["effective_from"]) - timedelta(days=1)).isoformat()
         if end and v.get("continuation") != al.MONTH_TO_MONTH and end < day_before:
             break   # it lapsed before the next began: a renewal after a gap starts its own chain
+        if end and v.get("continuation") == al.MONTH_TO_MONTH and later["effective_from"] > end:
+            # it was continuing when the next began: the chain is the continuation's, from its own start
+            anchor = (date.fromisoformat(end) + timedelta(days=1)).isoformat()
+            break
         anchor, later = v["effective_from"], v
     return anchor
 
