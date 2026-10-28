@@ -82,6 +82,20 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
   const open=async doc=>{try{const result=await download(doc);if(!result)return;const link=document.createElement("a");link.href=result.url;link.download=doc.filename||"horse-document";link.click();if(result.temporary)URL.revokeObjectURL(result.url);}catch(err){toast.error("Could not open the document.");}};
   const share=async doc=>{const current=scope.capture();try{const response=await api.post(`/horses/${horseId}/documents/${doc.id}/share`,{},scope.requestConfig);if(!current())return;await navigator.clipboard.writeText(response.data.url);if(current())toast.success("Link copied. It works for 15 minutes.");}catch{if(current())toast.error("Could not create a link.");}};
 
+  // FF-31-R010: one file listing every original this reader can download, with
+  // checksums and expiring links, and every document left out with the reason.
+  const exportAll = async () => {
+    const current=scope.capture();
+    try {
+      const r=await api.get(`/horses/${horseId}/documents/export-manifest`,scope.requestConfig);
+      if(!current())return;
+      const blob=new Blob([JSON.stringify(r.data,null,2)],{type:"application/json"});
+      const url=URL.createObjectURL(blob);const link=document.createElement("a");
+      link.href=url;link.download=`${(r.data.horse?.name||"horse").replace(/[^A-Za-z0-9_-]+/g,"-")}-documents.json`;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+      toast.success(`${r.data.counts.included} documents listed, ${r.data.counts.omitted} left out with reasons. Links in the file work for 15 minutes.${r.data.complete===false?" Only the newest documents fit in this file.":""}`);
+    } catch { if(current())toast.error("Could not export the documents."); }
+  };
+
   const archive = async (doc) => {
     try { await api.delete(`/horses/${horseId}/documents/${doc.id}`,scope.requestConfig); toast.success("Document removed"); load(); }
     catch (err) { toast.error(err?.response?.data?.detail || "Could not remove the document."); }
@@ -109,7 +123,10 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
           <FileText className="w-4 h-4 text-equine-lilac" />
           <div className="label-eyebrow">{title}</div>
         </div>
-        <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-platinum/45">Owner's documents</span>
+        <span className="flex items-center gap-3">
+          {data?.can_export && <button type="button" onClick={exportAll} data-testid={`${testid}-export`} className="text-[12px] underline text-equine-lilac">Export documents</button>}
+          <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-platinum/45">Owner's documents</span>
+        </span>
       </div>
       <p className="text-[12px] text-equine-platinum/60 mb-3">
         Coggins or EIA results, certificates of veterinary inspection and vaccination certificates, as issued. Stored copies are not validated by EquineSync. Lab reports and imaging belong to the veterinary record, not here.

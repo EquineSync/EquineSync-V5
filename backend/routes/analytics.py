@@ -57,8 +57,8 @@ def build_router(db, get_current_user, require_setup_role) -> APIRouter:
     @router.get("/analytics/metrics")
     async def metric_contracts(user=Depends(get_current_user)):
         require_setup_role(user)
-        from core.metric_contracts import REGISTRY, describe
-        return {"metrics": [describe(c) for c in REGISTRY.values()]}
+        from core.metric_contracts import describe, listed
+        return {"metrics": [describe(c) for c in listed()]}
 
     @router.get("/analytics/metrics/{metric_id}")
     async def metric(metric_id: str, user=Depends(get_current_user)):

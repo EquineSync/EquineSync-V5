@@ -108,6 +108,12 @@ class NotificationPrefsIn(BaseModel):
     email_rules: Optional[dict] = None
 
 
+class OwnerUpdateEmailIn(BaseModel):
+    """FF-29-R009: daily digest (default), each update, or off."""
+    model_config = ConfigDict(extra="forbid")
+    cadence: str = Field(pattern="^(daily|each|off)$")
+
+
 class QuietHoursIn(BaseModel):
     """FF-29-R002: follow the barn's quiet hours, or keep your own."""
     model_config = ConfigDict(extra="forbid")
@@ -374,6 +380,14 @@ def _rule_matches(rules: Optional[dict], event_type: str, category: Optional[str
     return bool(category and category in cats)
 
 
+def _storable_rules(rules):
+    """Rules with every category set as a sorted list (what Mongo stores and
+    ``_rule_matches`` reads equally)."""
+    if not isinstance(rules, dict):
+        return rules
+    return {event: sorted(cats) if isinstance(cats, (set, frozenset)) else cats for event, cats in rules.items()}
+
+
 async def _get_user_prefs(db, user_id: str) -> dict:
     rec = await db.notification_preferences.find_one({"user_id": user_id}, {"_id": 0})
     defaults = {
@@ -621,6 +635,15 @@ async def _candidate_recipients(db, event: dict) -> list[str]:
     """
     actor = event.get("actor_user_id")
     barn_id = event.get("barn_id") or event.get("tenant_id")
+    from core import owner_update_email as oue
+    if event.get("event_type") == oue.EVENT_TYPE:
+        # FF-29-R009: an owner update names its audience (who reads it in the
+        # app); it reaches exactly those people, current principals only.
+        # Recomputed now: an update archived, or a horse whose owners changed,
+        # since publishing reaches only those who can still read it.
+        # (current_audience counts current principals only.)
+        still = set(await oue.current_audience(db, event))
+        return sorted({str(x) for x in (event.get("recipient_user_ids") or []) if x and str(x) in still} - {actor})
     recipients = set()
     # Staff/admins
     staff_q = {"role": {"$in": ["admin", "barn_manager"]}}
@@ -688,6 +711,10 @@ async def _dispatch_event(db, event: dict, mailer):
         email_ok = prefs.get("email_enabled") and _rule_matches(
             prefs.get("email_rules"), et, cat,
         )
+        if et == "owner_update.published":
+            # FF-29-R009: the owner's cadence decides, not the category rules.
+            from core import owner_update_email as oue
+            email_ok = bool(prefs.get("email_enabled")) and oue.enabled() and oue.wants_each_email(prefs, event)
         if inbox_ok and not event.get("inbox_delivered_at"):
             await _deliver_inbox(db, uid, event)
             channels_used.append("inbox")
@@ -709,20 +736,31 @@ async def _dispatch_event(db, event: dict, mailer):
     delivered_to: list = []
     if email_wanted:
         # FD-2026-09-20-03: every email with a user-addressed recipient goes
-        # through the delivery-resolution chokepoint. The event summary is a
+        # through the delivery-resolution chokepoint. A task event summary is a
         # schedule or system notice on the founder's allowlist, so a 13 to 17
-        # recipient receives it without a guardian copy; an under-13 or
-        # unknown-age recipient is replaced by their guardians; a restricted
-        # adult-minor pair is held.
+        # recipient receives it without a guardian copy (an owner update is not,
+        # see below); an under-13 or unknown-age recipient is replaced by their
+        # guardians; a restricted adult-minor pair is held.
         from core.minor_communication import resolve_delivery_recipients
         actor = None
         if event.get("actor_user_id"):
             actor = await db.users.find_one({"id": event["actor_user_id"]}, {"_id": 0, "id": 1, "barn_id": 1,
                                                                              "role": 1, "minor_status": 1})
-        resolution = await resolve_delivery_recipients(
-            db, channel="email", recipient_user_ids=email_wanted,
-            source={"kind": "task_event", "id": event.get("id")}, template="task_event_notice", actor_user=actor,
-        )
+        if event.get("event_type") == "owner_update.published":
+            # FF-29-R009: an owner update is not a schedule or system notice,
+            # so it is not on the founder's allowlist: the minor rules apply in
+            # full (a 13 to 17 owner's guardians are copied).
+            resolution = await resolve_delivery_recipients(
+                db, channel="email", recipient_user_ids=email_wanted,
+                source={"kind": "task_event", "id": event.get("id")},
+                template="owner_update_notice", actor_user=actor,
+            )
+        else:
+            resolution = await resolve_delivery_recipients(
+                db, channel="email", recipient_user_ids=email_wanted,
+                source={"kind": "task_event", "id": event.get("id")},
+                template="task_event_notice", actor_user=actor,
+            )
         if _ledger_on():
             # FF-29-R011: each channel's outcome stands on its own; an inbox
             # row never certifies an email, and a held recipient is recorded.
@@ -1083,6 +1121,31 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
             {"user_id": user["id"]}, {"$set": {"quiet_hours": choice}, "$setOnInsert": {"user_id": user["id"]}}, upsert=True)
         return await _quiet_hours_view(user)
 
+    # FF-29-R009 (COMMS_FEATURES=owner_update_email): how routine owner
+    # updates reach this person by email: daily digest, each update, or off.
+    @router.get("/notifications/owner-update-email")
+    async def get_owner_update_email(user=Depends(get_current_user)):
+        from core import owner_update_email as oue
+        if not oue.enabled():
+            raise HTTPException(404, "Not found")
+        return {**oue.choice(await _get_user_prefs(db, user["id"])), "options": list(oue.CADENCES),
+                "daily_digest_available": oue.DAILY_DIGEST_AVAILABLE}
+
+    @router.put("/notifications/owner-update-email")
+    async def put_owner_update_email(body: OwnerUpdateEmailIn, user=Depends(get_current_user)):
+        from core import owner_update_email as oue
+        if not oue.enabled():
+            raise HTTPException(404, "Not found")
+        current = oue.choice(await _get_user_prefs(db, user["id"]))
+        if body.cadence != current["cadence"] or current["changed_at"] is None:
+            # The moment of the change is what keeps "each" from replaying earlier updates.
+            await db.notification_preferences.update_one(
+                {"user_id": user["id"]},
+                {"$set": {"owner_update_email": body.cadence, "owner_update_email_changed_at": _iso(_now())},
+                 "$setOnInsert": {"user_id": user["id"]}}, upsert=True)
+        return {**oue.choice(await _get_user_prefs(db, user["id"])), "options": list(oue.CADENCES),
+                "daily_digest_available": oue.DAILY_DIGEST_AVAILABLE}
+
     @router.get("/notifications/preferences")
     async def get_prefs(user=Depends(get_current_user)):
         return await _get_user_prefs(db, user["id"])
@@ -1107,6 +1170,10 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
                      "sms_consent_status", "sms_consent_source",
                      "sms_consent_language"):
             doc.setdefault(key, existing.get(key))
+        # The defaults hold categories as sets, which Mongo cannot store; a
+        # partial save by someone who never saved rules used to fail here.
+        for key in ("inbox_rules", "email_rules"):
+            doc[key] = _storable_rules(doc.get(key))
         await db.notification_preferences.update_one(
             {"user_id": user["id"]}, {"$set": doc}, upsert=True,
         )

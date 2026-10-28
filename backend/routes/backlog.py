@@ -1918,7 +1918,11 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         conflict = None
         doc = _base_doc(user=user, new_id=new_id, data=data)
         if module_key == "pasture-schedule" and turnout_plans.enabled():
-            doc["move_history"] = [turnout_plans.move_entry(None, data, user)]
+            # The names stay the record; the resolved ids (None when any name is unknown or
+            # shared) let others count by horse (FF-37-R007). Server-derived, never in data.
+            horse_ids = await turnout_plans.resolve_horse_ids(db, doc["barn_id"], data.get("horse_names"))
+            doc["horse_ids"] = horse_ids
+            doc["move_history"] = [turnout_plans.move_entry(None, data, user, horse_ids)]
         if financial_automation:doc["financial_context"] = True
         if module_key == "arena-schedule":
             from core import arena_admission
@@ -1977,9 +1981,14 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         fields = {"data": data, "updated_at": _now_iso(), "updated_by": user["id"],
                   **({"financial_context": True} if financial_automation else {})}
         if module_key == "pasture-schedule" and turnout_plans.enabled():
-            move = turnout_plans.move_entry(existing.get("data") or {}, data, user)
+            horse_ids = await turnout_plans.resolve_horse_ids(db, existing["barn_id"], data.get("horse_names"))
+            fields["horse_ids"] = horse_ids
+            move = turnout_plans.move_entry(existing.get("data") or {}, data, user, horse_ids)
             if move:  # the actual location history of a carried-out plan
                 fields["move_history"] = [*(existing.get("move_history") or []), move][-200:]
+        elif module_key == "pasture-schedule" and "horse_ids" in existing and \
+                data.get("horse_names") != (existing.get("data") or {}).get("horse_names"):
+            fields["horse_ids"] = None  # the switch is off: ids kept earlier can no longer be kept current
         if module_key == "training-plans":
             from core.training_plan_notes import reassignment_reset
             fields.update(reassignment_reset(existing, data, user))

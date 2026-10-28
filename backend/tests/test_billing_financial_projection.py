@@ -134,6 +134,32 @@ def test_list_fee_preview_summary_and_checkout_agree_without_provider_call(monke
     assert summary["reconciliation"][0]["reason"] == projection["collection_hold"]
 
 
+def _leaves(value, key=""):
+    """(key, scalar) for every leaf; lets a check skip ids, hashes and
+    timestamps, whose random digits can contain any short number."""
+    if isinstance(value, dict):
+        for k, inner in value.items():
+            yield from _leaves(inner, str(k))
+    elif isinstance(value, (list, tuple)):
+        for inner in value:
+            yield from _leaves(inner, key)
+    else:
+        yield key, value
+
+
+def _discloses_amount(rows, cents):
+    """The amount in cents or in dollars, as a number or in text."""
+    dollars = cents / 100
+    texts = (str(cents), f"{dollars:.2f}", f"${dollars:,.2f}")
+    for key, value in _leaves(rows):
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and abs(value) in (cents, dollars):
+            return True
+        machine = key == "id" or key.endswith(("_id", "_hash", "_version", "_at")) or key in {"version", "hash"}
+        if isinstance(value, str) and not machine and any(t in value for t in texts):
+            return True
+    return False
+
+
 def test_linked_credit_blocks_all_projections_without_disclosing_other_party(monkeypatch):
     db = _FakeDB()
     db.invoices.rows += [invoice(), invoice(id="credit", owner_id="undisclosed-other", status="credit",
@@ -143,7 +169,7 @@ def test_linked_credit_blocks_all_projections_without_disclosing_other_party(mon
     rows = client.get("/api/billing/my-invoices").json()
     assert len(rows) == 1 and rows[0]["id"] == "invoice"
     assert "credit" in rows[0]["financial_projection"]["collection_hold"]
-    assert "undisclosed-other" not in str(rows) and "3000" not in str(rows)
+    assert "undisclosed-other" not in str(rows) and not _discloses_amount(rows, 3000)
     assert client.post("/api/invoices/invoice/checkout").status_code == 409
     # Another tenant's linked ID cannot hold an otherwise eligible bill.
     db.invoices.rows[-1]["barn_id"] = "elsewhere"

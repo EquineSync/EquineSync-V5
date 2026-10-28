@@ -155,6 +155,8 @@ from routes.provider_practices import build_router as build_provider_practices_r
 from routes.provider_service_menu import build_router as build_provider_service_menu_router
 from routes.dispute_cases import build_router as build_dispute_cases_router
 from routes.provider_directory import build_router as build_provider_directory_router
+from routes.provider_referrals import build_router as build_provider_referrals_router
+from routes.provider_succession import build_router as build_provider_succession_router
 from routes.pilot_close_scorecard import build_router as build_pilot_close_scorecard_router
 from routes.testimonial_consents import build_router as build_testimonial_consents_router
 from routes.provider_visit_prep import build_router as build_provider_visit_prep_router
@@ -842,6 +844,16 @@ if _care_task_outcomes.enabled():
         get_current_user=get_current_user,
     ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-21-R002 recurrence preview (routes/care_recurrence.py): mounts only when
+# CARE_RECURRENCE_ENABLED is true for this environment.
+from core import care_recurrence as _care_recurrence  # noqa: E402
+if _care_recurrence.enabled():
+    from routes.care_recurrence import build_router as build_care_recurrence_router  # noqa: E402
+    api_router.include_router(build_care_recurrence_router(
+        db=db,
+        get_current_user=get_current_user,
+    ), dependencies=PRODUCT_FACILITY_DEPS)
+
 # Phase 15.A — facility-level Stripe Subscriptions (routes/subscriptions.py)
 # Mixed-auth router (anonymous `/webhook/stripe-subscriptions` + public
 # `/billing/plans-public` + authenticated tenant routes). Optional-auth
@@ -927,6 +939,21 @@ api_router.include_router(build_dispute_cases_router(
 # founder decision 27 Oct 2026, "Build dormant now"), behind
 # PROVIDER_FEATURES=directory, off through the pilot (every route is 404 while it is off).
 api_router.include_router(build_provider_directory_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-27-R006 — referral codes and the retained-payment trigger (core/provider_referrals.py;
+# founder rows A26 and B19, 27 Oct 2026), behind PROVIDER_FEATURES=referrals (404 while off).
+# Finance's grant stays off until FINANCE_FEATURES=referral_credit.
+api_router.include_router(build_provider_referrals_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-46-R009 — provider succession, part C: per-horse consent (core/provider_succession.py;
+# founder decision 27 Oct 2026, B17), behind PROVIDER_FEATURES=succession (404 while off).
+api_router.include_router(build_provider_succession_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)

@@ -106,6 +106,30 @@ async def _horse_ids_for(db, barn_id: str, names: List[str]) -> Optional[Set[str
     return out
 
 
+async def resolve_horse_ids(db, barn_id: str, value: Any) -> Optional[List[str]]:
+    """The horses a pasture block's names refer to, one id per name in order, for
+    anything that must count by horse (FF-37-R007). None when any name matches no
+    current horse or more than one: an ambiguous name is never guessed. The names
+    themselves stay the record."""
+    names = _names(value)
+    if not names:
+        return []
+    rows = await db.horses.find({"barn_id": barn_id, "archived_at": {"$exists": False}, "lifecycle_state": {"$ne": "merged"}},
+                                {"_id": 0, "id": 1, "name": 1, "barn_name": 1}).to_list(2000)
+    by_name: Dict[str, Set[str]] = {}
+    for row in rows:
+        for key in (row.get("name"), row.get("barn_name")):
+            if key:
+                by_name.setdefault(" ".join(str(key).split()).lower(), set()).add(row["id"])
+    out: List[str] = []
+    for name in names:
+        ids = by_name.get(" ".join(name.split()).lower()) or set()
+        if len(ids) != 1:
+            return None
+        out.append(next(iter(ids)))
+    return out
+
+
 OCCUPYING = {"occupied", "hold"}
 
 
@@ -146,15 +170,18 @@ async def check(db, user: Dict[str, Any], barn_id: str, module_key: str, data: D
                                   "message": "A trainer (or their designee) plans turnout only for horses on that trainer's roster."})
 
 
-def move_entry(previous: Optional[Dict[str, Any]], data: Dict[str, Any], user: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def move_entry(previous: Optional[Dict[str, Any]], data: Dict[str, Any], user: Dict[str, Any],
+               horse_ids: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
     """A carried-out move, kept as history (QR-094: "actual location history"),
-    with where the horses were at that moment."""
+    with where the horses were at that moment: their names as written and, when
+    every name resolved to one horse, their ids (resolve_horse_ids; None = unknown)."""
     before, after = (previous or {}).get("status"), (data or {}).get("status")
     if previous is not None and before == after:
         return None
     return {"from": before, "to": after, "at": _now(), "by_user_id": user.get("id"),
             "by_name": user.get("full_name") or "Staff",
-            "pasture": data.get("pasture"), "group_name": data.get("group_name"), "horse_names": data.get("horse_names")}
+            "pasture": data.get("pasture"), "group_name": data.get("group_name"), "horse_names": data.get("horse_names"),
+            "horse_ids": horse_ids}
 
 
 async def check_horse_record(db, user: Dict[str, Any], barn_id: str, horse: Dict[str, Any], updates: Dict[str, Any]) -> None:

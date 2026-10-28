@@ -85,6 +85,18 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not result.matched_count:
             raise HTTPException(409, "The update changed. Review its current version before continuing.")
 
+    async def _email_readers(doc, user) -> None:
+        """FF-29-R009 (COMMS_FEATURES=owner_update_email): queue the update for
+        the readers who chose an email for each update. Never blocks a publish."""
+        from core import owner_update_email as oue
+        if not doc or not oue.enabled():
+            return
+        try:
+            await oue.emit_care_update(db, doc, user.get("id"))
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("owner update email event failed for update=%s", doc.get("id"))
+
     async def _require_horse(user, horse_id: str) -> None:
         # Reuses the Phase 6A contract: a foreign/absent horse id returns the
         # same generic 404 (no existence leak).
@@ -285,7 +297,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             resource_type="owner_update", resource_id=update_id,
             metadata={"kind": doc["kind"], "visibility": doc["visibility"]},
         )
-        return await db.owner_updates.find_one(scope, {"_id": 0})
+        published = await db.owner_updates.find_one(scope, {"_id": 0})
+        await _email_readers(published, user)
+        return published
 
     # ---------------- Phase 7B: review workflow ----------------
 
@@ -342,7 +356,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             resource_type="owner_update", resource_id=update_id,
             metadata={"kind": doc["kind"], "visibility": doc["visibility"]},
         )
-        return await db.owner_updates.find_one(scope, {"_id": 0})
+        published = await db.owner_updates.find_one(scope, {"_id": 0})
+        await _email_readers(published, user)
+        return published
 
     @router.post(
         "/owner-updates/{update_id}/request-changes",

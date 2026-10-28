@@ -1,7 +1,7 @@
 """FF-13-R006/R007/R009: owner updates from program work, truthful delivery, goal links. Real app and MongoDB."""
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -15,6 +15,16 @@ TERMS = {"name": "Weekly program", "discipline": "Hunter", "commitment": {"sessi
 _today = date.today()
 MON = _today - timedelta(days=_today.weekday() + 14)
 DAY = MON.isoformat()
+
+
+@pytest.fixture(autouse=True)
+def _dates_now():
+    """Read when each test starts, in UTC like the test barns: a long run can cross midnight, and the barn
+    judges "today" in its own zone."""
+    global _today, MON, DAY
+    _today = datetime.now(timezone.utc).date()
+    MON = _today - timedelta(days=_today.weekday() + 14)
+    DAY = MON.isoformat()
 
 
 def h(user="trainer_pu"):
@@ -36,7 +46,8 @@ def done(client, isolated_app_database, monkeypatch):
     """A completed session with an accepted brief update and private notes."""
     monkeypatch.setenv("TRAINING_FEATURES", "programs")
     d = isolated_app_database
-    d.barns.insert_many([{"id": BARN, "name": "PU", "status": "active"}, {"id": "barn_pu_other", "name": "O", "status": "active"}])
+    d.barns.insert_many([{"id": BARN, "name": "PU", "status": "active", "timezone": "UTC"},
+                         {"id": "barn_pu_other", "name": "O", "status": "active", "timezone": "UTC"}])
     for uid, role in ROLES.items():
         d.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": f"Name {uid}", "role": role,
                             "barn_id": "barn_pu_other" if uid == "other_bm" else BARN, "email_verified": True,
