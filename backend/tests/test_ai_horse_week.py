@@ -107,15 +107,25 @@ def test_an_active_owner_subscription_row_also_counts(on):
     assert client.get(ROOT + "/offered").json()["offered"] is True
 
 
-@pytest.mark.parametrize("tier", ["starter_barn", "advanced_barn", "elite_barn", "enterprise", "community_program",
-                                  "trainer_no_lesson", "trainer_lesson_15", "trainer_lesson_50"])
+@pytest.mark.parametrize("tier", ["starter_barn", "advanced_barn", "elite_barn", "enterprise", "community_program"])
 def test_a_free_owner_at_a_paid_barn_may_ask(on, tier):
-    """Founder B26c/B26d: any paid coverage, the owner's own plan or the horse's barn or trainer plan."""
+    """Founder B26c: any paid coverage, the owner's own plan or the horse's barn plan."""
     db, _, client = setup(plan="free", status="active")
     db.barns.rows[0]["subscription_id"] = "sub-barn"
     db.subscriptions.rows = [{"id": "sub-barn", "barn_id": "barn", "plan_tier_code": tier, "status": "active"}]
     assert client.get(ROOT + "/offered").json()["offered"] is True
     assert client.get(ROOT + "/context?subject=h1").status_code == 200
+
+
+@pytest.mark.parametrize("tier", ["trainer_no_lesson", "trainer_lesson_15", "trainer_lesson_50"])
+def test_a_free_owner_hosted_in_a_paying_trainers_workspace_may_ask(on, tier):
+    """Founder B26d. Since #708 a trainer plan is billed to the trainer's private workspace
+    (core/billing_workspace.personal_workspace_id); an owner the trainer hosts there is covered."""
+    db, _, client = setup(plan="free", status="active")
+    db.barns.rows[0].update({"id": "barn", "billing_scope": "standalone_individual_owner", "subscription_id": "sub-trainer"})
+    db.subscriptions.rows = [{"id": "sub-trainer", "barn_id": "barn", "owner_user_id": "trainer-t", "plan_tier_code": tier,
+                              "status": "active"}]
+    assert client.get(ROOT + "/offered").json()["offered"] is True
 
 
 @pytest.mark.parametrize("tier,status", [("starter_barn", "canceled"), ("free", "active"), ("trainer_lesson_15", "canceled"),
