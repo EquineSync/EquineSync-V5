@@ -38,14 +38,9 @@ logger = logging.getLogger(__name__)
 SWITCH = "ENABLE_LIVENESS_DB_WATCHDOG"
 THRESHOLD_ENV = "LIVENESS_DB_STUCK_SECONDS"
 DEFAULT_THRESHOLD = 300
-MIN_THRESHOLD = 60           # never shorter than the platform's own 60 s restart window
+MIN_THRESHOLD = 120          # long enough that a minute-long failover or maintenance never trips it
 INTERVAL = 15                # seconds between pings
 PING_TIMEOUT = 10            # a ping slower than this counts as a failure
-
-
-def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
-    e = os.environ if env is None else env
-    return (e.get(SWITCH) or "false").lower() in ("1", "true", "yes")
 
 
 def threshold(env: Optional[Mapping[str, str]] = None) -> int:
@@ -63,14 +58,17 @@ class Watchdog:
         self.failing_since: Optional[float] = None
         self.tripped_logged = False
 
-    def record(self, ok: bool, now: float) -> None:
+    def record(self, ok: bool, now: float, error: Optional[str] = None) -> None:
         if ok:
-            if self.tripped_logged:
-                logger.warning("database reachable again; /api/health/live answers 200")
+            if self.failing_since is not None:
+                logger.warning("database reachable again after %d s; /api/health/live answers 200",
+                               int(now - self.failing_since))
             self.failing_since = None
             self.tripped_logged = False
         elif self.failing_since is None:
             self.failing_since = now
+            logger.warning("database ping failed (%s); /api/health/live fails if this lasts %d s",
+                           error or "unknown", self.threshold)
 
     def stuck(self, now: float) -> bool:
         return self.failing_since is not None and now - self.failing_since >= self.threshold
@@ -112,24 +110,32 @@ async def watch(watchdog: Watchdog, ping: Callable[[], Awaitable[Any]], *,
                 rounds: Optional[int] = None) -> None:
     """Ping forever (or ``rounds`` times), recording each outcome.
 
-    A ping slower than ``ping_timeout`` counts as failed, but it is left to
-    finish rather than started again, so slow pings never pile up behind the
-    driver's own 30 s server-selection wait.
+    Each ping has one budget of ``ping_timeout`` from its own start. A ping
+    that has not answered within it counts as failed, every round it stays
+    outstanding, and its late answer is never counted as a success. It is left
+    to finish rather than started again, so slow pings never pile up behind
+    the driver's own 30 s server-selection wait. A ping that is itself
+    cancelled counts as failed; only cancelling the watchdog task stops it.
     """
     pending: Optional[asyncio.Future] = None
+    started = 0.0
     done_rounds = 0
     while rounds is None or done_rounds < rounds:
         if pending is None or pending.done():
             pending = asyncio.ensure_future(ping())
+            started = clock()
+        ok, error = False, None
         try:
-            await asyncio.wait_for(asyncio.shield(pending), ping_timeout)
+            await asyncio.wait_for(asyncio.shield(pending), max(0.0, ping_timeout - (clock() - started)))
             ok = True
         except asyncio.CancelledError:
-            raise
-        except Exception:
-            ok = False
+            if not pending.cancelled():
+                raise  # the watchdog task itself is being cancelled (shutdown)
+            error = "CancelledError"
+        except Exception as exc:  # timeout or a failed ping; class name only, never the message
+            error = type(exc).__name__
         if pending.done() and not pending.cancelled():
             pending.exception()  # mark a failed ping's error as retrieved
-        watchdog.record(ok, clock())
+        watchdog.record(ok, clock(), error)
         done_rounds += 1
         await sleep(interval)

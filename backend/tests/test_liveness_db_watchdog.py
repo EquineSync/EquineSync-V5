@@ -26,14 +26,16 @@ def _disarmed():
 
 # ── switch and threshold ─────────────────────────────────────────────────
 
-def test_off_unless_switched_on():
-    assert db_watchdog.enabled({}) is False
-    assert db_watchdog.enabled({"ENABLE_LIVENESS_DB_WATCHDOG": "false"}) is False
-    assert db_watchdog.enabled({"ENABLE_LIVENESS_DB_WATCHDOG": "true"}) is True
+def test_lifespan_starts_it_only_when_switched_on_and_pings_the_real_database():
+    lifespan = (ROOT / "backend/core/lifespan.py").read_text(encoding="utf-8")
+    assert ('if os.environ.get("ENABLE_LIVENESS_DB_WATCHDOG", "false").lower() in ("1", "true", "yes"):\n'
+            '            asyncio.create_task(_liveness_db_watchdog_loop())') in lifespan
+    assert "watchdog = db_watchdog.arm(db_watchdog.threshold())" in lifespan
+    assert 'await db_watchdog.watch(watchdog, lambda: db.command("ping"))' in lifespan
 
 
 @pytest.mark.parametrize("raw,expected", [
-    (None, 300), ("", 300), ("abc", 300), ("600", 600), ("30", 60), ("-5", 60), (" 120 ", 120),
+    (None, 300), ("", 300), ("abc", 300), ("600", 600), ("60", 120), ("-5", 120), (" 180 ", 180),
 ])
 def test_threshold(raw, expected):
     env = {} if raw is None else {"LIVENESS_DB_STUCK_SECONDS": raw}
@@ -101,26 +103,37 @@ def test_trip_and_recovery_are_logged_once(caplog):
 
 # ── the background pinger ────────────────────────────────────────────────
 
+class _Clock:
+    """A fake monotonic clock that the fake sleep advances."""
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    async def sleep(self, seconds):
+        self.now += seconds
+
+
 def _run(coro):
     return asyncio.new_event_loop().run_until_complete(coro)
 
 
 def test_watch_records_failures_and_successes():
     outcomes = iter([RuntimeError("no primary"), RuntimeError("no primary"), None])
-    clock = iter([0.0, 15.0, 30.0])
 
     async def ping():
         result = next(outcomes)
         if isinstance(result, Exception):
             raise result
 
-    w = db_watchdog.Watchdog(T)
-    seen = []
+    w, clock, seen = db_watchdog.Watchdog(T), _Clock(), []
 
-    async def sleep(_):
+    async def sleep(seconds):
         seen.append(w.failing_since)
+        await clock.sleep(seconds)
 
-    _run(db_watchdog.watch(w, ping, clock=lambda: next(clock), sleep=sleep, rounds=3))
+    _run(db_watchdog.watch(w, ping, clock=clock, sleep=sleep, rounds=3))
     assert seen == [0.0, 0.0, None]
 
 
@@ -134,19 +147,108 @@ def test_a_hung_ping_counts_as_failed_and_is_not_restarted():
             calls.append(1)
             return never
 
-        clock = iter([0.0, 15.0, 30.0, 45.0])
-        w = db_watchdog.Watchdog(T)
-
-        async def sleep(_):
-            pass
-
-        await db_watchdog.watch(w, ping, ping_timeout=0.01, clock=lambda: next(clock), sleep=sleep, rounds=4)
+        w, clock = db_watchdog.Watchdog(T), _Clock()
+        await db_watchdog.watch(w, ping, ping_timeout=0.01, clock=clock, sleep=clock.sleep, rounds=4)
         never.cancel()
         return w
 
     w = _run(scenario())
     assert w.failing_since == 0.0
     assert calls == [1]                       # one outstanding ping, never piled up
+
+
+@pytest.mark.parametrize("slowness", [1.2, 3.0, 10.0])
+def test_a_late_answer_never_counts_as_success(slowness):
+    # A database answering slower than the ping budget is down for this purpose,
+    # whether the late answer lands during the wait, the sleep or a later round.
+    timeout = 0.02
+
+    async def ping():
+        await asyncio.sleep(timeout * slowness)
+
+    outcomes = []
+
+    class W(db_watchdog.Watchdog):
+        def record(self, ok, now, error=None):
+            outcomes.append(ok)
+            super().record(ok, now, error)
+
+    async def sleep(_):
+        await asyncio.sleep(timeout * 1.5)
+
+    _run(db_watchdog.watch(W(T), ping, ping_timeout=timeout, sleep=sleep, rounds=8))
+    assert outcomes == [False] * 8
+
+
+def test_a_cancelled_ping_counts_as_failed_and_the_watchdog_keeps_going():
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        futures = []
+
+        def ping():
+            future = loop.create_future()
+            futures.append(future)
+            if len(futures) == 1:
+                loop.call_soon(future.cancel)      # e.g. the driver's executor future is cancelled
+            else:
+                future.set_result({"ok": 1})
+            return future
+
+        w, clock = db_watchdog.Watchdog(T), _Clock()
+        seen = []
+
+        async def sleep(seconds):
+            seen.append(w.failing_since)
+            await clock.sleep(seconds)
+
+        await db_watchdog.watch(w, ping, ping_timeout=1, clock=clock, sleep=sleep, rounds=2)
+        return seen
+
+    assert _run(scenario()) == [0.0, None]
+
+
+def test_cancelling_the_watchdog_task_stops_it():
+    async def scenario():
+        async def ping():
+            await asyncio.sleep(10)
+
+        task = asyncio.ensure_future(db_watchdog.watch(db_watchdog.Watchdog(T), ping, ping_timeout=5))
+        await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    _run(scenario())
+
+
+def test_an_episode_start_is_logged_with_the_error_class_only(caplog):
+    async def ping():
+        raise RuntimeError("mongodb+srv://user:hunter2@host no primary")
+
+    clock = _Clock()
+    with caplog.at_level(logging.WARNING, logger="core.db_watchdog"):
+        _run(db_watchdog.watch(db_watchdog.Watchdog(T), ping, clock=clock, sleep=clock.sleep, rounds=3))
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1 and "RuntimeError" in warnings[0]
+    assert "hunter2" not in caplog.text and "mongodb" not in caplog.text
+
+
+def test_watch_against_a_real_database(_require_mongo):
+    from motor.motor_asyncio import AsyncIOMotorClient
+    import os
+
+    async def scenario():
+        client = AsyncIOMotorClient(os.environ["MONGO_URL"], serverSelectionTimeoutMS=5000)
+        db = client[os.environ["DB_NAME"]]
+        w, clock = db_watchdog.Watchdog(T), _Clock()
+        w.record(False, 0.0)                      # a failure episode in progress
+        try:
+            await db_watchdog.watch(w, lambda: db.command("ping"), clock=clock, sleep=clock.sleep, rounds=1)
+        finally:
+            client.close()
+        return w
+
+    assert _run(scenario()).failing_since is None  # the real ping succeeded and reset it
 
 
 # ── /api/health/live ─────────────────────────────────────────────────────
