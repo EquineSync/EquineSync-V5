@@ -1,0 +1,213 @@
+"""FF-46-R009 part C: provider succession by per-horse owner consent
+(core/provider_succession.py), behind PROVIDER_FEATURES=succession. Founder
+decision 27 Oct 2026, B17. Real application, normal JWT, test DB."""
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from core.auth import create_token
+
+BARN, OTHER_BARN = "su-barn", "su-barn-2"
+VET, NEXT, OWNER, OWNER2, STRANGER = "su-vet", "su-next", "su-owner", "su-owner2", "su-stranger"
+ROLES = {VET: ("veterinarian", BARN), NEXT: ("veterinarian", OTHER_BARN), OWNER: ("horse_owner", BARN),
+         OWNER2: ("horse_owner", BARN), STRANGER: ("horse_owner", BARN)}
+START = "/api/service-provider/succession"
+MINE = "/api/me/succession-requests"
+
+
+@pytest.fixture
+def enabled(monkeypatch):
+    monkeypatch.setenv("PROVIDER_FEATURES", "succession")
+
+
+def h(uid):
+    role, barn = ROLES[uid]
+    return {"Authorization": "Bearer " + create_token(uid, role, barn), "X-Active-Barn": barn}
+
+
+def seed(db):
+    db.barns.insert_many([{"id": BARN, "name": "Barn", "status": "active"},
+                          {"id": OTHER_BARN, "name": "Practice", "status": "active"}])
+    for uid, (role, barn) in ROLES.items():
+        db.users.insert_one({"id": uid, "barn_id": barn, "role": role, "full_name": uid.title(),
+                             "email": uid + "@example.invalid", "email_verified": True,
+                             "account_status": "active", "role_status": "active"})
+        db.account_memberships.insert_one({"id": f"m-{uid}", "user_id": uid, "account_id": barn, "barn_id": barn,
+                                           "account_type": "facility", "role": role, "role_status": "active",
+                                           "membership_status": "active"})
+    db.horses.insert_many([{"id": "su-h1", "barn_id": BARN, "name": "Bella", "owner_id": OWNER},
+                           {"id": "su-h2", "barn_id": BARN, "name": "Duke", "owner_id": OWNER2}])
+    # su-h1: the owner's FD-27 provider grant, with an owner-identity redaction.
+    db.horse_access_grants.insert_one({
+        "id": "su-g1", "barn_id": BARN, "horse_id": "su-h1", "grant_type": "ledger_view", "category": "provider",
+        "grantee_user_id": VET, "granted_by_user_id": OWNER, "granted_by_role": "owner", "status": "active",
+        "scope": ["read"], "redactions": ["owner_identity"], "ends_at": None,
+        "starts_at": "2026-01-01T00:00:00+00:00", "created_at": "2026-01-01T00:00:00+00:00"})
+    # su-h2: a barn assignment row.
+    db.horse_provider_assignments.insert_one({"id": "su-a2", "horse_id": "su-h2", "barn_id": BARN,
+                                              "provider_user_id": VET, "status": "active", "category": "vet"})
+    return db
+
+
+def handover(client, **over):
+    body = {"successor_user_id": NEXT,
+            "handover_on": (datetime.now(timezone.utc).date() + timedelta(days=14)).isoformat(),
+            "note": "Retiring at the end of the month", **over}
+    return client.post(START, headers=h(VET), json=body)
+
+
+def requests_for(client, uid):
+    return client.get(MINE, headers=h(uid)).json()["items"]
+
+
+def decide(client, uid, rid, decision="accept"):
+    return client.post(f"{MINE}/{rid}/decision", headers=h(uid), json={"decision": decision})
+
+
+def test_every_route_is_404_while_the_switch_is_off(client, isolated_app_database, monkeypatch):
+    monkeypatch.delenv("PROVIDER_FEATURES", raising=False)
+    seed(isolated_app_database)
+    assert handover(client).status_code == 404
+    assert client.get(MINE, headers=h(OWNER)).status_code == 404
+
+
+def test_each_owner_is_asked_per_horse_and_nothing_transfers_until_they_accept(client, isolated_app_database,
+                                                                               enabled):
+    db = seed(isolated_app_database)
+    made = handover(client)
+    assert made.status_code == 201, made.text
+    assert made.json()["requests"] == 2
+    assert db.horse_access_grants.count_documents({"grantee_user_id": NEXT}) == 0     # nothing yet
+    mine = requests_for(client, OWNER)
+    assert [(r["horse_name"], r["status"], r["successor_name"]) for r in mine] == [("Bella", "pending", NEXT.title())]
+    assert "owner_user_id" not in mine[0] and "redactions" not in mine[0]
+    assert [r["horse_name"] for r in requests_for(client, OWNER2)] == ["Duke"]
+    assert requests_for(client, STRANGER) == []
+    assert db.notifications.count_documents({"event_type": "provider_succession.requested"}) == 2
+
+
+def test_accepting_issues_the_owners_own_grant_with_the_predecessors_redactions(client, isolated_app_database,
+                                                                                enabled):
+    db = seed(isolated_app_database)
+    handover(client)
+    rid = requests_for(client, OWNER)[0]["id"]
+    assert decide(client, STRANGER, rid).status_code == 404                           # not their horse
+    done = decide(client, OWNER, rid)
+    assert done.status_code == 200 and done.json()["status"] == "accepted"
+    grant = db.horse_access_grants.find_one({"grantee_user_id": NEXT, "horse_id": "su-h1"})
+    assert grant["granted_by_user_id"] == OWNER and grant["category"] == "provider"
+    assert grant["redactions"] == ["owner_identity"] and grant["status"] == "active"
+    assert decide(client, OWNER, rid).status_code == 409                              # decided once
+    # The predecessor's grant is untouched (ending it is a later part); Duke stays ungranted to the successor.
+    assert db.horse_access_grants.find_one({"id": "su-g1"})["status"] == "active"
+    assert db.horse_access_grants.count_documents({"grantee_user_id": NEXT, "horse_id": "su-h2"}) == 0
+
+
+def test_declined_expired_and_cancelled_requests_leave_nothing(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    sid = handover(client).json()["id"]
+    r1 = requests_for(client, OWNER)[0]["id"]
+    assert decide(client, OWNER, r1, "decline").json()["status"] == "declined"
+    r2 = requests_for(client, OWNER2)[0]["id"]
+    db.provider_succession_requests.update_one({"id": r2}, {"$set": {"expires_at": "2020-01-01T00:00:00+00:00"}})
+    assert requests_for(client, OWNER2)[0]["status"] == "expired"
+    assert decide(client, OWNER2, r2).status_code == 409
+    assert client.post(f"{START}/{sid}/cancel", headers=h(VET)).json()["status"] == "cancelled"
+    assert db.horse_access_grants.count_documents({"grantee_user_id": NEXT}) == 0
+    # After a cancel a new handover may start; its waiting requests are withdrawn on a second cancel.
+    sid2 = handover(client).json()["id"]
+    client.post(f"{START}/{sid2}/cancel", headers=h(VET))
+    assert {r["status"] for r in requests_for(client, OWNER) if r["succession_id"] == sid2} == {"withdrawn"}
+
+
+def test_one_open_handover_and_a_cancelled_one_cannot_be_accepted(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    sid = handover(client).json()["id"]
+    assert handover(client).status_code == 409
+    rid = requests_for(client, OWNER)[0]["id"]
+    db.provider_successions.update_one({"id": sid}, {"$set": {"status": "cancelled", "open_key": None}})
+    assert decide(client, OWNER, rid).status_code == 409
+
+
+def test_a_horse_sold_since_is_the_new_owners_not_the_old(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    handover(client)
+    rid = requests_for(client, OWNER)[0]["id"]
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"owner_id": STRANGER}})
+    assert requests_for(client, OWNER) == [] and decide(client, OWNER, rid).status_code == 404
+
+
+@pytest.mark.parametrize("change", [{"account_status": "suspended"}, {"role": "horse_owner"}])
+def test_the_successor_must_be_a_current_provider_at_each_step(client, isolated_app_database, enabled, change):
+    db = seed(isolated_app_database)
+    handover(client)
+    rid = requests_for(client, OWNER)[0]["id"]
+    db.users.update_one({"id": NEXT}, {"$set": change})
+    assert decide(client, OWNER, rid).status_code in (404, 409)
+    assert db.horse_access_grants.count_documents({"grantee_user_id": NEXT}) == 0
+    assert db.provider_succession_requests.find_one({"id": rid})["status"] == "pending"
+
+
+@pytest.mark.parametrize("over", [{"successor_user_id": VET}, {"successor_user_id": OWNER},
+                                  {"successor_user_id": "su-nobody"}, {"handover_on": "2020-01-01"},
+                                  {"handover_on": "soon"}])
+def test_what_a_handover_refuses(client, isolated_app_database, enabled, over):
+    db = seed(isolated_app_database)
+    assert handover(client, **over).status_code in (404, 422)
+    assert db.provider_successions.count_documents({}) == 0
+
+
+def test_only_a_provider_with_grants_hands_over(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    assert client.post(START, headers=h(OWNER), json={"successor_user_id": NEXT,
+                                                      "handover_on": "2099-01-01"}).status_code == 403
+    db.horse_access_grants.delete_many({})
+    db.horse_provider_assignments.delete_many({})
+    assert handover(client).status_code == 409
+
+
+def test_the_providers_view_shows_states_not_owner_ids(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    handover(client)
+    item = client.get(START, headers=h(VET)).json()["items"][0]
+    assert {r["status"] for r in item["requests"]} == {"pending"} and "open_key" not in item
+    assert all("owner_user_id" not in r for r in item["requests"])
+
+
+def test_a_failed_grant_releases_the_request(client, isolated_app_database, enabled, monkeypatch):
+    from core import horse_ledger_grants as hlg
+    db = seed(isolated_app_database)
+    handover(client)
+    rid = requests_for(client, OWNER)[0]["id"]
+
+    async def boom(*a, **k):
+        raise RuntimeError("store down")
+    monkeypatch.setattr(hlg, "grant", boom)
+    with pytest.raises(RuntimeError):
+        decide(client, OWNER, rid)
+    assert db.provider_succession_requests.find_one({"id": rid})["status"] == "pending"
+
+
+def test_two_accepts_at_once_issue_one_grant(client, isolated_app_database, enabled):
+    import asyncio
+    import os
+    from fastapi import HTTPException
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import provider_succession as ps
+    db = seed(isolated_app_database)
+    handover(client)
+    rid = requests_for(client, OWNER)[0]["id"]
+    owner = db.users.find_one({"id": OWNER}, {"_id": 0})
+
+    async def go():
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            mdb = motor[db.name]
+            return await asyncio.gather(ps.decide(mdb, owner, rid, decision="accept"),
+                                        ps.decide(mdb, owner, rid, decision="accept"), return_exceptions=True)
+        finally:
+            motor.close()
+    results = asyncio.run(go())
+    assert sum(1 for r in results if isinstance(r, dict)) == 1
+    assert all(isinstance(r, HTTPException) and r.status_code == 409 for r in results if not isinstance(r, dict))
+    assert db.horse_access_grants.count_documents({"grantee_user_id": NEXT, "horse_id": "su-h1"}) == 1
