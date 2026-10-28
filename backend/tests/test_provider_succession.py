@@ -211,3 +211,62 @@ def test_two_accepts_at_once_issue_one_grant(client, isolated_app_database, enab
     assert sum(1 for r in results if isinstance(r, dict)) == 1
     assert all(isinstance(r, HTTPException) and r.status_code == 409 for r in results if not isinstance(r, dict))
     assert db.horse_access_grants.count_documents({"grantee_user_id": NEXT, "horse_id": "su-h1"}) == 1
+
+
+# Review of bdd33452, 27 Oct 2026.
+
+def test_an_abandoned_accept_can_be_retried_and_a_cancel_withdraws_it(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    sid = handover(client).json()["id"]
+    r1, r2 = requests_for(client, OWNER)[0]["id"], requests_for(client, OWNER2)[0]["id"]
+    for rid in (r1, r2):
+        db.provider_succession_requests.update_one({"id": rid}, {"$set": {
+            "status": "accepting", "claimed_at": "2020-01-01T00:00:00+00:00"}})
+    assert requests_for(client, OWNER)[0]["status"] == "pending"                   # shown as waiting again
+    assert decide(client, OWNER, r1).json()["status"] == "accepted"                 # and the owner can retry
+    assert db.horse_access_grants.count_documents({"grantee_user_id": NEXT, "horse_id": "su-h1"}) == 1
+    out = client.post(f"{START}/{sid}/cancel", headers=h(VET)).json()
+    assert out["withdrawn"] == 1 and db.provider_succession_requests.find_one({"id": r2})["status"] == "withdrawn"
+
+
+def test_only_the_owner_who_was_asked_decides(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    handover(client)
+    rid = requests_for(client, OWNER)[0]["id"]
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": [STRANGER]}})
+    assert decide(client, STRANGER, rid).status_code == 404                         # a co-owner was not asked
+    assert decide(client, OWNER, rid).status_code == 200
+
+
+def test_a_request_whose_predecessor_was_already_revoked_is_withdrawn(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    handover(client)
+    rid = requests_for(client, OWNER)[0]["id"]
+    db.horse_access_grants.update_one({"id": "su-g1"}, {"$set": {"status": "revoked"}})
+    r = decide(client, OWNER, rid)
+    assert r.status_code == 409 and "no longer has access" in r.json()["detail"]
+    assert db.provider_succession_requests.find_one({"id": rid})["status"] == "withdrawn"
+    assert db.horse_access_grants.count_documents({"grantee_user_id": NEXT}) == 0
+
+
+def test_only_the_owners_own_grant_counts_as_already_given_and_the_successor_is_told(
+        client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.horse_access_grants.insert_one({
+        "id": "su-trainer-g", "barn_id": BARN, "horse_id": "su-h1", "grant_type": "ledger_view",
+        "category": "provider", "grantee_user_id": NEXT, "granted_by_user_id": "su-trainer",
+        "granted_by_role": "trainer", "status": "active", "scope": ["read"], "redactions": [], "ends_at": None})
+    handover(client)
+    rid = requests_for(client, OWNER)[0]["id"]
+    assert decide(client, OWNER, rid).status_code == 200
+    mine = db.horse_access_grants.find_one({"grantee_user_id": NEXT, "granted_by_user_id": OWNER})
+    assert mine and mine["redactions"] == ["owner_identity"]
+    told = db.notifications.find_one({"user_id": NEXT, "event_type": "provider_succession.accepted"})
+    assert told and "Bella" in told["title"]
+
+
+def test_a_successor_who_owns_the_horse_gets_no_request_for_it(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.horses.update_one({"id": "su-h2"}, {"$set": {"owner_id": NEXT}})
+    made = handover(client).json()
+    assert made["requests"] == 1 and db.provider_succession_requests.count_documents({"horse_id": "su-h2"}) == 0

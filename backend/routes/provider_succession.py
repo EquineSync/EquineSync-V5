@@ -27,7 +27,7 @@ from core import provider_succession as ps
 class StartIn(BaseModel):
     successor_user_id: str = Field(..., min_length=1, max_length=120)
     handover_on: str = Field(..., max_length=10)
-    note: Optional[str] = Field(None, max_length=2000)
+    note: Optional[str] = Field(None, max_length=4000)   # trimmed and limited to 2000 in core
 
 
 class DecisionIn(BaseModel):
@@ -49,7 +49,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await audit.record(action="provider_succession.started", user=user, request=request,
                            resource_type="provider_succession", resource_id=row["id"],
                            metadata={"successor_user_id": row["successor_user_id"], "requests": row["requests"],
-                                     "handover_on": row["handover_on"]})
+                                     "horse_ids": row["horse_ids"], "handover_on": row["handover_on"]})
         return row
 
     @router.get("/service-provider/succession", dependencies=gated)
@@ -60,7 +60,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def cancel(succession_id: str, request: Request, user=Depends(get_current_user)):
         out = await ps.cancel(db, user, succession_id)
         await audit.record(action="provider_succession.cancelled", user=user, request=request,
-                           resource_type="provider_succession", resource_id=succession_id, metadata={})
+                           resource_type="provider_succession", resource_id=succession_id,
+                           metadata={"withdrawn": out["withdrawn"]})
         return out
 
     @router.get("/me/succession-requests", dependencies=gated)

@@ -39,6 +39,9 @@ REQUEST_DAYS = 30
 MAX_HANDOVER_DAYS = 366
 OPEN, CANCELLED = "open", "cancelled"
 PENDING, ACCEPTED, DECLINED, WITHDRAWN, EXPIRED = "pending", "accepted", "declined", "withdrawn", "expired"
+ACCEPTING = "accepting"   # claimed by an accept in flight; a claim older than CLAIM_SECONDS is abandoned
+CLAIM_SECONDS = 120
+NOTE_LIMIT = 2000
 
 
 def enabled(env=None) -> bool:
@@ -77,9 +80,18 @@ async def _current_provider(db, user_id: Any) -> Dict[str, Any]:
     return row
 
 
+def _abandoned(row: Dict[str, Any], now: datetime) -> bool:
+    return row.get("status") == ACCEPTING and (row.get("claimed_at") or "") < (
+        now - timedelta(seconds=CLAIM_SECONDS)).isoformat()
+
+
 def request_status(row: Dict[str, Any], now: Optional[datetime] = None) -> str:
-    if row.get("status") == PENDING and row.get("expires_at") and (now or _now()).isoformat() > row["expires_at"]:
-        return EXPIRED
+    """Pending also covers an abandoned accept claim (the owner can try again); both expire."""
+    current = now or _now()
+    if row.get("status") == PENDING or _abandoned(row, current):
+        if row.get("expires_at") and current.isoformat() > row["expires_at"]:
+            return EXPIRED
+        return PENDING
     return row.get("status")
 
 
@@ -103,7 +115,7 @@ async def start(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any
     today = _now().date()
     if not handover or handover < today or handover > today + timedelta(days=MAX_HANDOVER_DAYS):
         raise HTTPException(422, "handover_on is a date (YYYY-MM-DD) from today to a year away.")
-    note = _text(body.get("note"), 1000, "note")
+    note = _text(body.get("note"), NOTE_LIMIT, "note")
     grants = await provider_grants(db, user)
     by_horse: Dict[str, List[Dict[str, Any]]] = {}
     for g in grants:
@@ -125,7 +137,7 @@ async def start(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any
     for horse_id, rows in sorted(by_horse.items()):
         horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
         owner = await hlg.horse_owner_user(db, horse) if horse else None
-        if not horse or not owner:
+        if not horse or not owner or is_owner_of(successor, horse):   # nothing to hand over to its own owner
             continue
         # No fewer redactions than the predecessor's own ledger grant on this horse.
         redactions = sorted({r for g in rows for r in (g.get("redactions") or [])})
@@ -148,7 +160,8 @@ async def start(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any
             "subject_horse_ids": [horse_id], "occurred_at": now.isoformat(), "read_at": None,
             "created_at": now.isoformat()})
         made += 1
-    return {**{k: v for k, v in succession.items() if k != "open_key"}, "requests": made}
+    return {**{k: v for k, v in succession.items() if k != "open_key"}, "requests": made,
+            "horse_ids": sorted(by_horse)}
 
 
 async def mine(db, user: Dict[str, Any]) -> Dict[str, Any]:
@@ -171,10 +184,13 @@ async def cancel(db, user: Dict[str, Any], succession_id: str) -> Dict[str, Any]
                                                         "cancelled_at": _now().isoformat()}})
     if result.matched_count != 1:
         raise HTTPException(409, "This handover is not open.")
-    await db[REQUESTS].update_many({"succession_id": succession_id, "status": PENDING},
-                                   {"$set": {"status": WITHDRAWN, "decided_at": _now().isoformat()},
-                                    "$inc": {"version": 1}})
-    return {"id": succession_id, "status": CANCELLED}
+    now = _now()
+    stale = (now - timedelta(seconds=CLAIM_SECONDS)).isoformat()
+    result = await db[REQUESTS].update_many(
+        {"succession_id": succession_id,
+         "$or": [{"status": PENDING}, {"status": ACCEPTING, "claimed_at": {"$lt": stale}}]},
+        {"$set": {"status": WITHDRAWN, "decided_at": now.isoformat()}, "$inc": {"version": 1}})
+    return {"id": succession_id, "status": CANCELLED, "withdrawn": result.modified_count}
 
 
 async def owner_requests(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -182,7 +198,7 @@ async def owner_requests(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     out = []
     for row in rows:
         horse = await db.horses.find_one({"id": row["horse_id"]}, {"_id": 0})
-        if horse and is_owner_of(user, horse):   # a horse sold since is the new owner's to decide
+        if horse and is_owner_of(user, horse):   # a horse sold since is no longer theirs to decide
             out.append(_request_view(row))
     return out
 
@@ -193,29 +209,43 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, re
         raise HTTPException(422, "decision is accept or decline.")
     row = await db[REQUESTS].find_one({"id": request_id}, {"_id": 0})
     horse = await db.horses.find_one({"id": row["horse_id"]}, {"_id": 0}) if row else None
-    if not row or not horse or not is_owner_of(user, horse):
+    # The owner who was asked, while they still own the horse (a sale ends the request).
+    if not row or not horse or user.get("id") != row.get("owner_user_id") or not is_owner_of(user, horse):
         raise HTTPException(404, "Request not found")
     if request_status(row) != PENDING:
         raise HTTPException(409, "This request is no longer waiting for you.")
     succession = await db[SUCCESSIONS].find_one({"id": row["succession_id"]}, {"_id": 0, "status": 1})
     if (succession or {}).get("status") != OPEN:
         raise HTTPException(409, "The provider cancelled this handover.")
+    if decision == "accept":
+        predecessor = await db.users.find_one({"id": row["predecessor_user_id"]}, {"_id": 0})
+        still = predecessor and any(g.get("horse_id") == horse["id"] for g in await provider_grants(db, predecessor))
+        if not still:   # the owner (or the barn) already ended the predecessor's access: the premise is gone
+            await db[REQUESTS].update_one({"id": request_id, "version": row["version"]},
+                                          {"$set": {"status": WITHDRAWN, "decided_at": _now().isoformat()},
+                                           "$inc": {"version": 1}})
+            raise HTTPException(409, "The departing provider no longer has access to this horse; "
+                                     "grant the new provider directly if you want them.")
     updates: Dict[str, Any] = {"status": DECLINED if decision == "decline" else ACCEPTED,
                                "decided_at": _now().isoformat(), "decided_by": user["id"]}
     if decision == "accept":
         successor = await _current_provider(db, row["successor_user_id"])
         if (successor.get("role") or "").strip().lower() not in hlg.GRANTEE_ROLES[hlg.CATEGORY_PROVIDER]:
             raise HTTPException(409, "The successor's account cannot hold provider access.")
+        if is_owner_of(successor, horse):
+            raise HTTPException(409, "The successor already owns this horse.")
+        # Only this owner's own grant counts as already given (another grantor's may end on its own).
         held = await db[hlg.COLLECTION].find_one(
             {"horse_id": horse["id"], "grant_type": hlg.GRANT_TYPE, "category": hlg.CATEGORY_PROVIDER,
-             "grantee_user_id": successor["id"], "status": hlg.STATUS_ACTIVE}, {"_id": 0, "id": 1, "status": 1,
-                                                                                "ends_at": 1})
+             "grantee_user_id": successor["id"], "granted_by_user_id": user["id"], "status": hlg.STATUS_ACTIVE},
+            {"_id": 0, "id": 1, "status": 1, "ends_at": 1})
         if held and hlg.effective_status(held) == hlg.STATUS_ACTIVE:
             updates["grant_id"] = held["id"]   # they already hold the owner's grant; nothing new is issued
         else:
             # Claim the request first, so two accepts never issue two grants.
-            claim = await db[REQUESTS].update_one({"id": request_id, "status": PENDING, "version": row["version"]},
-                                                  {"$set": {"status": "accepting"}, "$inc": {"version": 1}})
+            claim = await db[REQUESTS].update_one(
+                {"id": request_id, "status": row["status"], "version": row["version"]},
+                {"$set": {"status": ACCEPTING, "claimed_at": _now().isoformat()}, "$inc": {"version": 1}})
             if claim.matched_count != 1:
                 raise HTTPException(409, "This request changed. Reload it and try again.")
             try:
@@ -226,15 +256,27 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, re
                                       note=f"Handover from {row.get('predecessor_name') or 'the previous provider'}",
                                       request=request)
             except Exception:   # release the claim, so the owner can try again
-                await db[REQUESTS].update_one({"id": request_id, "status": "accepting"},
+                await db[REQUESTS].update_one({"id": request_id, "status": ACCEPTING},
                                               {"$set": {"status": PENDING}, "$inc": {"version": 1}})
                 raise
             updates["grant_id"] = doc["id"]
-            await db[REQUESTS].update_one({"id": request_id, "status": "accepting"},
+            await db[REQUESTS].update_one({"id": request_id, "status": ACCEPTING},
                                           {"$set": updates, "$inc": {"version": 1}})
+            await _notify(db, successor["id"], row, f"You now have access to {horse.get('name') or 'a horse'}",
+                          f"{user.get('full_name') or 'The owner'} accepted the handover from "
+                          f"{row.get('predecessor_name') or 'the previous provider'}.")
             return _request_view(await db[REQUESTS].find_one({"id": request_id}, {"_id": 0}))
-    result = await db[REQUESTS].update_one({"id": request_id, "status": PENDING, "version": row["version"]},
+    result = await db[REQUESTS].update_one({"id": request_id, "status": row["status"], "version": row["version"]},
                                            {"$set": updates, "$inc": {"version": 1}})
     if result.matched_count != 1:
         raise HTTPException(409, "This request changed. Reload it and try again.")
     return _request_view(await db[REQUESTS].find_one({"id": request_id}, {"_id": 0}))
+
+
+async def _notify(db, user_id: str, row: Dict[str, Any], title: str, summary: str) -> None:
+    now = _now().isoformat()
+    await db.notifications.insert_one({
+        "id": str(uuid.uuid4()), "user_id": user_id, "event_id": row["succession_id"],
+        "event_type": "provider_succession.accepted", "category": "providers", "title": title, "summary": summary,
+        "link": "/service-provider/horses", "link_label": "Open", "task_id": None,
+        "subject_horse_ids": [row["horse_id"]], "occurred_at": now, "read_at": None, "created_at": now})
