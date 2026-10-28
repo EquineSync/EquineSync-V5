@@ -29,6 +29,11 @@ Rules this module keeps so that nothing rewrites the past:
 * a pause moves the end date only when it starts inside the fixed term;
 * a returned pause still shows on the days it covered.
 
+Withdrawing an end decision (founder, 28 Oct 2026): the party who chose "End on
+the agreed date" may withdraw it, with the other side's consent, before the end
+date. The decision stays in history marked withdrawn and ends nothing; either
+party may end again later.
+
 Parties come in two sides: the offeror, and the acceptors. A proposal from one
 side is decided by the other. Any one acceptor decides for the acceptor side,
 and the subject's module picks who the acceptors are. A subject (a provider
@@ -367,8 +372,10 @@ def month_period(first: str, on: str) -> Tuple[str, str]:
 
 
 def _end_decision(agreement: Dict[str, Any], version: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The end decision in force on this version (a withdrawn one ends nothing)."""
     return next((d for d in agreement.get("end_decisions") or []
-                 if d.get("choice") == END_ON_AGREED_DATE and d.get("version") == version["number"]), None)
+                 if d.get("choice") == END_ON_AGREED_DATE and d.get("version") == version["number"]
+                 and d.get("status") != WITHDRAWN), None)
 
 
 def _renewed(agreement: Dict[str, Any], version: Dict[str, Any]) -> bool:
@@ -403,7 +410,8 @@ def end_on_agreed_date(subject: Subject, agreement: Dict[str, Any], *, by: str,
     noticed = _plus(now, notice)
     # The fixed end, or, when the accepted continuation's notice runs past it, the end of that month.
     ends = end if noticed <= end else month_period(_plus(end, 1), noticed)[1]
-    decision = {"choice": END_ON_AGREED_DATE, "version": current["number"], "ends_on": ends, "by": by,
+    decision = {"id": f"end_{uuid.uuid4().hex[:16]}", "choice": END_ON_AGREED_DATE, "status": ACCEPTED,
+                "withdrawal": None, "version": current["number"], "ends_on": ends, "by": by,
                 "at": _now()}
     return {**agreement, "end_decisions": list(agreement.get("end_decisions") or []) + [decision]}
 
@@ -556,3 +564,50 @@ async def save(db, collection: str, before: Dict[str, Any], after: Dict[str, Any
     if result.matched_count != 1:
         raise HTTPException(409, "The agreement changed. Reload it and try again.")
     return await db[collection].find_one({"id": before["id"]}, {"_id": 0})
+
+
+def _standing_decision(agreement: Dict[str, Any], decision_id: str) -> Dict[str, Any]:
+    decision = _find(agreement.get("end_decisions"), "id", decision_id, "End decision")
+    if decision.get("status") == WITHDRAWN:
+        raise HTTPException(409, "This end decision was already withdrawn.")
+    return decision
+
+
+def propose_end_withdrawal(agreement: Dict[str, Any], decision_id: str, *, by: str,
+                           today: Optional[str] = None) -> Dict[str, Any]:
+    """The party who chose to end asks to withdraw that choice, before the end date (founder, 28 Oct 2026)."""
+    decision = _standing_decision(agreement, decision_id)
+    if decision.get("by") != by:
+        raise HTTPException(403, "Only the party who chose to end asks to withdraw that choice.")
+    if _today(today) >= decision["ends_on"]:
+        raise HTTPException(409, "The end date has come; the agreement ends as chosen.")
+    if (decision.get("withdrawal") or {}).get("status") == PROPOSED:
+        raise HTTPException(409, "A withdrawal is already waiting for the other side.")
+    withdrawal = {"status": PROPOSED, "proposed_at": _now(), "decided_by": None, "decided_at": None}
+    return {**agreement, "end_decisions": _replace(agreement["end_decisions"], "id",
+                                                   {**decision, "withdrawal": withdrawal})}
+
+
+def decide_end_withdrawal(agreement: Dict[str, Any], decision_id: str, *, by: str, accept: bool,
+                          today: Optional[str] = None) -> Dict[str, Any]:
+    """The other side consents (the end decision is withdrawn) or declines (it stands), before the end date."""
+    decision = _standing_decision(agreement, decision_id)
+    withdrawal = decision.get("withdrawal") or {}
+    if withdrawal.get("status") != PROPOSED:
+        raise HTTPException(409, "No withdrawal is waiting for a decision.")
+    _other_side_decides(agreement, decision.get("by"), by)
+    if accept and _today(today) >= decision["ends_on"]:
+        raise HTTPException(409, "The end date has come; the agreement ends as chosen.")
+    done = {**withdrawal, "status": ACCEPTED if accept else DECLINED, "decided_by": by, "decided_at": _now()}
+    updated = {**decision, "withdrawal": done, **({"status": WITHDRAWN, "withdrawn_at": _now()} if accept else {})}
+    return {**agreement, "end_decisions": _replace(agreement["end_decisions"], "id", updated)}
+
+
+def cancel_end_withdrawal(agreement: Dict[str, Any], decision_id: str, *, by: str) -> Dict[str, Any]:
+    """The party who asked takes the request back; the end decision stands."""
+    decision = _standing_decision(agreement, decision_id)
+    withdrawal = decision.get("withdrawal") or {}
+    if withdrawal.get("status") != PROPOSED or decision.get("by") != by:
+        raise HTTPException(409, "Only the party who asked takes back a pending withdrawal.")
+    done = {**withdrawal, "status": WITHDRAWN, "decided_by": by, "decided_at": _now()}
+    return {**agreement, "end_decisions": _replace(agreement["end_decisions"], "id", {**decision, "withdrawal": done})}
