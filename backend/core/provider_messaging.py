@@ -128,13 +128,22 @@ async def acknowledge_message(db, user: Dict[str, Any], message_id: str) -> Dict
         raise HTTPException(404, "Message not found")
     if row.get("from_user_id") == user.get("id"):
         raise HTTPException(409, "You sent this message")
-    if any(r.get("user_id") == user.get("id") for r in (row.get("read_by") or [])):
+    # FF-28-R011 / FF-29-R012: once a message is corrected, an acknowledgment
+    # of an earlier wording stays on record but does not count for the
+    # current one. Rows never corrected behave as before (version 1).
+    version = row.get("correction_version") if isinstance(row.get("correction_version"), int) else 1
+    if any(r.get("user_id") == user.get("id") and (r.get("version") or 1) >= version for r in (row.get("read_by") or [])):
         return message_response_projection(row)
     entry = {"user_id": user.get("id"), "name": user.get("full_name") or user.get("email"), "role": user.get("role"), "at": _now_iso()}
+    if version > 1:
+        entry["version"] = version
     update = {"$push": {"read_by": entry}}
     if not row.get("to_user_id") or row.get("to_user_id") == user.get("id"):
         update["$set"] = {"read": True}
-    await db.messages.update_one({"id": message_id}, update)
+    result = await db.messages.update_one(
+        {"id": message_id, "correction_version": row.get("correction_version") if version > 1 else {"$in": [None, 1]}}, update)
+    if result.matched_count != 1:
+        raise HTTPException(409, "This message was just corrected. Read the current wording and acknowledge again.")
     return message_response_projection(await db.messages.find_one({"id": message_id}, {"_id": 0}))
 
 
