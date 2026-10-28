@@ -69,6 +69,8 @@ _MESSAGE_RESPONSE_PRIVATE_FIELDS = {
     "guardian_user_ids",
     "minor_recipient_policy",
     "delivery_recipient_policy",
+    # FF-28-R011: the request ids that made each correction (retry matching).
+    "correction_requests",
 }
 
 

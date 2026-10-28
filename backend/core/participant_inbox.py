@@ -109,6 +109,17 @@ def text(value):
     return _redact_stripe_in_string(value) if isinstance(value, str) else ''
 
 
+def correction_lineage(row):
+    """FF-28-R011: a corrected message shows every version, original first."""
+    versions = row.get('correction_versions')
+    if not isinstance(versions, list) or len(versions) < 2:
+        return None
+    return {'version': len(versions), 'corrected_at': text(row.get('corrected_at')),
+            'versions': [{'version': v.get('version') if isinstance(v.get('version'), int) else index + 1,
+                          'body': text(v.get('body')), 'at': text(v.get('at')), 'reason': text(v.get('reason')) or None}
+                         for index, v in enumerate(versions) if isinstance(v, dict)]}
+
+
 async def authorize_row(db, user, context, row):
     if not row or row.get('barn_id') != context['barn_id'] or not ordinary(row):
         deny()
@@ -208,6 +219,9 @@ async def project(db, user, context, row, *, include_replies=True):
         raise HTTPException(409, 'This conversation changed. Reload the current Inbox.', headers=PRIVATE_HEADERS)
     message = {'id': row['id'], 'author': {'name': labels.get(row['from_user_id'], 'Member'), 'is_self': row['from_user_id'] == user['id']},
                'subject': text(row.get('subject')), 'body': text(row.get('body')), 'created_at': row['created_at'], 'state': 'stored', 'attachments': attachments}
+    correction = correction_lineage(row)
+    if correction:
+        message['correction'] = correction
     version = hashlib.sha256(json.dumps([user['id'], user['role'], context['barn_id'], row, guards], sort_keys=True, separators=(',', ':'), default=str).encode()).hexdigest()
     result = {'conversation_id': row['id'], 'root_message_id': row['id'], 'lineage_kind': 'legacy_message_root',
             'context': dict(context), 'context_version': version,
