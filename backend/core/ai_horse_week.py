@@ -2,8 +2,8 @@
 
 Behind ``AI_FEATURES=assistant_horse_week``; the subject is one horse id. Only a
 horse owner, about a horse they own (the owner-updates rule), with paid coverage
-(founder B26c, which corrects B26: their own paid owner plan, or a paid barn
-plan at the horse's barn; see paid_coverage) may ask.
+(founder B26c and B26d, which correct B26: their own paid owner plan, or a paid
+barn or trainer plan at the horse's barn; see paid_coverage) may ask.
 
 It reads only what the owner already sees, for the last seven barn days:
 training sessions shared with owners (the owner projection), published
@@ -30,9 +30,12 @@ DAYS = 7
 # Founder B26c (27 Oct 2026, corrects B26): "Owners on either paid owner tier, plus
 # owners whose barn is on a paid barn plan. Free owners at a free barn don't get it."
 OWNER_TIERS = frozenset({"individual_owner", "private_owner_plus"})
-# The paid plans a facility buys (core/entitlements.customer_type_for_plan: facility,
-# enterprise, community); trainer and provider plans are not barn plans.
-BARN_TIERS = frozenset({"starter_barn", "advanced_barn", "elite_barn", "enterprise", "community_program"})
+# B26d (27 Oct 2026, refines B26c): paid trainer plans count too, "so an owner invited by
+# a paying trainer is covered the same way as one invited by a paying barn". The paid
+# plans that host owners' workspaces (core/entitlements.customer_type_for_plan: facility,
+# trainer, enterprise, community); provider plans stay out, providers host no owners.
+HOST_TIERS = frozenset({"starter_barn", "advanced_barn", "elite_barn", "enterprise", "community_program",
+                        "trainer_no_lesson", "trainer_lesson_15", "trainer_lesson_50"})
 CAP = 10
 HEALTH_KINDS = frozenset({"vet_record", "medication", "injury", "wellness", "horse_document"})
 NOTICE = ("This summary only restates your horse's records. It does not interpret your vet's or any provider's "
@@ -53,14 +56,14 @@ async def _owner_plan(db, user):
 
 
 async def _barn_plan(db, user):
-    """The paid barn plan at the reader's active barn, which holds every horse they may ask about (_owned)."""
+    """The paid barn or trainer plan at the reader's active barn, which holds every horse they may ask about (_owned)."""
     from core.entitlements import is_entitlement_active_status, normalize_plan_code
     from core.store_subscriptions import current_subscription_for_barn
     from core.tenancy import resolve_barn_id
     barn = await db.barns.find_one({"id": resolve_barn_id(user)}, {"_id": 0, "subscription_id": 1})
     sub = await current_subscription_for_barn(db, barn)
     plan = normalize_plan_code((sub or {}).get("plan_tier_code"))
-    if plan in BARN_TIERS and is_entitlement_active_status(sub.get("status")):
+    if plan in HOST_TIERS and is_entitlement_active_status(sub.get("status")):
         return plan
     return None
 
@@ -75,7 +78,7 @@ async def actor(db, user):
     if role_of(reader) not in ROLES:
         fail("The horse week summary is for the horse's owner.", 403)
     if not await paid_coverage(db, reader):
-        fail("The horse week summary comes with a paid owner plan or a paid barn plan.", 403)
+        fail("The horse week summary comes with a paid owner plan, or a paid barn or trainer plan.", 403)
     return reader
 
 

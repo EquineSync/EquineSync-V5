@@ -107,9 +107,10 @@ def test_an_active_owner_subscription_row_also_counts(on):
     assert client.get(ROOT + "/offered").json()["offered"] is True
 
 
-@pytest.mark.parametrize("tier", ["starter_barn", "advanced_barn", "elite_barn", "enterprise", "community_program"])
+@pytest.mark.parametrize("tier", ["starter_barn", "advanced_barn", "elite_barn", "enterprise", "community_program",
+                                  "trainer_no_lesson", "trainer_lesson_15", "trainer_lesson_50"])
 def test_a_free_owner_at_a_paid_barn_may_ask(on, tier):
-    """Founder B26c: any paid coverage, the owner's own plan or the horse's barn plan."""
+    """Founder B26c/B26d: any paid coverage, the owner's own plan or the horse's barn or trainer plan."""
     db, _, client = setup(plan="free", status="active")
     db.barns.rows[0]["subscription_id"] = "sub-barn"
     db.subscriptions.rows = [{"id": "sub-barn", "barn_id": "barn", "plan_tier_code": tier, "status": "active"}]
@@ -117,8 +118,8 @@ def test_a_free_owner_at_a_paid_barn_may_ask(on, tier):
     assert client.get(ROOT + "/context?subject=h1").status_code == 200
 
 
-@pytest.mark.parametrize("tier,status", [("starter_barn", "canceled"), ("free", "active"), ("trainer_lesson_15", "active"),
-                                         ("service_provider_premium", "active")])
+@pytest.mark.parametrize("tier,status", [("starter_barn", "canceled"), ("free", "active"), ("trainer_lesson_15", "canceled"),
+                                         ("service_provider_premium", "active"), ("service_provider_free", "active")])
 def test_a_free_owner_at_a_barn_without_a_paid_barn_plan_may_not(on, tier, status):
     db, _, client = setup(plan="free", status="active")
     db.barns.rows[0]["subscription_id"] = "sub-barn"
