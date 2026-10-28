@@ -22,7 +22,7 @@ export const OWNER_OUTCOME = {
   already_at_destination: "The owner's account was already at the new barn.",
   stays_other_role: "The owner has another role at the old barn (for example rider or parent), so their account stays there and they have been added to the new barn as an owner.",
   stays_staff: "The owner works at the old barn, so their account stays there and they have been added to the new barn as an owner.",
-  account_elsewhere: "The owner's account belongs to a different barn and was not moved. If this was their last horse at the old barn, their membership there has ended.",
+  account_elsewhere: "The owner's account belongs to a different barn and was not moved. If this was their last horse at the old barn, their owner membership there has ended.",
   no_account: "The owner has no account yet; the new barn can invite them.",
 };
 

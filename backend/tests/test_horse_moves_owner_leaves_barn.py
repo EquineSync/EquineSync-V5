@@ -93,7 +93,10 @@ def test_an_owner_living_elsewhere_loses_only_their_owner_membership_of_the_old_
     by_role = {m["role"]: m["membership_status"] for m in _rows(db, "olive", "barn-a")}
     assert by_role == {"horse_owner": "ended", "parent": "active"}  # a parent membership is not an owner membership
     assert next(m for m in db.account_memberships.rows if m["id"] == "mirror-olive")["membership_status"] == "active"
-    assert _user(db, "olive")["barn_id"] == "barn-c" and len(_notices(db, "olive")) == 1
+    assert _user(db, "olive")["barn_id"] == "barn-c"
+    [told] = _notices(db, "olive")  # still a parent there: told only that the owner membership ended
+    assert told["title"] == "You are no longer an owner at Alder Farm" and "still a member of Alder Farm" in told["summary"]
+    assert "olive" in asyncio.run(tl.barn_members(db, "barn-a"))
 
 
 def test_ending_is_safe_to_repeat_and_an_answered_move_cannot_be_replayed():
@@ -185,7 +188,7 @@ def test_a_co_owner_living_at_the_old_barn_follows_unless_they_ride_there():
     rows = {(m["barn_id"], m["membership_status"]) for m in db.account_memberships.rows if m["user_id"] == "rae"}
     assert rows == {("barn-a", "ended"), ("barn-b", "active")}
     [told] = _notices(db, "rae")  # told only what ended: never "no longer a member"
-    assert told["title"] == "You are no longer an owner at Alder Farm" and "stays at Alder Farm" in told["summary"]
+    assert told["title"] == "You are no longer an owner at Alder Farm" and "still a member of Alder Farm" in told["summary"]
     # with no owner row to end, a rider who stays there hears nothing
     db = _db()
     db.users.rows.append(_u("rae", "rider", "barn-a"))

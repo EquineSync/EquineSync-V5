@@ -520,8 +520,13 @@ async def _end_owner_memberships(db, owner: Dict[str, Any], source: str, row: Di
             {"id": {"$in": ids}, "membership_status": MEMBERSHIP_STATUS_ACTIVE},
             {"$set": {"membership_status": MEMBERSHIP_STATUS_ENDED, "ended_at": now,
                       "ended_reason": "last_horse_moved_away", "ended_by_move_id": row["id"], "updated_at": now}})
+    # Still a member in another role: their home there (stays_other_role) or
+    # another active membership, such as rider or parent by invite.
+    still_member = still_member or bool(await db.account_memberships.find_one(
+        {"user_id": owner["id"], "membership_status": MEMBERSHIP_STATUS_ACTIVE, "role": {"$ne": "horse_owner"},
+         "source": {"$ne": SOURCE_USERS_MIRROR}, **_in_barn(source)}, {"_id": 0, "id": 1}))
     # An account that has just left its home barn is told even without a row
-    # to end; one that stays there in another role is told only what ended.
+    # to end; one still there in another role is told only what ended.
     left_home = owner.get("barn_id") == source and not still_member
     if ids or left_home:
         try:
@@ -545,7 +550,7 @@ async def _notify_left_barn(db, user_id: str, row: Dict[str, Any], source: str, 
     if still_member:
         title = f"You are no longer an owner at {name}"
         summary = (f"Your last horse at {name} has moved, so your owner membership there has ended. "
-                   f"Your account stays at {name} in your other role.")
+                   f"You are still a member of {name} in your other role there.")
     else:
         title = f"You are no longer a member of {name}"
         summary = (f"Your last horse at {name} has moved, so your membership there has ended. "
