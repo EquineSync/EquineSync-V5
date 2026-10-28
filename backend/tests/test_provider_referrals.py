@@ -258,3 +258,15 @@ def test_a_referral_that_never_qualifies_is_closed(client, isolated_app_database
     db.referrals.update_one({"referred_account_id": NEW_BARN}, {"$set": {"created_at": ago(200)}})
     assert run(client)["expired"] == 1
     assert db.referrals.find_one({"referred_account_id": NEW_BARN})["void_reason"] == "never_qualified"
+
+
+def test_until_a_credit_is_given_a_refund_still_holds_it_back(client, isolated_app_database, enabled, grants):
+    db = seed(isolated_app_database)
+    claim(client, NEW_OWNER, code_of(client))
+    paid_for(db, NEW_BARN, days=70)
+    grants[1].update({"referrer": "off", "referee": "off"})                 # Finance switched off: nothing final
+    assert run(client)["retry"] == 1
+    db.subscription_payment_ledger.insert_one({"account_id": NEW_BARN, "kind": "refunded", "at": ago(1),
+                                               "source": "stripe", "refs": {}})
+    grants[1].update({"referrer": "granted", "referee": "granted"})
+    assert run(client)["not_yet"] == 1 and len(grants[0]) == 2               # no credit after the refund

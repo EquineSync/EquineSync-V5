@@ -198,7 +198,7 @@ async def _one(db, row: Dict[str, Any], current: datetime) -> str:
             "status": VOID, "void_reason": "referrer_excluded_or_gone", "checked_at": current.isoformat()}})
         return "void"
     paid = await ledger.retained_payment(db, account_id=row["referred_account_id"], min_days=MIN_DAYS, now=current)
-    if not paid.get("eligible") and not row.get("qualified_at"):
+    if not paid.get("eligible") and not any_final:   # until a credit is actually given, keep checking
         created = _when(row.get("created_at"))
         if created and current - created > timedelta(days=EXPIRE_DAYS):
             await db[REFERRALS].update_one({"id": row["id"], "status": PENDING}, {"$set": {
