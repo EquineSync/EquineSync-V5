@@ -36,7 +36,8 @@ OWNER_FIELDS = ("owner_id", "primary_owner_id", "secondary_owner_ids", "owner_us
 # update sensitive enough to need review, keep their own rules (none of them
 # is emailed by this module).
 ROUTINE_KINDS = frozenset({"routine", "training", "wellness", "recap"})
-# Its own template name: not on the founder's guardian-copy notice allowlist
+# Its own template name (notifications._dispatch_event passes it for this
+# event type): not on the founder's guardian-copy notice allowlist
 # (minor_communication.NOTICE_TEMPLATE_ALLOWLIST), so the minor rules apply
 # in full: a 13 to 17 owner's guardians are copied, an under-13's receive it.
 EMAIL_TEMPLATE = "owner_update_notice"
@@ -150,7 +151,7 @@ async def emit_care_update(db, doc: Dict[str, Any], actor_user_id: Optional[str]
     event = {
         "id": eid, "tenant_id": TENANT, "barn_id": doc.get("barn_id"), "event_type": EVENT_TYPE, "category": CATEGORY,
         "occurred_at": doc.get("published_at") or datetime.now(timezone.utc).isoformat(),
-        "actor_user_id": actor_user_id, "subject_horse_ids": [doc.get("horse_id")], "email_template": EMAIL_TEMPLATE,
+        "actor_user_id": actor_user_id, "subject_horse_ids": [doc.get("horse_id")],
         "recipient_user_ids": audience,
         "payload_snapshot": {"title": f"New update about {horse.get('name') or 'your horse'}", "owner_update_id": doc["id"],
                              "priority": "routine"},

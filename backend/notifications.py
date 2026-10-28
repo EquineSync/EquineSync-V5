@@ -738,11 +738,21 @@ async def _dispatch_event(db, event: dict, mailer):
         if event.get("actor_user_id"):
             actor = await db.users.find_one({"id": event["actor_user_id"]}, {"_id": 0, "id": 1, "barn_id": 1,
                                                                              "role": 1, "minor_status": 1})
-        resolution = await resolve_delivery_recipients(
-            db, channel="email", recipient_user_ids=email_wanted,
-            source={"kind": "task_event", "id": event.get("id")},
-            template=event.get("email_template") or "task_event_notice", actor_user=actor,
-        )
+        if event.get("event_type") == "owner_update.published":
+            # FF-29-R009: an owner update is not a schedule or system notice,
+            # so it is not on the founder's allowlist: the minor rules apply in
+            # full (a 13 to 17 owner's guardians are copied).
+            resolution = await resolve_delivery_recipients(
+                db, channel="email", recipient_user_ids=email_wanted,
+                source={"kind": "task_event", "id": event.get("id")},
+                template="owner_update_notice", actor_user=actor,
+            )
+        else:
+            resolution = await resolve_delivery_recipients(
+                db, channel="email", recipient_user_ids=email_wanted,
+                source={"kind": "task_event", "id": event.get("id")},
+                template="task_event_notice", actor_user=actor,
+            )
         if _ledger_on():
             # FF-29-R011: each channel's outcome stands on its own; an inbox
             # row never certifies an email, and a held recipient is recorded.
