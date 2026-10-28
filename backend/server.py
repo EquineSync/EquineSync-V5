@@ -156,6 +156,7 @@ from routes.provider_service_menu import build_router as build_provider_service_
 from routes.dispute_cases import build_router as build_dispute_cases_router
 from routes.provider_directory import build_router as build_provider_directory_router
 from routes.provider_visit_requests import build_router as build_provider_visit_requests_router
+from routes.provider_service_plans import build_router as build_provider_service_plans_router
 from routes.provider_referrals import build_router as build_provider_referrals_router
 from routes.provider_succession import build_router as build_provider_succession_router
 from routes.pilot_close_scorecard import build_router as build_pilot_close_scorecard_router
@@ -947,6 +948,13 @@ api_router.include_router(build_provider_directory_router(
 # FF-26-R003 — service-visit requests with preferred timing and a response deadline
 # (core/provider_visit_requests.py), behind PROVIDER_FEATURES=visit_requests (404 while off).
 api_router.include_router(build_provider_visit_requests_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-46-R006 — recurring provider service plans on core/agreement_lifecycle.py (founder A25 with
+# QR-103/104/106), behind PROVIDER_FEATURES=service_plans (404 while off).
+api_router.include_router(build_provider_service_plans_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)

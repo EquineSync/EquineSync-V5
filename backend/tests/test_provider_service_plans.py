@@ -1,0 +1,172 @@
+"""FF-46-R006 recurring provider service plans (core/provider_service_plans.py on
+core/agreement_lifecycle.py), behind PROVIDER_FEATURES=service_plans. Founder
+A25 with QR-103/104/106. Real application, normal JWT, test DB."""
+from datetime import date, timedelta
+
+import pytest
+
+from core.auth import create_token
+
+BARN = "sp-barn"
+FARRIER, OTHER_FARRIER, OWNER, CO_OWNER, KID, STRANGER = ("sp-farrier", "sp-farrier-2", "sp-owner", "sp-co",
+                                                          "sp-kid", "sp-stranger")
+ROLES = {FARRIER: "farrier", OTHER_FARRIER: "farrier", OWNER: "horse_owner", CO_OWNER: "horse_owner",
+         KID: "horse_owner", STRANGER: "horse_owner"}
+BASE = "/api/service-plans"
+
+
+@pytest.fixture
+def enabled(monkeypatch):
+    monkeypatch.setenv("PROVIDER_FEATURES", "service_plans")
+
+
+def h(uid):
+    return {"Authorization": "Bearer " + create_token(uid, ROLES[uid], BARN), "X-Active-Barn": BARN}
+
+
+def day(n):
+    return (date.today() + timedelta(days=n)).isoformat()
+
+
+def seed(db):
+    db.barns.insert_one({"id": BARN, "name": "Plan Barn", "status": "active"})
+    for uid, role in ROLES.items():
+        db.users.insert_one({"id": uid, "barn_id": BARN, "role": role, "full_name": uid.title(),
+                             "email": uid + "@example.invalid", "email_verified": True,
+                             "account_status": "active", "role_status": "active",
+                             **({"minor_status": "minor_13_to_17"} if uid == KID else {})})
+        db.account_memberships.insert_one({"id": f"m-{uid}", "user_id": uid, "account_id": BARN, "barn_id": BARN,
+                                           "account_type": "facility", "role": role, "role_status": "active",
+                                           "membership_status": "active"})
+    db.horses.insert_many([
+        {"id": "sp-h1", "barn_id": BARN, "name": "Bella", "owner_id": OWNER, "secondary_owner_ids": [CO_OWNER]},
+        {"id": "sp-h2", "barn_id": BARN, "name": "Kid's pony", "owner_id": KID}])
+    db.horse_provider_assignments.insert_many([
+        {"id": f"sp-a-{h}", "horse_id": h, "barn_id": BARN, "provider_user_id": FARRIER, "status": "active",
+         "category": "farrier"} for h in ("sp-h1", "sp-h2")])
+    return db
+
+
+TERMS = {"service": "Trim and balance", "category": "farrier", "price_cents": 9000, "cadence": "every_6_weeks"}
+
+
+def offer(client, horse="sp-h1", uid=FARRIER, **over):
+    body = {"horse_id": horse, "terms": TERMS, "effective_from": day(7), "ends_on": day(187), **over}
+    return client.post("/api/service-provider/service-plans", headers=h(uid), json=body)
+
+
+def accept_v(client, plan, number=1, uid=OWNER):
+    version = next(v for v in plan["versions"] if v["number"] == number)
+    return client.post(f"{BASE}/{plan['id']}/versions/{number}/decision", headers=h(uid),
+                       json={"accept": True, "terms_hash": version["terms_hash"]})
+
+
+def test_every_route_is_404_while_the_switch_is_off(client, isolated_app_database, monkeypatch):
+    monkeypatch.delenv("PROVIDER_FEATURES", raising=False)
+    seed(isolated_app_database)
+    assert offer(client).status_code == 404
+    assert client.get("/api/me/service-plans", headers=h(OWNER)).status_code == 404
+    assert client.get(f"{BASE}/x", headers=h(OWNER)).status_code == 404
+
+
+def test_a_provider_offers_and_an_owner_accepts_the_exact_terms(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    made = offer(client)
+    assert made.status_code == 201, made.text
+    plan = made.json()
+    assert plan["status"]["state"] == "not_started" and plan["versions"][0]["proposed_side"] == "provider"
+    assert db.notifications.count_documents({"user_id": {"$in": [OWNER, CO_OWNER]},
+                                             "event_type": "provider_service_plan.offered"}) == 2
+    listed = client.get("/api/me/service-plans", headers=h(CO_OWNER)).json()["items"]
+    assert [p["id"] for p in listed] == [plan["id"]]
+    stale = client.post(f"{BASE}/{plan['id']}/versions/1/decision", headers=h(OWNER),
+                        json={"accept": True, "terms_hash": "0" * 64})
+    assert stale.status_code == 409
+    done = accept_v(client, plan)
+    assert done.status_code == 200 and done.json()["versions"][0]["status"] == "accepted"
+    assert done.json()["versions"][0]["decided_side"] == "owner" and "decided_by" not in done.json()["versions"][0]
+    assert OWNER not in str(done.json())                                     # no owner id reaches the provider
+
+
+def test_only_parties_act_and_the_provider_never_approves_their_own_offer(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    plan = offer(client).json()
+    assert accept_v(client, plan, uid=FARRIER).status_code == 403
+    assert client.get(f"{BASE}/{plan['id']}", headers=h(STRANGER)).status_code == 404
+    assert client.get(f"{BASE}/{plan['id']}", headers=h(OTHER_FARRIER)).status_code == 404
+    assert offer(client, uid=OTHER_FARRIER).status_code in (403, 404)       # no access to the horse
+    assert offer(client, uid=OWNER).status_code == 403
+
+
+def test_a_horse_with_no_adult_owner_gets_no_plan(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    assert offer(client, horse="sp-h2").status_code == 409
+
+
+NO_SERVICE = {k: v for k, v in TERMS.items() if k != "service"}
+
+
+@pytest.mark.parametrize("terms", [{**TERMS, "cadence": "fortnightly"}, {**TERMS, "price_cents": -1},
+                                   {**TERMS, "category": "plumber"}, NO_SERVICE])
+def test_the_plan_terms_are_checked(client, isolated_app_database, enabled, terms):
+    seed(isolated_app_database)
+    assert offer(client, terms=terms).status_code == 422
+
+
+def test_a_guided_change_is_compared_and_needs_the_other_side(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    plan = accept_v(client, offer(client).json()).json()
+    changed = client.post(f"{BASE}/{plan['id']}/versions", headers=h(FARRIER),
+                          json={"terms": {**TERMS, "price_cents": 9900}, "effective_from": day(30)})
+    assert changed.status_code == 200, changed.text
+    cmp = client.get(f"{BASE}/{plan['id']}/versions/2/compare", headers=h(OWNER)).json()
+    assert cmp["changed"] == {"price_cents": {"from": 9000, "to": 9900}}       # the term carried forward
+    assert accept_v(client, changed.json(), 2, uid=FARRIER).status_code == 403
+    assert accept_v(client, changed.json(), 2, uid=CO_OWNER).status_code == 200   # any one owner decides
+
+
+def test_month_to_month_continuation_is_disclosed_and_ending_honours_notice(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    cont = {"continuation": "month_to_month", "continuation_terms": {"price_cents": 9500, "notice_days": 30}}
+    plan = accept_v(client, offer(client, effective_from=day(0), **cont).json()).json()   # in force today
+    assert plan["versions"][0]["continuation_terms"] == cont["continuation_terms"]
+    bad = offer(client, continuation="month_to_month", continuation_terms={"price_cents": 9500})
+    assert bad.status_code == 422                                              # its notice must be disclosed
+    ended = client.post(f"{BASE}/{plan['id']}/end", headers=h(OWNER))
+    assert ended.status_code == 200 and ended.json()["end_decisions"][0]["side"] == "owner"
+
+
+def test_a_pause_states_its_effects_and_waits_for_the_other_side(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    plan = accept_v(client, offer(client).json()).json()
+    body = {"starts_on": day(20), "expected_return_on": day(50),
+            "effects": {"charges": "paused", "visits": "skipped"}}
+    assert client.post(f"{BASE}/{plan['id']}/pauses", headers=h(OWNER),
+                       json={**body, "effects": {"charges": "paused"}}).status_code == 422
+    made = client.post(f"{BASE}/{plan['id']}/pauses", headers=h(OWNER), json=body)
+    assert made.status_code == 200, made.text
+    pause = made.json()["pauses"][0]
+    assert pause["proposed_side"] == "owner" and pause["status"] == "proposed"
+    url = f"{BASE}/{plan['id']}/pauses/{pause['id']}/decision"
+    assert client.post(url, headers=h(CO_OWNER), json={"accept": True,
+                                                       "effects_hash": pause["effects_hash"]}).status_code == 403
+    took = client.post(url, headers=h(FARRIER), json={"accept": True, "effects_hash": pause["effects_hash"]})
+    assert took.status_code == 200 and took.json()["pauses"][0]["status"] == "accepted"
+
+
+def test_a_sold_horse_or_lost_access_ends_a_partys_standing(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    plan = accept_v(client, offer(client).json()).json()
+    db.horses.update_one({"id": "sp-h1"}, {"$set": {"owner_id": STRANGER, "secondary_owner_ids": []}})
+    assert client.get(f"{BASE}/{plan['id']}", headers=h(OWNER)).status_code == 404
+    assert client.get("/api/me/service-plans", headers=h(OWNER)).json()["items"] == []
+    assert client.get(f"{BASE}/{plan['id']}", headers=h(STRANGER)).status_code == 404   # never asked
+    db.horse_provider_assignments.update_many({}, {"$set": {"status": "revoked"}})
+    assert client.get(f"{BASE}/{plan['id']}", headers=h(FARRIER)).status_code == 404
+
+
+def test_each_write_is_audited(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    plan = accept_v(client, offer(client).json()).json()
+    actions = {r["action"] for r in db.audit_log.find({"resource_id": plan["id"]})}
+    assert {"provider_service_plan.offered", "provider_service_plan.accepted"} <= actions
