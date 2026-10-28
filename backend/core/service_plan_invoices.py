@@ -42,6 +42,19 @@ CLAIMS = "service_plan_invoice_periods"
 WEEKS = {"weekly": 1, "every_2_weeks": 2, "every_4_weeks": 4, "every_6_weeks": 6, "every_8_weeks": 8}
 MONTHS = {"monthly": 1, "quarterly": 3}
 LEASE_SECONDS = 300
+DUE_DAYS = 14   # an invoice is due this many days after the day it is made, never before
+_indexed: set = set()
+
+
+async def _ensure_index(db) -> None:
+    """The database guarantee behind one invoice per period: a second insert
+    for the same (plan, period) is refused even if two passes ever race."""
+    name = getattr(db, "name", "")
+    if name not in _indexed:
+        await db.provider_invoices.create_index([("service_plan_id", 1), ("period_key", 1)], unique=True,
+                                                name="provider_invoices_one_per_service_plan_period",
+                                                partialFilterExpression={"service_plan_id": {"$type": "string"}})
+        _indexed.add(name)
 # A period whose start is older than this is not billed when a pass first sees it
 # (a pass that was off for a long time does not bill a backlog).
 MAX_CATCH_UP_DAYS = 31
@@ -143,14 +156,17 @@ async def materialize(db, today: date, *, create_invoice: CreateInvoice,
     """Bill each agreed plan's current period once. ``create_invoice(terms,
     period_start, amount_cents, invoice_id, reduced, clipped_to)`` inserts the invoice
     with that id; it must be safe to call again for an id that already exists
-    (it is only called again after a pass died mid-creation)."""
+    (it is only called again after a pass died mid-creation). A plan whose
+    invoice cannot be made (an ambiguous payee, say) is recorded on its claim
+    and counted as failed; the pass carries on."""
     if not enabled():
-        return {"plans": 0, "generated": 0, "skipped": 0}
+        return {"plans": 0, "generated": 0, "skipped": 0, "failed": 0}
     if plan_ids is None or terms_for is None:
         from core import provider_service_plans as sp
         plan_ids, terms_for = plan_ids or sp.billable_plan_ids, terms_for or sp.billing_terms
+    await _ensure_index(db)
     ids = await plan_ids(db, today.isoformat())
-    generated = skipped = 0
+    generated = skipped = failed = 0
     for plan_id in ids:
         current = await terms_for(db, plan_id, today.isoformat())
         if not current:
@@ -176,11 +192,18 @@ async def materialize(db, today: date, *, create_invoice: CreateInvoice,
             skipped += 1
             continue
         reduced = terms.get("state") == "paused" and (terms.get("pause") or {}).get("charges") == "reduced"
-        await create_invoice(terms, start.isoformat(), amount, claim["invoice_id"], reduced,
-                             clipped_to.isoformat() if clipped_to else None)
+        try:
+            await create_invoice(terms, start.isoformat(), amount, claim["invoice_id"], reduced,
+                                 clipped_to.isoformat() if clipped_to else None)
+        except Exception as exc:  # one plan never stops the pass (or the reminders after it)
+            await db[CLAIMS].update_one({"_id": claim["_id"]}, {"$set": {"lease_until": None,
+                                        "last_error": type(exc).__name__, "last_error_at": _now().isoformat()},
+                                        "$inc": {"attempts": 1}})
+            failed += 1
+            continue
         await db[CLAIMS].update_one({"_id": claim["_id"]}, {"$set": {"state": "done", "lease_until": None,
                                                                      "amount_cents": amount, "version": terms.get("version"),
                                                                      "terms_ref": terms.get("terms_ref"),
                                                                      "done_at": _now().isoformat()}})
         generated += 1
-    return {"plans": len(ids), "generated": generated, "skipped": skipped}
+    return {"plans": len(ids), "generated": generated, "skipped": skipped, "failed": failed}

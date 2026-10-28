@@ -202,3 +202,53 @@ def test_a_period_ending_exactly_at_the_term_end_is_not_clipped():
     assert spi.clipped_cents(8000, anchor, "every_6_weeks", date(2026, 6, 18), "2026-07-29") == (8000, None)
     assert spi.clipped_cents(8000, anchor, "every_6_weeks", date(2026, 6, 18), None) == (8000, None)
     assert spi.clipped_cents(8000, date(2026, 1, 31), "monthly", date(2026, 2, 28), "2026-03-30") == (8000, None)
+
+
+def test_one_failing_plan_neither_stops_the_others_nor_the_reminders(monkeypatch):
+    from routes import service_provider_payments as spp
+    from core.provider_payee import PayeeError
+    real = spp.payee_rules.resolve_payee
+
+    async def payee(db, user, requested, **kw):
+        if user.get("id") == "u_bad":
+            raise PayeeError(422, "choose a payee")
+        return await real(db, user, requested, **kw)
+    monkeypatch.setattr(spp.payee_rules, "resolve_payee", payee)
+
+    async def check(db, run, state):
+        await db.users.insert_one({"id": "u_bad", "role": "farrier", "full_name": "Two Practices", "barn_id": "barn_1"})
+
+        async def billable(db_, on):
+            return ["plan_bad", PLAN]
+
+        async def terms(db_, plan_id, on):
+            return _terms(on, plan_id=plan_id, provider_user_id="u_bad" if plan_id == "plan_bad" else "u_prov")
+        monkeypatch.setattr(sp, "billable_plan_ids", billable, raising=False)
+        monkeypatch.setattr(sp, "billing_terms", terms, raising=False)
+        result = await run(date(2026, 10, 15))
+        assert result["service_plans"]["failed"] == 1 and result["service_plans"]["generated"] == 1
+        assert "reminders" in result
+        assert [r["service_plan_id"] for r in await db.provider_invoices.find({}, {"_id": 0}).to_list(None)] == [PLAN]
+        claim = await db[spi.CLAIMS].find_one({"_id": "plan_bad:2026-10-15"})
+        assert claim["state"] == "creating" and claim["last_error"] == "PayeeError" and claim["attempts"] == 1
+    _scenario(monkeypatch, check)
+
+
+def test_due_date_notice_retry_and_the_unique_period_index(monkeypatch):
+    from pymongo.errors import DuplicateKeyError
+
+    async def check(db, run, state):
+        today = date(2026, 10, 15)
+        await run(today)
+        inv = await db.provider_invoices.find_one({}, {"_id": 0})
+        assert inv["owner_notified_at"]
+        assert inv["due_date"] >= (date.today()).isoformat()  # due DUE_DAYS after the day it is made, never in the past
+        # a pass that inserted but died before the notice: the next pass tells the owner, once
+        await db.provider_invoices.update_one({"id": inv["id"]}, {"$unset": {"owner_notified_at": ""}})
+        await db[spi.CLAIMS].update_one({"_id": f"{PLAN}:2026-10-15"}, {"$set": {"state": "creating", "lease_until": None}})
+        await run(today)
+        assert (await db.provider_invoices.find_one({"id": inv["id"]}))["owner_notified_at"]
+        assert await db.provider_invoices.count_documents({}) == 1
+        with pytest.raises(DuplicateKeyError):
+            await db.provider_invoices.insert_one({"id": "other", "service_plan_id": PLAN, "period_key": "2026-10-15"})
+    _scenario(monkeypatch, check)

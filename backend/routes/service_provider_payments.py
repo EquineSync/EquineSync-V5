@@ -785,8 +785,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def _create_service_plan_invoice(terms: Dict[str, Any], period_start: str, amount_cents: int,
                                            invoice_id: str, reduced: bool, clipped_to: Optional[str] = None) -> None:
         """One service-plan period's invoice (core/service_plan_invoices), built
-        like a recurring one. Safe to call again for an id already created."""
-        if await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0, "id": 1}):
+        like a recurring one. Safe to call again for an id already created: an
+        invoice whose notice never went out (the pass died) is told then."""
+        existing = await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0})
+        if existing:
+            if not existing.get("owner_notified_at"):
+                await _notify_owner_invoice(existing, "created", prec.created_text(existing))
+                await db.provider_invoices.update_one({"id": invoice_id}, {"$set": {"owner_notified_at": _iso(_now())}})
             return
         provider = await db.users.find_one({"id": terms["provider_user_id"]}, {"_id": 0}) or {}
         horse = await db.horses.find_one({"id": terms["horse_id"]}, {"_id": 0}) or {}
@@ -805,7 +810,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "provider_name": provider.get("full_name") or provider.get("email"), "horse_id": terms["horse_id"],
             "horse_name": horse.get("name"), "owner_id": terms["owner_user_id"], "items": items,
             "subtotal": subtotal, "discount": discount, "tax_rate": tax_rate, "tax_amount": tax_amount, "total": total,
-            "due_date": period_start, "notes": None, "status": "open", "created_at": _iso(_now()),
+            "due_date": (_now().date() + timedelta(days=service_plan_invoices.DUE_DAYS)).isoformat(),
+            "notes": None, "status": "open", "created_at": _iso(_now()),
             "source": "service_plan", "service_plan_id": terms["plan_id"], "period_key": period_start,
             "service_plan_version": terms.get("version"), "service_plan_terms_ref": terms.get("terms_ref"),
             **payee,
@@ -822,15 +828,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
         try:
             await db.provider_invoices.insert_one(doc)
         except DuplicateKeyError:
-            return
+            return  # another pass made this period's invoice (unique service_plan_id + period_key)
         await _notify_owner_invoice(doc, "created", prec.created_text(doc))
+        await db.provider_invoices.update_one({"id": invoice_id}, {"$set": {"owner_notified_at": _iso(_now())}})
 
     async def run_invoice_automation(today: Optional[date] = None) -> Dict[str, Any]:
         day = today or _now().date()
         result = {"day": day.isoformat(), "recurring": await _materialize_recurring(day)}
         if service_plan_invoices.enabled():   # FINANCE_FEATURES=service_plan_invoices (dormant)
-            result["service_plans"] = await service_plan_invoices.materialize(
-                db, day, create_invoice=_create_service_plan_invoice)
+            try:
+                result["service_plans"] = await service_plan_invoices.materialize(
+                    db, day, create_invoice=_create_service_plan_invoice)
+            except Exception:  # the reminders below still run
+                logger.exception("service-plan invoice pass failed")
+                result["service_plans"] = {"error": True}
         result["reminders"] = await _remind_unpaid(day)
         return result
 
