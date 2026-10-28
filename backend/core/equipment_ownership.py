@@ -46,7 +46,7 @@ CLIENT_UNDECIDED = ("A client's own tack is kept in their own tack list, not as 
                     "(founder B7, 28 Oct). Every barn equipment record is barn property.")
 UNAVAILABLE = {
     "client_ownership": CLIENT_UNDECIDED,
-    "cross_barn_records": "A client's items moving with them between barns is not decided yet.",
+    "cross_barn_records": "A client's own tack moves with them in their own tack list, not as a barn record.",
     "horse_equipment_link": "Horse equipment lists are not linked to equipment records yet.",
     "inventory_link": "Inventory and restock requests are not linked to equipment records yet.",
 }

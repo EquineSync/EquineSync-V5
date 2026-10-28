@@ -13,12 +13,13 @@ const label = (v) => String(v || "").replace(/_/g, " ");
 export function OwnerTackCard({ className = "mt-4" }) {
   const { user } = useAuth();
   const [caps, setCaps] = useState(null);
-  const [items, setItems] = useState(null);
-  const [form, setForm] = useState({ name: "", category: "saddle", condition: "good", notes: "", keptHere: true });
+  const [items, setItems] = useState(undefined);  // undefined: loading; null: could not load
+  const [form, setForm] = useState({ name: "", category: "saddle", condition: "good", notes: "", keptHere: user?.workspace !== "private" });
   const [busy, setBusy] = useState(false);
   const attempt = useRef({ key: "", id: "" });
   const live = useRef(true);
-  const barnId = activeBarn.get() || user?.barn_id || null;
+  // A private workspace (FD-44) is not a barn: there is nowhere there to keep tack.
+  const barnId = user?.workspace === "private" ? null : (activeBarn.get() || user?.barn_id || null);
 
   const load = useCallback(async () => {
     try {
@@ -90,6 +91,7 @@ export function OwnerTackCard({ className = "mt-4" }) {
       <div className="text-[12.5px] text-equine-inkMuted mb-3">
         Your own tack goes with you. The barn where you keep an item sees its name and condition, never your notes.
       </div>
+      {items === undefined && <div className="text-[13px] text-equine-inkMuted mb-2" role="status">Loading your tack…</div>}
       {items === null && <div className="text-[13px] text-equine-clay mb-2" role="alert">Your tack list could not be loaded.</div>}
       {items && items.length === 0 && <div className="text-[13px] text-equine-inkMuted mb-2">No tack recorded yet.</div>}
       {items && items.length > 0 && (
@@ -136,7 +138,7 @@ export function OwnerTackCard({ className = "mt-4" }) {
 // Barn staff: client tack kept here by people who still belong to this barn.
 export function ClientTackKeptHere({ className = "mt-4" }) {
   const [caps, setCaps] = useState(null);
-  const [rows, setRows] = useState(null);
+  const [rows, setRows] = useState(undefined);  // undefined: loading; null: could not load
   useEffect(() => {
     let live = true;
     api.get("/owner-tack/capabilities").then(({ data }) => {
@@ -154,6 +156,7 @@ export function ClientTackKeptHere({ className = "mt-4" }) {
     <Card hover={false} className={className} data-testid="client-tack-kept-here">
       <div className="label-eyebrow-muted mb-1">Client tack kept here</div>
       <div className="text-[12.5px] text-equine-inkMuted mb-3">Owned by your clients and recorded by them. It leaves this list if they leave the barn.</div>
+      {rows === undefined && <div className="text-[13px] text-equine-inkMuted" role="status">Loading client tack…</div>}
       {rows === null && <div className="text-[13px] text-equine-clay" role="alert">Client tack could not be loaded.</div>}
       {rows && rows.length === 0 && <div className="text-[13px] text-equine-inkMuted">No client tack recorded here.</div>}
       {rows && rows.length > 0 && (

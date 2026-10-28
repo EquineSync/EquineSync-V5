@@ -579,8 +579,6 @@ async def anonymize_and_deactivate_user(
         {"guardian_user_id": uid, "status": {"$in": [GUARDIAN_LINK_ACTIVE, "continuing"]}},
         {"$set": {"status": "revoked", "revoked_at": now, "revoked_reason": "guardian_account_deleted"}},
     )
-    # B7 phase 1: a person's own tack list is their personal data, with no ledger role: it goes with them.
-    await db.owner_tack_items.delete_many({"owner_user_id": uid})
     # A deleted guardian keeps no horse-care standing either.
     await db.horses.update_many({"guardian_user_ids": uid}, {"$pull": {"guardian_user_ids": uid}})
     await db.horses.update_many({"guardian_user_id": uid}, {"$set": {"guardian_user_id": None}})
@@ -644,6 +642,11 @@ async def anonymize_and_deactivate_user(
         from core.rider_health import purge_for_account
         await purge_for_account(db, uid, at=now)
     await _step("rider_health", _rider_health)
+
+    async def _owner_tack():
+        # B7 phase 1: a person's own tack list is their personal data, with no ledger role: it goes with them.
+        await db.owner_tack_items.delete_many({"owner_user_id": uid})
+    await _step("owner_tack", _owner_tack)
 
     async def _gmail():
         # FF-05-R009: a Gmail grant given for inbox import is revoked at

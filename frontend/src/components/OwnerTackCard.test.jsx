@@ -48,3 +48,14 @@ test("the staff list is hidden from someone who may not see it", async () => {
   expect(container).toBeEmptyDOMElement();
   expect(api.get).not.toHaveBeenCalledWith("/owner-tack/kept-here");
 });
+
+test("loading is not announced as a failure", async () => {
+  let release;
+  api.get.mockImplementation((url) => url.endsWith("/capabilities") ? Promise.resolve({ data: CAPS })
+    : new Promise((resolve) => { release = () => resolve({ data: [] }); }));
+  render(<OwnerTackCard />);
+  expect(await screen.findByText("Loading your tack…")).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).toBeNull();
+  await act(async () => release());
+  expect(await screen.findByText("No tack recorded yet.")).toBeInTheDocument();
+});
