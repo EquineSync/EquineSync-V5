@@ -68,7 +68,7 @@ test("a move waiting on me is shown first; a completed one says what happened to
 
 test("every owner outcome the server sends has words, including an owner who works at the old barn", async () => {
   // core/horse_moves.py _settle_owner and the no-account case
-  for (const key of ["moved_with_horse", "stays_other_horses", "stays_staff", "already_at_destination", "account_elsewhere", "no_account"]) {
+  for (const key of ["moved_with_horse", "stays_other_horses", "stays_staff", "stays_other_role", "already_at_destination", "account_elsewhere", "no_account"]) {
     expect(OWNER_OUTCOME[key]).toEqual(expect.any(String));
   }
   wire([{ id: "m4", kind: "facility", status: "completed", horse_name: "Duke", destination_barn_name: "Birch Stables", initiated_by_name: "Tess", created_at: "2026-10-04T10:00:00Z", owner_account_outcome: "stays_staff" }]);

@@ -170,3 +170,36 @@ def test_a_row_whose_barn_was_corrected_belongs_to_that_barn_not_its_old_account
     done = _move(db)
     assert done["owner_source_memberships_ended"] == ["legacy"]
     assert next(m for m in db.account_memberships.rows if m["id"] == "corrected")["membership_status"] == "active"
+
+
+def test_a_co_owner_living_at_the_old_barn_follows_unless_they_ride_there():
+    db = _db()
+    db.users.rows += [_u("pat", "horse_owner", "barn-a"), _u("rae", "rider", "barn-a")]
+    next(h for h in db.horses.rows if h["id"] == "h-1")["secondary_owner_ids"] = ["pat", "rae"]
+    db.account_memberships.rows += [_membership("rae", "barn-a")]
+    done = _move(db)
+    assert done["owner_account_outcomes"] == {"olive": "moved_with_horse", "pat": "moved_with_horse", "rae": "stays_other_role"}
+    assert _user(db, "pat")["barn_id"] == "barn-b"
+    # the rider keeps their home and gains an owner membership at the new barn; the old owner row ends
+    assert _user(db, "rae")["barn_id"] == "barn-a" and _user(db, "rae")["role"] == "rider"
+    rows = {(m["barn_id"], m["membership_status"]) for m in db.account_memberships.rows if m["user_id"] == "rae"}
+    assert rows == {("barn-a", "ended"), ("barn-b", "active")}
+
+
+def test_a_notice_that_cannot_be_stored_does_not_fail_the_move(monkeypatch):
+    async def broken(*_a, **_k):
+        raise RuntimeError("notifications down")
+    monkeypatch.setattr(hm, "_notify_left_barn", broken)
+    db = _db()
+    db.account_memberships.rows.append(_membership("olive", "barn-a"))
+    done = _move(db)
+    assert done["status"] == "completed" and done["owner_source_memberships_ended"] == ["m-olive-barn-a-horse_owner"]
+
+
+def test_an_invite_accepted_again_reactivates_the_ended_row():
+    from core.account_memberships import upsert_invite_membership
+    db = _db()
+    db.account_memberships.rows.append(_membership("olive", "barn-a"))
+    _move(db)
+    asyncio.run(upsert_invite_membership(db, dict(_user(db, "olive")), invite={"role": "horse_owner", "id": "inv-2"}, barn_id="barn-a"))
+    assert [m["membership_status"] for m in _rows(db, "olive", "barn-a")] == ["active"]  # the same row, not a second one

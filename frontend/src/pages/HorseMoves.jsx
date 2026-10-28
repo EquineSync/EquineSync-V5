@@ -20,6 +20,7 @@ export const OWNER_OUTCOME = {
   moved_with_horse: "The owner's account moved to the new barn with the horse. They are no longer a member of the old barn, which can invite them again.",
   stays_other_horses: "The owner has another horse still at the old barn, so their account stays there and they have been added to the new barn as well. They switch between the two with the \"Working in\" menu at the bottom of the side menu.",
   already_at_destination: "The owner's account was already at the new barn.",
+  stays_other_role: "The owner rides or has family at the old barn, so their account stays there and they have been added to the new barn as an owner.",
   stays_staff: "The owner works at the old barn, so their account stays there and they have been added to the new barn as an owner.",
   account_elsewhere: "The owner's account belongs to a different barn and was not moved. If this was their last horse at the old barn, their membership there has ended.",
   no_account: "The owner has no account yet; the new barn can invite them.",

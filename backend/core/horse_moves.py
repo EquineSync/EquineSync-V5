@@ -41,6 +41,8 @@ from core.account_memberships import (MEMBERSHIP_STATUS_ACTIVE, MEMBERSHIP_STATU
 from core.leasee_grants import is_owner_of
 
 logger = logging.getLogger(__name__)
+# Home roles whose account follows its last horse to the new barn.
+ACCOUNT_FOLLOWS_ROLES = frozenset({"horse_owner", ""})
 COLLECTION = "horse_move_requests"
 KIND_FACILITY = "facility"
 KIND_TRAINER = "trainer"
@@ -451,17 +453,20 @@ async def _settle_owner(db, owner: Dict[str, Any], horse: Dict[str, Any], row: D
     source, destination = row["source_barn_id"], row["destination_barn_id"]
     staying = await db.horses.count_documents({"barn_id": source, "id": {"$ne": horse["id"]}, **_owned_by_clause(owner["id"])})
     staff = await _is_staff_at(db, owner, source)
+    # Only an owner account moves with the horse; a rider or parent whose home
+    # is the old barn keeps it (their reason to be there is not the horse).
+    other_role = barn_scope.role_of(owner) not in ACCOUNT_FOLLOWS_ROLES
     if owner.get("barn_id") == destination:
         outcome = "already_at_destination"
     elif owner.get("barn_id") != source:
         outcome = "account_elsewhere"
-    elif staying or staff:
+    elif staying or staff or other_role:
         # FD-2026-10-05-50: the account stays home and gains a
         # membership at the new barn, so the owner can switch to it.
         await upsert_invite_membership(
             db, owner, invite={"role": "horse_owner", "id": row["id"], "invited_by_id": user.get("id")},
             barn_id=destination, is_primary=False)
-        outcome = "stays_other_horses" if staying else "stays_staff"
+        outcome = "stays_other_horses" if staying else "stays_staff" if staff else "stays_other_role"
     else:
         update = {"barn_id": destination, "workspace": barn_joining.WORKSPACE_BARN, "previous_workspace_id": source,
                   "joined_barn_at": now, "joined_via_move_id": row["id"]}
