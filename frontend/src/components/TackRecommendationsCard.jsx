@@ -15,7 +15,7 @@ const refusal = (err, fallback) => {
   return typeof detail === "string" ? detail : detail?.message || fallback;
 };
 
-function OutsideLink({ url, site }) {
+export function OutsideLink({ url, site }) {
   if (!url) return null;
   // Shown as a plain link, labelled as an outside site; opened only by the person, never fetched by EquineSync.
   return (
