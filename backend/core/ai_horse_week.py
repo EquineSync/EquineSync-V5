@@ -1,8 +1,9 @@
 """O1 horse week: "How was Juniper's week?" (FF-38-R011, Owner package).
 
 Behind ``AI_FEATURES=assistant_horse_week``; the subject is one horse id. Only a
-horse owner, about a horse they own (the owner-updates rule), on an eligible
-owner plan (founder B26 "Premium only"; see OWNER_TIERS) may ask.
+horse owner, about a horse they own (the owner-updates rule), with paid coverage
+(founder B26c and B26d, which correct B26: their own paid owner plan, or a paid
+barn or trainer plan at the horse's barn; see paid_coverage) may ask.
 
 It reads only what the owner already sees, for the last seven barn days:
 training sessions shared with owners (the owner projection), published
@@ -26,9 +27,18 @@ from core.barn_scope import role_of
 FEATURE = ASSISTANT_HORSE_WEEK
 ROLES = frozenset({"horse_owner"})
 DAYS = 7
-# Founder B26 says "Premium only", and no horse-owner plan is called Premium:
-# pending the founder's clarification (asked 27 Oct 2026), the paid owner plans.
+# Founder B26c (27 Oct 2026, corrects B26): "Owners on either paid owner tier, plus
+# owners whose barn is on a paid barn plan. Free owners at a free barn don't get it."
 OWNER_TIERS = frozenset({"individual_owner", "private_owner_plus"})
+# B26d (27 Oct 2026, refines B26c): paid trainer plans count too, "so an owner invited by
+# a paying trainer is covered the same way as one invited by a paying barn". The paid
+# plans that host owners' workspaces (core/entitlements.customer_type_for_plan: facility,
+# trainer, enterprise, community); provider plans stay out, providers host no owners.
+# Since #708 a trainer plan is billed to the trainer's private workspace, so it covers the
+# owners hosted there; an owner a paying trainer invited into a free facility is not covered
+# yet (the rule for that waits on the founder).
+HOST_TIERS = frozenset({"starter_barn", "advanced_barn", "elite_barn", "enterprise", "community_program",
+                        "trainer_no_lesson", "trainer_lesson_15", "trainer_lesson_50"})
 CAP = 10
 HEALTH_KINDS = frozenset({"vet_record", "medication", "injury", "wellness", "horse_document"})
 NOTICE = ("This summary only restates your horse's records. It does not interpret your vet's or any provider's "
@@ -43,9 +53,26 @@ async def _owner_plan(db, user):
     rows = await db.subscriptions.find({"owner_user_id": user.get("id"), "plan_tier_code": {"$in": sorted(OWNER_TIERS)}},
                                        {"_id": 0}).to_list(20)
     rows.sort(key=lambda r: str(r.get("updated_at") or r.get("created_at") or ""), reverse=True)
-    if rows and is_entitlement_active_status(rows[0].get("status")):
-        return rows[0].get("plan_tier_code")
+    # Any active owner-plan row counts (as core/provider_entitlements does): a newer
+    # cancelled row for one plan does not hide another plan that is still paid.
+    return next((r.get("plan_tier_code") for r in rows if is_entitlement_active_status(r.get("status"))), None)
+
+
+async def _barn_plan(db, user):
+    """The paid barn or trainer plan at the reader's active barn, which holds every horse they may ask about (_owned)."""
+    from core.entitlements import is_entitlement_active_status, normalize_plan_code
+    from core.store_subscriptions import current_subscription_for_barn
+    from core.tenancy import resolve_barn_id
+    barn = await db.barns.find_one({"id": resolve_barn_id(user)}, {"_id": 0, "subscription_id": 1})
+    sub = await current_subscription_for_barn(db, barn)
+    plan = normalize_plan_code((sub or {}).get("plan_tier_code"))
+    if plan in HOST_TIERS and is_entitlement_active_status(sub.get("status")):
+        return plan
     return None
+
+
+async def paid_coverage(db, user):
+    return await _owner_plan(db, user) or await _barn_plan(db, user)
 
 
 async def actor(db, user):
@@ -53,8 +80,8 @@ async def actor(db, user):
     reader = await current_actor(db, user)
     if role_of(reader) not in ROLES:
         fail("The horse week summary is for the horse's owner.", 403)
-    if not await _owner_plan(db, reader):
-        fail("The horse week summary is part of the paid owner plans.", 403)
+    if not await paid_coverage(db, reader):
+        fail("The horse week summary comes with a paid owner plan, or a paid barn or trainer plan.", 403)
     return reader
 
 
