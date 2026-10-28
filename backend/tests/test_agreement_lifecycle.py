@@ -347,3 +347,34 @@ def test_a_change_with_the_same_end_is_not_a_renewal():
                             effective_from="2026-06-20", today="2026-05-01"), 2, today="2026-05-01")
     assert state(agr, "2026-06-05")["state"] == al.ENDING_SOON
     assert al.end_on_agreed_date(PLAN, agr, by=ACCEPTOR, today="2026-06-05")["end_decisions"][0]["version"] == 1
+
+
+def test_a_change_never_revives_a_continuation_someone_ended():
+    agr = al.end_on_agreed_date(PLAN, accept(fresh(**CONT)), by=ACCEPTOR, today="2026-04-01")
+    raises(409, al.propose, PLAN, agr, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 9900},
+           effective_from="2026-05-01", today="2026-04-02")
+    noticed = al.end_on_agreed_date(PLAN, accept(fresh(**CONT)), by=ACCEPTOR, today="2026-09-10")
+    raises(409, al.propose, PLAN, noticed, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 9900},
+           effective_from="2026-09-20", today="2026-09-11")
+
+
+def test_a_pause_accepted_after_the_end_was_settled_cannot_move_it():
+    proposed = pause(accept(fresh()), end_date_effect_days=14)
+    ended = al.end_on_agreed_date(PLAN, proposed, by=ACCEPTOR, today="2026-02-01")
+    raises(409, accept_pause, ended)
+    renewed = accept(al.propose(PLAN, proposed, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 9000},
+                                effective_from="2026-07-01", ends_on="2026-12-31", today="2026-02-01"), 2,
+                     today="2026-02-01")
+    raises(409, accept_pause, renewed)
+
+
+def test_only_the_fixed_term_actually_served_may_lie_in_the_past():
+    cont = accept(fresh(**CONT))
+    raises(422, al.propose, PLAN, cont, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 9000},
+           effective_from="2026-10-01", ends_on="2026-09-14", today="2026-09-10")   # moves the periods
+    raises(422, al.propose, PLAN, cont, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 9000},
+           effective_from="2026-02-15", ends_on="2026-02-10", today="2026-02-11")   # skips the agreed term
+    raises(422, fresh, effective_from="2026-01-01", ends_on="2025-01-15", **CONT)   # no initial term at all
+    plain = accept(fresh())
+    raises(422, al.propose, PLAN, plain, by=OFFEROR, terms={"service": "x", "price_cents": 1},
+           effective_from="2026-08-01", ends_on="2026-06-30", **CONT, today="2026-07-15")   # no revival

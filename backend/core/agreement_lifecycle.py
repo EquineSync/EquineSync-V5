@@ -158,7 +158,8 @@ def _other_side_decides(agreement: Dict[str, Any], proposer: str, decider: str) 
 
 
 def _version(subject: Subject, agreement_id: str, *, number: int, by: str, terms: Any, effective_from: Any,
-             ends_on: Any, continuation: Any, continuation_terms: Any) -> Dict[str, Any]:
+             ends_on: Any, continuation: Any, continuation_terms: Any,
+             served_end: Optional[str] = None) -> Dict[str, Any]:
     start = _require_day(effective_from, "effective_from")
     end = _day(ends_on) if ends_on is not None else None
     if ends_on is not None and not end:
@@ -167,9 +168,11 @@ def _version(subject: Subject, agreement_id: str, *, number: int, by: str, terms
         raise HTTPException(422, f"continuation is null or {MONTH_TO_MONTH}.")
     if continuation and not end:
         raise HTTPException(422, "Month-to-month continuation follows a fixed term, so it needs ends_on.")
-    # A change made while continuing keeps the fixed term already served and continues month to month.
-    if end and end < start and continuation != MONTH_TO_MONTH:
-        raise HTTPException(422, "ends_on is on or after effective_from.")
+    # A change made while continuing keeps the fixed term already served (``served_end``, the end of the
+    # continuing version it replaces) and continues month to month; any other past end is refused.
+    if end and end < start and not (continuation == MONTH_TO_MONTH and served_end and end == served_end):
+        raise HTTPException(422, "ends_on is on or after effective_from (a change made while continuing keeps "
+                                 "the fixed term already served).")
     main_terms = _require(subject.terms_keys, terms, "terms", subject.validate_terms)
     cont_terms = None
     if continuation:
@@ -250,6 +253,11 @@ def propose(subject: Subject, agreement: Dict[str, Any], *, by: str, terms: Any,
     The term, continuation and continuation terms carry forward from the latest agreed version unless the
     proposal names them, so a price change never silently drops a continuation."""
     _require_party(agreement, by, "proposes a change")
+    latest = _latest_accepted(agreement)
+    decision = _end_decision(agreement, latest) if latest else None
+    if decision:   # a change never revives a continuation someone has ended (QR-104: no silent migration)
+        raise HTTPException(409, f"This agreement ends on {decision['ends_on']}; a change cannot undo that. "
+                                 "Agree a new one instead.")
     if _pending(agreement):
         raise HTTPException(409, "A proposed change is already waiting for a decision; withdraw it first.")
     versions = agreement.get("versions") or []
@@ -261,8 +269,9 @@ def propose(subject: Subject, agreement: Dict[str, Any], *, by: str, terms: Any,
     if _superseded(agreement, number, _today(today)) and not supersede:
         raise HTTPException(409, "An agreed change or renewal has not taken effect yet; this would replace it. "
                                  "Propose with supersede to replace it.")
-    base = _latest_accepted(agreement) or {}
-    row = _version(subject, agreement["id"], number=number, by=by, terms=terms,
+    base = latest or {}
+    served = effective_end(agreement, base) if base.get("continuation") == MONTH_TO_MONTH else None
+    row = _version(subject, agreement["id"], number=number, by=by, terms=terms, served_end=served,
                    effective_from=effective_from,
                    ends_on=base.get("ends_on") if ends_on is KEEP else ends_on,
                    continuation=base.get("continuation") if continuation is KEEP else continuation,
@@ -281,6 +290,9 @@ def compare(agreement: Dict[str, Any], number: int, *, today: Optional[str] = No
     for k in ("ends_on", "continuation", "continuation_terms"):
         if current.get(k) != target.get(k):
             changed[k] = {"from": current.get(k), "to": target.get(k)}
+    if current and effective_end(agreement, current) != current.get("ends_on"):   # agreed pauses moved it
+        changed.setdefault("ends_on", {"from": current.get("ends_on"), "to": target.get("ends_on")})
+        changed["ends_on"]["from_effective"] = effective_end(agreement, current)
     return {"number": number, "status": target["status"], "effective_from": target["effective_from"],
             "current_number": current.get("number"), "changed": changed, "terms_hash": target["terms_hash"],
             "supersedes": _superseded(agreement, number, _today(today))}
@@ -484,6 +496,11 @@ def decide_pause(agreement: Dict[str, Any], pause_id: str, *, by: str, accept: b
     _other_side_decides(agreement, pause.get("proposed_by"), by)
     if accept and pause["starts_on"] < _today(today):
         raise HTTPException(409, "This pause's start date has passed; propose it again with new dates.")
+    version = _find(agreement.get("versions"), "number", pause.get("version"), "Version")
+    if accept and pause.get("end_date_effect_days") and (_end_decision(agreement, version)
+                                                         or _renewed(agreement, version)):
+        raise HTTPException(409, "The end of this term has been settled since this pause was proposed; it can "
+                                 "no longer move it.")
     if accept and (effects_hash_seen != pause.get("effects_hash")
                    or _pause_hash(agreement["id"], pause) != pause.get("effects_hash")):
         raise HTTPException(409, "These are not the pause terms on record. Reload them and decide again.")
