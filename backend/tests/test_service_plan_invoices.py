@@ -1,0 +1,178 @@
+"""Service plans drive the provider's recurring invoices (founder, 28 Oct 2026).
+
+Real Mongo, private database per test. Providers' ``billing_terms`` /
+``billable_plan_ids`` are stood in for, so these tests pin Finance's half: the
+period schedule, what each period bills, one invoice per period, and that an
+end stops only later periods. The invoice is built by the real provider-invoice
+daily pass (routes/service_provider_payments.run_invoice_automation).
+"""
+import asyncio
+import os
+import uuid
+from datetime import date
+
+import motor.motor_asyncio
+import pytest
+
+from core import provider_service_plans as sp
+from core import service_plan_invoices as spi
+
+PLAN = "plan_1"
+
+
+def _terms(on, **changes):
+    base = {"plan_id": PLAN, "horse_id": "horse_1", "barn_id": "barn_1", "provider_user_id": "u_prov",
+            "payee_user_id": "u_prov", "owner_user_id": "u_owner", "payer_user_id": "u_owner", "version": 1,
+            "terms_ref": "ref_v1", "service": "Farrier trim", "category": "farrier", "cadence": "monthly",
+            "price_cents": 8000, "effective_from": "2026-09-15", "anchor": "2026-09-15", "state": "active", "pause": None}
+    return {**base, **changes}
+
+
+def _scenario(monkeypatch, callback, *, features="service_plan_invoices", schedule=None):
+    """``schedule(on)`` returns the terms for day ``on`` (None = not billable)."""
+    if features is None:
+        monkeypatch.delenv("FINANCE_FEATURES", raising=False)
+    else:
+        monkeypatch.setenv("FINANCE_FEATURES", features)
+    state = {"schedule": schedule or (lambda on: _terms(on))}
+
+    async def billable(db, on):
+        return [PLAN]
+
+    async def terms(db, plan_id, on):
+        got = state["schedule"](on)
+        return dict(got) if got else None
+    monkeypatch.setattr(sp, "billable_plan_ids", billable, raising=False)
+    monkeypatch.setattr(sp, "billing_terms", terms, raising=False)
+
+    async def run():
+        client = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
+        db = client[f"{os.environ.get('DB_NAME', 'equinesync_test')}_spi_{uuid.uuid4().hex[:8]}"]
+        await db.users.insert_many([{"id": "u_prov", "role": "farrier", "full_name": "Pat Farrier", "barn_id": "barn_1"},
+                                    {"id": "u_owner", "role": "horse_owner", "full_name": "Owner", "barn_id": "barn_1",
+                                     "email": "owner@example.com"}])
+        await db.horses.insert_one({"id": "horse_1", "name": "Comet", "barn_id": "barn_1", "owner_id": "u_owner"})
+        from routes.service_provider_payments import build_router
+
+        async def nobody():
+            return {}
+        automation = build_router(db=db, get_current_user=nobody).run_invoice_automation
+        try:
+            await callback(db, automation, state)
+        finally:
+            await client.drop_database(db.name)
+            client.close()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("cadence,anchor,day,expected", [
+    ("weekly", "2026-10-01", "2026-10-15", "2026-10-15"),
+    ("weekly", "2026-10-01", "2026-10-17", "2026-10-15"),
+    ("every_2_weeks", "2026-10-01", "2026-10-20", "2026-10-15"),
+    ("every_8_weeks", "2026-10-01", "2026-11-20", "2026-10-01"),
+    ("monthly", "2026-09-15", "2026-10-14", "2026-09-15"),
+    ("monthly", "2026-09-15", "2026-10-15", "2026-10-15"),
+    ("monthly", "2026-01-31", "2026-02-28", "2026-02-28"),
+    ("monthly", "2026-01-31", "2026-03-30", "2026-02-28"),
+    ("monthly", "2026-01-31", "2026-03-31", "2026-03-31"),
+    ("quarterly", "2026-01-15", "2026-06-30", "2026-04-15"),
+])
+def test_period_schedule(cadence, anchor, day, expected):
+    got = spi.period_start_on_or_before(date.fromisoformat(anchor), cadence, date.fromisoformat(day))
+    assert got.isoformat() == expected
+    assert spi.period_start_on_or_before(date.fromisoformat(anchor), cadence, date(2025, 1, 1)) is None
+
+
+def test_switch_off_bills_nothing(monkeypatch):
+    async def check(db, run, state):
+        result = await run(date(2026, 10, 15))
+        assert "service_plans" not in result and await db.provider_invoices.count_documents({}) == 0
+    _scenario(monkeypatch, check, features=None)
+
+
+def test_one_invoice_per_period_at_the_agreed_price(monkeypatch):
+    async def check(db, run, state):
+        await run(date(2026, 10, 15))
+        await run(date(2026, 10, 15))
+        await run(date(2026, 10, 20))   # same period
+        rows = await db.provider_invoices.find({}, {"_id": 0}).to_list(None)
+        assert len(rows) == 1
+        inv = rows[0]
+        assert inv["total"] == 80.0 and inv["owner_id"] == "u_owner" and inv["source"] == "service_plan"
+        assert inv["service_plan_id"] == PLAN and inv["period_key"] == "2026-10-15" and inv["status"] == "open"
+        assert inv["id"] == spi.invoice_id_for(PLAN, "2026-10-15")
+        await run(date(2026, 11, 15))
+        assert await db.provider_invoices.count_documents({}) == 2
+    _scenario(monkeypatch, check)
+
+
+def test_concurrent_passes_create_one_invoice(monkeypatch):
+    async def check(db, run, state):
+        await asyncio.gather(run(date(2026, 10, 15)), run(date(2026, 10, 15)), run(date(2026, 10, 16)))
+        assert await db.provider_invoices.count_documents({}) == 1
+    _scenario(monkeypatch, check)
+
+
+def test_a_pause_bills_as_agreed(monkeypatch):
+    for charges, expected in (("paused", None), ("reduced", 25.0), ("continue", 80.0)):
+        def schedule(on, charges=charges):
+            return _terms(on, state="paused", pause={"charges": charges, "reduced_price_cents": 2500,
+                                                      "starts_on": "2026-10-01", "returns_on": "2026-12-01"})
+
+        async def check(db, run, state, expected=expected, charges=charges):
+            await run(date(2026, 10, 15))
+            rows = await db.provider_invoices.find({}, {"_id": 0}).to_list(None)
+            if expected is None:
+                assert rows == []
+            else:
+                assert len(rows) == 1 and rows[0]["total"] == expected
+                assert ("reduced pause charge of $25.00" in rows[0]["items"][0]["description"]) == (charges == "reduced")
+        _scenario(monkeypatch, check, schedule=schedule)
+
+
+def test_an_end_stops_later_periods_and_leaves_past_invoices(monkeypatch):
+    async def check(db, run, state):
+        await run(date(2026, 10, 15))
+        before = await db.provider_invoices.find_one({}, {"_id": 0})
+        state["schedule"] = lambda on: None if on >= "2026-11-01" else _terms(on)   # ended 1 Nov (or sold, suspended)
+        await run(date(2026, 11, 15))
+        await run(date(2026, 12, 15))
+        assert await db.provider_invoices.count_documents({}) == 1
+        assert await db.provider_invoices.find_one({}, {"_id": 0}) == before
+    _scenario(monkeypatch, check)
+
+
+def test_a_mid_period_change_applies_from_the_next_period(monkeypatch):
+    def schedule(on):
+        return _terms(on, version=2, terms_ref="ref_v2", price_cents=9000) if on >= "2026-10-20" else _terms(on)
+
+    async def check(db, run, state):
+        await run(date(2026, 10, 25))   # first pass after the change, inside the period that began 15 Oct
+        await run(date(2026, 11, 15))
+        totals = sorted((r["period_key"], r["total"]) for r in await db.provider_invoices.find({}, {"_id": 0}).to_list(None))
+        assert totals == [("2026-10-15", 80.0), ("2026-11-15", 90.0)]
+    _scenario(monkeypatch, check, schedule=schedule)
+
+
+def test_a_pass_that_died_mid_creation_is_finished_once(monkeypatch):
+    async def check(db, run, state):
+        key = f"{PLAN}:2026-10-15"
+        await db[spi.CLAIMS].insert_one({"_id": key, "plan_id": PLAN, "period_start": "2026-10-15", "state": "creating",
+                                         "invoice_id": spi.invoice_id_for(PLAN, "2026-10-15"),
+                                         "lease_until": "2999-01-01T00:00:00+00:00"})
+        await run(date(2026, 10, 15))
+        assert await db.provider_invoices.count_documents({}) == 0   # another pass still holds it
+        await db[spi.CLAIMS].update_one({"_id": key}, {"$set": {"lease_until": "2000-01-01T00:00:00+00:00"}})
+        await run(date(2026, 10, 15))
+        await run(date(2026, 10, 15))
+        assert await db.provider_invoices.count_documents({}) == 1
+        assert (await db[spi.CLAIMS].find_one({"_id": key}))["state"] == "done"
+    _scenario(monkeypatch, check)
+
+
+def test_an_old_period_is_not_billed_as_a_backlog(monkeypatch):
+    async def check(db, run, state):
+        state["schedule"] = lambda on: _terms(on, cadence="quarterly", anchor="2026-01-15", effective_from="2026-01-15")
+        await run(date(2026, 6, 30))   # period began 15 Apr, more than 31 days earlier
+        assert await db.provider_invoices.count_documents({}) == 0
+    _scenario(monkeypatch, check)

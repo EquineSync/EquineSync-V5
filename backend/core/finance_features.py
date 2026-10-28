@@ -12,6 +12,7 @@ from typing import Mapping, Optional
 
 ENV_VAR = "FINANCE_FEATURES"
 REFERRAL_CREDIT = "referral_credit"
+SERVICE_PLAN_INVOICES = "service_plan_invoices"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
