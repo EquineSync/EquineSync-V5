@@ -399,3 +399,13 @@ def test_a_change_keeps_an_agreed_pause_extension():
     assert later["versions"][-1]["ends_on"] == "2026-07-14"
     later = accept(later, 2, by=ACCEPTOR, today="2026-09-10")
     assert state(later, "2026-10-01")["period"] == {"starts_on": "2026-09-15", "ends_on": "2026-10-14"}
+
+
+def test_a_change_to_an_agreement_not_started_yet_does_not_supersede_it():
+    agr = accept(fresh())                                                      # starts 2026-01-01
+    agr = al.propose(PLAN, agr, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 9900},
+                     effective_from="2026-02-01", today=SET_UP)
+    assert al.compare(agr, 2, today=SET_UP)["supersedes"] == []
+    agr = accept(agr, 2, today=SET_UP)
+    assert al.governing_version(agr, "2026-01-15")["number"] == 1
+    assert al.governing_version(agr, "2026-02-15")["number"] == 2

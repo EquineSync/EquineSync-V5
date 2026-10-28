@@ -240,10 +240,13 @@ def _latest_accepted(agreement: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                key=lambda v: v["number"], default=None)
 
 
-def _superseded(agreement: Dict[str, Any], number: int, today: str) -> List[int]:
-    """Accepted versions not yet in effect that a version numbered ``number`` would replace."""
+def _superseded(agreement: Dict[str, Any], number: int, effective_from: str, today: str) -> List[int]:
+    """Agreed versions not yet in effect that a version numbered ``number``, taking effect on
+    ``effective_from``, would replace before they ever govern: those starting on or after it. One starting
+    earlier still governs until the new one takes effect, so it is not replaced."""
     return sorted(v["number"] for v in agreement.get("versions") or []
-                  if v.get("status") == ACCEPTED and v["number"] < number and v["effective_from"] > today)
+                  if v.get("status") == ACCEPTED and v["number"] < number and v["effective_from"] > today
+                  and v["effective_from"] >= effective_from)
 
 
 def propose(subject: Subject, agreement: Dict[str, Any], *, by: str, terms: Any, effective_from: Any,
@@ -266,7 +269,8 @@ def propose(subject: Subject, agreement: Dict[str, Any], *, by: str, terms: Any,
     if _require_day(effective_from, "effective_from") < _today(today):
         raise HTTPException(422, "A change takes effect today or later.")
     number = max(v["number"] for v in versions) + 1
-    if _superseded(agreement, number, _today(today)) and not supersede:
+    if _superseded(agreement, number, _require_day(effective_from, "effective_from"), _today(today)) \
+            and not supersede:
         raise HTTPException(409, "An agreed change or renewal has not taken effect yet; this would replace it. "
                                  "Propose with supersede to replace it.")
     base = latest or {}
@@ -296,7 +300,7 @@ def compare(agreement: Dict[str, Any], number: int, *, today: Optional[str] = No
         changed["ends_on"]["from_effective"] = effective_end(agreement, current)
     return {"number": number, "status": target["status"], "effective_from": target["effective_from"],
             "current_number": current.get("number"), "changed": changed, "terms_hash": target["terms_hash"],
-            "supersedes": _superseded(agreement, number, _today(today))}
+            "supersedes": _superseded(agreement, number, target["effective_from"], _today(today))}
 
 
 def decide(agreement: Dict[str, Any], number: int, *, by: str, accept: bool, terms_hash_seen: Optional[str],
