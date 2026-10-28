@@ -427,9 +427,11 @@ async def _complete_facility(db, user, row: Dict[str, Any]) -> Dict[str, Any]:
     await db.horse_equipment.update_many({"horse_id": horse["id"], "barn_id": source, "status": {"$ne": "retired"}},
                                          {"$set": {"barn_id": destination, "updated_at": now}})
 
-    # 3. Each owner's account follows, unless another of their horses stays
-    #    or they work at the old barn; one left with neither stops being a
-    #    member there. The first owner with an account is the one reported.
+    # 3. Each owner's account follows, unless another of their horses stays,
+    #    they work at the old barn, or their home role there is not an owner's
+    #    (a rider or parent stays); one with no horse there who does not work
+    #    there loses their owner membership. The first owner with an account
+    #    is the one reported.
     owner = await _owner_account(db, horse)
     outcomes: Dict[str, str] = {}
     ended: List[str] = []
@@ -475,7 +477,8 @@ async def _settle_owner(db, owner: Dict[str, Any], horse: Dict[str, Any], row: D
         outcome = "moved_with_horse"
     if staying or staff:
         return outcome, []
-    return outcome, await _end_owner_memberships(db, owner, source, row, now)
+    return outcome, await _end_owner_memberships(db, owner, source, row, now,
+                                                 still_member=outcome == "stays_other_role")
 
 
 def _owned_by_clause(user_id: str) -> Dict[str, Any]:
@@ -500,7 +503,8 @@ async def _is_staff_at(db, person: Dict[str, Any], barn_id: str) -> bool:
          **_in_barn(barn_id)}, {"_id": 0, "id": 1}))
 
 
-async def _end_owner_memberships(db, owner: Dict[str, Any], source: str, row: Dict[str, Any], now: str) -> List[str]:
+async def _end_owner_memberships(db, owner: Dict[str, Any], source: str, row: Dict[str, Any], now: str,
+                                 *, still_member: bool = False) -> List[str]:
     """Founder decision, 28 Oct 2026: an owner whose last horse has left a barn,
     and who does not work there, is no longer a member of it. Their owner
     memberships there end (kept, not deleted); a later invite reactivates the
@@ -516,15 +520,19 @@ async def _end_owner_memberships(db, owner: Dict[str, Any], source: str, row: Di
             {"id": {"$in": ids}, "membership_status": MEMBERSHIP_STATUS_ACTIVE},
             {"$set": {"membership_status": MEMBERSHIP_STATUS_ENDED, "ended_at": now,
                       "ended_reason": "last_horse_moved_away", "ended_by_move_id": row["id"], "updated_at": now}})
-    if ids or (owner.get("barn_id") == source):
+    # An account that has just left its home barn is told even without a row
+    # to end; one that stays there in another role is told only what ended.
+    left_home = owner.get("barn_id") == source and not still_member
+    if ids or left_home:
         try:
-            await _notify_left_barn(db, owner["id"], row, source, now)
+            await _notify_left_barn(db, owner["id"], row, source, now, still_member=still_member)
         except Exception:  # the notice is not worth failing a completed move over
             logger.exception("Horse move %s: could not notify owner %s that their membership ended", row["id"], owner["id"])
     return ids
 
 
-async def _notify_left_barn(db, user_id: str, row: Dict[str, Any], source: str, now: str) -> None:
+async def _notify_left_barn(db, user_id: str, row: Dict[str, Any], source: str, now: str,
+                            *, still_member: bool = False) -> None:
     if await db.notifications.find_one({"user_id": user_id, "event_id": row["id"], "event_type": "barn_membership_ended"},
                                        {"_id": 1}):
         return
@@ -534,11 +542,17 @@ async def _notify_left_barn(db, user_id: str, row: Dict[str, Any], source: str, 
     except Exception:
         barn = None
     name = (barn or {}).get("name") or "the barn"
+    if still_member:
+        title = f"You are no longer an owner at {name}"
+        summary = (f"Your last horse at {name} has moved, so your owner membership there has ended. "
+                   f"Your account stays at {name} in your other role.")
+    else:
+        title = f"You are no longer a member of {name}"
+        summary = (f"Your last horse at {name} has moved, so your membership there has ended. "
+                   f"{name} can invite you again if you need to rejoin.")
     await db.notifications.insert_one({
         "id": str(uuid.uuid4()), "user_id": user_id, "event_id": row["id"], "event_type": "barn_membership_ended",
-        "category": "horse_move", "title": f"You are no longer a member of {name}",
-        "summary": (f"Your last horse at {name} has moved, so your membership there has ended. "
-                    f"{name} can invite you again if you need to rejoin."),
+        "category": "horse_move", "title": title, "summary": summary,
         "task_id": None, "subject_horse_ids": [row.get("horse_id")] if row.get("horse_id") else [],
         "occurred_at": now, "read_at": None, "created_at": now,
     })

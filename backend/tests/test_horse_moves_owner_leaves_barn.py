@@ -184,6 +184,15 @@ def test_a_co_owner_living_at_the_old_barn_follows_unless_they_ride_there():
     assert _user(db, "rae")["barn_id"] == "barn-a" and _user(db, "rae")["role"] == "rider"
     rows = {(m["barn_id"], m["membership_status"]) for m in db.account_memberships.rows if m["user_id"] == "rae"}
     assert rows == {("barn-a", "ended"), ("barn-b", "active")}
+    [told] = _notices(db, "rae")  # told only what ended: never "no longer a member"
+    assert told["title"] == "You are no longer an owner at Alder Farm" and "stays at Alder Farm" in told["summary"]
+    # with no owner row to end, a rider who stays there hears nothing
+    db = _db()
+    db.users.rows.append(_u("rae", "rider", "barn-a"))
+    next(h for h in db.horses.rows if h["id"] == "h-1")["secondary_owner_ids"] = ["rae"]
+    done = _move(db)
+    assert done["owner_account_outcomes"]["rae"] == "stays_other_role" and not _notices(db, "rae")
+    assert "rae" in asyncio.run(tl.barn_members(db, "barn-a"))
 
 
 def test_a_notice_that_cannot_be_stored_does_not_fail_the_move(monkeypatch):
