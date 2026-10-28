@@ -38,7 +38,7 @@ response within 2 hours. Other: within 24 hours. This is not 24/7.
 - **Alert routing.** Whether Sentry is configured in each environment, and
   where Sentry alerts go, is not recorded in the repository. Owner: Founder.
 - **Backup commander.** Unassigned (D-09).
-- **Self-restart on a stuck database connection: switching it on.** Built dormant (founder, 28 Oct 2026): with `ENABLE_LIVENESS_DB_WATCHDOG=true`, `core/db_watchdog.py` pings the database every 15 s and `/api/health/live` returns 503 once it has been unreachable continuously for `LIVENESS_DB_STUCK_SECONDS` (default 300, minimum 120), so Render restarts the instance after its 60 s of failed checks. Staging first; switching it on in production is the founder's decision. During a genuine Atlas outage it restarts the instance about every 6 to 7 minutes (accepted). Owner: Founder.
+- **Self-restart on a stuck database connection: switching it on.** Built dormant (founder, 28 Oct 2026): with `ENABLE_LIVENESS_DB_WATCHDOG=true`, `core/db_watchdog.py` pings the database every 15 s and `/api/health/live` returns 503 once it has been unreachable continuously for `LIVENESS_DB_STUCK_SECONDS` (default 300, minimum 120), so Render restarts the instance after its 60 s of failed checks. Staging first; switching it on in production is the founder's decision. During a genuine Atlas outage it restarts the instance about every 10 minutes (startup's index waits of about 215 s, plus the threshold, plus 60 s; accepted). Owner: Founder.
 - **Paging.** Outside coverage hours there is no paging path. Urgent
   requests wait for the next coverage day (D-09).
 - **Exercised runbook.** No incident drill is recorded. FF-44-R006's G8
