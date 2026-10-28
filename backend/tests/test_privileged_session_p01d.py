@@ -784,6 +784,8 @@ _INVENTORY_REQUESTS = {
     "/api/admin/billing/providers/{user_id}/fee-tier": ("TARGET", {"tier": "standard", "reason": "p01d"}),
     "/api/admin/billing/practices/{practice_id}/fee-tier": ("prac_p01d", {"tier": "standard", "reason": "p01d"}),
     "/api/admin/billing/barns/{barn_id}/platform-fee": ("barn_p01d", {"mode": "default", "reason": "p01d"}),
+    "/api/admin/billing/comps": (None, {"plan_tier_code": "starter_barn", "barn_id": "barn_p01d", "reason": "p01d comp reason"}),
+    "/api/admin/billing/comps/{subscription_id}/end": ("comp_p01d", {"reason": "p01d end reason"}),
     "/api/admin/billing/kyc/accounts/{kind}/{account_id}/override": ("provider/TARGET", {"action": "hold", "reason": "p01d hold"}),
     "/api/admin/billing/resync": (None, {"kind": "subscription", "stripe_id": "sub_p01d"}),
     "/api/admin/billing/subscriptions/{subscription_id}/resync": ("sub_p01d", {}),
@@ -880,7 +882,7 @@ def test_pd19_the_whole_step_up_inventory_refuses_a_stale_step_up_with_zero_effe
     assert r.status_code == 200, r.text
     assert db.users.find_one({"id": target})["account_status"] == "active"
     # The whole inventory is what the packet says it is.
-    assert len(ps.STEP_UP_ACTIONS) == 42 and len(ps.STEP_UP_ON_APPLY_ACTIONS) == 2
+    assert len(ps.STEP_UP_ACTIONS) == 44 and len(ps.STEP_UP_ON_APPLY_ACTIONS) == 2
 
 
 # ---------------------------------------------------------------------------

@@ -65,6 +65,9 @@ _CRITICAL = {
     ("POST", "/api/editor-commands/admin_facility_status_editor/disable"),
     # reconciliation of an uncertain money operation writes the ledger (no new provider effect)
     ("POST", "/api/admin/billing/operations/{operation_id}/reconcile"),
+    # a comped plan gives a workspace a paid plan free of charge, or takes it away (core/comped_plans.py)
+    ("POST", "/api/admin/billing/comps"),
+    ("POST", "/api/admin/billing/comps/{subscription_id}/end"),
 }
 FAIL_CLOSED_ACTIONS = frozenset(_MONEY | _MESSAGING | _CRITICAL)
 ACTION_CLASS = {**{p: "money" for p in _MONEY}, **{p: "messaging" for p in _MESSAGING},

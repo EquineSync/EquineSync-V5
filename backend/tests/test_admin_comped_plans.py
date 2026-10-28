@@ -1,0 +1,273 @@
+"""Comped plans (core/comped_plans.py, POST /api/admin/billing/comps and .../end).
+
+Real Mongo; the routes, the workspace rule, the readers that must honour a comp,
+and the refusals.
+"""
+import asyncio
+from copy import deepcopy
+import uuid
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from core import audit
+from core import comped_plans as cp
+from core.billing_workspace import personal_workspace_id
+from core.mongo import mongo_client_kwargs
+from privileged_session_support import proven_verdict
+
+SUPER = {"id": "sa-1", "role": "admin", "barn_id": "hq", "email": "founder@equinesync.test",
+         "platform_role": "super_admin", "_privileged_session": proven_verdict()}
+BILLING_ADMIN = {**SUPER, "id": "ba-1", "platform_role": "billing_admin"}
+OWNER = {"id": "owner-1", "email": "owner@example.test", "full_name": "Olive Owner", "role": "horse_owner",
+         "barn_id": "facility", "email_verified": True}
+PROVIDER = {"id": "vet-1", "email": "vet@example.test", "full_name": "Val Vet", "role": "service_provider",
+            "barn_id": "facility", "email_verified": True}
+MINOR = {"id": "kid-1", "email": "kid@example.test", "role": "rider", "barn_id": "facility", "minor_status": "minor",
+         "email_verified": True}
+WHY = "Founder comp for the pilot cohort"
+
+
+@pytest.fixture
+def on_mongo(mongo_url, _require_mongo, monkeypatch):
+    from motor.motor_asyncio import AsyncIOMotorClient
+    monkeypatch.setattr(audit, "_state", deepcopy(audit._state))
+
+    def run(scenario, user=SUPER):
+        async def go():
+            client = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=5000, **mongo_client_kwargs(mongo_url))
+            db = client["es_comped_plans_test_" + uuid.uuid4().hex]
+            monkeypatch.setattr(audit, "db", db)
+            try:
+                await db.users.insert_many([dict(OWNER), dict(PROVIDER), dict(MINOR)])
+                await db.barns.insert_one({"id": "facility", "name": "Free Facility", "created_by": "mgr-1",
+                                           "created_at": "2026-10-01T00:00:00+00:00"})
+                from routes.admin_billing_actions import build_router
+
+                async def current():
+                    return dict(user)
+                app = FastAPI()
+                app.include_router(build_router(db=db, get_current_user=current), prefix="/api")
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as api:
+                    await scenario(db, api)
+            finally:
+                await client.drop_database(db.name)
+                client.close()
+        asyncio.run(go())
+    return run
+
+
+def grant(api, **body):
+    return api.post("/api/admin/billing/comps", json={"reason": WHY, **body})
+
+
+@pytest.mark.parametrize("tier", sorted(cp.FACILITY_TIERS))
+def test_a_barn_plan_is_comped_to_the_facility_and_reads_as_an_active_free_plan(on_mongo, tier):
+    async def scenario(db, api):
+        r = await grant(api, plan_tier_code=tier, barn_id="facility")
+        assert r.status_code == 200, r.text
+        assert r.json()["audit_outcome"] == "success" and r.json()["audit_outcome_recorded"] is True
+        row = await db.subscriptions.find_one({"id": "comp_facility"}, {"_id": 0})
+        assert (row["status"], row["billing_provider"], row["amount_cents"], row["plan_tier_code"]) == ("active", "comped", 0, tier)
+        assert row["stripe_subscription_id"] is None and row["pending_emails"] == [] and row["comped_by"] == "sa-1"
+        barn = await db.barns.find_one({"id": "facility"})
+        assert (barn["subscription_id"], barn["subscription_tier_code"]) == ("comp_facility", tier)
+        assert barn["subscription_entitlements"]  # the plan's limits, not the free ones
+        account = await db.account_subscriptions.find_one({"account_id": "facility"})
+        assert account and account.get("billing_provider") == "comped"
+        ledger = await db.billing_actions.find_one({"action": "comp.grant"})
+        assert ledger["subscription_id"] == "comp_facility" and ledger["performed_by"] == "sa-1"
+        intents = await db.audit_log.count_documents({"action": "admin.billing.comp.grant.intent"})
+        assert intents == 1
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("tier", sorted(cp.PERSONAL_TIERS))
+def test_a_persons_plan_goes_on_their_private_workspace_as_checkout_would(on_mongo, tier):
+    async def scenario(db, api):
+        person = PROVIDER if tier == "service_provider_premium" else OWNER
+        r = await grant(api, plan_tier_code=tier, user_id=person["id"])
+        assert r.status_code == 200, r.text
+        workspace = personal_workspace_id(person)
+        row = await db.subscriptions.find_one({"id": f"comp_{workspace}"}, {"_id": 0})
+        assert row["barn_id"] == workspace and row["owner_user_id"] == person["id"] and row["status"] == "active"
+        assert (await db.barns.find_one({"id": workspace}))["subscription_id"] == row["id"]  # created, as checkout does
+        facility = await db.barns.find_one({"id": "facility"})
+        assert facility.get("subscription_id") is None  # never the barn the person works in (#708)
+    on_mongo(scenario)
+
+
+def test_the_readers_honour_a_comp(on_mongo):
+    async def scenario(db, api):
+        from core import ai_horse_week
+        from core.provider_entitlements import resolve_provider_entitlements
+        assert (await grant(api, plan_tier_code="service_provider_premium", user_id="vet-1")).status_code == 200
+        assert (await resolve_provider_entitlements(db, dict(PROVIDER)))["premium"] is True
+        assert (await grant(api, plan_tier_code="starter_barn", barn_id="facility")).status_code == 200
+        assert await ai_horse_week.paid_coverage(db, dict(OWNER)) == "starter_barn"
+    on_mongo(scenario)
+
+
+def test_ending_a_comp_drops_the_workspace_to_free_and_is_idempotent(on_mongo):
+    async def scenario(db, api):
+        assert (await grant(api, plan_tier_code="elite_barn", barn_id="facility")).status_code == 200
+        r = await api.post("/api/admin/billing/comps/comp_facility/end", json={"reason": "Pilot finished, back to free"})
+        assert r.status_code == 200, r.text
+        row = await db.subscriptions.find_one({"id": "comp_facility"})
+        assert row["status"] == "canceled" and row["comp_ended_by"] == "sa-1"
+        barn = await db.barns.find_one({"id": "facility"})
+        assert barn["subscription_id"] is None and barn["subscription_tier_code"] == "free"
+        again = await api.post("/api/admin/billing/comps/comp_facility/end", json={"reason": "Pilot finished, back to free"})
+        assert again.json()["noop"] is True
+        # granting again revives the same row
+        assert (await grant(api, plan_tier_code="advanced_barn", barn_id="facility")).status_code == 200
+        row = await db.subscriptions.find_one({"id": "comp_facility"})
+        assert row["status"] == "active" and row["plan_tier_code"] == "advanced_barn" and "canceled_at" not in row
+    on_mongo(scenario)
+
+
+def test_the_same_grant_twice_is_a_noop(on_mongo):
+    async def scenario(db, api):
+        assert (await grant(api, plan_tier_code="starter_barn", barn_id="facility")).status_code == 200
+        again = await grant(api, plan_tier_code="starter_barn", barn_id="facility")
+        assert again.json()["noop"] is True and await db.billing_actions.count_documents({}) == 1
+    on_mongo(scenario)
+
+
+def test_a_comp_never_replaces_a_plan_someone_pays_for(on_mongo):
+    async def scenario(db, api):
+        await db.subscriptions.insert_one({"id": "sub_stripe_1", "barn_id": "facility", "plan_tier_code": "starter_barn",
+                                           "status": "active", "billing_provider": "stripe",
+                                           "stripe_subscription_id": "sub_stripe_1"})
+        await db.barns.update_one({"id": "facility"}, {"$set": {"subscription_id": "sub_stripe_1"}})
+        r = await grant(api, plan_tier_code="elite_barn", barn_id="facility")
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "comp_would_replace_paid_plan"
+        assert await db.subscriptions.count_documents({"billing_provider": "comped"}) == 0
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("body,status,code", [
+    ({"plan_tier_code": "free", "barn_id": "facility"}, 422, "comp_plan_not_paid"),
+    ({"plan_tier_code": "service_provider_free", "user_id": "vet-1"}, 422, "comp_plan_not_paid"),
+    ({"plan_tier_code": "starter_barn", "user_id": "owner-1"}, 422, "comp_target"),
+    ({"plan_tier_code": "individual_owner", "barn_id": "facility"}, 422, "comp_target"),
+    ({"plan_tier_code": "starter_barn", "barn_id": "no-such-barn"}, 404, "comp_target_missing"),
+    ({"plan_tier_code": "individual_owner", "user_id": "no-such-user"}, 404, "comp_target_missing"),
+    ({"plan_tier_code": "individual_owner", "user_id": "kid-1"}, 422, "comp_target_minor"),
+])
+def test_refusals_write_nothing(on_mongo, body, status, code):
+    async def scenario(db, api):
+        r = await grant(api, **body)
+        assert r.status_code == status and r.json()["detail"]["code"] == code, r.text
+        assert await db.subscriptions.count_documents({}) == 0 and await db.billing_actions.count_documents({}) == 0
+        assert await db.barns.count_documents({}) == 1  # no workspace created on a refusal
+    on_mongo(scenario)
+
+
+def test_only_a_super_admin_may_comp(on_mongo):
+    async def scenario(db, api):
+        r = await grant(api, plan_tier_code="starter_barn", barn_id="facility")
+        assert r.status_code == 403
+        assert await db.subscriptions.count_documents({}) == 0
+    on_mongo(scenario, user=BILLING_ADMIN)
+
+
+def test_stripe_money_actions_refuse_a_comp(on_mongo):
+    async def scenario(db, api):
+        assert (await grant(api, plan_tier_code="starter_barn", barn_id="facility")).status_code == 200
+        for action, body in (("void", {"reason": "x", "operation_id": "op_comp_void_01"}),
+                             ("refund", {"reason": "x", "operation_id": "op_comp_refund_01"}),
+                             ("credit", {"amount_cents": 100, "reason": "x", "operation_id": "op_comp_credit_01"})):
+            r = await api.post(f"/api/admin/billing/subscriptions/comp_facility/{action}", json=body)
+            assert r.status_code == 409 and r.json()["detail"]["code"] == "comped_plan", (action, r.text)
+        assert (await db.subscriptions.find_one({"id": "comp_facility"}))["status"] == "active"
+    on_mongo(scenario)
+
+
+def test_a_stripe_plan_that_can_still_bill_blocks_a_comp_even_when_the_barn_does_not_point_at_it(on_mongo):
+    async def scenario(db, api):
+        await db.subscriptions.insert_one({"id": "sub_paused", "barn_id": "facility", "plan_tier_code": "starter_barn",
+                                           "status": "paused", "billing_provider": "stripe",
+                                           "stripe_subscription_id": "sub_paused"})
+        r = await grant(api, plan_tier_code="elite_barn", barn_id="facility")
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "comp_would_replace_paid_plan"
+        await db.subscriptions.update_one({"id": "sub_paused"}, {"$set": {"status": "canceled"}})
+        assert (await grant(api, plan_tier_code="elite_barn", barn_id="facility")).status_code == 200
+    on_mongo(scenario)
+
+
+def test_a_comp_replaced_by_a_paid_plan_stops_granting_through_the_owner_readers(on_mongo):
+    async def scenario(db, api):
+        from core import ai_horse_week
+        from core.provider_entitlements import resolve_provider_entitlements
+        assert (await grant(api, plan_tier_code="service_provider_premium", user_id="vet-1")).status_code == 200
+        assert (await grant(api, plan_tier_code="individual_owner", user_id="owner-1")).status_code == 200
+        for person in (PROVIDER, OWNER):  # a paid plan takes each workspace, then is cancelled
+            ws = personal_workspace_id(person)
+            await db.subscriptions.insert_one({"id": f"sub_{ws}", "barn_id": ws, "owner_user_id": person["id"],
+                                               "plan_tier_code": "individual_owner", "status": "canceled",
+                                               "billing_provider": "stripe", "stripe_subscription_id": f"sub_{ws}"})
+            await db.barns.update_one({"id": ws}, {"$set": {"subscription_id": f"sub_{ws}"}})
+        assert (await resolve_provider_entitlements(db, dict(PROVIDER)))["premium"] is False
+        assert await ai_horse_week._owner_plan(db, dict(OWNER, subscription_plan_code=None)) is None
+    on_mongo(scenario)
+
+
+def test_ending_a_comp_that_no_longer_holds_the_barn_leaves_the_barn_alone(on_mongo):
+    async def scenario(db, api):
+        assert (await grant(api, plan_tier_code="starter_barn", barn_id="facility")).status_code == 200
+        await db.barns.update_one({"id": "facility"}, {"$set": {"subscription_id": None,
+                                                                "last_inactive_subscription_id": "sub_stripe_old"}})
+        r = await api.post("/api/admin/billing/comps/comp_facility/end", json={"reason": "Tidying an orphaned comp"})
+        assert r.status_code == 200
+        barn = await db.barns.find_one({"id": "facility"})
+        assert barn["last_inactive_subscription_id"] == "sub_stripe_old"  # another plan's marker untouched
+    on_mongo(scenario)
+
+
+def test_the_pointer_is_compare_and_set_so_a_checkout_that_lands_first_wins(on_mongo):
+    async def scenario(db, api):
+        target = await cp.workspace_for(db, tier="starter_barn", user_id=None, barn_id="facility")
+        await db.barns.update_one({"id": "facility"}, {"$set": {"subscription_id": "sub_stripe_new"}})  # lands meanwhile
+        row = cp.comp_row(barn_id="facility", owner_user_id=None, tier="starter_barn", snapshot={}, admin=SUPER,
+                          reason=WHY, now="2026-10-28T00:00:00+00:00")
+        assert await cp.apply_grant(db, target=target, row=row) is False
+        assert (await db.barns.find_one({"id": "facility"}))["subscription_id"] == "sub_stripe_new"
+        assert await db.subscriptions.count_documents({}) == 0  # a new comp row is removed again
+    on_mongo(scenario)
+
+
+def test_a_lost_pointer_puts_an_ended_comp_back_exactly_as_it_was(on_mongo):
+    async def scenario(db, api):
+        assert (await grant(api, plan_tier_code="starter_barn", barn_id="facility")).status_code == 200
+        assert (await api.post("/api/admin/billing/comps/comp_facility/end", json={"reason": "Pilot finished"})).status_code == 200
+        before = await db.subscriptions.find_one({"id": "comp_facility"})
+        target = await cp.workspace_for(db, tier="elite_barn", user_id=None, barn_id="facility")
+        await db.barns.update_one({"id": "facility"}, {"$set": {"subscription_id": "sub_stripe_new"}})
+        row = cp.comp_row(barn_id="facility", owner_user_id=None, tier="elite_barn", snapshot={}, admin=SUPER,
+                          reason=WHY, now="2026-10-28T01:00:00+00:00")
+        assert await cp.apply_grant(db, target=target, row=row) is False
+        assert await db.subscriptions.find_one({"id": "comp_facility"}) == before
+    on_mongo(scenario)
+
+
+def test_a_persons_old_plan_left_on_a_facility_does_not_block_the_barns_comp(on_mongo):
+    async def scenario(db, api):
+        await db.subscriptions.insert_one({"id": "sub_old_trainer", "barn_id": "facility", "owner_user_id": "trainer-x",
+                                           "plan_tier_code": "trainer_lesson_15", "status": "active",
+                                           "billing_provider": "stripe", "stripe_subscription_id": "sub_old_trainer"})
+        assert (await grant(api, plan_tier_code="starter_barn", barn_id="facility")).status_code == 200
+    on_mongo(scenario)
+
+
+def test_an_unpaid_owner_plan_on_a_private_workspace_without_a_scope_blocks_a_comp(on_mongo):
+    async def scenario(db, api):
+        ws = personal_workspace_id(OWNER)
+        await db.barns.insert_one({"id": ws, "created_at": "2026-10-01T00:00:00+00:00"})  # made by a webhook: no billing_scope
+        await db.subscriptions.insert_one({"id": "sub_unpaid", "barn_id": ws, "owner_user_id": "owner-1",
+                                           "plan_tier_code": "individual_owner", "status": "unpaid",
+                                           "billing_provider": "stripe", "stripe_subscription_id": "sub_unpaid"})
+        r = await grant(api, plan_tier_code="individual_owner", user_id="owner-1")
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "comp_would_replace_paid_plan"
+    on_mongo(scenario)
