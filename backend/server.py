@@ -843,6 +843,16 @@ if _care_task_outcomes.enabled():
         get_current_user=get_current_user,
     ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-21-R002 recurrence preview (routes/care_recurrence.py): mounts only when
+# CARE_RECURRENCE_ENABLED is true for this environment.
+from core import care_recurrence as _care_recurrence  # noqa: E402
+if _care_recurrence.enabled():
+    from routes.care_recurrence import build_router as build_care_recurrence_router  # noqa: E402
+    api_router.include_router(build_care_recurrence_router(
+        db=db,
+        get_current_user=get_current_user,
+    ), dependencies=PRODUCT_FACILITY_DEPS)
+
 # Phase 15.A — facility-level Stripe Subscriptions (routes/subscriptions.py)
 # Mixed-auth router (anonymous `/webhook/stripe-subscriptions` + public
 # `/billing/plans-public` + authenticated tenant routes). Optional-auth
