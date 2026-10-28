@@ -187,15 +187,15 @@ async def pending(db, *, barn_id: str, management: bool) -> List[Dict[str, Any]]
     return [public(r) for r in rows]
 
 
-_LINK_COLLECTIONS = {"feed_template": "feed_templates", "task_template": "task_templates"}
-
-
 async def _verified_link(db, *, barn_id: str, horse_id: str, kind: str, link_id: str) -> Dict[str, Any]:
-    """The instruction exists in this barn, and a task template names this horse."""
-    query: Dict[str, Any] = {"id": link_id, "barn_id": barn_id}
+    """The instruction is live for this horse in this barn: an active care task
+    template naming the horse, or a barn meal this horse is on (its active
+    feed task template, core/feed_schedule.py)."""
     if kind == "task_template":
-        query["linked_horse_ids"] = horse_id
-    if not await db[_LINK_COLLECTIONS[kind]].find_one(query, {"_id": 0, "id": 1}):
+        query: Dict[str, Any] = {"id": link_id, "barn_id": barn_id, "linked_horse_ids": horse_id, "active": True}
+    else:
+        query = {"barn_id": barn_id, "feed_template_id": link_id, "feed_horse_id": horse_id, "active": True}
+    if not await db.task_templates.find_one(query, {"_id": 0, "id": 1}):
         raise HTTPException(422, {"code": "care_proposal_link_not_found",
                                   "message": "That care instruction was not found for this horse in this barn."})
     return {"kind": kind, "id": link_id}

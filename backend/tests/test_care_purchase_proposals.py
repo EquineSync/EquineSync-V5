@@ -86,6 +86,9 @@ def test_care_leads_review_and_decide_with_a_reason(on, monkeypatch):
     captured = _capture_audit(monkeypatch)
     db = _seeded_db()
     db.seed("feed_templates", [{"id": "feed-tpl-1", "barn_id": BARN}, {"id": "feed-tpl-b2", "barn_id": "barn-2"}])
+    # The horse is on meal feed-tpl-1 (its active feed task template).
+    db.seed("task_templates", [{"id": "tpl-feed-h2", "barn_id": BARN, "feed_template_id": "feed-tpl-1",
+                                "feed_horse_id": "horse-2", "active": True}])
     pid = _propose(db)["proposal"]["id"]
     assert _client(db, GROOM).get("/api/care/purchase-proposals").status_code == 403
     assert _client(db, OWNER).get("/api/care/purchase-proposals").status_code == 403
@@ -225,8 +228,11 @@ def test_medication_is_management_only_and_hidden_from_trainers(on, monkeypatch)
 def test_link_rules_decline_and_half_links(on, monkeypatch):
     _capture_audit(monkeypatch)
     db = _seeded_db()
-    db.seed("task_templates", [{"id": "tpl-h2", "barn_id": BARN, "linked_horse_ids": ["horse-2"]},
-                               {"id": "tpl-h1", "barn_id": BARN, "linked_horse_ids": ["horse-1"]}])
+    db.seed("task_templates", [{"id": "tpl-h2", "barn_id": BARN, "linked_horse_ids": ["horse-2"], "active": True},
+                               {"id": "tpl-h1", "barn_id": BARN, "linked_horse_ids": ["horse-1"], "active": True},
+                               {"id": "tpl-off", "barn_id": BARN, "linked_horse_ids": ["horse-2"], "active": False},
+                               {"id": "tpl-meal-off", "barn_id": BARN, "feed_template_id": "meal-am",
+                                "feed_horse_id": "horse-2", "active": False}])
     pid = _propose(db)["proposal"]["id"]
     client = _client(db, MANAGER)
     url = f"/api/care/purchase-proposals/{pid}/decision"
@@ -236,6 +242,10 @@ def test_link_rules_decline_and_half_links(on, monkeypatch):
                                   "linked_instruction_kind": "task_template"}).status_code == 422
     assert client.post(url, json={"decision": "accept", "reason": "x", "linked_instruction_kind": "task_template",
                                   "linked_instruction_id": "tpl-h1"}).status_code == 422  # another horse's task
+    assert client.post(url, json={"decision": "accept", "reason": "x", "linked_instruction_kind": "task_template",
+                                  "linked_instruction_id": "tpl-off"}).status_code == 422  # switched off
+    assert client.post(url, json={"decision": "accept", "reason": "x", "linked_instruction_kind": "feed_template",
+                                  "linked_instruction_id": "meal-am"}).status_code == 422  # horse not on that meal
     ok = client.post(url, json={"decision": "accept", "reason": "x", "linked_instruction_kind": "task_template",
                                 "linked_instruction_id": "tpl-h2"})
     assert ok.status_code == 200 and ok.json()["proposal"]["linked_instruction"]["id"] == "tpl-h2"
