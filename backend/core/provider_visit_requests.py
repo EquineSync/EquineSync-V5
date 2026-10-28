@@ -1,0 +1,214 @@
+"""Service-visit requests with preferred timing and a response deadline (FF-26-R003),
+behind PROVIDER_FEATURES=visit_requests (accepting also needs provider_visits).
+
+A visit request is never an access request (core/provider_client_requests.py
+handles those): the provider must already hold a grant on every requested
+horse. The horse's owner, or the barn's management in the horse's barn, asks
+a provider for a service, with preferred timing (the visit timing shapes:
+exact, window or day) and a date by which to answer. The provider accepts,
+which plans the visit (core/provider_visits.plan, once, under the operation id
+``visit-request-<id>``, optionally with adjusted timing), or declines with a
+reason. An unanswered request expires at its deadline; the requester may
+withdraw while it is open. Nothing is booked or charged by a request.
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
+
+from fastapi import HTTPException
+
+from core import provider_features
+from core import provider_visits as pv
+from core.leasee_grants import is_owner_of
+from core.provider_access import is_provider_user, require_provider_horse_access
+from core.tenancy import resolve_barn_id
+
+FEATURE = "visit_requests"
+COLLECTION = "provider_visit_requests"
+MANAGEMENT_ROLES = ("admin", "barn_owner", "barn_manager")
+MAX_RESPOND_DAYS = 30
+OPEN, ACCEPTED, DECLINED, WITHDRAWN, EXPIRED = "open", "accepted", "declined", "withdrawn", "expired"
+
+
+def enabled(env=None) -> bool:
+    return provider_features.enabled(FEATURE, env)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _text(value: Any, limit: int, field: str, *, required: bool = False) -> Optional[str]:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        if required:
+            raise HTTPException(422, f"{field} is required.")
+        return None
+    if not isinstance(value, str) or len(value.strip()) > limit:
+        raise HTTPException(422, f"{field} is text of at most {limit} characters.")
+    return value.strip()
+
+
+async def ensure_indexes(db) -> None:
+    await db[COLLECTION].create_index("id", unique=True, name="provider_visit_requests_id")
+    await db[COLLECTION].create_index([("provider_user_id", 1), ("created_at", -1)],
+                                      name="provider_visit_requests_by_provider")
+    await db[COLLECTION].create_index([("requested_by", 1), ("created_at", -1)],
+                                      name="provider_visit_requests_by_requester")
+
+
+def status_of(row: Dict[str, Any], now: Optional[datetime] = None) -> str:
+    if row.get("status") == OPEN and row.get("respond_by") and (now or _now()).isoformat() > row["respond_by"]:
+        return EXPIRED
+    return row.get("status")
+
+
+def _view(row: Dict[str, Any]) -> Dict[str, Any]:
+    keys = ("id", "provider_user_id", "provider_name", "barn_id", "horse_ids", "horse_names", "category",
+            "service", "preferred_timing", "respond_by", "note", "requested_by_name", "visit_id",
+            "decision_reason", "decided_at", "created_at")
+    return {**{k: row.get(k) for k in keys}, "status": status_of(row)}
+
+
+def _may_request(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    if is_owner_of(user, horse):
+        return True
+    role = (user.get("role") or "").strip().lower()
+    return role in MANAGEMENT_ROLES and resolve_barn_id(user) == horse.get("barn_id")
+
+
+async def create(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    if is_provider_user(user):
+        raise HTTPException(403, "A provider plans visits directly.")
+    ids = list(dict.fromkeys(body.get("horse_ids") or []))
+    if not 1 <= len(ids) <= pv.MAX_HORSES or not all(isinstance(h, str) for h in ids):
+        raise HTTPException(422, f"Choose 1 to {pv.MAX_HORSES} horses.")
+    fields = {"_id": 0, "id": 1, "name": 1, "barn_id": 1, "owner_id": 1, "primary_owner_id": 1, "owner_user_id": 1,
+              "owner_user_ids": 1, "secondary_owner_ids": 1}
+    horses = [await db.horses.find_one({"id": h}, fields) for h in ids]
+    if any(not h or not _may_request(user, h) for h in horses):
+        raise HTTPException(404, "Horse not found")
+    if len({h.get("barn_id") for h in horses}) != 1:
+        raise HTTPException(422, "One visit covers horses in one barn.")
+    if body.get("category") not in pv.CATEGORIES:
+        raise HTTPException(422, f"category must be one of: {', '.join(pv.CATEGORIES)}")
+    service = _text(body.get("service"), 200, "service", required=True)
+    timing = pv.normalize_timing(body.get("preferred_timing"))
+    try:
+        respond_by = datetime.fromisoformat(body.get("respond_by")) if isinstance(body.get("respond_by"), str) else None
+    except ValueError:
+        respond_by = None
+    now = _now()
+    if not respond_by or respond_by.tzinfo is None or respond_by <= now \
+            or respond_by > now + timedelta(days=MAX_RESPOND_DAYS):
+        raise HTTPException(422, f"respond_by is a time with an offset, from now to {MAX_RESPOND_DAYS} days away.")
+    provider = await db.users.find_one({"id": body.get("provider_user_id")}, {"_id": 0}) \
+        if isinstance(body.get("provider_user_id"), str) else None
+    if not provider or not is_provider_user(provider):
+        raise HTTPException(404, "Provider not found")
+    try:   # a visit request rides on an existing grant; it is never an access request
+        for h in ids:
+            await require_provider_horse_access(db, provider, h)
+    except HTTPException:
+        raise HTTPException(409, "That provider does not have access to every one of these horses; "
+                                 "ask them to request access first.") from None
+    row = {"id": f"pvr_{uuid.uuid4().hex[:24]}", "provider_user_id": provider["id"],
+           "provider_name": provider.get("full_name"), "barn_id": horses[0].get("barn_id"), "horse_ids": ids,
+           "horse_names": [h.get("name") for h in horses], "category": body["category"], "service": service,
+           "preferred_timing": timing, "respond_by": respond_by.astimezone(timezone.utc).isoformat(),
+           "note": _text(body.get("note"), 2000, "note"), "requested_by": user["id"],
+           "requested_by_name": user.get("full_name"), "status": OPEN, "visit_id": None, "decision_reason": None,
+           "decided_at": None, "created_at": now.isoformat(), "version": 1}
+    await ensure_indexes(db)
+    await db[COLLECTION].insert_one(dict(row))
+    await _notify(db, provider["id"], row, "provider_visit_request.created",
+                  f"Visit request: {service}", f"{user.get('full_name') or 'A client'} asks for {service}; "
+                  f"answer by {row['respond_by'][:10]}.", "/service-provider/visit-requests")
+    return _view(row)
+
+
+async def _notify(db, user_id: str, row: Dict[str, Any], event: str, title: str, summary: str, link: str) -> None:
+    now = _now().isoformat()
+    await db.notifications.insert_one({
+        "id": str(uuid.uuid4()), "user_id": user_id, "event_id": row["id"], "event_type": event,
+        "category": "providers", "title": title, "summary": summary, "link": link, "link_label": "Open",
+        "task_id": None, "subject_horse_ids": list(row.get("horse_ids") or []), "occurred_at": now,
+        "read_at": None, "created_at": now})
+
+
+async def for_provider(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
+    if not is_provider_user(user):
+        raise HTTPException(403, "Service provider account required")
+    rows = await db[COLLECTION].find({"provider_user_id": user.get("id")}, {"_id": 0}) \
+        .sort("created_at", -1).to_list(500)
+    return [_view(r) for r in rows]
+
+
+async def mine(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
+    rows = await db[COLLECTION].find({"requested_by": user.get("id")}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    return [_view(r) for r in rows]
+
+
+async def _own_open(db, user: Dict[str, Any], request_id: str) -> Dict[str, Any]:
+    if not is_provider_user(user):
+        raise HTTPException(403, "Service provider account required")
+    row = await db[COLLECTION].find_one({"id": request_id, "provider_user_id": user.get("id")}, {"_id": 0})
+    if not row:
+        raise HTTPException(404, "Request not found")
+    return row
+
+
+async def accept(db, user: Dict[str, Any], request_id: str, *, timing: Optional[Dict[str, Any]] = None
+                 ) -> Dict[str, Any]:
+    """Plan the visit once (a retry or a second accept returns the same visit)."""
+    row = await _own_open(db, user, request_id)
+    if row.get("status") == ACCEPTED:
+        return _view(row)
+    if status_of(row) != OPEN:
+        raise HTTPException(409, "This request is no longer open.")
+    if not pv.enabled():
+        raise HTTPException(409, "Provider visits are not switched on.")
+    visit, _ = await pv.plan(db, user, horse_ids=row["horse_ids"], category=row["category"],
+                             service=row["service"], timing=timing or row["preferred_timing"],
+                             operation_id=f"visit-request-{row['id']}")
+    result = await db[COLLECTION].update_one(
+        {"id": request_id, "status": OPEN},
+        {"$set": {"status": ACCEPTED, "visit_id": visit["id"], "decided_at": _now().isoformat()},
+         "$inc": {"version": 1}})
+    if result.matched_count != 1:
+        current = await db[COLLECTION].find_one({"id": request_id}, {"_id": 0})
+        if (current or {}).get("status") != ACCEPTED:   # withdrawn meanwhile: cancel the visit just planned
+            await pv.cancel(db, user, visit["id"], reason="The client withdrew the request.",
+                            expected_revision=visit.get("revision", 0))
+            raise HTTPException(409, "The client withdrew this request.")
+        return _view(current)
+    await _notify(db, row["requested_by"], row, "provider_visit_request.accepted",
+                  f"{row.get('provider_name') or 'Your provider'} accepted", f"{row['service']} is planned.",
+                  "/providers/visit-requests")
+    return _view(await db[COLLECTION].find_one({"id": request_id}, {"_id": 0}))
+
+
+async def decline(db, user: Dict[str, Any], request_id: str, *, reason: Any) -> Dict[str, Any]:
+    row = await _own_open(db, user, request_id)
+    text = _text(reason, 1000, "reason", required=True)
+    if status_of(row) != OPEN:
+        raise HTTPException(409, "This request is no longer open.")
+    result = await db[COLLECTION].update_one(
+        {"id": request_id, "status": OPEN},
+        {"$set": {"status": DECLINED, "decision_reason": text, "decided_at": _now().isoformat()},
+         "$inc": {"version": 1}})
+    if result.matched_count != 1:
+        raise HTTPException(409, "This request is no longer open.")
+    await _notify(db, row["requested_by"], row, "provider_visit_request.declined",
+                  f"{row.get('provider_name') or 'Your provider'} declined", text, "/providers/visit-requests")
+    return _view(await db[COLLECTION].find_one({"id": request_id}, {"_id": 0}))
+
+
+async def withdraw(db, user: Dict[str, Any], request_id: str) -> Dict[str, Any]:
+    result = await db[COLLECTION].update_one(
+        {"id": request_id, "requested_by": user.get("id"), "status": OPEN},
+        {"$set": {"status": WITHDRAWN, "decided_at": _now().isoformat()}, "$inc": {"version": 1}})
+    if result.matched_count != 1:
+        raise HTTPException(409, "Only your own open request can be withdrawn.")
+    return _view(await db[COLLECTION].find_one({"id": request_id}, {"_id": 0}))

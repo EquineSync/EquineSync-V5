@@ -1,0 +1,93 @@
+"""routes/provider_visit_requests.py — service-visit requests with preferred timing
+and a response deadline (FF-26-R003). See core/provider_visit_requests.py.
+
+All routes 404 unless ``PROVIDER_FEATURES`` names ``visit_requests``.
+
+The horse's owner, or the barn's management:
+  POST /provider-visit-requests
+  GET  /me/provider-visit-requests
+  POST /me/provider-visit-requests/{request_id}/withdraw
+
+The provider:
+  GET  /service-provider/visit-requests
+  POST /service-provider/visit-requests/{request_id}/accept    plans the visit (optional timing)
+  POST /service-provider/visit-requests/{request_id}/decline   with a reason
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from core import audit
+from core import provider_visit_requests as vr
+
+
+class RequestIn(BaseModel):
+    provider_user_id: str = Field(..., min_length=1, max_length=120)
+    horse_ids: List[str] = Field(..., max_length=40)
+    category: str = Field(..., max_length=40)
+    service: str = Field(..., max_length=400)
+    preferred_timing: Dict[str, Any]
+    respond_by: str = Field(..., max_length=40)
+    note: Optional[str] = Field(None, max_length=4000)
+
+
+class AcceptIn(BaseModel):
+    timing: Optional[Dict[str, Any]] = None
+
+
+class DeclineIn(BaseModel):
+    reason: str = Field(..., max_length=2000)
+
+
+def build_router(*, db, get_current_user) -> APIRouter:
+    router = APIRouter(tags=["provider-visit-requests"])
+
+    def _enabled() -> None:
+        if not vr.enabled():
+            raise HTTPException(404, "Not found")
+
+    gated = [Depends(_enabled)]
+
+    async def _audit(action: str, user, request: Request, row) -> None:
+        await audit.record(action=f"provider_visit_request.{action}", user=user, request=request,
+                           barn_id=row.get("barn_id"), resource_type="provider_visit_request", resource_id=row["id"],
+                           metadata={"provider_user_id": row.get("provider_user_id"), "status": row.get("status"),
+                                     "visit_id": row.get("visit_id")})
+
+    @router.post("/provider-visit-requests", status_code=201, dependencies=gated)
+    async def create(body: RequestIn, request: Request, user=Depends(get_current_user)):
+        row = await vr.create(db, user, body.model_dump())
+        await _audit("created", user, request, row)
+        return row
+
+    @router.get("/me/provider-visit-requests", dependencies=gated)
+    async def mine(user=Depends(get_current_user)):
+        return {"items": await vr.mine(db, user)}
+
+    @router.post("/me/provider-visit-requests/{request_id}/withdraw", dependencies=gated)
+    async def withdraw(request_id: str, request: Request, user=Depends(get_current_user)):
+        row = await vr.withdraw(db, user, request_id)
+        await _audit("withdrawn", user, request, row)
+        return row
+
+    @router.get("/service-provider/visit-requests", dependencies=gated)
+    async def provider_list(user=Depends(get_current_user)):
+        return {"items": await vr.for_provider(db, user)}
+
+    @router.post("/service-provider/visit-requests/{request_id}/accept", dependencies=gated)
+    async def accept(request_id: str, request: Request, body: Optional[AcceptIn] = None,
+                     user=Depends(get_current_user)):
+        row = await vr.accept(db, user, request_id, timing=(body.timing if body else None))
+        await _audit("accepted", user, request, row)
+        return row
+
+    @router.post("/service-provider/visit-requests/{request_id}/decline", dependencies=gated)
+    async def decline(request_id: str, body: DeclineIn, request: Request, user=Depends(get_current_user)):
+        row = await vr.decline(db, user, request_id, reason=body.reason)
+        await _audit("declined", user, request, row)
+        return row
+
+    return router
