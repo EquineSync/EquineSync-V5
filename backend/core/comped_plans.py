@@ -77,14 +77,36 @@ async def workspace_for(db, *, tier: str, user_id: Optional[str], barn_id: Optio
             "owner_user_id": barn.get("owner_user_id") or barn.get("created_by")}
 
 
-async def current_paid_source(db, barn: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """The barn's current subscription when it is a plan someone pays for (Stripe or a store)."""
-    from core.entitlements import is_entitlement_active_status
+# A Stripe or store subscription in any other status may still bill (paused, unpaid,
+# incomplete) and come back without re-pointing the barn, so it blocks a comp too.
+TERMINAL_STATUSES = frozenset({"canceled", "cancelled", "incomplete_expired", "expired", "refunded", "revoked"})
+
+
+async def current_paid_source(db, barn_id: str, barn: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """A plan someone pays for (Stripe or a store) on this workspace that has not
+    ended: the one the barn points at, or any other row for the workspace."""
     from core.store_subscriptions import MANAGED_PROVIDERS, current_subscription_for_barn, subscription_provider
-    sub = await current_subscription_for_barn(db, barn) if barn else None
-    if sub and is_entitlement_active_status(sub.get("status")) and subscription_provider(sub) in MANAGED_PROVIDERS:
-        return sub
+    rows = await db.subscriptions.find({"barn_id": barn_id}, {"_id": 0}).to_list(200)
+    pointed = await current_subscription_for_barn(db, barn) if barn else None
+    for sub in ([pointed] if pointed else []) + rows:
+        status = str(sub.get("status") or "").strip().lower()
+        if subscription_provider(sub) in MANAGED_PROVIDERS and status not in TERMINAL_STATUSES:
+            return sub
     return None
+
+
+async def held_rows(db, rows):
+    """Drop comp rows their workspace no longer points at (a paid plan replaced the
+    comp, or it was moved): readers that find plans by ``owner_user_id`` honour a
+    comp only while it is the workspace's plan. Other rows pass unchanged."""
+    out = []
+    for row in rows:
+        if row.get("billing_provider") == PROVIDER:
+            barn = await db.barns.find_one({"id": row.get("barn_id")}, {"_id": 0, "subscription_id": 1})
+            if (barn or {}).get("subscription_id") != row.get("id"):
+                continue
+        out.append(row)
+    return out
 
 
 def comp_row(*, barn_id: str, owner_user_id: Optional[str], tier: str, snapshot: Dict[str, Any],
@@ -104,16 +126,25 @@ def comp_row(*, barn_id: str, owner_user_id: Optional[str], tier: str, snapshot:
     }
 
 
-async def apply_grant(db, *, target: Dict[str, Any], row: Dict[str, Any]) -> None:
-    """Create a person's private workspace if missing (as checkout does), write the
-    comp row, point the barn at it, sync the account projection (in that order: the
-    projection only follows a row the barn holds)."""
+async def apply_grant(db, *, target: Dict[str, Any], row: Dict[str, Any]) -> bool:
+    """Create a person's private workspace if missing (as checkout does), point the
+    barn at the comp only if its pointer is still the one read (compare and set),
+    then write the comp row and sync the account projection. False, with nothing
+    written to the barn or the subscriptions, when the pointer moved meanwhile (a
+    checkout landed): the caller answers 409."""
     from core.subscription_records import sync_account_subscription_records
     if target["barn"] is None:
         from routes.subscriptions import _resolve_or_create_barn
         target["barn"] = await _resolve_or_create_barn(db, target["person"], tier=row["plan_tier_code"])
     barn = target["barn"]
     created_at = row["comped_at"]
+    pointed = await db.barns.update_one(
+        {"id": barn["id"], "subscription_id": barn.get("subscription_id")},
+        {"$set": {"subscription_id": row["id"], "subscription_tier_code": row["plan_tier_code"],
+                  "subscription_entitlements": row["entitlements_snapshot"], "subscription_updated_at": created_at}},
+    )
+    if not pointed.matched_count:
+        return False
     await db.subscriptions.update_one(
         {"id": row["id"]},
         {"$set": {k: v for k, v in row.items() if k != "id"},
@@ -121,12 +152,8 @@ async def apply_grant(db, *, target: Dict[str, Any], row: Dict[str, Any]) -> Non
          "$unset": {"canceled_at": "", "comp_ended_by": "", "comp_end_reason": ""}},
         upsert=True,
     )
-    await db.barns.update_one(
-        {"id": barn["id"]},
-        {"$set": {"subscription_id": row["id"], "subscription_tier_code": row["plan_tier_code"],
-                  "subscription_entitlements": row["entitlements_snapshot"], "subscription_updated_at": created_at}},
-    )
     await sync_account_subscription_records(db, row)
+    return True
 
 
 async def apply_end(db, *, row: Dict[str, Any], admin: Dict[str, Any], reason: str, now: str) -> Dict[str, Any]:
@@ -136,10 +163,13 @@ async def apply_end(db, *, row: Dict[str, Any], admin: Dict[str, Any], reason: s
     ended = {"status": "canceled", "canceled_at": now, "comp_ended_by": admin.get("id"),
              "comp_end_reason": reason, "updated_at": now, "last_event_at": now}
     await db.subscriptions.update_one({"id": row["id"], "billing_provider": PROVIDER}, {"$set": ended})
-    await _mirror_inactive_subscription_to_barn(db, barn_id=row.get("barn_id"), stripe_subscription_id=row["id"])
-    # The mirror resets entitlements and the pointer; the tier label follows it.
-    await db.barns.update_one({"id": row.get("barn_id"), "subscription_id": None, "last_inactive_subscription_id": row["id"]},
-                              {"$set": {"subscription_tier_code": "free"}})
+    barn = await db.barns.find_one({"id": row.get("barn_id")}, {"_id": 0, "subscription_id": 1})
+    if (barn or {}).get("subscription_id") == row["id"]:
+        # Only a comp that still holds the barn releases it (never another plan's
+        # release marker); the mirror resets entitlements and the pointer, compare and set.
+        await _mirror_inactive_subscription_to_barn(db, barn_id=row.get("barn_id"), stripe_subscription_id=row["id"])
+        await db.barns.update_one({"id": row.get("barn_id"), "subscription_id": None, "last_inactive_subscription_id": row["id"]},
+                                  {"$set": {"subscription_tier_code": "free"}})
     final = {**row, **ended}
     await sync_account_subscription_records(db, final)
     return final

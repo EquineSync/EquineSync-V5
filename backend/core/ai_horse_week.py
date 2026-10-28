@@ -52,6 +52,8 @@ async def _owner_plan(db, user):
         return plan
     rows = await db.subscriptions.find({"owner_user_id": user.get("id"), "plan_tier_code": {"$in": sorted(OWNER_TIERS)}},
                                        {"_id": 0}).to_list(20)
+    from core.comped_plans import held_rows
+    rows = await held_rows(db, rows)  # a comp counts only while its workspace holds it
     rows.sort(key=lambda r: str(r.get("updated_at") or r.get("created_at") or ""), reverse=True)
     # Any active owner-plan row counts (as core/provider_entitlements does): a newer
     # cancelled row for one plan does not hide another plan that is still paid.

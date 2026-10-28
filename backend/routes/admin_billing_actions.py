@@ -1951,12 +1951,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         tier = body.plan_tier_code.strip().lower()
         target = await comped_plans.workspace_for(db, tier=tier, user_id=body.user_id, barn_id=body.barn_id)
-        paid = await comped_plans.current_paid_source(db, target["barn"])
+        paid = await comped_plans.current_paid_source(db, target["barn_id"], target["barn"])
         if paid:
             raise HTTPException(409, {
                 "code": "comp_would_replace_paid_plan",
                 "message": f"This workspace pays for {paid.get('plan_tier_code')} through "
-                           f"{manage_through_for(paid)}; end that plan before comping one.",
+                           f"{manage_through_for(paid)} (status {paid.get('status')}); end that plan before comping one.",
             })
         current = await db.subscriptions.find_one({"id": comped_plans.comp_id(target["barn_id"])}, {"_id": 0})
         if (current and current.get("status") == "active" and current.get("plan_tier_code") == tier
@@ -1975,7 +1975,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
                       "reason": body.reason},
         ) as act:
             act.effect_started()  # R-420-02: the writes below are the effect
-            await comped_plans.apply_grant(db, target=target, row=row)
+            if not await comped_plans.apply_grant(db, target=target, row=row):
+                # The barn's plan changed between the check and the write (a checkout landed):
+                # nothing was pointed or written; refused, not uncertain.
+                act.outcome_override, act.status_override = "refused", 409
+                act.note(reason_code="comp_pointer_moved")
+                return JSONResponse(status_code=409, content={"detail": {
+                    "code": "comp_pointer_moved",
+                    "message": "This workspace's plan changed while the comp was being granted; check it and try again."}})
             entry = {
                 "id": f"billing_action_{uuid.uuid4().hex[:12]}", "action": "comp.grant", "tier": "platform",
                 "subscription_id": row["id"], "barn_id": target["barn_id"], "owner_user_id": target["owner_user_id"],
