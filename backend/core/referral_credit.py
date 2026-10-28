@@ -17,8 +17,10 @@ own plan:
 - a provider referral earns the same months, non-cash; veterinarians stay
   excluded until the state check (A26). Founder P1b (27 Oct 2026): a new
   non-vet provider brought in is a referred ``provider``; its referrer months
-  are PROVIDER_REFERRER_MONTHS (1 until the founder says 1 or 2), and the new
-  provider gets 1 free month like everyone else.
+  are PROVIDER_REFERRER_MONTHS (1, as for a barn; founder answer 27 Oct), and
+  the new provider gets 1 free month like everyone else. A provider referral
+  takes no milestone ordinal: the 10th-referral top-up counts barns and
+  trainers only (MILESTONE_KINDS), since the founder row does not extend it.
 
 A credit is money off, never access: no entitlement or role changes here.
 Web subscriptions get a Stripe customer-balance credit worth that many months
@@ -48,7 +50,7 @@ from core.stripe_client import stripe_api_key, stripe_client, stripe_env_flag_en
 
 RECEIPTS = 'referral_credit_receipts'
 COUNTERS = 'referral_credit_counters'
-PROVIDER_REFERRER_MONTHS = 1   # founder P1b: 1 (as a barn) or 2 (as a trainer); awaiting the founder
+PROVIDER_REFERRER_MONTHS = 1   # founder P1b, 27 Oct 2026: the referrer earns 1 month, as for a barn
 TERMS = {
     'version': 'B19-P1b-2026-10-27',
     'referrer_months': {'barn': 1, 'trainer': 2, 'provider': PROVIDER_REFERRER_MONTHS},
@@ -58,6 +60,7 @@ TERMS = {
 }
 ROLES = frozenset({'referrer', 'referee'})
 REFERRED_KINDS = frozenset({'barn', 'trainer', 'provider'})
+MILESTONE_KINDS = frozenset({'barn', 'trainer'})   # the kinds that count toward the 10th-referral top-up
 EXCLUDED_ROLES = frozenset({'veterinarian'})
 # Longer than a Stripe call can run with the client's default timeout and
 # retries, so a lease does not lapse mid-call.
@@ -225,7 +228,7 @@ async def _grant_leased(db, rid, token, base, expected_ordinal):
     referrer = base['beneficiary_role'] == 'referrer'
     normal = TERMS['referrer_months'][base['referred_kind']] if referrer else TERMS['referee_months']
     months, ordinal, milestone = normal, None, None
-    if referrer:
+    if referrer and base['referred_kind'] in MILESTONE_KINDS:
         counter = await _claim_ordinal(db, base['beneficiary_user_id'], rid, normal)
         ordinal = int(counter['by_referral'][_counter_key(rid)]['ordinal'])
         if expected_ordinal is not None and expected_ordinal != ordinal:

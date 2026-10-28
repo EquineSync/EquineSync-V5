@@ -248,3 +248,19 @@ def test_a_referred_provider_earns_the_provider_months(monkeypatch):
             await rc.grant(db, referral_id="refx", beneficiary_user_id="r1", beneficiary_role="referrer",
                            referred_kind="practice")
     _scenario(monkeypatch, check)
+
+
+
+def test_a_provider_referral_takes_no_milestone_ordinal(monkeypatch):
+    async def check(db, calls):   # the 10th-referral top-up counts barns and trainers only
+        await _member(db, "r1")
+        for n in range(1, 10):
+            await rc.grant(db, referral_id=f"ref{n}", beneficiary_user_id="r1", beneficiary_role="referrer",
+                           referred_kind="barn")
+        prov = await rc.grant(db, referral_id="refp", beneficiary_user_id="r1", beneficiary_role="referrer",
+                              referred_kind="provider")
+        assert prov["ordinal"] is None and prov["milestone"] is None and prov["months"] == rc.PROVIDER_REFERRER_MONTHS
+        tenth = await rc.grant(db, referral_id="ref10", beneficiary_user_id="r1", beneficiary_role="referrer",
+                               referred_kind="barn")
+        assert tenth["ordinal"] == 10 and tenth["milestone"] == 10 and tenth["months"] == 12 - 9
+    _scenario(monkeypatch, check)
