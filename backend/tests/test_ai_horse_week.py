@@ -42,12 +42,14 @@ class Extractor:
         return normalize_draft_payload({"cited_summary": {"points": points}}, source_type="cited_summary")
 
 
-def setup(*, role="horse_owner", plan="individual_owner", status="active", owner="owner-a"):
+def setup(*, role="horse_owner", plan="individual_owner", status="active", owner="owner-a", active_barn=None):
     _clock()
     db = DB()
     actor = {"id": "owner-a", "barn_id": "barn", "role": role, "email_verified": True,
              "subscription_plan_code": plan, "subscription_status": status}
     db.users.rows = [deepcopy(actor)]
+    if active_barn:  # the request names another barn the account belongs to (X-Active-Barn)
+        actor["barn_id"] = active_barn
     db.barns.rows = [{"id": "barn", "status": "active", "timezone": "UTC"}]
     db.horses.rows = [{"id": "h1", "barn_id": "barn", "name": "Juniper", "barn_name": "June", "owner_id": owner},
                       {"id": "h2", "barn_id": "barn", "name": "Not mine", "owner_id": "someone-else"}]
@@ -122,6 +124,41 @@ def test_a_free_owner_at_a_barn_without_a_paid_barn_plan_may_not(on, tier, statu
     db.barns.rows[0]["subscription_id"] = "sub-barn"
     db.subscriptions.rows = [{"id": "sub-barn", "barn_id": "barn", "plan_tier_code": tier, "status": status}]
     assert client.get(ROOT + "/offered").status_code == 403
+
+
+def _second_barn(db, *, home_tier=None, second_tier=None):
+    """Home barn "barn" and a second barn "b2" where owner-a is a horse-owner member and owns h3."""
+    db.barns.rows.append({"id": "b2", "status": "active", "timezone": "UTC"})
+    db.account_memberships.rows = [{"id": "m2", "user_id": "owner-a", "barn_id": "b2", "account_type": "facility",
+                                    "membership_status": "active", "role": "horse_owner"}]
+    db.horses.rows.append({"id": "h3", "barn_id": "b2", "name": "Second barn horse", "owner_id": "owner-a"})
+    for barn, tier in (("barn", home_tier), ("b2", second_tier)):
+        if tier:
+            next(b for b in db.barns.rows if b["id"] == barn)["subscription_id"] = "sub-" + barn
+            db.subscriptions.rows.append({"id": "sub-" + barn, "barn_id": barn, "plan_tier_code": tier, "status": "active"})
+
+
+def test_a_paid_second_barn_covers_the_owner_while_working_there(on):
+    db, _, client = setup(plan="free", status="active", active_barn="b2")
+    _second_barn(db, second_tier="advanced_barn")
+    assert client.get(ROOT + "/offered").json()["offered"] is True
+    assert client.get(ROOT + "/context?subject=h3").status_code == 200
+    assert client.get(ROOT + "/context?subject=h1").status_code == 404  # the home barn's horse is not in this barn
+
+
+def test_a_paid_home_barn_does_not_cover_a_free_second_barn(on):
+    db, _, client = setup(plan="free", status="active", active_barn="b2")
+    _second_barn(db, home_tier="elite_barn")
+    assert client.get(ROOT + "/offered").status_code == 403
+
+
+def test_any_active_owner_plan_row_counts_not_only_the_newest(on):
+    db, _, client = setup(plan=None, status=None)
+    db.subscriptions.rows = [
+        {"owner_user_id": "owner-a", "plan_tier_code": "private_owner_plus", "status": "active", "updated_at": "2026-10-01T00:00:00+00:00"},
+        {"owner_user_id": "owner-a", "plan_tier_code": "individual_owner", "status": "canceled", "updated_at": "2026-10-20T00:00:00+00:00"},
+    ]
+    assert client.get(ROOT + "/offered").json()["offered"] is True
 
 
 def test_another_barns_paid_plan_does_not_count(on):

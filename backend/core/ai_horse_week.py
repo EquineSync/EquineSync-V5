@@ -47,9 +47,9 @@ async def _owner_plan(db, user):
     rows = await db.subscriptions.find({"owner_user_id": user.get("id"), "plan_tier_code": {"$in": sorted(OWNER_TIERS)}},
                                        {"_id": 0}).to_list(20)
     rows.sort(key=lambda r: str(r.get("updated_at") or r.get("created_at") or ""), reverse=True)
-    if rows and is_entitlement_active_status(rows[0].get("status")):
-        return rows[0].get("plan_tier_code")
-    return None
+    # Any active owner-plan row counts (as core/provider_entitlements does): a newer
+    # cancelled row for one plan does not hide another plan that is still paid.
+    return next((r.get("plan_tier_code") for r in rows if is_entitlement_active_status(r.get("status"))), None)
 
 
 async def _barn_plan(db, user):
