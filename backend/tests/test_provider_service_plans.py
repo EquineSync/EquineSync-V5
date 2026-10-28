@@ -192,18 +192,22 @@ def test_notices_go_only_to_who_can_act_now(client, isolated_app_database, enabl
     assert db.notifications.count_documents({"user_id": FARRIER}) == 0       # no longer reaches the horse
 
 
-def test_a_plan_whose_owners_sold_the_horse_is_suspended_for_the_provider(client, isolated_app_database, enabled):
-    db = seed(isolated_app_database)
+def test_a_sale_ends_the_plan_and_tells_the_provider_once(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)   # founder, 28 Oct: terminated on sale, provider told
     plan = accept_v(client, offer(client).json()).json()
     db.horses.update_one({"id": "sp-h1"}, {"$set": {"owner_id": STRANGER, "secondary_owner_ids": []}})
     db.notifications.delete_many({})
+    seen = client.get(f"{BASE}/{plan['id']}", headers=h(FARRIER)).json()
+    assert seen["status"]["state"] == "ended" and seen["status"]["ended_reason"] == "horse_sold"
+    client.get("/api/service-provider/service-plans", headers=h(FARRIER))   # a second look tells nobody again
+    told = list(db.notifications.find({"event_type": "provider_service_plan.ended_by_sale"}))
+    assert [n["user_id"] for n in told] == [FARRIER] and "offer the new owner a new plan" in told[0]["summary"]
     blocked = client.post(f"{BASE}/{plan['id']}/versions", headers=h(FARRIER),
                           json={"terms": {**TERMS, "price_cents": 9900}, "effective_from": day(30)})
-    assert blocked.status_code == 409 and "suspended" in blocked.json()["detail"]
-    assert client.get(f"{BASE}/{plan['id']}", headers=h(FARRIER)).json()["suspended"] is True
-    listed = client.get("/api/service-provider/service-plans", headers=h(FARRIER)).json()["items"]
-    assert listed[0]["suspended"] is True
+    assert blocked.status_code == 409 and "sold" in blocked.json()["detail"]
     assert db.notifications.count_documents({"user_id": {"$in": [OWNER, CO_OWNER]}}) == 0
+    fresh = offer(client)                                                      # a fresh plan the new owner accepts
+    assert fresh.status_code == 201 and accept_v(client, fresh.json(), uid=STRANGER).status_code == 200
 
 
 @pytest.mark.parametrize("terms", [{**TERMS, "category": "vet"}, {**TERMS, "blob": "x" * 100},
@@ -260,7 +264,7 @@ def test_a_change_notifies_only_the_asked_owners_who_still_own_the_horse(client,
 
 
 @pytest.mark.parametrize("grant_category,role,allowed,refused", [
-    ("chiropractor", "service_provider", ["body_worker", "rehab", "other"], ["farrier", "vet"]),
+    ("chiropractor", "service_provider", ["body_worker", "rehab"], ["farrier", "vet", "other"]),
     ("massage", "service_provider", ["body_worker"], ["vet"]),
     # No category: the role's. provider_access already refuses a farrier or vet any uncategorised row.
     (None, "service_provider", ["other"], ["farrier", "vet"]),
@@ -300,3 +304,119 @@ def test_after_a_barn_move_a_stale_grant_neither_lists_nor_hears(client, isolate
             "effects": {"charges": "paused", "visits": "skipped"}}
     client.post(f"{BASE}/{plan['id']}/pauses", headers=h(OWNER), json=body)
     assert db.notifications.count_documents({"user_id": FARRIER}) == 0
+
+
+def test_own_specialty_only_a_farrier_cannot_offer_other(client, isolated_app_database, enabled):
+    seed(isolated_app_database)   # founder, 28 Oct
+    assert offer(client, terms={**TERMS, "category": "other"}).status_code == 422
+
+
+def test_without_reach_or_with_the_setting_off_the_notice_only_says_it_ended(
+        client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    put = client.put("/api/service-provider/service-plans/settings", headers=h(FARRIER),
+                     json={"offer_to_new_owners": False, "new_owner_range_miles": 40})
+    assert put.status_code == 200 and put.json()["new_owner_range_miles"] == 40
+    assert "Not yet applied" in put.json()["range_note"]
+    plan = accept_v(client, offer(client).json()).json()
+    db.horses.update_one({"id": "sp-h1"}, {"$set": {"owner_id": STRANGER, "secondary_owner_ids": []}})
+    client.get(f"{BASE}/{plan['id']}", headers=h(FARRIER))
+    note = db.notifications.find_one({"event_type": "provider_service_plan.ended_by_sale"})
+    assert "offer the new owner" not in note["summary"]
+
+
+def test_settings_default_and_are_checked(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    got = client.get("/api/service-provider/service-plans/settings", headers=h(FARRIER)).json()
+    assert got["offer_to_new_owners"] is True and got["new_owner_range_miles"] == 75
+    assert client.put("/api/service-provider/service-plans/settings", headers=h(FARRIER),
+                      json={"offer_to_new_owners": True, "new_owner_range_miles": 0}).status_code == 422
+    assert client.get("/api/service-provider/service-plans/settings", headers=h(OWNER)).status_code == 403
+
+
+def test_a_partial_sale_keeps_the_plan(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    plan = accept_v(client, offer(client).json()).json()
+    db.horses.update_one({"id": "sp-h1"}, {"$set": {"secondary_owner_ids": []}})
+    assert client.get(f"{BASE}/{plan['id']}", headers=h(FARRIER)).json()["terminated"] is None
+
+
+# --- Finance's read (founder, 28 Oct: an agreed plan drives the provider's recurring invoices) -----------
+
+def billing(db, plan_id, on):
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import provider_service_plans as sp
+
+    async def go():
+        client = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await sp.billing_terms(client[db.name], plan_id, on)
+        finally:
+            client.close()
+    return asyncio.run(go())
+
+
+def ids(db, on):
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import provider_service_plans as sp
+
+    async def go():
+        client = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await sp.billable_plan_ids(client[db.name], on)
+        finally:
+            client.close()
+    return asyncio.run(go())
+
+
+def test_billing_terms_for_an_agreed_plan(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    plan = offer(client, effective_from=day(0)).json()
+    assert billing(db, plan["id"], day(1)) is None                              # not agreed yet
+    accept_v(client, plan)
+    terms = billing(db, plan["id"], day(1))
+    assert terms["state"] == "active" and terms["price_cents"] == 9000 and terms["cadence"] == "every_6_weeks"
+    assert terms["anchor"] == day(0) and terms["owner_user_id"] == OWNER and terms["payer_user_id"] == OWNER
+    assert terms["provider_user_id"] == FARRIER and terms["terms_ref"] == plan["versions"][0]["terms_hash"]
+    assert terms["pause"] is None and ids(db, day(1)) == [plan["id"]]
+    assert billing(db, plan["id"], day(400)) is None                            # ended with no continuation
+
+
+def test_billing_terms_in_continuation_and_pause(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    cont = {"continuation": "month_to_month", "continuation_terms": {"price_cents": 9500, "notice_days": 30}}
+    plan = accept_v(client, offer(client, effective_from=day(0), ends_on=day(30), **cont).json()).json()
+    later = billing(db, plan["id"], day(45))
+    assert later["state"] == "continuing" and later["price_cents"] == 9500 and later["anchor"] == day(31)
+    body = {"starts_on": day(5), "expected_return_on": day(20),
+            "effects": {"charges": "reduced", "visits": "skipped", "reduced_price_cents": 4000}}
+    made = client.post(f"{BASE}/{plan['id']}/pauses", headers=h(OWNER), json=body).json()
+    p = made["pauses"][0]
+    client.post(f"{BASE}/{plan['id']}/pauses/{p['id']}/decision", headers=h(FARRIER),
+                json={"accept": True, "effects_hash": p["effects_hash"]})
+    paused = billing(db, plan["id"], day(10))
+    assert paused["state"] == "paused" and paused["pause"]["charges"] == "reduced"
+    assert paused["pause"]["reduced_price_cents"] == 4000 and paused["pause"]["starts_on"] == day(5)
+
+
+def test_nothing_bills_after_a_sale_or_once_the_provider_no_longer_reaches(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    plan = accept_v(client, offer(client, effective_from=day(0)).json()).json()
+    db.horse_provider_assignments.update_one({"horse_id": "sp-h1"}, {"$set": {"status": "revoked"}})
+    assert billing(db, plan["id"], day(1)) is None
+    db.horse_provider_assignments.update_one({"horse_id": "sp-h1"}, {"$set": {"status": "active"}})
+    db.horses.update_one({"id": "sp-h1"}, {"$set": {"owner_id": STRANGER, "secondary_owner_ids": []}})
+    assert billing(db, plan["id"], day(1)) is None
+    client.get(f"{BASE}/{plan['id']}", headers=h(FARRIER))                    # records the end
+    assert ids(db, day(1)) == []
+
+
+def test_the_payer_is_an_asked_owner_who_still_owns_the_horse(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    plan = accept_v(client, offer(client, effective_from=day(0)).json()).json()   # OWNER accepted
+    db.horses.update_one({"id": "sp-h1"}, {"$set": {"owner_id": CO_OWNER, "secondary_owner_ids": []}})
+    assert billing(db, plan["id"], day(1))["owner_user_id"] == CO_OWNER

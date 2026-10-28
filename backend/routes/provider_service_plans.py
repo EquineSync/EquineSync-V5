@@ -7,6 +7,8 @@ All routes 404 unless ``PROVIDER_FEATURES`` names ``service_plans``.
 The provider:
   POST /service-provider/service-plans                         offer a plan for a horse they reach
   GET  /service-provider/service-plans
+  GET  /service-provider/service-plans/settings                offer to new owners after a sale; range (not yet applied)
+  PUT  /service-provider/service-plans/settings
 The horse's owner:
   GET  /me/service-plans
 Either party (checked live):
@@ -67,6 +69,11 @@ class PauseDecisionIn(BaseModel):
     effects_hash: Optional[str] = Field(None, max_length=64)
 
 
+class SettingsIn(BaseModel):
+    offer_to_new_owners: bool
+    new_owner_range_miles: int = 75
+
+
 class ReturnIn(BaseModel):
     review: str = Field(..., max_length=2000)
 
@@ -94,6 +101,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/service-provider/service-plans", dependencies=gated)
     async def provider_list(user=Depends(get_current_user)):
         return {"items": await sp.for_provider(db, user)}
+
+    @router.get("/service-provider/service-plans/settings", dependencies=gated)
+    async def get_settings(user=Depends(get_current_user)):
+        if not sp.is_provider_user(user):
+            raise HTTPException(403, "Service provider account required")
+        return await sp.settings_for(db, user["id"])
+
+    @router.put("/service-provider/service-plans/settings", dependencies=gated)
+    async def put_settings(body: SettingsIn, request: Request, user=Depends(get_current_user)):
+        out = await sp.save_settings(db, user, body.model_dump())
+        await audit.record(action="provider_service_plan.settings_saved", user=user, request=request,
+                           resource_type="provider_service_plan_settings", resource_id=user["id"],
+                           metadata={k: out[k] for k in ("offer_to_new_owners", "new_owner_range_miles")})
+        return out
 
     @router.get("/me/service-plans", dependencies=gated)
     async def owner_list(user=Depends(get_current_user)):
