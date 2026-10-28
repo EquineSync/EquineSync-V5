@@ -63,7 +63,11 @@ def fetch(url: str, timeout: float) -> Tuple[Optional[int], Optional[Dict[str, A
         with urllib.request.urlopen(request, timeout=timeout) as response:
             status, raw = response.status, response.read()
     except urllib.error.HTTPError as error:  # 4xx/5xx still carry a body
-        status, raw = error.code, error.read()
+        status = error.code
+        try:
+            raw = error.read()
+        except Exception:  # the body read can time out or reset too: keep the status
+            return status, None
     except Exception:  # timeout, refused, DNS: no answer
         return None, None
     try:
@@ -99,11 +103,29 @@ def summarize(ready_body: Optional[Dict[str, Any]]) -> str:
             f"failing_jobs={len(jobs) if isinstance(jobs, dict) else '-'}")
 
 
+HINT_STALE_DATABASE = ("alive but the database is unreachable: a same-commit restart of the instance is the"
+                       " known fix for a stale database connection (docs/OPERATIONAL_INCIDENT_OWNERSHIP.md)")
+HINT_INDEX_BLOCK = ("a startup index or integrity block failed: do not restart blindly, see"
+                    " docs/DEPLOY_PIPELINE.md")
+
+
+def _hint(verdict: str, ready_body: Optional[Dict[str, Any]]) -> Optional[str]:
+    if verdict != "stuck" or not isinstance(ready_body, dict):
+        return None
+    if ready_body.get("database") == "unreachable":
+        return HINT_STALE_DATABASE
+    if isinstance(ready_body.get("index_blocks_failed"), list) and ready_body["index_blocks_failed"]:
+        return HINT_INDEX_BLOCK
+    return None
+
+
 def probe(base: str, *, attempts: int = DEFAULT_ATTEMPTS, gap: float = DEFAULT_GAP,
           timeout: float = DEFAULT_TIMEOUT, fetch: Fetch = fetch,
-          sleep: Callable[[float], None] = time.sleep, out=print) -> str:
-    """Probe one service; return 'ready' if any attempt was ready, else the last verdict."""
-    verdict = "down"
+          sleep: Callable[[float], None] = time.sleep, out=print) -> Tuple[str, List[str]]:
+    """Probe one service: ('ready', []) if any attempt was ready, else the last
+    verdict and the hints any attempt produced (so a stuck-then-down run still
+    says what the stuck attempt showed)."""
+    verdict, hints = "down", []
     for attempt in range(1, attempts + 1):
         if attempt > 1:
             sleep(gap)
@@ -113,8 +135,11 @@ def probe(base: str, *, attempts: int = DEFAULT_ATTEMPTS, gap: float = DEFAULT_G
         out(f"{base} attempt {attempt}/{attempts}: {verdict} | live={live_status or 'no answer'} "
             f"ready={ready_status or 'no answer'} | {summarize(ready_body)}")
         if verdict == "ready":
-            return verdict
-    return verdict
+            return verdict, []
+        hint = _hint(verdict, ready_body)
+        if hint and hint not in hints:
+            hints.append(hint)
+    return verdict, hints
 
 
 def _bases(cli: Sequence[str], env: Dict[str, str]) -> List[str]:
@@ -143,15 +168,12 @@ def main(argv: Optional[Sequence[str]] = None, env: Optional[Dict[str, str]] = N
     env = dict(os.environ) if env is None else env
     failed = []
     for base in _bases(args.url, env):
-        verdict = probe(base, attempts=args.attempts, gap=args.gap, timeout=args.timeout,
-                        fetch=fetch, sleep=sleep, out=out)
+        verdict, hints = probe(base, attempts=args.attempts, gap=args.gap, timeout=args.timeout,
+                               fetch=fetch, sleep=sleep, out=out)
         if verdict != "ready":
-            failed.append(f"{base}: {verdict}")
+            failed.append(f"{base}: {verdict}" + "".join(f" ({hint})" for hint in hints))
     if failed:
-        out("NOT READY: " + "; ".join(failed)
-            + ("" if all(f.endswith("down") for f in failed) else
-               " (alive but not ready: a restart of the instance is the known fix for a stale database"
-               " connection; see docs/OPERATIONAL_INCIDENT_OWNERSHIP.md)"))
+        out("NOT READY: " + "; ".join(failed))
         return 1
     out("all ready")
     return 0

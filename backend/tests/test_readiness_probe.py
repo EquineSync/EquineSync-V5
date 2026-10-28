@@ -64,7 +64,26 @@ def test_incident_shape_fails_with_restart_hint():
     assert len(calls) == 4
     assert "stuck" in lines[0] and "database=unreachable" in lines[0]
     assert lines[-1].startswith("NOT READY: https://api.example.test: stuck")
-    assert "alive but not ready" in lines[-1]
+    assert probe_mod.HINT_STALE_DATABASE in lines[-1]
+    assert probe_mod.HINT_INDEX_BLOCK not in lines[-1]
+
+
+def test_stuck_then_down_keeps_the_stale_database_hint():
+    fetch, _ = scripted([(200, (503, STUCK)), (None, (None, None))])
+    code, lines, _ = run(["--url", BASE], fetch)
+    assert code == 1
+    assert lines[-1].startswith("NOT READY: https://api.example.test: down")
+    assert probe_mod.HINT_STALE_DATABASE in lines[-1]
+
+
+def test_failed_index_block_is_not_told_to_restart():
+    blocked = dict(READY, status="degraded", index_blocks_failed=["horses_indexes"])
+    fetch, _ = scripted([(200, (503, blocked)), (200, (503, blocked))])
+    code, lines, _ = run(["--url", BASE], fetch)
+    assert code == 1
+    assert probe_mod.HINT_INDEX_BLOCK in lines[-1]
+    assert probe_mod.HINT_STALE_DATABASE not in lines[-1]
+    assert "database=connected" in lines[0] and "index_blocks_failed=1" in lines[0]
 
 
 def test_single_blip_passes_and_stops_early():
@@ -171,15 +190,50 @@ def test_fetch_reports_no_answer():
     assert probe_mod.fetch("http://127.0.0.1:9/nothing", 2) == (None, None)
 
 
+def test_fetch_keeps_the_status_when_the_error_body_read_fails(monkeypatch):
+    # A blip while reading a 503 body must not crash the probe (and skip the retry).
+    class _Error(probe_mod.urllib.error.HTTPError):
+        def read(self, *args):
+            raise TimeoutError("read timed out")
+
+    def urlopen(request, timeout):
+        raise _Error(request.full_url, 503, "Service Unavailable", {}, None)
+
+    monkeypatch.setattr(probe_mod.urllib.request, "urlopen", urlopen)
+    assert probe_mod.fetch(BASE + probe_mod.READY_PATH, 5) == (503, None)
+
+
 def test_timeout_outlasts_the_readiness_wait():
     # Readiness waits out Motor's 30 s server selection before answering 503.
     assert probe_mod.DEFAULT_TIMEOUT > 30
 
 
+def test_ready_word_matches_the_api():
+    # classify() treats only status "ok" as ready; the API must still say exactly that.
+    source = (ROOT / "backend/routes/system.py").read_text(encoding="utf-8")
+    assert '"status": "ok" if db_ok else "degraded"' in source
+    assert '"database": "connected" if db_ok else "unreachable"' in source
+
+
+def _workflow():
+    return (ROOT / ".github/workflows/readiness-probe.yml").read_text(encoding="utf-8")
+
+
 def test_workflow_probes_production_on_a_schedule_with_read_only_permissions():
-    workflow = (ROOT / ".github/workflows/readiness-probe.yml").read_text(encoding="utf-8")
-    assert "schedule:" in workflow and "cron: '*/10 * * * *'" in workflow
-    assert "PROBE_URLS: https://api.equine-sync.com" in workflow
+    workflow = _workflow()
+    assert "schedule:" in workflow and "cron: '7,37 * * * *'" in workflow
+    assert "PROBE_URLS: https://api.equine-sync.com\n" in workflow
     assert "permissions:\n  contents: read" in workflow
     assert "secrets." not in workflow
-    assert "python backend/scripts/readiness_probe.py" in workflow
+    assert "python backend/scripts/readiness_probe.py\n" in workflow  # defaults, no overrides
+
+
+def test_workflow_timeout_covers_the_worst_case():
+    import re as _re
+    workflow = _workflow()
+    urls = _re.search(r"PROBE_URLS: (.+)\n", workflow).group(1).split()
+    minutes = int(_re.search(r"timeout-minutes: (\d+)", workflow).group(1))
+    per_url = (probe_mod.DEFAULT_ATTEMPTS * 2 * probe_mod.DEFAULT_TIMEOUT
+               + (probe_mod.DEFAULT_ATTEMPTS - 1) * probe_mod.DEFAULT_GAP)
+    setup = 90  # checkout + setup-python, generously
+    assert len(urls) * per_url + setup < minutes * 60
