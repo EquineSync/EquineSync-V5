@@ -419,14 +419,26 @@ def test_a_minor_who_owns_through_an_owner_record_is_decided_for_by_their_guardi
     assert db.horse_access_grants.find_one({"id": "do-g3"})["status"] == "revoked"
 
 
+@pytest.mark.parametrize("link", ["user_id", "owner_user_id", "linked_user_id", "user_ids"])
 def test_an_adult_who_owns_through_an_owner_record_decides_and_its_account_link_does_not(client, isolated_app_database,
-                                                                                      enabled):
+                                                                                      enabled, link):
     db = seed(isolated_app_database)
-    db.owners.insert_one({"id": "own-adult", "barn_id": BARN, "name": "Owner's record", "user_id": OWNER,
-                          "account_user_id": STRANGER})
+    db.owners.insert_one({"id": "own-adult", "barn_id": BARN, "name": "Owner's record",
+                          link: [OWNER] if link == "user_ids" else OWNER, "account_user_id": STRANGER})
     db.horses.update_one({"id": "do-h1"}, {"$set": {"owner_id": "own-adult"}})
     run(client)
     assert {n["user_id"] for n in db.notifications.find({"event_type": "provider_dormancy.owner_notice"})} == {OWNER}
     assert client.post(f"{MINE}/{VET}/revoke", headers=h(STRANGER)).status_code == 404
     out = client.post(f"{MINE}/{VET}/revoke", headers=h(OWNER)).json()
     assert out["horse_ids"] == ["do-h1", "do-h2"]
+
+
+def test_an_owner_record_in_another_barn_counts_for_nothing(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    guardianship(db)
+    db.owners.insert_one({"id": "own-kid", "barn_id": "do-other-barn", "name": "Elsewhere", "user_id": KID})
+    db.horses.update_one({"id": "do-h3"}, {"$set": {"owner_id": "own-kid"}})
+    run(client)
+    told = {n["user_id"] for n in db.notifications.find({"event_type": "provider_dormancy.owner_notice"})}
+    assert told == {OWNER}                       # not the guardian, the minor, or the record id itself
+    assert client.post(f"{MINE}/{VET}/revoke", headers=h(GUARD)).status_code == 404

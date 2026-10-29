@@ -187,7 +187,9 @@ async def _owner_people(db, horse: Dict[str, Any]) -> List[str]:
     for rec in records:
         people.update(v for v in [rec.get(f) for f in OWNER_RECORD_PEOPLE] + list(rec.get("user_ids") or [])
                       if isinstance(v, str) and v)
-    return sorted(people)
+    # Only accounts decide: an id that names neither a found record nor a user (a record in another barn, a horse
+    # that moved) is nobody's to be told.
+    return sorted(await db.users.distinct("id", {"id": {"$in": sorted(people)}})) if people else []
 
 
 async def _deciders(db, horse: Dict[str, Any]) -> Dict[str, Optional[str]]:
