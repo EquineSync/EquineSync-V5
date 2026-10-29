@@ -268,10 +268,10 @@ async def decide(db, user: Dict[str, Any], rec_id: str, body: Dict[str, Any]) ->
 
 def _who(user: Dict[str, Any], barn_id: str) -> Dict[str, Any]:
     """Who acted, for the record. Their role is kept only when they acted in this record's barn: a role held in
-    another barn (an owner who trains elsewhere) must never be replayed here as staff or a barn lead."""
+    another barn (an owner who trains elsewhere) must never be replayed here as staff or a barn lead; which other
+    barn it was is not kept, so this barn's staff never learn it."""
     here = resolve_barn_id(user) == barn_id
-    return {"id": user.get("id"), "name": user.get("full_name"), "role": user.get("role") if here else None,
-            "acting_barn_id": resolve_barn_id(user)}
+    return {"id": user.get("id"), "name": user.get("full_name"), "role": user.get("role") if here else None}
 
 
 def _is_lead(user: Dict[str, Any], barn_id: str) -> bool:

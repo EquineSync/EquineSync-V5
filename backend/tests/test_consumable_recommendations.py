@@ -317,7 +317,7 @@ def test_an_owner_who_is_staff_elsewhere_never_replays_as_a_lead_here(client, db
         "owner_name": "Dana", "from_user_id": "mgr_cr", "from_name": "mgr_cr", "from_role": "barn_manager",
         "item_name": "Ulcer paste", "kind": "medication", "how_often": "Daily", "instructions": "One tube daily.",
         "note": None, "purchase_url": None, "purchase_site": None, "status": "bought", "recurring_order_id": None,
-        "decided_by": {"id": "dana_cr", "name": "Dana", "role": None, "acting_barn_id": "barn_cr_a"},
+        "decided_by": {"id": "dana_cr", "name": "Dana", "role": None},
         "notice": {"outcome": "sent", "message_id": "m_dana", "recipient_rule": "direct"},
         "audience_user_ids": ["dana_cr"], "delivered_at": None, "delivered_by": None, "lead_confirmed_by": None,
         "care": None, "care_events": {}, "version": 2, "created_at": "2026-10-29T10:00:00+00:00",
@@ -326,6 +326,7 @@ def test_an_owner_who_is_staff_elsewhere_never_replays_as_a_lead_here(client, db
     reported = client.post(f"{ROOT}/{rec_id}/delivered", headers=dana)
     assert reported.status_code == 200, reported.text
     assert reported.json()["delivered_by"]["role"] is None  # her role there is not a role here
+    assert "barn_cr_a" not in reported.text  # nor is which other barn she was in
     from core import care_item_instructions as cip
     monkeypatch.setenv(cip.ENV, "1")
     [listed] = client.get(ROOT, headers=dana).json()
