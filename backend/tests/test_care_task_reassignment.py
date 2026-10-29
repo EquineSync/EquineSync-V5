@@ -359,3 +359,23 @@ def test_a_move_read_before_another_landed_cannot_replace_that_ones_stamp(on, mo
     assert _task(db)["last_reassignment"]["id"] == s2 and _task(db)["assignee_user_id"] == "groom-1"
     assert _move(db, assignee_user_id="trainer-1", reason="Covering").status_code == 200  # fresh read: S2 recorded first
     assert next(r for r in db[ctr.COLLECTION].rows if r["_id"] == s2)["state"] == "committed"
+
+
+def test_a_template_edit_keeps_a_reassigned_occurrence(on, monkeypatch):
+    from datetime import timedelta
+    from task_engine import iso, now_utc
+    db = _seeded_db()
+    c = _client(db, MANAGER)
+    start = (now_utc() + timedelta(hours=2)).replace(minute=0, second=0, microsecond=0)
+    body = {"category": "custom", "title": "Evening hay check", "linked_horse_ids": ["horse-1"],
+            "rrule": "FREQ=DAILY", "dtstart": iso(start), "default_assignee_user_id": "groom-1"}
+    tpl = c.post("/api/task-templates", json=body).json()["template"]
+    series = sorted((t for t in db.tasks.rows if t.get("template_id") == tpl["id"]), key=lambda t: t["scheduled_at"])
+    tomorrow = series[1]
+    assert _move(db, tid=tomorrow["id"], assignee_user_id="trainer-1", reason="Groom off sick").status_code == 200
+    assert c.patch(f"/api/task-templates/{tpl['id']}", json={**body, "title": "Evening hay and water"}).status_code == 200
+    kept = [t for t in db.tasks.rows if t["id"] == tomorrow["id"]]
+    assert kept and kept[0]["assignee_user_id"] == "trainer-1"
+    same_time = [t for t in db.tasks.rows
+                 if t.get("template_id") == tpl["id"] and t["scheduled_at"] == tomorrow["scheduled_at"]]
+    assert len(same_time) == 1  # the kept task fills its own slot
