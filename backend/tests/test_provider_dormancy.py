@@ -361,3 +361,38 @@ def test_an_ended_guardian_link_gives_nothing(client, isolated_app_database, ena
     run(client)
     assert db.notifications.count_documents({"user_id": GUARD}) == 0
     assert client.post(f"{MINE}/{VET}/revoke", headers=h(GUARD)).status_code == 404
+
+
+@pytest.mark.parametrize("case", ["withheld", "ended_account"])
+def test_a_withheld_or_ended_guardian_gets_nothing(client, isolated_app_database, enabled, case):
+    db = seed(isolated_app_database)
+    guardianship(db)
+    if case == "withheld":   # the subject of an open protected report naming the minor is not their guardian here
+        db.safeguarding_reports.insert_one({"id": "sr_do", "student_profile_id": "s_do", "status": "open",
+                                            "guardian_notice_exception": True, "about_user_id": GUARD})
+    else:
+        db.users.update_one({"id": GUARD}, {"$set": {"account_status": "deleted"}})
+    run(client)
+    assert db.notifications.count_documents({"user_id": GUARD}) == 0
+    if case == "withheld":
+        assert client.get(MINE, headers=h(GUARD)).json()["items"] == []
+        assert client.post(f"{MINE}/{VET}/revoke", headers=h(GUARD)).status_code == 404
+    assert db.horse_access_grants.find_one({"id": "do-g3"})["status"] == "active"
+
+
+def test_a_guardian_of_one_minor_cannot_act_on_another_minors_horse(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    guardianship(db)
+    # A second minor owns Rex; the guardian's link is only to the first.
+    db.users.update_one({"id": STRANGER}, {"$set": {"minor_status": "minor_13_to_17", "student_profile_id": "s_do2"}})
+    db.student_profiles.insert_one({"id": "s_do2", "barn_id": BARN, "minor_status": "minor_13_to_17",
+                                    "user_id": STRANGER})
+    db.horse_access_grants.insert_one({
+        "id": "do-g5", "barn_id": BARN, "horse_id": "do-h4", "grant_type": "ledger_view", "category": "provider",
+        "grantee_user_id": VET, "granted_by_user_id": STRANGER, "granted_by_role": "owner", "status": "active",
+        "scope": ["read"], "redactions": [], "ends_at": None, "starts_at": ago(500), "created_at": ago(500)})
+    run(client)
+    items = client.get(MINE, headers=h(GUARD)).json()["items"]
+    assert [x["horse_id"] for i in items for x in i["horses"]] == ["do-h3"]
+    client.post(f"{MINE}/{VET}/revoke", headers=h(GUARD))
+    assert db.horse_access_grants.find_one({"id": "do-g5"})["status"] == "active"
