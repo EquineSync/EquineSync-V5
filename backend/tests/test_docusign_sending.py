@@ -132,7 +132,7 @@ def pdf_text(body):
         return "".join(page.get_text() for page in doc)
 
 
-async def minor_setup(db, consent_for=("mom",)):
+async def minor_setup(db, consent_for=("mom", "dad")):
     await db.student_profiles.insert_one({"id": "sp-teen", "barn_id": BARN, "user_id": "teen", "minor_status": "minor_13_to_17"})
     for gid in ("mom", "dad"):
         await db.guardian_links.insert_one({"id": f"gl-{gid}", "barn_id": BARN, "student_profile_id": "sp-teen",
@@ -196,56 +196,19 @@ def test_an_adult_signs_the_stored_text_and_a_sandbox_send_reaches_only_the_sand
     on_mongo(scenario)
 
 
-def test_a_minor_never_signs_one_chosen_verified_guardian_does(on_mongo, ds):
-    async def scenario(db, api):
-        await minor_setup(db)
-        assert (await send(api)).json()["detail"]["code"] == "guardian_required"
-        assert (await send(api, guardian_user_id="owner")).json()["detail"]["code"] == "guardian_not_on_request"
-        r = await send(api, guardian_user_id="mom")
-        assert r.status_code == 200, r.text
-        signers = ds.created[0]["recipients"]["signers"]
-        assert [s["name"] for s in signers] == ["Mom", "Mia Manager"]       # the teen is never a signer
-        row = await db.document_requests.find_one({"id": "req-1"}, {"_id": 0})
-        assert [(s["role"], s["user_id"]) for s in row["docusign_send"]["sent"]["signers"]] == [
-            ("guardian", "mom"), ("facility_countersigner", "mgr")]
-    on_mongo(scenario)
-
-
-def test_a_guardian_the_guard_does_not_accept_cannot_sign(on_mongo, ds):
-    async def scenario(db, api):
-        await minor_setup(db, consent_for=("mom",))
-        r = await send(api, guardian_user_id="dad")                         # named, linked, but no consent recorded
-        assert r.status_code == 403 and ds.created == []
-        await db.guardian_links.update_one({"id": "gl-mom"}, {"$set": {"status": "revoked"}})
-        assert (await send(api, guardian_user_id="mom")).status_code == 403  # the link ended since the request
-        assert ds.created == []
-        assert await db.audit_log.count_documents({"action": "document_request.guardian_minor_blocked",
-                                                   "resource_id": "req-1"}) == 2
-    on_mongo(scenario)
-
-
-def test_a_minor_without_a_student_profile_is_refused_not_guessed(on_mongo, ds):
-    async def scenario(db, api):
-        await db.document_requests.insert_one(request_row(minor_status="minor_13_to_17", required_signer_user_ids=["mom"],
-                                                          signer_roles=["guardian", "subject", "facility_countersigner"]))
-        r = await send(api, guardian_user_id="mom")
-        assert r.status_code == 422 and r.json()["detail"]["code"] == "student_profile_required" and ds.created == []
-    on_mongo(scenario)
-
-
 def test_only_the_founders_agreement_types_are_sent(on_mongo, ds):
     async def scenario(db, api):
-        await db.document_requests.insert_many([
-            request_row("req-media", document_type="media_photo_release", signer_roles=["subject"]),
+        await db.document_requests.insert_one(
             request_row("req-ack", document_type="arena_facility_rules_acknowledgement", workflow_kind="in_house_acknowledgement",
-                        provider="none", signer_roles=["subject"])])
-        for rid in ("req-media", "req-ack"):
-            r = await send(api, rid)
-            assert r.status_code == 422 and r.json()["detail"]["code"] == "not_a_docusign_agreement"
+                        provider="none", signer_roles=["subject"]))
+        r = await send(api, "req-ack")
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "not_a_docusign_agreement"
         assert ds.created == []
+        # D1 plus the founder's 28 Oct answer (media/photo release, emergency vet authorization).
         assert envelopes.SEND_TYPES == {"boarding_facility_services_agreement", "general_liability_waiver",
                                         "minor_participant_liability_waiver", "lesson_program_agreement",
-                                        "trainer_service_provider_agreement"}
+                                        "trainer_service_provider_agreement", "media_photo_release",
+                                        "emergency_vet_authorization"}
     on_mongo(scenario)
 
 
@@ -383,7 +346,7 @@ def test_an_attempt_that_dies_right_after_docusign_accepted_is_still_found(on_mo
         from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION
         await db.document_requests.insert_one(request_row())
         signers = await envelopes.resolve_signers(db, doc=request_row(), barn_id=BARN, sender=MANAGER, student=None,
-                                                  guardian_user_id=None, facility_countersigner_user_id=None)
+                                                  facility_countersigner_user_id=None)
         text_row = await texts.latest(db, barn_id=BARN, template_id="tpl-1")
         accepted = []
 
@@ -421,37 +384,8 @@ def test_two_sends_at_once_create_one_envelope(on_mongo, ds):
     on_mongo(scenario)
 
 
-# Review findings (28 Oct): the student record decides minority too, the stored
-# state token, legacy rows, reserved markers, the sent receipt, URL parsing.
-
-def test_a_request_marked_adult_about_a_minor_still_needs_a_guardian(on_mongo, ds):
-    async def scenario(db, api):
-        await minor_setup(db)
-        await db.document_requests.update_one({"id": "req-1"}, {"$set": {"minor_status": "adult", "subject_user_id": "teen"}})
-        r = await send(api)
-        assert r.status_code == 422 and r.json()["detail"]["code"] == "guardian_required" and ds.created == []
-        assert (await send(api, guardian_user_id="mom")).status_code == 200
-        assert [s["name"] for s in ds.created[0]["recipients"]["signers"]] == ["Mom", "Mia Manager"]
-    on_mongo(scenario)
-
-
-def test_a_changed_guardian_state_since_the_request_is_refused(on_mongo, ds):
-    async def scenario(db, api):
-        await minor_setup(db)
-        await db.document_requests.update_one({"id": "req-1"}, {"$set": {"guardian_guard_state_token": "stale-token"}})
-        r = await send(api, guardian_user_id="mom")
-        assert r.status_code == 403 and ds.created == []
-    on_mongo(scenario)
-
-
-def test_a_legacy_row_without_a_guard_workflow_still_needs_consent(on_mongo, ds):
-    async def scenario(db, api):
-        await minor_setup(db, consent_for=("mom",))
-        await db.document_requests.update_one({"id": "req-1"}, {"$unset": {"guardian_guard_workflow": ""}})
-        assert (await send(api, guardian_user_id="dad")).status_code == 403 and ds.created == []
-        assert (await send(api, guardian_user_id="mom")).status_code == 200
-    on_mongo(scenario)
-
+# Review findings (28 Oct): reserved markers, the sent receipt, URL parsing.
+# (Minors: backend/tests/test_guardian_envelopes.py.)
 
 def test_the_signing_marker_in_text_or_a_name_is_refused(on_mongo, ds):
     async def scenario(db, api):

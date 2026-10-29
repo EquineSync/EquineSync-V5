@@ -52,10 +52,12 @@ MODE_OFF, MODE_SANDBOX, MODE_LIVE, MODE_MISCONFIGURED = "off", "sandbox", "live"
 
 # D1. Liability waivers and releases: both waiver types. Training and lesson
 # contracts: the lesson program agreement and the trainer service agreement.
-# The media/photo release and the emergency vet authorization are not on the
-# founder's list, so they are not sent here.
+# Founder, 28 Oct: the media/photo release and the emergency vet
+# authorization go to DocuSign too.
 SEND_TYPES = frozenset({
     "boarding_facility_services_agreement",
+    "media_photo_release",
+    "emergency_vet_authorization",
     "general_liability_waiver",
     "minor_participant_liability_waiver",
     "lesson_program_agreement",
@@ -136,33 +138,20 @@ def is_minor(doc: Dict[str, Any], student: Optional[Dict[str, Any]]) -> bool:
     return requires_guardian(doc.get("minor_status")) or bool(student and requires_guardian(minor_status_for_student(student)))
 
 
-async def resolve_signers(db, *, doc: Dict[str, Any], barn_id: str, sender: Dict[str, Any],
-                          student: Optional[Dict[str, Any]], guardian_user_id: Optional[str],
-                          facility_countersigner_user_id: Optional[str]) -> List[Dict[str, Any]]:
-    """Who signs, in order: the adult subject or one guardian of a minor
-    (never the minor), then the barn's countersigner where the document type
-    needs one. Each must be a current account with an email address."""
-    from core.account_memberships import principal_is_current
+def countersigner_plan(doc: Dict[str, Any], sender: Dict[str, Any],
+                       facility_countersigner_user_id: Optional[str]) -> Optional[Dict[str, str]]:
+    """The barn's countersigner, where the document type needs one: the
+    named manager, else the sender."""
     from core.document_workflows import SIGNER_FACILITY_COUNTERSIGNER
-    plan: List[Dict[str, str]] = []
-    if is_minor(doc, student):
-        if not student:
-            raise SendRefused(422, "student_profile_required",
-                              "An agreement about a minor names the student profile, so the guardian can be checked.")
-        gid = str(guardian_user_id or "").strip()
-        if not gid:
-            raise SendRefused(422, "guardian_required", "Choose which guardian signs. A minor never signs.")
-        if gid not in [str(u) for u in doc.get("required_signer_user_ids") or []]:
-            raise SendRefused(422, "guardian_not_on_request", "That guardian is not named on this request.")
-        plan.append({"role": "guardian", "user_id": gid})
-    else:
-        subject = str(doc.get("subject_user_id") or (student or {}).get("user_id") or "").strip()
-        if not subject:
-            raise SendRefused(422, "subject_account_required", "The person who signs needs an EquineSync account.")
-        plan.append({"role": "subject", "user_id": subject})
-    if SIGNER_FACILITY_COUNTERSIGNER in (doc.get("signer_roles") or []):
-        plan.append({"role": "facility_countersigner",
-                     "user_id": str(facility_countersigner_user_id or sender.get("id") or "").strip()})
+    if SIGNER_FACILITY_COUNTERSIGNER not in (doc.get("signer_roles") or []):
+        return None
+    return {"role": "facility_countersigner", "user_id": str(facility_countersigner_user_id or sender.get("id") or "").strip()}
+
+
+async def load_signers(db, plan: List[Dict[str, str]], *, barn_id: str) -> List[Dict[str, Any]]:
+    """The plan's people, in routing order. Each must be a current account
+    with an email address; the countersigner is one of this barn's managers."""
+    from core.account_memberships import principal_is_current
     if len({p["user_id"] for p in plan}) != len(plan):
         raise SendRefused(422, "signer_repeated", "One person cannot sign in two places on the same agreement.")
     rows = {u["id"]: u for u in await db.users.find(
@@ -181,6 +170,22 @@ async def resolve_signers(db, *, doc: Dict[str, Any], barn_id: str, sender: Dict
         signers.append({"role": p["role"], "user_id": p["user_id"], "name": str(row.get("full_name") or row["email"]).strip(),
                         "email": str(row["email"]).strip(), "routing_order": order})
     return signers
+
+
+async def resolve_signers(db, *, doc: Dict[str, Any], barn_id: str, sender: Dict[str, Any],
+                          student: Optional[Dict[str, Any]],
+                          facility_countersigner_user_id: Optional[str]) -> List[Dict[str, Any]]:
+    """An adult's agreement: the subject signs, then the barn's countersigner
+    where the document type needs one. A minor's agreement goes to every
+    verified guardian instead (core/guardian_envelopes.py)."""
+    if is_minor(doc, student):
+        raise SendRefused(422, "minor_goes_to_guardians", "An agreement about a minor is sent to each verified guardian.")
+    subject = str(doc.get("subject_user_id") or (student or {}).get("user_id") or "").strip()
+    if not subject:
+        raise SendRefused(422, "subject_account_required", "The person who signs needs an EquineSync account.")
+    plan = [{"role": "subject", "user_id": subject}]
+    counter = countersigner_plan(doc, sender, facility_countersigner_user_id)
+    return await load_signers(db, plan + ([counter] if counter else []), barn_id=barn_id)
 
 
 # ---------------------------------------------------------------- document
@@ -270,6 +275,32 @@ def find_envelopes(env: Mapping[str, str], *, request_id: str, since: datetime, 
         found.append({"envelope_id": str(row["envelopeId"]), "status": str(row.get("status") or "sent").lower(),
                       "attempt_id": fields.get(ATTEMPT_ID_FIELD), "created": str(row.get("createdDateTime") or "")})
     return sorted(found, key=lambda r: r["created"])
+
+
+def void_envelope(env: Mapping[str, str], envelope_id: str, *, reason: str, timeout: int = 15) -> str:
+    """Void a sent envelope. Returns "voided", or "not_voidable" when DocuSign
+    says it can no longer be voided (already completed, declined or voided).
+    Raises RuntimeError when DocuSign cannot be asked."""
+    import requests
+    s = _session(env)
+    response = requests.put(f"{s['base']}/envelopes/{envelope_id}", timeout=timeout,
+                            json={"status": "voided", "voidedReason": reason[:200]},
+                            headers={"Authorization": s["auth"], "Content-Type": "application/json"})
+    if response.status_code in (200, 201):
+        return "voided"
+    try:
+        code = str((response.json() or {}).get("errorCode") or "")
+    except ValueError:
+        code = ""
+    # Final only when DocuSign says the envelope's state cannot be voided
+    # (completed, declined, already voided). A token problem, a rate limit or
+    # a timeout is retried.
+    invalid_state = "INVALID_STATE" in code or "CANNOT_VOID" in code or code == "ENVELOPE_INVALID_STATUS"
+    if response.status_code in (400, 409, 412) and invalid_state:
+        return "not_voidable"
+    if response.status_code == 404 or code == "ENVELOPE_DOES_NOT_EXIST":
+        return "not_voidable"   # no such envelope: nothing left to void
+    raise RuntimeError("docusign_void_failed")
 
 
 class EnvelopeRejected(RuntimeError):

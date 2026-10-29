@@ -303,6 +303,13 @@ PRIVATE_DOCUMENT_FIELDS = {
     "signed_user_ids",
     # FF-30-R006 (core/docusign_envelopes.py): attempt ids, signer ids and hashes.
     "docusign_send",
+    # FF-30-R006 (core/guardian_envelopes.py): which guardians were sent a copy and who consented.
+    "guardian_fanout",
+    "guardian_consent",
+    "guardian_user_id",
+    "guardian_copy",
+    "guardian_void",
+    "guardian_envelope_of",
 }
 PROVIDER_REF_FIELDS = {
     "provider_envelope_id",
