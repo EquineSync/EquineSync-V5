@@ -234,14 +234,6 @@ async def replace_occurrences(db, engine, *, old_template: Dict[str, Any], templ
     tenant_id = replaced.get("tenant_id")
     made = 0
     made_ids: set = set()  # every task this edit made or carried onto, in any round
-    # A carry an earlier edit planned but never finished (it failed after deleting the task).
-    leftover = await db[COLLECTION].find({"carry_pending.template_id": replaced.get("template_id"),
-                                          "barn_id": replaced.get("barn_id")}, {"_id": 0}).to_list(500)
-    still_there = {t["id"] for t in await db.tasks.find(
-        {"id": {"$in": [r["carry_pending"]["from_task_id"] for r in leftover]}}, {"_id": 0, "id": 1}).to_list(500)
-    } if leftover else set()  # a task still there is carried from its own stamp below
-    pending = [(tuple(r["carry_pending"]["slot"]), _carry_source(r)) for r in leftover
-               if r["carry_pending"]["from_task_id"] not in still_there]
     for round_ in range(3):
         stamped = [r for r in await db.tasks.find({**replaced, "last_reassignment": {"$exists": True}},
                                                   {"_id": 0}).to_list(2000) if r["id"] not in made_ids]
@@ -268,8 +260,6 @@ async def replace_occurrences(db, engine, *, old_template: Dict[str, Any], templ
                 to_carry.append((slot, r))
             else:
                 await db[COLLECTION].update_one({"_id": r["last_reassignment"]["id"]}, {"$unset": {"carry_pending": ""}})
-        if not round_:
-            to_carry = pending + to_carry
         before = {t["id"] for t in await db.tasks.find(
             {"tenant_id": tenant_id, "barn_id": replaced.get("barn_id"), "template_id": replaced.get("template_id")},
             {"_id": 0, "id": 1}).to_list(5000)}
@@ -298,11 +288,15 @@ def _carry_source(record: Dict[str, Any]) -> Dict[str, Any]:
 
 
 async def _carry(db, engine, *, old, match, count, user) -> Optional[str]:
+    """Carry one old occurrence's reassignment onto its re-made task, or record that it ended.
+    Safe to repeat: a carry that already landed is only finished, and the plan (carry_pending)
+    is cleared in the same write that finishes or supersedes it."""
     landed = old["last_reassignment"]
     rid = landed["id"]
     stamp = datetime.now(timezone.utc).isoformat()
-    await db[COLLECTION].update_one({"_id": rid}, {"$unset": {"carry_pending": ""}})
-    if match and match[0] == count:
+    done = await db.tasks.find_one({"barn_id": landed.get("barn_id"), "last_reassignment.id": rid,
+                                    "id": {"$ne": old["id"]}}, {"_id": 0})
+    if done is None and match and match[0] == count:
         new = match[1]
         carried = {**landed, "task_id": new["id"], "state": "committed"}
         moved = await db.tasks.update_one(
@@ -310,20 +304,56 @@ async def _carry(db, engine, *, old, match, count, user) -> Optional[str]:
              "last_reassignment": {"$exists": False}},
             {"$set": {**_assignment(old), "last_reassignment": carried, "updated_at": stamp}})
         if moved.matched_count:
-            await db[COLLECTION].update_one({"_id": rid}, {"$set": {
-                "task_id": new["id"], "carried_at": stamp, "carried_from_task_id": old["id"]}})
-            task = await db.tasks.find_one({"id": new["id"], "barn_id": new.get("barn_id")}, {"_id": 0})
-            try:
-                await engine.emit_event(
-                    tenant_id=new.get("tenant_id"), event_type="task.reassignment_carried", task=task,
-                    actor_user_id=user.get("id"), event_id=f"evc_{rid}_{new['id']}",
-                    extra={"reassignment_id": rid, "from_task_id": old["id"], "reason": landed.get("reason")})
-            except DuplicateKeyError:
-                pass
-            return new["id"]
-        note = "The template edit re-made this occurrence, and another reassignment took it first."
-    else:
-        note = "The template edit changed this day's occurrences; the reassignment ended."
-    await db[COLLECTION].update_one({"_id": rid}, {"$set": {
-        "superseded_at": stamp, "superseded_by": "template_edit", "superseded_note": note}})
+            done = new
+    if done is not None:  # its event first (once), then the record, which also clears the plan
+        task = await db.tasks.find_one({"id": done["id"], "barn_id": done.get("barn_id")}, {"_id": 0})
+        try:
+            await engine.emit_event(
+                tenant_id=done.get("tenant_id"), event_type="task.reassignment_carried", task=task,
+                actor_user_id=user.get("id"), event_id=f"evc_{rid}_{done['id']}",
+                extra={"reassignment_id": rid, "from_task_id": old["id"], "reason": landed.get("reason")})
+        except DuplicateKeyError:
+            pass
+        await db[COLLECTION].update_one({"_id": rid}, {
+            "$set": {"task_id": done["id"], "carried_at": stamp, "carried_from_task_id": old["id"]},
+            "$unset": {"carry_pending": ""}})
+        return done["id"]
+    note = ("The template edit re-made this occurrence, and another reassignment took it first."
+            if match and match[0] == count else
+            "The template edit changed this day's occurrences; the reassignment ended.")
+    await db[COLLECTION].update_one({"_id": rid}, {
+        "$set": {"superseded_at": stamp, "superseded_by": "template_edit", "superseded_note": note},
+        "$unset": {"carry_pending": ""}})
     return None
+
+
+async def resolve_pending_carries(db, engine, template: Dict[str, Any], tz) -> List[str]:
+    """Finish every carry a template edit planned but never finished (it failed after deleting the
+    old task), against the template's current re-made occurrences. Run by every materialization, so
+    the background materializer completes it without waiting for another edit."""
+    from core import care_recurrence
+    from task_engine import iso, now_utc, parse_iso
+    records = await db[COLLECTION].find({"carry_pending.template_id": template["id"],
+                                         "barn_id": template.get("barn_id")}, {"_id": 0}).to_list(500)
+    if not records:
+        return []
+    alive = {t["id"] for t in await db.tasks.find(
+        {"id": {"$in": [r["carry_pending"]["from_task_id"] for r in records]}}, {"_id": 0, "id": 1}).to_list(500)}
+    records = [r for r in records if r["carry_pending"]["from_task_id"] not in alive]  # carried from its own stamp
+    if not records:
+        return []
+    fresh = await db.tasks.find({"tenant_id": template.get("tenant_id"), "barn_id": template.get("barn_id"),
+                                 "template_id": template["id"], "status": "scheduled",
+                                 "scheduled_at": {"$gt": iso(now_utc())}, **care_recurrence.replaceable_filter(),
+                                 "last_reassignment": {"$exists": False}}, {"_id": 0}).to_list(2000)
+    slots = care_recurrence.slots_for(template, [parse_iso(t["scheduled_at"]) for t in fresh], tz)
+    by_slot = {slot: (count, t) for t, (slot, count) in zip(fresh, slots)}
+    carried = []
+    for rec in records:
+        slot, count = rec["carry_pending"]["slot"]
+        onto = await _carry(db, engine, old=_carry_source(rec), match=by_slot.get(slot), count=count,
+                            user={"id": (rec.get("reassigned_by") or {}).get("user_id")})
+        if onto:
+            carried.append(onto)
+            by_slot.pop(slot, None)
+    return carried

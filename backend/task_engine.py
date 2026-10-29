@@ -387,7 +387,9 @@ class TaskEngine:
         planned = await care_recurrence.plan(self, self.db, template, tenant_id=tenant_id, barn_id=barn_id,
                                              tz=tz, rows=rows, horizon=horizon)
         new_docs = [self._build_task_doc(template, occ, tenant_id, barn_id) for occ, _ in planned]
+        from core import care_task_reassignment
         if not new_docs:
+            await care_task_reassignment.resolve_pending_carries(self.db, self, template, tz)
             return 0
         if care_recurrence.enabled():
             for doc, (_, slot) in zip(new_docs, planned):
@@ -400,6 +402,7 @@ class TaskEngine:
                 task=doc,
                 actor_user_id=None,
             )
+        await care_task_reassignment.resolve_pending_carries(self.db, self, template, tz)
         return len(new_docs)
 
     async def materialize_all(self, tenant_id: str = DEFAULT_TENANT_ID,

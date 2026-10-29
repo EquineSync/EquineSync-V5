@@ -458,10 +458,9 @@ def test_a_move_on_the_new_task_before_the_carry_is_never_overwritten(on, monkey
     c = _client(db, MANAGER)
     tpl, body, tomorrow, start = _daily(db, c)
     _move(db, tid=tomorrow["id"], assignee_user_id="trainer-1", reason="Groom off sick")
-    real = TaskEngine.materialize_template
+    real = ctr.resolve_pending_carries
 
-    async def materialize_then_someone_moves(self, template):
-        n = await real(self, template)
+    async def someone_moves_first(db_, engine, template, tz):
         day = _day_tasks(db, tpl["id"], tomorrow["scheduled_at"])
         for t in day:
             if not t.get("last_reassignment"):
@@ -470,9 +469,9 @@ def test_a_move_on_the_new_task_before_the_carry_is_never_overwritten(on, monkey
                 other.pop("_id")
                 t.update(assignee_user_id="trainer-2", last_reassignment=other)
                 db.seed(ctr.COLLECTION, [{**other, "_id": "trs_other"}])
-        return n
+        return await real(db_, engine, template, tz)
 
-    monkeypatch.setattr(TaskEngine, "materialize_template", materialize_then_someone_moves)
+    monkeypatch.setattr(ctr, "resolve_pending_carries", someone_moves_first)
     assert _edit_time(c, tpl, body, start).status_code == 200
     new = _day_tasks(db, tpl["id"], tomorrow["scheduled_at"])[0]
     assert new["assignee_user_id"] == "trainer-2"
@@ -637,3 +636,91 @@ def test_a_failure_before_the_delete_carries_once(on, monkeypatch):
     assert len(day) == 1 and day[0]["assignee_user_id"] == "trainer-1"
     record = db[ctr.COLLECTION].rows[0]
     assert "superseded_by" not in record and "carry_pending" not in record
+
+
+
+def test_a_failure_inside_the_carry_is_finished_by_the_next_materialization(on, monkeypatch):
+    from task_engine import TaskEngine
+    db = _seeded_db()
+    c = _client(db, MANAGER)
+    tpl, body, tomorrow, start = _daily(db, c)
+    _move(db, tid=tomorrow["id"], assignee_user_id="trainer-1", reason="Groom off sick")
+    coll = type(db.tasks)
+    real_update = coll.update_one
+    left = {"n": 1}
+
+    async def update_one(self, query, update, *a, **k):
+        if self.name == "tasks" and left["n"] and query.get("last_reassignment") == {"$exists": False} and "id" in query:
+            left["n"] -= 1
+            raise RuntimeError("lost connection")  # the carry's write fails; the plan stays written down
+        return await real_update(self, query, update, *a, **k)
+
+    monkeypatch.setattr(coll, "update_one", update_one)
+    with pytest.raises(RuntimeError):
+        _edit_time(c, tpl, body, start)
+    assert db[ctr.COLLECTION].rows[0].get("carry_pending")
+    saved = next(r for r in db.task_templates.rows if r["id"] == tpl["id"])
+    import asyncio
+    asyncio.run(TaskEngine(db).materialize_template(dict(saved)))  # the background loop, no new edit
+    day = _day_tasks(db, tpl["id"], tomorrow["scheduled_at"])
+    assert len(day) == 1 and day[0]["assignee_user_id"] == "trainer-1"
+    record = db[ctr.COLLECTION].rows[0]
+    assert "carry_pending" not in record and record["task_id"] == day[0]["id"] and "superseded_by" not in record
+
+
+def test_a_carry_that_landed_before_a_failure_is_finished_not_superseded(on, monkeypatch):
+    from task_engine import TaskEngine
+    db = _seeded_db()
+    c = _client(db, MANAGER)
+    tpl, body, tomorrow, start = _daily(db, c)
+    _move(db, tid=tomorrow["id"], assignee_user_id="trainer-1", reason="Groom off sick")
+    real_emit = TaskEngine.emit_event
+
+    async def emit(self, *a, **k):
+        if k.get("event_type") == "task.reassignment_carried" and not getattr(emit, "done", False):
+            emit.done = True
+            raise RuntimeError("lost connection")
+        return await real_emit(self, *a, **k)
+
+    monkeypatch.setattr(TaskEngine, "emit_event", emit)
+    with pytest.raises(RuntimeError):
+        _edit_time(c, tpl, body, start)
+    saved = next(r for r in db.task_templates.rows if r["id"] == tpl["id"])
+    import asyncio
+    asyncio.run(TaskEngine(db).materialize_template(dict(saved)))
+    day = _day_tasks(db, tpl["id"], tomorrow["scheduled_at"])
+    assert len(day) == 1 and day[0]["assignee_user_id"] == "trainer-1"
+    record = db[ctr.COLLECTION].rows[0]
+    assert "superseded_by" not in record and record["task_id"] == day[0]["id"]
+    assert sum(e["event_type"] == "task.reassignment_carried" for e in db.task_events.rows) == 1
+
+
+def test_a_plan_whose_old_task_still_stands_waits_for_its_own_stamp(on, monkeypatch):
+    import asyncio
+    from task_engine import TaskEngine
+    db = _seeded_db()
+    c = _client(db, MANAGER)
+    tpl, body, tomorrow, start = _daily(db, c)
+    _move(db, tid=tomorrow["id"], assignee_user_id="trainer-1", reason="Groom off sick")
+    coll = type(db.tasks)
+    real_delete = coll.delete_many
+    left = {"n": 1}
+
+    async def delete_many(self, query):
+        if self.name == "tasks" and left["n"] and "last_reassignment.id" in query:
+            left["n"] -= 1
+            raise RuntimeError("lost connection")  # plan written, old task not deleted
+        return await real_delete(self, query)
+
+    monkeypatch.setattr(coll, "delete_many", delete_many)
+    with pytest.raises(RuntimeError):
+        _edit_time(c, tpl, body, start)
+    saved = next(r for r in db.task_templates.rows if r["id"] == tpl["id"])
+    asyncio.run(TaskEngine(db).materialize_template(dict(saved)))  # the background loop
+    assert [t for t in db.tasks.rows if t["id"] == tomorrow["id"]][0]["assignee_user_id"] == "trainer-1"
+    assert db[ctr.COLLECTION].rows[0]["task_id"] == tomorrow["id"]  # not carried while its task stands
+    assert not [t for t in db.tasks.rows if t["id"] != tomorrow["id"] and t.get("assignee_user_id") == "trainer-1"]
+    assert _edit_time(c, tpl, body, start).status_code == 200
+    day = _day_tasks(db, tpl["id"], tomorrow["scheduled_at"])
+    assert len([t for t in day if t["assignee_user_id"] == "trainer-1"]) == 1
+    assert "superseded_by" not in db[ctr.COLLECTION].rows[0]
