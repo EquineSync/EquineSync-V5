@@ -378,3 +378,78 @@ def test_continuation_outside_the_window_is_refused(on):
         r = await _call(db, G_A, "POST", "/api/student-profiles/sp1/adulthood-transition/continuation", {"billing": True})
         assert r.status_code == 409
     run_db(check)
+
+
+def _audit_calls(monkeypatch):
+    calls = []
+
+    async def capture(**kwargs):
+        calls.append(kwargs)
+    monkeypatch.setattr(audit, "record", capture)
+    return calls
+
+
+def test_a_completed_transition_leaves_no_stale_typed_age_on_the_rider_row(on, monkeypatch):
+    # rider_access.adult_on_every_record (#684): with no birthdate on the rider row a
+    # typed age under 18 keeps the rider hidden from account links, even once adult.
+    from core.rider_access import adult_on_every_record
+    calls = _audit_calls(monkeypatch)
+
+    # adult_on_every_record reads the profile birthdate against the real clock, so
+    # this rider is already past 18 today: a stale adult, completed on the first pass.
+    today = date.today()
+
+    async def check(db):
+        await _seed(db, born=_born(-3, today))
+        await db.riders.update_one({"id": "r1"}, {"$set": {"barn_id": "barn-1", "age": 15}})
+        await db.riders.insert_one({"id": "r2", "student_profile_id": "sp1", "barn_id": "barn-1", "age": "fifteen",
+                                    "minor_status": "minor_13_to_17"})
+        assert not await adult_on_every_record(db, await db.riders.find_one({"id": "r1"}, {"_id": 0}))
+        await adulthood.sweep(db, today=today)
+        r1 = await db.riders.find_one({"id": "r1"}, {"_id": 0})
+        r2 = await db.riders.find_one({"id": "r2"}, {"_id": 0})
+        assert r1["minor_status"] == "adult" and r1["age"] == 18
+        assert r2["minor_status"] == "adult" and r2["age"] == 18, "an unreadable typed age is replaced too"
+        assert await adult_on_every_record(db, r1) and await adult_on_every_record(db, r2)
+        done = await _case(db)
+        assert sorted(done["outcome"]["rider_ids_updated"]) == ["r1", "r2"]
+        assert done["outcome"]["rider_ids_birthdate_conflict"] == []
+        rows = [c for c in calls if c["action"] == "identity.adulthood.rider_row_updated"]
+        assert sorted(c["resource_id"] for c in rows) == ["r1", "r2"]
+        r1_audit = next(c for c in rows if c["resource_id"] == "r1")
+        assert r1_audit["metadata"]["before"] == {"minor_status": "minor_13_to_17", "age": 15}
+        assert r1_audit["metadata"]["after"] == {"minor_status": "adult", "age": 18}
+        # repeating the completion changes nothing more
+        case = await _case(db)
+        assert await adulthood._settle_rider_rows(db, case, await db.student_profiles.find_one({"id": "sp1"}),
+                                                  today=today, now="t") == {
+            "rider_ids_updated": [], "rider_ids_birthdate_conflict": []}
+    run_db(check)
+
+
+def test_a_rider_row_whose_own_birthdate_says_minor_is_left_and_listed(on, monkeypatch):
+    _audit_calls(monkeypatch)
+
+    async def check(db):
+        await _seed(db, born=_born(5))
+        await db.riders.insert_one({"id": "r-other", "student_profile_id": "sp1", "barn_id": "barn-1", "age": 12,
+                                    "birthdate": _born(2000), "minor_status": "under_13"})
+        await adulthood.sweep(db, today=TODAY)
+        await adulthood.sweep(db, today=TODAY + timedelta(days=5))
+        other = await db.riders.find_one({"id": "r-other"}, {"_id": 0})
+        assert other["minor_status"] == "under_13" and other["age"] == 12, "a row's own birthdate is never overridden"
+        assert (await _case(db))["outcome"]["rider_ids_birthdate_conflict"] == ["r-other"]
+    run_db(check)
+
+
+def test_a_rider_not_yet_adult_is_untouched(on, monkeypatch):
+    calls = _audit_calls(monkeypatch)
+
+    async def check(db):
+        await _seed(db, born=_born(20))
+        await db.riders.update_one({"id": "r1"}, {"$set": {"barn_id": "barn-1", "age": 17}})
+        await adulthood.sweep(db, today=TODAY)
+        r1 = await db.riders.find_one({"id": "r1"}, {"_id": 0})
+        assert r1["minor_status"] == "minor_13_to_17" and r1["age"] == 17
+        assert not [c for c in calls if c["action"] == "identity.adulthood.rider_row_updated"]
+    run_db(check)
