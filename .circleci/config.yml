@@ -1,0 +1,176 @@
+# CircleCI: the backend known-failure gate, split across parallel machines.
+#
+# Runs ALONGSIDE GitHub Actions while the two are compared (28 Oct 2026); it
+# replaces nothing yet. GitHub Actions keeps every check it has today.
+#
+# Why: the non-live backend suite takes ~40 minutes on one machine. Here it is
+# split by recorded test timings across PARALLELISM shards, then
+# backend/scripts/ci_merge_shards.py merges the shards' JUnit reports and
+# pytest summaries into exactly the inputs one unsplit run produces, and the
+# unchanged backend/tests/ci_known_failure_gate.py judges the whole suite
+# against the reviewed baseline. The gate also re-collects the full suite, so a
+# test file a shard dropped fails the gate rather than passing quietly.
+#
+# Same environment as .github/workflows/ci.yml's backend-tests job: Python
+# 3.11, a mongo:7 single-node replica set on localhost:27017 (transactions need
+# one), APP_ENV=test, rate limiting off, the frontend bundle built first for
+# the RF16 build rows.
+version: 2.1
+
+parameters:
+  parallelism:
+    type: integer
+    default: 4
+
+executors:
+  python:
+    docker:
+      - image: cimg/python:3.11
+    resource_class: medium
+    environment: &backend-env
+      APP_ENV: test
+      RATE_LIMIT_ENABLED: "false"
+      MONGO_URL: mongodb://localhost:27017
+      DB_NAME: equinesync_ci
+      INPUT_RECOVERY_TEST_MONGO_URL: mongodb://localhost:27017
+      INVOICE_RECEIPTS_TEST_MONGO_URL: mongodb://localhost:27017
+      PAYER_TEST_MONGO_URL: mongodb://localhost:27017
+      OWNER_REQUEST_RECEIPTS_TEST_MONGO_URL: mongodb://localhost:27017
+      OWN_LESSONS_TEST_MONGO_URL: mongodb://localhost:27017
+      AUTOMATION_VISIBILITY_TEST_MONGO_URL: mongodb://localhost:27017
+  python-with-mongo:
+    docker:
+      - image: cimg/python:3.11
+      # Mongo transactions require a replica set. A standalone service can
+      # answer ping while every transactional inbox repair still fails.
+      - image: mongo:7
+        command: ["--replSet", "equinesyncCI", "--bind_ip_all"]
+    resource_class: medium
+    environment: *backend-env
+
+commands:
+  install-backend:
+    steps:
+      - restore_cache:
+          keys:
+            - pip-v1-{{ checksum "backend/requirements.txt" }}-{{ checksum "backend/requirements-dev.txt" }}
+      - run:
+          name: Install backend dependencies
+          command: pip install -r backend/requirements-dev.txt
+      - save_cache:
+          key: pip-v1-{{ checksum "backend/requirements.txt" }}-{{ checksum "backend/requirements-dev.txt" }}
+          paths:
+            - ~/.cache/pip
+
+jobs:
+  # RF16 (native shell readiness) grades the frontend production build, so the
+  # backend shards get the same bundle CI builds on GitHub.
+  frontend-bundle:
+    docker:
+      - image: node:24
+    resource_class: medium
+    steps:
+      - checkout
+      - restore_cache:
+          keys:
+            - npm-v1-{{ checksum "frontend/package-lock.json" }}
+      - run:
+          name: Build the frontend for the RF16 build rows
+          working_directory: frontend
+          command: |
+            npm ci --legacy-peer-deps
+            npm run build
+      - save_cache:
+          key: npm-v1-{{ checksum "frontend/package-lock.json" }}
+          paths:
+            - ~/.npm
+      - persist_to_workspace:
+          root: .
+          paths:
+            - frontend/build
+
+  backend-shard:
+    executor: python-with-mongo
+    parallelism: << pipeline.parameters.parallelism >>
+    steps:
+      - checkout
+      - attach_workspace:
+          at: .
+      - install-backend
+      - run:
+          name: Verify MongoDB primary and a committed transaction
+          command: python backend/scripts/ci_mongo_replica.py
+      # Measurement only: the shard records pytest's own exit code and never
+      # fails on test results. The gate job decides.
+      - run:
+          name: Run this shard of the CI-runnable tests
+          no_output_timeout: 40m
+          command: |
+            shard="shards/${CIRCLE_NODE_INDEX}"
+            mkdir -p "$shard"
+            files=$(circleci tests glob "backend/tests/test_*.py" \
+              | circleci tests split --split-by=timings --timings-type=filename)
+            echo "shard ${CIRCLE_NODE_INDEX}/${CIRCLE_NODE_TOTAL}: $(echo "$files" | wc -w) test files"
+            set +e
+            # xunit1 adds the file attribute CircleCI uses for timing splits;
+            # classname and name, which the gate reads, are the same.
+            python -m pytest $files -m "not live" -o junit_family=xunit1 \
+              --junitxml="$shard/junit.xml" -rf -q 2>&1 | tee "$shard/pytest-output.txt"
+            echo "${PIPESTATUS[0]}" > "$shard/pytest-exit-code.txt"
+            echo "pytest exited with $(cat "$shard/pytest-exit-code.txt"); the gate job decides."
+            exit 0
+      - store_test_results:
+          path: shards
+      - persist_to_workspace:
+          root: .
+          paths:
+            - shards
+
+  backend-gate:
+    executor: python
+    steps:
+      - checkout
+      - attach_workspace:
+          at: .
+      - install-backend
+      - run:
+          name: Collect explicit marker inventory
+          command: |
+            set -o pipefail
+            python -m pytest backend/tests --collect-only -q 2>&1 | tee collect.log
+            python -m pytest backend/tests -m live --collect-only -q 2>&1 | tee live-collect.txt
+            python -m pytest backend/tests -m "not live" --collect-only -q 2>&1 | tee not-live-collect.txt
+      - run:
+          name: Merge the shards into one report
+          command: |
+            python backend/scripts/ci_merge_shards.py --shards shards \
+              --expected << pipeline.parameters.parallelism >> --out .
+      - run:
+          name: Run known-failure non-regression gate
+          command: |
+            python backend/tests/ci_known_failure_gate.py \
+              --baseline backend/tests/ci_known_failure_baseline.json \
+              --junit junit-backend.xml \
+              --collect-log collect.log \
+              --live-collect-log live-collect.txt \
+              --not-live-collect-log not-live-collect.txt \
+              --pytest-output pytest-output.txt \
+              --pytest-exit-code-file pytest-exit-code.txt \
+              --summary-output ci-known-failure-gate-summary.md
+      - store_artifacts:
+          path: ci-known-failure-gate-summary.md
+      - store_artifacts:
+          path: junit-backend.xml
+      - store_artifacts:
+          path: pytest-output.txt
+
+workflows:
+  backend-gate:
+    jobs:
+      - frontend-bundle
+      - backend-shard:
+          requires:
+            - frontend-bundle
+      - backend-gate:
+          requires:
+            - backend-shard
