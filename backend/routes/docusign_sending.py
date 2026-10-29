@@ -35,6 +35,13 @@ class DocuSignSendIn(BaseModel):
     facility_countersigner_user_id: Optional[str] = None
 
 
+def _refusal(refused) -> Dict[str, Any]:
+    detail = {"code": refused.code, "message": refused.message}
+    if refused.provider_error:
+        detail["docusign_error"] = refused.provider_error
+    return detail
+
+
 def build_router(*, db, get_current_user) -> APIRouter:
     router = APIRouter()
 
@@ -92,7 +99,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 db, collection=DOCUMENT_REQUESTS_COLLECTION, doc=doc, title=title,
                 text_row=text_row, signers=signers, send_mode=send_mode, extra_update={})
         except envelopes.SendRefused as refused:
-            raise HTTPException(status_code=refused.status, detail={"code": refused.code, "message": refused.message})
+            raise HTTPException(status_code=refused.status, detail=_refusal(refused))
         doc = await db[DOCUMENT_REQUESTS_COLLECTION].find_one({"id": doc["id"], "barn_id": doc["barn_id"]}, {"_id": 0})
         await audit.record(action="document_request.docusign_sent", user=user, request=request,
                            resource_type="document_request", resource_id=doc["id"],
@@ -164,11 +171,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
                               # the completion check (guardian_envelopes._still_verified) uses this same workflow
                               "guardian_guard_workflow": workflow})
         except envelopes.SendRefused as refused:
-            raise HTTPException(status_code=refused.status, detail={"code": refused.code, "message": refused.message})
+            raise HTTPException(status_code=refused.status, detail=_refusal(refused))
         if not outcome["sent"]:
-            code = next(iter(outcome["refused"].values()), "not_sent")
-            raise HTTPException(status_code=502 if code.startswith("docusign") else 409, detail={
-                "code": code, "message": "No guardian's copy could be sent. Nothing was sent twice; try again."})
+            errors = list(outcome.get("errors", {}).values())
+            first = next((e for e in errors if e.provider_error), errors[0] if errors else None)
+            code = first.code if first else next(iter(outcome["refused"].values()), "not_sent")
+            detail = {"code": code, "message": "No guardian's copy could be sent. Nothing was sent twice; try again."}
+            if first and first.provider_error:
+                detail.update(message=first.message, docusign_error=first.provider_error)
+            raise HTTPException(status_code=502 if code.startswith("docusign") else 409, detail=detail)
         doc = await db[DOCUMENT_REQUESTS_COLLECTION].find_one({"id": doc["id"], "barn_id": doc["barn_id"]}, {"_id": 0})
         await audit.record(action="document_request.docusign_sent_to_guardians", user=user, request=request,
                            resource_type="document_request", resource_id=doc["id"],
@@ -182,5 +193,32 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                       "guardian_copies_sent": len(outcome["sent"]),
                                       "guardian_copies_not_sent": len(outcome["refused"])}
         return projected
+
+    return router
+
+
+def build_platform_router(*, db, get_current_user) -> APIRouter:
+    """The DocuSign sign-in check: platform credentials, so a super admin
+    with a fresh step-up only, audited, read-only, and 404 while the switch
+    is off. Mounted without the facility-product gate (break-glass does the
+    same), since a super admin may hold no barn here."""
+    router = APIRouter()
+
+    @router.get("/document-signatures/docusign-send/sign-in-check")
+    async def docusign_sign_in_check(request: Request, user=Depends(get_current_user)):
+        import asyncio
+        from core import privileged_session
+        from core.permissions import require_platform_role
+        if not envelopes.enabled():
+            raise HTTPException(status_code=404, detail="Not found")
+        require_platform_role(user, "super_admin")
+        privileged_session.enforce_step_up(user)
+        result = {"mode": envelopes.mode(), **await asyncio.to_thread(envelopes.sign_in_check)}
+        await audit.record(action="admin.docusign.sign_in_checked", user=user, request=request,
+                           resource_type="integration", resource_id="docusign", outcome="success", status_code=200,
+                           metadata={"mode": result["mode"], "sign_in_ok": bool(result.get("ok")), "category": result.get("category"),
+                                     "docusign_error": result.get("docusign_error"), "cached": result.get("cached")},
+                           _db=db)
+        return result
 
     return router
