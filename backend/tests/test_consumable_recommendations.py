@@ -301,3 +301,33 @@ def test_a_lead_who_reported_the_delivery_does_not_confirm_it_twice(client, db, 
     assert db.audit_log.count_documents({"action": "consumable_recommendation.medication_confirmed"}) == 0
     audits = list(db.audit_log.find({"action": "care.item_instruction.medication_confirmed"}))
     assert len(audits) == 1 and audits[0].get("barn_id") == BARN
+
+
+def test_an_owner_who_is_staff_elsewhere_never_replays_as_a_lead_here(client, db, on, monkeypatch):
+    # Dana trains in another barn (her home) and owns a horse here; she reports a medication's delivery
+    # while signed in to her own barn, with Care off. The replay must not treat her as a lead in this barn.
+    db.barns.insert_one({"id": "barn_cr_a", "name": "Dana's barn", "status": "active"})
+    db.users.insert_one({"id": "dana_cr", "email": "dana_cr@example.test", "full_name": "Dana", "role": "trainer",
+                         "barn_id": "barn_cr_a", "email_verified": True, "account_status": "active", "role_status": "active",
+                         "minor_status": "adult"})
+    db.horses.insert_one({"id": "h_dana", "barn_id": BARN, "name": "Bree", "owner_user_id": "dana_cr"})
+    rec_id = "crec_" + "d" * 32
+    db.consumable_recommendations.insert_one({
+        "id": rec_id, "barn_id": BARN, "horse_id": "h_dana", "horse_name": "Bree", "owner_user_id": "dana_cr",
+        "owner_name": "Dana", "from_user_id": "mgr_cr", "from_name": "mgr_cr", "from_role": "barn_manager",
+        "item_name": "Ulcer paste", "kind": "medication", "how_often": "Daily", "instructions": "One tube daily.",
+        "note": None, "purchase_url": None, "purchase_site": None, "status": "bought", "recurring_order_id": None,
+        "decided_by": {"id": "dana_cr", "name": "Dana", "role": None, "acting_barn_id": "barn_cr_a"},
+        "notice": {"outcome": "sent", "message_id": "m_dana", "recipient_rule": "direct"},
+        "audience_user_ids": ["dana_cr"], "delivered_at": None, "delivered_by": None, "lead_confirmed_by": None,
+        "care": None, "care_events": {}, "version": 2, "created_at": "2026-10-29T10:00:00+00:00",
+        "updated_at": "2026-10-29T10:00:00+00:00", "create_request_id": "seed-dana", "create_fingerprint": "x"})
+    dana = {"Authorization": f"Bearer {create_token('dana_cr', 'trainer', 'barn_cr_a')}", "Content-Type": "application/json"}
+    reported = client.post(f"{ROOT}/{rec_id}/delivered", headers=dana)
+    assert reported.status_code == 200, reported.text
+    assert reported.json()["delivered_by"]["role"] is None  # her role there is not a role here
+    from core import care_item_instructions as cip
+    monkeypatch.setenv(cip.ENV, "1")
+    [listed] = client.get(ROOT, headers=dana).json()
+    assert listed["care"]["state"] == "pending_delivery"
+    assert listed["care"]["held_reason"] == "medication_awaits_lead_confirmation"  # still waits for a lead here

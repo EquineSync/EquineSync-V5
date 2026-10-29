@@ -254,7 +254,7 @@ async def decide(db, user: Dict[str, Any], rec_id: str, body: Dict[str, Any]) ->
     saved = await db[COLLECTION].find_one_and_update(
         {**reached, "status": "open"},
         {"$set": {"status": status, "decided_at": now, "updated_at": now,
-                  "decided_by": {"id": user.get("id"), "name": user.get("full_name"), "role": user.get("role")}},
+                  "decided_by": _who(user, rec["barn_id"])},
          "$inc": {"version": 1}}, projection={"_id": 0}, return_document=ReturnDocument.AFTER)
     if saved is None:
         current = await db[COLLECTION].find_one({"id": rec_id}, {"_id": 0})
@@ -264,6 +264,14 @@ async def decide(db, user: Dict[str, Any], rec_id: str, body: Dict[str, Any]) ->
     # The answer is recorded (and audited) even if adding the order or telling Care fails now; the next look does it.
     saved = await _add_bought_quietly(db, saved)
     return {**view(await _sync_care(db, saved, actors={user.get("id"): user})), "changed": True}
+
+
+def _who(user: Dict[str, Any], barn_id: str) -> Dict[str, Any]:
+    """Who acted, for the record. Their role is kept only when they acted in this record's barn: a role held in
+    another barn (an owner who trains elsewhere) must never be replayed here as staff or a barn lead."""
+    here = resolve_barn_id(user) == barn_id
+    return {"id": user.get("id"), "name": user.get("full_name"), "role": user.get("role") if here else None,
+            "acting_barn_id": resolve_barn_id(user)}
 
 
 def _is_lead(user: Dict[str, Any], barn_id: str) -> bool:
@@ -294,7 +302,7 @@ async def confirm_delivered(db, user: Dict[str, Any], rec_id: str, request=None)
             await guardian_lists.list_owner(db, user, rec.get("owner_user_id"), write=True)
     if rec.get("status") != "bought":
         raise _conflict("not_bought", "Only a bought item can be delivered.")
-    who = {"id": user.get("id"), "name": user.get("full_name"), "role": user.get("role")}
+    who = _who(user, rec["barn_id"])
     now = _tr()._now()
     changed = None
     if not rec.get("delivered_by"):
@@ -341,7 +349,8 @@ def _care_plan(rec: Dict[str, Any]) -> List[tuple]:
 
 async def _acting(db, rec: Dict[str, Any], who: Dict[str, Any], live: Dict[str, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """The person as they acted: the live signed-in user, or for a replay their account in this record's barn
-    with the role they had at the time (a later promotion never turns a report into a lead's confirmation)."""
+    with the role they had there at the time (a later promotion never turns a report into a lead's confirmation).
+    With no role recorded for this barn they replay as an owner, never with their account's current role."""
     if not who.get("id"):
         return None
     if who["id"] in live:
@@ -349,7 +358,7 @@ async def _acting(db, rec: Dict[str, Any], who: Dict[str, Any], live: Dict[str, 
     user = await db.users.find_one({"id": who["id"]}, {"_id": 0})
     if not user:
         return None
-    return {**user, "barn_id": rec["barn_id"], "role": who.get("role") or user.get("role")}
+    return {**user, "barn_id": rec["barn_id"], "role": who.get("role") or "horse_owner"}
 
 
 async def _care_call(db, event: str, rec: Dict[str, Any], actor: Dict[str, Any]) -> Dict[str, Any]:
