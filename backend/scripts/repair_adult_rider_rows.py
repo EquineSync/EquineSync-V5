@@ -12,7 +12,7 @@ is adult today (``minor_status_for_student``, in the rider's own barn) whose
 row facts still say minor. Ids, barn ids and flags only: no names, emails,
 birthdates or ages.
 
-With ``--apply`` it corrects those rows exactly as a completed transition now
+With ``--apply`` it corrects exactly the rows it listed, as a completed transition now
 does (``core.adulthood._settle_rider_rows``): minor_status adult, a typed age
 under 18 or unreadable replaced by the age the profile's birthdate gives
 (unset if unreadable), a row's own birthdate never changed (a row whose own
@@ -37,6 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from motor.motor_asyncio import AsyncIOMotorClient  # noqa: E402
 
 from core import adulthood  # noqa: E402
+from core.mongo import mongo_client_kwargs  # noqa: E402
 from core.minor_safety import MINOR_STATUS_ADULT, minor_status_for_student  # noqa: E402
 
 
@@ -51,7 +52,8 @@ def _row_says_minor(rider) -> dict:
 
 
 async def run(apply: bool) -> dict:
-    client = AsyncIOMotorClient(os.environ["MONGO_URL"], serverSelectionTimeoutMS=15000)
+    url = os.environ["MONGO_URL"]
+    client = AsyncIOMotorClient(url, **{"serverSelectionTimeoutMS": 15000, **mongo_client_kwargs(url)})
     db = client[os.environ["DB_NAME"]]
     today = adulthood.today_utc()
     now = datetime.now(timezone.utc).isoformat()
@@ -71,13 +73,14 @@ async def run(apply: bool) -> dict:
             report["riders_to_correct"].append({"rider_id": rider.get("id"), "barn_id": rider.get("barn_id"),
                                                 "student_profile_id": profile["id"],
                                                 "has_own_birthdate": bool(rider.get("birthdate")), **flags})
-            by_profile[profile["id"]] = profile
+            by_profile.setdefault(profile["id"], (profile, []))[1].append(rider["id"])
         if apply:
-            for pid, profile in by_profile.items():
+            for pid, (profile, listed) in by_profile.items():
                 done = await db[adulthood.COLLECTION].find_one({"student_profile_id": pid}, {"_id": 0, "id": 1})
                 case = {"id": (done or {}).get("id"), "student_profile_id": pid, "barn_id": profile.get("barn_id")}
+                # Only the rows listed above are written: never another barn's row on the same profile.
                 result = await adulthood._settle_rider_rows(db, case, profile, today=today, now=now,
-                                                            source="repair_adult_rider_rows")
+                                                            source="repair_adult_rider_rows", rider_ids=listed)
                 report["profiles_corrected"] += 1
                 report["rider_ids_updated"] += result["rider_ids_updated"]
                 report["rider_ids_birthdate_conflict"] += result["rider_ids_birthdate_conflict"]

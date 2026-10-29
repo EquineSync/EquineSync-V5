@@ -440,7 +440,8 @@ def _age_on(born: date, today: date) -> int:
 
 
 async def _settle_rider_rows(db, case: Dict[str, Any], profile: Dict[str, Any], *, today: date,
-                             now: str, source: str = "adulthood_transition") -> Dict[str, List[str]]:
+                             now: str, source: str = "adulthood_transition",
+                             rider_ids: Optional[List[str]] = None) -> Dict[str, List[str]]:
     """The rider rows for this person stop saying minor. Their minor_status
     becomes adult, and a typed age recorded while they were a minor is
     replaced by the age the profile's birthdate gives today (unset if it
@@ -450,13 +451,17 @@ async def _settle_rider_rows(db, case: Dict[str, Any], profile: Dict[str, Any], 
     is never changed: a row whose birthdate still says minor is left as it is
     and listed for staff review. Each row changed is audited (``source`` names
     the caller: the transition, or scripts/repair_adult_rider_rows.py for
-    riders who came of age before this). Safe to repeat."""
+    riders who came of age before this; it passes ``rider_ids`` so only the
+    rows it listed are written). Safe to repeat."""
     from core import audit
     born = _birthdate(profile.get("birthdate"))
     age_now = _age_on(born, today) if born else None
     updated: List[str] = []
     conflicts: List[str] = []
-    for rider in await db.riders.find({"student_profile_id": case["student_profile_id"]}, {"_id": 0}).to_list(20):
+    query: Dict[str, Any] = {"student_profile_id": case["student_profile_id"]}
+    if rider_ids is not None:
+        query["id"] = {"$in": list(rider_ids)}
+    for rider in await db.riders.find(query, {"_id": 0}).to_list(20):
         own = rider.get("birthdate")
         if own and minor_status_from_birthdate(own, as_of=today) != MINOR_STATUS_ADULT:
             conflicts.append(rider["id"])
