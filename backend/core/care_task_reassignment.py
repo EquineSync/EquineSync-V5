@@ -65,8 +65,14 @@ def _actor(user: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def view(row: Dict[str, Any]) -> Dict[str, Any]:
-    keep = ("id", "task_id", "before", "after", "reason", "released_user_id", "reassigned_by", "reassigned_at")
+    keep = ("id", "task_id", "state", "before", "after", "reason", "released_user_id", "reassigned_by",
+            "reassigned_at")
     return {k: row.get(k) for k in keep}
+
+
+def _matches_assignment(before: Dict[str, Optional[str]]) -> Dict[str, Any]:
+    """The stored assignment as read; an empty value may be stored as None, "" or not at all."""
+    return {f: ({"$in": [None, ""]} if v is None else v) for f, v in before.items()}
 
 
 async def _eligible(db, barn_id: str, after: Dict[str, Optional[str]]) -> None:
@@ -84,7 +90,12 @@ async def _eligible(db, barn_id: str, after: Dict[str, Optional[str]]) -> None:
 
 async def reassign(db, engine, *, user: Dict[str, Any], barn_id: str, scope: Dict[str, Any],
                    body, terminal_statuses, now: Optional[datetime] = None) -> Dict[str, Any]:
-    """Move one task to another person or role, with a reason, or refuse."""
+    """Move one task to another person or role, with a reason, or refuse.
+
+    The move is written ahead: its record is saved as pending, the task's
+    compare-and-set stamps that record's id on the task, and only then is the
+    record committed (with its event). A resend after a failure in between
+    finds the pending record and, from the task, whether its move landed."""
     data = body.model_dump(exclude_unset=True)
     task = await db.tasks.find_one(scope, {"_id": 0})
     if not task:  # another barn's task is simply not found, before anything about the request
@@ -96,65 +107,84 @@ async def reassign(db, engine, *, user: Dict[str, Any], barn_id: str, scope: Dic
     client_id = data.get("client_reassign_id")
     if client_id is not None and (not isinstance(client_id, str) or not 0 < len(client_id) <= 128):
         raise _refuse(422, "care_reassign_bad_id", "client_reassign_id must be 1 to 128 characters.")
-    key = None
     if client_id:
         raw = json.dumps(["task_reassign", barn_id, scope["id"], client_id])
         key = "trs_" + hashlib.sha256(raw.encode()).hexdigest()[:32]
+    else:
+        key = "trs_" + uuid.uuid4().hex
     fingerprint = hashlib.sha256(json.dumps([changes, reason], sort_keys=True).encode()).hexdigest()
 
-    async def replay_or_none():
-        if key is None:
-            return None
-        prior = await db[COLLECTION].find_one({"_id": key})
+    async def finish(row):
+        """The move landed: record its event (once) and commit the record."""
+        updated = await db.tasks.find_one(scope, {"_id": 0})
+        try:
+            await engine.emit_event(
+                tenant_id=scope.get("tenant_id"), event_type="task.reassigned", task=updated,
+                actor_user_id=row["reassigned_by"]["user_id"], event_id="ev_" + row["id"],
+                extra={"previous_assignee_user_id": row["before"]["assignee_user_id"],
+                       "previous_assignee_role": row["before"]["assignee_role"], "reason": row["reason"],
+                       "reassignment_id": row["id"]})
+        except DuplicateKeyError:
+            pass  # a resend already recorded it
+        await db[COLLECTION].update_one({"_id": row["id"]}, {"$set": {"state": "committed"}})
+        return {"task": updated, "reassignment": view({**row, "state": "committed"})}
+
+    for _ in range(3):
+        prior = await db[COLLECTION].find_one({"_id": key}) if client_id else None
+        if prior is not None:
+            if prior.get("fingerprint") != fingerprint:
+                raise _refuse(409, "care_reassign_id_reused",
+                              "That reassignment id was already used for a different move.")
+            if prior.get("state") == "committed":
+                return {"task": await db.tasks.find_one(scope, {"_id": 0}), "reassignment": view(prior),
+                        "replayed": True}
+            task = await db.tasks.find_one(scope, {"_id": 0}) or task
+            if task.get("last_reassignment_id") == key:  # it landed before the failure: finish it
+                return {**await finish(prior), "replayed": True}
+        if task.get("status") in terminal_statuses:
+            raise _refuse(409, "care_task_closed", f"This task is {task.get('status')}; it can no longer be moved.")
+        before = _assignment(task)
+        if "expected_assignee_user_id" in data and (data["expected_assignee_user_id"] or None) != before["assignee_user_id"]:
+            raise _refuse(409, "care_reassign_stale", "This task was moved since you opened it; reload it.",
+                          current=before)
+        after = {**before, **changes}
+        if after == before:
+            raise _refuse(422, "care_reassign_no_change", "This task is already assigned that way.")
+        await _eligible(db, barn_id, after)
+
+        stamp = (now or datetime.now(timezone.utc)).isoformat()
+        row = {"_id": key, "id": key, "tenant_id": scope.get("tenant_id"), "barn_id": barn_id, "task_id": scope["id"],
+               "state": "pending", "before": before, "after": after, "reason": reason, "fingerprint": fingerprint,
+               "released_user_id": before["assignee_user_id"]
+               if before["assignee_user_id"] != after["assignee_user_id"] else None,
+               "reassigned_by": _actor(user), "reassigned_at": stamp}
         if prior is None:
-            return None
-        if prior.get("fingerprint") != fingerprint:
-            raise _refuse(409, "care_reassign_id_reused", "That reassignment id was already used for a different move.")
-        return {"task": await db.tasks.find_one(scope, {"_id": 0}), "reassignment": view(prior), "replayed": True}
-
-    replayed = await replay_or_none()
-    if replayed:
-        return replayed
-    if task.get("status") in terminal_statuses:
-        raise _refuse(409, "care_task_closed", f"This task is {task.get('status')}; it can no longer be moved.")
-    before = _assignment(task)
-    if "expected_assignee_user_id" in data and (data["expected_assignee_user_id"] or None) != before["assignee_user_id"]:
-        raise _refuse(409, "care_reassign_stale", "This task was moved since you opened it; reload it.",
-                      current=before)
-    after = {**before, **changes}
-    if after == before:
-        raise _refuse(422, "care_reassign_no_change", "This task is already assigned that way.")
-    await _eligible(db, barn_id, after)
-
-    stamp = (now or datetime.now(timezone.utc)).isoformat()
-    moved = await db.tasks.update_one(
-        {**scope, "status": {"$nin": sorted(terminal_statuses)}, **before},
-        {"$set": {**after, "updated_at": stamp}})
-    if not moved.matched_count:
-        replayed = await replay_or_none()  # a resend of this move that landed first
-        if replayed:
-            return replayed
-        current = await db.tasks.find_one(scope, {"_id": 0}) or {}
-        if current.get("status") in terminal_statuses:
-            raise _refuse(409, "care_task_closed", f"This task is {current.get('status')}; it can no longer be moved.")
+            try:
+                await db[COLLECTION].insert_one(dict(row))
+            except DuplicateKeyError:
+                continue  # the same resend raced in: judge again against its record
+        else:
+            await db[COLLECTION].update_one({"_id": key, "state": "pending"},
+                                            {"$set": {k: v for k, v in row.items() if k != "_id"}})
+        moved = await db.tasks.update_one(
+            {**scope, "status": {"$nin": sorted(terminal_statuses)}, **_matches_assignment(before)},
+            {"$set": {**after, "updated_at": stamp, "last_reassignment_id": key}})
+        if moved.matched_count:
+            return {**await finish(row), "replayed": False}
+        task = await db.tasks.find_one(scope, {"_id": 0}) or {}
+        if task.get("last_reassignment_id") == key:  # a concurrent resend of this move landed it
+            return {**await finish(row), "replayed": True}
+        await db[COLLECTION].delete_many({"_id": key, "state": "pending"})
+        if task.get("status") in terminal_statuses:
+            raise _refuse(409, "care_task_closed", f"This task is {task.get('status')}; it can no longer be moved.")
         raise _refuse(409, "care_reassign_conflict", "This task was just moved by someone else; reload it.",
-                      current=_assignment(current))
-    rid = key or "trs_" + uuid.uuid4().hex
-    record = {"_id": rid, "id": rid, "tenant_id": scope.get("tenant_id"), "barn_id": barn_id, "task_id": scope["id"],
-              "before": before, "after": after, "reason": reason, "fingerprint": fingerprint,
-              "released_user_id": before["assignee_user_id"] if before["assignee_user_id"] != after["assignee_user_id"]
-              else None, "reassigned_by": _actor(user), "reassigned_at": stamp}
-    try:
-        await db[COLLECTION].insert_one(dict(record))
-    except DuplicateKeyError:  # the same resend raced in after the move; answer as its replay
-        return await replay_or_none()
-    updated = await db.tasks.find_one(scope, {"_id": 0})
-    await engine.emit_event(
-        tenant_id=scope.get("tenant_id"),
-        event_type="task.reassigned",
-        task=updated,
-        actor_user_id=user["id"],
-        extra={"previous_assignee_user_id": before["assignee_user_id"],
-               "previous_assignee_role": before["assignee_role"], "reason": reason, "reassignment_id": rid},
-    )
-    return {"task": updated, "reassignment": view(record), "replayed": False}
+                      current=_assignment(task))
+    raise _refuse(409, "care_reassign_busy", "This task is changing; try again.")
+
+
+async def refuse_patch_reassignment(task: Dict[str, Any], data: Dict[str, Any]) -> None:
+    """With the switch on, a task's assignee changes only through /reassign."""
+    for f in _FIELDS:
+        if data.get(f) is not None and (data[f] or None) != (task.get(f) or None):
+            raise _refuse(409, "care_reassign_use_route",
+                          "Move a task with its reassign action, which asks for a reason.")

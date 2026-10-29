@@ -156,3 +156,83 @@ def test_a_move_grants_nothing_else(on):
     db = _seeded_db()
     _move(db, assignee_user_id="groom-1", reason="Covering")
     assert db.written <= {"tasks", "task_events", ctr.COLLECTION}
+
+
+def test_patch_cannot_move_a_task_while_the_switch_is_on(on):
+    db = _seeded_db()
+    c = _client(db, GROOM)
+    r = c.patch("/api/tasks/task-feed", json={"assignee_user_id": "owner-1"})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "care_reassign_use_route"
+    r = _client(db, MANAGER).patch("/api/tasks/task-feed", json={"assignee_role": "groom"})
+    assert r.status_code == 409
+    assert _task(db)["assignee_user_id"] is None and _task(db)["assignee_role"] is None
+    assert c.patch("/api/tasks/task-feed", json={"title": "Morning hay", "assignee_user_id": None}).status_code == 200
+
+
+def test_patch_still_moves_a_task_while_the_switch_is_off(monkeypatch):
+    monkeypatch.delenv(ctr.ENV, raising=False)
+    db = _seeded_db()
+    assert _client(db, GROOM).patch("/api/tasks/task-feed", json={"assignee_user_id": "groom-1"}).status_code == 200
+    assert _task(db)["assignee_user_id"] == "groom-1"
+
+
+def test_a_task_stored_with_empty_assignees_can_be_moved(on):
+    db = _seeded_db()
+    _task(db).update(assignee_user_id="", assignee_role="")
+    r = _move(db, assignee_user_id="groom-1", reason="Covering")
+    assert r.status_code == 200, r.text
+    assert _task(db)["assignee_user_id"] == "groom-1"
+    del _task(db)["assignee_role"]  # and with the field missing altogether
+    assert _move(db, assignee_user_id="trainer-1", reason="Covering").status_code == 200
+
+
+def _fail_once(monkeypatch, cls, name):
+    real = getattr(cls, name)
+    left = {"n": 1}
+
+    async def flaky(self, *a, **k):
+        if left["n"] and (cls is not type(_seeded_db().tasks) or self.name == "tasks"):
+            left["n"] -= 1
+            raise RuntimeError("lost connection")
+        return await real(self, *a, **k)
+    monkeypatch.setattr(cls, name, flaky)
+
+
+def test_a_move_that_landed_before_a_failure_is_finished_by_its_resend(on, monkeypatch):
+    from task_engine import TaskEngine
+    db = _seeded_db()
+    _fail_once(monkeypatch, TaskEngine, "emit_event")  # fails after the task update
+    with pytest.raises(RuntimeError):
+        _move(db, assignee_user_id="groom-1", reason="Covering", client_reassign_id="op-9")
+    assert _task(db)["assignee_user_id"] == "groom-1"
+    assert db[ctr.COLLECTION].rows[0]["state"] == "pending"
+    again = _move(db, assignee_user_id="groom-1", reason="Covering", client_reassign_id="op-9")
+    assert again.status_code == 200 and again.json()["replayed"] is True
+    assert again.json()["reassignment"]["state"] == "committed"
+    assert db[ctr.COLLECTION].rows[0]["state"] == "committed"
+    assert sum(e["event_type"] == "task.reassigned" for e in db.task_events.rows) == 1
+
+
+def test_a_move_that_failed_before_the_task_update_is_made_by_its_resend(on, monkeypatch):
+    db = _seeded_db()
+    _fail_once(monkeypatch, type(db.tasks), "update_one")
+    with pytest.raises(RuntimeError):
+        _move(db, assignee_user_id="groom-1", reason="Covering", client_reassign_id="op-8")
+    assert _task(db)["assignee_user_id"] is None and db[ctr.COLLECTION].rows[0]["state"] == "pending"
+    again = _move(db, assignee_user_id="groom-1", reason="Covering", client_reassign_id="op-8")
+    assert again.status_code == 200 and _task(db)["assignee_user_id"] == "groom-1"
+    assert len(db[ctr.COLLECTION].rows) == 1 and db[ctr.COLLECTION].rows[0]["state"] == "committed"
+    assert sum(e["event_type"] == "task.reassigned" for e in db.task_events.rows) == 1
+
+
+def test_a_second_barn_member_is_eligible_only_as_staff(on):
+    db = _seeded_db()
+    db.seed("users", [_user("groom-x", "groom", barn_id="barn-2"), _user("owner-x", "horse_owner", barn_id="barn-2")])
+    db.seed("account_memberships", [
+        {"user_id": "groom-x", "barn_id": "barn-1", "membership_status": "active", "account_type": "facility",
+         "role": "groom"},
+        {"user_id": "owner-x", "barn_id": "barn-1", "membership_status": "active", "account_type": "facility",
+         "role": "horse_owner"}])
+    assert _move(db, assignee_user_id="owner-x", reason="Covering").json()["detail"]["code"] \
+        == "care_reassign_not_eligible"
+    assert _move(db, assignee_user_id="groom-x", reason="Covering").status_code == 200

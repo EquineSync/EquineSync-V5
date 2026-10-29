@@ -1285,6 +1285,9 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         updates: Dict[str, Any] = {"updated_at": iso(now_utc())}
         unset: Dict[str, Any] = {}
         data = body.model_dump(exclude_unset=True)
+        from core import care_task_reassignment
+        if care_task_reassignment.enabled():  # FF-21-R003: a move needs its reason, through /reassign
+            await care_task_reassignment.refuse_patch_reassignment(existing, data)
         if "scheduled_at" in data and data["scheduled_at"]:
             sched = parse_iso(data["scheduled_at"])
             window_start = sched - timedelta(minutes=int(existing.get("window_minutes_before", 30) or 30))

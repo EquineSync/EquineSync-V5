@@ -353,7 +353,8 @@ ACTIONS: Tuple[Action, ...] = (
     # ---------------- FF-21 tasks ----------------
     Action("task_board_edit", "FF-21", ("FF-21-R001", "FF-21-R003"), "Create or edit a one-off care task", CURRENT,
            _r("POST /api/tasks", "PATCH /api/tasks/{task_id}"),
-           "barn_scope.require_barn_staff", ("tasks", "task_events")),
+           "barn_scope.require_barn_staff; with CARE_REASSIGNMENT_ENABLED, PATCH refuses an assignee change "
+           "(409 care_reassign_use_route)", ("tasks", "task_events")),
     Action("task_reassign", "FF-21", ("FF-21-R003",), "Reassign a care task", CURRENT,
            _r("POST /api/tasks/{task_id}/reassign"), "barn_scope.require_barn_lead: admin, barn_manager or trainer; "
            "with CARE_REASSIGNMENT_ENABLED, a reason, a current staff assignee and an open task, compare-and-set "
