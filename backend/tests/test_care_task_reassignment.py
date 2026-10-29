@@ -724,3 +724,18 @@ def test_a_plan_whose_old_task_still_stands_waits_for_its_own_stamp(on, monkeypa
     day = _day_tasks(db, tpl["id"], tomorrow["scheduled_at"])
     assert len([t for t in day if t["assignee_user_id"] == "trainer-1"]) == 1
     assert "superseded_by" not in db[ctr.COLLECTION].rows[0]
+
+
+
+def test_writing_a_plan_drops_an_older_plan_for_the_same_task(on):
+    db = _seeded_db()
+    c = _client(db, MANAGER)
+    tpl, body, tomorrow, start = _daily(db, c)
+    _move(db, tid=tomorrow["id"], assignee_user_id="trainer-1", reason="Groom off sick")
+    stale = {**_landed("trs_stale", tomorrow["id"], None, "trainer-2"),
+             "carry_pending": {"template_id": tpl["id"], "from_task_id": tomorrow["id"], "slot": ["x", 1],
+                               "assignment": {"assignee_user_id": "trainer-2", "assignee_role": None}}}
+    db.seed(ctr.COLLECTION, [{**stale, "_id": "trs_stale"}])
+    assert _edit_time(c, tpl, body, start).status_code == 200
+    assert "carry_pending" not in next(r for r in db[ctr.COLLECTION].rows if r["_id"] == "trs_stale")
+    assert _day_tasks(db, tpl["id"], tomorrow["scheduled_at"])[0]["assignee_user_id"] == "trainer-1"

@@ -38,6 +38,13 @@ COLLECTION = "task_reassignments"
 _FIELDS = ("assignee_user_id", "assignee_role")
 
 
+async def ensure_indexes(db) -> None:
+    """The materializer looks for planned carries of each template on every pass."""
+    await db[COLLECTION].create_index([("carry_pending.template_id", 1), ("barn_id", 1)],
+                                      name="task_reassignment_carry_pending",
+                                      partialFilterExpression={"carry_pending": {"$exists": True}})
+
+
 def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
     value = (env if env is not None else os.environ).get(ENV) or ""
     return value.strip().lower() in ("1", "true", "yes", "on")
@@ -250,6 +257,10 @@ async def replace_occurrences(db, engine, *, old_template: Dict[str, Any], templ
         if not round_:
             await db.tasks.delete_many({**replaced, "last_reassignment": {"$exists": False}})
         for r, slot in zip(stamped, slots):
+            # Only the move now stamped on this task may carry from it: an older plan for it is dropped.
+            await db[COLLECTION].update_many({"carry_pending.from_task_id": r["id"],
+                                              "_id": {"$ne": r["last_reassignment"]["id"]}},
+                                             {"$unset": {"carry_pending": ""}})
             # The carry is written down before the task goes, so a failure after the delete loses nothing.
             await db[COLLECTION].update_one({"_id": r["last_reassignment"]["id"]}, {"$set": {"carry_pending": {
                 "template_id": replaced.get("template_id"), "from_task_id": r["id"], "slot": list(slot),

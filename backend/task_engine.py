@@ -297,6 +297,8 @@ class TaskEngine:
         await self.db.vet_records.create_index([("linked_task_id", 1)])
         await self.db.farrier_history.create_index([("horse_id", 1), ("date", -1)])
         await self.db.farrier_history.create_index([("linked_task_id", 1)])
+        from core import care_task_reassignment
+        await care_task_reassignment.ensure_indexes(self.db)  # FF-21-R003 planned carries
         # FF-09-R010: one closing completion per task. Built last, and only
         # where the lane is on, so a switched-off environment boots unchanged.
         from core import care_task_outcomes
