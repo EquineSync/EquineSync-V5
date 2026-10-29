@@ -9,8 +9,9 @@ from core.auth import create_token
 
 BARN = "do-barn"
 VET, BUSY, OWNER, KID, STRANGER = "do-vet", "do-busy", "do-owner", "do-kid", "do-stranger"
+GUARD, PAYER = "do-guard", "do-payer"
 ROLES = {VET: "veterinarian", BUSY: "farrier", OWNER: "horse_owner", KID: "horse_owner",
-         STRANGER: "horse_owner", "do-staff": "admin"}
+         STRANGER: "horse_owner", "do-staff": "admin", GUARD: "parent", PAYER: "parent"}
 MINE = "/api/me/dormant-providers"
 RUN = "/api/admin/provider-dormancy/run"
 
@@ -163,7 +164,7 @@ def test_one_step_revoke_ends_the_providers_own_grants_on_the_owners_horses(clie
     out = client.post(f"{MINE}/{VET}/revoke", headers=h(OWNER))
     assert out.status_code == 200, out.text
     assert out.json() == {"provider_user_id": VET, "horse_ids": ["do-h1", "do-h2"], "ledger_grants_ended": 1,
-                          "assignments_ended": 1, "assignment_ids": ["do-a2"]}
+                          "assignments_ended": 1, "assignment_ids": ["do-a2"], "on_behalf_of": {}}
     g1 = db.horse_access_grants.find_one({"id": "do-g1"})
     assert g1["status"] == "revoked" and g1["revoke_reason"] == "owner_revoked_dormant_provider"
     assert g1["revoked_by_user_id"] == OWNER
@@ -315,3 +316,48 @@ def test_an_assignment_through_someone_elses_catalogue_entry_is_left_alone(clien
     assert sorted(out["assignment_ids"]) == ["do-a2", "do-a7", "do-a8"]     # the vet's own entries only
     for aid in ("do-a6", "do-a9", "do-a10"):
         assert db.horse_provider_assignments.find_one({"id": aid})["status"] == "active"
+
+
+def guardianship(db):
+    """The kid's verified guardian (an active guardian link), and an adult with only a paying-account link."""
+    db.users.update_one({"id": KID}, {"$set": {"minor_status": "minor_13_to_17", "student_profile_id": "s_do"}})
+    db.student_profiles.insert_one({"id": "s_do", "barn_id": BARN, "minor_status": "minor_13_to_17", "user_id": KID})
+    db.guardian_links.insert_one({"id": "gl_do", "barn_id": BARN, "guardian_user_id": GUARD,
+                                  "student_profile_id": "s_do", "status": "active"})
+    db.riders.insert_one({"id": "r_do", "barn_id": BARN, "student_profile_id": "s_do", "account_user_id": PAYER,
+                          "minor_status": "minor_13_to_17"})
+
+
+def test_a_minor_owners_verified_guardian_is_told_and_revokes_for_them(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    guardianship(db)
+    assert run(client)["owners_told"] == 2
+    told = {n["user_id"]: n for n in db.notifications.find({"event_type": "provider_dormancy.owner_notice"})}
+    assert sorted(told) == [GUARD, OWNER]                               # never the minor, never the payer
+    assert told[GUARD]["subject_horse_ids"] == ["do-h3"] and "Pip (Do-Kid's)" in told[GUARD]["summary"]
+    items = client.get(MINE, headers=h(GUARD)).json()["items"]
+    assert [(i["provider_user_id"], [(x["horse_id"], x["for_user_id"]) for x in i["horses"]]) for i in items] == [
+        (VET, [("do-h3", KID)])]
+    # The minor and an adult with only an account link are refused.
+    for uid in (KID, PAYER):
+        assert client.get(MINE, headers=h(uid)).json()["items"] == []
+        assert client.post(f"{MINE}/{VET}/revoke", headers=h(uid)).status_code == 404
+    out = client.post(f"{MINE}/{VET}/revoke", headers=h(GUARD))
+    assert out.status_code == 200, out.text
+    assert out.json()["horse_ids"] == ["do-h3"] and out.json()["on_behalf_of"] == {"do-h3": KID}
+    g3 = db.horse_access_grants.find_one({"id": "do-g3"})
+    assert g3["status"] == "revoked" and g3["revoke_reason"] == "guardian_revoked_dormant_provider"
+    assert g3["revoked_by_user_id"] == GUARD
+    # The adult owner's horses are theirs to decide: the guardian's revoke left them alone.
+    assert db.horse_access_grants.find_one({"id": "do-g1"})["status"] == "active"
+    audit = db.audit_log.find_one({"action": "provider_dormancy.owner_revoked"})
+    assert audit["metadata"]["on_behalf_of"] == {"do-h3": KID}
+
+
+def test_an_ended_guardian_link_gives_nothing(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    guardianship(db)
+    db.guardian_links.update_one({"id": "gl_do"}, {"$set": {"status": "revoked"}})
+    run(client)
+    assert db.notifications.count_documents({"user_id": GUARD}) == 0
+    assert client.post(f"{MINE}/{VET}/revoke", headers=h(GUARD)).status_code == 404
