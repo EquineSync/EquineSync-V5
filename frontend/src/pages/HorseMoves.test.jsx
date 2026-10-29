@@ -14,7 +14,7 @@ jest.mock("../lib/api", () => {
   return { ...actual, api: { get: jest.fn(), post: jest.fn() } };
 });
 import { api } from "../lib/api";
-import HorseMoves from "./HorseMoves";
+import HorseMoves, { OWNER_OUTCOME } from "./HorseMoves";
 
 const horses = [{ id: "h1", name: "Bella" }];
 const wire = (moves = [], extra = {}) => api.get.mockImplementation((url) => Promise.resolve({ data:
@@ -64,6 +64,16 @@ test("a move waiting on me is shown first; a completed one says what happened to
   await waitFor(() => expect(mockTransitionExecute).toHaveBeenCalledWith("approve", {confirmed:true}));
   await userEvent.click(screen.getByTestId("horse-move-delete-m2"));
   await waitFor(() => expect(mockTransitionExecute).toHaveBeenCalledWith("delete-retained", {confirmed:true}));
+});
+
+test("every owner outcome the server sends has words, including an owner who works at the old barn", async () => {
+  // core/horse_moves.py _settle_owner and the no-account case
+  for (const key of ["moved_with_horse", "stays_other_horses", "stays_staff", "stays_other_role", "already_at_destination", "account_elsewhere", "no_account"]) {
+    expect(OWNER_OUTCOME[key]).toEqual(expect.any(String));
+  }
+  wire([{ id: "m4", kind: "facility", status: "completed", horse_name: "Duke", destination_barn_name: "Birch Stables", initiated_by_name: "Tess", created_at: "2026-10-04T10:00:00Z", owner_account_outcome: "stays_staff" }]);
+  render(<MemoryRouter><HorseMoves /></MemoryRouter>);
+  expect(await screen.findByTestId("horse-move-owner-m4")).toHaveTextContent("works at the old barn");
 });
 
 test("a trainer who no longer has the horse can delete their own training records", async () => {
