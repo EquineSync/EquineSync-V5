@@ -169,13 +169,34 @@ def _linked_only_to(entry: Dict[str, Any], provider: Dict[str, Any]) -> bool:
     return bool(ids) or bool(email)
 
 
+# An owner record's own people; never its account_user_id (a payer or account link is not the owner, B7-5).
+OWNER_RECORD_PEOPLE = ("user_id", "owner_user_id", "linked_user_id")
+
+
+async def _owner_people(db, horse: Dict[str, Any]) -> List[str]:
+    """The user ids who own the horse. A horse's owner fields hold user ids or ids of owner records
+    (``owners`` in the horse's barn); a record stands for its own people, as Care's _minor_owners
+    (core/care_item_instructions.py) reads it."""
+    named = _owner_ids(horse)
+    if not named:
+        return []
+    records = await db.owners.find({"barn_id": horse.get("barn_id"), "id": {"$in": named}},
+                                   {"_id": 0, "id": 1, "user_ids": 1, **{f: 1 for f in OWNER_RECORD_PEOPLE}}
+                                   ).to_list(50)
+    people = set(named) - {r.get("id") for r in records}
+    for rec in records:
+        people.update(v for v in [rec.get(f) for f in OWNER_RECORD_PEOPLE] + list(rec.get("user_ids") or [])
+                      if isinstance(v, str) and v)
+    return sorted(people)
+
+
 async def _deciders(db, horse: Dict[str, Any]) -> Dict[str, Optional[str]]:
     """Who decides for this horse, each mapped to whom they act for: a current adult owner for themselves
     (None); for a minor owner, each of the minor's verified guardians (the minor's id). A minor and its
     guardians are those the message path resolves (core/minor_communication): an active guardian link, a
     current account, not withheld by an open protected report; never an account or paying link (founder,
-    29 Oct 2026, as B7-5)."""
-    ids = await without_terminated_principals(db, _owner_ids(horse))
+    29 Oct 2026, as B7-5). Owners named through an owner record are that record's own people."""
+    ids = await without_terminated_principals(db, await _owner_people(db, horse))
     minors = await resolve_minor_recipients(db, barn_id=horse.get("barn_id") or "", user_ids=ids) if ids else []
     young = {m.get("user_id"): m for m in minors}
     out: Dict[str, Optional[str]] = {i: None for i in ids if i not in young}
@@ -391,7 +412,6 @@ async def revoke_for_owner(db, user: Dict[str, Any], provider_user_id: str, requ
         raise HTTPException(404, "No dormant provider holds access to a horse you own or are guardian for.")
     ended_ledger, ended_rows, horse_ids, assignment_ids, on_behalf_of = 0, 0, [], [], {}
     for horse_id, grants in sorted(item["grants"].items()):
-        horse = horses[horse_id]
         for_minor = item["for"][horse_id]
         reason = GUARDIAN_REVOKE_REASON if for_minor else OWNER_REVOKE_REASON
         ended_here = False
@@ -400,9 +420,10 @@ async def revoke_for_owner(db, user: Dict[str, Any], provider_user_id: str, requ
                 # Re-read just before revoking: a grant that ended meanwhile stays as it is.
                 fresh = await db[hlg.COLLECTION].find_one({"id": g["row"]["id"], "status": hlg.STATUS_ACTIVE},
                                                           {"_id": 0})
-                # The owner may remove any party (FD-28); a guardian stands in for the minor owner (founder,
-                # 29 Oct 2026), whose authority _deciders has just checked.
-                if fresh and (for_minor or hlg.may_revoke(user, horse, fresh)):
+                # _deciders has just checked who decides here: an owner (directly or through their owner
+                # record) may remove any party (FD-28); a guardian stands in for the minor owner (founder,
+                # 29 Oct 2026). hlg.may_revoke reads only the horse's own fields, which can name a record.
+                if fresh:
                     await hlg.revoke(db, grant_row=fresh, actor=user, reason=reason, request=request, now=now)
                     ended_ledger += 1
                     ended_here = True
