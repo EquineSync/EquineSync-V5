@@ -17,6 +17,9 @@
 # the RF16 build rows.
 version: 2.1
 
+# Machine size: medium (2 vCPU / 4 GB). 'large' was refused at job start on the
+# current CircleCI plan (28 Oct 2026); raise it if the plan allows.
+
 parameters:
   parallelism:
     type: integer
@@ -26,7 +29,7 @@ executors:
   python:
     docker:
       - image: cimg/python:3.11
-    resource_class: large
+    resource_class: medium
     environment: &backend-env
       APP_ENV: test
       RATE_LIMIT_ENABLED: "false"
@@ -45,7 +48,7 @@ executors:
       # answer ping while every transactional inbox repair still fails.
       - image: mongo:7
         command: ["--replSet", "equinesyncCI", "--bind_ip_all"]
-    resource_class: large
+    resource_class: medium
     environment: *backend-env
 
 commands:
@@ -68,7 +71,7 @@ jobs:
   frontend-bundle:
     docker:
       - image: node:24
-    resource_class: large
+    resource_class: medium
     steps:
       - checkout
       - restore_cache:
@@ -78,7 +81,7 @@ jobs:
           name: Build the frontend for the RF16 build rows
           working_directory: frontend
           environment:
-            NODE_OPTIONS: --max-old-space-size=6144
+            NODE_OPTIONS: --max-old-space-size=3072
           command: |
             npm ci --legacy-peer-deps
             npm run build
