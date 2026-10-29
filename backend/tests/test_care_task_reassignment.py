@@ -411,3 +411,160 @@ def test_a_template_edit_that_changes_the_days_shape_ends_the_reassignment_on_re
     assert all(t["assignee_user_id"] == "groom-1" for t in _day_tasks(db, tpl["id"], tomorrow["scheduled_at"]))
     record = db[ctr.COLLECTION].rows[0]
     assert record["superseded_by"] == "template_edit" and record["state"] == "committed"
+
+
+def _edit_time(c, tpl, body, start, hours=1, **over):
+    from datetime import timedelta
+    from task_engine import iso
+    return c.patch(f"/api/task-templates/{tpl['id']}", json={**body, "dtstart": iso(start + timedelta(hours=hours)), **over})
+
+
+def test_an_unfinished_move_is_recorded_and_follows_its_carried_task(on, monkeypatch):
+    from task_engine import TaskEngine
+    db = _seeded_db()
+    c = _client(db, MANAGER)
+    tpl, body, tomorrow, start = _daily(db, c)
+    _fail_once(monkeypatch, TaskEngine, "emit_event")
+    with pytest.raises(RuntimeError):
+        _move(db, tid=tomorrow["id"], assignee_user_id="trainer-1", reason="Groom off sick", client_reassign_id="u-1")
+    assert db[ctr.COLLECTION].rows[0]["state"] == "pending"
+    assert _edit_time(c, tpl, body, start).status_code == 200
+    new = _day_tasks(db, tpl["id"], tomorrow["scheduled_at"])[0]
+    record = db[ctr.COLLECTION].rows[0]
+    assert record["state"] == "committed" and record["task_id"] == new["id"]
+    assert new["last_reassignment"]["task_id"] == new["id"] and new["last_reassignment"]["state"] == "committed"
+    assert sum(e["event_type"] == "task.reassigned" for e in db.task_events.rows) == 1
+    _move(db, tid=new["id"], assignee_user_id="groom-1", reason="Back")  # a later roll-forward keeps the new id
+    assert next(r for r in db[ctr.COLLECTION].rows if r["_id"] == record["_id"])["task_id"] == new["id"]
+
+
+def test_an_unfinished_move_is_recorded_when_the_edit_supersedes_it(on, monkeypatch):
+    from task_engine import TaskEngine
+    db = _seeded_db()
+    c = _client(db, MANAGER)
+    tpl, body, tomorrow, start = _daily(db, c)
+    _fail_once(monkeypatch, TaskEngine, "emit_event")
+    with pytest.raises(RuntimeError):
+        _move(db, tid=tomorrow["id"], assignee_user_id="trainer-1", reason="Groom off sick")
+    assert c.patch(f"/api/task-templates/{tpl['id']}", json={**body, "rrule": "FREQ=HOURLY;INTERVAL=12"}).status_code == 200
+    record = db[ctr.COLLECTION].rows[0]
+    assert record["state"] == "committed" and record["superseded_by"] == "template_edit"
+    assert sum(e["event_type"] == "task.reassigned" for e in db.task_events.rows) == 1
+
+
+def test_a_move_on_the_new_task_before_the_carry_is_never_overwritten(on, monkeypatch):
+    from task_engine import TaskEngine
+    db = _seeded_db()
+    c = _client(db, MANAGER)
+    tpl, body, tomorrow, start = _daily(db, c)
+    _move(db, tid=tomorrow["id"], assignee_user_id="trainer-1", reason="Groom off sick")
+    real = TaskEngine.materialize_template
+
+    async def materialize_then_someone_moves(self, template):
+        n = await real(self, template)
+        day = _day_tasks(db, tpl["id"], tomorrow["scheduled_at"])
+        for t in day:
+            if not t.get("last_reassignment"):
+                other = {**_pending("trs_other", {"assignee_user_id": "groom-1", "assignee_role": None},
+                                    {"assignee_user_id": "trainer-2", "assignee_role": None}), "state": "committed"}
+                other.pop("_id")
+                t.update(assignee_user_id="trainer-2", last_reassignment=other)
+                db.seed(ctr.COLLECTION, [{**other, "_id": "trs_other"}])
+        return n
+
+    monkeypatch.setattr(TaskEngine, "materialize_template", materialize_then_someone_moves)
+    assert _edit_time(c, tpl, body, start).status_code == 200
+    new = _day_tasks(db, tpl["id"], tomorrow["scheduled_at"])[0]
+    assert new["assignee_user_id"] == "trainer-2"
+    record = next(r for r in db[ctr.COLLECTION].rows if r["_id"] != "trs_other")
+    assert record["task_id"] == tomorrow["id"] and record["superseded_by"] == "template_edit"
+    assert not [e for e in db.task_events.rows if e["event_type"] == "task.reassignment_carried"]
+
+
+def test_a_move_that_lands_while_the_edit_runs_is_carried_in_the_next_round(on, monkeypatch):
+    db = _seeded_db()
+    c = _client(db, MANAGER)
+    tpl, body, tomorrow, start = _daily(db, c)
+    later = sorted((t for t in db.tasks.rows if t.get("template_id") == tpl["id"]), key=lambda t: t["scheduled_at"])[2]
+    key = _key("late", tid=later["id"])
+    landed = {**_pending(key, {"assignee_user_id": "groom-1", "assignee_role": None},
+                         {"assignee_user_id": "trainer-1", "assignee_role": None}), "task_id": later["id"]}
+    landed.pop("_id")
+    coll = type(db.tasks)
+    real_delete = coll.delete_many
+    left = {"n": 1}
+
+    async def delete_many(self, query):
+        if self.name == "tasks" and left["n"] and query.get("last_reassignment") == {"$exists": False}:
+            left["n"] -= 1  # a lead's move lands on another occurrence just before the unstamped delete
+            row = next(t for t in self.rows if t["id"] == later["id"])
+            row.update(assignee_user_id="trainer-1", last_reassignment=landed)
+        return await real_delete(self, query)
+
+    monkeypatch.setattr(coll, "delete_many", delete_many)
+    assert _edit_time(c, tpl, body, start).status_code == 200
+    day = _day_tasks(db, tpl["id"], later["scheduled_at"])
+    assert len(day) == 1 and day[0]["id"] != later["id"]
+    assert day[0]["assignee_user_id"] == "trainer-1" and day[0]["last_reassignment"]["id"] == key
+    record = next(r for r in db[ctr.COLLECTION].rows if r["_id"] == key)
+    assert record["state"] == "committed" and record["task_id"] == day[0]["id"]
+
+
+def _landed(key, task_id, before_user, after_user, reason="Covering"):
+    row = {**_pending(key, {"assignee_user_id": before_user, "assignee_role": None},
+                      {"assignee_user_id": after_user, "assignee_role": None}, reason), "task_id": task_id,
+           "state": "committed"}
+    row.pop("_id")
+    return row
+
+
+def test_a_newer_move_just_before_the_stamped_delete_is_the_one_carried(on, monkeypatch):
+    db = _seeded_db()
+    c = _client(db, MANAGER)
+    tpl, body, tomorrow, start = _daily(db, c)
+    _move(db, tid=tomorrow["id"], assignee_user_id="trainer-1", reason="Groom off sick")
+    newer = _landed("trs_newer", tomorrow["id"], "trainer-1", "trainer-2")
+    db.seed(ctr.COLLECTION, [{**newer, "_id": "trs_newer"}])
+    coll = type(db.tasks)
+    real_delete = coll.delete_many
+    left = {"n": 1}
+
+    async def delete_many(self, query):
+        if self.name == "tasks" and left["n"] and "last_reassignment.id" in query:
+            left["n"] -= 1  # another lead's move lands between the read and the delete
+            row = next(t for t in self.rows if t["id"] == tomorrow["id"])
+            row.update(assignee_user_id="trainer-2", last_reassignment=newer)
+        return await real_delete(self, query)
+
+    monkeypatch.setattr(coll, "delete_many", delete_many)
+    assert _edit_time(c, tpl, body, start).status_code == 200
+    day = _day_tasks(db, tpl["id"], tomorrow["scheduled_at"])
+    assert len(day) == 1 and day[0]["assignee_user_id"] == "trainer-2"
+    assert day[0]["last_reassignment"]["id"] == "trs_newer"
+
+
+def test_a_move_just_before_the_carry_writes_keeps_the_new_task(on, monkeypatch):
+    db = _seeded_db()
+    c = _client(db, MANAGER)
+    tpl, body, tomorrow, start = _daily(db, c)
+    _move(db, tid=tomorrow["id"], assignee_user_id="trainer-1", reason="Groom off sick")
+    coll = type(db.tasks)
+    real_update = coll.update_one
+    left = {"n": 1}
+
+    async def update_one(self, query, update, *a, **k):
+        if (self.name == "tasks" and left["n"] and query.get("last_reassignment") == {"$exists": False}
+                and "id" in query and query["id"] != tomorrow["id"]):
+            left["n"] -= 1  # a lead moves the re-made task first
+            row = next(t for t in self.rows if t["id"] == query["id"])
+            row.update(assignee_user_id="trainer-2",
+                       last_reassignment=_landed("trs_first", query["id"], "groom-1", "trainer-2"))
+        return await real_update(self, query, update, *a, **k)
+
+    monkeypatch.setattr(coll, "update_one", update_one)
+    assert _edit_time(c, tpl, body, start).status_code == 200
+    day = _day_tasks(db, tpl["id"], tomorrow["scheduled_at"])
+    assert len(day) == 1 and day[0]["assignee_user_id"] == "trainer-2"
+    record = db[ctr.COLLECTION].rows[0]
+    assert record["superseded_by"] == "template_edit" and record["task_id"] == tomorrow["id"]
+    assert not [e for e in db.task_events.rows if e["event_type"] == "task.reassignment_carried"]

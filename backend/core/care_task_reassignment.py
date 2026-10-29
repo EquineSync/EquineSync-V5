@@ -88,6 +88,25 @@ async def _eligible(db, barn_id: str, after: Dict[str, Optional[str]]) -> None:
             raise _refuse(422, "care_reassign_not_eligible", "Choose a current staff member of this barn.")
 
 
+async def finish_move(db, engine, task_scope: Dict[str, Any], landed: Dict[str, Any]) -> Dict[str, Any]:
+    """The move ``landed`` (as stamped on a task): record its event, then commit its record, each once.
+    The event goes first, so a record is committed only once its event exists."""
+    updated = await db.tasks.find_one(task_scope, {"_id": 0}) or {**task_scope}
+    try:
+        await engine.emit_event(
+            tenant_id=task_scope.get("tenant_id"), event_type="task.reassigned", task=updated,
+            actor_user_id=landed["reassigned_by"]["user_id"], event_id="ev_" + landed["id"],
+            extra={"previous_assignee_user_id": landed["before"]["assignee_user_id"],
+                   "previous_assignee_role": landed["before"]["assignee_role"], "reason": landed["reason"],
+                   "reassignment_id": landed["id"]})
+    except DuplicateKeyError:
+        pass  # a resend already recorded it
+    row = {**landed, "state": "committed"}
+    await db[COLLECTION].update_one({"_id": landed["id"]}, {"$set": {k: v for k, v in row.items() if k != "_id"}},
+                                    upsert=True)
+    return {"task": updated, "reassignment": view(row)}
+
+
 async def reassign(db, engine, *, user: Dict[str, Any], barn_id: str, scope: Dict[str, Any],
                    body, terminal_statuses, now: Optional[datetime] = None) -> Dict[str, Any]:
     """Move one task to another person or role, with a reason, or refuse.
@@ -119,22 +138,7 @@ async def reassign(db, engine, *, user: Dict[str, Any], barn_id: str, scope: Dic
     fingerprint = hashlib.sha256(json.dumps([changes, reason], sort_keys=True).encode()).hexdigest()
 
     async def finish(landed):
-        """The move ``landed`` (as stamped on the task): record its event, then commit its record, each once.
-        The event goes first, so a record is committed only once its event exists."""
-        updated = await db.tasks.find_one(scope, {"_id": 0})
-        try:
-            await engine.emit_event(
-                tenant_id=scope.get("tenant_id"), event_type="task.reassigned", task=updated,
-                actor_user_id=landed["reassigned_by"]["user_id"], event_id="ev_" + landed["id"],
-                extra={"previous_assignee_user_id": landed["before"]["assignee_user_id"],
-                       "previous_assignee_role": landed["before"]["assignee_role"], "reason": landed["reason"],
-                       "reassignment_id": landed["id"]})
-        except DuplicateKeyError:
-            pass  # a resend already recorded it
-        row = {**landed, "state": "committed"}
-        await db[COLLECTION].update_one({"_id": landed["id"]}, {"$set": {k: v for k, v in row.items() if k != "_id"}},
-                                        upsert=True)
-        return {"task": updated, "reassignment": view(row)}
+        return await finish_move(db, engine, scope, landed)
 
     def landed_here(current):
         stamp = (current or {}).get("last_reassignment") or {}
@@ -214,53 +218,84 @@ async def refuse_patch_reassignment(task: Dict[str, Any], data: Dict[str, Any]) 
 
 # --- template edits (FF-21-R003 with FF-21-R002) --------------------------------------------------
 
-async def assignments_to_carry(db, *, template: Dict[str, Any], replaced_query: Dict[str, Any], tz):
-    """Before a template edit replaces its future occurrences: each reassigned one by its place in
-    the series (barn-local date and place that day) and that day's occurrence count, under the
-    template as it was. A reassignment changes who does a task, not what it is, so the re-made
-    occurrence takes the edit's time and content and keeps the person."""
+async def replace_occurrences(db, engine, *, old_template: Dict[str, Any], template: Dict[str, Any],
+                              replaced: Dict[str, Any], tz, user: Dict[str, Any]) -> int:
+    """A template edit's delete and re-make of its future occurrences, keeping reassignments.
+
+    A reassignment changes who does a task, not what it is: the re-made occurrence takes the edit's
+    time and content and keeps the reassigned person when it is in the same place (barn-local date
+    and place that day, on a day with the same number of occurrences); otherwise the record says
+    the edit superseded it. Every stamped occurrence's move is recorded before its task goes, a
+    stamped task is deleted only while it carries the stamp that was read, and a move that lands on
+    the new task first is never overwritten; a task reassigned while this runs is taken on the next
+    round, so nothing is lost without a transaction."""
     from core import care_recurrence
     from task_engine import parse_iso
-    rows = await db.tasks.find({**replaced_query, "last_reassignment": {"$exists": True}}, {"_id": 0}).to_list(2000)
-    if not rows:
-        return {}
-    slots = care_recurrence.slots_for(template, [parse_iso(r["scheduled_at"]) for r in rows], tz)
-    return {slot: {"count": count, "row": r} for r, (slot, count) in zip(rows, slots)}
+    tenant_id = replaced.get("tenant_id")
+    made = 0
+    made_ids: set = set()  # every task this edit made, in any round
+    for round_ in range(3):
+        stamped = [r for r in await db.tasks.find({**replaced, "last_reassignment": {"$exists": True}},
+                                                  {"_id": 0}).to_list(2000) if r["id"] not in made_ids]
+        if round_ and not stamped:
+            break
+        for r in stamped:  # record any move that landed but was never finished, before its task goes
+            landed = r["last_reassignment"]
+            done = await db[COLLECTION].find_one({"_id": landed["id"]}, {"_id": 0, "state": 1})
+            if not done or done.get("state") != "committed":
+                await finish_move(db, engine, {"tenant_id": tenant_id, "barn_id": r["barn_id"], "id": r["id"]},
+                                  landed)
+        slots = care_recurrence.slots_for(old_template, [parse_iso(r["scheduled_at"]) for r in stamped], tz)
+        to_carry = []
+        if not round_:
+            await db.tasks.delete_many({**replaced, "last_reassignment": {"$exists": False}})
+        for r, slot in zip(stamped, slots):
+            gone = await db.tasks.delete_many({**replaced, "id": r["id"],
+                                               "last_reassignment.id": r["last_reassignment"]["id"]})
+            if gone.deleted_count:
+                to_carry.append((slot, r))
+        before = {t["id"] for t in await db.tasks.find(
+            {"tenant_id": tenant_id, "barn_id": replaced.get("barn_id"), "template_id": replaced.get("template_id")},
+            {"_id": 0, "id": 1}).to_list(5000)}
+        made += await engine.materialize_template(template)
+        everything = await db.tasks.find(
+            {"tenant_id": tenant_id, "barn_id": replaced.get("barn_id"), "template_id": replaced.get("template_id")},
+            {"_id": 0, "id": 1}).to_list(5000)
+        made_ids.update(t["id"] for t in everything if t["id"] not in before)
+        fresh = [t for t in await db.tasks.find(
+            {**replaced, "last_reassignment": {"$exists": False}}, {"_id": 0}).to_list(2000) if t["id"] in made_ids]
+        new_slots = care_recurrence.slots_for(template, [parse_iso(t["scheduled_at"]) for t in fresh], tz)
+        by_slot = {slot: (count, t) for t, (slot, count) in zip(fresh, new_slots)}
+        for (slot, count), old in to_carry:
+            await _carry(db, engine, old=old, match=by_slot.get(slot), count=count, user=user)
+    return made
 
 
-async def carry_assignments(db, engine, *, template: Dict[str, Any], carried: Dict[str, Any], tz,
-                            scope: Dict[str, Any], cutoff: str, user: Dict[str, Any]) -> None:
-    """After the re-materialization: give each re-made occurrence in the same place, on a day with
-    the same number of occurrences, its reassigned person; otherwise say on the record that the
-    template edit superseded it."""
-    if not carried:
-        return
-    from core import care_recurrence
-    from task_engine import parse_iso
-    fresh = await db.tasks.find({**scope, "status": "scheduled", "scheduled_at": {"$gt": cutoff},
-                                 "last_reassignment": {"$exists": False}}, {"_id": 0}).to_list(2000)
-    slots = care_recurrence.slots_for(template, [parse_iso(r["scheduled_at"]) for r in fresh], tz)
-    by_slot = {slot: (count, r) for r, (slot, count) in zip(fresh, slots)}
+async def _carry(db, engine, *, old, match, count, user) -> None:
+    landed = old["last_reassignment"]
+    rid = landed["id"]
     stamp = datetime.now(timezone.utc).isoformat()
-    for slot, old in sorted(carried.items()):
-        prior, landed = old["row"], old["row"]["last_reassignment"]
-        match = by_slot.get(slot)
-        rid = landed.get("id")
-        if match and match[0] == old["count"]:
-            new = match[1]
-            await db.tasks.update_one({**scope, "id": new["id"], "last_reassignment": {"$exists": False}},
-                                      {"$set": {**_assignment(prior), "last_reassignment": landed, "updated_at": stamp}})
-            await db[COLLECTION].update_one({"_id": rid}, {"$set": {"task_id": new["id"], "carried_at": stamp,
-                                                                     "carried_from_task_id": prior["id"]}})
-            moved = await db.tasks.find_one({**scope, "id": new["id"]}, {"_id": 0})
+    if match and match[0] == count:
+        new = match[1]
+        carried = {**landed, "task_id": new["id"], "state": "committed"}
+        moved = await db.tasks.update_one(
+            {"tenant_id": new.get("tenant_id"), "barn_id": new.get("barn_id"), "id": new["id"],
+             "last_reassignment": {"$exists": False}},
+            {"$set": {**_assignment(old), "last_reassignment": carried, "updated_at": stamp}})
+        if moved.matched_count:
+            await db[COLLECTION].update_one({"_id": rid}, {"$set": {
+                "task_id": new["id"], "carried_at": stamp, "carried_from_task_id": old["id"]}})
+            task = await db.tasks.find_one({"id": new["id"], "barn_id": new.get("barn_id")}, {"_id": 0})
             try:
                 await engine.emit_event(
-                    tenant_id=scope.get("tenant_id"), event_type="task.reassignment_carried", task=moved,
+                    tenant_id=new.get("tenant_id"), event_type="task.reassignment_carried", task=task,
                     actor_user_id=user.get("id"), event_id=f"evc_{rid}_{new['id']}",
-                    extra={"reassignment_id": rid, "from_task_id": prior["id"], "reason": landed.get("reason")})
+                    extra={"reassignment_id": rid, "from_task_id": old["id"], "reason": landed.get("reason")})
             except DuplicateKeyError:
                 pass
-        else:
-            await db[COLLECTION].update_one({"_id": rid}, {"$set": {
-                "superseded_at": stamp, "superseded_by": "template_edit",
-                "superseded_note": "The template edit changed this day's occurrences; the reassignment ended."}})
+            return
+        note = "The template edit re-made this occurrence, and another reassignment took it first."
+    else:
+        note = "The template edit changed this day's occurrences; the reassignment ended."
+    await db[COLLECTION].update_one({"_id": rid}, {"$set": {
+        "superseded_at": stamp, "superseded_by": "template_edit", "superseded_note": note}})

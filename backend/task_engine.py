@@ -1040,14 +1040,10 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         }
         # FF-21-R003: a reassigned occurrence is re-made with the edit and keeps its person.
         from core import care_task_reassignment
-        tz = await barn_zone(db, barn_id)
-        carried = await care_task_reassignment.assignments_to_carry(db, template=existing, replaced_query=replaced, tz=tz)
-        await db.tasks.delete_many(replaced)
         refreshed = await db.task_templates.find_one(scope, {"_id": 0})
-        new_count = await engine.materialize_template(refreshed)
-        await care_task_reassignment.carry_assignments(
-            db, engine, template=refreshed, carried=carried, tz=tz, user=user, cutoff=future_cutoff,
-            scope={"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "template_id": tpl_id})
+        new_count = await care_task_reassignment.replace_occurrences(
+            db, engine, old_template=existing, template=refreshed, replaced=replaced,
+            tz=await barn_zone(db, barn_id), user=user)
         return {"template": refreshed, "rematerialized": new_count}
 
     @router.delete("/task-templates/{tpl_id}")
