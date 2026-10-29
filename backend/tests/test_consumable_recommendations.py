@@ -263,3 +263,41 @@ def test_staff_see_a_horses_recommendations_and_confirm_delivery(client, db, on,
     assert client.get(ROOT, params={"horse_id": "h_comet"}, headers=h("owner2_cr")).status_code == 403
     done = delivered(client, row["id"], user="mgr_cr")
     assert done.status_code == 200 and done.json()["care"]["state"] == "active" and done.json()["delivered_by"]["id"] == "mgr_cr"
+
+
+def test_a_replay_acts_in_the_records_barn_and_the_role_at_the_time(client, db, on, monkeypatch):
+    row = rec(client).json()
+    client.post(f"{ROOT}/{row['id']}/decision", headers=h("owner_cr"), json={"status": "bought"})
+    # The trainer's own account now says another home barn and role (a second-barn member, or a later change).
+    db.users.update_one({"id": "trainer_cr"}, {"$set": {"barn_id": "barn_cr_home", "role": "horse_owner"}})
+    from core import care_item_instructions as cip
+    monkeypatch.setenv(cip.ENV, "1")
+    [listed] = client.get(ROOT, headers=h("owner_cr")).json()
+    assert listed["care"]["state"] == "pending_delivery"  # recommended as the trainer in this barn, then purchased
+    assert care_row(db, row["id"])["recommended_by"]["role"] == "trainer"
+
+
+def test_a_medication_report_replayed_after_a_promotion_still_waits_for_a_lead(client, db, on, monkeypatch):
+    db.tasks.insert_one({"id": "task_med", "barn_id": BARN, "status": "due", "linked_horse_ids": ["h_comet"],
+                         "assignee_user_id": "groom_cr", "title": "Evening meds"})
+    row = rec(client, rid="crec-med-0002", kind="medication", item_name="Ulcer paste").json()
+    client.post(f"{ROOT}/{row['id']}/decision", headers=h("owner_cr"), json={"status": "bought"})
+    assert delivered(client, row["id"], user="groom_cr").status_code == 200  # Care off: the fact is recorded
+    db.users.update_one({"id": "groom_cr"}, {"$set": {"role": "barn_manager"}})  # promoted later
+    from core import care_item_instructions as cip
+    monkeypatch.setenv(cip.ENV, "1")
+    [listed] = client.get(ROOT, headers=h("owner_cr")).json()
+    assert listed["care"]["state"] == "pending_delivery"
+    assert listed["care"]["held_reason"] == "medication_awaits_lead_confirmation"  # replayed as the groom it was
+
+
+def test_a_lead_who_reported_the_delivery_does_not_confirm_it_twice(client, db, on, care_on):
+    row = rec(client, rid="crec-med-0003", kind="medication", item_name="Ulcer paste").json()
+    client.post(f"{ROOT}/{row['id']}/decision", headers=h("owner_cr"), json={"status": "bought"})
+    first = delivered(client, row["id"], user="mgr_cr").json()
+    assert first["care"]["state"] == "active" and first["changed"] is True
+    again = delivered(client, row["id"], user="mgr_cr").json()
+    assert again["changed"] is False and again["lead_confirmed_by"] is None
+    assert db.audit_log.count_documents({"action": "consumable_recommendation.medication_confirmed"}) == 0
+    audits = list(db.audit_log.find({"action": "care.item_instruction.medication_confirmed"}))
+    assert len(audits) == 1 and audits[0].get("barn_id") == BARN

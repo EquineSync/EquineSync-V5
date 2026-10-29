@@ -183,7 +183,7 @@ async def recommend(db, user: Dict[str, Any], body: Dict[str, Any], request=None
     now = tr._now()
     rec = {"id": f"crec_{uuid.uuid4().hex}", "barn_id": barn_id, "horse_id": horse_id,
            "horse_name": scope["horse"].get("name"), "owner_user_id": owner["user_id"], "owner_name": owner.get("name"),
-           "from_user_id": user.get("id"), "from_name": user.get("full_name") or "Your barn",
+           "from_user_id": user.get("id"), "from_name": user.get("full_name") or "Your barn", "from_role": user.get("role"),
            "item_name": item_name, "kind": kind, "how_often": how_often, "instructions": instructions, "note": note,
            "purchase_url": (link or {}).get("url"), "purchase_site": (link or {}).get("site"),
            "status": "open", "recurring_order_id": None, "notice": None, "audience_user_ids": [],
@@ -254,7 +254,7 @@ async def decide(db, user: Dict[str, Any], rec_id: str, body: Dict[str, Any]) ->
     saved = await db[COLLECTION].find_one_and_update(
         {**reached, "status": "open"},
         {"$set": {"status": status, "decided_at": now, "updated_at": now,
-                  "decided_by": {"id": user.get("id"), "name": user.get("full_name")}},
+                  "decided_by": {"id": user.get("id"), "name": user.get("full_name"), "role": user.get("role")}},
          "$inc": {"version": 1}}, projection={"_id": 0}, return_document=ReturnDocument.AFTER)
     if saved is None:
         current = await db[COLLECTION].find_one({"id": rec_id}, {"_id": 0})
@@ -302,10 +302,13 @@ async def confirm_delivered(db, user: Dict[str, Any], rec_id: str, request=None)
             {"id": rec_id, "delivered_by": None},
             {"$set": {"delivered_at": now, "delivered_by": who, "updated_at": now}, "$inc": {"version": 1}},
             projection={"_id": 0}, return_document=ReturnDocument.AFTER)
-    if changed is None and rec.get("kind") == "medication" and not rec.get("lead_confirmed_by") and _is_lead(user, rec["barn_id"]):
+    reported_by_someone_else = (rec.get("delivered_by") or {}).get("id") not in (None, user.get("id"))
+    if (changed is None and rec.get("kind") == "medication" and not rec.get("lead_confirmed_by")
+            and reported_by_someone_else and _is_lead(user, rec["barn_id"])):
         # Delivery was already reported by someone else: the lead's confirmation is its own fact.
         changed = await db[COLLECTION].find_one_and_update(
-            {"id": rec_id, "lead_confirmed_by": None, "delivered_by": {"$ne": None}},
+            {"id": rec_id, "lead_confirmed_by": None, "delivered_by": {"$ne": None},
+             "delivered_by.id": {"$ne": user.get("id")}},
             {"$set": {"lead_confirmed_by": {**who, "at": now}, "updated_at": now}, "$inc": {"version": 1}},
             projection={"_id": 0}, return_document=ReturnDocument.AFTER)
     current = changed or await db[COLLECTION].find_one({"id": rec_id}, {"_id": 0})
@@ -319,21 +322,34 @@ _CARE_PERMANENT = {"care_instruction_recommendation_reused"}  # never resolves b
 
 
 def _care_plan(rec: Dict[str, Any]) -> List[tuple]:
-    """The Care events this record's facts call for, in order, each with who did it."""
+    """The Care events this record's facts call for, in order, each with who did it and in what role."""
     plan = []
     if (rec.get("notice") or {}).get("outcome") != "sent":
         return plan  # nobody was told, so nothing travels to the care plan
-    plan.append(("recommended", rec.get("from_user_id")))
-    decided = (rec.get("decided_by") or {}).get("id")
+    plan.append(("recommended", {"id": rec.get("from_user_id"), "role": rec.get("from_role")}))
+    decided = rec.get("decided_by") or {}
     if rec.get("status") == "not_needed":
         plan.append(("withdrawn", decided))
     elif rec.get("status") == "bought":
         plan.append(("purchased", decided))
         if rec.get("delivered_by"):
-            plan.append(("delivered", rec["delivered_by"].get("id")))
+            plan.append(("delivered", rec["delivered_by"]))
         if rec.get("lead_confirmed_by"):
-            plan.append(("lead_confirmed", rec["lead_confirmed_by"].get("id")))
+            plan.append(("lead_confirmed", rec["lead_confirmed_by"]))
     return plan
+
+
+async def _acting(db, rec: Dict[str, Any], who: Dict[str, Any], live: Dict[str, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The person as they acted: the live signed-in user, or for a replay their account in this record's barn
+    with the role they had at the time (a later promotion never turns a report into a lead's confirmation)."""
+    if not who.get("id"):
+        return None
+    if who["id"] in live:
+        return live[who["id"]]
+    user = await db.users.find_one({"id": who["id"]}, {"_id": 0})
+    if not user:
+        return None
+    return {**user, "barn_id": rec["barn_id"], "role": who.get("role") or user.get("role")}
 
 
 async def _care_call(db, event: str, rec: Dict[str, Any], actor: Dict[str, Any]) -> Dict[str, Any]:
@@ -359,12 +375,15 @@ async def _sync_care(db, rec: Dict[str, Any], *, actors: Optional[Dict[str, Dict
     events = dict(rec.get("care_events") or {})
     care = rec.get("care")
     changed = False
-    for event, actor_id in _care_plan(rec):
+    for event, who in _care_plan(rec):
+        actor_id = who.get("id")
         if (events.get(event) or {}).get("outcome") == "done":
             continue
         if (events.get(event) or {}).get("outcome") == "refused":
+            if event == "delivered":
+                continue  # a refused delivery report never stops a barn lead's own confirmation
             break  # a permanent refusal: later events cannot follow it
-        actor = (actors or {}).get(actor_id) or (await db.users.find_one({"id": actor_id}, {"_id": 0}) if actor_id else None)
+        actor = await _acting(db, rec, who, actors or {})
         if not actor:
             break
         try:
@@ -375,6 +394,8 @@ async def _sync_care(db, rec: Dict[str, Any], *, actors: Optional[Dict[str, Dict
             events[event] = {"outcome": "refused" if permanent else "pending", "status": exc.status_code, "code": code,
                              "at": _tr()._now()}
             changed = True
+            if permanent and event == "delivered":
+                continue
             break
         except Exception:
             logger.exception("consumable recommendation %s: Care event %s not recorded yet; the next look retries",
@@ -392,6 +413,7 @@ async def _sync_care(db, rec: Dict[str, Any], *, actors: Optional[Dict[str, Dict
             # Care's own route audits this; the Facilities path does it for Care's call (Care, 28 Oct).
             from core import audit
             await audit.record(action="care.item_instruction.medication_confirmed", user=actor, request=request,
+                               barn_id=rec["barn_id"],
                                resource_type="care_item_instruction", resource_id=instruction.get("id"),
                                outcome="success", status_code=200, metadata={"horse_id": rec.get("horse_id")}, _db=db)
     if not changed:

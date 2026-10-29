@@ -175,3 +175,13 @@ test("the owner sees the care instructions and says a bought item has arrived", 
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/consumable-recommendations/crec_b/delivered"));
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith("In the care plan"));
 });
+
+test("an owner still sees a medication they reported, waiting for the barn to confirm it", async () => {
+  const HELD = { ...REC, id: "crec_h", kind: "medication", item_name: "Ulcer paste", status: "bought", delivered_by: { id: "o1" },
+    care: { state: "pending_delivery", held_reason: "medication_awaits_lead_confirmation" } };
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/capabilities") ? { enabled: true }
+    : url === "/recurring-orders" ? [] : [HELD] }));
+  render(<RecurringOrdersCard />);
+  expect(await screen.findByTestId("supply-rec-crec_h")).toHaveTextContent("Awaiting barn confirmation");
+  expect(screen.queryByText("It has arrived")).toBeNull();
+});

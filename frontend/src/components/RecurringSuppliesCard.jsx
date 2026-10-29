@@ -117,7 +117,7 @@ export function StaffSuppliesCard({ horseId }) {
     if (r.status !== "bought") return null;
     if (!r.delivered_by) return "Confirm delivered";
     if (r.kind === "medication" && !r.lead_confirmed_by && caps.may_confirm_medication
-      && r.care?.held_reason === "medication_awaits_lead_confirmation") return "Confirm medication arrived";
+      && r.care?.state !== "active") return "Confirm medication arrived";
     return null;
   };
 
@@ -255,7 +255,9 @@ export function RecurringOrdersCard({ horses = [] }) {
   };
   // Only the recommendations for the list shown: a minor's on theirs, everything else on mine.
   const minorIds = (caps.managed_minors || []).map((m) => m.user_id);
-  const open = recs.filter((r) => (r.status === "open" || (r.status === "bought" && !r.delivered_by))
+  // Still to act on, or a medication delivered but waiting for the barn to confirm it (shown as pending).
+  const waiting = (r) => r.status === "bought" && (!r.delivered_by || (r.kind === "medication" && r.care?.state !== "active"));
+  const open = recs.filter((r) => (r.status === "open" || waiting(r))
     && (whose ? r.owner_user_id === whose : !minorIds.includes(r.owner_user_id)));
 
   return (
@@ -281,7 +283,7 @@ export function RecurringOrdersCard({ horses = [] }) {
                   <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={() => decide(r, "not_needed")}>Not needed</button>
                 </div>
               )}
-              {!caps.read_only && r.status === "bought" && (
+              {!caps.read_only && r.status === "bought" && !r.delivered_by && (
                 <button type="button" className="btn-secondary text-[12px] mt-1" disabled={busy} onClick={() => delivered(r)}>It has arrived</button>
               )}
             </li>
