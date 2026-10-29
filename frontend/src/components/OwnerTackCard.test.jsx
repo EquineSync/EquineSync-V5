@@ -59,3 +59,30 @@ test("loading is not announced as a failure", async () => {
   await act(async () => release());
   expect(await screen.findByText("No tack recorded yet.")).toBeInTheDocument();
 });
+
+// Founder B7-5: a verified guardian manages a minor's list; the minor reads it.
+test("a guardian switches to the minor's tack and adds to it", async () => {
+  const caps = { ...CAPS, managed_minors: [{ user_id: "m1", name: "Riley" }] };
+  api.get.mockImplementation((url, config) => Promise.resolve({ data: url.endsWith("/capabilities") ? caps
+    : config?.params?.for_user_id === "m1" ? [{ ...ITEM, id: "otk_m", name: "Pony saddle" }] : [ITEM] }));
+  api.post.mockResolvedValue({ data: {} });
+  render(<OwnerTackCard />);
+  expect(await screen.findByTestId("owner-tack-otk_1")).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Whose tack"), { target: { value: "m1" } });
+  expect(await screen.findByTestId("owner-tack-otk_m")).toHaveTextContent("Pony saddle");
+  expect(screen.getByText("Riley's tack")).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Tack item name"), { target: { value: "Pony bridle" } });
+  fireEvent.click(screen.getByTestId("owner-tack-add"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/owner-tack", expect.objectContaining({ name: "Pony bridle" }),
+    { params: { for_user_id: "m1" } }));
+});
+
+test("a minor reads their own tack without controls to change it", async () => {
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/capabilities") ? { ...CAPS, read_only: true } : [ITEM] }));
+  render(<OwnerTackCard />);
+  expect(await screen.findByTestId("owner-tack-otk_1")).toHaveTextContent("Close-contact saddle");
+  expect(screen.getByText("Your guardian keeps this list for you.")).toBeInTheDocument();
+  expect(screen.queryByTestId("owner-tack-add")).toBeNull();
+  expect(screen.queryByText("Remove")).toBeNull();
+  expect(screen.queryByLabelText("Condition of Close-contact saddle")).toBeNull();
+});

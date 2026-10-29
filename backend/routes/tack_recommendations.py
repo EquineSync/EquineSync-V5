@@ -25,7 +25,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def capabilities(user=Depends(get_current_user)):
         on = tr.enabled()
         from core import barn_scope
-        return {"enabled": on, "may_advise": on and (barn_scope.is_barn_management(user) or tr._role(user) == "trainer")}
+        from core import guardian_lists
+        return {"enabled": on, "may_advise": on and (barn_scope.is_barn_management(user) or tr._role(user) == "trainer"),
+                # Founder B7-5: a minor reads recommendations; their verified guardian answers them.
+                "read_only": on and await guardian_lists.is_minor(db, user)}
 
     @router.get(f"{root}/client-tack")
     async def client_tack(horse_id: str, user=Depends(get_current_user)):
