@@ -119,13 +119,14 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
         raise envelopes.SendRefused(409, "copies_ended",
                                     "Every guardian's copy has ended without a signature that counts. "
                                     "Create a new request to send it again.")
-    rows, sent, refused = [], [], {}
+    rows, sent, refused, errors = [], [], {}, {}
     for gid in guardians:
         plan = ([countersigner] if countersigner else []) + [{"role": "guardian", "user_id": gid}]
         try:
             rows.append((gid, await envelopes.load_signers(db, plan, barn_id=parent["barn_id"])))
         except envelopes.SendRefused as refusal:   # one guardian's account never holds back the others
             refused[gid] = refusal.code
+            errors[gid] = refusal
     for gid, signers in rows:
         row = child_row(parent, gid, [s["user_id"] for s in signers])
         await db[collection].update_one({"id": row["id"], "barn_id": row["barn_id"]}, {"$setOnInsert": row}, upsert=True)
@@ -139,6 +140,7 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
             sent.append(gid)
         except envelopes.SendRefused as refusal:
             refused[gid] = refusal.code
+            errors[gid] = refusal
     now = _now()
     if sent:
         await db[collection].update_one(
@@ -157,7 +159,7 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
         if (current or {}).get(CONSENT_FIELD):
             any_copy = await db[collection].find_one({PARENT_FIELD: parent["id"], "barn_id": parent["barn_id"]}, {"_id": 0})
             await settle(db, collection=collection, child=any_copy, env=env)
-    return {"sent": sent, "refused": refused}
+    return {"sent": sent, "refused": refused, "errors": errors}
 
 
 def _completion_key(row: Dict[str, Any]) -> str:
