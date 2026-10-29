@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import re
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -58,9 +59,21 @@ def _shard_dirs(shards: Path, expected: int) -> list[Path]:
     return [shards / name for name in wanted]
 
 
-def _no_tests_ran(output: Path) -> bool:
+# A shard whose files hold only live tests (or none) ends with one of these:
+# pytest still writes a JUnit file with tests="0", but the gate's parser
+# refuses a summary with no named outcome. Only its deselected count is kept.
+_EMPTY_SHARD = re.compile(
+    r"=*\s*(?:(?P<deselected>\d+) deselected(?:, \d+ warnings?)?|no tests ran)"
+    r" in \d+(?:\.\d+)?s(?: \(\d+:\d{2}:\d{2}\))?\s*=*"
+)
+_ELAPSED = re.compile(r" in (\d+(?:\.\d+)?)s(?: \(\d+:\d{2}:\d{2}\))?\s*=*$")
+
+
+def _last_line(output: Path) -> str:
     lines = [line.strip() for line in output.read_text(encoding="utf-8").splitlines() if line.strip()]
-    return bool(lines) and "no tests ran" in lines[-1]
+    if not lines:
+        raise ShardError(f"{output}: pytest output is empty")
+    return lines[-1]
 
 
 def merge(shards: Path, expected: int, out: Path) -> dict:
@@ -87,13 +100,16 @@ def merge(shards: Path, expected: int, out: Path) -> dict:
         exit_codes.append(int(text))
         combined_output.append(f"===== shard {shard.name} =====\n" + output.read_text(encoding="utf-8"))
 
-        if _no_tests_ran(output) and not junit.is_file():
-            continue
         if not junit.is_file():
             raise ShardError(f"shard {shard.name}: junit.xml missing")
+        last = _last_line(output)
         try:
             suite = gate._suite_for_junit(junit)
             gate.parse_junit(junit)  # same structural checks the gate applies
+            empty = _EMPTY_SHARD.fullmatch(last)
+            if empty and suite.get("tests") == "0":
+                summary["deselected"] += int(empty.group("deselected") or 0)
+                continue
             parsed = gate.parse_pytest_summary(output)
         except ValueError as exc:
             raise ShardError(f"shard {shard.name}: {exc}") from exc
@@ -109,12 +125,9 @@ def merge(shards: Path, expected: int, out: Path) -> dict:
             cases.append(case)
         for key, _ in SUMMARY_ORDER:
             summary[key] += getattr(parsed, key)
-        last = [line for line in output.read_text(encoding="utf-8").splitlines() if line.strip()][-1]
-        seconds = last.rsplit(" in ", 1)[-1].split("s", 1)[0]
-        try:
-            longest = max(longest, float(seconds))
-        except ValueError:
-            pass
+        elapsed = _ELAPSED.search(last)
+        if elapsed:
+            longest = max(longest, float(elapsed.group(1)))
 
     root = ET.Element("testsuites")
     merged = ET.SubElement(root, "testsuite", {
@@ -131,8 +144,13 @@ def merge(shards: Path, expected: int, out: Path) -> dict:
     (out / "pytest-output.txt").write_text("\n".join(combined_output).rstrip("\n")
                                           + f"\n===== merged {expected} shards =====\n{final_line}\n",
                                           encoding="utf-8")
-    worst = max(exit_codes) if exit_codes else 0
+    # Display only (the gate never decides on it). Rank real failures above
+    # "some tests failed" (1) above "no tests collected" (5) above success.
+    rank = {0: 0, 5: 1, 1: 2}
+    worst = max(exit_codes, key=lambda code: rank.get(code, 3)) if exit_codes else 0
     (out / "pytest-exit-code.txt").write_text(f"{worst}\n", encoding="utf-8")
+    (out / "pytest-exit-codes-by-shard.txt").write_text(
+        "".join(f"shard {i}: {code}\n" for i, code in enumerate(exit_codes)), encoding="utf-8")
     return {"cases": len(cases), "summary": final_line, "exit_code": worst, **totals}
 
 

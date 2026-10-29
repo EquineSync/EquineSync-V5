@@ -26,7 +26,7 @@ executors:
   python:
     docker:
       - image: cimg/python:3.11
-    resource_class: medium
+    resource_class: large
     environment: &backend-env
       APP_ENV: test
       RATE_LIMIT_ENABLED: "false"
@@ -45,7 +45,7 @@ executors:
       # answer ping while every transactional inbox repair still fails.
       - image: mongo:7
         command: ["--replSet", "equinesyncCI", "--bind_ip_all"]
-    resource_class: medium
+    resource_class: large
     environment: *backend-env
 
 commands:
@@ -68,7 +68,7 @@ jobs:
   frontend-bundle:
     docker:
       - image: node:24
-    resource_class: medium
+    resource_class: large
     steps:
       - checkout
       - restore_cache:
@@ -77,6 +77,8 @@ jobs:
       - run:
           name: Build the frontend for the RF16 build rows
           working_directory: frontend
+          environment:
+            NODE_OPTIONS: --max-old-space-size=6144
           command: |
             npm ci --legacy-peer-deps
             npm run build
@@ -102,24 +104,32 @@ jobs:
           command: python backend/scripts/ci_mongo_replica.py
       # Measurement only: the shard records pytest's own exit code and never
       # fails on test results. The gate job decides.
+      #
+      # Smarter Testing (.circleci/test-suites.yml) splits the suite's atoms
+      # (test files) across this job's parallelism by recorded timings and
+      # uploads the results (store-test-results: true there, so no
+      # store_test_results step here). Its run command writes pytest's own
+      # output and exit code into $SHARD_DIR for the merge.
       - run:
-          name: Run this shard of the CI-runnable tests
+          name: Run this shard of the CI-runnable tests (Smarter Testing)
           no_output_timeout: 40m
           command: |
-            shard="shards/${CIRCLE_NODE_INDEX}"
-            mkdir -p "$shard"
-            files=$(circleci tests glob "backend/tests/test_*.py" \
-              | circleci tests split --split-by=timings --timings-type=filename)
-            echo "shard ${CIRCLE_NODE_INDEX}/${CIRCLE_NODE_TOTAL}: $(echo "$files" | wc -w) test files"
+            export SHARD_DIR="shards/${CIRCLE_NODE_INDEX}"
+            mkdir -p "$SHARD_DIR"
+            rm -rf test-results/backend
             set +e
-            # xunit1 adds the file attribute CircleCI uses for timing splits;
-            # classname and name, which the gate reads, are the same.
-            python -m pytest $files -m "not live" -o junit_family=xunit1 \
-              --junitxml="$shard/junit.xml" -rf -q 2>&1 | tee "$shard/pytest-output.txt"
-            echo "${PIPESTATUS[0]}" > "$shard/pytest-exit-code.txt"
-            echo "pytest exited with $(cat "$shard/pytest-exit-code.txt"); the gate job decides."
-            exit 0
-      - store_test_results:
+            circleci testsuite run "backend non-live"
+            echo "testsuite exited with $?; the gate job decides."
+            set -e
+            # The merge reads exactly one JUnit file and one pytest summary per
+            # shard. A batched run would write several; refuse rather than guess.
+            junits=$(ls test-results/backend/*.xml 2>/dev/null | wc -l | tr -d ' ')
+            if [ "$junits" != "1" ]; then
+              echo "expected exactly one JUnit file for this shard, found ${junits}"; exit 1
+            fi
+            cp test-results/backend/*.xml "$SHARD_DIR/junit.xml"
+            [ -f "$SHARD_DIR/pytest-exit-code.txt" ] || { echo "the run command wrote no exit code"; exit 1; }
+      - store_artifacts:
           path: shards
       - persist_to_workspace:
           root: .
@@ -157,12 +167,18 @@ jobs:
               --pytest-output pytest-output.txt \
               --pytest-exit-code-file pytest-exit-code.txt \
               --summary-output ci-known-failure-gate-summary.md
+      - run:
+          name: Gather the gate's inputs and summary
+          when: always
+          command: |
+            mkdir -p gate-report
+            for f in ci-known-failure-gate-summary.md junit-backend.xml pytest-output.txt \
+                     pytest-exit-code.txt pytest-exit-codes-by-shard.txt collect.log live-collect.txt not-live-collect.txt; do
+              [ -f "$f" ] && cp "$f" gate-report/
+            done
+            true
       - store_artifacts:
-          path: ci-known-failure-gate-summary.md
-      - store_artifacts:
-          path: junit-backend.xml
-      - store_artifacts:
-          path: pytest-output.txt
+          path: gate-report
 
 workflows:
   backend-gate:

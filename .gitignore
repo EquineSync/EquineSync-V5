@@ -107,3 +107,9 @@ frontend/node_modules/.cache/default-development/0.pack
 # vault, placed by the mobile build runbook, never committed.
 frontend/android/app/google-services.json
 frontend/ios/App/App/GoogleService-Info.plist
+
+# CircleCI Smarter Testing local outputs (never commit)
+/test-results/
+/shards/
+.circleci/state*.json
+.circleci/impact*.json

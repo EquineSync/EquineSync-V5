@@ -121,13 +121,64 @@ def test_a_shard_whose_summary_is_unreadable_is_refused(tmp_path):
         merge_mod.merge(shards, 1, tmp_path)
 
 
-def test_a_shard_with_no_tests_contributes_nothing(tmp_path):
+def test_a_shard_holding_only_live_tests_keeps_its_deselected_count(tmp_path):
+    # pytest writes junit.xml with tests="0" and a summary with no named outcome.
     shards = tmp_path / "shards"
-    _shard(shards, 0, [("test_a", "test_one", None)], "1 passed in 1.00s")
-    _shard(shards, 1, [], "no tests ran in 0.01s", exit_code=5, write_junit=False)
+    _shard(shards, 0, [("test_a", "test_one", None)], "1 passed, 1 deselected in 1.00s")
+    _shard(shards, 1, [], "2 deselected in 0.50s", exit_code=5)
     merge_mod.merge(shards, 2, tmp_path)
     assert gate.parse_junit(tmp_path / "junit-backend.xml").total == 1
+    assert gate.parse_pytest_summary(tmp_path / "pytest-output.txt").deselected == 3
     assert (tmp_path / "pytest-exit-code.txt").read_text().strip() == "5"
+
+
+def test_a_shard_where_no_tests_ran_contributes_nothing(tmp_path):
+    shards = tmp_path / "shards"
+    _shard(shards, 0, [("test_a", "test_one", None)], "1 passed in 1.00s", exit_code=1)
+    _shard(shards, 1, [], "============ no tests ran in 0.01s ============", exit_code=5)
+    merge_mod.merge(shards, 2, tmp_path)
+    assert gate.parse_junit(tmp_path / "junit-backend.xml").total == 1
+    # A real failure outranks "no tests collected" in the displayed exit code.
+    assert (tmp_path / "pytest-exit-code.txt").read_text().strip() == "1"
+
+
+def test_an_empty_summary_beside_real_testcases_is_refused(tmp_path):
+    shards = tmp_path / "shards"
+    _shard(shards, 0, [("test_a", "test_one", None)], "2 deselected in 0.50s")
+    with pytest.raises(merge_mod.ShardError, match="shard 0"):
+        merge_mod.merge(shards, 1, tmp_path)
+
+
+def test_a_non_numeric_exit_code_is_refused(tmp_path):
+    shards = tmp_path / "shards"
+    _shard(shards, 0, [("test_a", "test_one", None)], "1 passed in 1.00s")
+    (shards / "0" / "pytest-exit-code.txt").write_text("Killed\n")
+    with pytest.raises(merge_mod.ShardError, match="not a number"):
+        merge_mod.merge(shards, 1, tmp_path)
+
+
+def test_the_gate_evaluates_a_merged_run_like_an_unsplit_one(tmp_path):
+    shards = tmp_path / "shards"
+    _shard(shards, 0, [("test_a", "test_one", None), ("test_a", "test_two", "failure")],
+           "1 failed, 1 passed in 2.00s", exit_code=1)
+    _shard(shards, 1, [("test_b", "test_three", None)], "1 passed, 1 deselected in 1.00s")
+    merge_mod.merge(shards, 2, tmp_path)
+    nodes = frozenset({"backend/tests/test_a.py::test_one", "backend/tests/test_a.py::test_two",
+                       "backend/tests/test_b.py::test_three"})
+    live = frozenset({"backend/tests/test_b.py::test_live"})
+    every = gate.CollectCounts(selected=4, total=4, deselected=0, node_ids=nodes | live)
+    common = dict(
+        baseline_raw={"counts": {"total_collected": 4, "selected_non_live": 3,
+                                  "live_deselected": 1, "skipped": 0}},
+        collect=every,
+        live_collect=gate.CollectCounts(selected=1, total=4, deselected=3, node_ids=live),
+        not_live_collect=gate.CollectCounts(selected=3, total=4, deselected=1, node_ids=nodes),
+        junit=gate.parse_junit(tmp_path / "junit-backend.xml"),
+        pytest_summary=gate.parse_pytest_summary(tmp_path / "pytest-output.txt"),
+    )
+    # A known failure passes the gate; the same failure unknown to the baseline fails it.
+    assert gate.evaluate(baseline={"backend/tests/test_a.py::test_two": "failure"}, **common) == []
+    assert any("new failing node IDs" in f for f in gate.evaluate(baseline={}, **common))
 
 
 def test_the_cli_refuses_with_exit_2_and_names_the_problem(tmp_path, capsys):

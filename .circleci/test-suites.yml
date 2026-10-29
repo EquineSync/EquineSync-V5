@@ -1,0 +1,32 @@
+# CircleCI Smarter Testing suite for the backend non-live tests.
+#
+# Free features only (28 Oct 2026): static timing-based splitting across the
+# job's parallelism, rerun-only-failed from the UI, and test uploads.
+#
+# Test impact analysis is deliberately OFF. backend/tests/ci_known_failure_gate.py
+# requires the WHOLE non-live suite to run every time: it fails if the JUnit
+# inventory differs from a fresh collection. Running only impacted tests would
+# fail that gate by design. Dynamic splitting and auto-rerun are also off: the
+# gate reads each shard's single pytest summary, and auto-rerun would turn a
+# real failure into a pass.
+#
+# One atom per test file. The run command keeps pytest's own terminal output
+# and exit code per shard in $SHARD_DIR, which backend/scripts/ci_merge_shards.py
+# needs to rebuild one run's summary for the gate.
+name: backend non-live
+# Files with at least one non-live test (a file of only live tests reports no
+# JUnit result, which Smarter Testing would count as unknown). Uses pytest's own
+# collection, so it is exactly the set the gate expects to run.
+discover: >-
+  bash -c 'set -o pipefail; python -m pytest backend/tests -m "not live" --collect-only -q
+  | grep -E "^backend/tests/test_[^/]+\.py::" | cut -d: -f1 | sort -u'
+run: >-
+  bash -c 'mkdir -p "${SHARD_DIR:-shards/local}";
+  python -m pytest "$@" -m "not live" -o junit_family=xunit1
+  --junitxml="<< outputs.junit >>" -rf -q 2>&1 | tee "${SHARD_DIR:-shards/local}/pytest-output.txt";
+  code=${PIPESTATUS[0]}; echo "$code" > "${SHARD_DIR:-shards/local}/pytest-exit-code.txt"; exit "$code"'
+  _ << test.atoms >>
+outputs:
+  junit: test-results/backend/junit.xml
+options:
+  store-test-results: true
