@@ -51,5 +51,8 @@ def test_an_owner_with_a_horse_still_there_is_still_seen():
     db.horses.rows.append({"id": "h-2", "barn_id": "barn-a", "name": "Duke", "owner_id": "olive", "primary_owner_id": "olive"})
     db.account_memberships.rows.append(_membership("olive", "barn-a"))
     _keep_at_a(db)
-    _move(db)
+    done = _move(db)
+    assert done["owner_account_outcome"] == "stays_other_horses" and done["owner_source_memberships_ended"] == []
+    assert [m["membership_status"] for m in db.account_memberships.rows
+            if m["user_id"] == "olive" and m.get("barn_id") == "barn-a"] == ["active"]
     assert _kept_here(db) == ["otk-olive"]  # she still belongs there (FD-48), so the barn still sees it
