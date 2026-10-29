@@ -52,7 +52,10 @@ REVIEW_PENDING = "pending"
 REVIEW_DONE = "reviewed"
 REVIEW_NOT_REQUIRED = "not_required"
 logger = logging.getLogger(__name__)
-_indexed = False
+# Databases whose indexes exist, by (client, name). One flag for the whole
+# process let a sweep on one database mark another as indexed: that database
+# then never got bg_one_open_per_operator, and a second open grant succeeded.
+_indexed: set = set()
 
 
 def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -76,15 +79,19 @@ def view(row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     return None if row is None else {k: v for k, v in row.items() if k not in ("_id", "sid", "open_key")}
 
 
+def _db_key(db) -> tuple:
+    return (id(getattr(db, "client", None)), getattr(db, "name", None))
+
+
 async def ensure_indexes(db) -> None:
-    global _indexed
-    if _indexed:
+    key = _db_key(db)
+    if key in _indexed:
         return
     await db[COLLECTION].create_index("id", unique=True, name="bg_id_unique")
     await db[COLLECTION].create_index("open_key", unique=True, sparse=True, name="bg_one_open_per_operator")
     await db[COLLECTION].create_index([("status", 1), ("expires_at", 1)], name="bg_status_expiry")
     await db[COLLECTION].create_index([("review_status", 1), ("review_due_at", 1)], name="bg_review_due")
-    _indexed = True
+    _indexed.add(key)
 
 
 async def open_grant(db, user: Dict[str, Any], *, barn_id: str, reason: str) -> Dict[str, Any]:
@@ -108,6 +115,10 @@ async def open_grant(db, user: Dict[str, Any], *, barn_id: str, reason: str) -> 
         "review_status": REVIEW_PENDING, "review_due_at": iso(now + timedelta(days=REVIEW_DAYS)),
         "reviewed_by": None, "reviewed_at": None, "review_summary": None, "reads": 0,
     }
+    # The unique index settles two opens at the same moment; this answers the
+    # ordinary case plainly even where the index could not be built.
+    if await db[COLLECTION].find_one({"open_key": user["id"]}, {"_id": 1}):
+        raise HTTPException(409, "You already have an open emergency access grant. Close it first.")
     try:
         await db[COLLECTION].insert_one(dict(row))
     except DuplicateKeyError:

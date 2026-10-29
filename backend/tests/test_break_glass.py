@@ -40,7 +40,7 @@ def audit_rows(monkeypatch):
     monkeypatch.setattr("core.audit.record", capture)
     monkeypatch.setattr("core.audit.record_required", capture)
     monkeypatch.setattr("core.audit.record_denial", lambda *a, **k: None)
-    monkeypatch.setattr(bg, "_indexed", False)
+    monkeypatch.setattr(bg, "_indexed", set())
     return rows
 
 
@@ -455,4 +455,33 @@ def test_activation_loses_cleanly_to_an_abandoned_pending_grant(on):
             await bg.activate_grant(db, row["id"])
         assert getattr(exc.value, "status_code", None) == 409
         assert (await db.break_glass_grants.find_one({"id": row["id"]}))["status"] == "closed"
+    run_db(check)
+
+
+def test_indexes_built_for_another_database_do_not_count_for_this_one(on):
+    # The session app's background sweep indexes its own database while a test
+    # runs; that must not leave this database without bg_one_open_per_operator.
+    async def check(db):
+        other = db.client[db.name + "_other"]
+        try:
+            await bg.ensure_indexes(other)
+            await _seed(db)
+            assert (await _open(db)).status_code == 200
+            assert "bg_one_open_per_operator" in await db.break_glass_grants.index_information()
+            assert (await _open(db, barn="barn-2")).status_code == 409, "one open grant per operator"
+        finally:
+            await db.client.drop_database(other.name)
+    run_db(check)
+
+
+def test_a_second_open_is_refused_even_without_the_unique_index(on, monkeypatch):
+    async def no_indexes(db):
+        return None
+    monkeypatch.setattr(bg, "ensure_indexes", no_indexes)
+
+    async def check(db):
+        await _seed(db)
+        assert (await _open(db)).status_code == 200
+        assert (await _open(db, barn="barn-2")).status_code == 409
+        assert await db.break_glass_grants.count_documents({"operator_user_id": SA["id"]}) == 1
     run_db(check)
