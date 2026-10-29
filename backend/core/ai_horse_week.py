@@ -35,8 +35,8 @@ OWNER_TIERS = frozenset({"individual_owner", "private_owner_plus"})
 # plans that host owners' workspaces (core/entitlements.customer_type_for_plan: facility,
 # trainer, enterprise, community); provider plans stay out, providers host no owners.
 # Since #708 a trainer plan is billed to the trainer's private workspace, so it covers the
-# owners hosted there; an owner a paying trainer invited into a free facility is not covered
-# yet (the rule for that waits on the founder).
+# owners hosted there. Founder B26e (28 Oct 2026): "Only owners hosted in the trainer's own
+# workspace are covered"; an owner a paying trainer invited into a free facility is not.
 HOST_TIERS = frozenset({"starter_barn", "advanced_barn", "elite_barn", "enterprise", "community_program",
                         "trainer_no_lesson", "trainer_lesson_15", "trainer_lesson_50"})
 CAP = 10

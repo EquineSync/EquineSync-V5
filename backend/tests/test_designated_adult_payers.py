@@ -190,7 +190,7 @@ def test_recurring_retains_assignment_and_holds_stale_version(monkeypatch):
     async def check(c, db, actors, actor):
         assigned = await accept(c, actors, actor)
         actor['value'] = actors['issuer']
-        body = {**invoice(assigned), 'description': 'Monthly services', 'start_date': date.today().isoformat(), 'day_of_month': date.today().day}
+        body = {**invoice(assigned), 'description': 'Monthly services', 'start_date': date.today().isoformat(), 'day_of_month': min(date.today().day, 28)}  # the route allows 1-28; on the 29th-31st today's day is refused
         created = await c.post('/api/recurring-charges', json=body)
         assert created.status_code == 200, created.text
         assert created.json()['payer_assignment_id'] == assigned['id']
