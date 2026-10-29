@@ -1,0 +1,127 @@
+"""FF-19-R001/R004/R006/R008: unknown times and unconfigured shared capacity
+are held for review, every arena request names a start time, a decline
+without a note says so, and (behind FACILITY_FEATURES=arena_notices) the
+requester is told the decision in-app.
+"""
+from __future__ import annotations
+
+import pytest
+
+from core.auth import create_token
+from routes.backlog import _classify_arena_conflicts
+
+BARN = "barn_ah"
+
+
+def _h(user_id, role):
+    return {"Authorization": f"Bearer {create_token(user_id, role, BARN)}"}
+
+
+def block(id_, start, end, **data):
+    return {"id": id_, "data": {"arena_name": "Indoor", "date": "2026-11-01", "start_time": start, "end_time": end, **data}}
+
+
+def proposed(start="09:00", end="10:00", **data):
+    return {"arena_name": "Indoor", "date": "2026-11-01", "start_time": start, "end_time": end, **data}
+
+
+@pytest.fixture
+def holds(monkeypatch):
+    monkeypatch.setenv("FACILITY_FEATURES", "arena_holds")
+
+
+def test_without_the_switch_classification_is_unchanged():
+    assert _classify_arena_conflicts(proposed(start="", end=""), [])["state"] == "clear"
+    assert _classify_arena_conflicts(proposed(), [block("b1", "", "")])["state"] == "clear"
+    rows = [block("b1", "09:00", "10:00", booking_mode="shared_arena")]
+    assert _classify_arena_conflicts(proposed(booking_mode="shared_arena"), rows)["state"] == "allowed_overlap"
+
+
+def test_unreadable_proposed_times_are_held_not_clear(holds):
+    result = _classify_arena_conflicts(proposed(start="", end=""), [])
+    assert result["state"] == "review_required" and result["reason"] == "times_unknown"
+    assert _classify_arena_conflicts(proposed(start="10:00", end="09:00"), [])["reason"] == "times_unknown"
+
+
+def test_a_same_day_booking_with_unreadable_times_is_shown_and_held(holds):
+    result = _classify_arena_conflicts(proposed(), [block("b1", "", "")])
+    assert result["requires_review"] is True and result["reason"] == "times_unknown"
+    assert result["overlaps"][0]["times_unknown"] is True
+    # Another arena or another day is not affected.
+    assert _classify_arena_conflicts(proposed(), [{"id": "b2", "data": {"arena_name": "Outdoor", "date": "2026-11-01"}}])["state"] == "clear"
+
+
+def test_shared_arena_without_any_capacity_is_held(holds):
+    rows = [block("b1", "09:00", "10:00", booking_mode="shared_arena")]
+    result = _classify_arena_conflicts(proposed(booking_mode="shared_arena"), rows)
+    assert result["state"] == "review_required" and result["reason"] == "capacity_not_configured"
+    fits = _classify_arena_conflicts(proposed(booking_mode="shared_arena", capacity_limit=4, capacity_count=2),
+                                     [block("b1", "09:00", "10:00", booking_mode="shared_arena", capacity_count=2)])
+    assert fits["state"] == "allowed_overlap"
+    # Other overlap allowances keep their meaning, and a lone shared booking is clear.
+    assert _classify_arena_conflicts(proposed(booking_mode="warm_up"), rows)["state"] == "allowed_overlap"
+    assert _classify_arena_conflicts(proposed(booking_mode="shared_arena"), [])["state"] == "clear"
+
+
+def test_an_override_reason_still_admits_a_held_booking(holds):
+    result = _classify_arena_conflicts(proposed(start="", end="", conflict_override_reason="All-day clinic, arena closed"), [])
+    assert result["state"] == "override_accepted"
+
+
+@pytest.fixture
+def seeded(isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    db.barns.insert_one({"id": BARN, "name": "Holds Barn", "status": "active"})
+    for uid, role in (("ah_admin", "admin"), ("ah_owner", "horse_owner")):
+        db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid.title(), "role": role, "barn_id": BARN,
+                             "email_verified": True, "account_status": "active", "role_status": "active"})
+    db.horses.insert_one({"id": "horse_ah", "barn_id": BARN, "name": "Comet", "status": "active", "owner_user_id": "ah_owner"})
+    return db
+
+
+REQUEST = {"horse_id": "horse_ah", "type": "arena_use", "details": "Schooling", "arena_name": "Indoor",
+           "requested_date": "2026-11-02", "requested_time": "09:00", "rental_duration": "half_day"}
+
+
+def test_every_arena_request_names_a_start_time(client, seeded):
+    owner = _h("ah_owner", "horse_owner")
+    for duration in ("half_day", "full_day", "1_hour"):
+        r = client.post("/api/service-requests", headers=owner, json={**REQUEST, "rental_duration": duration, "requested_time": None})
+        assert r.status_code == 422 and "Start time" in r.text
+    assert client.post("/api/service-requests", headers=owner, json=REQUEST).status_code == 200
+    for bad in ("9am", "09:00:00", "25:00"):
+        assert client.post("/api/service-requests", headers=owner, json={**REQUEST, "requested_time": bad}).status_code == 422
+    # A booking may not run past midnight, where its end time would wrap.
+    late = client.post("/api/service-requests", headers=owner, json={**REQUEST, "rental_duration": "full_day", "requested_time": "16:00"})
+    assert late.status_code == 422 and "same day" in late.text
+    assert client.post("/api/service-requests", headers=owner,
+                       json={**REQUEST, "rental_duration": "30_min", "requested_time": "23:00"}).status_code == 200
+
+
+def test_a_decline_without_a_note_records_no_reason(client, seeded):
+    sr = client.post("/api/service-requests", headers=_h("ah_owner", "horse_owner"), json=REQUEST).json()
+    declined = client.post(f"/api/service-requests/{sr['id']}/decline", headers=_h("ah_admin", "admin"))
+    assert declined.status_code == 200 and declined.json()["decline_reason"] is None
+    assert seeded.notifications.count_documents({"user_id": "ah_owner"}) == 0  # notices are off by default
+
+
+def test_with_notices_on_the_requester_is_told_once(client, seeded, monkeypatch):
+    monkeypatch.setenv("FACILITY_FEATURES", "arena_notices")
+    owner, admin = _h("ah_owner", "horse_owner"), _h("ah_admin", "admin")
+    first = client.post("/api/service-requests", headers=owner, json=REQUEST).json()
+    assert client.post(f"/api/service-requests/{first['id']}/approve", headers=admin).json()["status"] == "approved"
+    second = client.post("/api/service-requests", headers=owner, json={**REQUEST, "requested_date": "2026-11-03"}).json()
+    client.post(f"/api/service-requests/{second['id']}/decline", headers=admin, json={"reason": "Farrier day"})
+    rows = sorted(seeded.notifications.find({"user_id": "ah_owner"}, {"_id": 0}), key=lambda r: r["event_type"])
+    assert [r["event_type"] for r in rows] == ["service_request.arena_approved", "service_request.arena_declined"]
+    assert "Farrier day" in rows[1]["summary"] and rows[0]["link"] == "/owner-portal"
+    assert client.post(f"/api/service-requests/{second['id']}/decline", headers=admin).status_code == 409
+    assert seeded.notifications.count_documents({"user_id": "ah_owner"}) == 2
+
+
+def test_a_suspended_requester_gets_no_notice(client, seeded, monkeypatch):
+    monkeypatch.setenv("FACILITY_FEATURES", "arena_notices")
+    sr = client.post("/api/service-requests", headers=_h("ah_owner", "horse_owner"), json=REQUEST).json()
+    seeded.users.update_one({"id": "ah_owner"}, {"$set": {"account_status": "suspended"}})
+    assert client.post(f"/api/service-requests/{sr['id']}/decline", headers=_h("ah_admin", "admin")).status_code == 200
+    assert seeded.notifications.count_documents({}) == 0

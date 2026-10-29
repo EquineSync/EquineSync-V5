@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
+import io
 import json
 import uuid
+from types import SimpleNamespace
 from typing import Any, Dict
 
 import pytest
@@ -13,6 +16,8 @@ from fastapi.testclient import TestClient
 from routes.ai_assistant import build_router
 from services.ai_draft_extractor import (
     OpenAIDraftExtractor,
+    AIStorageClient,
+    AI_MAX_BYTES,
     AI_SOURCE_TYPES,
     INVENTORY_CANDIDATE_TEMPLATE,
     normalize_source_type,
@@ -38,7 +43,8 @@ class FakeCollection:
 
     async def find_one(self, query, projection=None, **kwargs):
         for row in self.rows:
-            if all(row.get(k) == v for k, v in query.items()):
+            # Same {"$exists": bool} rule as find() below.
+            if all((k in row) == v["$exists"] if isinstance(v, dict) and set(v) == {"$exists"} else row.get(k) == v for k, v in query.items()):
                 out = dict(row)
                 if projection:
                     for key, include in projection.items():
@@ -135,19 +141,24 @@ class FakeStorage:
     def __init__(self):
         self.objects: Dict[str, bytes] = {}
         self.read_count = 0
+        self.read_limits = []
 
     def configured(self):
         return True
 
     def presigned_put(self, *, key, mime_type, ttl_seconds=900):
-        self.objects[key] = b"uploaded source bytes"
+        self.objects[key] = b"x" * 1024
         return f"https://storage.invalid/{key}?signature=redacted"
 
-    def read_bytes(self, *, key, mime_type):
+    def read_bytes(self, *, key, mime_type, max_bytes=None):
         self.read_count += 1
+        self.read_limits.append(max_bytes)
+        content = self.objects[key]
+        if max_bytes is not None and len(content) > max_bytes:
+            raise ValueError("Synthetic source exceeds its confirmed byte size")
 
         class Stored:
-            bytes_value = b"stored private source"
+            bytes_value = content
 
             def __init__(self, mt):
                 self.mime_type = mt
@@ -1403,3 +1414,160 @@ def test_invoice_schema_has_consistent_payment_candidate_permissions(source_type
         assert schema[key]["requires_human_confirmation"] is True
         for flag in ("official_payment_status_change_allowed", "invoice_finalization_allowed", "subscription_entitlement_change_allowed"):
             assert schema[key][flag] is False
+
+
+class ObservedSourceStream(io.BytesIO):
+    def __init__(self, content, *, chunk_size=None, fail_at=None):
+        super().__init__(content)
+        self.reads = []
+        self.chunk_size = chunk_size
+        self.fail_at = fail_at
+
+    def read(self, size):
+        assert size > 0, "Storage reads must always have a positive bound"
+        self.reads.append(size)
+        if len(self.reads) == self.fail_at:
+            raise OSError("synthetic-private-storage-read-failure")
+        return super().read(min(size, self.chunk_size) if self.chunk_size else size)
+
+
+def storage_for_stream(stream):
+    storage = AIStorageClient()
+    storage.bucket = "synthetic"
+    storage._s3 = lambda: SimpleNamespace(get_object=lambda **kwargs: {"Body": stream})
+    return storage
+
+
+@pytest.mark.parametrize("max_bytes", [None, AI_MAX_BYTES + 100])
+@pytest.mark.parametrize("extra", [0, 1])
+def test_storage_default_and_explicit_bounds_keep_existing_upload_cap(max_bytes, extra):
+    stream = ObservedSourceStream(b"x" * (AI_MAX_BYTES + extra))
+    storage = storage_for_stream(stream)
+    if extra:
+        with pytest.raises(ValueError, match="upload limit"):
+            storage.read_bytes(key="synthetic", mime_type="application/pdf", max_bytes=max_bytes)
+    else:
+        result = storage.read_bytes(key="synthetic", mime_type="application/pdf", max_bytes=max_bytes)
+        assert len(result.bytes_value) == AI_MAX_BYTES
+    assert stream.closed
+    assert stream.reads == ([AI_MAX_BYTES + 1] if extra else [AI_MAX_BYTES + 1, 1])
+
+
+@pytest.mark.parametrize("fail_at", [None, 2])
+def test_storage_short_chunks_cannot_hide_overflow_and_read_failure_closes(fail_at):
+    stream = ObservedSourceStream(b"x" * 11, chunk_size=4, fail_at=fail_at)
+    with pytest.raises(OSError if fail_at else ValueError):
+        storage_for_stream(stream).read_bytes(key="synthetic", mime_type="text/plain", max_bytes=10)
+    assert stream.closed
+    assert stream.reads == ([11, 7] if fail_at else [11, 7, 3])
+
+
+class StreamingSourceStorage(FakeStorage):
+    def __init__(self, stream):
+        super().__init__()
+        self.stream = stream
+
+    def read_bytes(self, **kwargs):
+        self.read_count += 1
+        self.read_limits.append(kwargs.get("max_bytes"))
+        return storage_for_stream(self.stream).read_bytes(**kwargs)
+
+
+class RecordingSourceExtractor(FakeExtractor):
+    def __init__(self):
+        self.calls = []
+
+    async def extract(self, **kwargs):
+        self.calls.append(kwargs)
+        return await super().extract(**kwargs)
+
+
+def upload_bound_source(client, *, declared, confirmed, mime_type):
+    intent = client.post("/api/ai/draft-jobs/upload-intents", json={
+        "source_type": "invoice", "filename": "synthetic-source",
+        "mime_type": mime_type, "byte_size": declared,
+    })
+    assert intent.status_code == 201, intent.text
+    source_id = intent.json()["source"]["id"]
+    confirmation = client.post(f"/api/ai/draft-jobs/upload-intents/{source_id}/confirm", json={
+        "source_id": source_id, "byte_size": confirmed, "sha256": "a" * 64,
+    })
+    assert confirmation.status_code == 200, confirmation.text
+    return {"source_type": "invoice", "source_id": source_id, "idempotency_key": "bounded-source-123"}
+
+
+@pytest.mark.parametrize("mime_type", ["application/pdf", "text/plain"])
+@pytest.mark.parametrize("declared,confirmed,actual,fail_at", [
+    (10, 5, 6, None),  # False-low confirmation cannot mask actual bytes.
+    (10, 10, 9, None),  # Truncation is not a valid confirmed source.
+    (AI_MAX_BYTES, AI_MAX_BYTES, AI_MAX_BYTES + 1, None),
+    (10, 10, 10, 1),
+])
+def test_uploaded_overflow_mismatch_and_read_failure_stop_before_provider_and_usage(
+    mime_type, declared, confirmed, actual, fail_at, monkeypatch,
+):
+    monkeypatch.setenv("AI_BUDGET_ENFORCEMENT_ENABLED", "false")
+    db = FakeDb()
+    stream = ObservedSourceStream(b"x" * actual, fail_at=fail_at)
+    storage, extractor = StreamingSourceStorage(stream), RecordingSourceExtractor()
+    user = {"id": "source-author", "barn_id": "source-barn", "role": "barn_manager"}
+    with TestClient(app_for(db, user, storage=storage, extractor=extractor)) as client:
+        body = upload_bound_source(client, declared=declared, confirmed=confirmed, mime_type=mime_type)
+        result = client.post("/api/ai/draft-jobs", json=body)
+        assert result.status_code == 502
+        assert "synthetic-private-storage-read-failure" not in result.text
+        receipt = client.get("/api/ai/draft-jobs/create-receipts/" + body["idempotency_key"])
+        assert receipt.json()["job"]["status"] == "extraction_failed"
+        replay = client.post("/api/ai/draft-jobs", json=body)
+        assert replay.status_code == 201 and replay.json()["create_replayed"]
+        assert replay.json()["job"] == receipt.json()["job"]
+    assert stream.closed and stream.reads[0] == confirmed + 1
+    assert storage.read_count == 1 and storage.read_limits == [confirmed]
+    assert extractor.calls == [] and db["ai_usage_daily"].rows == []
+    assert len(db["ai_draft_jobs"].rows) == 1
+    assert "verified_sha256" not in db["ai_draft_sources"].rows[0]
+    assert "inventory" not in db and "ai_draft_reviews" not in db
+
+
+def test_exact_cap_uploaded_source_hashes_actual_admitted_bytes_once(monkeypatch):
+    monkeypatch.setenv("AI_BUDGET_ENFORCEMENT_ENABLED", "false")
+    content = b"x" * AI_MAX_BYTES
+    stream = ObservedSourceStream(content)
+    storage, extractor, db = StreamingSourceStorage(stream), RecordingSourceExtractor(), FakeDb()
+    user = {"id": "source-author", "barn_id": "source-barn", "role": "barn_manager"}
+    with TestClient(app_for(db, user, storage=storage, extractor=extractor)) as client:
+        body = upload_bound_source(client, declared=AI_MAX_BYTES, confirmed=AI_MAX_BYTES, mime_type="text/plain")
+        result = client.post("/api/ai/draft-jobs", json=body)
+        assert result.status_code == 201, result.text
+        job = result.json()["job"]
+        assert job["status"] == "draft_ready"
+        assert client.post("/api/ai/draft-jobs", json=body).json()["create_replayed"]
+        assert client.get("/api/ai/draft-jobs/create-receipts/" + body["idempotency_key"]).json()["job"] == job
+    actual_hash = hashlib.sha256(content).hexdigest()
+    assert db["ai_draft_jobs"].rows[0]["source_sha256"] == actual_hash
+    assert db["ai_draft_sources"].rows[0]["verified_sha256"] == actual_hash
+    assert db["ai_draft_sources"].rows[0]["sha256"] == "a" * 64
+    assert stream.closed and stream.reads == [AI_MAX_BYTES + 1, 1]
+    assert storage.read_limits == [AI_MAX_BYTES]
+    assert len(extractor.calls) == 1 and extractor.calls[0]["file_bytes"] == content
+    assert db["ai_usage_daily"].rows[0]["draft_jobs_created"] == 1
+
+
+def test_oversize_confirmation_is_refused_and_stale_oversize_metadata_cannot_dispatch(monkeypatch):
+    monkeypatch.setenv("AI_BUDGET_ENFORCEMENT_ENABLED", "false")
+    db, storage, extractor = FakeDb(), FakeStorage(), RecordingSourceExtractor()
+    user = {"id": "source-author", "barn_id": "source-barn", "role": "barn_manager"}
+    with TestClient(app_for(db, user, storage=storage, extractor=extractor)) as client:
+        intent = client.post("/api/ai/draft-jobs/upload-intents", json={
+            "source_type": "invoice", "filename": "synthetic.txt", "mime_type": "text/plain", "byte_size": 10,
+        })
+        source_id = intent.json()["source"]["id"]
+        confirm_path = f"/api/ai/draft-jobs/upload-intents/{source_id}/confirm"
+        assert client.post(confirm_path, json={"source_id": source_id, "byte_size": AI_MAX_BYTES + 1}).status_code == 400
+        assert db["ai_draft_sources"].rows[0]["status"] == "upload_pending"
+        assert client.post(confirm_path, json={"source_id": source_id, "byte_size": 10}).status_code == 200
+        db["ai_draft_sources"].rows[0]["confirmed_byte_size"] = AI_MAX_BYTES + 1
+        result = client.post("/api/ai/draft-jobs", json={"source_type": "invoice", "source_id": source_id})
+        assert result.status_code == 502
+    assert extractor.calls == [] and storage.read_count == 0
+    assert db["ai_usage_daily"].rows == []

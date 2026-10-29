@@ -67,7 +67,8 @@ from core import recovery_profiles, recovery_communications, recovery_onboarding
 from core import recovery_ai_care_handoff
 from core import recovery_care_editors, recovery_finance, recovery_documents, recovery_workspace, recovery_notifications, recovery_admin_editors, recovery_provider_editors
 from core import recovery_schedule_change, recovery_turnout
-REGISTERED_EDITOR_MODULES = (recovery_turnout, recovery_schedule_change, recovery_ai_care_handoff, recovery_care_editors, recovery_finance, recovery_documents, recovery_workspace, recovery_notifications, recovery_admin_editors, recovery_provider_editors)
+from core import recovery_horse_ownership
+REGISTERED_EDITOR_MODULES = (recovery_turnout, recovery_schedule_change, recovery_ai_care_handoff, recovery_care_editors, recovery_finance, recovery_documents, recovery_workspace, recovery_notifications, recovery_admin_editors, recovery_provider_editors, recovery_horse_ownership)
 for module in REGISTERED_EDITOR_MODULES:
     FIELDS.update(module.FIELDS)
     FORM_FIELDS.update(module.FORM_FIELDS)
@@ -181,7 +182,7 @@ _MODULES = {'arena-schedule': {'fields': ['arena_name',
               'write_permission': 'training:write'},
  'staff-scheduling': {'fields': ['staff_name', 'role', 'shift_start', 'shift_end', 'area', 'notes'],
                       'write_permission': 'staff:write'},
- 'stall-map': {'fields': ['stall_id', 'horse_name', 'barn_area', 'row', 'column', 'status', 'notes'],
+ 'stall-map': {'fields': ['stall_id', 'horse_name', 'barn_area', 'row', 'column', 'status', 'notes', 'location_override_reason'],
                'write_permission': 'operations:write'},
  'time-clock': {'fields': ['staff_name', 'clock_in', 'clock_out', 'break_minutes', 'notes'],
                 'write_permission': 'staff:write'},
@@ -331,7 +332,18 @@ def validate_payload(adapter, payload, context=None):
         if adapter in module.FIELDS:
             pending = payload.get("pendingCreate")
             if pending is not None:
-                _object(pending, {"request_id", "action", "state"})
+                # Feature-owned opt-in only. A retained original selector is
+                # transport data, never current action/read authority.
+                retained_scope = adapter in getattr(module, "ORIGINAL_SCOPE_ADAPTERS", ())
+                _object(pending, {"request_id", "action", "state"}
+                        | ({"original_scope"} if retained_scope else set()))
+                if retained_scope:
+                    original = pending.get("original_scope")
+                    _object(original, {"actor_id", "barn_id"})
+                    if (set(original) != {"actor_id", "barn_id"}
+                            or any(type(value) is not str or not value.strip() or len(value) > 256
+                                   for value in original.values())):
+                        fail(422, "recovery_schema_invalid", "The original action context is unavailable.")
                 if not isinstance(pending.get("action"), str) or not 1 <= len(pending["action"]) <= 128:
                     fail(422, "recovery_schema_invalid", "Invalid action reference.")
             module.validate_payload(adapter, payload, context)
@@ -490,7 +502,7 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
         if adapter == "ai_review":
             from routes.ai_assistant import _output_version
             job = await db.ai_draft_jobs.find_one({"id": record, "user_id": user["id"], "barn_id": barn})
-            if not job or job.get("source_type") == "care_checklist":
+            if not job or job.get("source_type") in {"care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison"}:
                 fail(404, "recovery_denied", "This recovery context is unavailable.")
             current_version = _output_version(job)
             historical = current_version != context.get("source_version")

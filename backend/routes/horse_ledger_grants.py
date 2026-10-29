@@ -33,6 +33,8 @@ from pydantic import BaseModel, Field
 
 from core import horse_ledger_grants as hlg
 from core import provider_kyc as kyc
+from core.account_memberships import (MEMBERSHIP_STATUS_ENDED, PRINCIPAL_STATUS_PROJECTION,
+                                      membership_status_for_user)
 
 
 def _now() -> datetime:
@@ -185,11 +187,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(422, "user_id or email is required")
         ends_at = _parse_ends_at(body.ends_at)
         query: Dict[str, Any] = {"id": body.user_id} if body.user_id else {"email": body.email.strip().lower()}
-        grantee = await db.users.find_one(query, USER_PROJECTION)
+        grantee = await db.users.find_one(query, {**USER_PROJECTION, **PRINCIPAL_STATUS_PROJECTION})
         if body.user_id and not grantee:
             raise HTTPException(404, "No account matches that user id")
         allowed_roles = hlg.GRANTEE_ROLES[body.category]
         if grantee:
+            # FF-04-R014: read at commit, so a stale editor cannot grant to an
+            # account that ended after it opened. Suspension does not stop
+            # owner horse grants (founder decision, 25 Oct 2026).
+            if membership_status_for_user(grantee) == MEMBERSHIP_STATUS_ENDED:
+                raise HTTPException(409, "That account is not active")
             if (grantee.get("role") or "").strip().lower() not in allowed_roles:
                 raise HTTPException(409, f"{hlg.CATEGORY_LABELS[body.category]} access is for "
                                          f"{', '.join(sorted(allowed_roles))} accounts.")
@@ -234,7 +241,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                      "or manager may revoke it.")
         if row.get("status") in (hlg.STATUS_REVOKED, hlg.STATUS_EXPIRED):
             uid=row.get("grantee_user_id")
-            other=await db[hlg.COLLECTION].find_one({"horse_id":horse_id,"grantee_user_id":uid,"status":hlg.STATUS_ACTIVE}) if uid else None
+            other=await db[hlg.COLLECTION].find_one({"horse_id":horse_id,"grant_type":hlg.GRANT_TYPE,"grantee_user_id":uid,"status":hlg.STATUS_ACTIVE}) if uid else None
             if uid and uid in (horse.get(hlg.HORSE_FIELD) or []) and not other:
                 raise HTTPException(409,"A previous revocation has an incomplete horse-access projection; keep the action held for review.")
             await acknowledge_noop(db, hlg.COLLECTION, row)

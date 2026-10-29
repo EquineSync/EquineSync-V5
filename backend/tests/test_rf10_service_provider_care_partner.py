@@ -198,11 +198,12 @@ def test_provider_operating_center_is_explicit_grant_scoped():
     assert "notes" not in body["grants"][0]
     assert [row["id"] for row in body["shared_horses"]] == ["horse-1"]
     assert [row["id"] for row in body["recent_farrier_records"]] == ["farrier-own"]
-    # Provider invoicing shipped with G1 (Stripe Connect); it is reported as
-    # available now, and only documents/messaging remain deferred.
-    assert "provider_invoices" not in body["deferred"]
+    # Provider invoicing (G1), documents and messaging all shipped; nothing is
+    # reported as deferred any more (FF-26-R006 removed the stale labels).
+    assert body["deferred"] == {}
     assert body["available"]["provider_invoices"].startswith("/service-provider/invoices")
-    assert body["deferred"]["provider_documents"] == "RF14 legal document/signature/storage truth"
+    assert body["available"]["provider_documents"].startswith("/service-provider/documents")
+    assert body["available"]["provider_messaging"].startswith("/service-provider/messages")
 
 
 def test_provider_direct_horse_and_care_reads_are_grant_scoped():

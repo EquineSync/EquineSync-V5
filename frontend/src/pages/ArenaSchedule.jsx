@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CalendarDays, CheckCircle2, Copy, Plus, RefreshCw, Share2 } from "lucide-react";
 import { toast } from "sonner";
+import { Link } from "react-router-dom";
 import useOperationalRecovery from "../hooks/useOperationalRecovery";
 import OperationalRecoveryStatus from "../components/onboarding/OperationalRecoveryStatus";
 import useWorkspaceEditor from "../hooks/useWorkspaceEditor";
@@ -10,6 +11,7 @@ import { useAuth } from "../context/AuthContext";
 import { ADMIN_ROLES } from "../lib/permissions";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
+import ArenaResourcesCard from "../components/ArenaResourcesCard";
 
 const STATUSES = ["open", "requested", "reserved", "lesson", "maintenance", "private"];
 const STATUS_TONE = {
@@ -42,6 +44,17 @@ const ADD_FIELDS = [
   { key: "owner_name", label: "Owner", placeholder: "Owner name" },
   { key: "notes", label: "Notes", kind: "textarea", rows: 3, full: true },
 ];
+
+// FF-19-R007 (arena_resources): on the night the clocks go back, a time in
+// the repeated hour needs to say which one.
+const FOLD_OPTS = [{ v: "earlier", l: "Earlier (before clocks go back)" }, { v: "later", l: "Later (after clocks go back)" }];
+const FOLD_FIELDS = [
+  { key: "start_fold", label: "Start, if the hour repeats", kind: "select", opts: FOLD_OPTS },
+  { key: "end_fold", label: "End, if the hour repeats", kind: "select", opts: FOLD_OPTS },
+];
+
+// Roles that can open the Lessons page (App.js trainingWorkflow).
+const LESSON_ROLES = ["admin", "barn_owner", "barn_manager", "trainer"];
 
 const labelFor = (value) => String(value || "").replace(/_/g, " ");
 const timeKey = (row) => `${row.date || "9999"} ${row.start_time || "99:99"} ${row.arena_name || ""}`;
@@ -234,6 +247,8 @@ export default function ArenaSchedule() {
             </Card>
           )}
 
+          <ArenaResourcesCard board={board} canManage={canManage} onSaved={load} />
+
           {rows.length === 0 ? (
             <Empty>
               <CalendarDays strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
@@ -269,6 +284,9 @@ export default function ArenaSchedule() {
                             {row.arena_name || "Arena"} · {DURATION_LABEL[row.rental_duration || ""] || labelFor(row.rental_duration)}
                             {row.owner_name ? ` · ${row.owner_name}` : ""}
                             {row.horse_name ? ` · ${row.horse_name}` : ""}
+                            {/* FF-19-R005 (arena_requests): the lesson this booking is for. */}
+                            {board?.lesson_links && row.lesson_id && LESSON_ROLES.includes(user?.role)
+                              ? <> · <Link to="/lessons" className="text-equine-lilac" data-testid={`arena-row-lesson-${row.id}`}>Lesson</Link></> : null}
                           </div>
                           {row.notes && <div className="text-[13px] text-equine-ink mt-1">{row.notes}</div>}
                         </div>
@@ -298,7 +316,7 @@ export default function ArenaSchedule() {
         onClose={() => setAddOpen(false)}
         title="Add arena block"
         eyebrow="Operations"
-        fields={ADD_FIELDS}
+        fields={Array.isArray(board?.resources) ? [...ADD_FIELDS, ...FOLD_FIELDS] : ADD_FIELDS}
         endpoint="/feature-modules/arena-schedule/records"
         initialValues={{ status: "open", visibility: "shared_with_owners" }}
         transform={(form) => ({ data: form })}

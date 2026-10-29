@@ -71,6 +71,9 @@ _REVIEWED_ROLES = frozenset({"trainer", "barn_owner", "service_provider"})  # ro
 _PENDING_ALLOWED_PATH_PARTS = (
     "/auth/", "-intake/", "/guardian/", "/rider/", "/account", "/support", "/subscriptions",
     "/billing/subscription", "/notifications",
+    # FF-27-R002: a provider under review must be able to submit the credential
+    # the review checks. A claim verifies nothing until a reviewer decides it.
+    "/service-provider/credentials",
 )
 PENDING_REFUSAL = "Your account is awaiting review. You will be able to use this once it is approved."
 
@@ -141,7 +144,10 @@ async def get_current_user(creds: Optional[HTTPAuthorizationCredentials] = Depen
     # suspended user's still-valid token on the next request. Response
     # text is intentionally generic so a probing client cannot
     # distinguish suspended vs invalid token.
-    if (user.get("account_status") or "").strip().lower() == "suspended":
+    # FF-04-R009: a deleted or disabled account's unexpired token ends the
+    # same way at effective termination.
+    if (str(user.get("account_status") or "").strip().lower() in {"suspended", "deleted", "disabled"}
+            or user.get("disabled")):
         raise HTTPException(status_code=401, detail="Session unavailable")
     # G1 A12 (V5F-014): sign-out-everywhere ends older tokens now (auth_security).
     if session_revoked(user, payload):

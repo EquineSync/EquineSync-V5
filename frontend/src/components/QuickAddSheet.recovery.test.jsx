@@ -97,3 +97,32 @@ test.each([["", null], ["0", 0], ["1e2", 100]])("inventory input %s keeps its ex
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
   expect(api.post.mock.calls[0][1].quantity).toBe(expected);
 });
+
+const httpError = (status, data) => Object.assign(new Error(`Request failed with status code ${status}`), { response: { status, data } });
+test("a refusal the server marks as before its claim releases the hold and keeps the input editable", async () => {
+  api.post.mockRejectedValue(httpError(422, { code: "quick_add_rejected", detail: [{ loc: ["body", "name"], msg: "Name is not allowed here." }] }));
+  render(<QuickAddSheet {...props} />); enter(); fireEvent.click(screen.getByText("Add"));
+  expect(await screen.findByTestId("owners-add-error")).toHaveTextContent("Name is not allowed here.");
+  expect(mockPreserve).toHaveBeenLastCalledWith({ form: { name: "Private name" }, submission: null });
+  expect(screen.getByLabelText("Name")).toBeEnabled(); expect(screen.getByLabelText("Name")).toHaveValue("Private name");
+  expect(screen.getByText("Add")).toBeEnabled(); expect(screen.queryByRole("button", { name: "Check saved action" })).toBeNull();
+  expect(mockComplete).not.toHaveBeenCalled();
+});
+test.each([
+  ["validation list without the marker", 422, { detail: [{ loc: ["body", "name"], msg: "Field required" }] }],
+  ["a domain refusal after the claim", 409, { detail: "failure after insert" }],
+])("%s keeps the exact attempt held", async (_name, status, data) => {
+  api.post.mockRejectedValue(httpError(status, data));
+  render(<QuickAddSheet {...props} />); enter(); fireEvent.click(screen.getByText("Add"));
+  await screen.findByTestId("owners-add-error");
+  expect(mockPreserve).toHaveBeenCalledTimes(1); expect(mockPreserve).toHaveBeenCalledWith({ form: { name: "Private name" }, submission: expect.objectContaining({ state: "unknown" }) });
+  expect(screen.getByLabelText("Name")).toBeDisabled(); expect(screen.getByText("Add")).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Check saved action" })).toBeInTheDocument();
+});
+test("a marked refusal stays held when the released draft cannot be saved", async () => {
+  api.post.mockRejectedValue(httpError(403, { code: "quick_add_rejected", detail: "inactive" }));
+  mockPreserve.mockResolvedValueOnce(true).mockRejectedValueOnce(new Error("Private storage full"));
+  render(<QuickAddSheet {...props} />); enter(); fireEvent.click(screen.getByText("Add"));
+  expect(await screen.findByTestId("owners-add-error")).toHaveTextContent("inactive");
+  expect(mockPreserve).toHaveBeenCalledTimes(2); expect(screen.getByLabelText("Name")).toBeDisabled(); expect(screen.getByText("Add")).toBeDisabled();
+});

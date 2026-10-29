@@ -164,7 +164,8 @@ class FeedTaskIn(BaseModel):
 
 
 def build_router(*, db, get_current_user, list_collection, clean, new_id) -> APIRouter:
-    router = APIRouter(tags=["care"])
+    from core.quick_add_commands import QuickAddRoute  # receipts for its Quick Add create route(s)
+    router = APIRouter(tags=["care"], route_class=QuickAddRoute)
 
     _DOSAGE_RE = MEDICATION_DOSAGE_RE  # shared with the CSV import (core/onboarding_import_kinds.py)
     _MED_LOG_STATUSES = {"scheduled", "given", "completed", "missed", "skipped", "voided"}
@@ -483,8 +484,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 {"_id": 0},
             )
             if existing:
+                _fr.require_replay_author(existing, "completed_by", user)
                 return {**clean(existing), "duplicate": True} if queued else clean(existing)
         if queued:
+            held = await _fr.held_repeat(db, kind="medication_log", barn_id=med["barn_id"],
+                                         client_write_id=body.client_write_id, user=user)
+            if held:
+                return JSONResponse(status_code=held[0], content=held[1])
             # A queued dose that lands after the slot was voided is refused, not replayed.
             voided = await db.medication_logs.find_one(
                 barn_filter(user, {"medication_id": body.medication_id,
@@ -532,7 +538,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if body.client_log_id:
             key = barn_filter(user, {"client_log_id": body.client_log_id})
             await db.medication_logs.update_one(key, {"$setOnInsert": doc}, upsert=True)
-            return clean(await db.medication_logs.find_one(key, {"_id": 0}))
+            row = clean(await db.medication_logs.find_one(key, {"_id": 0}))
+            if row.get("id") != doc["id"]:
+                # A concurrent request stored this key first; it answers only its author.
+                _fr.require_replay_author(row, "completed_by", user)
+            return row
         # No key: preserve the original shape — don't persist/return client_log_id: null.
         doc.pop("client_log_id", None)
         await db.medication_logs.insert_one(doc)

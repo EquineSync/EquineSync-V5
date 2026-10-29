@@ -301,6 +301,8 @@ PRIVATE_DOCUMENT_FIELDS = {
     "audit_diff",
     "required_signer_user_ids",
     "signed_user_ids",
+    # FF-30-R006 (core/docusign_envelopes.py): attempt ids, signer ids and hashes.
+    "docusign_send",
 }
 PROVIDER_REF_FIELDS = {
     "provider_envelope_id",

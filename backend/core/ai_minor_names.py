@@ -1,0 +1,80 @@
+"""Withholding young riders' names from AI summaries (founder B21, FF-38-R011).
+
+No name of any rider in the barn who is not known to be an adult
+(``training_event_guardians.adult_rider_ids``) is sent to the AI provider: whole
+names and their parts become "the rider", matched case- and accent-insensitively,
+before any text is shortened. Used by every summary that may read text naming riders.
+"""
+from __future__ import annotations
+
+import re
+import unicodedata
+
+from core.ai_cited_summaries import fail, text
+
+THE_RIDER = "the rider"
+MAX_RIDERS = 5000
+
+# Letters that do not decompose into a base letter plus an accent.
+_FOLD = str.maketrans({"ł": "l", "Ł": "L", "ø": "o", "Ø": "O", "đ": "d", "Đ": "D", "ß": "ss", "æ": "ae", "Æ": "AE",
+                       "œ": "oe", "Œ": "OE", "þ": "th", "Þ": "Th", "ı": "i"})
+
+
+def plain(value: str) -> str:
+    """Accents removed, so "José" or "Søren" in a note matches a stored "Jose" or "Soren" and the reverse."""
+    return "".join(c for c in unicodedata.normalize("NFKD", value.translate(_FOLD)) if not unicodedata.combining(c))
+
+
+def redactor(riders):
+    """Replaces the names of riders not known to be adults in free text.
+
+    Whole names and each part (split on spaces, hyphens, apostrophes and dots)
+    are matched case- and accent-insensitively; text is redacted before it is
+    shortened, so a cut name cannot leave a fragment behind."""
+    parts = set()
+    for rider in riders:
+        for name in (rider.get("full_name"), rider.get("preferred_name"), rider.get("name")):
+            if isinstance(name, str) and name.strip():
+                whole = plain(name.strip())
+                parts.add(whole)
+                parts.update(p for p in re.split(r"[\s\-'\u2019.]+", whole) if len(p) >= 2)
+    if not parts:
+        return lambda value, limit=1000: text(value, limit)
+    pattern = re.compile(r"(?<!\w)(" + "|".join(re.escape(p) for p in sorted(parts, key=len, reverse=True)) + r")(?!\w)",
+                         re.IGNORECASE)
+
+    def clean(value, limit=1000):
+        if not isinstance(value, str):
+            return text(value, limit)
+        return text(pattern.sub(THE_RIDER, plain(value)), limit)
+    return clean
+
+
+async def barn_minor_names(db, reader, max_riders=None):
+    """Every rider in the barn not known to be an adult. Their names are withheld
+    from everything sent, wherever they appear (founder B21, applied barn-wide so a
+    name in any note, reason or title cannot slip through)."""
+    from core.tenancy import barn_filter
+    from core.training_event_guardians import adult_rider_ids
+    everyone = barn_filter(reader, {})
+    if await db.riders.count_documents(everyone) > (max_riders or MAX_RIDERS):
+        # Never a partial list: a name the check could not cover must not be sent.
+        fail("This barn has too many riders to check names safely. Use the lesson records directly.", 422)
+    riders = await db.riders.find(everyone, {"_id": 0, "id": 1, "full_name": 1, "preferred_name": 1, "name": 1,
+                                             "barn_id": 1, "student_profile_id": 1, "minor_status": 1,
+                                             "age": 1, "birthdate": 1}).to_list((max_riders or MAX_RIDERS))
+    adults = await adult_rider_ids(db, reader, [r["id"] for r in riders if r.get("id")])
+    return [r for r in riders if r.get("id") not in adults]
+
+
+def scrub(value, clean, key=None):
+    """Every string except record ids and kinds goes through clean."""
+    if key in ("id", "kind", "lesson_id"):
+        return value
+    if isinstance(value, dict):
+        return {k: scrub(v, clean, k) for k, v in value.items()}
+    if isinstance(value, list):
+        return [scrub(v, clean) for v in value]
+    if isinstance(value, str):
+        return clean(value, max(len(value), 1))
+    return value

@@ -143,3 +143,21 @@ test('definite terminal source rejection clears only pending identity and requir
  expect(screen.queryByText('Confirm reviewed proposal for agreement')).not.toBeInTheDocument();
  expect(api.post.mock.calls.filter(([p])=>p.endsWith('/confirm'))).toHaveLength(1);
 });
+
+test('recorded participant conflicts and unknown availability are named, never shown as clear',async()=>{
+ const participants={subjects:{trainer:{state:'recorded_conflict',conflict_count:1},horse:{state:'not_applicable'},rider:{state:'unknown'}},personal_availability:'not_recorded'};
+ api.post.mockImplementation((path,body)=>Promise.resolve({data:path.endsWith('/context')?{...context,participants,
+   blockers:['scheduling_agreement_required','participant_conflict_review_required','participant_availability_unknown']}:receipt(body)}));
+ mount();await fill();
+ expect(screen.getByText(/already has a recorded lesson or session at this time/)).toBeInTheDocument();
+ expect(screen.getByText(/availability is unknown, not clear/)).toBeInTheDocument();
+ expect(screen.queryByText(/no recorded conflict/)).not.toBeInTheDocument();
+ expect(screen.getByText(/trainer: recorded conflict; horse: not applicable; rider: unknown/)).toBeInTheDocument();
+ expect(screen.getByText(/Personal availability is not recorded/)).toBeInTheDocument();
+});
+
+test('a context without participant results shows no participant summary',async()=>{
+ mount();await fill();
+ expect(screen.queryByText(/Recorded schedules/)).not.toBeInTheDocument();
+ expect(screen.getByText(/arena time conflicts/)).toBeInTheDocument();
+});

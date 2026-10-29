@@ -20,6 +20,7 @@ from fastapi import FastAPI, APIRouter
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 import logging
+import os
 from pathlib import Path
 
 # Load .env BEFORE importing any submodule that reads env vars at import time
@@ -49,6 +50,7 @@ from core.constants import ROLES, ROLE_LABELS
 from core.lifespan import register_lifecycle
 from core.logging_config import configure_logging
 from core.middleware import RequestContextMiddleware
+from core.client_ip import ClientIpMiddleware
 
 from auth_security import (
     JWT_EXP_HOURS,
@@ -64,6 +66,10 @@ from notifications import (
     build_router as build_notifications_router,
     build_sms_webhook_router,
 )
+from routes.notification_reads import build_router as build_notification_reads_router
+from routes.broadcast_audiences import build_router as build_broadcast_audiences_router
+from routes.broadcasts import build_router as build_broadcasts_router
+from routes.public_leads import build_router as build_public_leads_router
 from routes.auth import build_router as build_auth_router
 from routes.dashboard import build_router as build_dashboard_router
 from routes.pulse import build_router as build_pulse_router
@@ -103,10 +109,15 @@ from routes.owner import build_router as build_owner_router
 from routes.backlog import build_router as build_backlog_router
 from routes.horse_ledger import build_router as build_horse_ledger_router
 from routes.horse_transfers import build_router as build_horse_transfers_router
+from routes.horse_life_facts import build_router as build_horse_life_facts_router
 from routes.account_context import build_router as build_account_context_router
 from routes.student_guardians import build_router as build_student_guardians_router
+from routes.adulthood import build_me_router as build_adulthood_me_router, build_router as build_adulthood_router
 from routes.minor_contact_restrictions import build_router as build_minor_contact_restrictions_router
 from routes.document_signatures import build_router as build_document_signatures_router
+from routes.paperwork_review import build_router as build_paperwork_review_router
+from routes.agreement_texts import build_router as build_agreement_texts_router
+from routes.docusign_sending import build_router as build_docusign_sending_router
 from routes.rider_profile import build_router as build_rider_profile_router
 from routes.own_lessons import build_router as build_own_lessons_router
 from routes.guardian_intake import build_router as build_guardian_intake_router
@@ -118,15 +129,49 @@ from routes.service_provider_center import build_router as build_service_provide
 from routes.provider_documents import build_router as build_provider_documents_router
 from routes.provider_messaging import build_router as build_provider_messaging_router
 from routes.provider_client_requests import build_router as build_provider_client_requests_router
+from routes.service_openings import build_router as build_service_openings_router
 from routes.provider_care_reminders import build_router as build_provider_care_reminders_router
 from routes.horse_documents import build_router as build_horse_documents_router
 from routes.delegations import build_router as build_delegations_router
 from routes.barn_grants import build_router as build_barn_grants_router
 from routes.barn_joining import build_router as build_barn_joining_router
 from routes.horse_moves import build_router as build_horse_moves_router
+from routes.horse_stays import build_router as build_horse_stays_router
+from routes.training_events import build_router as build_training_events_router
+from routes.training_event_logistics import build_router as build_training_event_logistics_router
+from routes.training_event_duties import build_router as build_training_event_duties_router
+from routes.facility_maintenance import build_router as build_facility_maintenance_router
+from routes.turnout_plans import build_router as build_turnout_plans_router
+from routes.tack_setups import build_router as build_tack_setups_router
+from routes.tack_loans import build_router as build_tack_loans_router
+from routes.payroll_rules import build_router as build_payroll_rules_router
+from routes.equipment_ownership import build_router as build_equipment_ownership_router
+from routes.owner_tack import build_router as build_owner_tack_router
+from routes.tack_recommendations import build_router as build_tack_recommendations_router
+from routes.horse_equipment_links import build_router as build_horse_equipment_links_router
+from routes.consumable_recommendations import build_router as build_consumable_recommendations_router
+from routes.inventory_operations import build_router as build_inventory_operations_router
+from routes.restock_requests import build_router as build_restock_requests_router
+from routes.arena_resources import build_router as build_arena_resources_router
+from routes.facility_locations import build_router as build_facility_locations_router
 from routes.safeguarding import build_router as build_safeguarding_router
 from routes.service_provider_payments import build_router as build_service_provider_payments_router
 from routes.provider_practices import build_router as build_provider_practices_router
+from routes.provider_service_menu import build_router as build_provider_service_menu_router
+from routes.dispute_cases import build_router as build_dispute_cases_router
+from routes.provider_directory import build_router as build_provider_directory_router
+from routes.provider_visit_requests import build_router as build_provider_visit_requests_router
+from routes.provider_service_plans import build_router as build_provider_service_plans_router
+from routes.provider_referrals import build_router as build_provider_referrals_router
+from routes.provider_succession import build_router as build_provider_succession_router
+from routes.pilot_close_scorecard import build_router as build_pilot_close_scorecard_router
+from routes.testimonial_consents import build_router as build_testimonial_consents_router
+from routes.provider_visit_prep import build_router as build_provider_visit_prep_router
+from routes.temporary_requests import build_router as build_temporary_requests_router
+from routes.provider_credentials import build_router as build_provider_credentials_router
+from routes.identity_duplicates import build_router as build_identity_duplicates_router
+from routes.break_glass import build_router as build_break_glass_router
+from routes.provider_visits import build_router as build_provider_visits_router
 from routes.trainer_billing_packages import build_router as build_trainer_billing_packages_router
 from routes.barn_invoice_payments import build_router as build_barn_invoice_payments_router
 from routes.manager_intake import build_router as build_manager_intake_router
@@ -168,7 +213,13 @@ PRODUCT_FACILITY_DEPS_OPTIONAL_AUTH = [_Depends(require_active_facility_optional
 configure_logging()
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="EquineSync API")
+# FF-40-R005: the generated schema and docs describe the first-party app's
+# internal endpoints; they are not a published developer API. They stay on
+# by default (live tests read /openapi.json); API_SCHEMA_PUBLIC=false removes
+# /openapi.json, /docs and /redoc for an environment.
+_schema_public = os.environ.get("API_SCHEMA_PUBLIC", "true").strip().lower() not in ("0", "false", "no", "off")
+app = FastAPI(title="EquineSync API",
+              **({} if _schema_public else {"openapi_url": None, "docs_url": None, "redoc_url": None}))
 api_router = APIRouter(prefix="/api")
 
 # ---------------- Router assembly ----------------
@@ -184,6 +235,9 @@ api_router.include_router(
 
 # Auth (routes/auth.py)
 api_router.include_router(build_auth_router(db))
+# FF-45-R004: the website demo-request form posts leads to Attio; public,
+# rate-limited, dormant behind EXPERIENCE_FEATURES=lead_form.
+api_router.include_router(build_public_leads_router(db))
 
 # Build-Next-3B — read-only account context contract.
 # Intentionally not attached to the product facility dependency list: this endpoint is a
@@ -222,6 +276,14 @@ api_router.include_router(build_provider_documents_router(
 # core/provider_client_requests.py): gated by the ``client_invites`` capability
 # on the provider side; the owner side approves or declines.
 api_router.include_router(build_provider_client_requests_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-46-R003 / FF-46-R004 — service-specific openings, interest queues and
+# accountable offers (core/service_openings.py), behind
+# PROVIDER_FEATURES=service_openings (every route is 404 while it is off).
+api_router.include_router(build_service_openings_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
@@ -279,6 +341,171 @@ api_router.include_router(build_horse_moves_router(
     db=db,
     get_current_user=get_current_user,
 ))
+
+# FF-13: training programs and horse enrollment, behind TRAINING_FEATURES=programs.
+from routes.training_programs import build_router as build_training_programs_router  # noqa: E402
+api_router.include_router(build_training_programs_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-17-R011: actual results, review and publication, behind TRAINING_FEATURES=events,results.
+from routes.training_event_results import build_router as build_training_event_results_router  # noqa: E402
+api_router.include_router(build_training_event_results_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-16: rider practice checklists, self-reports and trainer responses, behind TRAINING_FEATURES=practice.
+from routes.practice_assignments import build_router as build_practice_router  # noqa: E402
+api_router.include_router(build_practice_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-15-R001: trainer-published lesson openings and standing commitments, behind TRAINING_FEATURES=lessons.
+from routes.lesson_openings import build_router as build_lesson_openings_router  # noqa: E402
+api_router.include_router(build_lesson_openings_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# Trainer-chosen visibility of training plan notes to horse owners (founder, 26 Oct 2026).
+from routes.training_plan_notes import build_router as build_training_plan_notes_router  # noqa: E402
+api_router.include_router(build_training_plan_notes_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-17-R007: group and personal event itineraries, behind TRAINING_FEATURES=events.
+from routes.training_event_itinerary import build_router as build_training_event_itinerary_router  # noqa: E402
+api_router.include_router(build_training_event_itinerary_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-48-R005: rider health consent ledger and observations, behind
+# AI_FEATURES=rider_health. Personal data: no facility dependency, no staff read.
+from routes.rider_health import build_router as build_rider_health_router  # noqa: E402
+api_router.include_router(build_rider_health_router(
+    db=db,
+    get_current_user=get_current_user,
+))
+
+# Siri voice actions: read-back helpers (core/voice_features.py).
+from routes.voice import build_router as build_voice_router  # noqa: E402
+api_router.include_router(build_voice_router(db=db, get_current_user=get_current_user),
+                          dependencies=PRODUCT_FACILITY_DEPS)
+# FF-48-R004: Apple Watch glance and acknowledgement through the iPhone; 404 unless AI_FEATURES names "watch".
+from routes.watch import build_router as build_watch_router  # noqa: E402
+api_router.include_router(build_watch_router(db=db, get_current_user=get_current_user),
+                          dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-12: arrival and departure checklists, behind HLC_FEATURES=arrivals.
+api_router.include_router(build_horse_stays_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-05-R009: optional Gmail inbox import, behind HLC_FEATURES=inbox_gmail.
+from routes.inbox_gmail import build_router as build_inbox_gmail_router  # noqa: E402
+api_router.include_router(build_inbox_gmail_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-17-R006: event cost estimates and an optional private adult budget.
+from routes.training_event_costs import build_router as build_training_event_costs_router  # noqa: E402
+api_router.include_router(build_training_event_costs_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-17: training events, templates and entries, behind TRAINING_FEATURES=events.
+api_router.include_router(build_training_events_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+api_router.include_router(build_training_event_logistics_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# FF-17-R009: event duties and the return checklist.
+api_router.include_router(build_training_event_duties_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# FF-20: facility maintenance reports, work list and visits, behind FACILITY_FEATURES=maintenance.
+api_router.include_router(build_facility_maintenance_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# FF-18-R004: turnout plan designees, behind FACILITY_FEATURES=turnout_plans.
+api_router.include_router(build_turnout_plans_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# FF-25-R001/R003: horse tack setups and sharing with riders, behind FACILITY_FEATURES=tack_setups.
+api_router.include_router(build_tack_setups_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# FF-25-R004/R005: tack and equipment loans and returns, behind FACILITY_FEATURES=tack_loans.
+api_router.include_router(build_tack_loans_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# FF-22-R003: per-barn pay rules and regular/overtime hours, behind FACILITY_FEATURES=payroll_rules.
+api_router.include_router(build_payroll_rules_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# B7: who owns an equipment item, on the item's record, behind FACILITY_FEATURES=equipment_owner.
+api_router.include_router(build_equipment_ownership_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# B7 phase 1 (founder, 28 Oct): a person's own tack, kept with them, behind FACILITY_FEATURES=owner_tack.
+api_router.include_router(build_owner_tack_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# B7 phase 2 (founder, 28 Oct): trainers see clients' tack and recommend tack, behind FACILITY_FEATURES=tack_recommendations.
+api_router.include_router(build_tack_recommendations_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# B7 phase 3 (founder, 28 Oct): a horse's equipment rows may link to the owner's tack, behind FACILITY_FEATURES=horse_equipment_links.
+api_router.include_router(build_horse_equipment_links_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# B7 phase 4 (founder, 28 Oct): recurring-consumable recommendations and the owner's Recurring orders,
+# behind FACILITY_FEATURES=consumable_recommendations.
+api_router.include_router(build_consumable_recommendations_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# FF-24-R002/R003/R004/R005/R007: lots, purchase orders and receiving, usage and forecast, each behind its token.
+api_router.include_router(build_inventory_operations_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# FF-24-R008: restock requests and purchasing progress, behind FACILITY_FEATURES=restock_requests.
+api_router.include_router(build_restock_requests_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# FF-19: arena resources, facility time and recurrence previews, behind FACILITY_FEATURES=arena_resources.
+api_router.include_router(build_arena_resources_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# FF-18: facility locations, lifecycle and stall assignment checks, behind FACILITY_FEATURES=locations.
+api_router.include_router(build_facility_locations_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
 
 # Build-Next-13C — rider first-login profile/intake shell.
 # Authenticated and rider-role scoped, but intentionally not attached to the
@@ -347,6 +574,20 @@ api_router.include_router(build_staff_intake_router(
 api_router.include_router(build_sms_webhook_router(db))
 api_router.include_router(
     build_notifications_router(db, get_current_user, include_sms_webhooks=False),
+    dependencies=PRODUCT_FACILITY_DEPS,
+)
+# FF-29-R001: the bell marks only the notifications it displayed.
+api_router.include_router(
+    build_notification_reads_router(db, get_current_user),
+    dependencies=PRODUCT_FACILITY_DEPS,
+)
+# FF-28-R004/R005: broadcast audience review, dormant (COMMS_FEATURES=broadcasts).
+api_router.include_router(
+    build_broadcast_audiences_router(db, get_current_user),
+    dependencies=PRODUCT_FACILITY_DEPS,
+)
+api_router.include_router(
+    build_broadcasts_router(db, get_current_user),
     dependencies=PRODUCT_FACILITY_DEPS,
 )
 
@@ -434,6 +675,18 @@ api_router.include_router(build_student_guardians_router(
     new_id=new_id,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-04-R013 — the adulthood transition (core/adulthood.py), behind
+# IDENTITY_FEATURES=adulthood_transition (every route is 404 while it is off).
+api_router.include_router(build_adulthood_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# The adult rider ends a guardian's continued access whatever the barn's billing state.
+api_router.include_router(build_adulthood_me_router(
+    db=db,
+    get_current_user=get_current_user,
+))
+
 api_router.include_router(build_own_lessons_router(
     db=db, get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
@@ -464,6 +717,13 @@ api_router.include_router(build_care_router(
     new_id=new_id,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# Care availability for operators (routes/care_capabilities.py, FF-08/09/10/11
+# -R011): read-only; which Care lanes are available and why a held one is not.
+from routes.care_capabilities import build_router as build_care_capabilities_router  # noqa: E402
+api_router.include_router(build_care_capabilities_router(
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
 # FD-08 — leasee access grants on a horse (routes/leasee_grants.py): the
 # owner, the assigned trainer, or a barn admin/manager grants; the owner keeps
 # oversight and may revoke any grant; every write carries audit history.
@@ -489,6 +749,18 @@ api_router.include_router(build_operations_router(
     clean=clean,
     new_id=new_id,
 ), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-41-R005 specialist incident reports (routes/specialist_incidents.py):
+# biosecurity, fire, weather and evacuation facts on an ordinary incident.
+# These workflows keep their G9 deferral: off unless
+# CARE_SPECIALIST_INCIDENTS_ENABLED is true for this environment.
+from core import specialist_incidents as _specialist_incidents  # noqa: E402
+if _specialist_incidents.enabled():
+    from routes.specialist_incidents import build_router as build_specialist_incidents_router  # noqa: E402
+    api_router.include_router(build_specialist_incidents_router(
+        db=db,
+        get_current_user=get_current_user,
+    ), dependencies=PRODUCT_FACILITY_DEPS)
 
 # WS-D4 field reliability (FD-2026-09-20-06): staff review of queued writes
 # held on arrival as duplicates (routes/sync_conflicts.py).
@@ -541,6 +813,25 @@ api_router.include_router(build_community_help_router(
     analytics_track=_track,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-09-R006 staff Need help and direct contacts (routes/care_help.py): off
+# unless CARE_NEED_HELP_ENABLED is true here, and then off per barn until a
+# barn manager turns it on and names its recipients.
+from core import care_help as _care_help  # noqa: E402
+if _care_help.enabled():
+    from routes.care_help import build_router as build_care_help_router  # noqa: E402
+    api_router.include_router(build_care_help_router(
+        db=db,
+        get_current_user=get_current_user,
+    ), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-21-R007 one table for care reminders, help requests and escalations
+# (routes/care_notice_configuration.py): read-only, built from today's triggers.
+from routes.care_notice_configuration import build_router as build_care_notice_configuration_router  # noqa: E402
+api_router.include_router(build_care_notice_configuration_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
 # A horse on the barn's feed schedule (routes/horse_feed.py, F-35-6): the
 # wizard's meals become daily feed tasks for the horses switched onto them.
 api_router.include_router(build_horse_feed_router(
@@ -548,6 +839,58 @@ api_router.include_router(build_horse_feed_router(
     get_current_user=get_current_user,
     analytics_track=_track,
 ), dependencies=PRODUCT_FACILITY_DEPS)
+
+# Care W1 versioned hay assignment (core/care_w1_activation.py): mounted only
+# when CARE_W1_ENABLED=1, and then held per request until startup has bound
+# every W1 readiness contract (see GET /api/care/w1/readiness).
+from core import care_w1_activation as _care_w1  # noqa: E402
+if _care_w1.switch_on():
+    api_router.include_router(_care_w1.build_router(
+        db=db,
+        get_current_user=get_current_user,
+    ), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-09-R002 care preparation records (routes/care_preparations.py): a
+# preparation is its own record and never counts as feeding. Off unless
+# CARE_PREPARATION_ENABLED is true for this environment.
+from core import care_preparations as _care_preparations  # noqa: E402
+if _care_preparations.enabled():
+    from routes.care_preparations import build_router as build_care_preparations_router  # noqa: E402
+    api_router.include_router(build_care_preparations_router(
+        db=db,
+        get_current_user=get_current_user,
+    ), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-21-R004/R005 honest task outcomes (core/care_task_outcomes.py): the
+# outcome correction routes (routes/care_task_corrections.py) mount only when
+# CARE_TASK_OUTCOMES_ENABLED is true for this environment.
+from core import care_task_outcomes as _care_task_outcomes  # noqa: E402
+if _care_task_outcomes.enabled():
+    from routes.care_task_corrections import build_router as build_care_task_corrections_router  # noqa: E402
+    api_router.include_router(build_care_task_corrections_router(
+        db=db,
+        get_current_user=get_current_user,
+    ), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-21-R002 recurrence preview (routes/care_recurrence.py): mounts only when
+# CARE_RECURRENCE_ENABLED is true for this environment.
+from core import care_recurrence as _care_recurrence  # noqa: E402
+if _care_recurrence.enabled():
+    from routes.care_recurrence import build_router as build_care_recurrence_router  # noqa: E402
+    api_router.include_router(build_care_recurrence_router(
+        db=db,
+        get_current_user=get_current_user,
+    ), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-11-R003 care instructions from recommended purchases (routes/care_item_instructions.py, B7-4):
+# mounts only when CARE_ITEM_INSTRUCTIONS_ENABLED is true for this environment.
+from core import care_item_instructions as _care_item_instructions  # noqa: E402
+if _care_item_instructions.enabled():
+    from routes.care_item_instructions import build_router as build_care_item_instructions_router  # noqa: E402
+    api_router.include_router(build_care_item_instructions_router(
+        db=db,
+        get_current_user=get_current_user,
+    ), dependencies=PRODUCT_FACILITY_DEPS)
 
 # Phase 15.A — facility-level Stripe Subscriptions (routes/subscriptions.py)
 # Mixed-auth router (anonymous `/webhook/stripe-subscriptions` + public
@@ -593,6 +936,125 @@ api_router.include_router(build_trainer_billing_packages_router(
 # events arrive on the provider-payments webhook above and are routed to the
 # practice row by core/provider_kyc.py.
 api_router.include_router(build_provider_practices_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-26-R004 — "Visit prep", what happens before a provider's visit
+# (core/provider_visit_prep.py), behind PROVIDER_FEATURES=visit_prep. Kept
+# apart from Care's preparation records and care tasks by design.
+api_router.include_router(build_provider_visit_prep_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-27-R002 — professional credential claims and their manual verification
+# (core/provider_credentials.py, FD-2026-09-20-01 D-V3/D-V10), behind
+# PROVIDER_FEATURES=credentials (every route is 404 while it is off).
+api_router.include_router(build_provider_credentials_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-46-R002 — a provider's offered-service menu and client service requests
+# (core/provider_service_menu.py; founder decision 27 Oct 2026, Part C), behind
+# PROVIDER_FEATURES=service_menu (every route is 404 while it is off). A
+# request never books or charges by itself.
+api_router.include_router(build_provider_service_menu_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-27-R008 — dispute cases on provider invoices (core/dispute_cases.py;
+# founder adoption 27 Oct 2026 of BPF-FD-016 / BPF-WF-009 / BPF-SM-008),
+# behind PROVIDER_FEATURES=disputes (every route is 404 while it is off).
+api_router.include_router(build_dispute_cases_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-27-R001/R003/R004/R005/R011 — the provider directory (core/provider_directory.py;
+# founder decision 27 Oct 2026, "Build dormant now"), behind
+# PROVIDER_FEATURES=directory, off through the pilot (every route is 404 while it is off).
+api_router.include_router(build_provider_directory_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-26-R003 — service-visit requests with preferred timing and a response deadline
+# (core/provider_visit_requests.py), behind PROVIDER_FEATURES=visit_requests (404 while off).
+api_router.include_router(build_provider_visit_requests_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-46-R006 — recurring provider service plans on core/agreement_lifecycle.py (founder A25 with
+# QR-103/104/106), behind PROVIDER_FEATURES=service_plans (404 while off).
+api_router.include_router(build_provider_service_plans_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-27-R006 — referral codes and the retained-payment trigger (core/provider_referrals.py;
+# founder rows A26 and B19, 27 Oct 2026), behind PROVIDER_FEATURES=referrals (404 while off).
+# Finance's grant stays off until FINANCE_FEATURES=referral_credit.
+api_router.include_router(build_provider_referrals_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-46-R009 — provider succession, part C: per-horse consent (core/provider_succession.py;
+# founder decision 27 Oct 2026, B17), behind PROVIDER_FEATURES=succession (404 while off).
+api_router.include_router(build_provider_succession_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-45-R006 — the read-only pilot-close scorecard (core/pilot_close_scorecard.py;
+# founder decisions 27 Oct 2026, A12 = B11), behind PROVIDER_FEATURES=pilot_scorecard
+# (404 while it is off).
+api_router.include_router(build_pilot_close_scorecard_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# FF-45-R005 — testimonial consent records (core/testimonial_consents.py; founder
+# decisions 27 Oct 2026, A11 + B10 "Build consent in-app"), behind
+# PROVIDER_FEATURES=testimonial_consents (every route is 404 while it is off). Not
+# behind the facility gate: a person's consent and its revocation are theirs, not
+# their barn's, so a disabled or restricted barn never blocks revoking it.
+api_router.include_router(build_testimonial_consents_router(
+    db=db,
+    get_current_user=get_current_user,
+))
+
+# FF-02-R008 — controlled duplicate-identity review (core/identity_duplicates.py),
+# behind IDENTITY_FEATURES=duplicate_review (every route is 404 while it is off).
+# Platform reviewers record decisions; nothing merges or rewrites an account.
+# Platform-only routes: no facility subscription gate (PRODUCT_FACILITY_DEPS) applies.
+api_router.include_router(build_identity_duplicates_router(
+    db=db,
+    get_current_user=get_current_user,
+))
+
+# FF-42-R006 — emergency (break-glass) access grants (core/break_glass.py),
+# behind IDENTITY_FEATURES=break_glass (every route is 404 while it is off).
+api_router.include_router(build_break_glass_router(
+    db=db,
+    get_current_user=get_current_user,
+))
+
+# FF-26-R002 / FF-26-R005 — planned provider visits with flexible timing and
+# per-horse results (core/provider_visits.py), behind
+# PROVIDER_FEATURES=provider_visits (every route is 404 while it is off).
+api_router.include_router(build_provider_visits_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-46-R005 — guided temporary requests (core/temporary_requests.py, founder
+# decision QR-077), behind PROVIDER_FEATURES=temporary_requests (every route is
+# 404 while it is off).
+api_router.include_router(build_temporary_requests_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
@@ -755,6 +1217,30 @@ api_router.include_router(
     dependencies=PRODUCT_FACILITY_DEPS,
 )
 
+# FF-30-R012 — paperwork matches and gaps for one member: a read-only review
+# aid. It decides and writes nothing.
+api_router.include_router(
+    build_paperwork_review_router(db=db, get_current_user=get_current_user),
+    dependencies=PRODUCT_FACILITY_DEPS,
+)
+
+# FF-30-R012 — stored agreement template text as immutable, hashed versions
+# (core/agreement_texts.py, founder row 17, 27 Oct), behind
+# AI_FEATURES=agreement_explanation (every route is 404 while it is off).
+api_router.include_router(
+    build_agreement_texts_router(db=db, get_current_user=get_current_user),
+    dependencies=PRODUCT_FACILITY_DEPS,
+)
+
+# FF-30-R006 — send a document request for signature through DocuSign
+# (core/docusign_envelopes.py, founder rows D1-D5, 28 Oct), behind
+# COMMS_FEATURES=docusign_send (every route is 404 while it is off). Live
+# envelopes also need DOCUSIGN_LIVE_ENVELOPES_ENABLED and live hosts.
+api_router.include_router(
+    build_docusign_sending_router(db=db, get_current_user=get_current_user),
+    dependencies=PRODUCT_FACILITY_DEPS,
+)
+
 # Phase HorseOps-1A — composed read-only Care Ledger endpoint.
 # The line below is the Admin-4b enforcement gate for this surface.
 # A disabled-facility member calling /api/horse-ledger/{horse_id} hits
@@ -778,6 +1264,13 @@ api_router.include_router(
     dependencies=PRODUCT_FACILITY_DEPS,
 )
 
+# FF-06: horse life events (behind HLC_FEATURES=lifecycle_facts) and the
+# identity capability table.
+api_router.include_router(
+    build_horse_life_facts_router(db=db, get_current_user=get_current_user),
+    dependencies=PRODUCT_FACILITY_DEPS,
+)
+
 app.include_router(api_router)
 from core.quick_add_commands import install as install_quick_add_commands
 install_quick_add_commands(app, db=db, get_current_user=get_current_user, prefix="/api")
@@ -795,9 +1288,25 @@ app.add_middleware(
     expose_headers=["X-Privileged-Session", "X-Request-ID"],
 )
 app.add_middleware(SecurityHeadersMiddleware)
-# Phase 10A: outermost — assigns request_id + emits the request-completion log.
+# Siri voice actions: refused unless VOICE_FEATURES names siri (core/voice_features.py).
+from core.voice_features import VoiceOriginGate  # noqa: E402
+app.add_middleware(VoiceOriginGate)
+# Phase 10A: assigns request_id + emits the request-completion log.
 # Pure ASGI (contextvar-safe); additive X-Request-ID header only.
 app.add_middleware(RequestContextMiddleware)
+# The trusted client address for rate limits and audit rows, once per request
+# (core/client_ip.py: X-Forwarded-For's first entry is client-controlled).
+app.add_middleware(ClientIpMiddleware)
 
 # ---------------- Lifecycle (startup/shutdown + background loops) ----------------
 register_lifecycle(app, send_nudges=_send_nudges)
+
+if _care_w1.switch_on():
+    # Registered after register_lifecycle, so it runs after Identity's FW-01
+    # readiness binding in on_startup: install W1's indexes, then bind W1.
+    @app.on_event("startup")
+    async def _care_w1_startup():
+        try:
+            await _care_w1.startup(db)
+        except Exception:
+            logging.getLogger(__name__).exception("Care W1 activation failed; it stays held")

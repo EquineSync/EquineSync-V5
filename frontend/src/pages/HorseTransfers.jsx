@@ -1,6 +1,233 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { api, fmtDate } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
+import useRegisteredEditor from "../hooks/useRegisteredEditor";
+import TransferContinuity, { errorText, useAttemptId } from "../components/TransferContinuity";
+
+const boundedOwnershipId = value => typeof value === "string" && value.length <= 256 && value.trim().length > 0;
+// Care Command IDs use only this alphabet and 6..128 characters. Do not
+// normalize an invalid original ID into a different operation identity.
+const ownershipRequestId = value => typeof value === "string" && value.length >= 6
+  && value.length <= 128 && !/[^A-Za-z0-9_-]/.test(value);
+const ownershipSourceVersion = value => typeof value === "string" && value.length <= 128 && value.trim().length > 0;
+const ownershipObject = (value, required, optional = []) => {
+  if (!value || typeof value !== "object" || Array.isArray(value)
+    || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) return false;
+  const keys = Reflect.ownKeys(value);
+  return required.every(key => keys.includes(key)) && keys.every(key =>
+    [...required, ...optional].includes(key) && Object.getOwnPropertyDescriptor(value, key).enumerable
+      && Object.prototype.hasOwnProperty.call(Object.getOwnPropertyDescriptor(value, key), "value"));
+};
+
+// Care P0 transport only: this private, ephemeral snapshot grants no authority
+// and is NOT an additional recovery payload field. The shared owner preserves
+// scope in pendingCreate.original_scope with the first attempt; existing form,
+// context and base retain their existing storage. Never rebase a restored O.
+export function freezeOwnershipCompletionOperation(original) {
+  const invalid = () => { throw new Error("The original ownership operation is unavailable. Keep the existing attempt held."); };
+  if (!ownershipObject(original, ["action", "request_id", "original_scope", "context", "base_version", "data"])) return invalid();
+  const { action, request_id, original_scope: scope, context, base_version, data } = original;
+  if (!["accept", "complete"].includes(action) || !ownershipRequestId(request_id)
+    || !ownershipObject(scope, ["actor_id", "barn_id"]) || !boundedOwnershipId(scope.actor_id) || !boundedOwnershipId(scope.barn_id)
+    || !ownershipObject(context, ["subject_id", "record_id", "source_version"])
+    || ![context.subject_id, context.record_id].every(boundedOwnershipId) || !ownershipSourceVersion(context.source_version)
+    || typeof base_version !== "string" || base_version.length !== 64 || !/^[0-9a-f]{64}$/.test(base_version)) return invalid();
+  if (action === "accept") {
+    if (context.record_id === "new" || !ownershipObject(data, [], ["reason"])) return invalid();
+  } else if (context.record_id !== "new" || !ownershipObject(data, ["to_owner_id", "reason"], ["effective_date"])
+    || !boundedOwnershipId(data.to_owner_id)) return invalid();
+  if ((Object.prototype.hasOwnProperty.call(data, "reason") && (typeof data.reason !== "string" || data.reason.length > 2000))
+    || (Object.prototype.hasOwnProperty.call(data, "effective_date") && data.effective_date !== null
+      && (typeof data.effective_date !== "string" || data.effective_date.length > 128))) return invalid();
+  return Object.freeze({
+    action, request_id, base_version,
+    original_scope: Object.freeze({ actor_id: scope.actor_id, barn_id: scope.barn_id }),
+    context: Object.freeze({ subject_id: context.subject_id, record_id: context.record_id, source_version: context.source_version }),
+    data: Object.freeze({ ...data }),
+  });
+}
+
+const ownershipCommandUrl = action => `${action === "accept" ? "/horse-transfers" : ""}/editor-commands/horse_ownership_completion/${action}`;
+const ownershipReceiptRequest = (action, requestId, scope) => Object.freeze({
+  url: `${ownershipCommandUrl(action)}/${encodeURIComponent(requestId)}`,
+  config: Object.freeze({ params: Object.freeze({ original_actor_id: scope.actor_id, original_barn_id: scope.barn_id }) }),
+});
+
+// The coordinated four-field pending marker is the only restored selector
+// source. Old three-field markers remain stored/held; no current-scope fallback.
+export function ownershipCompletionReceiptRequest(pending) {
+  if (!ownershipObject(pending, ["request_id", "action", "state", "original_scope"])
+    || !["accept", "complete"].includes(pending.action) || pending.state !== "unknown"
+    || !ownershipRequestId(pending.request_id)
+    || !ownershipObject(pending.original_scope, ["actor_id", "barn_id"])
+    || !boundedOwnershipId(pending.original_scope.actor_id) || !boundedOwnershipId(pending.original_scope.barn_id)) {
+    throw new Error("The original acceptance selectors are unavailable. Keep the existing attempt held.");
+  }
+  return ownershipReceiptRequest(pending.action, pending.request_id, pending.original_scope);
+}
+
+// Describes both actual P0 routes without executing either. No current actor or
+// barn parameter exists: a retry/check cannot silently change original scope.
+export function ownershipCompletionTransport(original) {
+  const operation = freezeOwnershipCompletionOperation(original);
+  const url = ownershipCommandUrl(operation.action);
+  return Object.freeze({
+    operation,
+    post: Object.freeze({ url, body: Object.freeze({
+      request_id: operation.request_id, original_scope: operation.original_scope,
+      context: operation.context, base_version: operation.base_version, data: operation.data,
+    }) }),
+    get: ownershipReceiptRequest(operation.action, operation.request_id, operation.original_scope),
+  });
+}
+
+// This is a receipt shape check, not authority or proof verification. The real
+// source/receipt contracts and shared registrations must precede integration.
+export function hasCommittedOwnershipEffect(result) {
+  const keys = ["effect", "effect_state", "operation_id", "proof_id"];
+  const boundedId = value => typeof value === "string" && value.length <= 256 && value.trim().length > 0;
+  return Boolean(result && typeof result === "object" && !Array.isArray(result)
+    && Reflect.ownKeys(result).length === keys.length
+    && keys.every(key => Object.prototype.hasOwnProperty.call(result, key))
+    && result.effect === "ownership" && result.effect_state === "committed"
+    && boundedId(result.operation_id) && boundedId(result.proof_id));
+}
+
+// P0 returns the closed response, without legacy request/adapter/action echoes.
+// This projection cannot replace the owning hook's original-operation binding.
+export function ownershipCompletionResult(response) {
+  if (!ownershipObject(response, ["state", "result"]) || response.state !== "completed"
+    || !hasCommittedOwnershipEffect(response.result)) return null;
+  const { effect, effect_state, operation_id, proof_id } = response.result;
+  return { effect, effect_state, operation_id, proof_id };
+}
+
+// Independently testable controls for an existing registered editor. An unknown
+// outcome stays attached to that editor's original pending attempt; these
+// controls neither construct a request identity nor discard/replay an attempt.
+export function HorseOwnershipCompletionControls({ editor, onCompleted }) {
+  const [held, setHeld] = useState(false);
+  const [working, setWorking] = useState(false);
+  const [completed, setCompleted] = useState(false);
+  const [contextHeld, setContextHeld] = useState(false);
+  const [message, setMessage] = useState("");
+  const gate = useRef(false);
+  const finished = useRef(false);
+  const live = useRef(true);
+  const latest = useRef(editor);
+  latest.current = editor;
+  useEffect(() => {
+    live.current = true;
+    return () => { live.current = false; };
+  }, []);
+
+  const checking = Boolean(editor.pending || editor.pendingAttempt || held);
+  const locked = Boolean(editor.locked || contextHeld);
+  const unavailable = locked || completed || working || editor.busy
+    || typeof editor.capture !== "function"
+    || (checking ? typeof editor.check !== "function" : editor.disabled || typeof editor.execute !== "function");
+
+  const act = async () => {
+    if (gate.current || finished.current || unavailable) return;
+    const current = editor.capture();
+    if (typeof current !== "function" || !current()) return;
+    gate.current = true;
+    setWorking(true);
+    setMessage("");
+    try {
+      const response = checking ? await editor.check() : await editor.execute("accept", {});
+      if (!live.current || !current() || latest.current.locked) return;
+      if (response == null && !checking) {
+        // The hook consumes proven preclaim rejection and returns null, but it
+        // also returns null for unknown outcomes. Its pending/pendingAttempt
+        // state decides whether the original attempt still needs checking;
+        // null alone is neither a no-effect proof nor a new independent hold.
+        return;
+      }
+      if (!hasCommittedOwnershipEffect(response?.data)) {
+        setHeld(true);
+        setMessage("Ownership acceptance is not confirmed. Check the original acceptance; do not submit another.");
+        return;
+      }
+      const result = {
+        effect: response.data.effect, effect_state: response.data.effect_state,
+        operation_id: response.data.operation_id, proof_id: response.data.proof_id,
+      };
+      finished.current = true;
+      setCompleted(true);
+      setHeld(false);
+      try { await onCompleted?.(result); }
+      catch {
+        if (live.current && current() && !latest.current.locked) {
+          setMessage("Ownership completion was recorded. Refresh the record; do not submit it again.");
+        }
+      }
+    } catch (failure) {
+      if (live.current && current() && !latest.current.locked) {
+        const preclaimRejection = !checking && !latest.current.pending && !latest.current.pendingAttempt
+          && failure?.response?.data?.detail?.code === "editor_command_rejected";
+        if (preclaimRejection) {
+          setMessage("Acceptance was not recorded. Review the request before trying again.");
+        } else {
+          setHeld(true);
+          setMessage("Ownership acceptance is not confirmed. Check the original acceptance; do not submit another.");
+        }
+      }
+    } finally {
+      gate.current = false;
+      if (live.current) {
+        setWorking(false);
+        if (!current()) setContextHeld(true);
+      }
+    }
+  };
+
+  return (
+    <div aria-label="Ownership completion">
+      <button type="button" onClick={act} disabled={Boolean(unavailable)}
+        className="min-h-11 px-4 py-2 rounded border border-equine-silver/30 disabled:opacity-40">
+        {completed ? "Ownership completion recorded" : checking ? "Check original acceptance" : "Accept ownership"}
+      </button>
+      <p role="status" aria-live="polite">
+        {locked ? "This acceptance is held in its original context. Reopen it there to check the original outcome."
+          : message || (checking ? "Keep the original acceptance held until its outcome is confirmed." : "")}
+      </p>
+      {!locked && editor.error ? <p role="alert">{editor.error}</p> : null}
+      {!locked && editor.auditNotice?.message ? <p role="status">{editor.auditNotice.message}</p> : null}
+    </div>
+  );
+}
+
+const EMPTY_OWNERSHIP_COMPLETION_FORM = {};
+
+function DormantOwnershipCompletion({ horseId, transferId }) {
+  const [form, setForm] = useState(EMPTY_OWNERSHIP_COMPLETION_FORM);
+  const editor = useRegisteredEditor({
+    adapter: "horse_ownership_completion", subjectId: horseId, recordId: transferId,
+    routePrefix: "/horse-transfers", form, setForm, emptyForm: EMPTY_OWNERSHIP_COMPLETION_FORM,
+    sourceVersion: null, baseVersion: null, enabled: false, label: "Ownership acceptance",
+    retainOriginalScope: true, validateDomainResult: hasCommittedOwnershipEffect,
+  });
+  // P1/P2 activation is withheld. These documented Care options request original
+  // scope retention and the closed HLC result boundary; Care's shared hook owns
+  // captured-attempt binding. Its implementation is not yet composed here, and
+  // approved source/base binding remains unavailable. Options and transport
+  // helpers do not replace that lifecycle or turn a source view into authority.
+  return (
+    <fieldset disabled aria-label="Ownership acceptance unavailable">
+      <p>Ownership acceptance is unavailable until its source and recovery contracts are connected.</p>
+      <HorseOwnershipCompletionControls editor={editor} />
+    </fieldset>
+  );
+}
+
+// Exported for later reviewed integration only. TransferCard deliberately keeps
+// its shipped wiring below; no runtime path mounts this dormant keyed wrapper.
+// There is intentionally no caller-controlled ready/enabled/sourceView prop.
+export function HorseOwnershipCompletion({ horseId, transferId }) {
+  return <DormantOwnershipCompletion key={JSON.stringify([horseId, transferId])}
+    horseId={horseId} transferId={transferId} />;
+}
 
 const STATUS_COPY = {
   owner_approved: "Owner approved",
@@ -10,11 +237,42 @@ const STATUS_COPY = {
   canceled: "Canceled",
 };
 
-function TransferCard({ transfer, onAccepted, canBarnApprove }) {
+// What staged acceptance will and will not do, reviewed before accepting.
+function AcceptReview({ review, onConfirm, onClose, working }) {
+  const items = review.critical_items || [];
+  return (
+    <section data-testid="transfer-accept-review"
+      className="mt-4 rounded border border-equine-silver/20 bg-equine-silver/5 p-3 space-y-2 text-[12px] text-equine-platinum/75">
+      <p>Accepting makes you the owner now.</p>
+      <p>
+        {review.physical_movement_required
+          ? "The horse stays at its current barn until a move to your barn is started and the receiving barn accepts it."
+          : "The horse stays at its current barn."}
+      </p>
+      {items.length ? (
+        <p>{items.length} critical care item{items.length === 1 ? "" : "s"} (medication, injury or stall rest) will need to be confirmed as handed over.</p>
+      ) : null}
+      <div className="flex gap-2">
+        <button type="button" onClick={onConfirm} disabled={working} data-testid="transfer-accept-confirm"
+          className="min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 text-equine-silver px-4 py-2 rounded disabled:opacity-40">
+          {working ? "Accepting…" : "Confirm acceptance"}
+        </button>
+        <button type="button" onClick={onClose} disabled={working}
+          className="min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 text-equine-platinum/70 px-4 py-2 rounded">
+          Not now
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function TransferCard({ transfer, onAccepted, canBarnApprove, staged, isRecipient }) {
   const [preview, setPreview] = useState(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState(null);
+  const [review, setReview] = useState(null);
+  const [acceptId, clearAcceptId] = useAttemptId(`transfer-accept-${transfer.id}`);
 
   const loadPreview = async () => {
     setLoadingPreview(true);
@@ -46,10 +304,35 @@ function TransferCard({ transfer, onAccepted, canBarnApprove }) {
     setWorking(true);
     setError(null);
     try {
-      await api.post(`/horse-transfers/${transfer.id}/accept`, {});
+      // Ask the server which acceptance runs here if the page has not heard yet.
+      const isStaged = staged ?? Boolean((await api.get("/horse-transfers/capabilities")).data?.staged_continuity?.available);
+      if (isStaged) {
+        const response = await api.get(`/horse-transfers/${transfer.id}/continuity-preview`);
+        setReview(response.data);
+      } else {
+        await api.post(`/horse-transfers/${transfer.id}/accept`, {});
+        onAccepted();
+      }
+    } catch (e) {
+      setError(errorText(e, "Could not accept transfer."));
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const confirmAccept = async () => {
+    setWorking(true);
+    setError(null);
+    try {
+      await api.post(`/horse-transfers/${transfer.id}/accept`, {
+        request_id: acceptId, review_version: review.review_version,
+      });
+      clearAcceptId();
+      setReview(null);
       onAccepted();
     } catch (e) {
-      setError(e?.response?.data?.detail || "Could not accept transfer.");
+      if (e?.response?.data?.detail?.code === "transfer_review_changed") setReview(null);
+      setError(errorText(e, "Acceptance is not confirmed. Check this transfer again before retrying."));
     } finally {
       setWorking(false);
     }
@@ -91,17 +374,23 @@ function TransferCard({ transfer, onAccepted, canBarnApprove }) {
               {working ? "Approving…" : "Barn Approve"}
             </button>
           ) : null}
-          <button
-            type="button"
-            onClick={accept}
-            disabled={working || transfer.status === "owner_approved"}
-            data-testid={`horse-transfer-accept-${transfer.id}`}
-            className="min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 text-equine-silver px-4 py-2 rounded disabled:opacity-40"
-          >
-            {working ? "Accepting…" : "Accept"}
-          </button>
+          {transfer.status !== "accepted" && isRecipient ? (
+            <button
+              type="button"
+              onClick={accept}
+              disabled={working || transfer.status === "owner_approved"}
+              data-testid={`horse-transfer-accept-${transfer.id}`}
+              className="min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 text-equine-silver px-4 py-2 rounded disabled:opacity-40"
+            >
+              {working ? "Accepting…" : "Accept"}
+            </button>
+          ) : null}
         </div>
       </div>
+      {review ? (
+        <AcceptReview review={review} working={working} onConfirm={confirmAccept} onClose={() => setReview(null)} />
+      ) : null}
+      {transfer.continuity ? <TransferContinuity transfer={transfer} onChanged={onAccepted} /> : null}
       {preview ? (
         <section
           data-testid={`horse-transfer-preview-body-${transfer.id}`}
@@ -133,6 +422,7 @@ export default function HorseTransfers() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const canBarnApprove = ["admin", "barn_manager"].includes((user?.role || "").toLowerCase());
+  const [staged, setStaged] = useState(null);
 
   const refetch = () => {
     setLoading(true);
@@ -150,6 +440,9 @@ export default function HorseTransfers() {
 
   useEffect(() => {
     refetch();
+    api.get("/horse-transfers/capabilities")
+      .then((response) => setStaged(Boolean(response.data?.staged_continuity?.available)))
+      .catch(() => setStaged(null));
   }, []);
 
   if (loading) {
@@ -173,6 +466,8 @@ export default function HorseTransfers() {
               transfer={transfer}
               onAccepted={refetch}
               canBarnApprove={canBarnApprove}
+              staged={staged}
+              isRecipient={transfer.to_owner_user_id === user?.id}
             />
           ))}
         </div>

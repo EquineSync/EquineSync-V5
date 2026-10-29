@@ -135,6 +135,12 @@ DELETED_ACCOUNT_COLLECTIONS: tuple = (
     "refresh_tokens",
     "notifications",
     "notification_preferences",
+    # FF-05-R009 Gmail import: the sealed refresh token, sign-in state,
+    # recurring candidates and the import ledger (sender, message ids).
+    "inbox_connections",
+    "inbox_oauth_states",
+    "inbox_candidates",
+    "inbox_imports",
 )
 
 # Row fields a legal hold's ``user_id`` scope is matched against.

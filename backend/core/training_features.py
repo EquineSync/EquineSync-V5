@@ -1,0 +1,24 @@
+"""Per-environment switches for Training group features.
+
+Staging runs with ``APP_ENV=production`` (docs/PILOT_SUPPORT_RUNBOOK.md), so
+the environment name cannot tell staging from production. Each Training
+feature is named in ``TRAINING_FEATURES``, a comma-separated list set per
+Render service. Unset means every Training feature is off, which is the
+production default.
+"""
+from __future__ import annotations
+
+import os
+from typing import Mapping, Optional
+
+ENV_VAR = "TRAINING_FEATURES"
+EVENTS = "events"
+PRACTICE = "practice"  # FF-16 rider practice checklists, self-reports, responses
+LESSONS = "lessons"  # FF-15 lesson scheduling additions
+RESULTS = "results"  # FF-17-R011 actual results; needs ``events`` too
+PROGRAMS = "programs"  # FF-13 training programs and enrollment
+
+
+def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = (env if env is not None else os.environ).get(ENV_VAR) or ""
+    return feature in {part.strip().lower() for part in raw.split(",") if part.strip()}

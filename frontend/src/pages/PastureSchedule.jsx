@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { api } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
+import { refusalText, versionConfig } from "../lib/recordWrites";
 
 const STATUSES = ["planned", "active", "weather_hold", "complete"];
 const STATUS_TONE = {
@@ -62,11 +63,11 @@ export default function PastureSchedule() {
   const setStatus = async (record, status) => {
     setSavingId(record.id);
     try {
-      await api.patch(`/feature-modules/pasture-schedule/records/${record.id}`, { data: { status } });
+      await api.patch(`/feature-modules/pasture-schedule/records/${record.id}`, { data: { status } }, versionConfig(record));
       toast.success("Schedule updated");
       load();
     } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not update schedule");
+      toast.error(refusalText(err, "Could not update schedule"));
     } finally {
       setSavingId(null);
     }
@@ -74,11 +75,11 @@ export default function PastureSchedule() {
 
   const archiveRecord = async (record) => {
     try {
-      await api.delete(`/feature-modules/pasture-schedule/records/${record.id}`);
+      await api.delete(`/feature-modules/pasture-schedule/records/${record.id}`, versionConfig(record));
       toast.success("Archived");
       load();
     } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not archive block");
+      toast.error(refusalText(err, "Could not archive block"));
     }
   };
 

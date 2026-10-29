@@ -92,8 +92,10 @@ async def create_upload_intent(
     horse = await require_provider_horse_access(db, user, horse_id)
     barn_id = horse.get("barn_id") or user.get("barn_id") or "primary"
     key = build_key("default", STORAGE_KIND, f"provider-{user.get('id')}/{horse_id}", filename, barn_id=barn_id)
+    from core import upload_verification
     intent: UploadIntent = get_provider().prepare_upload(
         key=key, mime=mime_type, byte_size=byte_size, ttl_minutes=UPLOAD_TTL_MINUTES,
+        **upload_verification.signed_length_kwargs(byte_size),
     )
     now = _now_iso()
     row = {
@@ -137,16 +139,62 @@ async def _own_document(db, user: Dict[str, Any], document_id: str) -> Dict[str,
 async def confirm_upload(db, user: Dict[str, Any], document_id: str, *, sha256: Optional[str] = None,
                          byte_size: Optional[int] = None) -> Dict[str, Any]:
     row = await _own_document(db, user, document_id)
-    if row.get("status") == STATUS_UPLOADED:
-        return safe_document(row)
+    await require_provider_horse_access(db, user, row.get("horse_id"))
     if byte_size is not None and int(byte_size) != int(row.get("byte_size") or 0):
         raise HTTPException(409, "Uploaded size does not match the intent")
+    supplied_hash = sha256.strip().lower() if sha256 else None
+    if row.get("status") == STATUS_UPLOADED:
+        if not row.get("uploaded_at") or (supplied_hash is not None and supplied_hash != row.get("sha256")):
+            raise HTTPException(409, "Confirmation does not match the recorded upload")
+        return safe_document(row)
+    if row.get("status") != STATUS_PENDING:
+        raise HTTPException(409, "Document is not awaiting upload confirmation")
+    # FF-31-R001 (COMMS_FEATURES=verified_uploads): the store, not the client, says what arrived.
+    from core import upload_verification
+    stored = await upload_verification.require_stored_object(
+        get_provider(), row.get("storage_key"), byte_size=row.get("byte_size"), mime=row.get("mime_type"))
+
+    # Bind the reviewed intent, including absent optional publication/archive
+    # fields. This does not fence a separate grant revocation after the check.
+    source_fields = set(row) | {"archived_at", "archived_by", "sha256", "uploaded_at", "storage_verified_at",
+                                "storage_etag"}
+    query = {field: {"$exists": True, "$eq": row[field]} if field in row else {"$exists": False}
+             for field in source_fields}
     update = {"status": STATUS_UPLOADED, "uploaded_at": _now_iso()}
-    if sha256:
-        update["sha256"] = sha256.strip().lower()
-    await _coll(db).update_one({"id": document_id}, {"$set": update})
-    row.update(update)
-    return safe_document(row)
+    if supplied_hash is not None:
+        update["sha256"] = supplied_hash
+    if stored is not None:
+        update["storage_verified_at"] = update["uploaded_at"]
+        update["storage_etag"] = stored.get("etag")
+    try:
+        result = await _coll(db).update_one(query, {"$set": update})
+    except Exception:
+        # The write may have landed. Only a later explicit same-ID request may
+        # reconcile it; this call does not retry or manufacture a successful row.
+        raise HTTPException(503, "Upload confirmation is unconfirmed; retain this document") from None
+    matched = getattr(result, "matched_count", None) if getattr(result, "acknowledged", None) is True else None
+    if type(matched) is not int or matched not in (0, 1) or (
+            matched == 1 and getattr(result, "modified_count", None) != 1):
+        raise HTTPException(503, "Upload confirmation is unconfirmed; retain this document")
+
+    # A successful CAS and a competing identical confirmation both return the
+    # persisted winner, never this invocation's speculative timestamp.
+    try:
+        current = await _own_document(db, user, document_id)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, "Upload confirmation is unconfirmed; retain this document") from None
+    await require_provider_horse_access(db, user, current.get("horse_id"))
+    publication_fields = {"status", "uploaded_at", "sha256", "storage_verified_at", "storage_etag"}
+    before_source = {key: value for key, value in row.items() if key not in publication_fields}
+    after_source = {key: value for key, value in current.items() if key not in publication_fields}
+    if (before_source != after_source or current.get("status") != STATUS_UPLOADED
+            or not current.get("uploaded_at")
+            or current.get("sha256") != update.get("sha256", row.get("sha256"))
+            or (matched == 1 and current.get("uploaded_at") != update["uploaded_at"])):
+        raise HTTPException(409, "Document changed; confirmation does not match the recorded upload")
+    return safe_document(current)
 
 
 async def archive_document(db, user: Dict[str, Any], document_id: str) -> Dict[str, Any]:
@@ -199,6 +247,8 @@ async def facility_document(db, user: Dict[str, Any], horse: Dict[str, Any], doc
 
 
 async def ensure_provider_document_indexes(db) -> None:
+    from core import provider_document_handoffs  # FF-26-R006, inert until its switch is on
+    await provider_document_handoffs.ensure_indexes(db)
     await _coll(db).create_index([("provider_user_id", 1), ("created_at", -1)])
     await _coll(db).create_index([("horse_id", 1), ("barn_id", 1), ("status", 1)])
     await _coll(db).create_index([("archived_at", 1)])

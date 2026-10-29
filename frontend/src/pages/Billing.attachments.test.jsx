@@ -245,3 +245,15 @@ test("file picker explains supported originals and refuses more than twenty sele
   expect(privateState.preserve).not.toHaveBeenCalled();
   expect(api.post).not.toHaveBeenCalled();
 });
+
+// FF-39-R013: a recovered reference whose file is gone stays selected and pending.
+test.each([
+  ["no file is preserved for it", () => { files = []; }],
+  ["it belongs to another private recovery", () => { files = [file]; privateState.draftId = "private-other"; }],
+])("a selected file that is unavailable because %s is flagged and kept, never silently dropped", (_label, arrange) => {
+  arrange();
+  const onChange = jest.fn();
+  render(<InvoiceDraftAttachments selected={refs} onChange={onChange} onStatus={jest.fn()} disabled={false} />);
+  expect(screen.getByRole("alert")).toHaveTextContent("A selected file is unavailable");
+  expect(onChange).not.toHaveBeenCalled();
+});

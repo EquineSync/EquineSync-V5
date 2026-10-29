@@ -242,3 +242,15 @@ test.each([129,256])("a valid %i-codepoint astral root remains readable without 
  expect(await screen.findByText("Authorized private content")).toBeVisible(); expect(screen.queryByRole("button", { name: "Retry Messages" })).toBeNull();
  expect(api.get).toHaveBeenCalledWith("/messages/conversation", expect.objectContaining({ params: { conversation_id: root } })); expect(api.post).not.toHaveBeenCalled();
 });
+test("FF-28-R011: a corrected message names the correction in text and keeps every earlier version readable", async () => {
+ const versions = [{ version: 1, body: "First wording", at: "2026-10-19T00:30:00Z", reason: null }, { version: 2, body: "Second wording", at: "2026-10-19T00:45:00Z", reason: "Typo" }, { version: 3, body: "Authorized private content", at: "2026-10-19T01:00:00Z", reason: null }];
+ thread = dto(); thread.messages[0].correction = { version: 3, corrected_at: "2026-10-19T01:00:00Z", versions };
+ mount(); await screen.findByText("Authorized private content");
+ const lineage = screen.getByTestId("participant-lineage-root"); expect(lineage).toHaveTextContent("version 3"); expect(screen.queryByText("First wording")).toBeNull();
+ fireEvent.click(screen.getByRole("button", { name: "Show earlier versions" }));
+ expect(screen.getByText("First wording")).toBeVisible(); expect(screen.getByText("Second wording")).toBeVisible(); expect(lineage).toHaveTextContent(/Version 2 · .* · Typo/);
+ expect(api.post).not.toHaveBeenCalled();
+});
+test("FF-28-R011: an uncorrected message shows no correction label", async () => {
+ mount(); await screen.findByText("Authorized private content"); expect(screen.queryByTestId("participant-lineage-root")).toBeNull(); expect(screen.queryByText(/Corrected/)).toBeNull();
+});

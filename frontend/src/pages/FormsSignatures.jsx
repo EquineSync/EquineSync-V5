@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
+import AgreementTextCard from "../components/AgreementTextCard";
 
 const STATUSES = ["draft", "sent", "signed", "expired"];
 const STATUS_TONE = { draft: "neutral", sent: "warning", signed: "success", expired: "critical" };
@@ -165,6 +166,7 @@ export default function FormsSignatures() {
                     </div>
                     <StatusPill tone="neutral">{template.status}</StatusPill>
                   </div>
+                  <AgreementTextCard template={template} />
                 </div>
               ))}
             </div>

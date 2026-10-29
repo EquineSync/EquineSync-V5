@@ -28,6 +28,8 @@ from core.access_editor_commands import update_one as access_update, final_inser
 from fastapi import HTTPException
 
 from core import barn_scope
+from core.account_memberships import (MEMBERSHIP_STATUS_SUSPENDED, PRINCIPAL_STATUS_PROJECTION, membership_status_for_user,
+                                      principal_is_current)
 
 COLLECTION = "barn_privilege_grants"
 INVOICE_AUTHORITY = "invoice_authority"
@@ -52,12 +54,16 @@ def _name(person: Dict[str, Any]) -> str:
 async def _trainer_in_barn(db, user: Dict[str, Any], trainer_user_id: str, *, roles=("trainer",)) -> Dict[str, Any]:
     trainer = await db.users.find_one(
         {"id": trainer_user_id, "barn_id": _barn(user), "role": {"$in": list(roles)}},
-        {"_id": 0, "id": 1, "full_name": 1, "email": 1, "account_status": 1},
+        {**PRINCIPAL_STATUS_PROJECTION, "full_name": 1, "email": 1},
     )
     if not trainer:
         raise HTTPException(404, "That person was not found among this barn's staff" if len(roles) > 1 else "That trainer was not found in this barn")
-    if (trainer.get("account_status") or "").lower() == "suspended":
+    if membership_status_for_user(trainer) == MEMBERSHIP_STATUS_SUSPENDED:
         raise HTTPException(409, "That account is suspended")
+    # FF-04-R014: read at commit, so a stale editor cannot hand staff
+    # authority to an account that ended or lost its role after it opened.
+    if not principal_is_current(trainer):
+        raise HTTPException(409, "That account is not active")
     return trainer
 
 
@@ -101,9 +107,20 @@ async def cover_grantor_ids(db, user: Dict[str, Any]) -> List[str]:
             {"barn_id": _barn(user), "kind": LESSON_COVER, "grantee_user_id": user["id"], "status": "active"},
             {"_id": 0, "grantor_user_id": 1},
         ).to_list(200)
+        grantors = sorted({r["grantor_user_id"] for r in rows if r.get("grantor_user_id")})
+        # FF-04-R009 (founder decision, 25 Oct 2026): cover exists because the
+        # trainer is unavailable, so a suspension keeps it working; only a
+        # grantor known to have ENDED (deleted or disabled) stops it. Accounts
+        # are tombstoned, never removed, so a missing row is not an end.
+        # Keep this import local: test_lesson_completion_current_safety
+        # extracts this function's source alone into a stub module.
+        from core.account_memberships import (MEMBERSHIP_STATUS_ENDED, PRINCIPAL_STATUS_PROJECTION,
+                                              membership_status_for_user)
+        ended = {u["id"] for u in await db.users.find({"id": {"$in": grantors}}, PRINCIPAL_STATUS_PROJECTION)
+                 .to_list(len(grantors) or 1) if membership_status_for_user(u) == MEMBERSHIP_STATUS_ENDED}
     except Exception:  # a store that cannot answer grants nothing
         return []
-    return [r["grantor_user_id"] for r in rows if r.get("grantor_user_id")]
+    return [r["grantor_user_id"] for r in rows if r.get("grantor_user_id") and r["grantor_user_id"] not in ended]
 
 
 async def _create(db, user, *, kind: str, grantor: Dict[str, Any], grantee: Dict[str, Any], status: str) -> Dict[str, Any]:
@@ -137,7 +154,11 @@ async def grant_invoice_draft_preparation(db, user, trainer_user_id):
     person = await draft.current_adult(db, {**user, "id": trainer_user_id})
     if person.get("role") not in draft.GRANTEE_ROLES:
         raise HTTPException(404, "That person is not current staff in this facility")
-    target = await db.users.find_one({"id": trainer_user_id}, {"_id": 0, "id": 1, "full_name": 1})
+    target = await db.users.find_one({"id": trainer_user_id}, {**PRINCIPAL_STATUS_PROJECTION, "full_name": 1})
+    # FF-04-R014: the same commit-time read as _trainer_in_barn; a pending or
+    # rejected role is not current staff either.
+    if not principal_is_current(target):
+        raise HTTPException(409, "That account is not active")
     return await _create(db, user, kind=draft.KIND, grantor=user, grantee=target, status="active")
 
 

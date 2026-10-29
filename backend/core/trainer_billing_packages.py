@@ -185,6 +185,10 @@ def refund_plan(purchase: dict, credits_to_refund: int) -> dict:
         fee_refunded = 0
     refund_cents = proceeds_refunded + fee_refunded
     refund_cents = min(refund_cents, money["paid_cents"] - already_refunded_cents)
+    if not full_unused:
+        # A partial refund reverses exactly what the payer gets back from the
+        # trainer's transfer, so a capped refund caps the reversal with it.
+        proceeds_refunded = min(proceeds_refunded, refund_cents)
     return {
         "credits_to_refund": credits_to_refund,
         "credits_consumed": consumed,

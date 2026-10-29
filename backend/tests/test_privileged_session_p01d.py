@@ -780,9 +780,12 @@ _INVENTORY_REQUESTS = {
     "/api/admin/users/{user_id}/grant-facility-access": ("TARGET", {"create_new_barn": False}),
     "/api/admin/review-queue/{user_id}/approve": ("TARGET", {}),
     "/api/admin/review-queue/{user_id}/reject": ("TARGET", {"reason": "p01d"}),
+    "/api/admin/provider-credentials/{credential_id}/decision": ("cred_p01d", {"action": "reject", "expected_revision": 0, "reason": "p01d"}),
     "/api/admin/billing/providers/{user_id}/fee-tier": ("TARGET", {"tier": "standard", "reason": "p01d"}),
     "/api/admin/billing/practices/{practice_id}/fee-tier": ("prac_p01d", {"tier": "standard", "reason": "p01d"}),
     "/api/admin/billing/barns/{barn_id}/platform-fee": ("barn_p01d", {"mode": "default", "reason": "p01d"}),
+    "/api/admin/billing/comps": (None, {"plan_tier_code": "starter_barn", "barn_id": "barn_p01d", "reason": "p01d comp reason"}),
+    "/api/admin/billing/comps/{subscription_id}/end": ("comp_p01d", {"reason": "p01d end reason"}),
     "/api/admin/billing/kyc/accounts/{kind}/{account_id}/override": ("provider/TARGET", {"action": "hold", "reason": "p01d hold"}),
     "/api/admin/billing/resync": (None, {"kind": "subscription", "stripe_id": "sub_p01d"}),
     "/api/admin/billing/subscriptions/{subscription_id}/resync": ("sub_p01d", {}),
@@ -820,6 +823,7 @@ def _counts(db) -> dict:
 def test_pd19_the_whole_step_up_inventory_refuses_a_stale_step_up_with_zero_effects(client, isolated_app_database, monkeypatch):
     db = isolated_app_database
     monkeypatch.setenv("ALLOW_SEED_ROUTE", "true")
+    monkeypatch.setenv("PROVIDER_FEATURES", "credentials")  # the credential routes are 404 while it is off
     import notifications as notifications_module
 
     async def _no_drain(_db):  # the fresh pass must not dispatch anything from this database
@@ -878,7 +882,7 @@ def test_pd19_the_whole_step_up_inventory_refuses_a_stale_step_up_with_zero_effe
     assert r.status_code == 200, r.text
     assert db.users.find_one({"id": target})["account_status"] == "active"
     # The whole inventory is what the packet says it is.
-    assert len(ps.STEP_UP_ACTIONS) == 41 and len(ps.STEP_UP_ON_APPLY_ACTIONS) == 2
+    assert len(ps.STEP_UP_ACTIONS) == 44 and len(ps.STEP_UP_ON_APPLY_ACTIONS) == 2
 
 
 # ---------------------------------------------------------------------------

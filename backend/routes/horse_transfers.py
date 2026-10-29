@@ -16,7 +16,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pymongo.errors import DuplicateKeyError
 from pydantic import BaseModel, Field
 
-from core import audit
+from core import audit, hlc_features
+from core import horse_transfer_continuity as continuity
 from core.tenancy import barn_filter, resolve_barn_id
 from routes.admin_portal._helpers import _redact_stripe_in_string
 from routes.horse_ledger import build_owner_safe_transfer_care_summary
@@ -139,6 +140,24 @@ class TransferStatusPatch(BaseModel):
     reason: Optional[str] = None
 
 
+class TransferAccept(TransferStatusPatch):
+    # Staged acceptance only: the attempt's stable id and the reviewed version
+    # from /continuity-preview.
+    request_id: Optional[str] = None
+    review_version: Optional[str] = None
+
+
+class TransferMoveStart(BaseModel):
+    note: Optional[str] = Field(default=None, max_length=500)
+
+
+class TransferReconcile(BaseModel):
+    request_id: str
+    continuity_version: int
+    acknowledged_item_ids: List[str] = Field(default_factory=list)
+    note: Optional[str] = Field(default=None, max_length=1000)
+
+
 def build_router(*, db, get_current_user, new_id) -> APIRouter:
     router = APIRouter(prefix="/horse-transfers", tags=["horse-transfers"])
 
@@ -169,6 +188,13 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             transfer.get("source_barn_id"),
             transfer.get("destination_barn_id"),
         }
+
+    def _view(user: Dict[str, Any], transfer: Dict[str, Any]) -> Dict[str, Any]:
+        out = _transfer_projection(transfer)
+        staged = continuity.project(user, transfer)
+        if staged is not None:
+            out["continuity"] = staged
+        return out
 
     def _transfer_projection(transfer: Dict[str, Any]) -> Dict[str, Any]:
         return {
@@ -303,18 +329,58 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 {"source_barn_id": bid},
                 {"destination_barn_id": bid},
             ])
+        # An accepted transfer whose continuity is still held is not finished.
+        open_states = [{"status": {"$in": sorted(ACTIVE_TRANSFER_STATUSES)}},
+                       {"status": "accepted", "continuity.state": continuity.HELD}]
         rows = await db[TRANSFER_REQUEST_COLLECTION].find(
-            {"status": {"$in": sorted(ACTIVE_TRANSFER_STATUSES)}, "$or": clauses},
+            {"$and": [{"$or": open_states}, {"$or": clauses}]},
             {"_id": 0},
         ).sort("created_at", -1).to_list(100)
-        return {"items": [_transfer_projection(r) for r in rows]}
+        return {"items": [_view(user, await continuity.sync_physical(db, r)) for r in rows]}
+
+    @router.get("/capabilities")
+    async def transfer_capabilities(user=Depends(get_current_user)):
+        """Which transfer actions this environment supports, and why not."""
+        staged = hlc_features.enabled(hlc_features.STAGED_TRANSFERS)
+        return {
+            "staged_continuity": {
+                "available": staged,
+                "reason": None if staged else
+                "Accepting a transfer changes the owner and moves the horse in one step here. "
+                "Staged acceptance, physical moves and reconciliation are not switched on in this environment.",
+            },
+            # POST /horses/{id}/transfer: management notes a transfer; as
+            # "completed" it rewrites owner_id alone, with no handover stages.
+            "management_recorded_ownership": {
+                "available": not staged,
+                "reason": "Ownership changes only when the new owner accepts a transfer started by the current "
+                          "owner. Management can record a transfer as pending or approved."
+                if staged else
+                "Management can record an ownership change as completed. It replaces the recorded owner only: "
+                "nothing about the horse's location, care or access is handed over.",
+            },
+        }
 
     @router.get("/{transfer_id}")
     async def get_transfer(transfer_id: str, user=Depends(get_current_user)):
         transfer = await _load_transfer(transfer_id)
         if not _can_view_transfer(user, transfer):
             raise HTTPException(404, "Transfer request not found.")
-        return _transfer_projection(transfer)
+        return _view(user, await continuity.sync_physical(db, transfer))
+
+    @router.get("/{transfer_id}/continuity-preview")
+    async def continuity_preview(transfer_id: str, user=Depends(get_current_user)):
+        """What accepting will and will not do, and the version to accept against."""
+        if not hlc_features.enabled(hlc_features.STAGED_TRANSFERS):
+            raise HTTPException(404, "Transfer request not found.")
+        transfer = await _load_transfer(transfer_id)
+        party = user.get("id") == transfer.get("to_owner_user_id") or continuity.may_see_care_labels(user, transfer)
+        if transfer.get("status") not in ACTIVE_TRANSFER_STATUSES or not party:
+            raise HTTPException(404, "Transfer request not found.")
+        horse = await db.horses.find_one({"id": transfer.get("horse_id")}, {"_id": 0})
+        if not horse:
+            raise HTTPException(404, "Transfer request not found.")
+        return await continuity.preview(db, user, transfer, horse)
 
     @router.get("/{transfer_id}/export-preview")
     async def export_preview(
@@ -458,10 +524,12 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     @router.post("/{transfer_id}/accept")
     async def accept_transfer(
         transfer_id: str,
-        body: TransferStatusPatch,
+        body: TransferAccept,
         user=Depends(get_current_user),
     ):
         transfer = await _load_transfer(transfer_id)
+        if hlc_features.enabled(hlc_features.STAGED_TRANSFERS):
+            return await _accept_staged(transfer, body, user)
         if transfer.get("requires_barn_approval") and transfer.get("status") != "barn_approved":
             raise HTTPException(409, "Barn approval is required before new-owner acceptance.")
         if transfer.get("status") not in {"pending_acceptance", "barn_approved"}:
@@ -537,6 +605,85 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         updated = await db[TRANSFER_REQUEST_COLLECTION].find_one({"id": transfer_id}, {"_id": 0})
         return _transfer_projection(updated)
 
+    async def _accept_staged(transfer: Dict[str, Any], body: TransferAccept, user: Dict[str, Any]):
+        request_id = continuity.request_id_of(body.request_id)
+        accepted = ((transfer.get("continuity") or {}).get("stages") or {}).get("acceptance") or {}
+        if user.get("id") == transfer.get("to_owner_user_id") and accepted.get("request_id") == request_id:
+            return _view(user, transfer)  # the same attempt, already recorded
+        if transfer.get("requires_barn_approval") and transfer.get("status") != "barn_approved":
+            raise HTTPException(409, "Barn approval is required before new-owner acceptance.")
+        if transfer.get("status") not in {"pending_acceptance", "barn_approved"}:
+            raise HTTPException(409, "Transfer must be ready for new-owner acceptance.")
+        if user.get("id") != transfer.get("to_owner_user_id"):
+            raise HTTPException(404, "Transfer request not found.")
+        horse = await db.horses.find_one({"id": transfer["horse_id"]}, {"_id": 0})
+        if not horse:
+            raise HTTPException(404, "Horse not found.")
+        snapshot = await _build_export_snapshot(transfer, horse)
+        updated = await continuity.accept(
+            db, user, transfer, horse, request_id=request_id, reviewed_version=body.review_version,
+            reason=body.reason, snapshot=snapshot, policy_version=TRANSFER_POLICY_VERSION)
+        await audit.record(
+            action="horse_transfer.accepted",
+            user=user,
+            barn_id=transfer.get("source_barn_id"),
+            resource_type="horse_transfer",
+            resource_id=transfer["id"],
+            metadata={
+                "horse_id": transfer["horse_id"],
+                "categories": transfer.get("categories") or [],
+                "policy_version": TRANSFER_POLICY_VERSION,
+                "archive_id": updated.get("archive_id"),
+                "staged": True,
+                "physical_movement": updated["continuity"]["stages"]["physical_movement"]["state"],
+            },
+            _db=db,
+        )
+        return _view(user, updated)
+
+    async def _staged_transfer(transfer_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
+        # The switch governs new staged acceptances. A transfer already accepted
+        # in stages keeps its actions, so it can always be finished.
+        transfer = await _load_transfer(transfer_id)
+        if not transfer.get("continuity") or not _can_view_transfer(user, transfer):
+            raise HTTPException(404, "Transfer request not found.")
+        return await continuity.sync_physical(db, transfer)
+
+    @router.post("/{transfer_id}/start-move")
+    async def start_transfer_move(transfer_id: str, body: TransferMoveStart, user=Depends(get_current_user)):
+        transfer = await _staged_transfer(transfer_id, user)
+        return _view(user, await continuity.start_move(db, user, transfer, note=body.note))
+
+    @router.post("/{transfer_id}/successor-access")
+    async def retry_successor_access(transfer_id: str, user=Depends(get_current_user)):
+        transfer = await _staged_transfer(transfer_id, user)
+        view = continuity.project(user, transfer)
+        if not view["can_retry_successor_access"]:
+            raise HTTPException(409, "There is no failed access step to retry.")
+        await continuity.grant_successor_access(db, transfer)
+        return _view(user, await _load_transfer(transfer_id))
+
+    @router.post("/{transfer_id}/reconcile")
+    async def reconcile_transfer(transfer_id: str, body: TransferReconcile, user=Depends(get_current_user)):
+        transfer = await _staged_transfer(transfer_id, user)
+        request_id = continuity.request_id_of(body.request_id)
+        updated = await continuity.reconcile(
+            db, user, transfer, request_id=request_id, continuity_version=body.continuity_version,
+            acknowledged=body.acknowledged_item_ids, note=body.note)
+        if updated is not transfer:
+            await audit.record(
+                action="horse_transfer.reconciled",
+                user=user,
+                barn_id=updated["continuity"]["stages"]["physical_movement"].get("to_barn_id")
+                or transfer.get("source_barn_id"),
+                resource_type="horse_transfer",
+                resource_id=transfer_id,
+                metadata={"horse_id": transfer["horse_id"],
+                          "acknowledged_items": len(body.acknowledged_item_ids)},
+                _db=db,
+            )
+        return _view(user, updated)
+
     from core import care_editor_commands as editors
     editors.register_source(router, db, get_current_user, "transfer")
     async def transfer_subject(body, user, context):
@@ -548,4 +695,16 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if transfer.get('horse_id') != context['subject_id']: raise HTTPException(404, "Transfer unavailable.")
     editors.bind(router, db, get_current_user, "transfer", "cancel", cancel_transfer, arguments={"transfer_id": lambda body, ctx: body.get('transfer_id')}, body_transform=lambda body, ctx: TransferStatusPatch(), validator=cancel_subject)
 
+    return router
+
+
+def build_ownership_completion_router(*, db, get_current_user) -> APIRouter:
+    """Unmounted P0 ownership adapter; existing product router is unchanged.
+
+    G3 must integrate both terminal paths, current source/client transport and
+    action/read/writer participants together before mounting this router.
+    """
+    from core.horse_ownership_transfers import register_ownership_editor
+    router = APIRouter(prefix="/horse-transfers", tags=["horse-ownership-completion"])
+    register_ownership_editor(router, db=db, get_current_user=get_current_user, action="accept")
     return router

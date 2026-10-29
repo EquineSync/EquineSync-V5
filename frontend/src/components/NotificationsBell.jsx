@@ -107,12 +107,38 @@ function NotificationsWorkspace() {
     return () => document.removeEventListener("mousedown", onClick);
   }, [open,guardLeave]);
 
-  const markAll = async () => {
+  // FF-29-R001: mark only what this page displayed. Other pages and anything
+  // that arrived after the list was fetched stay unread.
+  const shownUnreadIds = data.items.filter((n) => !n.read_at).map((n) => n.id);
+  const [readAnnouncement, setReadAnnouncement] = useState("");
+  const [markingShown, setMarkingShown] = useState(false);
+  const statusRef = useRef(null);
+  const markShownRef = useRef(null);
+  const markingRef = useRef(false);
+  const refocusMarkShown = useRef(false);
+  // After a failed attempt the re-enabled button gets focus back for a retry.
+  useEffect(() => {
+    if (!markingShown && refocusMarkShown.current) { refocusMarkShown.current = false; markShownRef.current?.focus(); }
+  }, [markingShown]);
+  // A repeated message is cleared first so the live region announces it again.
+  const announce = (text) => { setReadAnnouncement(""); setTimeout(() => setReadAnnouncement(text), 50); };
+  const markShown = async () => {
+    if (markingRef.current || shownUnreadIds.length === 0) return;
+    markingRef.current = true;
+    setMarkingShown(true);
+    // The button disappears once nothing shown is unread; keep keyboard focus in the panel.
+    statusRef.current?.focus();
     try {
-      await api.post("/notifications/read-all",{},requestConfig);
+      await api.post("/notifications/read-displayed",{ids:shownUnreadIds},requestConfig);
+      announce(shownUnreadIds.length === 1 ? "The notification shown is marked read." : "The notifications shown are marked read.");
       refresh();
     } catch (err) {
-      console.warn("[notifications] mark-all failed", err);
+      announce("Could not mark these notifications as read.");
+      console.warn("[notifications] mark-shown failed", err);
+      refocusMarkShown.current = true;
+    } finally {
+      markingRef.current = false;
+      setMarkingShown(false);
     }
   };
 
@@ -136,7 +162,7 @@ function NotificationsWorkspace() {
     <div className="relative" ref={ref}>
       <button
         data-testid="notifications-btn"
-        onClick={() => open?guardLeave(()=>setOpen(false)):setOpen(true)}
+        onClick={() => open?guardLeave(()=>setOpen(false)):(setReadAnnouncement(""),setOpen(true))}
         aria-label="Notifications"
         className="p-2 rounded-lg hover:bg-equine-soft relative transition-colors tap-44"
       >
@@ -164,15 +190,18 @@ function NotificationsWorkspace() {
               </span>
             </div>
             <div className="flex items-center gap-2">
-              {data.unread > 0 && (
+              {shownUnreadIds.length > 0 && (
                 <button
-                  data-testid="notifications-mark-all"
-                  onClick={markAll}
+                  data-testid="notifications-mark-shown"
+                  ref={markShownRef}
+                  onClick={markShown}
+                  disabled={markingShown}
                   className="text-[11.5px] text-equine-navy hover:underline inline-flex items-center gap-1"
                 >
-                  <CheckCheck className="w-3 h-3" /> Mark all read
+                  <CheckCheck className="w-3 h-3" /> Mark these read
                 </button>
               )}
+              <span className="sr-only" role="status" aria-live="polite" tabIndex={-1} ref={statusRef} data-testid="notifications-read-status">{readAnnouncement}</span>
             </div>
           </div>
 
@@ -305,8 +334,9 @@ function NotificationsWorkspace() {
                 >
                   <div className="flex items-start gap-2">
                     {!n.read_at && (
-                      <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-equine-lavender flex-shrink-0" />
+                      <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-equine-lavender flex-shrink-0" aria-hidden="true" />
                     )}
+                    {!n.read_at && <span className="sr-only">Unread: </span>}
                     <div className="flex-1 min-w-0">
                       <div className="text-[13px] text-equine-ink leading-snug">{n.summary}</div>
                       <div className="text-[11px] text-equine-inkSoft mt-1">

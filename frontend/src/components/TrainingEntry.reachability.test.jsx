@@ -5,8 +5,17 @@ import AppShell from "./AppShell";
 import { api, activeBarn } from "../lib/api";
 
 let mockActor;
-jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockActor }) }));
-jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn() } }));
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockActor, loading: false }) }));
+jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn() },
+  // Explicit confirmed synthetic authority for this existing role/navigation fixture.
+  sessionIdentity: {
+    get: () => { const user = require("../context/AuthContext").useAuth().user; return user?.id ? { userId: user.id, barnId: user.barn_id || user.primary_barn_id || null } : null; },
+    version: () => 1,
+    credentialsCurrent: () => true,
+  },
+  tokens: { getAccess: () => "synthetic-access" },
+  subscribeAuthorityChanges: () => () => {},
+}));
 jest.mock("./ProfileMenu", () => () => <button>Profile menu</button>);
 jest.mock("./NotificationsBell", () => () => <button>Notifications</button>);
 jest.mock("./Logo", () => ({ Logo: () => <span>EquineSync</span> }));

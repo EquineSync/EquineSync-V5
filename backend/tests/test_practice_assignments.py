@@ -1,0 +1,340 @@
+"""FF-16-R002/R005/R006/R007/R010: rider practice checklists, self-reports and trainer responses.
+
+Real app and MongoDB.
+"""
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta, timezone
+
+import pytest
+
+from core.auth import create_token
+
+BARN = "barn_pa"
+ROLES = {"trainer_pa": "trainer", "trainer_2": "trainer", "manager_pa": "barn_manager", "rider_pa": "rider",
+         "minor_pa": "rider", "guardian_pa": "parent", "stranger_pa": "parent", "other_bm": "barn_manager"}
+TODAY = date.today().isoformat()
+YESTERDAY = (date.today() - timedelta(days=1)).isoformat()
+
+
+@pytest.fixture(autouse=True)
+def _dates_now():
+    """Read when each test starts, in UTC like the test barn: a long run can cross midnight, and the barn judges
+    "today" in its own zone."""
+    global TODAY, YESTERDAY
+    today = datetime.now(timezone.utc).date()
+    TODAY, YESTERDAY = today.isoformat(), (today - timedelta(days=1)).isoformat()
+
+
+def h(user="trainer_pa"):
+    barn = "barn_pa_other" if user == "other_bm" else BARN
+    return {"Authorization": f"Bearer {create_token(user, ROLES[user], barn)}", "Content-Type": "application/json"}
+
+
+def ok(response, status=200):
+    assert response.status_code == status, response.text
+    return response.json()
+
+
+def code(response):
+    return response.json()["detail"]["code"]
+
+
+@pytest.fixture
+def db(isolated_app_database, monkeypatch):
+    monkeypatch.setenv("TRAINING_FEATURES", "practice")
+    d = isolated_app_database
+    d.barns.insert_many([{"id": BARN, "name": "PA", "status": "active", "timezone": "UTC"},
+                         {"id": "barn_pa_other", "name": "O", "status": "active", "timezone": "UTC"}])
+    for uid, role in ROLES.items():
+        d.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": role,
+                            "barn_id": "barn_pa_other" if uid == "other_bm" else BARN, "email_verified": True,
+                            "account_status": "active", "role_status": "active",
+                            "minor_status": "minor_13_to_17" if uid == "minor_pa" else "adult"})
+    d.student_profiles.insert_many([
+        {"id": "s_rider", "barn_id": BARN, "minor_status": "adult", "linked_user_id": "rider_pa"},
+        {"id": "s_minor", "barn_id": BARN, "minor_status": "minor_13_to_17", "linked_user_id": "minor_pa"}])
+    d.riders.insert_many([
+        {"id": "r_adult", "barn_id": BARN, "full_name": "Ada", "student_profile_id": "s_rider", "minor_status": "adult", "trainer_id": "trainer_pa"},
+        {"id": "r_minor", "barn_id": BARN, "full_name": "Tia", "student_profile_id": "s_minor", "minor_status": "minor_13_to_17"}])
+    d.guardian_links.insert_one({"id": "gl", "barn_id": BARN, "guardian_user_id": "guardian_pa", "student_profile_id": "s_minor",
+                                 "status": "active", "consent_status": "granted", "authority_scopes": ["LESSON_PARTICIPATION"]})
+    d.lessons.insert_one({"id": "l_minor", "barn_id": BARN, "rider_id": "r_minor", "trainer_id": "trainer_pa", "trainer_name": "T",
+                          "start_time": "2026-10-20T10:00:00Z", "duration_min": 45, "completed": True})
+    return d
+
+
+def add(client, rider="r_adult", rid="pa-add-1", user="trainer_pa", text="Two-point position, 3 x 1 minute"):
+    return client.post(f"/api/riders/{rider}/practice-items", headers=h(user), json={"request_id": rid, "text": text})
+
+
+def change(client, item, rid, user="trainer_pa", **body):
+    return client.patch(f"/api/practice-items/{item['id']}", headers=h(user), json={"request_id": rid, "version": item["version"], **body})
+
+
+def report(client, item, rid="pa-rep-1", user="rider_pa", **body):
+    return client.post(f"/api/practice-items/{item['id']}/reports", headers=h(user), json={
+        "request_id": rid, "item_version": item["text_version"], "practiced_on": TODAY, **body})
+
+
+def test_a_trainer_keeps_a_versioned_ordered_list(client, db):
+    first = ok(add(client))
+    second = ok(add(client, rid="pa-add-2", text="Sitting trot without stirrups"))
+    assert (first["order"], second["order"]) == (1, 2)
+    assert ok(add(client))["id"] == first["id"]  # exact replay
+    assert code(add(client, text="Something else")) == "request_id_reused"
+    edited = ok(change(client, first, "pa-chg-1", text="Two-point position, 3 x 2 minutes"))
+    assert edited["text_version"] == 2 and edited["earlier_versions"][0]["text"] == "Two-point position, 3 x 1 minute"
+    moved = ok(change(client, edited, "pa-chg-2", order=5))
+    assert moved["order"] == 5 and moved["text_version"] == 2 and moved["version"] == 3  # moving is not new text
+    archived = ok(change(client, moved, "pa-chg-3", status="archived"))
+    assert archived["status"] == "archived"
+    assert change(client, first, "pa-chg-4", text="stale").status_code == 409
+
+
+def test_only_management_or_the_riders_trainer_author(client, db):
+    assert add(client, user="trainer_2").status_code == 403
+    assert ok(add(client, rider="r_minor", rid="pa-add-m"))["rider_id"] == "r_minor"  # taught the rider's lesson
+    assert ok(add(client, rid="pa-add-mgr", user="manager_pa"))["rider_id"] == "r_adult"
+    assert add(client, rid="pa-add-g", user="guardian_pa").status_code == 403
+    assert add(client, rid="pa-add-o", user="other_bm").status_code == 404
+
+
+def test_the_rider_reports_practice_against_an_exact_version(client, db):
+    item = ok(add(client))
+    rep = ok(report(client, item, note="Did three sets in the arena"))
+    assert rep["kind"] == "self_report" and "Not a lesson or an assessment" in rep["label"] and rep["item_version"] == 1
+    assert "reported_by_user_id" not in rep
+    assert ok(report(client, item, note="Did three sets in the arena"))["id"] == rep["id"]  # exact replay
+    assert code(report(client, item)) == "request_id_reused"  # same id, different body
+    edited = ok(change(client, item, "pa-chg-1", text="Two-point, 3 x 2 minutes"))
+    assert code(report(client, item, rid="pa-rep-2")) == "item_changed"
+    view = ok(client.get("/api/my-practice/r_adult", headers=h("rider_pa")))
+    assert view["self_reports"][0]["item_changed_since"] is True and view["items"][0]["text_version"] == edited["text_version"]
+    staff = ok(client.get("/api/riders/r_adult/practice", headers=h()))
+    assert staff["self_reports"][0]["item_changed_since"] is True
+
+
+# Built when the test runs, from the per-test dates, so no value is fixed at collection.
+@pytest.mark.parametrize("body", [lambda: {"practiced_on": "soon"},
+                                  lambda: {"practiced_on": (date.fromisoformat(TODAY) + timedelta(days=2)).isoformat()},
+                                  lambda: {"evidence": {"photo": "x.jpg"}}, lambda: {"item_version": True},
+                                  lambda: {"practiced_on": YESTERDAY}])
+def test_report_values_are_checked(client, db, body):
+    item = ok(add(client))
+    assert report(client, item, **body()).status_code in (409, 422)
+
+
+def test_a_minors_guardian_reports_and_a_stranger_or_staff_cannot(client, db):
+    item = ok(add(client, rider="r_minor", rid="pa-add-m"))
+    assert ok(report(client, item, rid="pa-rep-g", user="guardian_pa"))["practiced_on"] == TODAY
+    assert report(client, item, rid="pa-rep-s", user="stranger_pa").status_code == 404
+    assert report(client, item, rid="pa-rep-t", user="trainer_pa").status_code == 403
+    db.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "revoked"}})
+    assert report(client, item, rid="pa-rep-g2", user="guardian_pa").status_code == 404
+    assert client.get("/api/my-practice/r_minor", headers=h("guardian_pa")).status_code == 404
+
+
+def test_a_trainer_response_is_shared_only_when_chosen(client, db):
+    item = ok(add(client))
+    rep = ok(report(client, item))
+    respond = lambda rid, **b: client.put(f"/api/practice-reports/{rep['id']}/response", headers=h(), json={"request_id": rid, **b})  # noqa: E731
+    assert respond("pa-res-0", text="Good").status_code == 422  # shared must be chosen
+    assert respond("pa-res-0b", text="Good", shared="yes").status_code == 422
+    private = ok(respond("pa-res-1", text="Watch the heel", shared=False))
+    assert private["response"]["shared"] is False
+    family = ok(client.get("/api/my-practice/r_adult", headers=h("rider_pa")))
+    assert family["self_reports"][0]["response"] is None
+    assert code(respond("pa-res-2", text="Lovely", shared=True)) == "response_changed"
+    shared = ok(respond("pa-res-3", text="Lovely", shared=True, replaces_responded_at=private["response"]["responded_at"]))
+    family = ok(client.get("/api/my-practice/r_adult", headers=h("rider_pa")))
+    assert family["self_reports"][0]["response"]["text"] == "Lovely" and "by_user_id" not in str(family["self_reports"][0])
+    assert shared["response"]["shared"] is True
+    assert client.put(f"/api/practice-reports/{rep['id']}/response", headers=h("trainer_2"),
+                      json={"request_id": "pa-res-x", "text": "x", "shared": True}).status_code == 403
+
+
+def test_the_timeline_keeps_kinds_apart_and_hides_archived_items_from_families(client, db):
+    item = ok(add(client, rider="r_minor", rid="pa-add-m"))
+    other = ok(add(client, rider="r_minor", rid="pa-add-m2", text="Old item"))
+    ok(change(client, other, "pa-chg-a", status="archived"))
+    ok(report(client, item, rid="pa-rep-g", user="guardian_pa"))
+    family = ok(client.get("/api/my-practice/r_minor", headers=h("guardian_pa")))
+    assert [i["text"] for i in family["items"]] == ["Two-point position, 3 x 1 minute"]
+    assert [l["kind"] for l in family["observed_lessons"]] == ["lesson_completed_by_trainer"]
+    assert family["formal_assessment"] is None and "There is no score" in family["note"]
+    staff = ok(client.get("/api/riders/r_minor/practice", headers=h()))
+    assert len(staff["items"]) == 2 and "earlier_versions" in staff["items"][0]
+
+
+def test_writes_are_audited_and_the_switch_hides_everything(client, db, monkeypatch):
+    item = ok(add(client))
+    ok(report(client, item))
+    actions = {r["action"] for r in db.audit_log.find({})}
+    assert {"practice_item.added", "practice_report.submitted"} <= actions
+    monkeypatch.setenv("TRAINING_FEATURES", "events")
+    assert add(client, rid="pa-add-off").status_code == 404
+    assert client.get("/api/my-practice/r_adult", headers=h("rider_pa")).status_code == 404
+
+
+
+def test_a_minors_own_login_is_refused_and_their_guardian_keeps_the_list(client, db):
+    item = ok(add(client, rider="r_minor", rid="pa-add-m"))
+    assert report(client, item, rid="pa-rep-own", user="minor_pa").status_code == 403
+    assert client.get("/api/my-practice/r_minor", headers=h("minor_pa")).status_code == 403
+    assert ok(client.get("/api/my-practice/r_adult", headers=h("rider_pa")))["rider_id"] == "r_adult"  # an adult's own login is fine
+
+
+def test_a_guardian_without_lesson_participation_consent_sees_nothing(client, db):
+    db.guardian_links.update_one({"id": "gl"}, {"$set": {"authority_scopes": ["EVENT_SIGNUP"]}})
+    assert client.get("/api/my-practice/r_minor", headers=h("guardian_pa")).status_code == 404
+
+
+def test_a_guardians_contact_restriction_stops_trainer_text_to_the_minor(client, db):
+    from core import minor_contact_restrictions as mcr
+    db[mcr.COLLECTION].insert_one({"id": "mcr1", "barn_id": BARN, "student_profile_id": "s_minor", "guardian_user_id": "guardian_pa",
+                                   "scope": "adult", "adult_user_id": "trainer_pa", "status": "active", "created_at": "2026-10-01T00:00:00+00:00"})
+    assert add(client, rider="r_minor", rid="pa-add-blocked").status_code == 403
+
+
+def test_lesson_authority_needs_a_standing_lesson_the_trainer_actually_teaches(client, db):
+    db.lessons.update_one({"id": "l_minor"}, {"$set": {"status": "cancelled", "cancelled": True}})
+    assert add(client, rider="r_minor", rid="pa-add-c").status_code == 403
+    db.lessons.update_one({"id": "l_minor"}, {"$set": {"status": "scheduled", "cancelled": False, "deleted_at": "2026-10-21"}})
+    assert add(client, rider="r_minor", rid="pa-add-d").status_code == 403
+    db.lessons.update_one({"id": "l_minor"}, {"$unset": {"deleted_at": ""}, "$set": {"substitute_trainer_id": "trainer_2"}})
+    assert add(client, rider="r_minor", rid="pa-add-s").status_code == 403
+    assert ok(add(client, rider="r_minor", rid="pa-add-cover", user="trainer_2"))["rider_id"] == "r_minor"
+    assert client.get("/api/riders/r_adult/practice", headers=h("trainer_2")).status_code == 403
+
+
+def test_a_stale_screen_cannot_undo_an_archive(client, db):
+    item = ok(add(client))
+    ok(change(client, item, "pa-arch", status="archived"))
+    assert change(client, item, "pa-unarch", status="active").status_code == 409
+
+
+def test_a_report_replay_survives_a_later_edit(client, db):
+    item = ok(add(client))
+    first = ok(report(client, item, note="Three sets"))
+    ok(change(client, item, "pa-chg-1", text="New wording"))
+    assert ok(report(client, item, note="Three sets"))["id"] == first["id"]
+
+
+@pytest.mark.parametrize("body", [{"order": 0}, {"order": 10001}, {"order": True}, {"status": "deleted"}])
+def test_item_changes_are_checked(client, db, body):
+    item = ok(add(client))
+    assert change(client, item, "pa-bad", **body).status_code == 422
+
+
+def test_ids_from_another_barn_are_not_found(client, db):
+    item = ok(add(client))
+    rep = ok(report(client, item))
+    assert change(client, item, "pa-far", user="other_bm", text="x").status_code == 404
+    assert client.put(f"/api/practice-reports/{rep['id']}/response", headers=h("other_bm"),
+                      json={"request_id": "pa-res-far", "text": "x", "shared": True}).status_code == 404
+
+
+def test_an_adult_riders_linked_account_reports_too(client, db):
+    db.riders.insert_one({"id": "r_linked", "barn_id": BARN, "full_name": "Lin", "minor_status": "adult",
+                          "account_user_id": "stranger_pa", "trainer_id": "trainer_pa"})
+    item = ok(add(client, rider="r_linked", rid="pa-add-l"))
+    assert ok(report(client, item, rid="pa-rep-l", user="stranger_pa"))["kind"] == "self_report"
+
+
+def test_observed_lessons_are_only_lessons_the_rider_actually_rode(client, db):
+    db.lessons.insert_many([
+        {"id": "l_deleted", "barn_id": BARN, "rider_id": "r_minor", "trainer_id": "trainer_pa", "completed": True,
+         "start_time": "2026-10-19T10:00:00Z", "deleted_at": "2026-10-20"},
+        {"id": "l_swapped", "barn_id": BARN, "rider_id": "r_minor", "substitute_rider_id": "r_adult", "trainer_id": "trainer_pa",
+         "completed": True, "start_time": "2026-10-18T10:00:00Z"}])
+    ids = [l["id"] for l in ok(client.get("/api/riders/r_minor/practice", headers=h()))["observed_lessons"]]
+    assert ids == ["l_minor"]
+    assert "l_swapped" in [l["id"] for l in ok(client.get("/api/riders/r_adult/practice", headers=h()))["observed_lessons"]]
+
+
+
+def test_the_restriction_also_covers_text_edits_and_shared_responses_but_not_private_ones(client, db):
+    from core import minor_contact_restrictions as mcr
+    item = ok(add(client, rider="r_minor", rid="pa-add-m"))
+    rep = ok(report(client, item, rid="pa-rep-g", user="guardian_pa"))
+    db[mcr.COLLECTION].insert_one({"id": "mcr2", "barn_id": BARN, "student_profile_id": "s_minor", "guardian_user_id": "guardian_pa",
+                                   "scope": "adult", "adult_user_id": "trainer_pa", "status": "active", "created_at": "2026-10-01T00:00:00+00:00"})
+    assert change(client, item, "pa-chg-r", text="New words").status_code == 403
+    respond = lambda rid, **b: client.put(f"/api/practice-reports/{rep['id']}/response", headers=h(), json={"request_id": rid, **b})  # noqa: E731
+    assert respond("pa-res-r1", text="Well done", shared=True).status_code == 403
+    assert ok(respond("pa-res-r2", text="Internal note", shared=False))["response"]["shared"] is False
+    assert ok(change(client, item, "pa-chg-o", order=3))["order"] == 3  # no new text reaches the minor
+
+
+def test_practice_is_judged_against_the_items_barn_local_day(client, db):
+    db.barns.update_one({"id": BARN}, {"$set": {"timezone": "Pacific/Kiritimati"}})  # UTC+14
+    item = ok(add(client))
+    db.practice_items.update_one({"id": item["id"]}, {"$set": {"created_at": "2026-10-01T12:00:00+00:00"}})  # 2 Oct locally
+    assert report(client, item, rid="pa-rep-early", practiced_on="2026-10-01").status_code == 422
+    assert ok(report(client, item, rid="pa-rep-ok", practiced_on="2026-10-02"))["practiced_on"] == "2026-10-02"
+
+
+def _admit_account_links(monkeypatch, db, *modules):
+    """Visibility as it was before #684: an account link admitted the rider on the record's own label.
+
+    #684 now stops a mislabelled minor at visible_riders (404). These tests keep practice's own
+    refusal under test as the second layer, by restoring the old, looser visibility.
+    """
+    from core import own_lessons
+    real = own_lessons.visible_riders
+
+    async def looser(database, user):
+        rows = await real(database, user)
+        seen = {r["id"] for r in rows}
+        linked = await database.riders.find({"barn_id": user.get("barn_id"), "account_user_id": user.get("id")}, {"_id": 0}).to_list(50)
+        return rows + [r for r in linked if r["id"] not in seen]
+    monkeypatch.setattr(own_lessons, "visible_riders", looser)
+    for module in modules:
+        monkeypatch.setattr(module, "visible_riders", looser)
+
+
+@pytest.mark.parametrize("looser", [False, True])
+@pytest.mark.parametrize("linked", ["stranger_pa", "minor_pa"])
+def test_an_account_link_never_reaches_a_minor_whose_record_wrongly_says_adult(client, db, monkeypatch, linked, looser):
+    """The rider record says adult, but the profile says minor. Whoever holds the account link, a payer
+    (the governed case) or the minor themself, gets no trainer text and cannot report."""
+    db.student_profiles.insert_one({"id": "s_mislabelled", "barn_id": BARN, "minor_status": "minor_13_to_17"})
+    db.riders.insert_one({"id": "r_mislabelled", "barn_id": BARN, "full_name": "Mo", "student_profile_id": "s_mislabelled",
+                          "minor_status": "adult", "account_user_id": linked, "trainer_id": "trainer_pa"})
+    item = ok(add(client, rider="r_mislabelled", rid="pa-add-ml", text="TRAINER TEXT"))
+    if looser:  # practice's own refusal, the second layer
+        _admit_account_links(monkeypatch, db)
+    want = 403 if looser else 404  # #684: visible_riders itself no longer admits the link
+    refused = client.get("/api/my-practice/r_mislabelled", headers=h(linked))
+    assert refused.status_code == want and "TRAINER TEXT" not in refused.text
+    assert report(client, item, rid="pa-rep-ml", user=linked).status_code == want
+
+
+def test_an_adult_linked_by_account_still_reads_their_own_list(client, db):
+    db.riders.insert_one({"id": "r_linked", "barn_id": BARN, "full_name": "Lee", "minor_status": "adult",
+                          "account_user_id": "rider_pa", "trainer_id": "trainer_pa", "birthdate": "1990-01-01"})
+    ok(add(client, rider="r_linked", rid="pa-add-ln", text="Adult item"))
+    assert "Adult item" in client.get("/api/my-practice/r_linked", headers=h("rider_pa")).text
+
+
+
+def test_a_verified_guardian_who_is_also_the_payer_keeps_their_wards_list(client, db):
+    """Staff recorded an adult age on the rider record and linked the parent as payer; the profile still says minor."""
+    db.riders.update_one({"id": "r_minor"}, {"$set": {"minor_status": "adult", "account_user_id": "guardian_pa"}})
+    ok(add(client, rider="r_minor", rid="pa-add-gp", text="Heels down"))
+    assert "Heels down" in client.get("/api/my-practice/r_minor", headers=h("guardian_pa")).text
+
+
+@pytest.mark.parametrize("looser", [False, True])
+def test_an_account_linked_rider_whose_profile_has_no_age_fails_closed_and_says_why(client, db, monkeypatch, looser):
+    db.student_profiles.insert_one({"id": "s_noage", "barn_id": BARN})
+    db.riders.insert_one({"id": "r_noage", "barn_id": BARN, "full_name": "Noa", "student_profile_id": "s_noage", "minor_status": "adult",
+                          "age": 30, "account_user_id": "stranger_pa", "trainer_id": "trainer_pa"})
+    if looser:
+        _admit_account_links(monkeypatch, db)
+    refused = client.get("/api/my-practice/r_noage", headers=h("stranger_pa"))
+    if looser:
+        assert refused.status_code == 403 and "check the rider's student profile" in refused.text
+    else:
+        assert refused.status_code == 404  # #684: a profile without an age is not adult, so the link does not admit

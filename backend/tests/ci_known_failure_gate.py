@@ -33,6 +33,7 @@ class CollectCounts:
     selected: int
     total: int
     deselected: int
+    node_ids: frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -44,6 +45,18 @@ class JunitResult:
     skipped: int
     failed_nodes: set[str]
     error_nodes: set[str]
+    node_ids: frozenset[str]
+    suite_total: int
+
+
+@dataclass(frozen=True)
+class PytestSummary:
+    passed: int
+    failed: int
+    errors: int
+    skipped: int
+    deselected: int
+    passing_subtests: int
 
 
 def _load_json(path: Path) -> dict:
@@ -114,7 +127,58 @@ def parse_collect_counts(path: Path) -> CollectCounts:
     total = int(selected_match.group("total"))
     selected = int(selected_match.group("selected") or total)
     deselected = int(selected_match.group("deselected") or 0)
-    return CollectCounts(selected=selected, total=total, deselected=deselected)
+    node_ids = [
+        line for line in text.splitlines()
+        if re.fullmatch(r"backend/tests/\S+\.py::.+", line)
+    ]
+    if len(set(node_ids)) != len(node_ids):
+        raise ValueError(f"collection has duplicate node IDs: {path}")
+    if len(node_ids) != selected or selected + deselected != total:
+        raise ValueError(f"collection node count disagrees with summary: {path}")
+    return CollectCounts(
+        selected=selected, total=total, deselected=deselected,
+        node_ids=frozenset(node_ids),
+    )
+
+
+def parse_pytest_summary(path: Path) -> PytestSummary:
+    lines = [line.strip() for line in path.read_text(encoding="utf-8").splitlines()
+             if line.strip()]
+    if not lines:
+        raise ValueError("pytest terminal summary is missing")
+    line = lines[-1]
+    if line.startswith("="):
+        banner = re.fullmatch(r"=+ (.+) =+", line)
+        if not banner:
+            raise ValueError("pytest terminal summary banner is malformed")
+        line = banner.group(1)
+    match = re.fullmatch(
+        r"(.+) in \d+(?:\.\d+)?s(?: \(\d+:\d{2}:\d{2}\))?", line
+    )
+    if not match:
+        raise ValueError("pytest final terminal summary is missing or malformed")
+    labels = {
+        "passed": "passed", "failed": "failed", "error": "errors",
+        "errors": "errors", "skipped": "skipped", "deselected": "deselected",
+        "warning": "warnings", "warnings": "warnings",
+        "subtests passed": "passing_subtests",
+    }
+    counts: dict[str, int] = {}
+    for token in match.group(1).split(", "):
+        item = re.fullmatch(r"(\d+) (.+)", token)
+        if item is None or item.group(2) not in labels:
+            raise ValueError(f"unsupported pytest terminal count: {token!r}")
+        key = labels[item.group(2)]
+        if key in counts:
+            raise ValueError(f"duplicate pytest terminal count: {key}")
+        counts[key] = int(item.group(1))
+    if not {"passed", "failed", "errors", "skipped"} & counts.keys():
+        raise ValueError("pytest terminal summary has no named outcomes")
+    return PytestSummary(**{
+        key: counts.get(key, 0)
+        for key in ("passed", "failed", "errors", "skipped", "deselected",
+                    "passing_subtests")
+    })
 
 
 def _suite_for_junit(path: Path) -> ET.Element:
@@ -157,21 +221,42 @@ def _nodeid_for_case(case: ET.Element) -> str:
 
 def parse_junit(path: Path) -> JunitResult:
     suite = _suite_for_junit(path)
-    total = int(suite.get("tests", 0))
-    failed = int(suite.get("failures", 0))
-    errors = int(suite.get("errors", 0))
-    skipped = int(suite.get("skipped", 0))
-    passed = total - failed - errors - skipped
+    counts = {}
+    for key in ("tests", "failures", "errors", "skipped"):
+        value = suite.get(key)
+        if value is None or re.fullmatch(r"\d+", value) is None:
+            raise ValueError(f"JUnit {key} must be a nonnegative integer")
+        counts[key] = int(value)
 
     failed_nodes: set[str] = set()
     error_nodes: set[str] = set()
-    for case in suite.iter("testcase"):
+    skipped_nodes: set[str] = set()
+    node_ids: set[str] = set()
+    cases = list(suite.iter("testcase"))
+    if len(cases) != len(suite.findall("testcase")):
+        raise ValueError("JUnit contains unsupported nested testcase nodes")
+    for case in cases:
+        if not case.get("classname") or not case.get("name"):
+            raise ValueError("JUnit testcase identity is missing")
         nodeid = _nodeid_for_case(case)
-        if case.find("failure") is not None:
+        if nodeid in node_ids:
+            raise ValueError(f"JUnit has duplicate testcase identity: {nodeid}")
+        node_ids.add(nodeid)
+        if any(child.tag not in {"properties", "failure", "error", "skipped",
+                                 "system-out", "system-err"} for child in case):
+            raise ValueError(f"JUnit testcase has an unsupported child shape: {nodeid}")
+        outcomes = [child.tag for child in case
+                    if child.tag in {"failure", "error", "skipped"}]
+        if len(outcomes) > 1:
+            raise ValueError(f"JUnit testcase has unsupported multiple outcomes: {nodeid}")
+        if outcomes == ["failure"]:
             failed_nodes.add(nodeid)
-        if case.find("error") is not None:
+        if outcomes == ["error"]:
             error_nodes.add(nodeid)
+        if outcomes == ["skipped"]:
+            skipped_nodes.add(nodeid)
 
+    failed, errors, skipped = (counts[key] for key in ("failures", "errors", "skipped"))
     if len(failed_nodes) != failed:
         raise ValueError(
             f"JUnit failure count mismatch: attrs={failed} parsed={len(failed_nodes)}"
@@ -180,14 +265,21 @@ def parse_junit(path: Path) -> JunitResult:
         raise ValueError(
             f"JUnit error count mismatch: attrs={errors} parsed={len(error_nodes)}"
         )
+    if len(skipped_nodes) != skipped:
+        raise ValueError(
+            f"JUnit skipped count mismatch: attrs={skipped} parsed={len(skipped_nodes)}"
+        )
+    total = len(node_ids)
     return JunitResult(
         total=total,
-        passed=passed,
+        passed=total - failed - errors - skipped,
         failed=failed,
         errors=errors,
         skipped=skipped,
         failed_nodes=failed_nodes,
         error_nodes=error_nodes,
+        node_ids=frozenset(node_ids),
+        suite_total=counts["tests"],
     )
 
 
@@ -210,6 +302,7 @@ def build_summary(
     live_collect: CollectCounts,
     not_live_collect: CollectCounts,
     junit: JunitResult,
+    pytest_summary: PytestSummary,
     pytest_exit_code: str,
     failures: list[str],
 ) -> str:
@@ -239,6 +332,9 @@ def build_summary(
         f"| Total collected | {collect.total} |",
         f"| Selected non-live | {not_live_collect.selected} |",
         f"| Deselected live | {not_live_collect.deselected} |",
+        f"| Named JUnit testcases | {junit.total} |",
+        f"| Passing subtests (not selected nodes) | {pytest_summary.passing_subtests} |",
+        f"| JUnit suite aggregate | {junit.suite_total} |",
         f"| Passed | {junit.passed} |",
         f"| Failed | {junit.failed} |",
         f"| Errored | {junit.errors} |",
@@ -297,6 +393,7 @@ def evaluate(
     live_collect: CollectCounts,
     not_live_collect: CollectCounts,
     junit: JunitResult,
+    pytest_summary: PytestSummary,
 ) -> list[str]:
     counts = baseline_raw["counts"]
     failures: list[str] = []
@@ -326,6 +423,23 @@ def evaluate(
             "JUnit selected count does not match non-live collection: "
             f"{junit.total} != {not_live_collect.selected}"
         )
+    if junit.node_ids != not_live_collect.node_ids:
+        missing = not_live_collect.node_ids - junit.node_ids
+        unexpected = junit.node_ids - not_live_collect.node_ids
+        failures.append(
+            "JUnit named inventory does not match non-live collection: "
+            f"missing={len(missing)} unexpected={len(unexpected)}"
+        )
+    if junit.suite_total != junit.total + pytest_summary.passing_subtests:
+        failures.append(
+            "JUnit suite aggregate is not explained by named cases plus passing subtests: "
+            f"{junit.suite_total} != {junit.total} + {pytest_summary.passing_subtests}"
+        )
+    for outcome in ("passed", "failed", "errors", "skipped"):
+        if getattr(pytest_summary, outcome) != getattr(junit, outcome):
+            failures.append(f"pytest terminal {outcome} count does not match named JUnit outcomes")
+    if pytest_summary.deselected != not_live_collect.deselected:
+        failures.append("pytest terminal deselected count does not match collection")
     if junit.skipped > int(counts["skipped"]):
         failures.append(
             "skipped count increased: "
@@ -364,6 +478,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--collect-log", required=True, type=Path)
     parser.add_argument("--live-collect-log", required=True, type=Path)
     parser.add_argument("--not-live-collect-log", required=True, type=Path)
+    parser.add_argument("--pytest-output", required=True, type=Path)
     parser.add_argument("--pytest-exit-code-file", type=Path)
     parser.add_argument("--summary-output", type=Path)
     args = parser.parse_args(argv)
@@ -375,6 +490,7 @@ def main(argv: list[str] | None = None) -> int:
         live_collect = parse_collect_counts(args.live_collect_log)
         not_live_collect = parse_collect_counts(args.not_live_collect_log)
         junit = parse_junit(args.junit)
+        pytest_summary = parse_pytest_summary(args.pytest_output)
         failures = evaluate(
             baseline_raw=baseline_raw,
             baseline=baseline,
@@ -382,6 +498,7 @@ def main(argv: list[str] | None = None) -> int:
             live_collect=live_collect,
             not_live_collect=not_live_collect,
             junit=junit,
+            pytest_summary=pytest_summary,
         )
         summary = build_summary(
             baseline_raw=baseline_raw,
@@ -390,6 +507,7 @@ def main(argv: list[str] | None = None) -> int:
             live_collect=live_collect,
             not_live_collect=not_live_collect,
             junit=junit,
+            pytest_summary=pytest_summary,
             pytest_exit_code=read_exit_code(args.pytest_exit_code_file),
             failures=failures,
         )

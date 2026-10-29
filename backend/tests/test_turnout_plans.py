@@ -1,0 +1,177 @@
+"""FF-18-R004 (FACILITY_FEATURES=turnout_plans), QR-094: operators, trainers
+(their roster) and their designees decide turnout and living locations;
+others carry out the plan by its status, kept as move history. Also FF-18-R011:
+the locations capabilities name the V3.1 lifecycle boundary. Real app and MongoDB."""
+from __future__ import annotations
+
+import pytest
+
+from core.auth import create_token
+
+BARN = "barn_tp"
+PASTURE = "/api/feature-modules/pasture-schedule"
+STALLS = "/api/feature-modules/stall-map"
+USERS = {"mgr_tp": "barn_manager", "trainer_tp": "trainer", "groom_tp": "groom", "groom2_tp": "groom"}
+
+
+def h(user):
+    return {"Authorization": f"Bearer {create_token(user, USERS[user], BARN)}", "Content-Type": "application/json"}
+
+
+@pytest.fixture
+def db(isolated_app_database):
+    db = isolated_app_database
+    db.barns.insert_one({"id": BARN, "name": "Turnout Barn", "status": "active"})
+    for uid, role in USERS.items():
+        db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": role, "barn_id": BARN,
+                             "email_verified": True, "account_status": "active", "role_status": "active"})
+    db.horses.insert_one({"id": "h_comet", "barn_id": BARN, "name": "Comet", "trainer_user_id": "trainer_tp"})
+    db.horses.insert_one({"id": "h_duke", "barn_id": BARN, "name": "Duke"})
+    return db
+
+
+@pytest.fixture
+def on(monkeypatch):
+    monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")
+
+
+def block(client, user, **data):
+    return client.post(f"{PASTURE}/records", headers=h(user), json={"data": {"pasture": "North", "horse_names": "Comet",
+                                                                             "status": "planned", **data}})
+
+
+def test_without_the_switch_anyone_working_operations_plans(client, db):
+    assert block(client, "groom_tp").status_code == 200
+
+
+def test_only_operators_trainers_and_designees_decide_the_plan(client, db, on):
+    assert block(client, "groom_tp").json()["detail"]["code"] == "plan_authority_required"
+    assert block(client, "trainer_tp").status_code == 200
+    assert block(client, "trainer_tp", horse_names="Duke").json()["detail"]["code"] == "plan_authority_scope"
+    assert block(client, "trainer_tp", horse_names="Nobody").json()["detail"]["code"] == "plan_authority_scope"
+    made = block(client, "mgr_tp", horse_names="Duke")
+    assert made.status_code == 200
+    moved = client.patch(f"{PASTURE}/records/{made.json()['id']}", headers=h("groom_tp"), json={"data": {"pasture": "South"}})
+    assert moved.status_code == 403
+    assert client.post(f"{STALLS}/records", headers=h("groom_tp"), json={"data": {"stall_id": "A1", "horse_name": "Duke"}}).status_code == 403
+
+
+def test_carrying_out_the_plan_is_open_and_kept_as_history(client, db, on):
+    made = block(client, "mgr_tp").json()
+    out = client.patch(f"{PASTURE}/records/{made['id']}", headers=h("groom_tp"), json={"data": {"status": "active"}})
+    assert out.status_code == 200, out.text
+    client.patch(f"{PASTURE}/records/{made['id']}", headers=h("groom_tp"), json={"data": {"status": "complete"}})
+    history = db.pasture_schedules.find_one({"id": made["id"]})["move_history"]
+    assert [(m["from"], m["to"], m["by_user_id"]) for m in history] == [
+        (None, "planned", "mgr_tp"), ("planned", "active", "groom_tp"), ("active", "complete", "groom_tp")]
+
+
+def test_a_trainers_designee_plans_within_that_roster(client, db, on):
+    assert client.post("/api/turnout-plans/designees", headers=h("groom_tp"), json={"user_id": "groom2_tp"}).status_code == 403
+    assert client.post("/api/turnout-plans/designees", headers=h("trainer_tp"), json={"user_id": "groom_tp"}).status_code == 200
+    assert block(client, "groom_tp").status_code == 200
+    assert block(client, "groom_tp", horse_names="Duke").status_code == 403
+    client.post("/api/turnout-plans/designees", headers=h("mgr_tp"), json={"user_id": "groom2_tp"})
+    assert block(client, "groom2_tp", horse_names="Duke").status_code == 200
+    assert client.post("/api/turnout-plans/designees", headers=h("trainer_tp"), json={"user_id": "groom_tp", "revoke": True}).status_code == 200
+    assert block(client, "groom_tp").status_code == 403
+
+
+def test_the_locations_capabilities_name_the_lifecycle_boundary(client, db, monkeypatch):
+    monkeypatch.setenv("FACILITY_FEATURES", "locations")
+    caps = client.get("/api/facility-locations/capabilities", headers=h("mgr_tp")).json()
+    stages = caps["lifecycle"]["stages"]
+    assert len(stages) == 7 and stages[3]["supported"] is True and stages[6]["supported"] is False
+    assert caps["lifecycle"]["closure_continuity"]["supported"] is False
+
+
+def test_housing_or_unhousing_by_status_is_a_plan_change(client, db, on):
+    made = client.post(f"{STALLS}/records", headers=h("mgr_tp"), json={"data": {"stall_id": "A1", "horse_name": "Duke", "status": "open"}}).json()
+    assert client.patch(f"{STALLS}/records/{made['id']}", headers=h("groom_tp"), json={"data": {"status": "occupied"}}).status_code == 403
+    assert client.patch(f"{STALLS}/records/{made['id']}", headers=h("groom_tp"), json={"data": {"notes": "hay net"}}).status_code == 200
+
+
+def test_designations_follow_the_designator_and_any_operator_can_end_them(client, db, on):
+    client.post("/api/turnout-plans/designees", headers=h("trainer_tp"), json={"user_id": "groom_tp"})
+    client.post("/api/turnout-plans/designees", headers=h("mgr_tp"), json={"user_id": "groom_tp"})
+    assert block(client, "groom_tp", horse_names="Duke").status_code == 200  # the barn-wide designation wins
+    db.users.update_one({"id": "mgr_tp"}, {"$set": {"account_status": "suspended"}})
+    assert block(client, "groom_tp", horse_names="Duke").status_code == 403  # the manager no longer designates
+    assert block(client, "groom_tp").status_code == 200                      # the trainer's roster still counts
+    db.users.update_one({"id": "mgr_tp"}, {"$set": {"account_status": "active"}})
+    ended = client.post("/api/turnout-plans/designees", headers=h("mgr_tp"), json={"user_id": "groom_tp", "revoke": True})
+    assert ended.status_code == 200
+    assert block(client, "groom_tp").status_code == 403
+
+
+def test_a_roster_planner_cannot_plan_a_block_with_no_horses(client, db, on):
+    assert block(client, "trainer_tp", horse_names="").status_code == 403
+    assert block(client, "mgr_tp", horse_names="").status_code == 200
+
+
+def test_move_history_keeps_where_the_horses_were(client, db, on):
+    made = block(client, "mgr_tp").json()
+    client.patch(f"{PASTURE}/records/{made['id']}", headers=h("groom_tp"), json={"data": {"status": "active"}})
+    history = db.pasture_schedules.find_one({"id": made["id"]})["move_history"]
+    assert history[0]["to"] == "planned" and history[-1]["pasture"] == "North" and history[-1]["horse_names"] == "Comet"
+
+
+def test_the_horse_records_turnout_group_is_a_plan_field(client, db, on):
+    db.users.insert_one({"id": "owner_tp", "email": "o@example.test", "full_name": "Owner", "role": "horse_owner", "barn_id": BARN,
+                         "email_verified": True, "account_status": "active", "role_status": "active"})
+    db.horses.update_one({"id": "h_duke"}, {"$set": {"owner_id": "owner_tp"}})
+    USERS["owner_tp"] = "horse_owner"
+    owner = client.patch("/api/horses/h_duke", headers=h("owner_tp"), json={"turnout_group": "Geldings"})
+    assert owner.status_code == 403
+    assert client.patch("/api/horses/h_duke", headers=h("owner_tp"), json={"color": "Bay"}).status_code == 200
+    assert client.patch("/api/horses/h_duke", headers=h("mgr_tp"), json={"turnout_group": "Geldings"}).status_code == 200
+
+
+# ---- FF-37-R007 needs moves counted by horse: each move and the record keep the resolved ids ----
+
+def test_a_move_keeps_the_horses_ids_beside_their_names(client, db, on):
+    made = block(client, "mgr_tp").json()
+    row = db.pasture_schedules.find_one({"id": made["id"]})
+    assert row["horse_ids"] == ["h_comet"] and row["move_history"][0]["horse_ids"] == ["h_comet"]
+    assert row["data"]["horse_names"] == "Comet" and "horse_ids" not in row["data"]  # names stay the record
+    moved = client.patch(f"{PASTURE}/records/{made['id']}", headers=h("mgr_tp"), json={"data": {"status": "active", "horse_names": "Duke, Comet"}})
+    assert moved.status_code == 200, moved.text  # changing the horses is a plan change: management's
+    row = db.pasture_schedules.find_one({"id": made["id"]})
+    assert row["horse_ids"] == ["h_duke", "h_comet"] and row["move_history"][-1]["horse_ids"] == ["h_duke", "h_comet"]
+
+
+def test_a_shared_or_unknown_name_is_never_guessed(client, db, on):
+    db.horses.insert_one({"id": "h_comet_old", "barn_id": BARN, "name": "Comet", "archived_at": "2026-01-01T00:00:00+00:00"})
+    made = block(client, "mgr_tp").json()
+    assert db.pasture_schedules.find_one({"id": made["id"]})["horse_ids"] == ["h_comet"]  # an archived namesake is not a match
+    db.horses.insert_one({"id": "h_comet_two", "barn_id": BARN, "name": " comet "})
+    shared = block(client, "mgr_tp").json()
+    row = db.pasture_schedules.find_one({"id": shared["id"]})
+    assert row["horse_ids"] is None and row["move_history"][0]["horse_ids"] is None  # two current Comets: unknown
+
+
+def test_an_unknown_name_is_unknown_even_when_the_others_resolve(client, db, on):
+    unknown = block(client, "mgr_tp", horse_names="Duke, Nobody")
+    assert unknown.status_code == 200  # barn management may plan any block; the ids are simply unknown
+    row = db.pasture_schedules.find_one({"id": unknown.json()["id"]})
+    assert row["horse_ids"] is None and row["data"]["horse_names"] == "Duke, Nobody"
+    assert db.pasture_schedules.find_one({"id": block(client, "mgr_tp", horse_names="Duke").json()["id"]})["horse_ids"] == ["h_duke"]
+
+
+def test_a_merged_namesake_is_not_a_match(client, db, on):
+    db.horses.insert_one({"id": "h_duke_merged", "barn_id": BARN, "name": "Duke", "lifecycle_state": "merged"})
+    made = block(client, "mgr_tp", horse_names="Duke").json()
+    assert db.pasture_schedules.find_one({"id": made["id"]})["horse_ids"] == ["h_duke"]
+
+
+def test_without_the_switch_no_ids_are_kept(client, db, monkeypatch):
+    made = block(client, "mgr_tp").json()
+    assert "horse_ids" not in db.pasture_schedules.find_one({"id": made["id"]})
+    # Ids kept while the switch was on are not left to go stale while it is off.
+    monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")
+    kept = block(client, "mgr_tp").json()
+    monkeypatch.setenv("FACILITY_FEATURES", "")
+    client.patch(f"{PASTURE}/records/{kept['id']}", headers=h("mgr_tp"), json={"data": {"status": "active"}})
+    assert db.pasture_schedules.find_one({"id": kept["id"]})["horse_ids"] == ["h_comet"]  # same horses: still right
+    client.patch(f"{PASTURE}/records/{kept['id']}", headers=h("mgr_tp"), json={"data": {"horse_names": "Duke"}})
+    assert db.pasture_schedules.find_one({"id": kept["id"]})["horse_ids"] is None

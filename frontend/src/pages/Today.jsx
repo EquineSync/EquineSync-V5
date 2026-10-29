@@ -21,6 +21,7 @@ import LastSyncedBadge from "../components/today/LastSyncedBadge";
 import TodayGroup from "../components/today/TodayGroup";
 import OperationalResources from "../components/OperationalResources";
 import { feedInstructionBinding } from "../hooks/useFeedInstructionReview";
+import DayPlanCard from "../components/DayPlanCard";
 
 /**
  * Today — the unified operational hub. State + composition only; visual
@@ -253,6 +254,7 @@ export default function Today() {
         <Link to="/turnout" className="btn-secondary min-h-[44px] inline-flex items-center">Turnout &amp; bring-in</Link>
       </nav>
       <OperationalResources user={scope.user} barnId={scope.barnId} locked={scope.locked} />
+      <DayPlanCard />
 
       {/* Filter / bulk toolbar — chips bumped to ≥44px tap-zone for one-handed mobile use */}
       <div className="sticky top-[64px] z-10 -mx-5 lg:mx-0 px-5 lg:px-0 py-3 mb-5 bg-equine-black/85 backdrop-blur-md border-b border-equine-hairline">

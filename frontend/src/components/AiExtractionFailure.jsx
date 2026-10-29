@@ -4,6 +4,9 @@ const FAILURE_COPY = Object.freeze({
   provider_refused: "The provider declined to prepare this suggestion.",
   provider_incomplete: "The provider returned an incomplete suggestion.",
   provider_output_invalid: "The returned suggestion could not be validated.",
+  provider_rate_limited: "The AI provider is busy and did not take this request.",
+  provider_unavailable: "The AI provider is not available to this service right now.",
+  source_mismatch: "The stored file does not match the upload that was confirmed, so it was not sent to the AI provider.",
 });
 
 export function extractionFailureMessage(job) {

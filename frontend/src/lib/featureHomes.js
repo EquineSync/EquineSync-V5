@@ -15,9 +15,9 @@ const HOMES = [
   "/performance-analytics", "/ai-automation", "/integrations", "/mobile-readiness",
   "/audit-log", "/reports", "/owner-portal", "/lesson-packages", "/owner-documents",
   "/profile", "/account", "/settings", "/support", "/barn-access", "/horse-moves",
-  "/add-people", "/service-provider/invoices", "/setup/facility",
+  "/add-people", "/service-provider/invoices", "/setup/facility", "/horse-stays", "/maintenance",
 ];
-const ALIASES = { "/competitions": "/shows", "/documents": "/health-documents", "/maintenance": "/equipment" };
+const ALIASES = { "/competitions": "/shows", "/documents": "/health-documents" };
 
 export const featureHomeForPath = (pathname) => {
   const path = String(pathname || "").replace(/\/$/, "") || "/";
@@ -29,6 +29,8 @@ export const featureHomeForPath = (pathname) => {
   if (path === "/account/private-drafts") return "/account";
   if (/^\/billing\/(invoices|provider-invoices)\/[^/]+$/.test(path)) return "/my-bills";
   if (/^\/horses\/[^/]+$/.test(path)) return "/horses";
+  if (/^\/horse-stays\/[^/]+$/.test(path)) return "/horse-stays";
+  if (/^\/maintenance\/issues\/[^/]+$/.test(path)) return "/maintenance";
   if (path === "/my-horses/care") return "/my-horses/care";
   if (/^\/owner\/horses\/[^/]+$/.test(path)) return "/my-horses";
   if (path === "/settings/import") return "/settings";

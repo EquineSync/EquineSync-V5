@@ -15,6 +15,7 @@ import json
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, List
 
 import pytest
@@ -52,12 +53,24 @@ class _DocColl(_Coll):
         return _Cursor([r for r in rows if _matches(r, q)])
 
     async def update_one(self, query, update, upsert=False):
+        assert not upsert, "This local fixture does not model upserts"
         for row in self.rows:
-            if _matches(row, query or {}):
+            remaining = dict(query or {})
+            conditional_match = True
+            for key, expected in list(remaining.items()):
+                if isinstance(expected, dict) and ("$exists" in expected or "$eq" in expected):
+                    assert set(expected) <= {"$exists", "$eq"}, "Unsupported conditional filter"
+                    if "$exists" in expected and (key in row) != expected["$exists"]:
+                        conditional_match = False
+                    if "$eq" in expected and row.get(key) != expected["$eq"]:
+                        conditional_match = False
+                    remaining.pop(key)
+            if conditional_match and _matches(row, remaining):
+                before = dict(row)
                 for k, v in (update.get("$set") or {}).items():
                     row[k] = v
-                return
-        raise AssertionError(f"update_one matched nothing: {query}")
+                return SimpleNamespace(acknowledged=True, matched_count=1, modified_count=int(row != before))
+        return SimpleNamespace(acknowledged=True, matched_count=0, modified_count=0)
 
 
 class _DocDB(_DB):
@@ -275,6 +288,193 @@ def test_revoked_grant_hides_documents_and_the_facility_sees_uploaded_ones_only(
     assert len(storage.reads) == 1
 
 
+def test_confirm_pending_intent_rechecks_current_horse_grant(monkeypatch, storage, verified):
+    captured = _capture_audit(monkeypatch)
+    db = _premium_db()
+    client = _client(PROVIDER, db)
+    doc = client.post("/api/service-provider/documents/upload-intent", json=INTENT).json()["document"]
+    original = dict(db.provider_documents.rows[0])
+    db.horse_provider_assignments.rows[0]["status"] = "revoked"
+    response = client.post(f"/api/service-provider/documents/{doc['id']}/confirm", json={})
+    assert response.status_code == 404, response.text
+    assert db.provider_documents.rows == [original]
+    assert original["status"] == "upload_pending" and original["uploaded_at"] is None
+    _grant(db, "prov-2")
+    other = _client(OTHER_PROVIDER, db).post(f"/api/service-provider/documents/{doc['id']}/confirm", json={})
+    assert other.status_code == 404, other.text
+    assert db.provider_documents.rows == [original]
+    assert _client(ADMIN, db).get("/api/horses/horse-1/provider-documents").json()["items"] == []
+    assert len(storage.puts) == 1 and storage.reads == []
+    assert "provider.document.uploaded" not in [event["action"] for event in captured]
+
+
+def test_confirm_authority_lookup_unavailable_preserves_pending_intent(monkeypatch, storage, verified):
+    captured = _capture_audit(monkeypatch)
+    db = _premium_db()
+    client = _client(PROVIDER, db)
+    doc = client.post("/api/service-provider/documents/upload-intent", json=INTENT).json()["document"]
+    original = dict(db.provider_documents.rows[0])
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("synthetic barn lookup failure")
+
+    monkeypatch.setattr(db.barns, "find", unavailable)
+    response = client.post(f"/api/service-provider/documents/{doc['id']}/confirm", json={})
+    assert response.status_code == 503, response.text
+    assert db.provider_documents.rows == [original]
+    assert len(storage.puts) == 1 and storage.reads == []
+    assert "provider.document.uploaded" not in [event["action"] for event in captured]
+
+
+def test_confirm_rejects_nonpending_or_archived_intent(monkeypatch, storage, verified):
+    for state in ("failed", "quarantined", "archived_before", "archived_during"):
+        captured = _capture_audit(monkeypatch)
+        db = _premium_db()
+        client = _client(PROVIDER, db)
+        doc = client.post("/api/service-provider/documents/upload-intent", json=INTENT).json()["document"]
+        row = db.provider_documents.rows[0]
+        if state == "archived_before":
+            row["archived_at"] = "2026-10-24T12:00:00+00:00"
+        elif state == "archived_during":
+            update_one = db.provider_documents.update_one
+
+            async def archive_then_update(query, update, upsert=False):
+                row["archived_at"] = "2026-10-24T12:00:00+00:00"
+                return await update_one(query, update, upsert=upsert)
+
+            monkeypatch.setattr(db.provider_documents, "update_one", archive_then_update)
+        else:
+            row["status"] = state
+        expected = dict(row)
+        if state == "archived_during":
+            expected["archived_at"] = "2026-10-24T12:00:00+00:00"
+        response = client.post(f"/api/service-provider/documents/{doc['id']}/confirm", json={})
+        assert response.status_code == (404 if state.startswith("archived") else 409), response.text
+        assert row == expected
+        assert row["uploaded_at"] is None and row["sha256"] is None
+        assert "provider.document.uploaded" not in [event["action"] for event in captured]
+    assert len(storage.puts) == 4 and storage.reads == []
+
+
+def test_confirm_conditional_update_preserves_concurrently_changed_source(monkeypatch, storage, verified):
+    changes = {"storage_key": "other-object", "storage_provider": "other-provider", "horse_id": "horse-9",
+               "barn_id": "barn-2", "byte_size": 2048, "mime_type": "image/png", "title": "Corrected title"}
+    for field, value in changes.items():
+        captured = _capture_audit(monkeypatch)
+        db = _premium_db()
+        client = _client(PROVIDER, db)
+        doc = client.post("/api/service-provider/documents/upload-intent", json=INTENT).json()["document"]
+        row = db.provider_documents.rows[0]
+        original = dict(row)
+        update_one = db.provider_documents.update_one
+        matches = []
+
+        async def change_then_update(query, update, upsert=False):
+            row[field] = value
+            result = await update_one(query, update, upsert=upsert)
+            matches.append(result.matched_count)
+            return result
+
+        monkeypatch.setattr(db.provider_documents, "update_one", change_then_update)
+        response = client.post(f"/api/service-provider/documents/{doc['id']}/confirm",
+                               json={"byte_size": 1024, "sha256": "a" * 64})
+        assert response.status_code in (404, 409), response.text
+        assert matches == [0]
+        assert row == {**original, field: value}
+        assert row["status"] == "upload_pending" and row["uploaded_at"] is None and row["sha256"] is None
+        assert "provider.document.uploaded" not in [event["action"] for event in captured]
+    assert len(storage.puts) == len(changes) and storage.reads == []
+
+
+def test_confirm_concurrent_same_result_keeps_first_persisted_publication(monkeypatch, storage, verified):
+    _capture_audit(monkeypatch)
+    db = _premium_db()
+    client = _client(PROVIDER, db)
+    doc = client.post("/api/service-provider/documents/upload-intent", json=INTENT).json()["document"]
+    stamps = iter(("2026-10-24T12:00:00+00:00", "2026-10-24T12:00:01+00:00"))
+    monkeypatch.setattr(pdocs, "_now_iso", lambda: next(stamps))
+    update_one = db.provider_documents.update_one
+    winners, matches = [], []
+
+    async def track_update(query, update, upsert=False):
+        result = await update_one(query, update, upsert=upsert)
+        matches.append((result.matched_count, result.modified_count))
+        return result
+
+    async def competitor_first(query, update, upsert=False):
+        monkeypatch.setattr(db.provider_documents, "update_one", track_update)
+        winners.append(await pdocs.confirm_upload(db, PROVIDER, doc["id"], byte_size=1024, sha256="a" * 64))
+        return await track_update(query, update, upsert=upsert)
+
+    monkeypatch.setattr(db.provider_documents, "update_one", competitor_first)
+    response = client.post(f"/api/service-provider/documents/{doc['id']}/confirm",
+                           json={"byte_size": 1024, "sha256": "A" * 64})
+    assert response.status_code == 200, response.text
+    assert matches == [(1, 1), (0, 0)]
+    assert response.json() == winners[0] == pdocs.safe_document(db.provider_documents.rows[0])
+    assert response.json()["uploaded_at"] == "2026-10-24T12:00:01+00:00"
+    assert len(db.provider_documents.rows) == 1 and len(storage.puts) == 1 and storage.reads == []
+
+
+def test_confirm_changed_metadata_is_not_same_result_replay(monkeypatch, storage, verified):
+    _capture_audit(monkeypatch)
+    db = _premium_db()
+    client = _client(PROVIDER, db)
+    doc = client.post("/api/service-provider/documents/upload-intent", json=INTENT).json()["document"]
+    url = f"/api/service-provider/documents/{doc['id']}/confirm"
+    first = client.post(url, json={"byte_size": 1024, "sha256": "A" * 64})
+    assert first.status_code == 200, first.text
+    stored = dict(db.provider_documents.rows[0])
+    for payload in ({"byte_size": 999}, {"sha256": "b" * 64}):
+        response = client.post(url, json=payload)
+        assert response.status_code == 409, response.text
+        assert db.provider_documents.rows == [stored]
+    for payload in ({}, {"byte_size": 1024, "sha256": "A" * 64}):
+        response = client.post(url, json=payload)
+        assert response.status_code == 200 and response.json() == first.json()
+        assert db.provider_documents.rows == [stored]
+    assert len(storage.puts) == 1 and storage.reads == []
+
+
+def test_confirm_lost_write_ack_reconciles_same_document(monkeypatch, storage, verified):
+    for failure in ("lost", "false", "missing"):
+        captured = _capture_audit(monkeypatch)
+        db = _premium_db()
+        client = _client(PROVIDER, db)
+        doc = client.post("/api/service-provider/documents/upload-intent", json=INTENT).json()["document"]
+        url = f"/api/service-provider/documents/{doc['id']}/confirm"
+        update_one = db.provider_documents.update_one
+        writes = []
+
+        async def land_without_ack(query, update, upsert=False):
+            result = await update_one(query, update, upsert=upsert)
+            writes.append((result.matched_count, result.modified_count))
+            if failure == "lost":
+                raise TimeoutError("synthetic lost acknowledgement after applied write")
+            if failure == "false":
+                return SimpleNamespace(acknowledged=False, matched_count=1, modified_count=1)
+            return SimpleNamespace(matched_count=1, modified_count=1)
+
+        monkeypatch.setattr(db.provider_documents, "update_one", land_without_ack)
+        payload = {"byte_size": 1024, "sha256": "a" * 64}
+        uncertain = client.post(url, json=payload)
+        assert uncertain.status_code == 503, uncertain.text
+        assert writes == [(1, 1)]  # no automatic retry or recovery in the first request
+        stored = dict(db.provider_documents.rows[0])
+        assert stored["status"] == "uploaded" and stored["uploaded_at"]
+        assert "provider.document.uploaded" not in [event["action"] for event in captured]
+        # A separate explicit request recovers the persisted result without writing.
+        recovered = client.post(url, json=payload)
+        assert recovered.status_code == 200 and recovered.json() == pdocs.safe_document(stored)
+        assert writes == [(1, 1)] and db.provider_documents.rows == [stored]
+        db.horse_provider_assignments.rows[0]["status"] = "revoked"
+        denied = client.post(url, json=payload)
+        assert denied.status_code == 404, denied.text
+        assert writes == [(1, 1)] and db.provider_documents.rows == [stored]
+        assert [event["action"] for event in captured].count("provider.document.uploaded") == 1
+    assert len(storage.puts) == 3 and storage.reads == []
+
+
 # ---------------------------------------------------------------------------
 # The constraint, as code and docs
 # ---------------------------------------------------------------------------
@@ -290,7 +490,10 @@ def test_document_uploads_is_verified_with_its_gate_ui_and_proof_recorded():
     assert "storage_app_proof.py" in runbook and "## 5. Results" in runbook
     assert pe.PREMIUM_CAPABILITIES["document_uploads"].startswith("Provider document uploads")
     route_src = (BACKEND / "routes" / "provider_documents.py").read_text(encoding="utf-8")
-    assert route_src.count("await _gate(user, request") == 5
+    # Five document routes, plus the two FF-26-R006 handoff routes a provider
+    # creates and lists with (withdrawing needs no Premium, so a lapsed plan
+    # can still pull back what was shared).
+    assert route_src.count("await _gate(user, request") == 7
     # FD-2026-09-09-28 (G1 A8): the owner reads too, so the facility check runs
     # inside _facility_horse after the owner is recognised.
     assert 'require_permission(user, HEALTH_READ)' in route_src and 'is_owner_of(user, horse)' in route_src

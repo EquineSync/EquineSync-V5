@@ -1,0 +1,216 @@
+"""Provider document handoff: chosen documents, a named purpose, named
+recipients (FF-26-R006). Behind ``PROVIDER_FEATURES=document_handoff``.
+
+A provider who currently holds a grant for a horse selects some of their own
+uploaded documents on that horse, says what they are for, and names who
+receives them. Recipients come from exactly the people provider messaging
+may write to about that horse (``provider_messaging.recipients_for_horse``:
+the owner, the trainer, the barn's admin and managers), never the provider.
+
+What the handoff carries is document metadata and the purpose; reading a
+document is a short-lived signed URL minted per request
+(``provider_documents.read_url``). Invoice attachments are never handed off:
+financial data travels with the invoice, not as a shared document.
+
+Minors are never recipients. Every named recipient goes through the same
+minor resolution provider messaging uses
+(``minor_communication.resolve_minor_recipients``); a minor or unknown-age
+student is refused here rather than given documents directly, and the check
+runs again on every read. (Messaging can substitute guardians; a handoff
+does not, so a guardian must be named as a recipient in their own right.)
+
+Documents held only in protected recovery storage (no object-storage key)
+are not handed off; they are read in the app.
+
+A recipient can read a handoff only while all of these hold, rechecked on
+every read:
+* their own account is current (``account_memberships.principal_is_current``);
+* they are not a minor;
+* they are still connected to the horse in the barn the handoff was made in
+  (owner, trainer, or that barn's admin or manager);
+* the provider has not withdrawn the handoff and the document is not archived.
+
+The provider's own later grant change does not erase what was already handed
+off (the attributable history stays), but the provider can withdraw it.
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+from fastapi import HTTPException
+
+from core import provider_documents as pdocs
+from core import provider_features
+from core import provider_messaging as pm
+from core.account_memberships import principal_is_current
+from core.horse_ledger_grants import is_removed_custodian
+from core.minor_communication import resolve_minor_recipients
+
+FEATURE = "document_handoff"
+COLLECTION = "provider_document_handoffs"
+PURPOSES = ("visit_results", "certificate", "care_instructions", "follow_up", "other")
+EXCLUDED_KINDS = ("invoice_attachment",)
+STATUS_ACTIVE = "active"
+STATUS_WITHDRAWN = "withdrawn"
+MAX_DOCUMENTS = 10
+MAX_RECIPIENTS = 10
+_PRINCIPAL = {"_id": 0, "id": 1, "role": 1, "barn_id": 1, "account_status": 1, "status": 1,
+              "role_status": 1, "disabled": 1}
+
+
+def enabled(env=None) -> bool:
+    return provider_features.enabled(FEATURE, env)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def provider_view(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: row.get(k) for k in ("id", "horse_id", "horse_name", "barn_id", "purpose", "purpose_note",
+                                    "document_ids", "recipient_user_ids", "status", "created_at",
+                                    "withdrawn_at")}
+
+
+async def create(db, user: Dict[str, Any], *, horse_id: str, document_ids: List[str], recipient_user_ids: List[str],
+                 purpose: str, purpose_note: Optional[str]) -> Dict[str, Any]:
+    if purpose not in PURPOSES:
+        raise HTTPException(422, f"purpose must be one of: {', '.join(PURPOSES)}")
+    note = (purpose_note or "").strip() or None
+    if purpose == "other" and not note:
+        raise HTTPException(422, "Say what the documents are for.")
+    doc_ids = list(dict.fromkeys(document_ids or []))
+    to_ids = list(dict.fromkeys(recipient_user_ids or []))
+    if not 1 <= len(doc_ids) <= MAX_DOCUMENTS or not 1 <= len(to_ids) <= MAX_RECIPIENTS:
+        raise HTTPException(422, f"Choose 1 to {MAX_DOCUMENTS} documents and 1 to {MAX_RECIPIENTS} recipients.")
+    # The grant, the horse and the permitted recipients, from the messaging rule.
+    scope = await pm.recipients_for_horse(db, user, horse_id)
+    horse = scope["horse"]
+    allowed = set(scope["recipient_ids"])
+    if any(uid not in allowed for uid in to_ids):
+        raise HTTPException(403, "A recipient is not connected to this horse.")
+    people = await db.users.find({"id": {"$in": to_ids}}, _PRINCIPAL).to_list(len(to_ids))
+    if {p["id"] for p in people if principal_is_current(p)} != set(to_ids):
+        raise HTTPException(409, "A recipient's account is not active.")
+    if await resolve_minor_recipients(db, barn_id=horse.get("barn_id"), user_ids=to_ids):
+        raise HTTPException(422, "Documents are not handed to a minor. Name their guardian if they may receive them.")
+    rows = await db[pdocs.COLLECTION].find({"id": {"$in": doc_ids}}, {"_id": 0}).to_list(len(doc_ids))
+    by_id = {r["id"]: r for r in rows}
+    for did in doc_ids:
+        row = by_id.get(did)
+        if (not row or row.get("provider_user_id") != user.get("id") or row.get("horse_id") != horse["id"]
+                or row.get("barn_id") != horse.get("barn_id") or row.get("archived_at")):
+            raise HTTPException(404, "Document not found")
+        if row.get("status") != pdocs.STATUS_UPLOADED:
+            raise HTTPException(409, "Only uploaded documents can be handed off.")
+        if row.get("kind") in EXCLUDED_KINDS:
+            raise HTTPException(422, "Invoice attachments travel with the invoice, not as a handoff.")
+        if not row.get("storage_key"):
+            raise HTTPException(422, "This document is held in protected recovery storage and is read in the app.")
+    ts = _now()
+    doc = {
+        "id": f"pdh_{uuid.uuid4().hex[:24]}",
+        "provider_user_id": user.get("id"),
+        "provider_name": user.get("full_name") or user.get("email"),
+        "horse_id": horse["id"], "horse_name": horse.get("name"), "barn_id": horse.get("barn_id"),
+        "purpose": purpose, "purpose_note": note,
+        "document_ids": doc_ids, "recipient_user_ids": to_ids,
+        "status": STATUS_ACTIVE, "created_at": ts, "withdrawn_at": None,
+        "history": [{"at": ts, "event": "handed_off", "actor_user_id": user.get("id")}],
+    }
+    await db[COLLECTION].insert_one(dict(doc))
+    return doc
+
+
+async def list_for_provider(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The provider's own handoffs, for horses they still hold a grant for
+    (a revoked grant hides them, as it hides the documents themselves)."""
+    from core.provider_access import provider_granted_horse_ids
+    granted = set(await provider_granted_horse_ids(db, user))
+    rows = await db[COLLECTION].find({"provider_user_id": user.get("id")}, {"_id": 0}) \
+        .sort("created_at", -1).to_list(200)
+    return [provider_view(r) for r in rows if r.get("horse_id") in granted]
+
+
+async def withdraw(db, user: Dict[str, Any], handoff_id: str):
+    """Returns (view, changed); a repeat withdraw changes nothing."""
+    ts = _now()
+    result = await db[COLLECTION].update_one(
+        {"id": handoff_id, "provider_user_id": user.get("id"), "status": STATUS_ACTIVE},
+        {"$set": {"status": STATUS_WITHDRAWN, "withdrawn_at": ts},
+         "$push": {"history": {"at": ts, "event": "withdrawn", "actor_user_id": user.get("id")}}})
+    row = await db[COLLECTION].find_one({"id": handoff_id, "provider_user_id": user.get("id")}, {"_id": 0})
+    if not row:
+        raise HTTPException(404, "Handoff not found")
+    if result.matched_count != 1 and row.get("status") != STATUS_WITHDRAWN:
+        raise HTTPException(409, "This handoff changed. Reload it and try again.")
+    return provider_view(row), result.matched_count == 1
+
+
+async def _connected(db, recipient: Dict[str, Any], handoff: Dict[str, Any]) -> bool:
+    """The recipient is still someone the provider could hand this horse's
+    documents to, in the barn the handoff was made in."""
+    uid = recipient.get("id")
+    me = await db.users.find_one({"id": uid}, _PRINCIPAL)
+    if not principal_is_current(me):
+        return False
+    horse = await db.horses.find_one({"id": handoff.get("horse_id"), "barn_id": handoff.get("barn_id")},
+                                     {"_id": 0, "owner_id": 1, "trainer_id": 1, "barn_id": 1,
+                                      "removed_custodian_user_ids": 1})
+    if not horse:
+        return False
+    if await resolve_minor_recipients(db, barn_id=horse.get("barn_id"), user_ids=[uid]):
+        return False
+    if is_removed_custodian({"id": uid}, horse):   # FD-27: removed from the horse by its owner
+        return False
+    if uid in (horse.get("owner_id"), horse.get("trainer_id")):
+        return True
+    return me.get("barn_id") == horse.get("barn_id") and me.get("role") in pm.RECIPIENT_ROLES
+
+
+async def _documents(db, handoff: Dict[str, Any]) -> List[Dict[str, Any]]:
+    rows = await db[pdocs.COLLECTION].find(
+        {"id": {"$in": handoff.get("document_ids") or []}, "horse_id": handoff.get("horse_id"),
+         "barn_id": handoff.get("barn_id"), "provider_user_id": handoff.get("provider_user_id"),
+         "status": pdocs.STATUS_UPLOADED}, {"_id": 0}).to_list(MAX_DOCUMENTS)
+    return [r for r in rows if not r.get("archived_at") and r.get("kind") not in EXCLUDED_KINDS
+            and r.get("storage_key")]
+
+
+def recipient_view(row: Dict[str, Any], documents: List[Dict[str, Any]]) -> Dict[str, Any]:
+    return {
+        "id": row.get("id"), "horse_id": row.get("horse_id"), "horse_name": row.get("horse_name"),
+        "provider_user_id": row.get("provider_user_id"), "provider_name": row.get("provider_name"),
+        "purpose": row.get("purpose"), "purpose_note": row.get("purpose_note"), "created_at": row.get("created_at"),
+        "documents": [{k: d.get(k) for k in ("id", "kind", "title", "filename", "mime_type", "byte_size",
+                                             "uploaded_at")} for d in documents],
+    }
+
+
+async def list_for_recipient(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
+    rows = await db[COLLECTION].find({"recipient_user_ids": user.get("id"), "status": STATUS_ACTIVE},
+                                     {"_id": 0}).sort("created_at", -1).to_list(200)
+    out = []
+    for row in rows:
+        if await _connected(db, user, row):
+            out.append(recipient_view(row, await _documents(db, row)))
+    return out
+
+
+async def recipient_download(db, user: Dict[str, Any], handoff_id: str, document_id: str) -> Dict[str, Any]:
+    row = await db[COLLECTION].find_one({"id": handoff_id, "recipient_user_ids": user.get("id"),
+                                         "status": STATUS_ACTIVE}, {"_id": 0})
+    if not row or document_id not in (row.get("document_ids") or []) or not await _connected(db, user, row):
+        raise HTTPException(404, "Document not found")
+    match = [d for d in await _documents(db, row) if d.get("id") == document_id]
+    if not match:
+        raise HTTPException(404, "Document not found")
+    return pdocs.read_url(match[0])
+
+
+async def ensure_indexes(db) -> None:
+    await db[COLLECTION].create_index([("recipient_user_ids", 1), ("status", 1), ("created_at", -1)])
+    await db[COLLECTION].create_index([("provider_user_id", 1), ("created_at", -1)])
+    await db[COLLECTION].create_index("id", unique=True)

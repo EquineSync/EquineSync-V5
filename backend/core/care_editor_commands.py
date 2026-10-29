@@ -6,6 +6,21 @@ from core import recovery_care_editors as recovery
 from core.tenancy import resolve_barn_id
 
 
+def hay_horse_source_version(horse):
+    """W1-only logical source: retain business/missing/null fields, exclude G1.
+
+    Existing editor hash/CAS behavior is unchanged. The W1 consumer must also
+    use the real Identity guard; this projection alone is no conflict fence.
+    """
+    from bson.int64 import Int64
+    field = '_care_authority_guard_rev'
+    if field in horse and (type(horse[field]) is not Int64 or not 0 <= horse[field] < 2**63):
+        raise ValueError('Invalid technical horse guard revision')
+    logical = {k: v for k, v in horse.items() if k not in {'_id', field}}
+    return hashlib.sha256(json.dumps(logical, sort_keys=True, separators=(',', ':'),
+                                    default=str, allow_nan=False).encode()).hexdigest()
+
+
 async def source_snapshot(db, user, context):
     await recovery.authorize(db, user, context)
     name = context['adapter'].removeprefix('care_editor_')
@@ -250,6 +265,16 @@ async def validate_registered(db, name, action, parsed, user, context):
         if not await db.service_requests.find_one({'id': data['request_id'], 'horse_id': context['subject_id'], 'barn_id': resolve_barn_id(user), 'source': 'owner_care_ledger'}): raise HTTPException(404, 'Owner request unavailable.')
     if name == 'community_review':
         required('record_id')
-        if action == 'recuse': required('note')
+        # A note is checked before the receipt is claimed: recusal and
+        # rejection both tell someone why (FF-23-R005).
+        if action in {'recuse', 'reject'}: required('note')
         collection = 'community_help_alerts' if action == 'acknowledge' else 'community_help_reports'
-        if not await db[collection].find_one({'id': data['record_id'], 'barn_id': resolve_barn_id(user)}): raise HTTPException(404, 'Community record unavailable.')
+        record = await db[collection].find_one({'id': data['record_id'], 'barn_id': resolve_barn_id(user)})
+        if not record: raise HTTPException(404, 'Community record unavailable.')
+        from core import community_help_v2
+        if community_help_v2.enabled(): await community_help_v2.check_review(db, resolve_barn_id(user), user, action, record)
+    if name == 'community_task' and action == 'report':
+        from core import community_help_v2
+        if community_help_v2.enabled():
+            task = await db.tasks.find_one({'id': context.get('subject_id'), 'barn_id': resolve_barn_id(user)}, {'_id': 0, 'created_at': 1})
+            await community_help_v2.check_report_input(db, resolve_barn_id(user), user, task, data)

@@ -11,7 +11,8 @@ Positive authority rows are conditionally written, even for reused grants or an
 already-present viewer. Missing/uncertain authority never produces a grant.
 All exceptions after publication starts are conservatively outcome-unknown;
 absence of proof does not certify an abort or authorize automatic resubmission.
-Standalone proof reads are snapshot reads, not dispatch-time permission checks.
+Source/proof reads may issue explicitly configured mechanical storage guards.
+They perform no domain action and are not dispatch-time permission checks.
 Legacy terminal writers must be integrated separately before this can be wired.
 """
 from __future__ import annotations
@@ -186,6 +187,25 @@ class AuthorityAdapter(Protocol):
 
     async def proof_access(self, view: ReadView, reader_id: str,
                            request_id: str, now: datetime) -> ProofAccess: ...
+
+
+class EvaluationGuard(Protocol):
+    """Separate trusted orchestration, never authority or a client dependency.
+
+    Run only admitted mechanical storage guards in this view's transaction.
+    No nested transaction, commit, external effect, clock read or mutable request
+    context is permitted. Recreate/revalidate evidence for each call and attempt;
+    do not modify the view's observation registry. Guard revisions must stay out
+    of the immutable authority basis. Failures must propagate, never be replaced
+    with a permissive result. Return values supply no authority or proof access.
+
+    Legacy callers may omit this hook. A concrete consumer that requires guarded
+    evidence must require its configured guard, never use the legacy fallback.
+    """
+    async def before_approval(self, view: ReadView, intent: Intent, now: datetime) -> None: ...
+
+    async def before_proof_access(self, view: ReadView, reader_id: str,
+                                  request_id: str, now: datetime) -> None: ...
 
 
 class ReadView:
@@ -371,13 +391,19 @@ async def _transaction(db, callback):
     return await asyncio.wait_for(run(), timeout=30)
 
 
-async def read_approval_source(db, *, adapter: AuthorityAdapter, intent: Intent, clock):
-    """Server-only review; no effects. Never accept this object from a client."""
+async def read_approval_source(db, *, adapter: AuthorityAdapter, intent: Intent, clock,
+                               guard: EvaluationGuard | None = None):
+    """Server-only review; optional storage guards, no domain effects.
+
+    Never accept the returned review or either dependency from a client.
+    """
     contract_id = _text(adapter.contract_id)
 
     async def read(session):
         view = ReadView(db, session)
         now = _utc(clock())
+        if guard is not None:
+            await guard.before_approval(view, intent, now)
         authority = await adapter.approval(view, intent, now)
         _authority(view, intent, authority, now)
         return ReviewedApproval(intent, contract_id, _basis(authority))
@@ -385,7 +411,10 @@ async def read_approval_source(db, *, adapter: AuthorityAdapter, intent: Intent,
     return await _transaction(db, read)
 
 
-async def _proof_projection(view, adapter, reader_id, request_id, now, proof, *, fence=False):
+async def _proof_projection(view, adapter, reader_id, request_id, now, proof, *, fence=False,
+                            guard: EvaluationGuard | None = None):
+    if guard is not None:
+        await guard.before_proof_access(view, reader_id, request_id, now)
     access = await adapter.proof_access(view, reader_id, request_id, now)
     if (not isinstance(access, ProofAccess) or access.action != READ_ACTION
             or access.reader_id != reader_id or access.request_id != request_id):
@@ -449,7 +478,8 @@ def _validate_proof(proof, request_id):
 
 
 async def publish_owner_approval(db, *, adapter: AuthorityAdapter,
-                                 reviewed: ReviewedApproval, clock):
+                                 reviewed: ReviewedApproval, clock,
+                                 guard: EvaluationGuard | None = None):
     """Only admitted server callers may bind adapter/reviewed/clock.
 
     A result is returned only after the driver confirms commit. Any failure
@@ -465,7 +495,7 @@ async def publish_owner_approval(db, *, adapter: AuthorityAdapter,
         existing = request_row.values.get(PROOF)
         if existing is not None:
             projection = await _proof_projection(view, adapter, intent.actor_id, intent.request_id,
-                                                 _utc(clock()), existing)
+                                                 _utc(clock()), existing, guard=guard)
             _validate_proof(existing, intent.request_id)
             if (existing.get("intent_digest") != intent.fingerprint
                     or existing.get("source_digest") != reviewed.source_digest
@@ -474,6 +504,8 @@ async def publish_owner_approval(db, *, adapter: AuthorityAdapter,
             return {"outcome": "committed", "proof": projection}
 
         now = _utc(clock())
+        if guard is not None:
+            await guard.before_approval(view, intent, now)
         authority = await adapter.approval(view, intent, now)
         _authority(view, intent, authority, now)
         if _basis(authority) != reviewed.structured_basis_json:
@@ -484,6 +516,8 @@ async def publish_owner_approval(db, *, adapter: AuthorityAdapter,
         # gate. The original reviewed basis never changes on a driver retry.
         final_view = ReadView(db, session)
         checked_at = _utc(clock())
+        if guard is not None:
+            await guard.before_approval(final_view, intent, checked_at)
         current = await adapter.approval(final_view, intent, checked_at)
         final_bindings = _authority(final_view, intent, current, checked_at)
         if _basis(current) != reviewed.structured_basis_json:
@@ -520,7 +554,7 @@ async def publish_owner_approval(db, *, adapter: AuthorityAdapter,
         if result.matched_count != 1:
             raise ContractError("Another terminal writer won.")
         projection = await _proof_projection(ReadView(db, session), adapter, intent.actor_id,
-                                             intent.request_id, _utc(clock()), proof, fence=True)
+                                             intent.request_id, _utc(clock()), proof, fence=True, guard=guard)
         return {"outcome": "committed", "proof": projection}
 
     try:
@@ -530,8 +564,8 @@ async def publish_owner_approval(db, *, adapter: AuthorityAdapter,
 
 
 async def read_approval_proof(db, *, adapter: AuthorityAdapter, reader_id: str,
-                              intent: Intent, clock):
-    """Authorized snapshot projection only; never repairs or recreates access."""
+                              intent: Intent, clock, guard: EvaluationGuard | None = None):
+    """Authorized projection with optional storage guards; no domain repair."""
     _text(adapter.contract_id)
     _text(reader_id)
 
@@ -540,7 +574,7 @@ async def read_approval_proof(db, *, adapter: AuthorityAdapter, reader_id: str,
         row = await view.observe(REQUESTS, intent.request_id, (PROOF, "status"))
         proof = row.values.get(PROOF)
         projection = await _proof_projection(view, adapter, reader_id, intent.request_id,
-                                             _utc(clock()), proof)
+                                             _utc(clock()), proof, guard=guard)
         if proof is None:
             return {"outcome": "unknown", "proof": None}
         _validate_proof(proof, intent.request_id)

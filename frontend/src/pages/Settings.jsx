@@ -12,6 +12,8 @@ import { Link, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { Eye, EyeOff, RotateCcw, Trash2, ShieldAlert, Upload } from "lucide-react";
 import NotificationPrefsCard from "../components/NotificationPrefsCard";
+import MyQuietHoursCard from "../components/MyQuietHoursCard";
+import OwnerUpdateEmailCard from "../components/OwnerUpdateEmailCard";
 import SmsProofCard from "../components/SmsProofCard";
 import PushProofCard from "../components/PushProofCard";
 import { SETUP_ROUTE } from "../lib/roleLanding";
@@ -122,7 +124,7 @@ export default function Settings() {
       <Card className="mt-6">
         <div className="flex items-start justify-between gap-4 flex-wrap">
           <div className="flex-1 min-w-[260px]">
-            <div className="label-eyebrow">Setup Concierge</div>
+            <div className="label-eyebrow">Guided setup</div>
             <h3 className="font-display text-2xl text-equine-ivory mt-1">Re-open barn setup wizard</h3>
             <p className="text-equine-silver/70 text-[13.5px] mt-2 max-w-xl">
               Restart the 10-step guided onboarding to add another barn, refresh templates, or correct configuration. Existing data (horses, owners, etc.) is preserved.
@@ -170,6 +172,10 @@ export default function Settings() {
       )}
 
       <NotificationPrefsCard />
+      {/* FF-29-R002: the reader's own quiet hours (dormant until the server offers them) */}
+      <MyQuietHoursCard />
+      {/* FF-29-R009: routine owner-update email cadence (owners; dormant until offered) */}
+      {user?.role === "horse_owner" && <OwnerUpdateEmailCard />}
 
       {canManageVisibility && (
         <Card className="mt-6" data-testid="barn-visibility-policy-card">

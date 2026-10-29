@@ -176,6 +176,7 @@ def test_repository_holds_no_stead_component():
                "frontend/src/components/stead/Stead.jsx", "frontend/src/components/stead/stead.css",
                "frontend/src/components/Stead.test.jsx",
                "frontend/src/components/dashboard/EmptyBarnCard.jsx", "frontend/src/components/dashboard/EmptyBarnCard.test.jsx",
+               "frontend/src/components/dashboard/EmptyBarnCard.truth.test.jsx",
                "frontend/src/components/onboarding/SetupCompletePanel.jsx", "frontend/src/components/onboarding/SetupCompletePanel.test.jsx",
                "frontend/src/pages/Dashboard.jsx", "frontend/src/pages/Onboarding.jsx"}
     assert set(hits) <= allowed, sorted(set(hits) - allowed)

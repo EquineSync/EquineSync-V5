@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import os
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -10,7 +12,7 @@ from fastapi.testclient import TestClient
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
 os.environ.setdefault("DB_NAME", "equinesync_test")
 
-from routes.backlog import build_router as build_backlog_router
+from routes.backlog import _arena_schedule_payload, build_router as build_backlog_router
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -27,7 +29,15 @@ def _value(doc: Dict[str, Any], key: str) -> Any:
 
 def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
     for key, expected in (query or {}).items():
+        if key == "$or":
+            if not any(_matches(doc, clause) for clause in expected):
+                return False
+            continue
         actual = _value(doc, key)
+        if isinstance(actual, list) and not isinstance(expected, (dict, list)):
+            if expected not in actual:
+                return False
+            continue
         if isinstance(expected, dict) and "$exists" in expected:
             exists = actual is not None
             if exists is not bool(expected["$exists"]):
@@ -121,6 +131,12 @@ class _FakeDB:
                 "created_by": "manager-1",
                 "updated_by": "admin-1",
             }
+        ])
+        # The reader's own horses decide what an owner sees (FD-2026-09-09-24).
+        self.owners = _Collection([])
+        self.horses = _Collection([
+            {"id": "horse-juniper", "barn_id": "barn-1", "name": "Juniper", "owner_user_id": "owner-1"},
+            {"id": "horse-willow", "barn_id": "barn-1", "name": "Willow", "owner_user_id": "owner-2"},
         ])
         self.stall_assignments = _Collection([
             {
@@ -273,14 +289,16 @@ def test_staff_location_share_keeps_operational_fields():
     assert body["pastures"][0]["weather_rule"] == "Hold if lightning within 10 miles"
 
 
-def test_owner_arena_share_filters_staff_only_and_omits_private_fields():
+def test_owner_arena_share_retains_unavailable_intervals_and_omits_private_fields():
     client, _db = _client({"id": "owner-1", "barn_id": "barn-1", "role": "horse_owner"})
 
     response = client.get("/api/arena-schedule-share")
     assert response.status_code == 200
     body = response.json()
 
-    assert [block["id"] for block in body["blocks"]] == ["arena-shared"]
+    assert [block["id"] for block in body["blocks"]] == ["arena-shared", "arena-internal"]
+    assert [block["title"] for block in body["blocks"]] == ["Reserved", "Unavailable"]
+    assert [block["status"] for block in body["blocks"]] == ["reserved", "unavailable"]
     assert body["share_state"]["audience"] == "owner_parent"
     assert body["share"] == {
         "id": "arena-share",
@@ -295,6 +313,178 @@ def test_owner_arena_share_filters_staff_only_and_omits_private_fields():
     assert "created_at" not in body["share"]
     assert "owner_name" not in body["blocks"][0]
     assert "notes" not in body["blocks"][0]
+    assert all(set(block) == {"id", "arena_name", "title", "date", "start_time", "end_time", "status"}
+               for block in body["blocks"])
+
+
+def test_parent_arena_share_uses_the_same_private_availability_projection():
+    client, _db = _client({"id": "parent-1", "barn_id": "barn-1", "role": "parent"})
+
+    response = client.get("/api/arena-schedule-share")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["share_state"]["audience"] == "owner_parent"
+    assert [block["title"] for block in body["blocks"]] == ["Reserved", "Unavailable"]
+    assert all("horse_name" not in block and "source_request_id" not in block
+               for block in body["blocks"])
+
+
+def test_owner_arena_share_requires_enabled_publish_state():
+    client, db = _client({"id": "owner-1", "barn_id": "barn-1", "role": "horse_owner"})
+    db.arena_schedule_share_settings.rows[0]["enabled"] = False
+
+    response = client.get("/api/arena-schedule-share")
+
+    assert response.status_code == 403
+
+
+def _arena_projection_fixture():
+    share = {"id": "share-a", "enabled": True, "title": "Arena Schedule",
+             "note": "Published availability", "share_path": "/arena-schedule",
+             "updated_at": "2026-10-24T09:00:00Z", "created_by": "private-publisher"}
+    records = [
+        {"id": "shared-a", "data": {
+            "arena_name": "Indoor", "title": "Arena rental · PRIVATE_REQUESTER",
+            "date": "2026-10-24", "start_time": "09:00", "end_time": "10:00",
+            "status": "reserved", "visibility": "shared_with_owners",
+            "owner_name": "PRIVATE_REQUESTER", "notes": "PRIVATE_NOTES",
+            "horse_name": "PRIVATE_HORSE", "source_request_id": "PRIVATE_REQUEST",
+            "rental_duration": "PRIVATE_DURATION"}},
+        {"id": "restricted-a", "data": {
+            "arena_name": "Indoor", "title": "PRIVATE_ACTIVITY",
+            "date": "2026-10-24", "start_time": "11:00", "end_time": "12:00",
+            "status": "lesson", "visibility": "staff_only",
+            "owner_name": "PRIVATE_REQUESTER", "notes": "PRIVATE_NOTES",
+            "horse_name": "PRIVATE_HORSE", "source_request_id": "PRIVATE_REQUEST"}},
+    ]
+    return share, records
+
+
+def test_arena_projection_hidden_only_still_occupies_its_interval():
+    share, records = _arena_projection_fixture()
+    body = _arena_schedule_payload(share=share, records=records[1:], owner_view=True)
+
+    assert body["blocks"] == [{"id": "restricted-a", "arena_name": "Indoor",
+                               "date": "2026-10-24", "start_time": "11:00", "end_time": "12:00",
+                               "title": "Unavailable", "status": "unavailable"}]
+    assert body["stats"] == {"blocks": 1, "open": 0, "reserved": 0, "maintenance": 0}
+
+
+def test_arena_projection_shared_producer_title_cannot_disclose_a_requester():
+    share, records = _arena_projection_fixture()
+    body = _arena_schedule_payload(share=share, records=records[:1], owner_view=True)
+
+    assert body["blocks"][0]["title"] == "Reserved"
+    assert "PRIVATE_" not in json.dumps(body)
+
+
+def test_arena_projection_owner_blocks_have_only_availability_fields():
+    share, records = _arena_projection_fixture()
+    body = _arena_schedule_payload(share=share, records=records, owner_view=True)
+
+    assert len(body["blocks"]) == 2
+    assert all(set(block) == {"id", "arena_name", "date", "start_time", "end_time", "title", "status"}
+               for block in body["blocks"])
+    assert "PRIVATE_" not in json.dumps(body)
+    assert "created_by" not in body["share"]
+
+
+def test_arena_projection_shared_activity_labels_use_only_structured_status():
+    share, records = _arena_projection_fixture()
+    for status, title in {"open": "Open", "requested": "Requested", "reserved": "Reserved",
+                          "lesson": "Lesson", "maintenance": "Maintenance"}.items():
+        records[0]["data"]["status"] = status
+        block = _arena_schedule_payload(share=share, records=records[:1], owner_view=True)["blocks"][0]
+        assert block["status"] == status
+        assert block["title"] == title
+        assert "PRIVATE_" not in json.dumps(block)
+
+
+def test_arena_projection_unknown_or_missing_status_never_claims_open():
+    share, records = _arena_projection_fixture()
+    for status in (None, "", "future_status", True, {}, []):
+        records[0]["data"]["status"] = status
+        body = _arena_schedule_payload(share=share, records=records[:1], owner_view=True)
+        assert body["blocks"][0]["status"] == "unavailable"
+        assert body["blocks"][0]["title"] == "Unavailable"
+        assert body["stats"]["open"] == 0
+    del records[0]["data"]["status"]
+    assert _arena_schedule_payload(share=share, records=records[:1], owner_view=True)["blocks"][0]["status"] == "unavailable"
+
+
+def test_arena_projection_unknown_visibility_keeps_a_private_interval_unavailable():
+    share, records = _arena_projection_fixture()
+    for visibility in (None, "", "future_visibility", "staff_only"):
+        records[0]["data"]["visibility"] = visibility
+        block = _arena_schedule_payload(share=share, records=records[:1], owner_view=True)["blocks"][0]
+        assert block["title"] == "Unavailable"
+        assert block["status"] == "unavailable"
+        assert (block["start_time"], block["end_time"]) == ("09:00", "10:00")
+
+
+def test_arena_projection_absent_visibility_preserves_the_existing_shared_default():
+    share, records = _arena_projection_fixture()
+    del records[0]["data"]["visibility"]
+
+    body = _arena_schedule_payload(share=share, records=records[:1], owner_view=True)
+
+    assert body["blocks"][0]["title"] == "Reserved"
+    assert body["blocks"][0]["status"] == "reserved"
+
+
+def test_arena_projection_empty_means_no_intervals():
+    share, _records = _arena_projection_fixture()
+    body = _arena_schedule_payload(share=share, records=[], owner_view=True)
+
+    assert body["blocks"] == []
+    assert body["stats"] == {"blocks": 0, "open": 0, "reserved": 0, "maintenance": 0}
+
+
+def test_arena_projection_staff_values_and_private_fields_are_unchanged():
+    share, records = _arena_projection_fixture()
+    body = _arena_schedule_payload(share=share, records=records, owner_view=False)
+
+    assert body["share"] == share
+    assert body["share_state"]["audience"] == "staff"
+    for source, actual in zip(records, body["blocks"]):
+        assert actual == {"id": source["id"], **{key: source["data"].get(key) or fallback
+                         for key, fallback in (("arena_name", ""), ("title", ""), ("date", ""),
+                                               ("start_time", ""), ("end_time", ""), ("rental_duration", ""),
+                                               ("status", "open"), ("visibility", "shared_with_owners"),
+                                               ("horse_name", ""), ("source_request_id", ""),
+                                               ("owner_name", ""), ("notes", ""))}}
+
+
+def test_arena_projection_sorts_without_mutating_any_source_or_share():
+    share, records = _arena_projection_fixture()
+    records.reverse()
+    before = deepcopy((share, records))
+
+    body = _arena_schedule_payload(share=share, records=records, owner_view=True)
+
+    assert [block["id"] for block in body["blocks"]] == ["shared-a", "restricted-a"]
+    assert (share, records) == before
+
+
+def test_arena_projection_metrics_use_the_sanitized_status():
+    share, records = _arena_projection_fixture()
+    records[0]["data"]["status"] = "maintenance"
+    records[1]["data"]["status"] = "open"
+
+    body = _arena_schedule_payload(share=share, records=records, owner_view=True)
+
+    assert body["stats"] == {"blocks": 2, "open": 0, "reserved": 0, "maintenance": 1}
+    assert body["blocks"][1]["title"] == "Unavailable"
+
+
+def test_arena_projection_restricted_activity_kind_is_not_disclosed():
+    share, records = _arena_projection_fixture()
+    for status in ("open", "requested", "reserved", "lesson", "maintenance", "private"):
+        records[1]["data"]["status"] = status
+        block = _arena_schedule_payload(share=share, records=records[1:], owner_view=True)["blocks"][0]
+        assert block["status"] == "unavailable"
+        assert block["title"] == "Unavailable"
 
 
 def test_admin_arena_share_keeps_staff_only_and_private_fields():
@@ -320,3 +510,26 @@ def test_stall_card_claim_remains_local_svg_not_true_qr_encoder():
     assert body["provider"] == "qr_horse_id"
     assert "<svg" in body["svg"]
     assert "true QR encoder" in body["message"]
+
+
+
+def test_owner_location_board_shows_only_the_readers_own_horses():
+    client, _db = _client({"id": "owner-1", "barn_id": "barn-1", "role": "horse_owner"})
+    body = client.get("/api/barn-location-share").json()
+    names = {row["horse_name"] for row in body["horse_locations"]}
+    assert names == {"Juniper"}
+    assert body["pastures"][0]["horse_names"] == ["Juniper"]  # Willow, another owner's horse, is left out
+    other, _ = _client({"id": "owner-3", "barn_id": "barn-1", "role": "horse_owner"})
+    empty = other.get("/api/barn-location-share").json()
+    assert empty["stalls"] == [] and empty["pastures"] == [] and empty["horse_locations"] == []
+    staff, _ = _client({"id": "manager-1", "barn_id": "barn-1", "role": "barn_manager"})
+    assert {row["horse_name"] for row in staff.get("/api/barn-location-share").json()["horse_locations"]} == {"Juniper", "Willow"}
+
+
+
+def test_owner_board_matches_the_barn_nickname_too():
+    client, db = _client({"id": "owner-1", "barn_id": "barn-1", "role": "horse_owner"})
+    db.horses.rows[0].update({"name": "Juniper Royale", "barn_name": "Juniper"})
+    body = client.get("/api/barn-location-share").json()
+    assert {row["horse_name"] for row in body["horse_locations"]} == {"Juniper"}
+

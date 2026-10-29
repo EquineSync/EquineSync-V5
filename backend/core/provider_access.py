@@ -101,11 +101,16 @@ async def provider_grants(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
             {"id": {"$in": barn_ids}},
             {"_id": 0, "id": 1, "status": 1},
         ).to_list(1000)
+    except Exception:
+        raise HTTPException(503, "Provider access is temporarily unavailable") from None
+    try:
         disabled = {
             row["id"] for row in barns
             if (row.get("status") or "").strip().lower() == "disabled"
         }
     except Exception:
+        # Preserve legacy incomplete/malformed-row handling. A failed lookup
+        # above is different: it cannot establish the target barn's status.
         disabled = set()
     return [row for row in filtered if row.get("barn_id") not in disabled]
 
@@ -160,6 +165,21 @@ def redact_for_grants(horse: Dict[str, Any], grants: List[Dict[str, Any]]) -> Di
         return horse
     from core import horse_ledger_grants as hlg
     return hlg.redact_horse(horse, keys)
+
+
+# The barn's own access bookkeeping on a horse row: who else may see or lease
+# the horse, who was removed, and member sharing choices. A provider outside
+# the barn never needs these (FF-04-R011: no default all-record exchange).
+# Internal checks still read them from the stored row; only the response a
+# provider receives drops them.
+BARN_ACCESS_FIELDS = ("lessee_user_ids", "ledger_viewer_user_ids", "removed_custodian_user_ids", "member_sharing")
+
+
+def provider_horse_view(horse: Dict[str, Any], grants: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """The horse as a provider receives it: FD-27 redactions, then without
+    the barn's access bookkeeping."""
+    shown = redact_for_grants(horse, grants)
+    return {k: v for k, v in (shown or {}).items() if k not in BARN_ACCESS_FIELDS}
 
 
 async def require_provider_horse_access(db, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
